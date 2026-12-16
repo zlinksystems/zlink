@@ -236,6 +236,15 @@ internal static partial class PerfRunner
             PerfEnv.ReadUInt64("PERF_MONITOR_HWM_BYTES", 4_096_000UL));
     }
 
+    internal static int ResolveReplierDrainTimeoutMs()
+    {
+        using var reader = new StreamReader(typeof(PerfRunner).Assembly
+            .GetManifestResourceStream("stream_drain_timeout_ms.txt")!);
+        int limit = int.Parse(reader.ReadToEnd(), System.Globalization.CultureInfo.InvariantCulture);
+        return Math.Min(limit, PerfEnv.ReadNonNegative(
+            "PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS", limit));
+    }
+
     internal const int AuxiliaryPollMs = 100;
 
     internal static string MultiEndpointFor(string transport, string name,

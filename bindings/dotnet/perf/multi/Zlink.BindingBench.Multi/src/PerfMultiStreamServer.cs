@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,7 +21,7 @@ internal static class PerfMultiStreamServer
                 "transport_not_supported");
         }
 
-        int drainTimeoutMs = ResolveDrainTimeoutMs();
+        int drainTimeoutMs = ResolveReplierDrainTimeoutMs();
         int readyTimeoutMs = ResolveMultiConnectReadyTimeoutMs(options);
         int clientCount = ResolveMultiClients(options);
         ulong monitorHwmBytes = ResolveMultiMonitorHwmBytes();
@@ -109,15 +108,6 @@ internal static class PerfMultiStreamServer
         }
 
         return 0;
-    }
-
-    private static int ResolveDrainTimeoutMs()
-    {
-        using var reader = new StreamReader(typeof(PerfMultiStreamServer).Assembly
-            .GetManifestResourceStream("stream_drain_timeout_ms.txt")!);
-        int limit = int.Parse(reader.ReadToEnd(), CultureInfo.InvariantCulture);
-        return Math.Min(limit, PerfEnv.ReadNonNegative(
-            "PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS", limit));
     }
 
     private static void StartControlWatcher(ControlState control, int size)

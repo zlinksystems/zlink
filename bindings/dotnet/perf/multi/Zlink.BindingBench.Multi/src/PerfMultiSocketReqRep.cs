@@ -79,7 +79,7 @@ internal static class PerfMultiSocketReqRep
                 if (control.StopRequested)
                 {
                     if (drainDeadline == 0)
-                        drainDeadline = DeadlineTicksFromMilliseconds(10_000);
+                        drainDeadline = DeadlineTicksFromMilliseconds(ResolveReplierDrainTimeoutMs());
                     waitMs = RemainingPollTimeoutMs(drainDeadline);
                     if (waitMs == 0)
                         throw new TimeoutException("Request replies did not drain.");
@@ -410,11 +410,13 @@ internal static class PerfMultiSocketReqRep
                 }
             }
             catch (ZlinkRequestException ex)
-                when (ex.Result == ZlinkRequestException.ErrorCode.TimedOut)
+                when (ex.Result == ZlinkRequestException.ErrorCode.TimedOut
+                    || (ex.Result == ZlinkRequestException.ErrorCode.Terminated
+                        && Stopwatch.GetTimestamp() >= metricDeadline))
             {
                 if (s_debugEnabled)
                     DebugLogLimited(ref s_debugClientReplyLogs,
-                        "socket_reqrep_client: completion timed out");
+                        "socket_reqrep_client: completion excluded: {ex.Result}");
             }
             catch (Exception ex)
             {
