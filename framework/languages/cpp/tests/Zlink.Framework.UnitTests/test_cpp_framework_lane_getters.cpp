@@ -3,6 +3,7 @@
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/channels/route_channel_runtime.hpp"
+#include "runtime/spots/spot_runtime_ingress_internal.hpp"
 
 #include <gtest/gtest.h>
 
@@ -86,5 +87,143 @@ TEST (CppFrameworkLaneGetters, MeshSnapshotsRetainReentrancyAndClosedLaneErrors)
     EXPECT_THROW (node.routing_id (), std::runtime_error);
     EXPECT_THROW (node.default_request_timeout (), std::runtime_error);
     EXPECT_THROW (node.mesh_name (), std::runtime_error);
+}
+
+TEST (CppFrameworkLaneGetters, WarmActorIngressRetainsExistingIndexEntry)
+{
+    auto node = std::make_shared<detail::spot_node_builder_state_t> ("actor-index");
+    auto spot = std::make_shared<detail::spot_context_state_t> ();
+    spot->node = node;
+    spot->spot_id = "entry";
+    spot->spot_instance = std::make_shared<int> (0);
+    node->spot_contexts_by_id.emplace (spot->spot_id, detail::spot_context_access_t::create (spot));
+    node->actor_factories.try_emplace ("player");
+
+    constexpr std::size_t actor_count = 1000;
+    const auto rid = node_rid_t::from_string ("actor-index");
+    const auto actor = detail::actor_ref_access_t::make (rid, "player", "actor-0", 1);
+    const auto key = std::string ("player:actor-0");
+    node->lane
+      .run ([&] {
+          for (std::size_t i = 0; i < actor_count; ++i) {
+              const auto id = "actor-" + std::to_string (i);
+              node->set_actor_instance ("player:" + id,
+                                        detail::actor_ref_access_t::make (rid, "player", id, 1),
+                                        std::make_shared<int> (0));
+          }
+          node->actor_spot_ids.emplace (key, spot->spot_id);
+      })
+      .get ();
+    const auto [instance, capacity] =
+      node->lane
+        .run ([&] {
+            const auto selected = node->actor_instances.at (key);
+            auto &indexed_id = node->actor_instance_index.at (selected.get ()).second;
+            // Mark the storage while keeping the indexed identity unchanged.
+            indexed_id.reserve (512);
+            return std::pair{selected, indexed_id.capacity ()};
+        })
+        .get ();
+
+    for (int i = 0; i < 16; ++i) {
+        detail::actor_dispatch_admission_token_t admission (node, key, {}, {}, {});
+        const auto acquired = admission.acquire_dispatch_phase (actor);
+        ASSERT_TRUE (acquired);
+        ASSERT_TRUE (acquired.value ().warm_materialization);
+        EXPECT_EQ (instance, acquired.value ().warm_materialization->actor_instance);
+    }
+    node->lane
+      .run ([&] {
+          EXPECT_EQ (actor_count, node->actor_instance_index.size ());
+          const auto &entry = node->actor_instance_index.at (instance.get ());
+          EXPECT_EQ ("actor-0", entry.second);
+          EXPECT_EQ (capacity, entry.second.capacity ());
+      })
+      .get ();
+}
+
+TEST (CppFrameworkLaneGetters, ReplacingAndRecreatingActorRetiresOldAddresses)
+{
+    auto node = std::make_shared<detail::spot_node_builder_state_t> ("actor-index");
+    const auto rid = node_rid_t::from_string ("actor-index");
+    const auto original = detail::actor_ref_access_t::make (rid, "player", "actor-0", 1);
+    const auto recreated = detail::actor_ref_access_t::make (rid, "player", "actor-0", 2);
+    const auto key = std::string ("player:actor-0");
+    const auto first = std::make_shared<int> (1);
+    const auto replacement = std::make_shared<int> (2);
+    const auto recreated_instance = std::make_shared<int> (3);
+
+    node->lane
+      .run ([&] {
+          node->set_actor_instance (key, original, first);
+          ASSERT_TRUE (node->actor_instance_index.contains (first.get ()));
+          node->set_actor_instance (key, original, replacement);
+          EXPECT_FALSE (node->actor_instance_index.contains (first.get ()));
+          EXPECT_TRUE (node->actor_instance_index.contains (replacement.get ()));
+          node->erase_actor_instance (key);
+          EXPECT_TRUE (node->actor_instance_index.empty ());
+
+          node->set_actor_instance (key, recreated, recreated_instance);
+          EXPECT_EQ (1u, node->actor_instance_index.size ());
+          EXPECT_TRUE (node->actor_instance_index.contains (recreated_instance.get ()));
+      })
+      .get ();
+}
+
+TEST (CppFrameworkLaneGetters, ErasingActorExecutorsDoesNotAllocateMapCopies)
+{
+    auto worker = std::make_shared<runtime::offload_executor_t> (2);
+    runtime::state_lane_t lane (*worker);
+    detail::spot_serial_executor_t serial (worker, lane,
+                                           runtime::serial_lane_policy_t::spot_wide ());
+    std::vector<std::string> keys;
+    for (int i = 0; i < 1000; ++i)
+        keys.push_back ("player:actor-" + std::to_string (i));
+    lane
+      .run ([&] {
+          for (const auto &key : keys)
+              ASSERT_TRUE (serial.ensure_actor_queue (key));
+
+          const auto allocations = tests::count_allocations ([&] {
+              for (const auto &key : keys)
+                  serial.erase_actor_queue (key);
+          });
+          EXPECT_EQ (0u, allocations);
+          for (const auto &key : keys)
+              EXPECT_FALSE (serial.find_actor_executor (key));
+      })
+      .get ();
+    serial.close ();
+}
+
+TEST (CppFrameworkLaneGetters, ActorDispatchDoesNotEnterNodeLane)
+{
+    auto worker = std::make_shared<runtime::offload_executor_t> (2);
+    runtime::state_lane_t lane (*worker);
+    detail::spot_serial_executor_t serial (worker, lane,
+                                           runtime::serial_lane_policy_t::per_actor_spot ());
+    const std::string key = "player:actor";
+    const auto executor = serial.actor_executor (key);
+    ASSERT_TRUE (executor);
+    const auto identity = executor->queue_identity ();
+    ASSERT_NE (nullptr, identity);
+
+    // The node lane rejects every new turn after close. The retained Actor
+    // queue and its worker remain live independently of the node lane.
+    lane.close ();
+    const auto work = [] (auto complete) { complete ([] {}); };
+    EXPECT_NO_THROW (EXPECT_EQ (identity, serial.actor_queue_identity (key)));
+    EXPECT_NO_THROW (EXPECT_TRUE (serial.actor_queue_matches (key, identity)));
+    EXPECT_NO_THROW (EXPECT_TRUE (serial.execute_actor (key, "dispatch", work)));
+    EXPECT_NO_THROW ({
+        const auto submitted = serial.execute_actor_cancellable (key, "cancellable", work, [] {});
+        ASSERT_TRUE (submitted);
+        EXPECT_EQ (executor->queue (), submitted.value ().queue);
+    });
+    EXPECT_NO_THROW (EXPECT_EQ (nullptr, serial.actor_queue_identity ("missing")));
+    EXPECT_NO_THROW (EXPECT_FALSE (serial.execute_actor ("missing", "dispatch", work)));
+    EXPECT_NO_THROW (
+      EXPECT_FALSE (serial.execute_actor_cancellable ("missing", "cancellable", work, [] {})));
+    executor->queue ()->drain ();
 }
 } // namespace

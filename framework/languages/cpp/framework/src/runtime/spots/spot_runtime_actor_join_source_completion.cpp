@@ -347,10 +347,7 @@ task_t<void> spot_node_runtime_t::complete_remote_actor_transfer (
             _state->actor_authority_fences.erase (current);
             erase_actor_route_unlocked (*_state, key);
         }
-        _state->actor_instances.erase (key);
-        detail::erase_actor_instance_index_unlocked (
-          *_state, ::zlink::framework::detail::actor_ref_access_t::actor_type (source_actor),
-          source_actor.actor_id ().value ());
+        _state->erase_actor_instance (key);
         return true;
     });
     if (released) {

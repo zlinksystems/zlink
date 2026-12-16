@@ -187,14 +187,15 @@ void verify_route_internal_packets_precede_application_dispatch ()
     registration->spot_state->actor_factories.emplace ("vertical.actor", std::move (actor_factory));
     const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("internal-route-owner"),
                                                  "vertical.actor", "internal-route-actor", 1);
-    registration->spot_state->actor_instances.emplace ("vertical.actor:internal-route-actor",
-                                                       std::make_shared<int> (7));
+    registration->spot_state->lane
+      .run ([&] {
+          registration->spot_state->set_actor_instance ("vertical.actor:internal-route-actor",
+                                                        actor, std::make_shared<int> (7));
+      })
+      .get ();
     registration->spot_state->actor_spot_ids.emplace ("vertical.actor:internal-route-actor",
                                                       context->spot_id);
     registration->spot_state->actor_generations.emplace ("vertical.actor:internal-route-actor", 1);
-    record_actor_instance_index_unlocked (
-      *registration->spot_state, actor,
-      registration->spot_state->actor_instances.at ("vertical.actor:internal-route-actor").get ());
 
     serializer_registry_t serializers;
     serializers.add<owner_lease_node_send_message_t> (

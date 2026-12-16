@@ -242,11 +242,8 @@ spot_node_runtime_t::actor_join_state_snapshot (const actor_ref_t &actor_ref,
                 }
 
                 const auto instance = _state->actor_instances.find (key);
-                if (instance != _state->actor_instances.end () && instance->second) {
+                if (instance != _state->actor_instances.end () && instance->second)
                     snapshot.actor_instance = instance->second;
-                    detail::record_actor_instance_index_unlocked (*_state, actor_ref,
-                                                                  snapshot.actor_instance.get ());
-                }
                 return snapshot_state;
             }
             for (const auto &[spot_name, _] : _state->spot_factories) {
