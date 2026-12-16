@@ -714,9 +714,8 @@ void test_raw_reply_backpressure_raises_pollout_on_rid_recovery ()
 
 void assert_timed_reply_recovery (bool tcp_)
 {
-    TEST_ASSERT_EQUAL_INT (
-      ZLINK_CONFIG_OK,
-      zlink_ctx_set (get_test_context (), ZLINK_CTX_OPT_AUTO_HWM_ENABLE, 0));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_ctx_set (get_test_context (), ZLINK_CTX_OPT_AUTO_HWM_ENABLE, 0));
     void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
     void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
     TEST_ASSERT_NOT_NULL (router);
@@ -726,26 +725,22 @@ void assert_timed_reply_recovery (bool tcp_)
     const int sndtimeo = 200;
     const uint64_t hwm = 1024;
     TEST_ASSERT_EQUAL_INT (
-      ZLINK_CONFIG_OK,
-      zlink_set_option (router, ZLINK_OPT_SNDTIMEO, &sndtimeo, sizeof (sndtimeo)));
+      ZLINK_CONFIG_OK, zlink_set_option (router, ZLINK_OPT_SNDTIMEO, &sndtimeo, sizeof (sndtimeo)));
     TEST_ASSERT_EQUAL_INT (
-      ZLINK_CONFIG_OK,
-      zlink_set_option (dealer, ZLINK_OPT_SNDTIMEO, &wait_ms, sizeof (wait_ms)));
+      ZLINK_CONFIG_OK, zlink_set_option (dealer, ZLINK_OPT_SNDTIMEO, &wait_ms, sizeof (wait_ms)));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
-                           zlink_set_option (router, ZLINK_OPT_SNDHWM, &hwm,
-                                             sizeof (hwm)));
+                           zlink_set_option (router, ZLINK_OPT_SNDHWM, &hwm, sizeof (hwm)));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
-                           zlink_set_option (dealer, ZLINK_OPT_RCVHWM, &hwm,
-                                             sizeof (hwm)));
+                           zlink_set_option (dealer, ZLINK_OPT_RCVHWM, &hwm, sizeof (hwm)));
     char endpoint[MAX_SOCKET_STRING] = "inproc://timed-reply-pollout";
     if (tcp_) {
         const int buffer_bytes = 4096;
         TEST_ASSERT_EQUAL_INT (
-          ZLINK_CONFIG_OK, zlink_set_option (router, ZLINK_OPT_SNDBUF,
-                                             &buffer_bytes, sizeof (buffer_bytes)));
+          ZLINK_CONFIG_OK,
+          zlink_set_option (router, ZLINK_OPT_SNDBUF, &buffer_bytes, sizeof (buffer_bytes)));
         TEST_ASSERT_EQUAL_INT (
-          ZLINK_CONFIG_OK, zlink_set_option (dealer, ZLINK_OPT_RCVBUF,
-                                             &buffer_bytes, sizeof (buffer_bytes)));
+          ZLINK_CONFIG_OK,
+          zlink_set_option (dealer, ZLINK_OPT_RCVBUF, &buffer_bytes, sizeof (buffer_bytes)));
         bind_loopback_ipv4 (router, endpoint, sizeof (endpoint));
     } else {
         TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router, endpoint));
@@ -754,9 +749,8 @@ void assert_timed_reply_recovery (bool tcp_)
 
     void *client_poller = zlink_poller_new ();
     TEST_ASSERT_NOT_NULL (client_poller);
-    TEST_ASSERT_EQUAL_INT (
-      ZLINK_CONFIG_OK,
-      zlink_poller_add (client_poller, dealer, NULL, ZLINK_POLLCOMPLETION));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_poller_add (client_poller, dealer, NULL, ZLINK_POLLCOMPLETION));
 
     // Only replies fill the route, so no other send can arm POLLOUT recovery.
     const std::string payload (512, 'r');
@@ -770,8 +764,7 @@ void assert_timed_reply_recovery (bool tcp_)
         zlink_completion_id_t id = 0;
         TEST_ASSERT_EQUAL_INT (
           ZLINK_SUBMIT_OK,
-          zlink_request (dealer, NULL, &request, 1, ZLINK_SEND_FLAGS_NONE,
-                         120000, NULL, &id));
+          zlink_request (dealer, NULL, &request, 1, ZLINK_SEND_FLAGS_NONE, 120000, NULL, &id));
         assert_part_consumed (&request);
         const received_request_t received = receive_request (router);
         zlink_msg_t part;
