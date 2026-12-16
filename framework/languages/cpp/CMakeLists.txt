@@ -3191,7 +3191,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_link_libraries(test_cpp_framework_DI_singleton PRIVATE
-    zlink::framework_provider_abstractions zlink::cpp Threads::Threads opentelemetry-cpp::api)
+    zlink::framework_provider_abstractions zlink::cpp Threads::Threads opentelemetry-cpp::api
+    zlink_framework_service_wire_proto)
   zlink_enable_coverage(test_cpp_framework_DI_singleton)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(test_cpp_framework_DI_singleton PRIVATE
