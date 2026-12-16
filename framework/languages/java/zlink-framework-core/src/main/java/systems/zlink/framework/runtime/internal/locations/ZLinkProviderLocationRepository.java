@@ -168,16 +168,27 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     @Override
     public CompletionStage<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> listMeshNodes(
             String meshName, ZLinkPageRequest page) {
+        return listMeshNodes(meshName, page, () -> false);
+    }
+
+    @Override
+    public CompletionStage<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> listMeshNodes(
+            String meshName, ZLinkPageRequest page, ZLinkStoreCancellation.Admission cancellation) {
         return observeStore(
                 LocationOperation.READ,
                 () ->
                         descriptors
-                                .listMeshNodes(meshName, page)
+                                .listMeshNodes(meshName, page, cancellation)
                                 .thenCompose(
                                         stored -> {
                                             var projected =
                                                     stored.items().stream()
-                                                            .map(authority::projectCapacity)
+                                                            .map(
+                                                                    descriptor ->
+                                                                            authority
+                                                                                    .projectCapacity(
+                                                                                            descriptor,
+                                                                                            cancellation))
                                                             .map(
                                                                     CompletionStage
                                                                             ::toCompletableFuture)

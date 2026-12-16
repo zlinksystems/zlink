@@ -2,7 +2,9 @@ package systems.zlink.framework.runtime.locations;
 
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 
+import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -19,6 +21,7 @@ final class ZLinkAutoConnectLoop implements AutoCloseable {
     final Supplier<CompletionStage<Void>> refreshCapacity;
     private final ScheduledExecutorService executor;
     private final Object lifecycleGate = new Object();
+    private final Supplier<Instant> shutdownDeadline;
     private ScheduledFuture<?> task;
     private CompletableFuture<Void> inFlightTick = CompletableFuture.completedFuture(null);
     private CompletionStage<Void> termination;
@@ -32,7 +35,16 @@ final class ZLinkAutoConnectLoop implements AutoCloseable {
             ZLinkAutoConnectReconciler reconciler,
             ZLinkLocationOptions options,
             Supplier<CompletionStage<Void>> refreshCapacity) {
+        this(reconciler, options, refreshCapacity, () -> null);
+    }
+
+    ZLinkAutoConnectLoop(
+            ZLinkAutoConnectReconciler reconciler,
+            ZLinkLocationOptions options,
+            Supplier<CompletionStage<Void>> refreshCapacity,
+            Supplier<Instant> shutdownDeadline) {
         this.refreshCapacity = Objects.requireNonNull(refreshCapacity, "refreshCapacity");
+        this.shutdownDeadline = Objects.requireNonNull(shutdownDeadline, "shutdownDeadline");
         this.reconciler = Objects.requireNonNull(reconciler, "reconciler");
         this.options = Objects.requireNonNull(options, "options");
         this.executor =
@@ -52,10 +64,22 @@ final class ZLinkAutoConnectLoop implements AutoCloseable {
 
     CompletionStage<Void> start() {
         synchronized (lifecycleGate) {
+            if (executor.isShutdown()) return CompletableFuture.completedFuture(null);
             running = true;
             inFlightTick =
                     tick().toCompletableFuture().whenComplete((ignored, failure) -> scheduleNext());
             return inFlightTick;
+        }
+    }
+
+    void seal() {
+        synchronized (lifecycleGate) {
+            running = false;
+            if (task != null) {
+                task.cancel(false);
+                task = null;
+            }
+            executor.shutdown();
         }
     }
 
@@ -71,12 +95,7 @@ final class ZLinkAutoConnectLoop implements AutoCloseable {
                             stopping,
                             options.ownerLeaseRenewTimeout().toNanos(),
                             TimeUnit.NANOSECONDS);
-            running = false;
-            if (task != null) {
-                task.cancel(false);
-                task = null;
-            }
-            executor.shutdownNow();
+            seal();
             settling = inFlightTick;
             settling.cancel(false);
         }
@@ -134,7 +153,15 @@ final class ZLinkAutoConnectLoop implements AutoCloseable {
     }
 
     CompletionStage<Void> tick() {
-        return reconciler.tick(this::runContinuation).thenCompose(ignored -> refreshCapacity.get());
+        ZLinkStoreCancellation.Admission cancellation =
+                () -> {
+                    if (!executor.isShutdown()) return false;
+                    Instant deadline = shutdownDeadline.get();
+                    return deadline == null || !Instant.now().isBefore(deadline);
+                };
+        return reconciler
+                .tick(this::runContinuation, cancellation)
+                .thenComposeAsync(ignored -> refreshCapacity.get(), this::runContinuation);
     }
 
     private void runContinuation(Runnable continuation) {

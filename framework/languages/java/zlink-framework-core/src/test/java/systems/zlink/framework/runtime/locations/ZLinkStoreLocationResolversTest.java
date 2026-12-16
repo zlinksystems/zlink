@@ -42,6 +42,33 @@ final class ZLinkStoreLocationResolversTest {
     private static final Instant NOW = Instant.parse("2026-07-27T00:00:00Z");
     private static final RoutingId NODE = RoutingId.from("node-a");
 
+    @Test
+    void closedDiscoveryDoesNotSubmitAnotherMeshPage() {
+        var firstPage = new CompletableFuture<ZLinkLocationPage<ZLinkMeshNodeDescriptor>>();
+        var reads = new AtomicInteger();
+        var store =
+                repository(
+                        (method, arguments) -> {
+                            if (!method.equals("listMeshNodes"))
+                                throw new UnsupportedOperationException(method);
+                            return reads.incrementAndGet() == 1
+                                    ? firstPage
+                                    : CompletableFuture.completedFuture(
+                                            new ZLinkLocationPage<>(List.of(), null));
+                        });
+        try (var resolver =
+                new ZLinkStoreLocationResolvers(
+                        ZLinkRegisteredLocationStores.fromUnified(store),
+                        new ZLinkLocationOptions())) {
+            var listing = resolver.listPeers(ZLinkAutoConnectType.SPOT_MESH, "mesh", null);
+            assertEquals(1, reads.get());
+            resolver.close();
+            firstPage.complete(new ZLinkLocationPage<>(List.of(), "late-page"));
+            assertThrows(CompletionException.class, () -> listing.toCompletableFuture().join());
+            assertEquals(1, reads.get());
+        }
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(
             strings = {"newer", "missing", "invalidate", "same"})

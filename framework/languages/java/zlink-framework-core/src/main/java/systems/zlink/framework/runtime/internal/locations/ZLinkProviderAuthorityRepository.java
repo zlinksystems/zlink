@@ -86,12 +86,13 @@ final class ZLinkProviderAuthorityRepository {
 
     CompletionStage<Void> refreshCapacityMetrics(ZLinkMeshNodeDescriptorKey descriptor) {
         if (!capacityMetrics.containsKey(descriptor)) return completed(null);
-        return readCapacityProjection(descriptor).thenAccept(ignored -> {});
+        return readCapacityProjection(descriptor, () -> false).thenAccept(ignored -> {});
     }
 
-    CompletionStage<ZLinkMeshNodeDescriptor> projectCapacity(ZLinkMeshNodeDescriptor descriptor) {
+    CompletionStage<ZLinkMeshNodeDescriptor> projectCapacity(
+            ZLinkMeshNodeDescriptor descriptor, ZLinkStoreCancellation.Admission cancellation) {
         var key = new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid());
-        return readCapacityProjection(key)
+        return readCapacityProjection(key, cancellation)
                 .thenApply(
                         counts -> {
                             var configured = descriptor.capacity();
@@ -164,8 +165,9 @@ final class ZLinkProviderAuthorityRepository {
     }
 
     private CompletionStage<Map<ZLinkStoreKey, Long>> readCapacityProjection(
-            ZLinkMeshNodeDescriptorKey key) {
-        return readCapacityPage(ZLinkCapacityCounters.prefix(key), null, new HashMap<>())
+            ZLinkMeshNodeDescriptorKey key, ZLinkStoreCancellation.Admission cancellation) {
+        return readCapacityPage(
+                        ZLinkCapacityCounters.prefix(key), null, new HashMap<>(), cancellation)
                 .thenApply(
                         counts -> {
                             capacityMetrics.computeIfPresent(
@@ -181,19 +183,29 @@ final class ZLinkProviderAuthorityRepository {
     }
 
     private CompletionStage<Map<ZLinkStoreKey, Long>> readCapacityPage(
-            String prefix, ZLinkStoreScanCursor cursor, Map<ZLinkStoreKey, Long> counts) {
+            String prefix,
+            ZLinkStoreScanCursor cursor,
+            Map<ZLinkStoreKey, Long> counts,
+            ZLinkStoreCancellation.Admission cancellation) {
         return provider.scan(
                         new ZLinkStoreScanRequest(
                                 prefix, cursor, ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS),
-                        () -> false)
+                        cancellation)
                 .thenCompose(
                         result -> {
+                            if (cancellation.isCancellationRequested()) {
+                                return CompletableFuture.failedFuture(
+                                        new java.util.concurrent.CancellationException());
+                            }
                             if (result instanceof ZLinkStoreScanExpired) {
                                 return CompletableFuture.completedFuture(null)
                                         .thenComposeAsync(
                                                 ignored ->
                                                         readCapacityPage(
-                                                                prefix, null, new HashMap<>()),
+                                                                prefix,
+                                                                null,
+                                                                new HashMap<>(),
+                                                                cancellation),
                                                 ZLinkExecutionSubmission.infrastructureExecutor());
                             }
                             var page = ((ZLinkStoreScanPageResult) result).value();
@@ -206,7 +218,8 @@ final class ZLinkProviderAuthorityRepository {
                                                                     item.value().bytes())));
                             return page.nextCursor() == null
                                     ? completed(counts)
-                                    : readCapacityPage(prefix, page.nextCursor(), counts);
+                                    : readCapacityPage(
+                                            prefix, page.nextCursor(), counts, cancellation);
                         });
     }
 
@@ -1444,7 +1457,8 @@ final class ZLinkProviderAuthorityRepository {
                                                             != null) {
                                                 throw new ZLinkFrameworkException(
                                                         ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                                        "Ended authority requires relocation recovery");
+                                                        "Ended authority requires relocation"
+                                                                + " recovery");
                                             }
                                         }
                                         return provider.read(sourceKey, cancellation)
@@ -2265,9 +2279,11 @@ final class ZLinkProviderAuthorityRepository {
                                                                                         == null) {
                                                                                     return failed(
                                                                                             new IllegalStateException(
-                                                                                                    "aggregate staging did not"
-                                                                                                            + " return a"
-                                                                                                            + " StoreVersion"));
+                                                                                                    "aggregate"
+                                                                                                            + " staging"
+                                                                                                            + " did not"
+                                                                                                            + " return"
+                                                                                                            + " a StoreVersion"));
                                                                                 }
                                                                                 return continueAggregatePrepare(
                                                                                         request,
@@ -2820,7 +2836,8 @@ final class ZLinkProviderAuthorityRepository {
                                                             new ZLinkFrameworkException(
                                                                     ZLinkFrameworkErrorKind
                                                                             .DATA_LOST,
-                                                                    "Relocation reply writer lease ended."));
+                                                                    "Relocation reply writer lease"
+                                                                            + " ended."));
                                                 }
                                                 return completed(null)
                                                         .thenCompose(
@@ -2855,7 +2872,10 @@ final class ZLinkProviderAuthorityRepository {
                                                                                     ? new ZLinkFrameworkException(
                                                                                             ZLinkFrameworkErrorKind
                                                                                                     .UNAVAILABLE,
-                                                                                            "Relocation reply row CAS conflicted.")
+                                                                                            "Relocation"
+                                                                                                    + " reply"
+                                                                                                    + " row CAS"
+                                                                                                    + " conflicted.")
                                                                                     : unwrapReplyWrite(
                                                                                             outcome
                                                                                                     .failure()));
@@ -3322,13 +3342,15 @@ final class ZLinkProviderAuthorityRepository {
                                                             .version()
                                                             .equals(item.value().version()))
                                                         throw new ZLinkConfigurationException(
-                                                                "v11 aggregate changed during conversion: "
+                                                                "v11 aggregate changed during"
+                                                                        + " conversion: "
                                                                         + item.key().value());
                                                     if (!(read
                                                             instanceof
                                                             ZLinkStoreReadFound capacity))
                                                         throw new ZLinkConfigurationException(
-                                                                "Missing v11 capacity for aggregate "
+                                                                "Missing v11 capacity for aggregate"
+                                                                        + " "
                                                                         + item.key().value());
                                                     var row =
                                                             projected == null
@@ -3616,7 +3638,10 @@ final class ZLinkProviderAuthorityRepository {
                                                                                             found)) {
                                                                                 throw new ZLinkAggregateRelocationCoordinator
                                                                                         .RelocationDataLostException(
-                                                                                        "aggregate participant authority is missing");
+                                                                                        "aggregate"
+                                                                                                + " participant"
+                                                                                                + " authority"
+                                                                                                + " is missing");
                                                                             }
                                                                             rows.add(
                                                                                     new LoadedParticipant(
@@ -3801,7 +3826,10 @@ final class ZLinkProviderAuthorityRepository {
                                                 if (retry >= 8) {
                                                     return failed(
                                                             new IllegalStateException(
-                                                                    "aggregate participant normalization repeatedly conflicted"));
+                                                                    "aggregate participant"
+                                                                            + " normalization"
+                                                                            + " repeatedly"
+                                                                            + " conflicted"));
                                                 }
                                                 return normalizeAggregateParticipant(
                                                         fence,

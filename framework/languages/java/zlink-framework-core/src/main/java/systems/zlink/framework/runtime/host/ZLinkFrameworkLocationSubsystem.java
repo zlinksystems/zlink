@@ -27,6 +27,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -67,6 +68,8 @@ final class ZLinkFrameworkLocationSubsystem {
             ZLinkHandlerActivator.MutableServices runtimeHandlers,
             ZLinkRuntimeEventDispatcher runtimeEvents,
             Supplier<Instant> cleanupDeadline,
+            Supplier<Instant> shutdownDeadline,
+            BooleanSupplier discoverySealed,
             ZLinkTelemetryOwner.Host telemetryHost,
             ZLinkFrameworkRuntimeConstruction construction) {
         ZLinkRegisteredLocationStores locationStores =
@@ -127,7 +130,9 @@ final class ZLinkFrameworkLocationSubsystem {
                         registration.locations().options(),
                         clientServerConfiguration,
                         fanoutConfiguration,
-                        runtimeEvents);
+                        runtimeEvents,
+                        shutdownDeadline,
+                        discoverySealed);
         ZLinkStoreLocationResolvers.AddressResolvers locationAddressResolvers =
                 new ZLinkStoreLocationResolvers.AddressResolvers(
                         spotMeshNames(registration), storeLocationResolvers);

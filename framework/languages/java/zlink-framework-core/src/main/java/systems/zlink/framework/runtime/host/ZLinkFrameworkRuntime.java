@@ -349,6 +349,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             }
                             return terminationDeadline.get();
                         },
+                        terminationDeadline::get,
+                        () -> drainStarted.get() || closeGate.closing(),
                         telemetryHost,
                         construction);
         if (this.registration.relocationStore() != null) {
@@ -1679,7 +1681,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                         : CompletableFuture.failedFuture(
                                                 new RelocationBlockedException(
                                                         toPublicRelocationReason(reason),
-                                                        "Host relocation target preflight failed")));
+                                                        "Host relocation target preflight"
+                                                                + " failed")));
     }
 
     private CompletionStage<Void> validateRelocationTargetPopulation(
@@ -2444,6 +2447,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         if (activeTermination.get() == null) {
             terminationDeadline.set(Instant.now().plus(DEFAULT_TERMINATION_DEADLINE));
         }
+        if (locationAutoConnectHost != null) locationAutoConnectHost.sealDiscovery();
         ZLinkFrameworkRuntimeState currentState = runtimeState.get();
         if (currentState != ZLinkFrameworkRuntimeState.STOPPED
                 && currentState != ZLinkFrameworkRuntimeState.ERROR) {
@@ -2580,6 +2584,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 terminationDeadline.compareAndSet(null, Instant.now().plus(deadline));
                 if (spotRetire != null) spotRetire.onStopDeadline(terminationDeadline.get());
                 meshDrains.sealAll();
+                if (locationAutoConnectHost != null) locationAutoConnectHost.sealDiscovery();
                 meshNodes
                         .nodesByName()
                         .values()

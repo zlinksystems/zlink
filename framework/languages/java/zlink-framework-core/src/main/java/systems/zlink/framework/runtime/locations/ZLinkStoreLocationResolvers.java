@@ -25,6 +25,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
@@ -185,15 +186,37 @@ public final class ZLinkStoreLocationResolvers
     @Override
     public CompletionStage<List<ZLinkAutoConnectPeer>> listPeers(
             ZLinkAutoConnectType type, String meshName, ZLinkLocationRole role) {
+        return listPeers(type, meshName, role, () -> false);
+    }
+
+    @Override
+    public CompletionStage<List<ZLinkAutoConnectPeer>> listPeers(
+            ZLinkAutoConnectType type,
+            String meshName,
+            ZLinkLocationRole role,
+            ZLinkStoreCancellation.Admission cancellation) {
         PlacementObservation readFrom;
         synchronized (placement) {
-            readFrom =
-                    closed
-                            ? null
-                            : placement.computeIfAbsent(
-                                    meshName, ignored -> new PlacementObservation());
+            if (closed) return stoppedPlacement();
+            readFrom = placement.computeIfAbsent(meshName, ignored -> new PlacementObservation());
         }
-        return listLiveMeshNodes(meshName)
+        ZLinkStoreCancellation.Admission admission =
+                () -> {
+                    synchronized (placement) {
+                        return closed || cancellation.isCancellationRequested();
+                    }
+                };
+        return listMeshNodes(stores.unifiedStore(), meshName, null, new ArrayList<>(), admission)
+                .thenCompose(
+                        nodes ->
+                                admission.isCancellationRequested()
+                                        ? stoppedPlacement()
+                                        : liveRows.meshNodes(nodes, admission))
+                .thenCompose(
+                        nodes ->
+                                admission.isCancellationRequested()
+                                        ? stoppedPlacement()
+                                        : CompletableFuture.completedFuture(nodes))
                 .thenApply(nodes -> publishPlacementScan(meshName, readFrom, nodes))
                 .thenApply(
                         nodes ->
@@ -609,7 +632,12 @@ public final class ZLinkStoreLocationResolvers
 
     private CompletionStage<List<ZLinkMeshNodeDescriptor>> listLiveMeshNodes(
             String meshName, CompletableFuture<?> terminal) {
-        return listMeshNodes(stores.unifiedStore(), meshName, null, new ArrayList<>(), terminal)
+        return listMeshNodes(
+                        stores.unifiedStore(),
+                        meshName,
+                        null,
+                        new ArrayList<>(),
+                        () -> placementEnded(terminal))
                 .thenCompose(
                         nodes ->
                                 placementEnded(terminal)
@@ -622,12 +650,15 @@ public final class ZLinkStoreLocationResolvers
             String meshName,
             String continuation,
             List<ZLinkMeshNodeDescriptor> values,
-            CompletableFuture<?> terminal) {
-        if (placementEnded(terminal)) return stoppedPlacement();
+            ZLinkStoreCancellation.Admission cancellation) {
+        if (cancellation.isCancellationRequested()) return stoppedPlacement();
         return store.listMeshNodes(
-                        meshName, new ZLinkPageRequest(DESCRIPTOR_SCAN_PAGE_ITEMS, continuation))
+                        meshName,
+                        new ZLinkPageRequest(DESCRIPTOR_SCAN_PAGE_ITEMS, continuation),
+                        cancellation)
                 .thenCompose(
                         page -> {
+                            if (cancellation.isCancellationRequested()) return stoppedPlacement();
                             values.addAll(page.items());
                             return page.continuationToken() == null
                                     ? CompletableFuture.completedFuture(List.copyOf(values))
@@ -636,7 +667,7 @@ public final class ZLinkStoreLocationResolvers
                                             meshName,
                                             page.continuationToken(),
                                             values,
-                                            terminal);
+                                            cancellation);
                         });
     }
 
@@ -646,7 +677,7 @@ public final class ZLinkStoreLocationResolvers
 
     public static CompletionStage<List<ZLinkMeshNodeDescriptor>> listMeshNodes(
             ZLinkLocationRepository store, String meshName) {
-        return listMeshNodes(store, meshName, null, new ArrayList<>(), null);
+        return listMeshNodes(store, meshName, null, new ArrayList<>(), () -> false);
     }
 
     public void invalidateActorRoute(String actorId) {
