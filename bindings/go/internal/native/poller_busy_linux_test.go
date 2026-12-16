@@ -113,8 +113,8 @@ func TestPollerCloseDuringWaitReportsBusyAndCanRetry(t *testing.T) {
 	completiontest.Release()
 	requireCloseBusy(t, first)
 	requireCloseBusy(t, second)
-	requirePollerError(t, <-add, ConfigBusy, syscall.EBUSY)
-	requirePollerError(t, <-sizeDuring, ConfigBusy, syscall.EBUSY)
+	requirePollerError(t, awaitPollerResult(t, add, "AddFd after Busy destroy"), ConfigBusy, syscall.EBUSY)
+	requirePollerError(t, awaitPollerResult(t, sizeDuring, "Size after Busy destroy"), ConfigBusy, syscall.EBUSY)
 	if got := completiontest.PollerCalls() - calls; got != 2 {
 		t.Fatalf("native AddFd and Size calls after Busy = %d, want 2", got)
 	}
@@ -128,7 +128,7 @@ func TestPollerCloseDuringWaitReportsBusyAndCanRetry(t *testing.T) {
 	if _, err := writer.Write([]byte{1}); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-woken; got.err != nil || got.n != 1 {
+	if got := awaitPollerResult(t, woken, "Wait after pipe write"); got.err != nil || got.n != 1 {
 		t.Fatalf("Wait = (%d, %v), want one event", got.n, got.err)
 	}
 	if err := poller.Close(); err != nil {
@@ -155,8 +155,8 @@ func TestPollerCallsDuringSuccessfulDestroy(t *testing.T) {
 	completiontest.Release()
 	checkCall(t, first)
 	checkCall(t, second)
-	requirePollerError(t, <-add, ConfigInvalidHandle, syscall.EFAULT)
-	requirePollerError(t, <-size, ConfigInvalidHandle, syscall.EFAULT)
+	requirePollerError(t, awaitPollerResult(t, add, "AddSocket after successful destroy"), ConfigInvalidHandle, syscall.EFAULT)
+	requirePollerError(t, awaitPollerResult(t, size, "Size after successful destroy"), ConfigInvalidHandle, syscall.EFAULT)
 	if completiontest.PollerCalls() != calls || completiontest.Destroys() != before+1 {
 		t.Fatalf("after destroy: %d native calls, %d destroys", completiontest.PollerCalls()-calls, completiontest.Destroys()-before)
 	}
@@ -254,6 +254,18 @@ func TestPollPreservesNativeErrorOutWithoutErrnoClassification(t *testing.T) {
 	}
 }
 
+func awaitPollerResult[T any](t *testing.T, done <-chan T, operation string) T {
+	t.Helper()
+	select {
+	case result := <-done:
+		return result
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", operation)
+		var zero T
+		return zero
+	}
+}
+
 // The fixture holds the first call at a native boundary. A concurrent caller
 // must wait until the native result is known.
 func pendingCall(t *testing.T, fn func() error) <-chan error {
@@ -263,7 +275,7 @@ func pendingCall(t *testing.T, fn func() error) <-chan error {
 		close(started)
 		return fn()
 	})
-	<-started
+	awaitPollerResult(t, started, "concurrent call to start")
 	select {
 	case err := <-done:
 		completiontest.Release()
