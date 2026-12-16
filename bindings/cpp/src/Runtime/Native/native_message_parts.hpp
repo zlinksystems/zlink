@@ -86,7 +86,7 @@ inline int submit_borrowed_message_part (message_t &part_, SubmitFn submit_)
 //  closes its temporary parts. The caller messages remain valid in every
 //  outcome.
 template <typename BodyFn>
-inline int with_borrowed_native_parts (const std::vector<message_t> &parts_, BodyFn body_)
+inline int submit_borrowed_message_array (const std::vector<message_t> &parts_, BodyFn body_)
 {
     const size_t n = parts_.size ();
     if (n == 0)
@@ -107,20 +107,15 @@ inline int with_borrowed_native_parts (const std::vector<message_t> &parts_, Bod
                 irc = zlink_msg_copy (&views_[built], const_cast<zlink_msg_t *> (src));
             }
             const int saved_errno = irc != 0 ? zlink_errno () : 0;
-            if (irc != 0 && init_rc == 0) {
-                (void) zlink_msg_close (&views_[built]);
-            }
             if (irc != 0) {
-                for (size_t i = 0; i < built; ++i)
-                    (void) zlink_msg_close (&views_[i]);
+                close_message_array (views_, built + (init_rc == 0));
                 throw config_error_t (static_cast<config_result_t> (irc), saved_errno);
             }
         }
 
         const int rc = body_ (views_, count_);
         const int saved_errno = errno;
-        for (size_t i = 0; i < count_; ++i)
-            (void) zlink_msg_close (&views_[i]);
+        close_message_array (views_, count_);
         errno = saved_errno;
         return rc;
     };
@@ -133,15 +128,6 @@ inline int with_borrowed_native_parts (const std::vector<message_t> &parts_, Bod
     return run (views.data (), n);
 }
 
-template <typename SubmitFn>
-inline int submit_borrowed_message_array (const std::vector<message_t> &parts_, SubmitFn submit_)
-{
-    return detail::with_borrowed_native_parts (
-      parts_, [&] (zlink_msg_t *native_parts_, size_t part_count_) {
-          return submit_ (native_parts_, part_count_);
-      });
-}
-
 // Keep the public C++ messages separate from the per-call native arguments.
 // Core consumes an attempted native part even when it rejects the record, so
 // submit shallow native views and leave the public messages untouched on
@@ -150,6 +136,8 @@ inline int submit_borrowed_message_array (const std::vector<message_t> &parts_, 
 template <typename SubmitFn>
 inline int submit_message_parts (std::vector<message_t> &parts_, SubmitFn submit_)
 {
+    if (parts_.size () == 1)
+        return submit_borrowed_message_part (parts_.front (), std::move (submit_));
     const int rc = detail::submit_borrowed_message_array (parts_, std::move (submit_));
     if (rc == ZLINK_SUBMIT_OK) {
         for (message_t &part : parts_)
