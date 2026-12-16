@@ -120,26 +120,21 @@ internal static class PerfMultiPubSubServer
     private static bool PublishMeasurement(IPubSocket server, byte[] payload,
         RunnerControlState control)
     {
+        if (PerfSocketIo.PublishMeasurement(server, Topic, payload, SendFlags.DontWait) > 0)
+            return true;
+
+        // Synchronous publish has no writable token. Keep the same stamp and
+        // let the public blocking terminal wait for subscriber capacity.
         while (!control.StopRequested)
         {
-            using Message message = Message.From(payload);
-            using Message? tail = PerfSocketIo.MeasurementPartCount == 2
-                ? Message.Allocate(0) : null;
-            var submit = server.TryPublish(Topic).Message(message);
-            if (tail != null)
-                submit = submit.Message(tail);
-            if (submit.Submit())
-                return true;
-
-            // Retry the same stamped record only after writable readiness.
-            using var poller = Zlink.CreatePoller();
-            poller.Add(server, PollEventFlags.PollOut, 0);
-            var events = new PollEvent[1];
-            while (!control.StopRequested)
+            try
             {
-                if (poller.Wait(events, TimeSpan.FromMilliseconds(200)) > 0
-                    && (events[0].Revents & PollEventFlags.PollOut) != 0)
-                    break;
+                return PerfSocketIo.PublishMeasurement(server, Topic, payload) > 0;
+            }
+            catch (ZlinkSubmitException ex) when (ex.Result == ZlinkSubmitException.ErrorCode.Backpressured
+                || IsWouldBlock(ex.NativeErrno))
+            {
+                // The socket send timeout allows STOP to interrupt a blocked publish.
             }
         }
         return false;
