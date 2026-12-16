@@ -419,11 +419,11 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
           post_serial;
         if (coordinator && !actor_execution_key.empty ()) {
             const auto current_turn = actor_queue_dispatch == actor_queue_dispatch_t::current_turn;
-            // Executor preparation may enter the node lane. Complete it before
-            // the transfer coordinator atomically retains or posts this packet.
+            // Retain the Actor queue before the transfer coordinator decides
+            // whether to retain or post the packet.
             const auto executor = current_turn
                                     ? detail::spot_serial_executor_t::actor_executor_ptr_t{}
-                                    : coordinator->prepare_actor_executor (actor_execution_key);
+                                    : coordinator->find_actor_executor (actor_execution_key);
             post_serial = [coordinator, executor, completion, current_turn] (
                             std::string name, runtime::serial_execution_queue_t::async_work_t work,
                             runtime::serial_work_options_t options) {

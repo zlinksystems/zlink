@@ -78,6 +78,7 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SubmissionEntrypointsSelectOwnedQueues
     auto spot_done = std::make_shared<std::promise<void>> ();
     auto actor_done = std::make_shared<std::promise<void>> ();
     auto timer_done = std::make_shared<std::promise<void>> ();
+    ASSERT_TRUE (fixture.spot->ensure_actor_queue ("actor"));
     ASSERT_TRUE (fixture.spot->execute_spot ("spot", mark (spot_done)));
     ASSERT_TRUE (fixture.spot->execute_actor ("actor", "actor", mark (actor_done)));
     ASSERT_TRUE (fixture.spot->execute_timer ("timer", "timer", mark (timer_done)));
@@ -100,13 +101,15 @@ TEST (ZLinkFrameworkSerialExecutorLayers, PerActorRunsDistinctActorsConcurrently
     auto gate = release.get_future ().share ();
     std::atomic<int> started{0};
     std::promise<void> both;
-    for (const auto *id : {"a", "b"})
+    for (const auto *id : {"a", "b"}) {
+        ASSERT_TRUE (fixture.spot->ensure_actor_queue (id));
         ASSERT_TRUE (fixture.spot->execute_actor (id, id, [&] (auto resume) {
             if (++started == 2)
                 both.set_value ();
             gate.wait ();
             resume ([] {});
         }));
+    }
     EXPECT_EQ (both.get_future ().wait_for (completion_timeout), std::future_status::ready);
 }
 
@@ -121,6 +124,8 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SpotWideSerializesActorsAndActorQueueI
     auto first_future = first_started.get_future ();
     auto second_future = second_started.get_future ();
     auto gate = release.get_future ().share ();
+    ASSERT_TRUE (fixture.spot->ensure_actor_queue ("a"));
+    ASSERT_TRUE (fixture.spot->ensure_actor_queue ("b"));
     ASSERT_TRUE (fixture.spot->execute_actor ("a", "first", [&] (auto resume) {
         first_started.set_value ();
         gate.wait ();
@@ -149,6 +154,7 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SameActorPreservesSubmissionOrderInBot
         auto gate = release.get_future ().share ();
         std::mutex mutex;
         std::vector<int> order;
+        ASSERT_TRUE (fixture.spot->ensure_actor_queue ("a"));
         ASSERT_TRUE (fixture.spot->execute_actor ("a", "first", [&] (auto resume) {
             first_started.set_value ();
             gate.wait ();

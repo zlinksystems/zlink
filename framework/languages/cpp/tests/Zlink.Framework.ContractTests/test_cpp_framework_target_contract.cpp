@@ -1126,18 +1126,17 @@ int main ()
       "CPP-DISP-006",
       "Spot lifecycle admission is not retained by the unified token through handler terminal");
 
-    /* CPP-EXEC-001 — actor queue lookup is a lifecycle-boundary update, not
-     * a node-mutex acquisition on every inbound Actor packet. The immutable
-     * snapshot keeps queue lifetime shared while creation and removal remain
-     * serialized by the node owner. */
+    /* CPP-EXEC-001 — the node lane owns the Actor queue registry.
+     * Delivery retains the selected executor through queue submission. */
     gate.require (
-      spot_runtime_surface.find ("actor_executor_snapshot") != std::string::npos
-        && spot_runtime_surface.find ("std::atomic_load_explicit") != std::string::npos
+      spot_runtime_surface.find ("std::shared_lock lock (_actor_executors_mutex)")
+          != std::string::npos
+        && spot_runtime_surface.find ("actor_executor_on_lane") != std::string::npos
+        && spot_runtime_surface.find ("_actor_executor_snapshot") == std::string::npos
         && spot_runtime_surface.find ("spot_serial_executor_t") != std::string::npos
         && actor_serial_executor.find ("class actor_serial_executor_t") != std::string::npos
         && spot_runtime_surface.find ("executor->execute_actor (") != std::string::npos,
-      "CPP-EXEC-001",
-      "Actor delivery still resolves its serial queue through the node map on every packet");
+      "CPP-EXEC-001", "Actor delivery must retain the executor selected by the node lane");
 
     /* CPP-COMP-001 — moving retry state crosses the error envelope as a typed
      * internal origin; exception wording never selects retry or error kind. */

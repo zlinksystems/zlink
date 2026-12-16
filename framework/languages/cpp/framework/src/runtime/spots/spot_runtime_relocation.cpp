@@ -175,10 +175,7 @@ deactivate_actor_location_async (std::weak_ptr<detail::spot_node_builder_state_t
         state->actor_cleanups.insert_or_assign (
           key, detail::spot_node_builder_state_t::actor_cleanup_t{
                  actor.object_generation (), framework_error_kind_t::unavailable});
-        state->actor_instances.erase (key);
-        detail::erase_actor_instance_index_unlocked (
-          *state, ::zlink::framework::detail::actor_ref_access_t::actor_type (actor),
-          actor.actor_id ().value ());
+        state->erase_actor_instance (key);
         (void) state->dispatched_request_replies.erase_if ([&] (const auto &request_key) {
             return request_key.starts_with (actor_request_dedup_prefix (key));
         });

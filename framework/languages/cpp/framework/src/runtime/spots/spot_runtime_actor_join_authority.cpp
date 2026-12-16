@@ -252,6 +252,10 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
     }
 
     auto &target = *plan.context;
+    const auto reconcile_failed_join = [&] {
+        _state->lane.run ([&] { _state->set_actor_instance (key, committed, actor); }).get ();
+        fail_target_commit (true);
+    };
     try {
         if (!defer_joined_callback && plan.admission.on_actor_joined) {
             const auto completed =
@@ -281,34 +285,16 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
         }
     }
     catch (const framework_exception_t &error) {
-        _state->lane
-          .run ([&] {
-              detail::record_actor_instance_index_unlocked (*_state, committed, actor.get ());
-              _state->actor_instances[actor_key (committed)] = actor;
-          })
-          .get ();
-        fail_target_commit (true);
+        reconcile_failed_join ();
         return detail::result_access_t::failure<actor_join_reply_t> (error);
     }
     catch (const std::exception &error) {
-        _state->lane
-          .run ([&] {
-              detail::record_actor_instance_index_unlocked (*_state, committed, actor.get ());
-              _state->actor_instances[actor_key (committed)] = actor;
-          })
-          .get ();
-        fail_target_commit (true);
+        reconcile_failed_join ();
         return result_t<actor_join_reply_t>::failure (framework_error_kind_t::internal_failure,
                                                       error.what ());
     }
     catch (...) {
-        _state->lane
-          .run ([&] {
-              detail::record_actor_instance_index_unlocked (*_state, committed, actor.get ());
-              _state->actor_instances[actor_key (committed)] = actor;
-          })
-          .get ();
-        fail_target_commit (true);
+        reconcile_failed_join ();
         return result_t<actor_join_reply_t>::failure (framework_error_kind_t::internal_failure,
                                                       "target joined callback failed");
     }
@@ -344,8 +330,7 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
             const auto coordinator = target.ensure_spot_serial_executor ();
             if (!coordinator || !coordinator->ensure_actor_queue (key))
                 return false;
-            detail::record_actor_instance_index_unlocked (*_state, committed, actor.get ());
-            _state->actor_instances[key] = std::move (actor);
+            _state->set_actor_instance (key, committed, std::move (actor));
             _state->actor_cleanups.erase (key);
             // Core installs the target Actor during the finalize transfer fence.
             decrement_actor_count_unlocked (target);

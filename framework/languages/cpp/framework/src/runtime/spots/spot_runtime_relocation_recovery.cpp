@@ -567,9 +567,7 @@ task_t<void> spot_node_runtime_t::abort_relocation_materialization_async (
                           }
                       }
                       erase_actor_route_unlocked (*self._state, key);
-                      self._state->actor_instances.erase (key);
-                      detail::erase_actor_instance_index_unlocked (*self._state, type->second,
-                                                                   target.key);
+                      self._state->erase_actor_instance (key);
                       self._state->actor_types_by_id.erase (type);
                       self._state->actor_cleanups.insert_or_assign (
                         key, spot_node_builder_state_t::actor_cleanup_t{target.object_generation,

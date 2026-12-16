@@ -139,6 +139,7 @@ task_t<result_t<bool>> spot_node_runtime_t::run_actor_turn (
         actor_t *actor = nullptr;
         std::shared_ptr<spot_context_state_t> context;
         actor_ref_t actor_ref;
+        spot_serial_executor_t::actor_executor_ptr_t actor_executor;
     };
     auto target = co_await state->lane.run_task (
       [state, actor_ref = std::move (actor_ref)] () mutable -> std::optional<actor_turn_target_t> {
@@ -166,9 +167,11 @@ task_t<result_t<bool>> spot_node_runtime_t::run_actor_turn (
           const auto context = state->spot_contexts_by_id.find (std::string (membership->second));
           if (context == state->spot_contexts_by_id.end () || !context->second._state)
               return std::nullopt;
+          const auto coordinator = context->second._state->spot_serial_executor;
           return actor_turn_target_t{instance->second,
                                      factory->second.as_actor (instance->second.get ()),
-                                     context->second._state, std::move (actor_ref)};
+                                     context->second._state, std::move (actor_ref),
+                                     coordinator ? coordinator->actor_executor (key) : nullptr};
       });
     if (!target || !target->actor || !target->context)
         co_return result_t<bool>::failure (framework_error_kind_t::not_found,
@@ -182,10 +185,11 @@ task_t<result_t<bool>> spot_node_runtime_t::run_actor_turn (
         co_return result_t<bool>::failure (framework_error_kind_t::not_found,
                                            "Actor handler-turn executor is unavailable");
     const auto key = actor_key (target->actor_ref);
+    const auto actor_executor = std::move (target->actor_executor);
     auto outcome = std::make_shared<std::optional<result_t<bool>>> ();
     auto completion = std::make_shared<task_completion_source_t<void>> ();
     const auto submitted = executor->execute_actor_lifecycle (
-      executor->prepare_actor_executor (key), "actor-handler-turn",
+      actor_executor, "actor-handler-turn",
       [target = std::move (*target), work = std::move (work), cancellation, outcome, completion,
        key] (auto complete) mutable {
           callback_context_scope_t callback_scope (target.context.get ());

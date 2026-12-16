@@ -870,6 +870,8 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
             plan.dispatch_on_spot_serial = entry_id == _state->spot_ids_by_name.end ()
                                            || entry_id->second != plan.current_spot_id;
         }
+        if (const auto coordinator = plan.context_state->ensure_spot_serial_executor ())
+            (void) coordinator->ensure_actor_queue (key);
         if (plan.context_state->execution_mode == user_spot_execution_mode_t::per_actor) {
             plan.dispatch_on_spot_serial = false;
         }
@@ -933,8 +935,6 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
               const auto found_instance = _state->actor_instances.find (key);
               if (found_instance != _state->actor_instances.end () && found_instance->second) {
                   plan.actor_instance = found_instance->second;
-                  detail::record_actor_instance_index_unlocked (*_state, actor_ref,
-                                                                plan.actor_instance.get ());
                   if (plan.found_location) {
                       plan.dispatch = project_actor_dispatch_state (plan.found_location);
                   }
@@ -979,21 +979,17 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
             co_return result_t<std::optional<zlink::message_t>>::failure (
               framework_error_kind_t::not_found, "actor factory returned null");
         }
-        actor_instance =
-          _state->lane
-            .run ([&] {
-                auto &slot = _state->actor_instances[key];
-                if (!slot) {
-                    if (_state->actor_disposed (key)) {
-                        _state->actor_instances.erase (key);
-                        return std::shared_ptr<void>{};
-                    }
-                    slot = std::move (created_instance);
-                }
-                detail::record_actor_instance_index_unlocked (*_state, actor_ref, slot.get ());
-                return slot;
-            })
-            .get ();
+        actor_instance = _state->lane
+                           .run ([&] {
+                               const auto slot = _state->actor_instances.find (key);
+                               if (slot != _state->actor_instances.end () && slot->second)
+                                   return slot->second;
+                               if (_state->actor_disposed (key))
+                                   return std::shared_ptr<void>{};
+                               _state->set_actor_instance (key, actor_ref, created_instance);
+                               return created_instance;
+                           })
+                           .get ();
         if (!actor_instance) {
             co_return result_t<std::optional<zlink::message_t>>::failure (
               framework_error_kind_t::not_found, "actor has been destroyed");

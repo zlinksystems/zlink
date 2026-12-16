@@ -166,10 +166,10 @@ void drain_spot_node_executors (spot_node_builder_state_t &node,
             auto &context_plan = result.contexts.back ();
             if (state->spot_serial_executor) {
                 context_plan.retained_queues = state->spot_serial_executor->timer_queues ();
-                const auto actors = state->spot_serial_executor->actor_executor_snapshot ();
-                for (const auto &[_, actor] : *actors)
-                    if (actor && actor->queue ())
-                        context_plan.retained_queues.push_back (actor->queue ());
+                auto actors = state->spot_serial_executor->actor_queues ();
+                context_plan.retained_queues.insert (context_plan.retained_queues.end (),
+                                                     std::make_move_iterator (actors.begin ()),
+                                                     std::make_move_iterator (actors.end ()));
             }
         }
         result.cancellation = node.worker_cancellation;
@@ -940,12 +940,22 @@ bool spot_serial_executor_t::execute_spot (std::string name,
 }
 
 spot_serial_executor_t::actor_executor_ptr_t
-spot_serial_executor_t::find_actor_executor (const std::string &actor_id) const
+spot_serial_executor_t::actor_executor (const std::string &actor_id)
 {
     if (!_state_lane || _state_lane->is_on_lane ())
-        return find_actor_executor_on_lane (actor_id);
-    return _state_lane->run ([this, &actor_id] { return find_actor_executor_on_lane (actor_id); })
-      .get ();
+        return actor_executor_on_lane (actor_id);
+    if (auto executor = find_actor_executor (actor_id))
+        return executor;
+    return _state_lane->run_sync_result (
+      [this, &actor_id] { return actor_executor_on_lane (actor_id); });
+}
+
+spot_serial_executor_t::actor_executor_ptr_t
+spot_serial_executor_t::find_actor_executor (const std::string &actor_id) const
+{
+    const std::shared_lock lock (_actor_executors_mutex);
+    const auto found = _actor_executors.find (actor_id);
+    return found == _actor_executors.end () ? actor_executor_ptr_t{} : found->second;
 }
 
 void spot_serial_executor_t::erase_actor_queue (const std::string &actor_id)
@@ -955,6 +965,16 @@ void spot_serial_executor_t::erase_actor_queue (const std::string &actor_id)
         return;
     }
     _state_lane->run ([this, &actor_id] { erase_actor_queue_on_lane (actor_id); }).get ();
+}
+
+void spot_serial_executor_t::erase_actor_queue_on_lane (const std::string &actor_id)
+{
+    assert_on_lane ();
+    decltype (_actor_executors)::node_type removed;
+    {
+        const std::unique_lock lock (_actor_executors_mutex);
+        removed = _actor_executors.extract (actor_id);
+    }
 }
 
 void spot_serial_executor_t::replace_actor_queue (std::string actor_id, queue_ptr_t queue)
@@ -988,7 +1008,7 @@ bool spot_serial_executor_t::execute_actor (const std::string &actor_id,
                                             bool current_turn,
                                             std::function<void ()> rejected)
 {
-    const auto executor = current_turn ? actor_executor_ptr_t{} : prepare_actor_executor (actor_id);
+    const auto executor = current_turn ? actor_executor_ptr_t{} : find_actor_executor (actor_id);
     return execute_actor (executor, std::move (name), std::move (work), std::move (options),
                           current_turn, std::move (rejected));
 }
@@ -1085,7 +1105,7 @@ spot_serial_executor_t::execute_actor_cancellable (const std::string &actor_id,
                                                    std::function<void ()> cancel,
                                                    runtime::serial_work_options_t options)
 {
-    auto executor = prepare_actor_executor (actor_id);
+    const auto executor = find_actor_executor (actor_id);
     if (!executor)
         return result_t<actor_queue_submission_t>::failure (framework_error_kind_t::shutting_down,
                                                             "Actor handoff queue is unavailable");
@@ -1178,40 +1198,38 @@ spot_serial_executor_t::actor_executor_ptr_t
 spot_serial_executor_t::actor_executor_on_lane (const std::string &actor_id)
 {
     assert_on_lane ();
-    auto &executor = _actor_executors[actor_id];
-    if (!executor && _worker_executor) {
-        executor =
-          std::make_shared<actor_executor_t> (_worker_executor, queue_ptr_t{}, _spot_queue);
-        executor->queue ()->set_application_start_policy (
-          preparation_policy (std::atomic_load (&_preparation)));
-        if (_execution_admission)
-            executor->queue ()->set_execution_policy (_execution_admission);
-        publish_actor_executor_snapshot ();
-    }
-    return executor;
+    if (auto executor = find_actor_executor (actor_id))
+        return executor;
+    return _worker_executor ? replace_actor_queue_on_lane (actor_id, {}) : nullptr;
+}
+
+std::vector<spot_serial_executor_t::queue_ptr_t> spot_serial_executor_t::actor_queues () const
+{
+    const std::shared_lock lock (_actor_executors_mutex);
+    std::vector<queue_ptr_t> queues;
+    queues.reserve (_actor_executors.size ());
+    for (const auto &[_, executor] : _actor_executors)
+        queues.push_back (executor->queue ());
+    return queues;
 }
 
 spot_serial_executor_t::actor_executor_ptr_t
-spot_serial_executor_t::find_actor_executor_snapshot (const std::string &actor_id) const noexcept
-{
-    const auto snapshot = actor_executor_snapshot ();
-    if (!snapshot)
-        return {};
-    const auto found = snapshot->find (actor_id);
-    return found == snapshot->end () ? actor_executor_ptr_t{} : found->second;
-}
-
-void spot_serial_executor_t::replace_actor_queue_on_lane (std::string actor_id, queue_ptr_t queue)
+spot_serial_executor_t::replace_actor_queue_on_lane (std::string actor_id, queue_ptr_t queue)
 {
     assert_on_lane ();
-    _actor_executors.insert_or_assign (
-      actor_id,
-      std::make_shared<actor_executor_t> (_worker_executor, std::move (queue), _spot_queue));
+    auto executor =
+      std::make_shared<actor_executor_t> (_worker_executor, std::move (queue), _spot_queue);
     if (_execution_admission)
-        _actor_executors.at (actor_id)->queue ()->set_execution_policy (_execution_admission);
-    _actor_executors.at (actor_id)->queue ()->set_application_start_policy (
+        executor->queue ()->set_execution_policy (_execution_admission);
+    executor->queue ()->set_application_start_policy (
       preparation_policy (std::atomic_load (&_preparation)));
-    publish_actor_executor_snapshot ();
+    actor_executor_ptr_t previous;
+    {
+        const std::unique_lock lock (_actor_executors_mutex);
+        auto &slot = _actor_executors[std::move (actor_id)];
+        previous = std::exchange (slot, executor);
+    }
+    return executor;
 }
 
 spot_serial_executor_t::queue_ptr_t
@@ -1247,16 +1265,18 @@ std::vector<spot_serial_executor_t::queue_ptr_t> spot_serial_executor_t::close_o
     assert_on_lane ();
     std::vector<queue_ptr_t> queues;
     queues.reserve (1 + _actor_executors.size () + _timer_queues.size ());
+    decltype (_actor_executors) actors;
+    {
+        const std::unique_lock lock (_actor_executors_mutex);
+        actors.swap (_actor_executors);
+    }
     if (_spot_queue)
         queues.push_back (_spot_queue);
-    for (const auto &[_, executor] : _actor_executors)
-        if (executor)
-            queues.push_back (executor->queue ());
+    for (const auto &[_, executor] : actors)
+        queues.push_back (executor->queue ());
     for (const auto &[_, queue] : _timer_queues)
         queues.push_back (queue);
-    _actor_executors.clear ();
     _timer_queues.clear ();
-    publish_actor_executor_snapshot ();
     return queues;
 }
 
@@ -1659,6 +1679,35 @@ task_t<void> spot_node_runtime_t::track_reserved_actor (actor_ref_t actor)
     });
 }
 
+void spot_node_builder_state_t::set_actor_instance (const std::string &key,
+                                                    const actor_ref_t &actor,
+                                                    std::shared_ptr<void> instance)
+{
+    assert (lane.is_on_lane ());
+    assert (instance);
+
+    // A re-registered Actor never leaves an older address in the index.
+    erase_actor_instance (key);
+    auto type = std::string (actor_ref_access_t::actor_type (actor));
+    auto id = std::string (actor.actor_id ().value ());
+    // Internal Actor packets may carry only the id. Publish the type with the
+    // instance so the first bind can resolve before the Store snapshot arrives.
+    actor_types_by_id.insert_or_assign (id, type);
+    actor_instance_index.insert_or_assign (instance.get (),
+                                           std::pair{std::move (type), std::move (id)});
+    actor_instances.emplace (key, std::move (instance));
+}
+
+void spot_node_builder_state_t::erase_actor_instance (const std::string &key)
+{
+    assert (lane.is_on_lane ());
+    const auto slot = actor_instances.find (key);
+    if (slot == actor_instances.end ())
+        return;
+    actor_instance_index.erase (slot->second.get ());
+    actor_instances.erase (slot);
+}
+
 std::shared_ptr<void> spot_node_runtime_t::install_actor_instance (const actor_ref_t &actor_ref,
                                                                    const std::string &key,
                                                                    std::shared_ptr<void> instance,
@@ -1673,14 +1722,12 @@ std::shared_ptr<void> spot_node_runtime_t::install_actor_instance (const actor_r
                       && generation->second != actor_ref.object_generation ()))
                   return std::shared_ptr<void>{};
           }
-          auto &slot = _state->actor_instances[key];
-          if (!slot) {
-              /* A concurrent creator that won the race keeps its instance; the
-                 * loser's copy is released when this frame ends. */
-              slot = std::move (instance);
-          }
-          detail::record_actor_instance_index_unlocked (*_state, actor_ref, slot.get ());
-          return slot;
+          const auto slot = _state->actor_instances.find (key);
+          // A concurrent creator that won the race keeps its instance.
+          if (slot != _state->actor_instances.end () && slot->second)
+              return slot->second;
+          _state->set_actor_instance (key, actor_ref, instance);
+          return instance;
       })
       .get ();
 }

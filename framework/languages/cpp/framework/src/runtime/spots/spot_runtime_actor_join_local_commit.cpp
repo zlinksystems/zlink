@@ -423,6 +423,9 @@ task_t<void> spot_node_runtime_t::replay_actor_handoff_batch (actor_ref_t actor_
             const auto context = find_context_core (*location);
             if (context && context->_state->spot_instance) {
                 context_state = context->_state;
+                if (const auto coordinator = context_state->ensure_spot_serial_executor ();
+                    coordinator && !reuse_active_actor_queue)
+                    (void) coordinator->ensure_actor_queue (key);
                 actor_instance = actor->second;
                 actor_type = factory->second.actor_type;
             }

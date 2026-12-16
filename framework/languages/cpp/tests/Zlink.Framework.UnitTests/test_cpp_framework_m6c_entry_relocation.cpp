@@ -470,6 +470,7 @@ void test_return_actor_relocation_replaces_departed_spot_instance (test_context_
       zlink::framework::spot_route_t{zlink::framework::node_rid_t::from_string ("node-b"),
                                      zlink::framework::spot_id_t ("spot-b"), "entry"},
       1);
+    const auto replaced = state->actor_instances.at (key);
     auto route_only_source = returning_source;
     route_only_source.authority_owner_generation = 5;
     auto route_only_frozen = returning_frozen;
@@ -492,9 +493,18 @@ void test_return_actor_relocation_replaces_departed_spot_instance (test_context_
     // cache. With no instance, route, authority, or cleanup left, the exact-
     // generation actor_spot_ids entry is an orphan and cannot veto the next
     // Store-validated return.
-    zlink::framework::detail::erase_actor_instance_index_unlocked (
-      *state, "entry-relocation-test-actor", "returning-entry-actor");
-    state->actor_instances.erase (key);
+    state->lane
+      .run ([&] {
+          const auto current = state->actor_instances.at (key);
+          test.require (!state->actor_instance_index.contains (old_instance.get ())
+                          && !state->actor_instance_index.contains (replaced.get ())
+                          && state->actor_instance_index.contains (current.get ()),
+                        "relocation must index only the current Actor instance");
+          state->erase_actor_instance (key);
+          test.require (!state->actor_instance_index.contains (current.get ()),
+                        "retiring the Actor must remove its indexed address");
+      })
+      .get ();
     state->actor_authority_fences.erase (key);
     state->actor_routes.erase (key);
     state->pending_remote_source_cleanups.clear ();

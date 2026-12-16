@@ -416,6 +416,8 @@ bool verify_serial_executor_submission_paths_select_queues ()
         observed.fetch_or (bit, std::memory_order_release);
     };
 
+    if (!fixture.serial.ensure_actor_queue ("actor-a"))
+        return false;
     const auto spot = fixture.serial.execute_spot ("submission-spot", [&] { mark (1U); });
     const auto actor =
       fixture.serial.execute_actor ("actor-a", "submission-actor", [&] (auto complete) {
@@ -449,6 +451,9 @@ bool verify_per_actor_two_actors_overlap ()
     serial_executor_test_fixture_t fixture (serial_lane_policy_t::per_actor_spot ());
     serial_test_blocker_t actor_a;
     serial_test_blocker_t actor_b;
+    if (!fixture.serial.ensure_actor_queue ("actor-a")
+        || !fixture.serial.ensure_actor_queue ("actor-b"))
+        return false;
     const auto accepted_a = fixture.serial.execute_actor ("actor-a", "overlap-a", actor_a.work ());
     const auto accepted_b = fixture.serial.execute_actor ("actor-b", "overlap-b", actor_b.work ());
     const auto overlapped = actor_a.wait_for_entry () && actor_b.wait_for_entry ();
@@ -471,6 +476,9 @@ bool verify_spot_wide_two_actors_are_serial ()
         actor_a.release ();
         fixture.drain ();
     });
+    if (!fixture.serial.ensure_actor_queue ("actor-a")
+        || !fixture.serial.ensure_actor_queue ("actor-b"))
+        return false;
     const auto accepted_a = fixture.serial.execute_actor ("actor-a", "wide-a", actor_a.work ());
     if (!accepted_a || !actor_a.wait_for_entry ())
         return false;
@@ -511,6 +519,8 @@ bool verify_same_actor_fifo_in_both_modes ()
             fixture.drain ();
         });
 
+        if (!fixture.serial.ensure_actor_queue ("actor-a"))
+            return false;
         const auto accepted_first = fixture.serial.execute_actor (
           "actor-a", "fifo-first", first.work ([&] { record ("first:start"); }));
         if (!accepted_first || !first.wait_for_entry ())
@@ -599,6 +609,8 @@ bool verify_actor_mailbox_backlog_is_accepted_in_both_modes ()
           *fixture.worker, actor_options, serial_execution_queue_t::error_handler_t{},
           serial_lane_policy_t::actor_delivery ());
         fixture.serial.replace_actor_queue ("actor-full", full_actor_queue);
+        if (!fixture.serial.ensure_actor_queue ("actor-open"))
+            return false;
 
         serial_test_signal_t same_ran;
         serial_test_signal_t other_ran;
