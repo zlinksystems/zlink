@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.*;
@@ -55,8 +56,7 @@ final class ZLinkInstanceSpotStaleCacheTest {
     }
 
     private PerCallAllocation.AllocationComparison measureSuccess() throws Exception {
-        return followAuthority(
-                "Ready", null, systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.OFF);
+        return followAuthority("Ready", null, ZLinkMessageFlowLogMode.OFF);
     }
 
     @ParameterizedTest
@@ -124,9 +124,7 @@ final class ZLinkInstanceSpotStaleCacheTest {
 
     @SuppressWarnings("unchecked")
     PerCallAllocation.AllocationComparison followAuthority(
-            String state,
-            Boolean requestFailure,
-            systems.zlink.framework.configuration.ZLinkMessageFlowLogMode allocationLevel)
+            String state, Boolean requestFailure, ZLinkMessageFlowLogMode allocationLevel)
             throws Exception {
         boolean missing = !state.equals("Ready");
         boolean creating = state.equals("Creating");
@@ -186,9 +184,7 @@ final class ZLinkInstanceSpotStaleCacheTest {
         var options = new DefaultZLinkFrameworkOptions();
         if (allocationLevel != null) options.configureDispatch().messageFlow(allocationLevel);
         if (requestFailure != null)
-            options.configureDispatch()
-                    .messageFlow(
-                            systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.NORMAL);
+            options.configureDispatch().messageFlow(ZLinkMessageFlowLogMode.NORMAL);
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         options.addRouteMesh(MESH).listen("inproc://cache-" + UUID.randomUUID()).objects().server();
         var submissions = new AtomicInteger();
@@ -346,48 +342,30 @@ final class ZLinkInstanceSpotStaleCacheTest {
             var ready = resolver.resolve(SPOT).toCompletableFuture().join().orElseThrow();
             assertEquals("old", ready.ownerId());
             if (allocationLevel != null) {
-                var mode =
-                        new AtomicReference<>(
-                                systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.OFF);
-                var cost =
-                        PerCallAllocation.minAlternatingWindow(
-                                () -> {
-                                    var next =
-                                            mode.getAndSet(
-                                                    mode.get()
-                                                                    == systems.zlink.framework
-                                                                            .configuration
-                                                                            .ZLinkMessageFlowLogMode
-                                                                            .OFF
-                                                            ? systems.zlink.framework.configuration
-                                                                    .ZLinkMessageFlowLogMode.ERRORS
-                                                            : systems.zlink.framework.configuration
-                                                                    .ZLinkMessageFlowLogMode.OFF);
-                                    runtime.setMessageFlowModeAsync(next).join();
-                                    return ZLinkSpotRuntimeTestAccess.requestInstanceSpot(
-                                                    runtime,
-                                                    SPOT,
-                                                    TYPE,
-                                                    MESH,
-                                                    payload,
-                                                    Optional.of("Probe"),
-                                                    "application/json",
-                                                    Map.of(),
-                                                    WAIT,
-                                                    ready,
-                                                    resolver,
-                                                    null)
-                                            .toCompletableFuture()
-                                            .join();
-                                },
-                                1000,
-                                2000);
-                System.out.printf(
-                        "instance-request success baseline=%d measured=%d added=%d%n",
-                        cost.baselineBytes(),
-                        cost.measuredBytes(),
-                        cost.measuredBytes() - cost.baselineBytes());
-                return cost;
+                return PerCallAllocation.minAlternatingWindow(
+                        measured ->
+                                runtime.setMessageFlowModeAsync(
+                                                measured
+                                                        ? ZLinkMessageFlowLogMode.ERRORS
+                                                        : ZLinkMessageFlowLogMode.OFF)
+                                        .join(),
+                        () ->
+                                ZLinkSpotRuntimeTestAccess.requestInstanceSpot(
+                                        runtime,
+                                        SPOT,
+                                        TYPE,
+                                        MESH,
+                                        payload,
+                                        Optional.of("Probe"),
+                                        "application/json",
+                                        Map.of(),
+                                        WAIT,
+                                        ready,
+                                        resolver,
+                                        null),
+                        stage -> stage.toCompletableFuture().join(),
+                        1000,
+                        2000);
             }
             if (requestFailure != null) {
                 CompletionStage<?> failed;
