@@ -157,12 +157,7 @@ final class PerfMultiRoutedSendCoordinator {
     }
 
     private static int pollWaitMillis(long deadline) {
-        long remainingNanos = deadline - System.nanoTime();
-        if (remainingNanos <= 0L) {
-            return 0;
-        }
-        return (int) Math.min(PerfMultiPacing.MAX_WAIT_MS,
-            Math.max(1L, remainingNanos / PerfMultiPacing.NS_PER_MS));
+        return PerfMultiPacing.pollWaitMillis(deadline, PerfMultiPacing.MAX_WAIT_MS);
     }
 
     @FunctionalInterface

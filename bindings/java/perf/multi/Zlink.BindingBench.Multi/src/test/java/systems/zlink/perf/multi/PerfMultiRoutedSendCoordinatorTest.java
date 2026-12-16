@@ -77,7 +77,7 @@ class PerfMultiRoutedSendCoordinatorTest {
                 }
                 received[0]++;
                 return true;
-            }, replies);
+            }, replies, false);
 
             var failure = assertThrows(IllegalStateException.class,
                 () -> PerfMultiRoutedSendCoordinator.run(1, Long.MAX_VALUE, pollSet,
@@ -90,6 +90,24 @@ class PerfMultiRoutedSendCoordinatorTest {
                     }, Duration.ofSeconds(1), "test paced receive turn", schedule));
             assertSame(turnFinished, failure);
             assertEquals(128, received[0]);
+        }
+    }
+
+    @Test
+    void dealerEchoCannotCarryARoutingId() {
+        var config = PerfUtil.parseMultiArgs(new String[]{
+            "--multi-client", "DEALER_ROUTER_SENDSEND", "tcp", "64"
+        });
+        var metrics = new PerfUtil.Metrics(config);
+        var replies = new PerfMultiRoutedReplyMetrics(metrics, 64, Long.MAX_VALUE, 1);
+        try (Message payload = PerfUtil.payloadTemplate(64);
+             Message tail = PerfUtil.measurementPartCount() == 2 ? PerfUtil.measurementTail() : null;
+             Received reply = new Received(RoutingId.from("unexpected"), tail == null
+                 ? new Message[]{payload} : new Message[]{payload, tail})) {
+            AtomicInteger attempts = new AtomicInteger();
+            var drainer = PerfMultiRoutedClient.replyDrainer(reply,
+                (index, envelope) -> attempts.getAndIncrement() == 0, replies, false);
+            assertThrows(IllegalStateException.class, () -> drainer.drain(0, false, null));
         }
     }
 

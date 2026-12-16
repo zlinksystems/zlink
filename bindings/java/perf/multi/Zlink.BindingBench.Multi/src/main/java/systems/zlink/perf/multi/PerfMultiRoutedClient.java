@@ -9,6 +9,7 @@ import systems.zlink.contracts.eventing.PollEventFlags;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.messaging.SendSubmission;
+import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.Socket;
 import systems.zlink.perf.PerfSocketPollSet;
 import systems.zlink.perf.PerfUtil;
@@ -37,6 +38,7 @@ final class PerfMultiRoutedClient {
             drainTimeout = durationDrain;
         }
 
+        boolean router = sockets.getFirst() instanceof RouterSocket;
         try (Received reply = new Received();
              PerfSocketPollSet pollSet = PerfSocketPollSet.fromSockets(
                  List.copyOf(sockets), PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION)) {
@@ -45,7 +47,7 @@ final class PerfMultiRoutedClient {
                 TimeUnit.SECONDS.toNanos(latencySeconds));
             var active = PerfMultiRoutedSendCoordinator.run(socketCount, activeEnd, pollSet,
                 index -> send(index, size, buffers[index], multipart, PerfUtil.PHASE_ACTIVE, sender),
-                replyDrainer(reply, receiver, replies),
+                replyDrainer(reply, receiver, replies, router),
                 drainTimeout, label, null);
 
             long activeReceived = metrics.eventCount();
@@ -57,7 +59,7 @@ final class PerfMultiRoutedClient {
             long pacedEnd = replies.startPaced(schedule.epoch());
             var paced = PerfMultiRoutedSendCoordinator.run(socketCount, pacedEnd, pollSet,
                 index -> send(index, size, buffers[index], multipart, PerfUtil.PHASE_LATENCY, sender),
-                replyDrainer(reply, receiver, replies),
+                replyDrainer(reply, receiver, replies, router),
                 drainTimeout, label + " paced", schedule);
 
             PerfMultiPacing.printDiagnostics(config, active.admittedCount(), schedule.rate(),
@@ -77,12 +79,16 @@ final class PerfMultiRoutedClient {
     }
 
     static PerfMultiRoutedSendCoordinator.ReplyDrainer replyDrainer(
-            Received reply, Receiver receiver, PerfMultiRoutedReplyMetrics replies) {
+            Received reply, Receiver receiver, PerfMultiRoutedReplyMetrics replies, boolean router) {
         return (index, draining, onReply) -> {
             int matched = 0;
             while (receiver.receive(index, reply)) {
-                long receivedAt = System.nanoTime();
-                if (replies.recordReply(PerfUtil.measurementPayload(reply.parts()), receivedAt)) {
+                Message payload = PerfUtil.measurementPayload(reply.parts());
+                if (payload == null || (router ? reply.replyToken().isPresent()
+                        : reply.getRoutingId().isPresent())) {
+                    throw new IllegalStateException("invalid echo metadata");
+                }
+                if (replies.recordReply(payload, System.nanoTime())) {
                     matched++;
                 }
                 if (onReply != null) {

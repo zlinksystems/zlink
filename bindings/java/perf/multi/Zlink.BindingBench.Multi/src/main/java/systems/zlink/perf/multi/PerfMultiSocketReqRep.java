@@ -95,7 +95,7 @@ final class PerfMultiSocketReqRep {
                     if (drainEnd == 0) {
                         drainEnd = System.nanoTime() + Duration.ofSeconds(10).toNanos();
                     }
-                    wait = Math.min(wait, remainingTimeoutMs(drainEnd));
+                    wait = PerfMultiPacing.pollWaitMillis(drainEnd, AUX_POLL_WAIT_MS);
                     if (wait == 0) {
                         throw new IllegalStateException("reqrep_server_drain_timeout");
                     }
@@ -110,19 +110,16 @@ final class PerfMultiSocketReqRep {
                 }
                 if (poller.readyHasEventAt(0, PollEventFlags.POLLIN)) {
                     while (!stopRequested.get() && server.recv(received, RecvFlags.DONT_WAIT)) {
+                        RoutingId route = received.getRoutingId().orElseThrow();
                         if (received.replyToken().isEmpty()
                             || !PerfUtil.measurementPartsValid(received.parts())) {
-                            received.close();
-                            continue;
+                            throw new IllegalStateException("invalid reqrep request metadata");
                         }
-                        RoutingId route = pending.isEmpty()
-                            ? null : received.getRoutingId().orElseThrow();
-                        if ((route == null || !byRoute.containsKey(route))
-                            && tryReply(received, stopRequested)) {
+                        if (!byRoute.containsKey(route) && tryReply(received, stopRequested)) {
                             received.close();
                         } else {
                             pending.addLast(received);
-                            byRoute.merge(received.getRoutingId().orElseThrow(), 1, Integer::sum);
+                            byRoute.merge(route, 1, Integer::sum);
                             received = new Received();
                         }
                     }
@@ -346,13 +343,14 @@ final class PerfMultiSocketReqRep {
                         long due = paced ? schedule.dueAt(admissions.accepted.get()) : now;
                         completionPoller.poll(due > now
                             ? PerfMultiPacing.waitMillis(now, Math.min(due, end))
-                            : Math.min(50, remainingTimeoutMs(end)));
+                            : PerfMultiPacing.pollWaitMillis(end, PerfMultiPacing.MAX_WAIT_MS));
                     }
                 }
                 long drainEnd = System.nanoTime() + drainNs;
                 while ((outstanding.get() > 0 || pendingAdmissions.get() > 0)
                        && failure.get() == null && System.nanoTime() < drainEnd) {
-                    completionPoller.poll(Math.min(50, remainingTimeoutMs(drainEnd)));
+                    completionPoller.poll(PerfMultiPacing.pollWaitMillis(
+                        drainEnd, PerfMultiPacing.MAX_WAIT_MS));
                 }
                 if (outstanding.get() != 0 || pendingAdmissions.get() != 0
                     || failure.get() != null) {
@@ -693,14 +691,5 @@ final class PerfMultiSocketReqRep {
             return 200;
         }
         return Math.max(1, Integer.parseInt(configured));
-    }
-
-    private static int remainingTimeoutMs(long deadline) {
-        long remainingNs = deadline - System.nanoTime();
-        if (remainingNs <= 0L) {
-            return 0;
-        }
-        return (int) Math.min(Integer.MAX_VALUE,
-            (remainingNs + NS_PER_MS - 1) / NS_PER_MS);
     }
 }
