@@ -402,27 +402,20 @@ def _grouped_option_text(patterns, value_for_pattern):
 
 
 
-def _effective_role_io_threads(args, role):
-    role_arg = args.server_io_threads if role == "server" else args.client_io_threads
-    role_env = (
-        "PERF_MULTI_SERVER_IO_THREADS"
-        if role == "server"
-        else "PERF_MULTI_CLIENT_IO_THREADS"
-    )
-    if role_arg:
-        return role_arg
-    if args.io_threads:
-        return args.io_threads
-    if os.environ.get(role_env):
-        return os.environ[role_env]
-    if os.environ.get("PERF_IO_THREADS"):
-        return f"{os.environ['PERF_IO_THREADS']} (from PERF_IO_THREADS)"
-    default_io_threads = os.environ.get("PERF_MULTI_DEFAULT_IO_THREADS") or os.environ.get(
-        "PERF_DEFAULT_IO_THREADS"
-    )
-    if default_io_threads:
-        return f"{default_io_threads} (python default)"
-    return f"{PYTHON_MULTI_DEFAULT_IO_THREADS} (python default)"
+def _effective_role_io_threads(args, role, pattern):
+    def setting(key):
+        return os.getenv(f"PERF_MULTI_{key}") or os.getenv(f"PERF_{key}")
+
+    key = role.upper() + "_IO_THREADS"
+    value = getattr(args, role + "_io_threads") or args.io_threads or setting(key)
+    default = PYTHON_MULTI_DEFAULT_IO_THREADS
+    if pattern == "STREAM":
+        value = value or setting("STREAM_" + key)
+    else:
+        default = _uint(setting("DEFAULT_IO_THREADS") or "") or default
+    value = value or os.getenv("PERF_IO_THREADS")
+    parsed = _uint(str(value)) if value else None
+    return str(max(1, default if parsed is None else parsed))
 
 
 def _selected_configs(patterns, transports, requested_msg_sizes):
@@ -436,47 +429,15 @@ def _selected_configs(patterns, transports, requested_msg_sizes):
     return configs
 
 
-def _default_clients(patterns):
-    if patterns and all(pattern == "STREAM" for pattern in patterns):
-        return os.environ.get("PERF_MULTI_DEFAULT_STREAM_CLIENTS") or os.environ.get(
-            "PERF_STREAM_DEFAULT_CLIENTS", "100"
-        )
-    return "policy-default"
-
-
-def _options_clients_display(patterns, cli_value):
-    if cli_value is not None:
-        return cli_value
-    env_value = os.environ.get("PERF_MULTI_CLIENTS") or os.environ.get("PERF_CLIENTS")
-    if env_value:
-        return env_value
-    default_clients = os.environ.get("PERF_MULTI_DEFAULT_CLIENTS") or os.environ.get(
-        "PERF_DEFAULT_CLIENTS", "100"
-    )
-    default_stream_clients = os.environ.get("PERF_MULTI_DEFAULT_STREAM_CLIENTS") or os.environ.get(
-        "PERF_STREAM_DEFAULT_CLIENTS", "100"
-    )
-    if patterns and all(pattern == "STREAM" for pattern in patterns):
-        return default_stream_clients
-    # C resolve_clients_meta (bindings/c/perf/run_comparison.py:3830-3844)
-    # reports the plain general default when the selection is not entirely
-    # STREAM; it never annotates the row with a stream sub-value.
-    return default_clients
-
-
-def _clients_for_pattern(pattern, cli_value):
-    if cli_value is not None:
-        return cli_value
-    env_value = os.environ.get("PERF_MULTI_CLIENTS") or os.environ.get("PERF_CLIENTS")
-    if env_value:
-        return env_value
-    if pattern == "STREAM":
-        return os.environ.get("PERF_MULTI_DEFAULT_STREAM_CLIENTS") or os.environ.get(
-            "PERF_STREAM_DEFAULT_CLIENTS", "100"
-        )
-    return os.environ.get("PERF_MULTI_DEFAULT_CLIENTS") or os.environ.get(
-        "PERF_DEFAULT_CLIENTS", "100"
-    )
+def _clients_for_pattern(pattern, cli_value, transport=None):
+    explicit = cli_value or os.getenv("PERF_MULTI_CLIENTS") or os.getenv("PERF_CLIENTS")
+    if explicit:
+        return explicit
+    if pattern == "STREAM" and transport in ("tls", "ws", "wss"):
+        cap = _uint(os.getenv("PERF_STREAM_NON_TCP_CLIENTS_MAX", "10000"))
+        if cap is not None:
+            return str(max(1, min(100, cap)))
+    return "100"
 
 
 def _connect_concurrency_for_clients(clients):
@@ -911,8 +872,10 @@ def _run_pattern(args, env, pattern, transport, msg_size, clients):
         raise SystemExit(f"unsupported pattern: {pattern}")
 
     server_env = dict(env)
+    server_env["PERF_MULTI_SERVER_IO_THREADS"] = _effective_role_io_threads(args, "server", pattern)
     server_env["PERF_MULTI_COMPONENT"] = "server"
     client_env = dict(env)
+    client_env["PERF_MULTI_CLIENT_IO_THREADS"] = _effective_role_io_threads(args, "client", pattern)
     client_env["PERF_MULTI_COMPONENT"] = "client"
 
     server = subprocess.Popen(
@@ -993,12 +956,6 @@ def _run_pattern(args, env, pattern, transport, msg_size, clients):
             # Python runner parser. Server teardown remains owned by the
             # runner's control channel after the client exits.
             stream_client_bin = Path(env["PERF_STREAM_CLIENT_BIN"])
-            stream_clients = clients
-            non_tcp_max = os.environ.get("PERF_STREAM_NON_TCP_CLIENTS_MAX") or os.environ.get(
-                "PERF_MULTI_STREAM_NON_TCP_CLIENTS_MAX", "10000"
-            )
-            if transport != "tcp" and _uint(stream_clients) is not None and _uint(non_tcp_max) is not None:
-                stream_clients = str(min(_uint(stream_clients), _uint(non_tcp_max)))
             client_cmd = [
                 str(stream_client_bin),
                 "--transport",
@@ -1012,9 +969,9 @@ def _run_pattern(args, env, pattern, transport, msg_size, clients):
                 "--duration",
                 args.duration,
                 "--ccu",
-                stream_clients,
+                clients,
                 "--io-threads",
-                _effective_role_io_threads(args, "client").split()[0],
+                client_env["PERF_MULTI_CLIENT_IO_THREADS"],
                 "--completion-wait-ms",
                 _stream_completion_wait_ms(env, shutdown_timeout_ms),
                 "--send-stop-token",
@@ -1308,13 +1265,11 @@ def _build_options(args, patterns, transports, requested_msg_sizes, clients, env
         "duration_seconds": args.duration,
         "latency_duration_seconds": args.latency_duration,
         "clients": clients,
-        "default_clients": os.environ.get("PERF_MULTI_DEFAULT_CLIENTS")
-        or os.environ.get("PERF_DEFAULT_CLIENTS", "100"),
-        "default_stream_clients": os.environ.get("PERF_MULTI_DEFAULT_STREAM_CLIENTS")
-        or os.environ.get("PERF_STREAM_DEFAULT_CLIENTS", "100"),
+        "default_clients": "100",
+        "default_stream_clients": "100",
         "service_clients": os.environ.get("PERF_SERVICE_CLIENTS") or "auto",
-        "server_io_threads": _effective_role_io_threads(args, "server"),
-        "client_io_threads": _effective_role_io_threads(args, "client"),
+        "server_io_threads": ",".join(dict.fromkeys(_effective_role_io_threads(args, "server", p) for p in patterns)),
+        "client_io_threads": ",".join(dict.fromkeys(_effective_role_io_threads(args, "client", p) for p in patterns)),
         "hwm": hwm,
         "sndhwm": sndhwm,
         "rcvhwm": rcvhwm,
@@ -1402,7 +1357,7 @@ def main(argv=None):
     )
     transports = _parse_transports(args.transports)
     requested_msg_sizes = _requested_msg_sizes(args)
-    clients = _options_clients_display(patterns, args.clients)
+    clients = _clients_for_pattern(patterns[0], args.clients)
     runs = int(args.runs)
     if runs <= 0:
         raise SystemExit("--runs must be > 0")
@@ -1414,13 +1369,6 @@ def main(argv=None):
     env["PYTHONPATH"] = str(DEFAULT_PYTHONPATH.resolve())
     env["PERF_MULTI_DURATION_SECONDS"] = str(args.duration)
     env["PERF_MULTI_LATENCY_DURATION_SECONDS"] = args.latency_duration
-    if args.io_threads:
-        env["PERF_MULTI_SERVER_IO_THREADS"] = args.io_threads
-        env["PERF_MULTI_CLIENT_IO_THREADS"] = args.io_threads
-    if args.server_io_threads:
-        env["PERF_MULTI_SERVER_IO_THREADS"] = args.server_io_threads
-    if args.client_io_threads:
-        env["PERF_MULTI_CLIENT_IO_THREADS"] = args.client_io_threads
     if args.hwm:
         env["PERF_MULTI_HWM"] = args.hwm
     if args.send_hwm:
@@ -1486,7 +1434,6 @@ def main(argv=None):
     for pattern_index, pattern in enumerate(patterns):
         if stop_early:
             break
-        pattern_clients = _clients_for_pattern(pattern, args.clients)
         if pattern_index > 0:
             _append_line(sections, "===============================================================================")
             _append_line(sections)
@@ -1498,12 +1445,7 @@ def main(argv=None):
         for transport_index, transport in enumerate(pattern_transports):
             if stop_early:
                 break
-            transport_clients = pattern_clients
-            non_tcp_max = os.environ.get("PERF_STREAM_NON_TCP_CLIENTS_MAX") or os.environ.get(
-                "PERF_MULTI_STREAM_NON_TCP_CLIENTS_MAX", "10000"
-            )
-            if pattern == "STREAM" and transport != "tcp" and _uint(transport_clients) is not None and _uint(non_tcp_max) is not None:
-                transport_clients = str(min(_uint(transport_clients), _uint(non_tcp_max)))
+            transport_clients = _clients_for_pattern(pattern, args.clients, transport)
             _append_line(sections, f"    Testing {transport}:")
             transport_failures = 0
             transport_all_unsupported = True
