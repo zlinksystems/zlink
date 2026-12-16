@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ClassPathBeanDefinitionScanner;
@@ -61,7 +62,15 @@ class SpringLocationStoreRegistrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"explicit", "component", "registerBean", "unregistered"})
+    @ValueSource(
+            strings = {
+                "explicit",
+                "shutdown",
+                "callbacks",
+                "component",
+                "registerBean",
+                "unregistered"
+            })
     void springRegistrationClosesStoreOnce(String registration) {
         AtomicInteger closes;
         try (var context = new AnnotationConfigApplicationContext()) {
@@ -69,9 +78,12 @@ class SpringLocationStoreRegistrationTest {
                     ZLinkBackendAdapterProvider.class, FakeZLinkBackendAdapterFactory::new);
             switch (registration) {
                 case "explicit" -> context.register(ExplicitStoreConfig.class);
+                case "shutdown" -> context.register(ShutdownStoreConfig.class);
+                case "callbacks" -> context.registerBean(CallbackStore.class);
                 case "component" -> {
                     var scanner = new ClassPathBeanDefinitionScanner(context, false);
                     scanner.addIncludeFilter(new AssignableTypeFilter(CountingStore.class));
+                    scanner.addExcludeFilter(new AssignableTypeFilter(CallbackStore.class));
                     scanner.scan(CountingStore.class.getPackageName());
                 }
                 default -> context.registerBean(CountingStore.class);
@@ -215,6 +227,46 @@ class SpringLocationStoreRegistrationTest {
         @Bean(destroyMethod = "close")
         CountingStore explicitStore() {
             return new CountingStore();
+        }
+    }
+
+    @Test
+    void parentContextRetainsItsOwnStoreDestroyCallback() {
+        CountingStore store;
+        try (var parent = new AnnotationConfigApplicationContext(ExplicitStoreConfig.class)) {
+            store = parent.getBean(CountingStore.class);
+            try (var child = new AnnotationConfigApplicationContext()) {
+                child.setParent(parent);
+                child.registerBean(
+                        ZLinkBackendAdapterProvider.class, FakeZLinkBackendAdapterFactory::new);
+                child.registerBean(
+                        ZLinkFrameworkConfigurer.class,
+                        () -> options -> options.addLocationStore(store));
+                child.register(EnabledConfig.class, ZLinkFrameworkAutoConfiguration.class);
+                child.refresh();
+                assertEquals(0, store.closes.get());
+            }
+            assertEquals(1, store.closes.get());
+        }
+        assertEquals(2, store.closes.get());
+    }
+
+    @Configuration
+    static class ShutdownStoreConfig {
+        @Bean(destroyMethod = "shutdown")
+        CallbackStore shutdownStore() {
+            return new CallbackStore();
+        }
+    }
+
+    static class CallbackStore extends CountingStore implements DisposableBean {
+        public void shutdown() {
+            close();
+        }
+
+        @Override
+        public void destroy() {
+            close();
         }
     }
 
