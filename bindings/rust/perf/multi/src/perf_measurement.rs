@@ -94,7 +94,6 @@ pub struct Schedule {
     pub rate: f64,
     pub accepted: u64,
     pub late: u64,
-    reserved: u64,
 }
 
 impl Schedule {
@@ -104,25 +103,19 @@ impl Schedule {
             rate: received as f64 / seconds as f64 * 0.8,
             accepted: 0,
             late: 0,
-            reserved: 0,
         }
     }
 
     pub fn next(&self) -> u64 {
-        self.epoch + (self.reserved as f64 * SECOND_NS as f64 / self.rate) as u64
+        self.epoch + (self.accepted as f64 * SECOND_NS as f64 / self.rate) as u64
     }
 
     pub fn due(&self, now: u64) -> bool {
         self.rate > 0.0 && now >= self.next()
     }
 
-    pub fn reserve(&mut self) -> u64 {
+    pub fn admit(&mut self, now: u64) {
         let due = self.next();
-        self.reserved += 1;
-        due
-    }
-
-    pub fn admit(&mut self, due: u64, now: u64) {
         self.accepted += 1;
         self.late += u64::from(now.saturating_sub(due) > 1_000_000);
     }

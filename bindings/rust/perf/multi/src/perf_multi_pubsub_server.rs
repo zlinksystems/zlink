@@ -116,13 +116,12 @@ fn main() {
             break;
         }
         if schedule.due(now) {
-            let due = schedule.reserve();
             send(if catch_up.is_some() {
                 common::PHASE_LATENCY
             } else {
                 common::PHASE_WARMUP
             });
-            schedule.admit(due, common::now_ns());
+            schedule.admit(common::now_ns());
         } else {
             let ms = common::wait_ms(now, end.min(schedule.next()));
             if ms > 0 {

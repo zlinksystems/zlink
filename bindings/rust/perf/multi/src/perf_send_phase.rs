@@ -36,7 +36,6 @@ pub fn run_send_phase(
     stats: &mut LatencyStats,
 ) -> (u64, u64) {
     let mut tasks = ConcurrentTasks::new(slots);
-    let mut pending_due = vec![0; slots];
     let mut events = vec![PollEvent::default(); slots.max(1)];
     let mut received = Received::empty();
     let mut accepted = 0;
@@ -66,17 +65,15 @@ pub fn run_send_phase(
                 sequence += 1;
                 encode_header(&mut payload, phase.phase(now), args.msg_size as u32, sequence);
                 let message = Message::try_from(payload.as_slice()).expect("message");
-                let due = phase.schedule.as_mut().map_or(0, |s| s.reserve());
                 let submission = submit(slot, message);
-                rotation.submitted();
-                progress = true;
                 if submission.result == SubmitResult::Backpressured {
-                    pending_due[slot] = due;
                     tasks.insert(slot, submission.admitted);
                 } else {
+                    rotation.submitted();
+                    progress = true;
                     let admitted = now_ns();
                     if let Some(schedule) = &mut phase.schedule {
-                        schedule.admit(due, admitted);
+                        schedule.admit(admitted);
                     } else if admitted < end {
                         accepted += 1;
                     }
@@ -86,11 +83,11 @@ pub fn run_send_phase(
                 visited += 1;
             }
         }
-        for (index, result) in tasks.poll_ready() {
+        for (_, result) in tasks.poll_ready() {
             result.expect("send admission");
             let admitted = now_ns();
             if let Some(schedule) = &mut phase.schedule {
-                schedule.admit(pending_due[index], admitted);
+                schedule.admit(admitted);
             } else if admitted < end {
                 accepted += 1;
             }

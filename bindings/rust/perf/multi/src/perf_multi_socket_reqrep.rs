@@ -377,7 +377,6 @@ pub fn run_client(config: ReqRepConfig) {
     let mut active_received = 0;
     let mut active_sends = 0;
     let mut schedule = None;
-    let mut pending_due = vec![0; sockets.len()];
     let mut payload = vec![0u8; payload_size];
     let result = loop {
         let paced = active_received > 0;
@@ -436,35 +435,33 @@ pub fn run_client(config: ReqRepConfig) {
                     sequence,
                 );
                 let message = Message::try_from(payload.as_slice()).expect("request payload");
-                let due = schedule.as_mut().map_or(0, |schedule| schedule.reserve());
                 let submission = socket
                     .submit_request(message, request_timeout)
                     .unwrap_or_else(|error| panic!("request submit failed: {error}"));
                 let result = submission.result;
                 requests.push(socket_index, submission.reply, &mut complete_reply);
-                progressed = true;
+                progressed |= result == SubmitResult::Ok;
                 if result == SubmitResult::Backpressured {
-                    pending_due[socket_index] = due;
                     admissions.insert(socket_index, submission.admitted);
                 } else if let Some(schedule) = &mut schedule {
-                    schedule.admit(due, common::now_ns());
+                    schedule.admit(common::now_ns());
                 } else if common::now_ns() < end {
                     active_sends += 1;
                 }
             }
 
             let admission_ready = admissions.poll_ready();
-            for (index, result) in admission_ready {
+            for (_, result) in admission_ready {
                 result.unwrap_or_else(|error| panic!("request admission failed: {error}"));
                 let now = common::now_ns();
                 if let Some(schedule) = &mut schedule {
-                    schedule.admit(pending_due[index], now);
+                    schedule.admit(now);
                 } else if now < end {
                     active_sends += 1;
                 }
                 progressed = true;
             }
-            progressed |= requests.poll_ready(&mut complete_reply) > 0;
+            requests.poll_ready(&mut complete_reply);
             if common::now_ns() < end {
                 let wait_ms = if progressed {
                     0
@@ -490,10 +487,10 @@ pub fn run_client(config: ReqRepConfig) {
         {
             let admission_ready = admissions.poll_ready();
             let mut progressed = !admission_ready.is_empty();
-            for (index, result) in admission_ready {
+            for (_, result) in admission_ready {
                 result.unwrap_or_else(|error| panic!("request admission failed: {error}"));
                 if let Some(schedule) = &mut schedule {
-                    schedule.admit(pending_due[index], common::now_ns());
+                    schedule.admit(common::now_ns());
                 }
             }
             progressed |= requests.poll_ready(&mut complete_reply) > 0;
