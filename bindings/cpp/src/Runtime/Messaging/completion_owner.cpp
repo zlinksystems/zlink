@@ -419,16 +419,16 @@ void *completion_owner_t::registration_t::context () const noexcept
 }
 
 void completion_owner_t::registration_t::publish (
-  const std::shared_ptr<completion_entry_t> &entry_) noexcept
+  std::shared_ptr<completion_entry_t> entry_) noexcept
 {
     auto *slot = std::exchange (_slot, nullptr);
-    slot->entry = entry_;
+    slot->entry = std::move (entry_);
     if (slot->_phase.exchange (slot_t::published) == slot_t::joining)
         slot->_phase.notify_one ();
     const int error = _owner._shutdown.load ();
-    if (error && entry_)
-        entry_->terminate (error);
-    if (!entry_ || error)
+    if (error && slot->entry)
+        slot->entry->terminate (error);
+    if (!slot->entry || error)
         slot->retire ();
     slot->release ();
 }
@@ -461,12 +461,12 @@ void completion_owner_t::require_public () const
         throw submit_error_t (submit_result_t::invalid_state, EBUSY);
 }
 
-bool completion_owner_t::start_async_request (const std::shared_ptr<completion_entry_t> &entry_)
+bool completion_owner_t::start_async_request (std::shared_ptr<completion_entry_t> entry_)
 {
     require_public ();
     registration_t registration (*this);
     const bool admitted = entry_->start_request (registration.context ());
-    registration.publish (entry_);
+    registration.publish (std::move (entry_));
     return admitted;
 }
 

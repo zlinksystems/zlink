@@ -107,14 +107,14 @@ class completion_owner_t
         ~registration_t ();
         registration_t (const registration_t &) = delete;
         void *context () const noexcept;
-        void publish (const std::shared_ptr<completion_entry_t> &entry_) noexcept;
+        void publish (std::shared_ptr<completion_entry_t> entry_) noexcept;
 
       private:
         completion_owner_t &_owner;
         slot_t *_slot;
     };
 
-    bool start_async_request (const std::shared_ptr<completion_entry_t> &entry_);
+    bool start_async_request (std::shared_ptr<completion_entry_t> entry_);
     void require_public () const;
     pinned_slot_t find (void *context_) noexcept;
     size_t drain ();
