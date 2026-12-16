@@ -22,8 +22,7 @@ public sealed class test_message_gc_lifetime
         Assert.True(CoreTestSupport.IsNativeAvailable());
         byte[] payload = Payload(size);
         int moved = 0;
-        // A fresh thread starts with an empty thread-static wrapper pool, so
-        // every message below is a newly allocated, movable managed wrapper.
+        // A fresh thread starts with an empty thread-local storage pool.
         var thread = new Thread(() => moved = CountMovedPayloads(payload));
         thread.Start();
         thread.Join();
@@ -146,8 +145,8 @@ public sealed class test_message_gc_lifetime
     public void dispose_pool_and_finalizer_release_native_storage_once()
     {
         Assert.True(CoreTestSupport.IsNativeAvailable());
-        // A pool-owning thread that ends leaves its pooled wrappers to the
-        // finalizer; leaked owned messages reach it with a live payload.
+        // This thread leaves both pooled headers and live payloads for the
+        // storage finalizer.
         var thread = new Thread(() =>
         {
             for (int i = 0; i < Repetitions; i++)
@@ -165,6 +164,27 @@ public sealed class test_message_gc_lifetime
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
+    }
+
+    [Fact]
+    public void finalizer_releases_an_abandoned_payload_reference()
+    {
+        Assert.True(CoreTestSupport.IsNativeAvailable());
+        using Message retained = Message.From(Payload(64));
+        AbandonSharedMessage(retained);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+
+        Assert.Equal(1, retained.RefCount);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void AbandonSharedMessage(Message retained)
+    {
+        Message abandoned = retained.Copy();
+        Assert.Equal(2, retained.RefCount);
+        GC.KeepAlive(abandoned);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
