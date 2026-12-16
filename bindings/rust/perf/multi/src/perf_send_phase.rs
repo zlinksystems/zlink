@@ -1,7 +1,7 @@
 use super::{
-    ConcurrentTasks, HEADER_SIZE, LatencyStats, MAX_BURST_PER_SENDER, MultiArgs, PHASE_ACTIVE,
-    PHASE_LATENCY, PHASE_WARMUP, SETTLE_NS, Schedule, SenderRotation, encode_header,
-    message_payload, now_ns, record_measurement_receive, reply_turn, wait_ms,
+    ConcurrentTasks, HEADER_SIZE, LatencyStats, MultiArgs, PHASE_ACTIVE, PHASE_LATENCY,
+    PHASE_WARMUP, SETTLE_NS, Schedule, SenderRotation, decode_phase, encode_header,
+    is_valid_message, message_payload, now_ns, record_measurement_receive, reply_turn, wait_ms,
 };
 use zlink::{Message, POLLIN, PollEvent, Poller, Received, SendSubmission, SubmitResult};
 
@@ -41,7 +41,7 @@ pub fn run_send_phase(
     let mut accepted = 0;
     let mut sequence = 0;
     let mut rotation = SenderRotation::default();
-    let mut replies = 0;
+    let mut outstanding = vec![0u64; slots];
     let drain_end = phase.end + drain_ns;
     let end = phase.end;
     let paced = phase.schedule.is_some();
@@ -50,12 +50,30 @@ pub fn run_send_phase(
         .as_ref()
         .map(|schedule| schedule.epoch + SETTLE_NS);
     let mut paced_received = 0;
-    let mut last_reply = phase.end;
     let mut payload = vec![0u8; args.msg_size.max(HEADER_SIZE)];
-    let mut advance = |phase: &mut SendPhase<'_>| {
+    let mut advance = |phase: &mut SendPhase<'_>, outstanding: &mut [u64], send: bool| {
+        let mut admitted = |slot: usize, phase: &mut SendPhase<'_>| {
+            let now = now_ns();
+            if phase.echo {
+                outstanding[slot] += 1;
+            }
+            if let Some(schedule) = &mut phase.schedule {
+                schedule.admit(now);
+            } else if now < end {
+                accepted += 1;
+            }
+        };
         let mut progress = false;
         let mut visited = 0;
-        while visited < slots {
+        if tasks.any_pending() && (phase.submit_due(now_ns()) || now_ns() >= end) {
+            tasks.poll_ready_while(|slot, result: Result<(), zlink::SubmitError>| {
+                result.expect("send admission");
+                admitted(slot, phase);
+                progress = true;
+                phase.submit_due(now_ns()) || now_ns() >= end
+            });
+        }
+        while send && visited < slots {
             let now = now_ns();
             if !phase.submit_due(now) {
                 break;
@@ -63,7 +81,12 @@ pub fn run_send_phase(
             let slot = rotation.slot;
             if rotation.can_submit() && !tasks.is_pending(slot) {
                 sequence += 1;
-                encode_header(&mut payload, phase.phase(now), args.msg_size as u32, sequence);
+                encode_header(
+                    &mut payload,
+                    phase.phase(now),
+                    args.msg_size as u32,
+                    sequence,
+                );
                 let message = Message::try_from(payload.as_slice()).expect("message");
                 let submission = submit(slot, message);
                 if submission.result == SubmitResult::Backpressured {
@@ -71,45 +94,25 @@ pub fn run_send_phase(
                 } else {
                     rotation.submitted();
                     progress = true;
-                    let admitted = now_ns();
-                    if let Some(schedule) = &mut phase.schedule {
-                        schedule.admit(admitted);
-                    } else if admitted < end {
-                        accepted += 1;
-                    }
+                    admitted(slot, phase);
                 }
             } else {
                 rotation.advance(slots);
                 visited += 1;
             }
         }
-        for (_, result) in tasks.poll_ready() {
-            result.expect("send admission");
-            let admitted = now_ns();
-            if let Some(schedule) = &mut phase.schedule {
-                schedule.admit(admitted);
-            } else if admitted < end {
-                accepted += 1;
-            }
-            progress = true;
-        }
         (progress, tasks.any_pending())
     };
 
     loop {
-        let (progress, pending) = advance(&mut phase);
+        let (progress, pending) = advance(&mut phase, &mut outstanding, true);
         let now = now_ns();
-        let quiet_end = last_reply + 50_000_000;
-        if now >= end && !pending && (!phase.echo || now >= quiet_end) {
+        if now >= end && !pending && outstanding.iter().all(|&n| n == 0) {
             break;
         }
-        assert!(now < drain_end, "send admission drain timed out");
+        assert!(now < drain_end, "send or echo drain timed out");
         let next = if now >= end {
-            if pending {
-                drain_end
-            } else {
-                drain_end.min(quiet_end)
-            }
+            drain_end
         } else if let Some(schedule) = &phase.schedule {
             if schedule.due(now) {
                 end
@@ -121,18 +124,33 @@ pub fn run_send_phase(
         };
         let wait = if progress { 0 } else { wait_ms(now, next) };
         let count = poller.wait(&mut events, wait).expect("poller wait");
+        if pending && count > 0 {
+            // Poller::wait can complete admissions and return their echoes together.
+            advance(&mut phase, &mut outstanding, false);
+        }
+        let mut replies = 0;
         for event in &events[..count] {
             if event.revents & POLLIN == 0 || event.slot >= slots {
                 continue;
             }
-            for _ in 0..MAX_BURST_PER_SENDER {
+            loop {
                 if !receive(event.slot, &mut received) {
                     break;
                 }
                 let now = now_ns();
-                last_reply = last_reply.max(now);
                 assert!(now < drain_end, "reply drain timed out");
                 let data = message_payload(received.parts());
+                assert!(!data.is_empty(), "invalid echo parts");
+                let expected = if paced {
+                    matches!(decode_phase(data), PHASE_LATENCY | PHASE_WARMUP)
+                } else {
+                    decode_phase(data) == PHASE_ACTIVE
+                };
+                if !expected || !is_valid_message(data, args.msg_size) {
+                    continue;
+                }
+                let pending = &mut outstanding[event.slot];
+                *pending = pending.checked_sub(1).expect("unexpected echo");
                 paced_received += u64::from(record_measurement_receive(
                     data,
                     args.msg_size,
@@ -143,7 +161,7 @@ pub fn run_send_phase(
                     stats,
                 ));
                 if paced && reply_turn(&mut replies) {
-                    advance(&mut phase);
+                    advance(&mut phase, &mut outstanding, true);
                 }
             }
         }

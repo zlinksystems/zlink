@@ -44,7 +44,11 @@ pub fn send_stop_bounded(mut submit: impl FnMut() -> Result<(), SubmitError>) {
     for _ in 0..5 {
         match submit() {
             Ok(()) => return,
-            Err(err) if matches!(err.internal_errno(), libc::EINTR | libc::EAGAIN | libc::ETIMEDOUT) => {}
+            Err(err)
+                if matches!(
+                    err.internal_errno(),
+                    libc::EINTR | libc::EAGAIN | libc::ETIMEDOUT
+                ) => {}
             Err(err) => panic!("stop submit failed: {err}"),
         }
     }
@@ -188,6 +192,17 @@ impl<F: Future> ConcurrentTasks<F> {
     }
 
     pub fn poll_ready_with(&mut self, mut complete: impl FnMut(usize, F::Output)) -> usize {
+        self.poll_ready_while(|slot, output| {
+            complete(slot, output);
+            true
+        })
+    }
+
+    // A paced admission may consume the last due send in this turn.
+    pub fn poll_ready_while(
+        &mut self,
+        mut complete: impl FnMut(usize, F::Output) -> bool,
+    ) -> usize {
         // Poll only the indexes that were newly inserted or explicitly woken
         // before this turn. A self-wake during poll remains queued for the next
         // turn, preventing one always-ready Future from monopolizing the loop.
@@ -218,9 +233,12 @@ impl<F: Future> ConcurrentTasks<F> {
                 self.slots[ready_task.slot].task = None;
                 self.release_slot(ready_task.slot);
                 completed += 1;
-                complete(ready_task.slot, output);
+                if !complete(ready_task.slot, output) {
+                    break;
+                }
             }
         }
+        self.local_ready = scheduled;
         completed
     }
 
@@ -478,13 +496,7 @@ impl RoutedReplySender {
     }
 }
 
-pub fn run_routed_relay(
-    router: &RouterSocket,
-    ctx: &Context,
-    args: &MultiArgs,
-    stop: &AtomicBool,
-    send_timeout_ms: i32,
-) {
+pub fn run_routed_relay(router: &RouterSocket, ctx: &Context, args: &MultiArgs, stop: &AtomicBool) {
     let poller = Poller::new().expect("poller");
     let mut replies = RoutedReplySender::new();
     let mut registered = replies.poll_interest();
@@ -528,11 +540,13 @@ pub fn run_routed_relay(
                             );
                             auto_hwm_printed = true;
                         }
-                        if received.routing_id().is_some()
-                            && !message_payload(received.parts()).is_empty()
-                        {
-                            return Some(std::mem::take(&mut received));
-                        }
+                        assert!(
+                            received.routing_id().is_some()
+                                && received.reply_token().is_none()
+                                && !received.parts().is_empty(),
+                            "invalid relay envelope"
+                        );
+                        return Some(std::mem::take(&mut received));
                     }
                     Ok(false) => return None,
                     Err(error) if error.code() == RecvResult::NoData => return None,
@@ -549,7 +563,7 @@ pub fn run_routed_relay(
             .modify_socket(router, POLLCOMPLETION)
             .expect("poller modify for drain");
     }
-    let deadline = Instant::now() + Duration::from_millis(send_timeout_ms.max(1) as u64);
+    let deadline = Instant::now() + resolve_multi_send_drain_timeout();
     while replies.any_pending() {
         replies.process_poll(revents & POLLCOMPLETION, || None);
         if !replies.any_pending() || Instant::now() >= deadline {
@@ -561,6 +575,7 @@ pub fn run_routed_relay(
             .clamp(1, i64::MAX as u128) as i64;
         revents = wait(wait_ms);
     }
+    assert!(!replies.any_pending(), "relay admission drain timed out");
 }
 
 pub fn now_ns() -> u64 {
@@ -754,7 +769,7 @@ pub fn is_phase_marker(data: &[u8], size: usize, phase: u8) -> bool {
 }
 
 pub fn is_valid_message(data: &[u8], expected_size: usize) -> bool {
-    data.len() == expected_size.max(HEADER_SIZE)
+    data.len() >= HEADER_SIZE
         && decode_magic(data) == MAGIC
         && decode_run_id(data) == BENCHMARK_RUN_ID
         && decode_msg_size(data) as usize == expected_size

@@ -23,7 +23,7 @@ fn main() {
         sock.common_options()
             .set_receive_timeout(common::timeout_ms(settings.receive_timeout_ms))
             .expect("recv timeout");
-        let rid = RoutingId::from(format!("CLIENT-{index}").as_bytes());
+        let rid = RoutingId::from(format!("client_{index}").as_bytes());
         sock.set_routing_id(&rid).expect("set rid");
         if matches!(args.transport.as_str(), "tls" | "wss") {
             let tls = common::resolve_perf_tls_paths().expect("TLS certs not found");
@@ -53,7 +53,11 @@ fn main() {
     let receive = |slot: usize, received: &mut zlink::Received| match sockets[slot]
         .recv(received, RecvFlags::DONT_WAIT)
     {
-        Ok(received) => received,
+        Ok(true) => {
+            assert!(received.routing_id().is_none(), "unexpected echo metadata");
+            true
+        }
+        Ok(false) => false,
         Err(err) if err.code() == RecvResult::NoData => false,
         Err(err) => panic!("recv failed: {err}"),
     };

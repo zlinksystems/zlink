@@ -681,15 +681,16 @@ shutdown_server() {
         write_control "${control_fd}" 'STOP\n'
     fi
     exec {control_fd}>&- || true
-    if wait_for_pid "${pid}" "${SERVER_SHUTDOWN_TIMEOUT_SECONDS}"; then
-        return
+    if ! wait_for_pid "${pid}" "${SERVER_SHUTDOWN_TIMEOUT_SECONDS}"; then
+        kill "${pid}" 2>/dev/null || true
+        wait_for_pid "${pid}" 2 || kill -9 "${pid}" 2>/dev/null || true
+        wait "${pid}" 2>/dev/null || true
+        case_status="fail"
+        case_reason="server_shutdown_timeout"
+    elif ! wait "${pid}" && [[ "${case_status}" == "success" ]]; then
+        case_status="fail"
+        case_reason="server_exit"
     fi
-    kill "${pid}" 2>/dev/null || true
-    if wait_for_pid "${pid}" 2; then
-        return
-    fi
-    kill -9 "${pid}" 2>/dev/null || true
-    wait "${pid}" 2>/dev/null || true
 }
 
 wait_for_file_line() {
@@ -1045,6 +1046,10 @@ for run in $(seq 1 "${RUNS}"); do
                             case_status="fail"
                             case_reason="receiver_exit"
                         fi
+                        if [[ "${case_reason}" != receiver_exit_timeout ]]; then
+                            exec {SERVER_CONTROL_FD}>&- || true
+                            SERVER_STOPPED=1
+                        fi
                     fi
 
                     exec {CLIENT_CONTROL_FD}>&- || true
@@ -1149,7 +1154,7 @@ for run in $(seq 1 "${RUNS}"); do
                         case_reason="client_done_timeout_or_invalid"
                     fi
                     shutdown_server "${SERVER_PID}" "${SERVER_CONTROL_FD}"
-                    REQREP_SERVER_STOPPED=1
+                    SERVER_STOPPED=1
                     write_control "${CLIENT_CONTROL_FD}" 'STOP\n'
                     exec {CLIENT_CONTROL_FD}>&- || true
                     if ! wait_for_pid "${CLIENT_PID}" "${SERVER_SHUTDOWN_TIMEOUT_SECONDS}"; then
@@ -1180,10 +1185,10 @@ for run in $(seq 1 "${RUNS}"); do
                     fi
                 fi
 
-                if [[ "${REQREP_SERVER_STOPPED:-0}" != "1" ]]; then
+                if [[ "${SERVER_STOPPED:-0}" != "1" ]]; then
                     shutdown_server "${SERVER_PID}" "${SERVER_CONTROL_FD}"
                 fi
-                REQREP_SERVER_STOPPED=0
+                SERVER_STOPPED=0
                 SERVER_OUTPUT=""
                 if [[ -f "${SRV_OUT}" ]]; then
                     SERVER_OUTPUT="$(cat "${SRV_OUT}")"
@@ -1217,7 +1222,7 @@ for run in $(seq 1 "${RUNS}"); do
                 printf '%s\n' "${OUTPUT}" | awk '/^(BENCH_DIAG|PUBSUB_CATCHUP_PROGRESS|PUBSUB_CATCHUP_DIAG|PUBSUB_LATENCY_DIAG|REFERENCE),/'
                 printf '%s\n' "${OUTPUT}" | awk '/^AUTO_HWM_DETAIL,/ { print }' >> "${TMP_AUTO_HWM}"
                 while IFS= read -r line; do
-                    [[ "${line}" == RESULT,* ]] || continue
+                    [[ "${case_status}" == success && "${line}" == RESULT,* ]] || continue
                     IFS=',' read -r tag lib result_pattern result_transport result_size metric value <<< "${line}"
                     [[ "${metric}" =~ ${METRICS_REGEX} ]] || continue
                     printf '%s,%s,%s,%s,%s,%s\n' \
