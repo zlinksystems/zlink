@@ -55,6 +55,10 @@ func TestPollerCloseDuringWaitReportsBusyAndCanRetry(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var removeErr *ConfigError
+	if err := poller.RemoveFd(int(reader.Fd())); !errors.As(err, &removeErr) || removeErr.Result != ConfigBusy {
+		t.Fatalf("remove during wait: %v", err)
+	}
 	var waitErr *ConfigError
 	if _, err := poller.Wait(make([]PollEvent, 1), 0); !errors.As(err, &waitErr) || waitErr.Result != ConfigBusy || !errors.Is(err, syscall.EBUSY) {
 		t.Fatalf("overlapping Wait = %v, want Core ConfigBusy/EBUSY", err)
@@ -66,6 +70,20 @@ func TestPollerCloseDuringWaitReportsBusyAndCanRetry(t *testing.T) {
 	}
 	if completiontest.Destroys() != before+1 {
 		t.Fatal("Busy must come from native destroy")
+	}
+	size := pausedCall(t, completiontest.AfterSize, func() error {
+		_, err := poller.Size()
+		var busy *ConfigError
+		if !errors.As(err, &busy) || busy.Result != ConfigBusy {
+			return errors.New("expected native size Busy")
+		}
+		return nil
+	})
+	err = poller.Close()
+	completiontest.Release()
+	checkCall(t, size)
+	if !errors.As(err, &closeErr) || closeErr.Result != CloseBusy || !errors.Is(err, syscall.EBUSY) {
+		t.Fatalf("Close during Wait and Size: %v", err)
 	}
 	var sizeErr *ConfigError
 	if _, err := poller.Size(); !errors.As(err, &sizeErr) || sizeErr.Result != ConfigBusy {

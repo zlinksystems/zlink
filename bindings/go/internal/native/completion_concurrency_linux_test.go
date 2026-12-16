@@ -385,3 +385,22 @@ func TestLockFreeModifyWhileAddReturns(t *testing.T) {
 		t.Fatalf("disabled owner: %v", err)
 	}
 }
+
+func TestLockFreeDelayedModify(t *testing.T) {
+	p, s := pollerFixture(t)
+	if err := p.AddSocket(s, PollIn, 1); err != nil {
+		t.Fatal(err)
+	}
+	first := pausedCall(t, completiontest.AfterModify, func() error { return p.ModifySocket(s, PollCompletion) })
+	err := p.ModifySocket(s, PollIn)
+	completiontest.Release()
+	checkCall(t, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var submitErr *SubmitError
+	_, err = s.Request(NewRoutingIDString("target")).Bytes([]byte("orphan")).Submit(context.Background())
+	if !errors.As(err, &submitErr) || submitErr.Result != SubmitInvalidState {
+		t.Fatalf("superseded modify restored ownership: %v", err)
+	}
+}

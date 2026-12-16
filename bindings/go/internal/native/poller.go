@@ -72,46 +72,47 @@ type pollerEntry struct {
 	raw      unsafe.Pointer
 	timer    *Timer
 	owner    *completionOwner
-	interest atomic.Uint32
+	issued   atomic.Uint64
+	interest atomic.Uint64
 }
 
+// The low bit records PollCompletion. The upper bits order successful
+// changes to this registration. Failed calls never publish their ticket.
 const (
-	pendingRegistration uint32 = iota
-	watchingCompletion
-	ignoringCompletion
-	removedRegistration
+	watchingCompletion  uint64 = 1
+	removedRegistration uint64 = ^uint64(0)
 )
 
-// Core decides whether an operation succeeds. The Add return can initialize
-// only an untouched registration. A later Modify or Remove may already have
-// published its result while Add was returning to Go.
-func (e *pollerEntry) setInterest(events PollEventFlag, initial bool) {
+func (e *pollerEntry) setInterest(events PollEventFlag, ticket uint64) {
 	if e == nil || e.owner == nil {
 		return
 	}
-	state := uint32(ignoringCompletion)
+	state := ticket
 	if events&PollCompletion != 0 {
-		state = watchingCompletion
+		state |= watchingCompletion
 	}
 	for {
 		old := e.interest.Load()
-		if old == removedRegistration || initial && old != pendingRegistration {
+		if old >= state {
 			return
 		}
 		if e.interest.CompareAndSwap(old, state) {
 			break
 		}
 	}
+	// Recheck after installing the owner. Remove may have detached this
+	// registration while the previous owner pointer was still nil.
 	for {
 		prior := e.owner.publicOwner.Load()
-		if e.interest.Load() != watchingCompletion {
+		current := e.interest.Load()
+		if current == removedRegistration || current&watchingCompletion == 0 {
 			if prior != e {
 				return
 			}
-			if e.owner.publicOwner.CompareAndSwap(e, nil) {
+			if e.owner.publicOwner.CompareAndSwap(e, nil) && e.interest.Load() == current {
 				return
 			}
-		} else if e.owner.publicOwner.CompareAndSwap(prior, e) {
+		} else if e.owner.publicOwner.CompareAndSwap(prior, e) && e.interest.Load() == current {
 			return
 		}
 	}
@@ -144,7 +145,7 @@ func (s pollerSnapshot) find(raw unsafe.Pointer, timer bool) *pollerEntry {
 		if e.raw != raw || (e.timer != nil) != timer {
 			continue
 		}
-		if e.interest.Load() != pendingRegistration {
+		if e.interest.Load() != 0 {
 			return e
 		}
 		pending = e
@@ -329,13 +330,14 @@ func (p *Poller) AddSocket(socket SocketTarget, events PollEventFlag, slot uintp
 	}
 	defer p.leave()
 	e := &pollerEntry{raw: raw, socket: socket, owner: completionOwnerOf(socket)}
+	ticket := e.issued.Add(2)
 	p.update(e, true)
 	rc, cerr := C.zlink_go_poller_add_slot(p.handle, raw, C.uintptr_t(slot), C.short(events))
 	if err = configErrorFromCall(rc, cerr); err != nil {
 		p.update(e, false)
 		return err
 	}
-	e.setInterest(events, true)
+	e.setInterest(events, ticket)
 	return nil
 }
 
@@ -349,11 +351,15 @@ func (p *Poller) ModifySocket(socket SocketTarget, events PollEventFlag) error {
 	}
 	defer p.leave()
 	e := p.entries.Load().find(raw, false)
+	var ticket uint64
+	if e != nil {
+		ticket = e.issued.Add(2)
+	}
 	rc, cerr := C.zlink_poller_modify(p.handle, raw, C.short(events))
 	if err = configErrorFromCall(rc, cerr); err != nil {
 		return err
 	}
-	e.setInterest(events, false)
+	e.setInterest(events, ticket)
 	return nil
 }
 
