@@ -1302,7 +1302,8 @@ run_socket_case() {
     # The server may already have exited on its own failure; a closed fifo must
     # not abort the runner (set -e) before the FAIL line is collected.
     printf 'STOP\n' >&${server_fd} 2>/dev/null || true
-    wait_for_pid_or_kill "${server_pid}" "${SERVER_SHUTDOWN_TIMEOUT_MS}" "server" || server_exit=$?
+    # Allow the replier's 10 s drain before applying the process shutdown budget.
+    wait_for_pid_or_kill "${server_pid}" "$((10000 + 10#${SERVER_SHUTDOWN_TIMEOUT_MS}))" "server" || server_exit=$?
     exec {server_fd}>&-
     printf 'STOP\n' >&${client_fd} 2>/dev/null || true
     exec {client_fd}>&-

@@ -27,6 +27,13 @@ class PerfMultiSocketReqRepCompletionTest {
             ACTIVE_END, WINDOW_NS);
 
     @Test
+    void invalidActiveTimestampsDoNotCount() {
+        complete(PHASE_ACTIVE, 0, ACTIVE_END - 1);
+        complete(PHASE_ACTIVE, ACTIVE_END, ACTIVE_END - 1);
+        assertEquals(0, metrics.eventCount());
+    }
+
+    @Test
     void activeRepliesCountTowardThroughputAndPacedRepliesSupplyLatency() {
         // doc/perf/PERF_MULTI_TEST_POLICY.md:29,31,435,446,733 assigns throughput
         // to active replies and header-based latency to paced replies.
