@@ -24,7 +24,6 @@ from perf_metrics import (
     configure_tls_client,
     configure_tls_server,
     env_int,
-    new_payload,
     print_result_lines,
     resolve_single_connect_ready_timeout_ms,
     resolve_single_recv_timeout_ms,
@@ -164,9 +163,9 @@ def connect_pair(binder, connector, args, prefix, *, bind_sender=False):
 def remaining_batch_finish_ms(timeout_ms, deadline_ns, current_ns):
     # Policy §2: the active deadline and RCVTIMEO fix the end of batch finish.
     remaining_ns = deadline_ns + timeout_ms * 1_000_000 - current_ns
-    if remaining_ns <= 0:
+    if remaining_ns < 1_000_000:
         raise TimeoutError("timed out waiting for single batch finish")
-    return (remaining_ns + 999_999) // 1_000_000
+    return remaining_ns // 1_000_000
 
 
 def recv_batch_finish(
@@ -184,23 +183,48 @@ def recv_batch_finish(
         options.receive_timeout_ms = -1
 
 
+def record_sample(measurement, parts, part_count, completed_ns, deadline_ns):
+    if completed_ns >= deadline_ns or len(parts) != part_count:
+        return
+    if part_count == 2 and len(parts[1].data):
+        return
+    data = parts[0].data
+    if len(data) != measurement.args.msg_size:
+        return
+    magic, run_id, phase, size, _, sent_ts_ns = _HEADER_UNPACK_FROM(data, 0)
+    if (
+        magic == HEADER_MAGIC and run_id == measurement.run_id
+        and phase == 1 and size == measurement.args.msg_size
+        and 0 < sent_ts_ns <= completed_ns and sent_ts_ns >= measurement.start_ns
+    ):
+        measurement.sampler.add(completed_ns - sent_ts_ns)
+
+
 class SingleMeasurement:
     def __init__(self, args):
         self.args = args
         self.run_id = benchmark_run_id()
-        self.payload = new_payload(args.msg_size)
+        self.start_ns = 0
+        self.payload = bytearray(b"a") * args.msg_size
         self.sampler = LatencySampler(max(0, env_int("PERF_SINGLE_LATENCY_SAMPLE_CAP", 1_000_000)))
 
-    def run(self, pattern, batch):
+    def batches(self):
         sequence = 1
         warmup_ns = SINGLE_WARMUP_MS * 1_000_000
         active_ns = int(self.args.duration * 1_000_000_000)
         for phase, elapsed_ns in ((0, warmup_ns), (1, active_ns)):
-            deadline_ns = time.monotonic_ns() + elapsed_ns
+            self.start_ns = time.monotonic_ns()
+            deadline_ns = self.start_ns + elapsed_ns
             while time.monotonic_ns() < deadline_ns:
-                batch(phase, sequence, deadline_ns)
+                yield phase, sequence, deadline_ns
                 sequence += self.args.batch
 
+    def run(self, pattern, batch):
+        for phase, sequence, deadline_ns in self.batches():
+            batch(phase, sequence, deadline_ns)
+        self.finish(pattern)
+
+    def finish(self, pattern):
         if not self.sampler.count:
             raise RuntimeError(f"{pattern} benchmark did not receive any active message")
         metrics = result_metrics(
@@ -212,7 +236,7 @@ class SingleMeasurement:
         print_result_lines(pattern, self.args.transport, self.args.msg_size, metrics)
 
 
-def run_one_way(pattern, args, submit, recv_into, storage, recv_options, *, routing_probe=False):
+def run_one_way(pattern, args, submit, recv_into, storage, recv_options, *, sender_id=None, topic=None):
     finish_timeout_ms = args.finish_timeout_ms
     measurement = SingleMeasurement(args)
     payload = measurement.payload
@@ -221,18 +245,10 @@ def run_one_way(pattern, args, submit, recv_into, storage, recv_options, *, rout
     batch_size = args.batch
     outgoing = measurement_parts(payload)
     part_count = len(outgoing)
-    header = bytearray(HEADER_SIZE)
     stamp = stamp_single_payload
-    unpack_header = _HEADER_UNPACK_FROM
-    sample = measurement.sampler.add
     now_ns = time.monotonic_ns
     block = int(zlink.RecvFlags.NONE)
     drain = int(zlink.RecvFlags.DONT_WAIT)
-    if routing_probe:
-        # A single routed send/receive verifies the route before warmup.
-        stamp(payload, 0, run_id, 0, msg_size)
-        submit(outgoing)
-        recv_into(storage, flags=block)
 
     def batch(phase, first_sequence, deadline_ns):
         for sequence in range(first_sequence, first_sequence + batch_size):
@@ -247,22 +263,13 @@ def run_one_way(pattern, args, submit, recv_into, storage, recv_options, *, rout
                     )
                 else:
                     recv_into(storage, flags=block)
-            if not phase:
-                continue
-            completed_ns = now_ns()
-            if completed_ns >= deadline_ns:
-                continue
-            parts = storage.parts
-            if len(parts) != part_count or (part_count == 2 and len(parts[1])):
-                continue
-            part = parts[0]
-            if len(part) != msg_size or part.read_into(header) != HEADER_SIZE:
-                continue
-            magic, actual_run, actual_phase, actual_size, _, sent_ns = unpack_header(header, 0)
-            if (
-                magic == HEADER_MAGIC and actual_run == run_id
-                and actual_phase == phase and actual_size == msg_size
+            if sender_id is not None and (
+                storage.routing_id != sender_id or storage.reply_token is not None
             ):
-                sample(completed_ns - sent_ns if 0 < sent_ns <= completed_ns else 0)
+                raise RuntimeError("invalid one-way ROUTER receive metadata")
+            if topic is not None and (storage.routing_id is not None or storage.topic != topic):
+                raise RuntimeError("invalid PUBSUB receive metadata")
+            if phase:
+                record_sample(measurement, storage.parts, part_count, now_ns(), deadline_ns)
 
     measurement.run(pattern, batch)
