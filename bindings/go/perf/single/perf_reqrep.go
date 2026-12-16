@@ -24,6 +24,9 @@ func runReqRep(cfg benchmarkConfig, requester zlink.SocketTarget, replier *zlink
 		if err != nil || !ok {
 			return ok, err
 		}
+		if _, valid := received.ReplyToken(); !valid || !received.RoutingID().Equal(senderID) {
+			return false, errors.New("invalid ROUTER request metadata")
+		}
 		// Echo malformed requests so every submitted request completes.
 		return true, perfcommon.ReplyMeasurement(&received)
 	}

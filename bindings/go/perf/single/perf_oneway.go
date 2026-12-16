@@ -36,10 +36,22 @@ func runSocketOneWay(
 ) perfcommon.Result {
 	var received zlink.Received
 	defer received.Close()
+	_, routed := receiver.(*zlink.RouterSocket)
 	return runOneWay(cfg, receiver.CommonOptions(), func(payload []byte) {
 		requireSubmitted(perfcommon.MeasurementParts(send(), payload).Submit(context.Background()))
 	}, func(flags zlink.RecvFlags) (bool, error) {
-		return receiver.Recv(&received, flags)
+		ok, err := receiver.Recv(&received, flags)
+		if err != nil || !ok {
+			return ok, err
+		}
+		if routed {
+			if _, request := received.ReplyToken(); request || !received.RoutingID().Equal(senderID) {
+				return false, fmt.Errorf("invalid one-way ROUTER receive metadata")
+			}
+		} else if received.HasRoutingID() {
+			return false, fmt.Errorf("unexpected raw routing identity")
+		}
+		return true, nil
 	}, received.Parts)
 }
 
