@@ -12,12 +12,14 @@ final class ZLinkLocationOperationMetricTest {
     @org.junit.jupiter.api.Test
     void callerCancellationDoesNotCountAsARelocationStoreFailure() throws Exception {
         var storeType = systems.zlink.framework.locationprovider.ZLinkRelocationStore.class;
-        var store = storeType.cast(
-                java.lang.reflect.Proxy.newProxyInstance(
-                        storeType.getClassLoader(),
-                        new Class<?>[] {storeType},
-                        (proxy, method, args) ->
-                                CompletableFuture.failedFuture(new CancellationException("timeout"))));
+        var store =
+                storeType.cast(
+                        java.lang.reflect.Proxy.newProxyInstance(
+                                storeType.getClassLoader(),
+                                new Class<?>[] {storeType},
+                                (proxy, method, args) ->
+                                        CompletableFuture.failedFuture(
+                                                new CancellationException("timeout"))));
         var repository = new ZLinkProviderRelocationRepository(store);
         try (var metrics = ZLinkRuntimeMetricProbe.install()) {
             assertThrows(
@@ -27,7 +29,8 @@ final class ZLinkLocationOperationMetricTest {
             assertThrows(
                     CompletionException.class,
                     () -> repository.get("timeout", () -> false).toCompletableFuture().join());
-            assertEquals("relocation_get",
+            assertEquals(
+                    "relocation_get",
                     metrics.only("zlink.location.store.errors").tags().get("operation"));
         }
     }

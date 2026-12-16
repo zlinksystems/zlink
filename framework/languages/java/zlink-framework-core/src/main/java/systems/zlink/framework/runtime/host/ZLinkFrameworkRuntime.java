@@ -1999,8 +1999,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         ZLinkRuntimeMetrics.wire(terminal.outcome())));
         if (terminal.outcome() == ZLinkTerminationOutcome.FORCE_STOPPED) {
             ZLinkRuntimeMetrics.increment(
-                    ZLinkRuntimeMetrics.Metric.HOST_SHUTDOWN_FORCED
-                            .metricName(),
+                    ZLinkRuntimeMetrics.Metric.HOST_SHUTDOWN_FORCED.metricName(),
                     Map.of(
                             ZLinkRuntimeMetrics.Tag.REASON.wire(),
                             ZLinkRuntimeMetrics.wire(terminal.reason())));
@@ -2641,7 +2640,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 }
                 publishRuntimeState(ZLinkFrameworkRuntimeState.DRAINING);
                 runDrain(meshBarrier, acceptedTargetRelocations);
-                scheduleShutdownDeadline(() -> forceStop(InternalDrainForceReason.DEADLINE_EXCEEDED));
+                scheduleShutdownDeadline(
+                        () -> forceStop(InternalDrainForceReason.DEADLINE_EXCEEDED));
             } catch (RuntimeException | Error failure) {
                 forceStop(InternalDrainForceReason.TEARDOWN_FAILED, failure);
             }
