@@ -320,8 +320,6 @@ class dealer_dealer_client_bench_t
             ? std::chrono::steady_clock::time_point (std::chrono::nanoseconds (schedule->epoch_ns))
             : std::chrono::steady_clock::now ();
         const auto deadline = start + duration;
-        const auto drain_deadline =
-          deadline + std::chrono::seconds (5);
         zlink::poller_t poller;
         try {
             for (size_t i = 0; i < _socket_states.size (); ++i) {
@@ -344,7 +342,7 @@ class dealer_dealer_client_bench_t
 
         try {
             if (!coordinator.run_until_senders_drained (
-                  deadline, drain_deadline, senders,
+                  deadline, std::chrono::seconds (5), senders,
                   [] (const zlink::poll_event_t *, size_t) { return true; }, schedule))
                 co_return false;
         }

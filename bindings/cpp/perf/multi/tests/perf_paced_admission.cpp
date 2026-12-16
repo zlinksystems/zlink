@@ -133,7 +133,10 @@ bool check_sender_turns ()
 bool check_reply_turns ()
 {
     using namespace perf_multi_measurement;
-    perf::multi::echo_reply_drain_t replies;
+    perf::multi::echo_reply_drain_t replies (2);
+    replies.submitted (0);
+    if (replies.finished (1) || replies.empty () || !replies.finished (0) || !replies.empty ())
+        return false;
     schedule_t schedule (1000, 0);
     const auto submit_due = [&] {
         if (schedule.due (1000000))
@@ -180,7 +183,7 @@ int main ()
     senders.emplace_back (send_on_healthy_socket (coordinator.ready_queue (), schedule, healthy,
                                                   blocked_receiver, end, counts));
     const bool drained = coordinator.run_until_senders_drained (
-      end, end + seconds (1), senders, [] (const zlink::poll_event_t *, size_t) { return true; },
+      end, seconds (1), senders, [] (const zlink::poll_event_t *, size_t) { return true; },
       &schedule);
     const size_t received = drain (healthy_receiver);
     std::cout << "blocked=" << counts.blocked << " healthy_while_blocked=" << counts.while_blocked

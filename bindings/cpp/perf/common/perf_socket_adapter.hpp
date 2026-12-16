@@ -248,10 +248,11 @@ class application_poller_coordinator_t
 
     template <typename TTask, typename TDispatch>
     bool run_until_senders_drained (const std::chrono::steady_clock::time_point &active_deadline_,
-                                    const std::chrono::steady_clock::time_point &drain_deadline_,
+                                    std::chrono::steady_clock::duration drain_timeout_,
                                     const std::vector<TTask> &senders_,
                                     TDispatch &&dispatch_,
-                                    perf_multi_measurement::schedule_t *pace_ = NULL)
+                                    perf_multi_measurement::schedule_t *pace_ = NULL,
+                                    const std::function<bool ()> &drained_ = {})
     {
         const auto all_senders_done = [&senders_] {
             return std::all_of (
@@ -266,6 +267,7 @@ class application_poller_coordinator_t
               .count ();
         };
 
+        auto drain_deadline = clock_t::time_point::max ();
         for (;;) {
             const auto now = clock_t::now ();
             const bool sending = now < active_deadline_;
@@ -276,14 +278,18 @@ class application_poller_coordinator_t
                 submit_due (*pace_);
 
             const auto current = clock_t::now ();
-            if (current >= active_deadline_ && all_senders_done ())
-                return true;
-            if (current >= drain_deadline_)
+            if (current >= active_deadline_) {
+                if (drain_deadline == clock_t::time_point::max ())
+                    drain_deadline = current + drain_timeout_;
+                if (all_senders_done () && (!drained_ || drained_ ()))
+                    return true;
+            }
+            if (current >= drain_deadline)
                 return false;
 
             if (sending && current >= active_deadline_ && _ready.local_size () != 0)
                 continue;
-            const auto wake = ns (current < active_deadline_ ? active_deadline_ : drain_deadline_);
+            const auto wake = ns (current < active_deadline_ ? active_deadline_ : drain_deadline);
             auto wait = schedule_t::wait_ms (ns (current), wake);
             if (pace_ && current < active_deadline_ && _ready.local_size () != 0)
                 wait = pace_->wait_until_due_ms (ns (current), wake);
