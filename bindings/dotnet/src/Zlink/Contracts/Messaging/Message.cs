@@ -15,8 +15,8 @@ namespace Systems.Zlink;
 ///     message owns the payload. Once submission consumes the payload or the
 ///     caller disposes the message, payload reads are empty and submitting the
 ///     message fails with <see cref="ZlinkSubmitException.ErrorCode.InvalidHandle"/>.
-///     References to parts owned by a receive result expire when the result
-///     releases their native storage.
+///     When a receive result disposes its parts, it may return their wrappers to
+///     the pool. References to parts owned by that result expire at that point.
 /// </remarks>
 public sealed partial class Message : IDisposable, IAsyncDisposable
 {

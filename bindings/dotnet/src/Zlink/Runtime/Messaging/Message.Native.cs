@@ -136,9 +136,9 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     private void DisposeCore()
     {
         Close();
-        if (_held)
+        if (_poolState == PoolState.Held)
             return;
-        ReturnStorage();
+        ReturnToPoolOrRelease();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -274,7 +274,7 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     {
         // The receive envelope has ended the lease on this storage.
         Close();
-        ReturnStorage();
+        ReturnToPoolOrRelease();
     }
 
     private void Close()

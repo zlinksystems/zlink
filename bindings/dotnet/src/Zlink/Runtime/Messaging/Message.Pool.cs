@@ -10,7 +10,7 @@ namespace Systems.Zlink;
 public sealed partial class Message : IDisposable, IAsyncDisposable
 {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static Message RentForNativeReceive() => new(false) { _held = true };
+    internal static Message RentForNativeReceive() => RentFromPool(PoolState.Held);
 
     internal static Message AdoptNativeFromPool(ref ZlinkMsg source)
     {
@@ -21,36 +21,47 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         return result;
     }
 
-    private static NativeStorage RentStorage()
+    private static Message RentFromPool(PoolState state)
     {
-        var count = t_poolCount;
-        if (count == 0)
-            return new NativeStorage();
-
-        var pool = t_pool!;
-        var storage = pool[--count];
-        pool[count] = null!;
-        t_poolCount = count;
-        return storage;
+        var message = t_receivePool?.TryPop(out var rented) == true
+            ? rented
+            : new Message(false);
+        message._poolState = state;
+        return message;
     }
 
-    private void ReturnStorage()
+    private static NativeStorage RentStorage() =>
+        t_storagePool?.TryPop(out var storage) == true ? storage : new NativeStorage();
+
+    private void ReturnToPoolOrRelease()
     {
+        if (_poolState == PoolState.Returned)
+            return;
+
         var storage = _storage;
         if (storage == null)
             return;
-        _storage = null;
 
-        var count = t_poolCount;
-        if (count == PoolCapacity)
+        if (_poolState != PoolState.Owned && TryReturn(ref t_receivePool, this))
         {
-            storage.Release();
-            GC.SuppressFinalize(storage);
+            _poolState = PoolState.Returned;
             return;
         }
 
-        var pool = t_pool ??= new NativeStorage[PoolCapacity];
-        pool[count] = storage;
-        t_poolCount = count + 1;
+        _storage = null;
+        if (_poolState == PoolState.Owned && TryReturn(ref t_storagePool, storage))
+            return;
+
+        storage.Release();
+        GC.SuppressFinalize(storage);
+    }
+
+    private static bool TryReturn<T>(ref Stack<T>? pool, T entry)
+    {
+        pool ??= new Stack<T>(PoolCapacity);
+        if (pool.Count == PoolCapacity)
+            return false;
+        pool.Push(entry);
+        return true;
     }
 }

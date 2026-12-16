@@ -10,13 +10,20 @@ public sealed unsafe partial class Message
 {
     private const int PoolCapacity = 256;
 
-    [ThreadStatic] private static NativeStorage[]? t_pool;
-
-    [ThreadStatic] private static int t_poolCount;
+    [ThreadStatic] private static Stack<Message>? t_receivePool;
+    [ThreadStatic] private static Stack<NativeStorage>? t_storagePool;
 
     private int _knownSize = -1;
     private NativeStorage? _storage = RentStorage();
-    private bool _held;
+    private PoolState _poolState;
+
+    private enum PoolState : byte
+    {
+        Owned,
+        Rented,
+        Held,
+        Returned
+    }
 
     internal Message(bool init)
     {
