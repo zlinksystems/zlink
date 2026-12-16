@@ -34,18 +34,18 @@ internal static class ZLinkDeadlineDelay
         }
     }
 
-    internal static IDisposable ScheduleUtc(
-        DateTimeOffset deadline,
+    internal static IDisposable Schedule(
+        TimeSpan deadline,
         TimeProvider clock,
         Action onDeadline
-    ) => new UtcTimer(deadline, clock, onDeadline);
+    ) => new DeadlineTimer(deadline, clock, onDeadline);
 
-    internal static IDisposable ScheduleUtcCancellation(
-        DateTimeOffset deadline,
+    internal static IDisposable ScheduleCancellation(
+        TimeSpan deadline,
         TimeProvider clock,
         CancellationTokenSource source
     ) =>
-        ScheduleUtc(
+        Schedule(
             deadline,
             clock,
             () =>
@@ -61,15 +61,15 @@ internal static class ZLinkDeadlineDelay
             }
         );
 
-    private sealed class UtcTimer : IDisposable
+    private sealed class DeadlineTimer : IDisposable
     {
         private readonly object _gate = new();
-        private readonly DateTimeOffset _deadline;
+        private readonly TimeSpan _deadline;
         private readonly TimeProvider _clock;
         private readonly Action _onDeadline;
         private ITimer? _timer;
 
-        internal UtcTimer(DateTimeOffset deadline, TimeProvider clock, Action onDeadline)
+        internal DeadlineTimer(TimeSpan deadline, TimeProvider clock, Action onDeadline)
         {
             _deadline = deadline;
             _clock = clock;
@@ -80,13 +80,15 @@ internal static class ZLinkDeadlineDelay
             lock (_gate)
             {
                 _timer = clock.CreateTimer(
-                    static state => ((UtcTimer)state!).Wake(),
+                    static state => ((DeadlineTimer)state!).Wake(),
                     this,
-                    TimerDelay(deadline - clock.GetUtcNow()),
+                    TimerDelay(Remaining()),
                     Timeout.InfiniteTimeSpan
                 );
             }
         }
+
+        private TimeSpan Remaining() => _deadline - _clock.GetElapsedTime(0, _clock.GetTimestamp());
 
         private static TimeSpan TimerDelay(TimeSpan remaining) =>
             TimeSpan.FromMilliseconds(
@@ -103,7 +105,7 @@ internal static class ZLinkDeadlineDelay
             {
                 if (_timer is null)
                     return;
-                var remaining = _deadline - _clock.GetUtcNow();
+                var remaining = Remaining();
                 if (remaining > TimeSpan.Zero)
                 {
                     _timer.Change(TimerDelay(remaining), Timeout.InfiniteTimeSpan);

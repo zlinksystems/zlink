@@ -22,26 +22,40 @@ internal static class ZLinkSpotClosingInvocation
         Func<ZLinkSpotClosingContext, CancellationToken, ValueTask> callback,
         ZLinkSpotCloseReason reason,
         DateTimeOffset deadline,
-        TimeProvider timeProvider
+        TimeProvider timeProvider,
+        CancellationToken shutdownDeadline = default
     )
     {
         ArgumentNullException.ThrowIfNull(callback);
-        var remaining = deadline - timeProvider.GetUtcNow();
-        if (remaining <= TimeSpan.Zero)
-            throw new DeadlineExceededException(
-                "The SPOT closing deadline elapsed before the lifecycle callback started."
-            );
-
         using var cleanupSource = new CancellationTokenSource();
-        using var timer = ZLinkDeadlineDelay.ScheduleUtcCancellation(
-            deadline,
-            timeProvider,
-            cleanupSource
-        );
+        var localDeadline = TimeSpan.Zero;
+        IDisposable? timer = null;
+        if (!shutdownDeadline.CanBeCanceled)
+        {
+            var now = timeProvider.GetElapsedTime(0, timeProvider.GetTimestamp());
+            localDeadline = now + (deadline - timeProvider.GetUtcNow());
+            if (localDeadline <= now)
+                throw new DeadlineExceededException(
+                    "The SPOT closing deadline elapsed before the lifecycle callback started."
+                );
+            timer = ZLinkDeadlineDelay.ScheduleCancellation(
+                localDeadline,
+                timeProvider,
+                cleanupSource
+            );
+        }
+
+        using var localTimer = timer;
         try
         {
-            await callback(new ZLinkSpotClosingContext(reason, deadline), cleanupSource.Token)
-                .ConfigureAwait(false);
+            var closing = callback(
+                new ZLinkSpotClosingContext(reason, deadline),
+                cleanupSource.Token
+            );
+            // The closing turn starts with a fresh token even after host expiry. Registering
+            // with an expired host token cancels this token before awaiting the turn.
+            using var registration = shutdownDeadline.Register(cleanupSource.Cancel);
+            await closing.ConfigureAwait(false);
         }
         catch (OperationCanceledException cancellation)
             when (cleanupSource.IsCancellationRequested
@@ -61,7 +75,16 @@ internal static class ZLinkSpotClosingInvocation
             throw new InvalidOperationException("The SPOT closing callback failed.", exception);
         }
 
-        if (reason == ZLinkSpotCloseReason.HostShutdown && timeProvider.GetUtcNow() >= deadline)
+        if (
+            reason == ZLinkSpotCloseReason.HostShutdown
+            && (
+                cleanupSource.IsCancellationRequested
+                || (
+                    !shutdownDeadline.CanBeCanceled
+                    && localDeadline <= timeProvider.GetElapsedTime(0, timeProvider.GetTimestamp())
+                )
+            )
+        )
             throw new DeadlineExceededException(
                 "The SPOT closing deadline elapsed during the lifecycle callback."
             );

@@ -42,7 +42,11 @@ public sealed class FrameworkRuntimeForceStopDrainTests
         );
         using var deadline = new CancellationTokenSource();
         stateToken = state.ForceStopTokenSource.Token;
-        var dispose = state.ForceStopAsync(deadline.Token, DateTimeOffset.UtcNow.AddSeconds(5));
+        var dispose = state.ForceStopAsync(
+            deadline.Token,
+            System.Diagnostics.Stopwatch.GetElapsedTime(0) + TimeSpan.FromSeconds(5),
+            DateTimeOffset.UtcNow.AddSeconds(5)
+        );
         try
         {
             await drainStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -88,7 +92,11 @@ public sealed class FrameworkRuntimeForceStopDrainTests
             }
         );
         var internalToken = state.ForceStopTokenSource.Token;
-        var dispose = state.ForceStopAsync(deadline.Token, DateTimeOffset.UtcNow.AddSeconds(5));
+        var dispose = state.ForceStopAsync(
+            deadline.Token,
+            System.Diagnostics.Stopwatch.GetElapsedTime(0) + TimeSpan.FromSeconds(5),
+            DateTimeOffset.UtcNow.AddSeconds(5)
+        );
         try
         {
             var drainToken = await drainStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));

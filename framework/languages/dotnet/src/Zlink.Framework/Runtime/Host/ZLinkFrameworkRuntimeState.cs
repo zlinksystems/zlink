@@ -197,25 +197,24 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
 
     public ValueTask DisposeAsync() =>
         DisposeAsync(
-            Registration.TimeProvider.GetUtcNow() + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
+            Registration.TimeProvider.GetUtcNow()
+                + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
+            Registration.TimeProvider.GetElapsedTime(0, Registration.TimeProvider.GetTimestamp())
+                + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
         );
 
-    internal ValueTask DisposeAsync(DateTimeOffset deadline) =>
-        BeginDispose(CancellationToken.None, deadline, deadline);
+    internal ValueTask DisposeAsync(DateTimeOffset deadline, TimeSpan monotonicDeadline) =>
+        BeginDispose(CancellationToken.None, monotonicDeadline, deadline);
 
     internal ValueTask ForceStopAsync(
         CancellationToken cancellationToken,
-        DateTimeOffset listenerCloseDeadline
-    ) =>
-        BeginDispose(
-            cancellationToken,
-            listenerCloseDeadline,
-            Registration.TimeProvider.GetUtcNow() + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
-        );
+        TimeSpan listenerCloseDeadline,
+        DateTimeOffset spotCloseDeadline
+    ) => BeginDispose(cancellationToken, listenerCloseDeadline, spotCloseDeadline);
 
     private ValueTask BeginDispose(
         CancellationToken forceStopToken,
-        DateTimeOffset listenerCloseDeadline,
+        TimeSpan listenerCloseDeadline,
         DateTimeOffset spotCloseDeadline
     ) =>
         new(
@@ -227,7 +226,7 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
 
     private async Task DisposeCoreAsync(
         CancellationToken forceStopToken,
-        DateTimeOffset listenerCloseDeadline,
+        TimeSpan listenerCloseDeadline,
         DateTimeOffset spotCloseDeadline
     )
     {

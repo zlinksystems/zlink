@@ -15,7 +15,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
     private readonly Func<Task> _stopMeshMonitoring;
     private readonly CancellationTokenSource _shutdownDeadline = new();
     private readonly object _shutdownGate = new();
-    private DateTimeOffset? _shutdownAt;
+    private (DateTimeOffset WallTime, TimeSpan MonotonicTime)? _shutdownAt;
 
     public ZLinkFrameworkDrainExecutor(
         ZLinkFrameworkRuntime runtime,
@@ -66,7 +66,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
         get
         {
             lock (_shutdownGate)
-                return _shutdownAt;
+                return _shutdownAt?.WallTime;
         }
     }
 
@@ -88,12 +88,9 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
         {
             if (_shutdownAt is not null)
                 return false;
-            _shutdownAt = _timeProvider.GetUtcNow() + timeout;
-            _ = ZLinkDeadlineDelay.ScheduleUtc(
-                _shutdownAt.Value,
-                _timeProvider,
-                _shutdownDeadline.Cancel
-            );
+            var deadline = _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp()) + timeout;
+            _shutdownAt = (_timeProvider.GetUtcNow() + timeout, deadline);
+            _ = ZLinkDeadlineDelay.Schedule(deadline, _timeProvider, _shutdownDeadline.Cancel);
             return true;
         }
     }
@@ -138,17 +135,23 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
     )
     {
         DateTimeOffset absoluteDeadline;
+        TimeSpan monotonicDeadline;
         var sealCancellationToken = deadlineToken;
         if (intent == ZLinkFrameworkLifecycleIntent.Shutdown)
         {
             ArmShutdownDeadline(deadline);
-            absoluteDeadline = ShutdownDeadline!.Value;
+            lock (_shutdownGate)
+                (absoluteDeadline, monotonicDeadline) = _shutdownAt!.Value;
             sealCancellationToken = _shutdownDeadline.Token;
             if (!deadlineToken.CanBeCanceled)
                 deadlineToken = sealCancellationToken;
         }
         else
+        {
+            monotonicDeadline =
+                _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp()) + deadline;
             absoluteDeadline = _timeProvider.GetUtcNow() + deadline;
+        }
         ulong committedUnitCount = 0;
         var relocationFence =
             intent == ZLinkFrameworkLifecycleIntent.Relocate
@@ -343,7 +346,9 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
                 await _operations.StopAutoConnect(deadlineToken).ConfigureAwait(false);
             await CleanupOwnerAsync(deadlineToken).ConfigureAwait(false);
             await _stopMeshMonitoring().ConfigureAwait(false);
-            await _operations.StopRuntime(absoluteDeadline, deadlineToken).ConfigureAwait(false);
+            await _operations
+                .StopRuntime(absoluteDeadline, monotonicDeadline, deadlineToken)
+                .ConfigureAwait(false);
             deadlineToken.ThrowIfCancellationRequested();
             if (_operations.HasLocationRuntime)
                 await _operations.StopLocation(deadlineToken).ConfigureAwait(false);
@@ -564,7 +569,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
                 .ConfigureAwait(false);
         await CaptureAsync(
                 "force_runtime",
-                () => _operations.ForceStopRuntime(cancellationToken),
+                () => _operations.ForceStopRuntime(ShutdownDeadline, cancellationToken),
                 failures
             )
             .ConfigureAwait(false);
@@ -700,8 +705,8 @@ internal sealed record ZLinkDrainExecutionOperations(
     Func<CancellationToken, ValueTask> FreezeOwnerWrites,
     Func<CancellationToken, ValueTask> CleanupOwner,
     Func<ZLinkDrainRemainderCounts> GetRemainderCounts,
-    Func<DateTimeOffset, CancellationToken, ValueTask> StopRuntime,
-    Func<CancellationToken, ValueTask> ForceStopRuntime,
+    Func<DateTimeOffset, TimeSpan, CancellationToken, ValueTask> StopRuntime,
+    Func<DateTimeOffset?, CancellationToken, ValueTask> ForceStopRuntime,
     Func<CancellationToken, ValueTask> StopAutoConnect,
     Func<CancellationToken, ValueTask> StopLocation,
     Func<ZLinkRelocationAdmissionFence?>? CaptureRelocationFence = null,
@@ -744,8 +749,14 @@ internal sealed record ZLinkDrainExecutionOperations(
                 ? static _ => ValueTask.CompletedTask
                 : locationRuntime.CleanupOwnerForDrainAsync,
             runtime.GetDrainRemainderCounts,
-            (deadline, token) => runtime.StopAsync(deadline, token, deferTelemetryRetirement: true),
-            token => runtime.ForceStopAsync(token, deferTelemetryRetirement: true),
+            (wallTime, monotonicTime, token) =>
+                runtime.StopAsync(wallTime, monotonicTime, token, deferTelemetryRetirement: true),
+            (deadline, token) =>
+                runtime.ForceStopAsync(
+                    token,
+                    deferTelemetryRetirement: true,
+                    shutdownDeadline: deadline
+                ),
             autoConnect is null
                 ? static _ => ValueTask.CompletedTask
                 : runtime

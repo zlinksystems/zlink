@@ -253,6 +253,8 @@ internal abstract partial class ZLinkSpotActivation
 
     protected TimeProvider RuntimeTimeProvider => _runtime.Registration.TimeProvider;
 
+    protected CancellationToken RuntimeShutdownDeadline => _runtime.ShutdownDeadlineToken;
+
     TimeProvider IZLinkCurrentSpotActivation.TimeProvider => RuntimeTimeProvider;
 
     ZLinkMessageFlowTracer IZLinkCurrentSpotActivation.Flow => _runtime.Flow;
@@ -375,7 +377,8 @@ internal sealed class ZLinkUserSpotActivation
             UserSpot.OnClosingAsync,
             reason,
             deadline,
-            RuntimeTimeProvider
+            RuntimeTimeProvider,
+            reason == ZLinkSpotCloseReason.HostShutdown ? RuntimeShutdownDeadline : default
         );
 
     public IZLinkSpotHandlerRegistry Handlers { get; }
@@ -473,7 +476,8 @@ internal sealed class ZLinkInstanceSpotActivation : ZLinkSpotActivation, IZLinkI
             InstanceSpot.OnClosingAsync,
             reason,
             deadline,
-            RuntimeTimeProvider
+            RuntimeTimeProvider,
+            reason == ZLinkSpotCloseReason.HostShutdown ? RuntimeShutdownDeadline : default
         );
 
     internal ValueTask InitializeAsync(CancellationToken cancellationToken) =>
