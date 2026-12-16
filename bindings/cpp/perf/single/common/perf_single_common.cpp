@@ -243,6 +243,7 @@ measurement_t::measurement_t (size_t size, measurement_kind kind) :
     } ()),
     message_size (size),
     duration (env_number ("PERF_SINGLE_DURATION_SECONDS", 5)),
+    send_buffer (std::max (size, metric::header_size ()), 'a'),
     latency (env_number<size_t> ("PERF_SINGLE_LATENCY_SAMPLE_CAP", 1000000))
 {
     require (batch_size > 0, "PERF_SINGLE_BATCH must be positive");
@@ -251,13 +252,9 @@ measurement_t::measurement_t (size_t size, measurement_kind kind) :
 
 zlink::message_t measurement_t::make_payload ()
 {
-    zlink::message_t payload (message_size);
-    require (payload.valid (), "payload allocation failed");
-    auto *data = payload.data ();
-    std::memset (data, 'a', message_size);
-    metric::stamp_payload (data, message_size, run_id, current_phase, message_size,
-                           ++sequence, metric::now_ns ());
-    return payload;
+    metric::stamp_payload (send_buffer.data (), send_buffer.size (), run_id, current_phase,
+                           message_size, ++sequence, metric::now_ns ());
+    return zlink::message_t::from (send_buffer);
 }
 
 void measurement_t::record (const std::vector<zlink::message_t> &parts, int64_t received_at)
@@ -266,11 +263,12 @@ void measurement_t::record (const std::vector<zlink::message_t> &parts, int64_t 
         return;
     metric::header_t header;
     if (parts.size () != (multipart ? 2u : 1u) || (multipart && parts[1].size () != 0)
-        || parts.front ().size () != message_size
-        || !metric::decode_header (parts.front ().data (), message_size, &header)
-        || !metric::is_expected (header, run_id, metric::phase_active, message_size))
+        || parts.front ().size () != send_buffer.size ()
+        || !metric::decode_header (parts.front ().data (), send_buffer.size (), &header)
+        || !metric::is_expected (header, run_id, metric::phase_active, message_size)
+        || header.sent_ts_ns <= 0 || header.sent_ts_ns < start || header.sent_ts_ns > received_at)
         return;
-    latency.add (metric::elapsed_latency_ns (received_at, header.sent_ts_ns));
+    latency.add (static_cast<double> (received_at - header.sent_ts_ns));
 }
 
 std::chrono::milliseconds measurement_t::active_wait_timeout () const

@@ -34,15 +34,18 @@ void run_measurement (bool include_valid)
             parts.front () = measurement.make_payload ();
             parts.front ().data ()[0] ^= std::byte{0xff};
             measurement.record (parts, received_at); // Wrong header magic.
-            if (include_valid) {
-                parts.front () = measurement.make_payload ();
-                const auto received = metric::now_ns ();
+            parts.front () = measurement.make_payload ();
+            const auto received = metric::now_ns ();
+            for (int64_t sent : {int64_t (0), int64_t (1), received + 1}) {
                 require (metric::stamp_payload (parts.front ().data (), parts.front ().size (),
                                                 header.run_id, metric::phase_active,
-                                                header.msg_size, 0,
-                                                received + std::chrono::nanoseconds (10s).count ()),
+                                                header.msg_size, 0, sent),
                          "failed to stamp test payload");
                 measurement.record (parts, received);
+            }
+            if (include_valid) {
+                parts.front () = measurement.make_payload ();
+                measurement.record (parts, metric::now_ns ());
             }
         }
         std::this_thread::sleep_for (10ms);

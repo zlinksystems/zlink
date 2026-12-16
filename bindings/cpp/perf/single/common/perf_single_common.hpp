@@ -58,7 +58,8 @@ class measurement_t
     void run_phase (std::chrono::milliseconds window, metric::phase_t phase, Batch &batch)
     {
         current_phase = phase;
-        deadline = metric::now_ns () +
+        start = metric::now_ns ();
+        deadline = start +
                    std::chrono::duration_cast<std::chrono::nanoseconds> (window).count ();
         while (metric::now_ns () < deadline)
             batch ();
@@ -70,6 +71,8 @@ class measurement_t
     const int duration;
     const uint32_t run_id = 1;
     uint64_t sequence = 0;
+    std::vector<uint8_t> send_buffer;
+    int64_t start = 0;
     int64_t deadline = 0;
     metric::phase_t current_phase = metric::phase_warmup;
     latency_stats_builder_t latency;
