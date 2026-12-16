@@ -253,7 +253,7 @@ class router_router_client_bench_t
             if (now >= deadline_ns)
                 break;
             if (schedule && !schedule->due (now)) {
-                co_await ready_queue.schedule ();
+                co_await ready_queue.keep_turn ();
                 continue;
             }
             const uint64_t seq = _seq.fetch_add (1, std::memory_order_relaxed);
@@ -280,12 +280,11 @@ class router_router_client_bench_t
                 blocked = submission.result == ZLINK_SUBMIT_BACKPRESSURED;
                 if (!blocked && submission.result != ZLINK_SUBMIT_OK)
                     co_return false;
-                const uint64_t due_ns = schedule ? schedule->submitted () : 0;
                 if (blocked)
                     co_await std::move (submission.admitted);
                 const auto admitted_ns = perf_metric::now_ns ();
                 if (schedule)
-                    schedule->accepted (admitted_ns, due_ns);
+                    schedule->accepted (admitted_ns);
                 else if (admitted_ns < deadline_ns)
                     ++count;
             }
@@ -458,7 +457,7 @@ class router_router_client_bench_t
                 return true;
             };
             if (!coordinator.run_until_senders_drained (
-                  deadline, drain_deadline, senders, dispatch_ready, schedule, true))
+                  deadline, drain_deadline, senders, dispatch_ready, schedule))
                 co_return false;
 
             for (size_t i = 0; i < senders.size (); ++i) {

@@ -542,7 +542,6 @@ template <typename SocketT> class client_bench_t
               submission.result == ZLINK_SUBMIT_BACKPRESSURED;
             if (submission.result != ZLINK_SUBMIT_OK && !backpressured)
                 throw std::logic_error ("unexpected request submit result");
-            const uint64_t due_ns = schedule_ ? schedule_->submitted () : 0;
             logical_->launch.store (
               backpressured ? logical_launch_t::waiting_admission
                             : logical_launch_t::ready,
@@ -555,7 +554,7 @@ template <typename SocketT> class client_bench_t
                 }
                 const uint64_t admitted_ns = static_cast<uint64_t> (perf_metric::now_ns ());
                 if (schedule_)
-                    schedule_->accepted (admitted_ns, due_ns);
+                    schedule_->accepted (admitted_ns);
                 else if (admitted_ns < completion_->deadline_ns.load (std::memory_order_acquire))
                     ++completion_->active_sends;
                 std::vector<zlink::message_t> reply =

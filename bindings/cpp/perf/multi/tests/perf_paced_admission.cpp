@@ -67,15 +67,17 @@ perf::async_task_t<bool> send_until_blocked (perf::application_ready_queue_t &qu
         }
         auto message = zlink::message_t::from (std::string ("blocked payload"));
         auto submission = sender_.send ().message (message).async ();
-        const auto due = schedule_.submitted ();
+        const auto due = schedule_.next_ns ();
         if (submission.result == ZLINK_SUBMIT_BACKPRESSURED) {
+            if (schedule_.next_ns () != due || !schedule_.due (now_ns ()))
+                co_return false;
             ++counts_.blocked;
             co_await std::move (submission.admitted);
             ++counts_.resumed;
         } else if (submission.result != ZLINK_SUBMIT_OK) {
             co_return false;
         }
-        schedule_.accepted (now_ns (), due);
+        schedule_.accepted (now_ns ());
         if (counts_.resumed != 0)
             co_return true;
     }
@@ -99,7 +101,7 @@ perf::async_task_t<bool> send_on_healthy_socket (perf::application_ready_queue_t
         auto submission = sender_.send ().message (message).async ();
         if (submission.result != ZLINK_SUBMIT_OK)
             co_return false;
-        schedule_.accepted (now_ns (), schedule_.submitted ());
+        schedule_.accepted (now_ns ());
         if (counts_.blocked != 0 && counts_.resumed == 0 && ++counts_.while_blocked == 4) {
             // Release the blocked pipe only after the other sender has progressed.
             co_return drain (blocked_receiver_) != 0;

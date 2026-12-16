@@ -140,7 +140,7 @@ struct schedule_t
     uint64_t next_ns () const
     {
         return epoch_ns
-               + (rate > 0.0 ? static_cast<uint64_t> (static_cast<long double> (_submitted_count)
+               + (rate > 0.0 ? static_cast<uint64_t> (static_cast<long double> (accepted_count)
                                                       * 1000000000.0L / rate)
                              : 0);
     }
@@ -165,31 +165,18 @@ struct schedule_t
         return wait_ms (now_ns, std::min (end_ns, next_ns ()));
     }
 
-    // The binding may retain a submission and admit it after another socket.
-    // Keep its original due time for the latency diagnostic.
-    uint64_t submitted ()
+    void accepted (uint64_t now_ns)
     {
         const uint64_t due_ns = next_ns ();
-        ++_submitted_count;
-        return due_ns;
-    }
-
-    void accepted (uint64_t now_ns, uint64_t due_ns)
-    {
         if (now_ns > due_ns && now_ns - due_ns > 1000000ULL)
             ++late_count;
         ++accepted_count;
     }
 
-    void accepted (uint64_t now_ns) { accepted (now_ns, submitted ()); }
-
     uint64_t accepted_count;
     uint64_t late_count;
     double rate;
     uint64_t epoch_ns;
-
-  private:
-    uint64_t _submitted_count = 0;
 };
 
 inline void print_diagnostic (const char *pattern,
