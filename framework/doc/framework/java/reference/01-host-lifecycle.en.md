@@ -43,6 +43,11 @@ application context, the starter turns off Spring's inferred or explicit `close(
 callback for it, and the framework closes the Store once after the components that use it and any
 calls handed off at shutdown have finished. If context refresh fails after the framework has
 prepared its runtime, the lifecycle bean's destruction closes the Store the same single time.
+Because the framework owns the Store from registration, Spring no longer runs any destroy
+callback of that bean (`@PreDestroy`, `DisposableBean`, or a custom destroy method). Put the Store's
+cleanup in `close()` by implementing `AutoCloseable`; a Store that does not implement it is not closed.
+A Store bean defined in a parent application context keeps the parent's callbacks, so register it with
+`@Bean(destroyMethod = "")` to avoid a second close.
 
 **Options.** This call carries the following modifiers.
 

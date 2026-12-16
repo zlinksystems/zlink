@@ -40,6 +40,10 @@ Store 등록 호출은 하나만 둔다.
 starter는 그 bean에 Spring이 추론하거나 지정한 `close()` destroy callback을 끄고, Framework가 Store를
 쓰는 구성요소와 종료 때 넘겨받은 호출이 끝난 뒤 Store를 한 번 닫는다. Framework가 runtime을 준비한 뒤
 context refresh가 실패하면 lifecycle bean의 destroy가 Store를 같은 한 번으로 닫는다.
+등록한 순간 Store는 Framework 소유이므로 Spring은 그 bean의 destroy callback(`@PreDestroy`,
+`DisposableBean`, 지정한 destroy 메서드)을 더 실행하지 않는다. Store 정리는 `AutoCloseable`을 구현해
+`close()`에 둔다 — 구현하지 않은 Store는 닫지 않는다. 부모 application context에 정의한 Store bean은
+부모의 callback이 남으므로 두 번 닫히지 않게 `@Bean(destroyMethod = "")`로 등록한다.
 
 **옵션.** 이 호출에는 다음 modifier가 붙는다.
 
