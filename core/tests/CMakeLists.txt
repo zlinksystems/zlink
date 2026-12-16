@@ -96,6 +96,7 @@ endif()
 set(tests
   ${INTEGRATION_TEST_ROOT}/test_pair_tcp_bindtodevice
   ${INTEGRATION_TEST_ROOT}/test_request_writable_credit
+  ${INTEGRATION_TEST_ROOT}/test_writable_wake_by_room
   ${INTEGRATION_TEST_ROOT}/test_ready_empty_pipe_first_data
   ${INTEGRATION_TEST_ROOT}/test_option_type_public
   ${INTEGRATION_TEST_ROOT}/test_option_events
@@ -1342,9 +1343,9 @@ if(WITH_UDP)
   set(UDP_DIR "${ZLINK_CORE_SOURCE_DIR}/udp")
   include("${UDP_DIR}/cmake/client.cmake")
   zlink_udp_add_client(stream_udp_test_client STATIC "${UDP_DIR}")
-  target_sources(stream_udp_test_client PRIVATE "${UDP_DIR}/issuer/issuer.c")
-  target_include_directories(stream_udp_test_client PUBLIC
-    "${UDP_DIR}/client/include" "${UDP_DIR}/issuer/include")
+  target_include_directories(stream_udp_test_client PUBLIC "${UDP_DIR}/client/include")
+  add_subdirectory("${ZLINK_CORE_SOURCE_DIR}/connect-token" connect-token EXCLUDE_FROM_ALL)
+  target_link_libraries(stream_udp_test_client PUBLIC zlink_udp_issuer)
 
   foreach(udp_test_target test_stream_udp test_stream_udp_faults)
     add_executable(${udp_test_target} integration/test_stream_udp.cpp)
@@ -1361,13 +1362,13 @@ if(WITH_UDP)
   # Fault injection is available in test-core only. Keep the ordinary UDP
   # interoperability cases linked to the production library.
   target_sources(test_stream_udp_faults PRIVATE
-    "${UDP_DIR}/client/client.cpp" "${UDP_DIR}/issuer/issuer.c")
+    "${UDP_DIR}/client/client.cpp")
   target_include_directories(test_stream_udp_faults PRIVATE ${UDP_YOJIMBO_INCLUDE_DIRS}
     "${UDP_DIR}/crypto/openssl" "${UDP_DIR}/external"
-    "${UDP_DIR}/client/include" "${UDP_DIR}/issuer/include")
+    "${UDP_DIR}/client/include")
   target_compile_definitions(test_stream_udp_faults PRIVATE
     ZLINK_UDP_FAULT_TESTS=1 ZLINK_UDP_TEST_CORE_RUNTIME=1)
-  target_link_libraries(test_stream_udp_faults PRIVATE test-core)
+  target_link_libraries(test_stream_udp_faults PRIVATE test-core zlink_udp_issuer)
   add_test(NAME test_stream_udp_faults COMMAND test_stream_udp_faults -n
     "test_udp_inbound_allocation_failure_is_peer_local,test_disconnect_before_udp_engine_attach")
   set_tests_properties(test_stream_udp test_stream_udp_faults PROPERTIES TIMEOUT 45)

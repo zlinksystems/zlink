@@ -140,10 +140,10 @@ jobs:
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openssl:x64-windows-static-md
           if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
           $build = Join-Path $env:RUNNER_TEMP "udp-issuer-build"
-          cmake -S core/udp -B $build `
+          cmake -S core/connect-token -B $build `
             "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
-            -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl
+            -DBUILD_SHARED_LIBS=ON -DZLINK_CONNECT_TOKEN_BUILD_TESTS=OFF
           if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
           cmake --build $build --config Release --target zlink_udp_issuer
           if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
@@ -181,7 +181,7 @@ jobs:
           cmake -S framework/languages/node/packages/framework/native/connect-token -B $addonBuild `
             "-DNODE_INCLUDE_DIR=$nodeDev\node-$nodeVersion\include\node" `
             "-DNODE_IMPORT_LIBRARY=$nodeDev\node.lib" `
-            "-DZLINK_UDP_ISSUER_INCLUDE_DIR=$PWD\core\udp\issuer\include" `
+            "-DZLINK_UDP_ISSUER_INCLUDE_DIR=$PWD\core\connect-token\include" `
             "-DZLINK_UDP_ISSUER_LIBRARY=$build\Release\zlink_udp_issuer.lib"
           if ($LASTEXITCODE -ne 0) { throw "addon configure failed" }
           cmake --build $addonBuild --config Release
@@ -285,19 +285,20 @@ jobs:
           bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install --yes libssl-dev
-          cmake -S core/udp -B "${RUNNER_TEMP}/udp-issuer-build" \
-            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_UDP_CRYPTO=openssl
+          cmake -S core/connect-token -B "${RUNNER_TEMP}/udp-issuer-build" \
+            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_CONNECT_TOKEN_BUILD_TESTS=OFF
           cmake --build "${RUNNER_TEMP}/udp-issuer-build" --parallel 2 --target zlink_udp_issuer
           node_include="$(dirname "$(dirname "$(command -v node)")")/include/node"
           test -f "${node_include}/node_api.h"
           cmake -S framework/languages/node/packages/framework/native/connect-token \
             -B "${RUNNER_TEMP}/node-addon-build" -DCMAKE_BUILD_TYPE=Release \
             "-DNODE_INCLUDE_DIR=${node_include}" \
-            "-DZLINK_UDP_ISSUER_INCLUDE_DIR=${PWD}/core/udp/issuer/include" \
+            "-DZLINK_UDP_ISSUER_INCLUDE_DIR=${PWD}/core/connect-token/include" \
             "-DZLINK_UDP_ISSUER_LIBRARY=${RUNNER_TEMP}/udp-issuer-build/libzlink_udp_issuer.so"
           cmake --build "${RUNNER_TEMP}/node-addon-build" --parallel 2
           native=framework/languages/node/packages/framework/native
           mkdir -p "${native}/lib"
+          cp core/connect-token/NOTICE "${native}/zlink_udp_issuer.NOTICE"
           cmake --install "${RUNNER_TEMP}/node-addon-build" --prefix "${RUNNER_TEMP}/node-addon-stage"
           cp "${RUNNER_TEMP}/node-addon-stage/lib/zlink_connect_token.node" "${native}/lib/"
           cp "${RUNNER_TEMP}/udp-issuer-build/libzlink_udp_issuer.so" "${native}/lib/"
@@ -339,6 +340,7 @@ jobs:
           test "${#tarballs[@]}" -eq 1
           listing="$(tar -tzf "${tarballs[0]}")"
           for entry in \
+            package/native/zlink_udp_issuer.NOTICE \
             package/native/lib/libzlink_udp_issuer.so \
             package/native/lib/zlink_connect_token.node \
             package/native/bin/zlink_udp_issuer.dll \
@@ -563,10 +565,10 @@ jobs:
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openssl:x64-windows-static-md
           if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
           $build = Join-Path $env:RUNNER_TEMP "udp-issuer-build"
-          cmake -S core/udp -B $build `
+          cmake -S core/connect-token -B $build `
             "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
-            -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl
+            -DBUILD_SHARED_LIBS=ON -DZLINK_CONNECT_TOKEN_BUILD_TESTS=OFF
           if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
           cmake --build $build --config Release --target zlink_udp_issuer
           if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
@@ -637,8 +639,8 @@ jobs:
           bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install --yes libssl-dev
-          cmake -S core/udp -B "${RUNNER_TEMP}/udp-issuer-build" \
-            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_UDP_CRYPTO=openssl
+          cmake -S core/connect-token -B "${RUNNER_TEMP}/udp-issuer-build" \
+            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_CONNECT_TOKEN_BUILD_TESTS=OFF
           cmake --build "${RUNNER_TEMP}/udp-issuer-build" --parallel 2 --target zlink_udp_issuer
           test -s "${RUNNER_TEMP}/udp-issuer-build/libzlink_udp_issuer.so"
           test -s "${RUNNER_TEMP}/java-win-x64-udp-issuer/zlink_udp_issuer.dll"
@@ -975,7 +977,7 @@ jobs:
           echo "core_prefix=${core_prefix}" >>"${GITHUB_OUTPUT}"
           echo "binding_prefix=${binding_prefix}" >>"${GITHUB_OUTPUT}"
 
-      # Core does not ship the UDP issuer (core/udp), so the Framework archive does.
+      # Core does not ship the UDP issuer (core/connect-token), so the Framework archive does.
       - name: Build and install the UDP issuer
         id: udp-issuer
         if: matrix.platform == 'linux-x64' || matrix.platform == 'linux-arm64' || matrix.platform == 'macos-arm64' || matrix.platform == 'windows-x64'

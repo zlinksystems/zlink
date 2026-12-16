@@ -54,55 +54,11 @@ target_link_libraries(yojimbo PUBLIC zlink_udp_crypto)
 
 include(CheckSymbolExists)
 check_symbol_exists(explicit_bzero "string.h" ZLINK_UDP_HAVE_EXPLICIT_BZERO)
-add_library(zlink_udp_issuer issuer/issuer.c)
-target_include_directories(zlink_udp_issuer PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/issuer/include>
-    $<INSTALL_INTERFACE:include>)
-target_compile_features(zlink_udp_issuer PRIVATE c_std_11)
-target_link_libraries(zlink_udp_issuer PRIVATE yojimbo Threads::Threads)
-target_compile_definitions(zlink_udp_issuer PRIVATE
-    $<$<BOOL:${ZLINK_UDP_HAVE_EXPLICIT_BZERO}>:ZLINK_UDP_HAVE_EXPLICIT_BZERO>)
-# The always-shared test reader links the crypto library, so it is PIC in every build.
-set_target_properties(zlink_udp_crypto PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_subdirectory(../connect-token connect-token)
+# Shared-build consumers may still link the legacy transport's static backend.
 if(BUILD_SHARED_LIBS)
-    set_target_properties(zlink_udp_issuer PROPERTIES C_VISIBILITY_PRESET hidden)
-    set_target_properties(yojimbo PROPERTIES POSITION_INDEPENDENT_CODE ON
-        C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
-    set_target_properties(zlink_udp_crypto PROPERTIES
-        C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
-    target_compile_definitions(zlink_udp_issuer PUBLIC ZLINK_UDP_ISSUER_SHARED
-        PRIVATE ZLINK_UDP_ISSUER_BUILD)
+    set_target_properties(yojimbo zlink_udp_crypto PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
-
-# A shared issuer is the only installable form: its private static dependencies
-# (yojimbo, crypto) stay inside the library, so the export needs no other targets.
-# Consumers use find_package(zlink_udp_issuer CONFIG) and the zlink::udp_issuer
-# imported target. Core release archives ship the client from the standalone
-# build under unity/native. The issuer has its own distribution.
-if(BUILD_SHARED_LIBS)
-    include(GNUInstallDirs)
-    set_target_properties(zlink_udp_issuer PROPERTIES EXPORT_NAME udp_issuer)
-    install(TARGETS zlink_udp_issuer EXPORT zlink_udp_issuerTargets
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-    install(FILES issuer/include/zlink_udp_issuer.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-    install(EXPORT zlink_udp_issuerTargets NAMESPACE zlink:: FILE zlink_udp_issuerTargets.cmake
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/zlink_udp_issuer)
-    install(FILES cmake/zlink_udp_issuerConfig.cmake
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/zlink_udp_issuer)
-endif()
-
-# Shared native reader used by cross-platform .NET issuer tests.
-add_library(zlink_udp_test_reader SHARED tests/read_fixture.c)
-target_include_directories(zlink_udp_test_reader PRIVATE
-    "${YOJIMBO_DIR}/netcode")
-target_compile_definitions(zlink_udp_test_reader PRIVATE NETCODE_ENABLE_TESTS=0)
-target_link_libraries(zlink_udp_test_reader PRIVATE zlink_udp_crypto)
-if(WIN32)
-    target_link_libraries(zlink_udp_test_reader PRIVATE ws2_32)
-endif()
-set_target_properties(zlink_udp_test_reader PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
 add_executable(zlink_udp_server server/server.cpp)
 target_include_directories(zlink_udp_server PRIVATE server "${ZLINK_UDP_BOOST_DIR}")
@@ -119,6 +75,7 @@ target_compile_definitions(zlink_udp_client_test PRIVATE ZLINK_UDP_TEST_HOOKS=1)
 target_link_libraries(zlink_udp_client_test PUBLIC yojimbo Threads::Threads)
 add_executable(udp_token_issuer tools/token_issuer.c)
 target_link_libraries(udp_token_issuer PRIVATE zlink_udp_issuer)
+target_include_directories(udp_token_issuer PRIVATE ../connect-token/src)
 target_compile_definitions(udp_token_issuer PRIVATE
     $<$<BOOL:${ZLINK_UDP_HAVE_EXPLICIT_BZERO}>:ZLINK_UDP_HAVE_EXPLICIT_BZERO>)
 if(UNIX)
@@ -154,8 +111,6 @@ else()
 endif()
 add_executable(udp_crypto_probe tests/crypto_probe.c)
 target_link_libraries(udp_crypto_probe PRIVATE zlink_udp_crypto)
-add_executable(udp_issuer_open_probe tests/issuer_open_probe.c)
-target_link_libraries(udp_issuer_open_probe PRIVATE zlink_udp_issuer)
 add_executable(udp_channel_tests tests/channel_tests.cpp)
 target_include_directories(udp_channel_tests PRIVATE server)
 add_executable(udp_receive_buffer_warning_tests tests/receive_buffer_warning.cpp)
@@ -170,15 +125,8 @@ add_executable(udp_yjmb_client tests/interop_peer.cpp)
 target_compile_definitions(udp_yjmb_client PRIVATE ZLINK_UDP_PEER_CLIENT=1)
 target_link_libraries(udp_yjmb_client PRIVATE zlink_udp_client)
 enable_testing()
-add_executable(udp_issuer_abi_tests tests/issuer_abi_tests.c issuer/issuer.c)
-target_include_directories(udp_issuer_abi_tests PRIVATE issuer/include)
-target_compile_features(udp_issuer_abi_tests PRIVATE c_std_11)
-target_compile_definitions(udp_issuer_abi_tests PRIVATE ZLINK_UDP_TEST_HOOKS
-    $<$<BOOL:${ZLINK_UDP_HAVE_EXPLICIT_BZERO}>:ZLINK_UDP_HAVE_EXPLICIT_BZERO>)
-target_link_libraries(udp_issuer_abi_tests PRIVATE yojimbo Threads::Threads)
-add_test(NAME udp_issuer_abi COMMAND udp_issuer_abi_tests)
 add_executable(udp_issuer_layout_tests tests/issuer_layout_tests.c)
-target_include_directories(udp_issuer_layout_tests PRIVATE issuer)
+target_include_directories(udp_issuer_layout_tests PRIVATE ../connect-token/src)
 target_compile_features(udp_issuer_layout_tests PRIVATE c_std_11)
 target_link_libraries(udp_issuer_layout_tests PRIVATE yojimbo Threads::Threads)
 add_test(NAME udp_issuer_layout COMMAND udp_issuer_layout_tests)

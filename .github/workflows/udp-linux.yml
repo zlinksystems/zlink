@@ -27,6 +27,11 @@ on:
     paths: *udp_paths
   workflow_dispatch:
     inputs:
+      framework_quic:
+        description: Build and run the four Framework STREAM QUIC suites on Linux
+        required: false
+        type: boolean
+        default: false
       windows_quic_bench_preflight:
         description: Build and run the Windows QUIC bench preflight
         required: false
@@ -87,6 +92,12 @@ jobs:
       - name: Run UDP tests
         if: matrix.quic == 'OFF'
         run: ctest --test-dir build-udp --output-on-failure
+      - name: Build and test the standalone connect-token issuer
+        if: matrix.quic == 'OFF'
+        run: |
+          cmake -S core/connect-token -B build-connect-token -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-connect-token --parallel 4
+          ctest --test-dir build-connect-token --no-tests=error --output-on-failure
       - name: Configure and build Core tests with QUIC
         if: matrix.quic == 'ON'
         shell: bash
@@ -111,7 +122,7 @@ jobs:
   quic-client:
     name: Standalone QUIC client
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.framework_quic && 120 || 30 }}
     steps:
       - uses: actions/checkout@v5
       - name: Install dependencies
@@ -174,6 +185,181 @@ jobs:
           ctest --test-dir build-quic-connector --no-tests=error --output-on-failure \
             --output-junit quic-connector-tests.xml -R '^test_cpp_stream_connector_quic_'
           python3 -c 'import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); cases = list(root.iter("testcase")); failures = sum(case.find("failure") is not None for case in cases); errors = sum(case.find("error") is not None for case in cases); skipped = sum(case.find("skipped") is not None or case.get("status") in ("notrun", "skipped") for case in cases); print({"testcases": len(cases), "failures": failures, "errors": errors, "skipped": skipped}); sys.exit(0 if (len(cases), failures, errors, skipped) == (5, 0, 0, 0) else 1)' build-quic-connector/quic-connector-tests.xml
+      - name: Set up Node.js for Framework QUIC tests
+        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Set up .NET for Framework QUIC tests
+        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Set up Java for Framework QUIC tests
+        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Resolve C++ Framework dependencies
+        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        id: framework-vcpkg
+        run: bash scripts/ci/framework-cpp-vcpkg.sh resolve
+      - name: Cache C++ Framework dependencies
+        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        id: framework-vcpkg-cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            ${{ env.VCPKG_INSTALLED_DIR }}
+            ${{ env.VCPKG_ARCHIVE_DIR }}
+          key: ${{ steps.framework-vcpkg.outputs.cache-key }}
+          restore-keys: ${{ steps.framework-vcpkg.outputs.restore-key }}
+      - name: Install C++ Framework dependencies
+        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic && steps.framework-vcpkg-cache.outputs.cache-hit != 'true'
+        run: bash scripts/ci/framework-cpp-vcpkg.sh install
+      - name: Prepare native libraries for Framework QUIC tests
+        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/wire/fetch-wire.sh
+          core_prefix="${RUNNER_TEMP}/framework-quic-core"
+          issuer_build="${RUNNER_TEMP}/framework-quic-issuer"
+          native_dir="${RUNNER_TEMP}/framework-quic-native"
+          cmake --build "${QUIC_INTEROP_BUILD:-build-quic-interop}" --parallel 5 --target libzlink-static
+          cmake --install "${QUIC_INTEROP_BUILD:-build-quic-interop}" --prefix "${core_prefix}"
+          bash scripts/ci/framework-node-udp-native.sh "${issuer_build}" "${native_dir}"
+          cmake --build "${issuer_build}/udp-issuer" --parallel 5 --target zlink_udp_test_reader
+          cp "${issuer_build}/udp-issuer/libzlink_udp_test_reader.so" "${native_dir}/"
+          cmake --install "${issuer_build}/udp-issuer" --prefix "${issuer_build}/install"
+          client_library="$(realpath "${QUIC_CLIENT_BUILD:-build-quic-client}/libzlink_quic_client.so")"
+          {
+            echo "ZLINK_CORE_SOURCE=local"
+            echo "ZLINK_CORE_VERSION=$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)"
+            echo "ZLINK_CORE_INCLUDE_DIR=${core_prefix}/include"
+            echo "ZLINK_CORE_LIB_DIR=${core_prefix}/lib"
+            echo "ZLINK_LIBRARY_PATH=${core_prefix}/lib/libzlink.so"
+            echo "ZLINK_UDP_NATIVE_DIR=${native_dir}"
+            echo "LD_LIBRARY_PATH=${core_prefix}/lib:${client_library%/*}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+            echo "QUIC_CORE_PREFIX=${core_prefix}"
+            echo "QUIC_ISSUER_PREFIX=${issuer_build}/install"
+            echo "QUIC_CLIENT_LIBRARY=${client_library}"
+            echo "QUIC_FRAMEWORK_CPP_BUILD=${RUNNER_TEMP}/framework-quic-cpp"
+          } >> "${GITHUB_ENV}"
+      - name: Run Framework C++ QUIC shared-record test
+        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S framework/languages/cpp -B "${QUIC_FRAMEWORK_CPP_BUILD}" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" \
+            -DCMAKE_PREFIX_PATH="${QUIC_CORE_PREFIX};${QUIC_ISSUER_PREFIX}" \
+            -DZLINK_FRAMEWORK_CPP_USE_BINDINGS_SOURCE=ON \
+            -DZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX="${QUIC_CORE_PREFIX}" \
+            -DZLINK_FRAMEWORK_CPP_REQUIRE_UDP_ISSUER=ON \
+            -DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=ON \
+            -DZLINK_FRAMEWORK_CPP_BUILD_TESTS=ON -DZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS=OFF \
+            -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=OFF \
+            -DZLINK_STREAM_CONNECTOR_WITH_QUIC=ON \
+            -DZLINK_STREAM_CONNECTOR_QUIC_LIBRARY="${QUIC_CLIENT_LIBRARY}"
+          cmake --build "${QUIC_FRAMEWORK_CPP_BUILD}" --parallel 5 --target test_cpp_framework_stream_connect_tokens
+          ctest --test-dir "${QUIC_FRAMEWORK_CPP_BUILD}" --no-tests=error --output-on-failure \
+            -R '^test_cpp_framework_stream_connect_tokens_quic_shared_record$' | tee "${RUNNER_TEMP}/framework-quic-cpp.log"
+          grep -Eq 'test_cpp_framework_stream_connect_tokens_quic_shared_record +\.+ +Passed' \
+            "${RUNNER_TEMP}/framework-quic-cpp.log"
+          echo "ZLINK_STREAM_QUIC_TEST_CLIENT=${QUIC_FRAMEWORK_CPP_BUILD}/test_cpp_framework_stream_connect_tokens" >> "${GITHUB_ENV}"
+        env:
+          CMAKE_PREFIX_PATH: ${{ env.VCPKG_INSTALLED_DIR }}/${{ env.ZLINK_VCPKG_TRIPLET }}
+      - name: Run Framework .NET QUIC tests
+        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        shell: bash
+        env:
+          ZLINK_STREAM_QUIC_TEST: '1'
+        run: |
+          set -euo pipefail
+          dotnet test framework/languages/dotnet/tests/Zlink.Framework.UnitTests/Zlink.Framework.UnitTests.csproj \
+            -f net8.0 -p:ZLinkUseBindingsSource=true \
+            --filter 'FullyQualifiedName~ConnectTokenSpentAcrossStreamNodesOfOneRuntime|FullyQualifiedName~Secure_stream_bind_without_tls_settings_uses_the_native_bind_error' \
+            --logger 'console;verbosity=detailed' --logger 'trx;LogFileName=framework-quic.trx' \
+            --results-directory "${RUNNER_TEMP}"
+          python3 - "${RUNNER_TEMP}/framework-quic.trx" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          results = ET.parse(sys.argv[1]).findall(".//{*}UnitTestResult")
+          outcomes = [result.attrib["outcome"] for result in results]
+          print(f".NET outcomes: {outcomes}")
+          if outcomes != ["Passed"] * 5:
+              sys.exit("Expected five passing tests, including both UDP cases")
+          PY
+      - name: Run Framework Java QUIC and metadata tests
+        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        shell: bash
+        working-directory: framework/languages/java
+        env:
+          ZLINK_JAVA_BINDINGS_SOURCE: ${{ github.workspace }}/bindings/java
+          ZLINK_CI_TEST_PROGRESS: 'true'
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --console=plain \
+            :zlink-framework-core:test --tests '*ZLinkJavaStreamSocketAsyncTerminalTest.metadataLookupFailurePropagates' --rerun \
+            :zlink-framework-core:integrationTest --tests '*ZLinkStreamConnectTokenTlsWssIntegrationTest' --rerun
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          result_dir = Path("zlink-framework-core/build/test-results")
+          suites = {
+              "test": ("binding.ZLinkJavaStreamSocketAsyncTerminalTest", 1),
+              "integrationTest": ("streams.ZLinkStreamConnectTokenTlsWssIntegrationTest", 3),
+          }
+          for task, (suffix, expected) in suites.items():
+              path = result_dir / task / f"TEST-systems.zlink.framework.runtime.{suffix}.xml"
+              suite = ET.parse(path).getroot()
+              totals = tuple(int(suite.attrib[key]) for key in ("tests", "failures", "errors", "skipped"))
+              print(f"Java {task}: tests, failures, errors, skipped = {totals}")
+              if totals != (expected, 0, 0, 0):
+                  raise SystemExit(f"Expected {expected} passing tests in {suffix}")
+          PY
+      - name: Build Node.js binding and Framework packages for QUIC
+        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .artifacts/wsl/npm
+          (
+            cd bindings/node
+            npm ci --ignore-scripts
+            npm run build
+            npm rebuild --foreground-scripts
+            platform="$(node -p 'process.platform + "-" + process.arch')"
+            mkdir -p "prebuilds/${platform}"
+            cp build/Release/zlink.node "prebuilds/${platform}/"
+            cp -L "${ZLINK_CORE_LIB_DIR}/libzlink.so.0" "prebuilds/${platform}/"
+            npm pack --silent --ignore-scripts --pack-destination ../../.artifacts/wsl/npm
+          )
+          bash scripts/ci/framework-node-http-client.sh .artifacts/wsl
+          cd framework/languages/node
+          npm ci
+          npm run use:bindings-source
+          npm run build
+      - name: Run Framework Node.js QUIC tests
+        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        shell: bash
+        working-directory: framework/languages/node
+        run: |
+          set -euo pipefail
+          node --test --test-reporter=tap test/contract/stream-connect-token-tls-wss.test.js \
+            test/contract/stream-udp.test.js | tee "${RUNNER_TEMP}/framework-quic-node.tap"
+          grep -Eq '^ok [0-9]+ - udp: a token is accepted once and its bindings are enforced$' \
+            "${RUNNER_TEMP}/framework-quic-node.tap"
+          grep -Eq '^ok [0-9]+ - udp bind without TLS settings reports the native bind error$' \
+            "${RUNNER_TEMP}/framework-quic-node.tap"
+          grep -Fx '# skipped 0' "${RUNNER_TEMP}/framework-quic-node.tap"
 
   quic-client-windows:
     name: Windows x64 QUIC client and S1 V2 interop
@@ -280,6 +466,45 @@ jobs:
           ctest --test-dir $build --no-tests=error --output-on-failure -R $filter
       - name: Build Windows native V2 client
         run: ./core/quic-client/run-v2-windows.ps1 -Step BuildClient
+      - name: Build and test the C++ QUIC connector through the Windows DLL
+        # #85 S3 (PM 7682624265): the Windows DLL import path and missing-pem run only here.
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $core = "$env:RUNNER_TEMP/quic-core"
+          $client = "$env:RUNNER_TEMP/quic-v2-client"
+          $build = "$env:RUNNER_TEMP/quic-connector"
+          $coreLib = "$core/lib/zlink.lib"
+          foreach ($file in @($coreLib, "$client/zlink_quic_client.lib", "$client/zlink_quic_client.dll")) {
+            if (!(Test-Path $file)) {
+              Get-ChildItem "$core/lib", $client | Out-String | Write-Host
+              throw "Missing $file"
+            }
+          }
+          # The connector's install export needs a found nlohmann_json (run 49487971316).
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg" install nlohmann-json:x64-windows
+          cmake -S framework/languages/cpp/connector -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            "-DCMAKE_PREFIX_PATH=$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" `
+            -DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=OFF -DZLINK_STREAM_CONNECTOR_WITH_LZ4=OFF `
+            -DZLINK_STREAM_CONNECTOR_BUILD_E2E_CLIENT=OFF -DZLINK_STREAM_CONNECTOR_BUILD_UNREAL=OFF `
+            -DZLINK_STREAM_CONNECTOR_BUILD_GODOT=OFF -DZLINK_STREAM_CONNECTOR_BUILD_AXMOL=OFF `
+            "-DOPENSSL_ROOT_DIR=$env:QUIC_OPENSSL_PREFIX" -DOPENSSL_USE_STATIC_LIBS=TRUE `
+            "-DZLINK_STREAM_CONNECTOR_QUIC_LIBRARY=$client/zlink_quic_client.lib" `
+            "-DZLINK_STREAM_CONNECTOR_QUIC_RUNTIME=$client/zlink_quic_client.dll" `
+            "-DZLINK_STREAM_CONNECTOR_QUIC_TEST_CORE_LIBRARY=$coreLib"
+          cmake --build $build --parallel 4 --target test_cpp_stream_connector_quic
+          if (!(Test-Path "$build/zlink_quic_client.dll")) { throw 'The connector build did not copy the QUIC client DLL' }
+          $env:PATH = "$core/bin;$env:PATH"
+          $expected = @('test_cpp_stream_connector_quic_reason_mapping',
+            'test_cpp_stream_connector_quic_unreliable_disconnected',
+            'test_cpp_stream_connector_quic_missing_pem',
+            'test_cpp_stream_connector_quic_close_pending',
+            'test_cpp_stream_connector_quic_packet_round_trip')
+          $registered = (ctest --test-dir $build --show-only=json-v1 -R '^test_cpp_stream_connector_quic_' |
+            ConvertFrom-Json).tests.name
+          if (Compare-Object ($expected | Sort-Object) (@($registered) | Sort-Object)) {
+            throw "Unexpected connector QUIC registration: $registered"
+          }
+          ctest --test-dir $build --no-tests=error --output-on-failure -R '^test_cpp_stream_connector_quic_'
       - name: Run ten native Windows V2 trials with reconnect
         run: |
           ./core/quic-client/run-v2-windows.ps1 -Step NativeInterop `

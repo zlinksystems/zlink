@@ -32,7 +32,7 @@ constexpr uint32_t receive_window = 128 * 1024;
 constexpr int linger_timer_id = 1;
 constexpr int handshake_timer_id = 1;
 
-QUIC_STATUS configure_server_version (const QUIC_API_TABLE &api_)
+QUIC_STATUS configure_server_defaults (const QUIC_API_TABLE &api_)
 {
     // msquic/src/core/binding.c:1225 checks the version and queues VN
     // before listener selection at binding.c:530. Listener configuration
@@ -40,8 +40,16 @@ QUIC_STATUS configure_server_version (const QUIC_API_TABLE &api_)
 
     const uint32_t v1 = 1;
     const QUIC_VERSION_SETTINGS versions = {&v1, &v1, &v1, 1, 1, 1};
-    return api_.SetParam (
-      nullptr, QUIC_PARAM_GLOBAL_VERSION_SETTINGS, sizeof versions, &versions);
+    const QUIC_STATUS status =
+      api_.SetParam (nullptr, QUIC_PARAM_GLOBAL_VERSION_SETTINGS, sizeof versions, &versions);
+    if (QUIC_FAILED (status))
+        return status;
+
+    // New server connections inherit the global window before listener selection.
+    QUIC_SETTINGS settings = {};
+    settings.IsSet.ConnFlowControlWindow = TRUE;
+    settings.ConnFlowControlWindow = receive_window;
+    return api_.SetParam (nullptr, QUIC_PARAM_GLOBAL_SETTINGS, sizeof settings, &settings);
 }
 
 std::mutex server_api_mutex;
@@ -58,7 +66,7 @@ QUIC_STATUS acquire_server_api (const QUIC_API_TABLE *&api_)
             return status;
 
         // The last API close clears the settings (library.c:740,868).
-        status = configure_server_version (*api);
+        status = configure_server_defaults (*api);
         if (QUIC_FAILED (status)) {
             MsQuicClose (api);
             return status;

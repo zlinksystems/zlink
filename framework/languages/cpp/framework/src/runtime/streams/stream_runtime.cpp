@@ -251,14 +251,14 @@ class stream_write_call_state_t
             flags = flags | stream_header_flags_t::payload_compressed;
         }
         const auto packet_name =
-          _packet_name.empty () ? std::string (_header->packet_name ()) : _packet_name;
-        if (!_packet_name.empty ()
-            && _packet_name.starts_with (zlink::detail::stream_wire::reserved_packet_name_prefix))
+          _packet_name ? std::string_view (*_packet_name) : _header->packet_name ();
+        if (_packet_name
+            && _packet_name->starts_with (zlink::detail::stream_wire::reserved_packet_name_prefix))
             throw framework_exception_t (framework_error_kind_t::protocol_error,
                                          "STREAM packet name is reserved");
         auto header =
           stream_header_t (_header->kind (), _header->codec (), flags, _header->request_seq (),
-                           packet_name, stream_metadata_t (std::move (metadata)));
+                           std::string (packet_name), stream_metadata_t (std::move (metadata)));
         if (auto correlation = _header->correlation_id ()) {
             header.with_correlation_id (std::string (*correlation));
         }
@@ -288,7 +288,7 @@ class stream_write_call_state_t
     std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)> _submit;
     std::shared_ptr<const stream_compression_codec_t> _compression_codec;
     std::map<std::string, std::string> _metadata;
-    std::string _packet_name;
+    std::optional<std::string> _packet_name;
     bool _compressed = false;
     submit_once_t _submission;
     std::shared_ptr<stream_reply_submission_t> _reply_submission;
@@ -982,7 +982,7 @@ connect_tokens_t::try_verify (std::span<const std::uint8_t> token, std::uint64_t
 
 task_t<void> stream_t::close ()
 {
-    _state->closed.request_stop ();
+    _state->request_close ();
     const auto executor = _state->session_serial_executor;
     if (executor && executor->is_current_turn ())
         return task_t<void> (result_t<void>::success ());
@@ -992,6 +992,14 @@ task_t<void> stream_t::close ()
 namespace detail
 {
 
+void stream_state_t::request_close (boundary_error_t reason) noexcept
+{
+    // Publish the first close reason before invoking any stop callbacks.
+    auto open = boundary_error_t::none;
+    close_reason.compare_exchange_strong (open, reason, std::memory_order_relaxed);
+    closed.request_stop ();
+}
+
 static void check_stream_shutdown (const stream_state_t &state)
 {
     if (state.shutdown_cancellation.stop_requested ())
@@ -999,40 +1007,42 @@ static void check_stream_shutdown (const stream_state_t &state)
                                      "STREAM session Host is shutting down");
 }
 
+static void check_stream_disconnected (const stream_state_t &state)
+{
+    const auto reason = state.close_reason.load (std::memory_order_relaxed);
+    if (reason == boundary_error_t::none)
+        return;
+    const bool shutdown = reason == boundary_error_t::shutdown;
+    throw framework_exception_t (
+      shutdown ? framework_error_kind_t::shutting_down : framework_error_kind_t::unavailable,
+      shutdown ? "STREAM listener is shutting down" : "STREAM session is disconnected");
+}
+
 task_t<void> stream_runtime_t::submit_stream_write (
   const stream_t &stream,
   const stream_header_t &submitted_header,
   const zlink::message_t &submitted_payload,
   const std::shared_ptr<stream_reply_submission_t> &admission_reply,
-  std::optional<message_flow_reason_t> *drop_reason)
+  runtime::stateful::stream_push_diagnostics_t *push_diagnostics)
 {
     const auto &state = stream._state;
     check_stream_shutdown (*state);
-    if (state->closed.stop_requested ()) {
-        throw framework_exception_t (framework_error_kind_t::unavailable,
-                                     "STREAM session is disconnected");
-    }
+    check_stream_disconnected (*state);
     std::shared_ptr<stream_state_t::transport_writer_t> writer;
     {
         const std::lock_guard<std::mutex> lock (state->transport_writer_mutex);
         check_stream_shutdown (*state);
-        if (state->closed.stop_requested ()) {
-            throw framework_exception_t (framework_error_kind_t::unavailable,
-                                         "STREAM session is disconnected");
-        }
+        check_stream_disconnected (*state);
         writer = state->transport_writer;
     }
     const auto write = [&] (const stream_header_t &header, const zlink::message_t &payload) {
         if (writer && *writer) {
-            auto submitted = (*writer) (header, payload, admission_reply, drop_reason);
+            auto submitted = (*writer) (header, payload, admission_reply, push_diagnostics);
             if (!submitted.await_ready ())
                 detail::observe_task_completion (submitted, [writer] (const result_t<void> &) {});
             return submitted;
         }
-        if (state->closed.stop_requested ()) {
-            throw framework_exception_t (framework_error_kind_t::unavailable,
-                                         "STREAM session is disconnected");
-        }
+        check_stream_disconnected (*state);
         {
             const std::lock_guard<std::mutex> lock (state->state_mutex);
             state->written_headers.push_back (header);
@@ -1060,14 +1070,14 @@ stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
     };
 }
 
-task_t<void>
-stream_runtime_t::submit_bound_session_push (const stream_t &stream,
-                                             stream_header_t header,
-                                             const zlink::message_t &payload,
-                                             std::optional<message_flow_reason_t> *drop_reason)
+task_t<void> stream_runtime_t::submit_bound_session_push (
+  const stream_t &stream,
+  stream_header_t header,
+  const zlink::message_t &payload,
+  runtime::stateful::stream_push_diagnostics_t *push_diagnostics)
 try {
     propagate_flow (header);
-    return submit_stream_write (stream, header, payload, {}, drop_reason);
+    return submit_stream_write (stream, header, payload, {}, push_diagnostics);
 }
 catch (...) {
     return task_t<void> (current_exception_result<void> ());
@@ -1084,10 +1094,11 @@ stream_send_call_t stream_t::write_packet (const zlink::framework::message_t &pa
               result_t<void>::failure (framework_error_kind_t::protocol_error,
                                        "STREAM write requires a serializer registry"));
         }
-        auto raw_payload = detail::message_to_raw (payload, *_state->serializers);
-        stream_header_t header (stream_message_kind_t::send,
-                                _state->application_codec.load (std::memory_order_acquire),
-                                stream_header_flags_t::none, std::nullopt, "", {});
+        std::string packet_name;
+        auto raw_payload = detail::message_to_raw (payload, *_state->serializers, packet_name);
+        stream_header_t header (
+          stream_message_kind_t::send, _state->application_codec.load (std::memory_order_acquire),
+          stream_header_flags_t::none, std::nullopt, std::move (packet_name), {});
         return stream_send_call_t (std::move (header), std::move (raw_payload),
                                    _state->compression_codec,
                                    detail::stream_runtime_t::stream_submitter (_state));
@@ -2503,7 +2514,7 @@ result_t<void> stream_runtime_t::dispatch_packet_async (std::optional<runtime::f
 result_t<void> stream_runtime_t::dispatch_disconnected (packet_stream_session_t &session,
                                                         stream_t &stream) const
 {
-    stream._state->closed.request_stop ();
+    stream._state->request_close ();
     return dispatch_final (stream, [&] { return session.on_disconnected (stream); });
 }
 
@@ -2514,7 +2525,7 @@ result_t<void> stream_runtime_t::dispatch_disconnected_async (
     return dispatch_final_async (
       stream,
       [session = &session, dispatch_stream = std::move (dispatch_stream)] () mutable {
-          dispatch_stream._state->closed.request_stop ();
+          dispatch_stream._state->request_close ();
           return session->on_disconnected (dispatch_stream);
       },
       std::move (completion));
@@ -2547,7 +2558,15 @@ void stream_runtime_t::drain_async_dispatch (stream_t &stream) const
 
 void stream_runtime_t::mark_disconnected (stream_t &stream) const
 {
-    stream._state->closed.request_stop ();
+    mark_disconnected (stream, bound_session_stop_reason_t::binding_lost);
+}
+
+void stream_runtime_t::mark_disconnected (stream_t &stream,
+                                          bound_session_stop_reason_t reason) const
+{
+    stream._state->request_close (reason == bound_session_stop_reason_t::shutdown
+                                    ? boundary_error_t::shutdown
+                                    : boundary_error_t::disconnected);
     const std::lock_guard<std::mutex> lock (stream._state->transport_writer_mutex);
     stream._state->transport_writer = {};
 }

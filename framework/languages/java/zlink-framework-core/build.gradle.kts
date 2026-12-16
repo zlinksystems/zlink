@@ -30,7 +30,7 @@ tasks.withType<JavaCompile>().configureEach {
     options.compilerArgs.add("-Xlint:-module")
 }
 
-// The Core UDP issuer ships inside this JAR (native/<platform>/) so connect token
+// The standalone UDP issuer ships inside this JAR (native/<platform>/) so connect token
 // verification works without ZLINK_UDP_NATIVE_DIR. Release builds pass the built libraries with
 // -Pzlink.udpIssuerLinuxX64Dir / -Pzlink.udpIssuerWinX64Dir and -Pzlink.requireUdpIssuer=true;
 // local and test builds without the properties simply skip the resources.
@@ -38,12 +38,18 @@ val udpIssuerLinuxX64Dir = providers.gradleProperty("zlink.udpIssuerLinuxX64Dir"
 val udpIssuerWinX64Dir = providers.gradleProperty("zlink.udpIssuerWinX64Dir")
 val requireUdpIssuer = providers.gradleProperty("zlink.requireUdpIssuer").map { it == "true" }.orElse(false)
 val prepareUdpIssuerResources by tasks.registering(Sync::class) {
-    description = "Stages the Core UDP issuer libraries as JAR resources."
+    description = "Stages the standalone UDP issuer libraries as JAR resources."
     into(layout.buildDirectory.dir("generated/udp-issuer-resources"))
     val platforms = listOf(
         Triple("linux-x64", "libzlink_udp_issuer.so", udpIssuerLinuxX64Dir),
         Triple("win-x64", "zlink_udp_issuer.dll", udpIssuerWinX64Dir),
     )
+    if (udpIssuerLinuxX64Dir.isPresent || udpIssuerWinX64Dir.isPresent) {
+        from("../../../../core/connect-token/NOTICE") {
+            into("META-INF")
+            rename { "zlink_udp_issuer.NOTICE" }
+        }
+    }
     val required = requireUdpIssuer
     inputs.property("requireUdpIssuer", required)
     doFirst {
@@ -77,6 +83,7 @@ sourceSets {
         }
     }
     test {
+        java.srcDir(rootProject.file("zlink-framework-provider-abstractions/src/providerContractTest"))
         resources.srcDir(File(zlinkWireDir, "golden"))
     }
 
@@ -252,6 +259,7 @@ dependencies {
     testImplementation(project(":zlink-framework-codec-protobuf"))
     testImplementation(project(":zlink-framework-locations-redis"))
     testImplementation(project(":zlink-framework-locations-etcd"))
+    testImplementation(project(":zlink-framework-locations-postgresql"))
     testFixturesImplementation("io.lettuce:lettuce-core:7.6.0.RELEASE")
     testFixturesImplementation("org.junit.jupiter:junit-jupiter-api:5.10.2")
     add("integrationTestImplementation", project(":zlink-framework-locations-redis"))

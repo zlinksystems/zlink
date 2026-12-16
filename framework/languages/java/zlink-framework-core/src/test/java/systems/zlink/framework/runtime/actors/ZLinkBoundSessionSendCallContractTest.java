@@ -25,6 +25,10 @@ import systems.zlink.framework.actors.ZLinkBoundSession;
 import systems.zlink.framework.actors.ZLinkBoundSessionSendCall;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.execution.ZLinkSerialExecutionQueue.RelocationBoundary;
+import systems.zlink.framework.execution.ZLinkSerialExecutionQueue.RelocationSeal;
+import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdmissionKey;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendObject;
@@ -45,10 +49,12 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 final class ZLinkBoundSessionSendCallContractTest {
@@ -915,6 +921,25 @@ final class ZLinkBoundSessionSendCallContractTest {
     @Test
     void relocationAbortPreservesBoundPushAndCommittedRetirementRejectsSubmissions()
             throws Exception {
+        verifyRelocationAbortAndRetirement(false);
+    }
+
+    @Test
+    void relocationWaitsForActorCreationTurnToFinish() throws Exception {
+        verifyRelocationAbortAndRetirement(true);
+    }
+
+    private static void verifyRelocationAbortAndRetirement(boolean holdCreationTurn)
+            throws Exception {
+        var firstDrain = new CompletableFuture<Runnable>();
+        var creationPublished = new CompletableFuture<Void>();
+        var releaseCreationTurn = new CompletableFuture<Void>();
+        Executor executor =
+                task -> {
+                    if (!firstDrain.complete(task)) {
+                        task.run();
+                    }
+                };
         var sends = new AtomicInteger();
         var closeRequests = new AtomicInteger();
         var node =
@@ -933,27 +958,54 @@ final class ZLinkBoundSessionSendCallContractTest {
                         Map.of(),
                         Duration.ofSeconds(1),
                         Duration.ofSeconds(1),
+                        new ZLinkLocationOptions(),
                         new ZLinkJsonMessageSerializer(),
                         ZLinkHandlerActivator.reflection(),
                         ZLinkStreamCodec.RAW,
-                        unusedAdmission());
+                        unusedAdmission(),
+                        holdCreationTurn ? executor : null);
         String actorId = "committed-relocation-source";
+        var drain = CompletableFuture.<Void>completedFuture(null);
         try {
-            var actor =
-                    actors.getOrCreateLocalActor(actorId, ZLinkActor.class)
-                            .toCompletableFuture()
-                            .join()
-                            .orElseThrow();
+            var created =
+                    actors.getOrCreateLocalActor(actorId, ZLinkActor.class).toCompletableFuture();
+            if (holdCreationTurn) {
+                // Keep the creation completion on the drain stack until the test releases it.
+                created.thenAccept(
+                        result -> {
+                            creationPublished.complete(null);
+                            releaseCreationTurn.join();
+                        });
+                drain =
+                        CompletableFuture.runAsync(
+                                firstDrain.get(5, TimeUnit.SECONDS), Thread::startVirtualThread);
+                creationPublished.get(5, TimeUnit.SECONDS);
+            }
+
+            var actor = created.get(5, TimeUnit.SECONDS).orElseThrow();
             var ref = actors.currentRef(actor);
             var route = node.boundSessionRoute(ref).orElseThrow();
             actors.bindNativeSession(
                             actor, node, ref, route.sessionOwnerNodeRid(), route.sessionRid())
                     .toCompletableFuture()
-                    .join();
+                    .get(5, TimeUnit.SECONDS);
             var session = actor.context().boundSession();
-            var lane = actors.actorRelocationLaneAsync(actorId).toCompletableFuture().join();
+            var lane =
+                    actors.actorRelocationLaneAsync(actorId)
+                            .toCompletableFuture()
+                            .get(5, TimeUnit.SECONDS);
 
-            var abortedSeal = lane.trySealRelocation().toCompletableFuture().join().orElseThrow();
+            var abortedSeal =
+                    sealAtTurnBoundary(
+                            lane,
+                            boundary -> {
+                                if (holdCreationTurn) {
+                                    assertFalse(
+                                            boundary.reached().toCompletableFuture().isDone(),
+                                            "relocation reached the boundary during actor creation");
+                                    releaseCreationTurn.complete(null);
+                                }
+                            });
             assertTrue(
                     actors.abortActorRelocationAsync(actorId, abortedSeal)
                             .toCompletableFuture()
@@ -961,7 +1013,7 @@ final class ZLinkBoundSessionSendCallContractTest {
             session.send("after-abort").submit().toCompletableFuture().get(5, TimeUnit.SECONDS);
             assertEquals(1, sends.get());
 
-            var committedSeal = lane.trySealRelocation().toCompletableFuture().join().orElseThrow();
+            var committedSeal = sealAtTurnBoundary(lane, ignored -> {});
             var commit =
                     actors.retainActorRelocationCommitAsync(actorId, committedSeal)
                             .toCompletableFuture()
@@ -981,8 +1033,30 @@ final class ZLinkBoundSessionSendCallContractTest {
                     () -> assertEquals(1, sends.get()),
                     () -> assertEquals(0, closeRequests.get()));
         } finally {
-            actors.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            releaseCreationTurn.complete(null);
+            try {
+                drain.get(5, TimeUnit.SECONDS);
+            } finally {
+                actors.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            }
         }
+    }
+
+    private static RelocationSeal sealAtTurnBoundary(
+            ZLinkSerialExecutionQueue lane, Consumer<RelocationBoundary> onReserved)
+            throws Exception {
+        var boundary = lane.reserveRelocationTurnBoundary().orElseThrow();
+        Optional<RelocationSeal> sealed;
+        try {
+            onReserved.accept(boundary);
+            boundary.reached().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            sealed =
+                    lane.trySealRelocation(boundary).toCompletableFuture().get(5, TimeUnit.SECONDS);
+        } finally {
+            boundary.release();
+            boundary.finished().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
+        return sealed.orElseThrow();
     }
 
     private static void verifyRetiredPushes(

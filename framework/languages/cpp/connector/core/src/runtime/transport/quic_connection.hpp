@@ -36,6 +36,8 @@ struct quic_failure_t
     }
 };
 
+boost::system::error_code quic_disconnect_error (int reason) noexcept;
+std::optional<int> quic_disconnect_reason (const boost::system::error_code &error) noexcept;
 quic_failure_t classify_quic_failure (int reason) noexcept;
 std::optional<quic_failure_t> quic_failure (const boost::system::error_code &error) noexcept;
 

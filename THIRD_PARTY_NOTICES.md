@@ -42,6 +42,14 @@ bindings build and distribute.
   - License text: `core/external/sha1/license.txt`
   - License type: BSD-3-Clause style
 
+## Standalone connect-token issuer (shipped)
+
+- netcode 1.02 token codec, © 2017–2026 Más Bandwidth LLC
+  - Location: `core/connect-token/src/netcode_token.c` and `netcode_token.h`
+  - License text: `core/connect-token/NOTICE`
+  - License type: BSD-3-Clause
+  - Scope: `zlink_udp_issuer` and its native test reader.
+
 ## Bundled etcd protocol definitions (shipped)
 
 These unmodified protocol definitions are shared by the official etcd Location

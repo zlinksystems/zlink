@@ -13,7 +13,7 @@
 #include "utils/ip_resolver.hpp"
 #include "utils/debug_log.hpp"
 #include "protocol/wire.hpp"
-#include "issuer/include/zlink_udp_issuer.h"
+#include <zlink_udp_issuer.h>
 #include "yojimbo_channel.h"
 
 #include <boost/asio/ip/v6_only.hpp>

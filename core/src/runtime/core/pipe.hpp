@@ -111,6 +111,8 @@ enum flow_state_transition_t
     flow_state_transition_resumed
 };
 
+class stream_unreliable_outbox_t;
+
 struct transport_lifetime_t
 {
     transport_lifetime_t (uint64_t connection_id_,
@@ -122,6 +124,10 @@ struct transport_lifetime_t
         stream_connect_event_emitted (false)
     {
     }
+    ~transport_lifetime_t ();
+    // Published once at INPROC bind. Both pipe halves keep the outbox alive
+    // through the connection lifetime, even during concurrent route teardown.
+    std::atomic<stream_unreliable_outbox_t *> inproc_stream_outbox{NULL};
     std::atomic<uint64_t> connection_id;
     const uint64_t route_incarnation_id;
     std::atomic<uint32_t> stream_routing_id;
@@ -283,6 +289,8 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool is_session_pipe () const;
     void set_peer_routing_id (const unsigned char *data_, size_t size_);
     void set_peer_socket_type (int socket_type_);
+    void set_inproc_socket_types (pipe_t *connector_, int connector_type_,
+                                 int binder_type_);
     int get_peer_socket_type () const;
     void set_transport_peer_identity (const unsigned char *data_, size_t size_);
     const blob_t &get_transport_peer_identity () const;
@@ -311,6 +319,12 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool try_reserve_request_correlation (
       uint64_t accounted_bytes_, uint64_t *release_epoch_out_ = NULL);
     uint64_t request_correlation_release_epoch () const;
+    // Free correlation count and work on this route for waking refused
+    // requests. Re-arms the release edge, so the next reservation return
+    // publishes again for the tokens this room leaves asleep.
+    void take_request_correlation_room (uint64_t *count_room_,
+                                        uint64_t *work_room_,
+                                        bool *empty_out_);
     void release_request_correlation (uint64_t accounted_bytes_);
     static uint64_t frame_accounted_bytes (const msg_t *msg_);
     uint64_t planned_in_hwm () const;
@@ -386,6 +400,10 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool check_write ();
 
     pipe_message_admission_t check_write_admission ();
+    // Accounted bytes this pipe can still admit: 0 when admission would be
+    // refused, UINT64_MAX without a byte HWM, otherwise at least 1 (a record
+    // is admitted while in-flight bytes stay below the HWM).
+    uint64_t check_write_room ();
 
     //  Consumes the HWM-credit wake marker. Transport-pair activation also
     //  produces write activation, but must not be reported as credit recovery.
@@ -592,10 +610,9 @@ class pipe_t ZLINK_FINAL : public object_t,
     pipe_message_admission_t check_publish_record_hwm ();
 
     // Initialized by session_base before the socket-side pipe is published.
-    // STREAM routes only: the connection's zlink_stream_send_unreliable queue.
-    std::shared_ptr<class stream_unreliable_outbox_t> unreliable_outbox;
-    // Sends activate_read to the session-side reader once. Called from the
-    // socket owner turn after an unreliable submit found the engine parked.
+    std::shared_ptr<stream_unreliable_outbox_t> engine_unreliable_outbox;
+    stream_unreliable_outbox_t *stream_unreliable_outbox () const;
+    // Sends activate_read to the peer once when its reader is parked.
     void wake_peer_reader ();
     void set_endpoint_pair (endpoint_uri_pair_t endpoint_pair_);
     const endpoint_uri_pair_t &get_endpoint_pair () const;
@@ -789,6 +806,8 @@ class pipe_t ZLINK_FINAL : public object_t,
     void publish_router_route_source_unlocked (
       const blob_t &router_route_source_routing_id_);
     void transition_to_inactive_state_unlocked (lifecycle_state_t state_);
+    stream_unreliable_outbox_t *inproc_inbound_stream_outbox () const;
+    bool check_reliable_read ();
     void acknowledge_peer_termination_unlocked (lifecycle_state_t state_);
 
     //  Constructor is private. Pipe can only be created using
@@ -1077,6 +1096,14 @@ class pipe_t ZLINK_FINAL : public object_t,
 inline pipe_t *pipe_t::get_peer () const
 {
     return _peer.load (std::memory_order_acquire);
+}
+
+inline stream_unreliable_outbox_t *pipe_t::inproc_inbound_stream_outbox () const
+{
+    if (_session_pipe
+        || _peer_socket_type.load (std::memory_order_acquire) != ZLINK_CORE_SOCKET_STREAM)
+        return NULL;
+    return _transport_lifetime->inproc_stream_outbox.load (std::memory_order_acquire);
 }
 
 inline bool pipe_t::remote_flow_blocked_unlocked () const

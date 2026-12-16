@@ -95,7 +95,8 @@ language can open an OS socket in a browser sandbox.
 | Environment | Available Transport |
 |---|---|
 | **Browser family** (web, Cocos web, Unity WebGL, Godot Web) | **Only `ws`, `wss`** |
-| Native (`.NET`/C++/Java) | `tcp`, `tls`, `ws`, `wss` |
+| Native `.NET`/C++ | `tcp`, `tls`, `ws`, `wss`, `udp` |
+| Native Java | `tcp`, `tls`, `ws`, `wss` |
 
 **If the browser family receives a `tcp://`/`tls://` endpoint, it
 fails immediately with a configuration error.** It doesn't silently
@@ -756,6 +757,7 @@ the same across every language.**
 | Compression | Lz4 (§8) |
 | Payload size | No bound (only unreliable messages have a transport bound), [§4.7](#47-payload-size) |
 | TLS certificate validation | On — the default of the validation-skip option is off, used only for a test's self-signed certificate |
+| UDP (QUIC) server certificate | The CA is given as a PEM file path option. It is required on Windows, Android and iOS, where connect fails with `ConfigurationError` (§9) without it. On Linux the system trust store is used when it is absent. Without a verification name option the endpoint host is verified |
 
 ### 6.2 Close Reason
 
@@ -1048,7 +1050,7 @@ queue (§10). A method of the connector instance.
 The surfaces below offer both packet name forms (§5). The exact argument and overload, and the
 completion terminator (`.Async`/`.submit`/`.run`), are owned by each
 language's document, and the remaining conditions are narrowed by
-builder chaining.
+builder chaining. A builder method changes that builder and returns the same builder; the run uses the changed condition even when the return value is ignored (the same rule as server call objects, [Interaction model §2](../server/00-foundation/04-interaction-model.en.md), user decision 2026-12-15, #29).
 
 - **The predicate and the return value carry messages, not payloads.**
   A payload alone hides the metadata and the packet name from the

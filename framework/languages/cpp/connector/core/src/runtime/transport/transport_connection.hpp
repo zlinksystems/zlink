@@ -106,6 +106,9 @@ class stream_connection_t : public std::enable_shared_from_this<stream_connectio
     using packet_read_completion_t = std::function<void (
       boost::system::error_code, std::vector<std::uint8_t>, std::optional<std::uint16_t>)>;
 
+    // Moved into the first app Request when it reaches the serialized writer.
+    std::function<void ()> fallback_authenticated;
+
     virtual ~stream_connection_t () = default;
     // A generation is present only for a complete DATAGRAM PACKET.
     virtual void async_read_packet (std::size_t max_size, packet_read_completion_t completion) = 0;

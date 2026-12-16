@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Net;
 using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -6,6 +7,7 @@ using Systems.Zlink;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol.Framing;
+using Systems.Zlink.Stream.Connector.Runtime.Transport;
 using Xunit;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Actors;
@@ -128,15 +130,21 @@ public sealed class BoundSessionCloseOrderTests
         yield return ["tcp", "ws"];
         if (Systems.Zlink.Zlink.Has("tls"))
             yield return ["tls", "wss"];
+        yield return ["udp", "wss"];
     }
 
     // 02-udp-transport.md:87,115: one consumption record per server instance, so a token
     // committed on one STREAM node is spent on every node of the same Spot address and key.
-    [Theory]
+    [SkippableTheory]
     [MemberData(nameof(TokenNodePairs))]
     [Trait("native", "true")]
     public async Task ConnectTokenSpentAcrossStreamNodesOfOneRuntime(string first, string second)
     {
+        Skip.If(
+            first == "udp" && Environment.GetEnvironmentVariable("ZLINK_STREAM_QUIC_TEST") != "1",
+            "Set ZLINK_STREAM_QUIC_TEST=1 with the QUIC Core and client libraries."
+        );
+
         var key = "test-only UDP issuer fixture key"u8.ToArray();
         const ulong protocol = 0x11223344556677;
         const string spot = "127.0.0.1:4000";
@@ -147,6 +155,7 @@ public sealed class BoundSessionCloseOrderTests
             "tests",
             "certs"
         );
+        Uri? fallbackEndpoint = null;
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddZLinkFramework(options =>
         {
@@ -173,7 +182,15 @@ public sealed class BoundSessionCloseOrderTests
                     .Bind($"{transport}://127.0.0.1:0")
                     .EnableActorDispatch()
                     .AddSession<TSession>();
-                if (transport is "tls" or "wss")
+                if (transport == "udp")
+                {
+                    using var fallbackSocket = new TcpListener(IPAddress.Loopback, 0);
+                    fallbackSocket.Start();
+                    var port = ((IPEndPoint)fallbackSocket.LocalEndpoint).Port;
+                    fallbackEndpoint = new Uri($"tls://127.0.0.1:{port}");
+                    stream.SetFallbackEndpoint(fallbackEndpoint.ToString());
+                }
+                if (transport is "udp" or "tls" or "wss")
                     stream.SetTlsServer(
                         Path.Combine(certs, "server.crt"),
                         Path.Combine(certs, "server.key")
@@ -184,8 +201,7 @@ public sealed class BoundSessionCloseOrderTests
         });
         using var app = builder.Build();
         await app.StartAsync();
-        var opened =
-            new List<Systems.Zlink.Stream.Connector.Runtime.Transport.IZlinkStreamConnection>();
+        var opened = new List<IZlinkStreamConnection>();
         try
         {
             var actors = app.Services.GetRequiredService<IZLinkActorManager>();
@@ -207,46 +223,67 @@ public sealed class BoundSessionCloseOrderTests
             );
             var runtime = app.Services.GetRequiredService<IZLinkFrameworkRuntime>();
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            async Task<ZlinkStreamMessageKind> LoginAsync(string transport)
+            async Task<ZlinkStreamMessageKind> LoginAsync(string transport, Uri? alternate = null)
             {
-                var endpoint = new Uri(
-                    runtime
-                        .GetListenerStatus(ZLinkListenerKind.Stream, "token-" + transport)
-                        .Endpoint
-                );
-                var connection = await ZlinkStreamTransportFactory.ConnectAsync(
-                    new ZlinkStreamConnectorOptions
-                    {
-                        Endpoint = endpoint,
-                        SkipServerCertificateValidation = true,
-                    },
-                    deadline.Token
-                );
-                opened.Add(connection);
-                var header = new ZlinkStreamHeader(
-                    ZlinkStreamMessageKind.Request,
-                    ZlinkStreamCodec.Json,
-                    ZlinkStreamHeaderFlags.HasRequestSeq,
-                    new ZlinkStreamRequestSeq(1),
-                    nameof(DTokenNodeLogin),
-                    ZlinkStreamMetadata.Empty
-                );
-                await connection.WriteAsync(
-                    ZLinkStreamFrameCodec.Encode(
-                        ZLinkStreamProtocolDefaults.EncodeHeader(header).Span,
-                        ZLinkFrameworkJsonPayloadCodec.Serialize(
-                            new DTokenNodeLogin(token, 42, transport)
+                var endpoint =
+                    alternate
+                    ?? new Uri(
+                        runtime
+                            .GetListenerStatus(ZLinkListenerKind.Stream, "token-" + transport)
+                            .Endpoint
+                    );
+                Assert.Equal(transport, endpoint.Scheme);
+                var connection =
+                    transport == "udp"
+                        ? await UdpStreamConnection.ConnectAsync(
+                            ZlinkUdpNativeClient.Create(
+                                endpoint,
+                                Path.Combine(certs, "ca.crt"),
+                                "localhost"
+                            ),
+                            deadline.Token
                         )
-                    ),
-                    deadline.Token
-                );
-                while (true)
+                        : await ZlinkStreamTransportFactory.ConnectAsync(
+                            new ZlinkStreamConnectorOptions
+                            {
+                                Endpoint = endpoint,
+                                SkipServerCertificateValidation = true,
+                            },
+                            deadline.Token
+                        );
+                opened.Add(connection);
+                async Task<ZlinkStreamMessageKind> RequestAsync(string name, ulong sequence)
                 {
-                    var frame = await connection.ReadFrameAsync(deadline.Token);
-                    var kind = ZLinkStreamProtocolDefaults.DecodeHeader(frame.Header).Kind;
-                    if (kind != ZlinkStreamMessageKind.Control)
-                        return kind;
+                    var header = new ZlinkStreamHeader(
+                        ZlinkStreamMessageKind.Request,
+                        ZlinkStreamCodec.Json,
+                        ZlinkStreamHeaderFlags.HasRequestSeq,
+                        new ZlinkStreamRequestSeq(sequence),
+                        name,
+                        ZlinkStreamMetadata.Empty
+                    );
+                    await connection.WriteAsync(
+                        ZLinkStreamFrameCodec.Encode(
+                            ZLinkStreamProtocolDefaults.EncodeHeader(header).Span,
+                            ZLinkFrameworkJsonPayloadCodec.Serialize(
+                                new DTokenNodeLogin(token, 42, transport)
+                            )
+                        ),
+                        deadline.Token
+                    );
+                    while (true)
+                    {
+                        var frame = await connection.ReadFrameAsync(deadline.Token);
+                        var kind = ZLinkStreamProtocolDefaults.DecodeHeader(frame.Header).Kind;
+                        if (kind != ZlinkStreamMessageKind.Control)
+                            return kind;
+                    }
                 }
+
+                var login = await RequestAsync(nameof(DTokenNodeLogin), 1);
+                if (transport == "udp" && login == ZlinkStreamMessageKind.Response)
+                    Assert.Equal(ZlinkStreamMessageKind.Response, await RequestAsync("Barrier", 2));
+                return login;
             }
 
             // The spec confirms a token only after the authentication handler returns, and a disconnect
@@ -255,6 +292,11 @@ public sealed class BoundSessionCloseOrderTests
             // with the confirmation and would release the token.
             Assert.Equal(ZlinkStreamMessageKind.Response, await LoginAsync(first));
             Assert.Equal(ZlinkStreamMessageKind.Error, await LoginAsync(second));
+            if (fallbackEndpoint is not null)
+                Assert.Equal(
+                    ZlinkStreamMessageKind.Error,
+                    await LoginAsync("tls", fallbackEndpoint)
+                );
             Assert.Equal(1, Volatile.Read(ref DTokenNodeSession.Accepted));
         }
         finally
@@ -553,6 +595,11 @@ public abstract class DTokenNodeSession(IZLinkSessionContext context) : IZLinkSe
         CancellationToken ct
     )
     {
+        if (dispatch.PacketName == "Barrier")
+        {
+            await Context.Client.Reply(new Pong()).Async();
+            return;
+        }
         var login = message.Decode<DTokenNodeLogin>();
         if (!Context.ConnectTokens.TryVerify(login.Token, login.ClientId, out _))
             throw new ZLinkFrameworkException(

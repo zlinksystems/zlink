@@ -124,10 +124,10 @@ jobs:
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openssl:x64-windows-static-md
           if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
           $build = Join-Path $env:RUNNER_TEMP "udp-issuer-build"
-          cmake -S core/udp -B $build `
+          cmake -S core/connect-token -B $build `
             "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
-            -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl
+            -DBUILD_SHARED_LIBS=ON -DZLINK_CONNECT_TOKEN_BUILD_TESTS=OFF
           if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
           cmake --build $build --config Release --target zlink_udp_issuer
           if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
@@ -251,8 +251,8 @@ jobs:
           bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install --yes libssl-dev
-          cmake -S core/udp -B "${RUNNER_TEMP}/udp-issuer-build" \
-            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_UDP_CRYPTO=openssl
+          cmake -S core/connect-token -B "${RUNNER_TEMP}/udp-issuer-build" \
+            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_CONNECT_TOKEN_BUILD_TESTS=OFF
           cmake --build "${RUNNER_TEMP}/udp-issuer-build" --parallel 2 --target zlink_udp_issuer
           test -s "${RUNNER_TEMP}/udp-issuer-build/libzlink_udp_issuer.so"
 

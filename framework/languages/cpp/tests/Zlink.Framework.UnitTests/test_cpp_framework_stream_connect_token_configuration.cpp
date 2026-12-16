@@ -10,6 +10,7 @@
 #include <zlink/stream_connector.hpp>
 
 #include <future>
+#include <iostream>
 #include <map>
 
 namespace zlink::framework::test::stream_connect_tokens
@@ -129,27 +130,43 @@ void reject (connect_token_verification_options_t verification,
     require (false, description);
 }
 
-connector::connector_t connect (host_fixture_t &fixture, const char *node, bool secure)
+connector::connector_t connect (std::string endpoint, bool secure, const char *ca = nullptr)
 {
     connector::connector_options_t client_options;
-    client_options.endpoint =
-      tests::listener_endpoint (*fixture.listeners, listener_kind_t::stream, node);
+    client_options.endpoint = std::move (endpoint);
+    if (ca) {
+        client_options.ca_certificate_path = ca;
+        client_options.server_name = "localhost";
+        client_options.heartbeat.enabled = false;
+    }
     client_options.reconnect.enabled = false;
     client_options.skip_server_certificate_validation = secure;
     auto client = connector::connector_factory_t::create (client_options);
-    require (static_cast<bool> (client.connect ()),
-             "Test client connected to " + client_options.endpoint);
+    const auto result = client.connect ();
+    if (!result)
+        throw std::runtime_error ("Connect to " + client_options.endpoint + ": "
+                                  + result.error ()->message);
     return client;
 }
 
-auto authenticate (connector::connector_t &client, const char *name, const token_t &token)
+connector::connector_t connect (host_fixture_t &fixture, const char *node, bool secure)
 {
-    const auto json = nlohmann::json (token).dump ();
+    return connect (tests::listener_endpoint (*fixture.listeners, listener_kind_t::stream, node),
+                    secure);
+}
+
+auto request_json (connector::connector_t &client, const char *name, std::string_view json)
+{
     connector::packet_t packet;
     packet.name = name;
     packet.codec = connector::codec_t::json;
     packet.payload.assign (json.begin (), json.end ());
     return client.request (std::move (packet)).timeout (3s).submit<std::string> ();
+}
+
+auto authenticate (connector::connector_t &client, const char *name, const token_t &token)
+{
+    return request_json (client, name, nlohmann::json (token).dump ());
 }
 
 task_t<void> verify_token (stream_t &active, const message_t &message)
@@ -235,11 +252,12 @@ void shared_record ()
     fixture.host.stop ();
 }
 
-void shared_record_committed ()
+void shared_record_committed (bool quic)
 {
     dispatch_executor_t executor;
     metric_test::provider_t metrics;
-    host_fixture_t fixture (options (), true, true, {}, {}, true);
+    host_fixture_t fixture (options (), true, true, quic ? "udp://127.0.0.1:0" : "",
+                            quic ? "tls://127.0.0.1:0" : "", true);
     fixture.host.bind_monitoring (runtime_failure_monitoring ());
     const auto login = [] (const char *actor_id) {
         return [actor_id] (stream_t &active, const message_t &message) -> task_t<void> {
@@ -260,34 +278,56 @@ void shared_record_committed ()
     fixture.start ();
 
     const auto token = issue ();
-    auto tls = connect (fixture, node_name, true);
-    const auto accepted = authenticate (tls, auth_packet, token);
+    const auto endpoint =
+      tests::listener_endpoint (*fixture.listeners, listener_kind_t::stream, node_name);
+    if (quic)
+        require (endpoint.starts_with ("udp://"), "Framework started the UDP listener");
+    auto first = connect (endpoint, !quic, quic ? ZLINK_FRAMEWORK_STREAM_TEST_CERT : nullptr);
+    const auto accepted = authenticate (first, auth_packet, token);
     require (accepted && accepted.value () == "ok",
-             "TLS node verified the token and bound the Actor");
+             "First node verified the token and bound the Actor");
     // A reply can reach the client before authentication finishes. The next handler on
     // the same session runs after the authentication handler completes and commits.
-    const auto completed = tls.request (std::vector<std::uint8_t>{})
+    const auto completed = first.request (std::vector<std::uint8_t>{})
                              .packet_name (other_packet)
                              .timeout (3s)
                              .submit<std::string> ();
-    require (completed && completed.value () == "ok", "TLS authentication handler completed");
-    tls.close ();
+    require (completed && completed.value () == "ok", "First authentication handler completed");
+    first.close ();
 
-    auto websocket = connect (fixture, websocket_node_name, true);
-    const auto replay = authenticate (websocket, auth_packet, token);
-    if (replay && replay.value () == "ok")
-        throw std::runtime_error ("WSS node accepted the token committed by TLS");
-    require (!replay && replay.error ()->code == connector::error_code_t::remote_error
-               && replay.error ()->message.find ("Authentication failed.") != std::string::npos,
-             "WSS node returned the public authentication error");
+    const auto reject_replay = [&] (connector::connector_t client) {
+        const auto replay = authenticate (client, auth_packet, token);
+        require (!replay && replay.error ()->code == connector::error_code_t::remote_error
+                   && replay.error ()->message.find ("Authentication failed.") != std::string::npos,
+                 "Secure listener rejected the committed token");
+        client.close ();
+    };
+    if (quic)
+        reject_replay (connect (
+          runtime::stream_host_service_test_access_t::fallback_endpoint (fixture.host), true));
+    reject_replay (connect (fixture, websocket_node_name, true));
 
     std::map<std::string, int> counts;
     for (const auto &point : metrics.collect_fields ("zlink.stream.connect_token.validations"))
         counts[point.at ("result")] += std::stoi (point.at ("value"));
-    require (counts == std::map<std::string, int>{{"accepted", 1}, {"spent", 1}},
-             "Validation metrics recorded one accepted token and one spent token");
-    websocket.close ();
+    require (counts == std::map<std::string, int>{{"accepted", 1}, {"spent", quic ? 2 : 1}},
+             "Validation metrics recorded one acceptance and every replay as spent");
     fixture.host.stop ();
+}
+
+void quic_login (const char *endpoint, const char *ca, const char *name, const char *json)
+{
+    if (!std::string_view (endpoint).starts_with ("udp://"))
+        throw std::runtime_error ("Expected UDP endpoint");
+    auto client = connect (endpoint, false, ca);
+    const auto reply = request_json (client, name, json);
+    if (!reply)
+        throw std::runtime_error (reply.error ()->message);
+    const auto completed = request_json (client, "Barrier", "{}");
+    if (!completed || completed.value () != "ready")
+        throw std::runtime_error ("Authentication handler did not complete");
+    std::cout << reply.value () << '\n';
+    client.close ();
 }
 
 void configuration ()
@@ -309,6 +349,21 @@ void configuration ()
         }
         require (false, "invalid UDP configuration was accepted");
     };
+    for (const bool quic : {false, true}) {
+        host_fixture_t fixture (options (), true, false,
+                                quic ? "udp://127.0.0.1:0" : "tls://127.0.0.1:0",
+                                quic ? "tls://127.0.0.1:0" : "");
+        try {
+            fixture.start ();
+        }
+        catch (const framework_exception_t &error) {
+            require (std::string_view (error.what ())
+                       == "STREAM TLS endpoint requires certificate and private key",
+                     "Secure STREAM reports the missing certificate and key");
+            continue;
+        }
+        require (false, "Secure STREAM started without a certificate and key");
+    }
     auto udp = options ();
     udp.key.assign (31, 'K');
     reject_udp (udp, "udp://127.0.0.1:0", "tls://127.0.0.1:0", "verification settings");

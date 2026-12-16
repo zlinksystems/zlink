@@ -1,0 +1,11 @@
+import org.gradle.jvm.application.tasks.CreateStartScripts
+
+gradle.beforeProject { project ->
+    if (project.path == ':Host') {
+        project.pluginManager.withPlugin('application') {
+            project.tasks.named('startScripts', CreateStartScripts) {
+                mainClass.set('systems.zlink.crosslanguage.kind6.Kind6')
+            }
+        }
+    }
+}

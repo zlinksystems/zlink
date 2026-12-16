@@ -36,6 +36,7 @@ namespace zlink::framework::runtime::stateful
 {
 struct stream_binding_t;
 class stream_session_registry_t;
+struct stream_push_diagnostics_t;
 }
 
 namespace zlink::framework::runtime::host
@@ -149,7 +150,7 @@ using bound_session_native_sink_t =
                               stream_codec_t,
                               const zlink::message_t &,
                               std::optional<std::uint8_t>,
-                              std::optional<message_flow_reason_t> *)>;
+                              runtime::stateful::stream_push_diagnostics_t *)>;
 
 class bound_session_sink_t
 {
@@ -163,7 +164,7 @@ class bound_session_sink_t
                              stream_codec_t codec,
                              const zlink::message_t &payload,
                              std::optional<std::uint8_t> channel,
-                             std::optional<message_flow_reason_t> *drop_reason) const
+                             runtime::stateful::stream_push_diagnostics_t *push_diagnostics) const
     {
         if (const auto *reliable = std::get_if<bound_session_reliable_sink_t> (&_sink)) {
             if (channel)
@@ -173,7 +174,7 @@ class bound_session_sink_t
             return (*reliable) (std::move (name), codec, payload);
         }
         return std::get<bound_session_native_sink_t> (_sink) (std::move (name), codec, payload,
-                                                              channel, drop_reason);
+                                                              channel, push_diagnostics);
     }
 
   private:
@@ -341,6 +342,8 @@ class actor_gateway_state_t
                                             const zlink::message_t &,
                                             std::optional<std::uint8_t>)>;
     using membership_query_t = std::function<std::optional<spot_id_t> (const actor_ref_t &)>;
+    using bound_session_cleanup_query_t =
+      std::function<std::optional<result_t<void>> (const actor_ref_t &)>;
     using join_barrier_reserver_t =
       std::function<result_t<std::shared_ptr<deferred_barrier_t>> (const actor_ref_t &)>;
 
@@ -433,6 +436,7 @@ class actor_gateway_state_t
     bound_session_sender_t bound_session_sender;
     bound_session_closer_t bound_session_closer;
     membership_query_t membership_query;
+    bound_session_cleanup_query_t bound_session_cleanup_query;
     join_barrier_reserver_t join_barrier_reserver;
     serializer_registry_t *serializers = nullptr;
     dispatch_options_t dispatch;
@@ -620,13 +624,13 @@ class actor_gateway_runtime_t
                                                 std::string packet_name,
                                                 stream_codec_t codec,
                                                 const zlink::message_t &payload) const;
-    task_t<void>
-    submit_session_owner_push (const runtime::stateful::stream_binding_t &binding,
-                               std::string packet_name,
-                               stream_codec_t codec,
-                               const zlink::message_t &payload,
-                               std::optional<std::uint8_t> channel,
-                               std::optional<message_flow_reason_t> *drop_reason = nullptr) const;
+    task_t<void> submit_session_owner_push (
+      const runtime::stateful::stream_binding_t &binding,
+      std::string packet_name,
+      stream_codec_t codec,
+      const zlink::message_t &payload,
+      std::optional<std::uint8_t> channel,
+      runtime::stateful::stream_push_diagnostics_t *push_diagnostics = nullptr) const;
     std::shared_ptr<bound_session_replacement_handler_t>
     register_bound_session_replacement_handler (const zlink::routing_id_t &session_rid,
                                                 bound_session_replacement_handler_t handler);
@@ -641,6 +645,8 @@ class actor_gateway_runtime_t
     void on_relay (actor_gateway_state_t::relay_dispatcher_t dispatcher);
     void offload_session_relay (bool enabled = true);
     void on_membership (actor_gateway_state_t::membership_query_t query);
+    void
+    bind_bound_session_cleanup_query (actor_gateway_state_t::bound_session_cleanup_query_t query);
     void on_join_barrier (actor_gateway_state_t::join_barrier_reserver_t reserver);
     void on_disconnect (actor_gateway_state_t::disconnect_dispatcher_t dispatcher);
     void on_bound_session (actor_gateway_state_t::bound_session_registrar_t registrar);

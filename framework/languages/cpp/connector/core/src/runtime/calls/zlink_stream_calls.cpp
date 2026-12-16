@@ -855,6 +855,7 @@ void complete_pending_request (std::shared_ptr<connector_state_t> state,
             result = request_timeout ();
         }
         succeeded = result && static_cast<bool> (*result);
+        request.complete_fallback_authentication (succeeded, expected_attempt);
         packet_name = std::move (request.packet.name);
         callback = std::move (request.callback);
         reply_hook_ids = std::move (request.reply_hook_ids);
@@ -1611,10 +1612,12 @@ std::uint64_t accept_write_locked (connector_state_t &state, pending_write_t wri
 
 std::uint64_t reserve_write_locked (connector_state_t &state,
                                     std::function<void (result_t<void>)> callback,
-                                    std::uint64_t retry_request_id = 0)
+                                    std::uint64_t retry_request_id = 0,
+                                    std::uint64_t fallback_request_id = 0)
 {
     return accept_write_locked (
-      state, pending_write_t{{}, std::move (callback), 0, false, retry_request_id});
+      state, pending_write_t{
+               {}, std::move (callback), 0, false, retry_request_id, 0, fallback_request_id});
 }
 
 void finish_reserved_write (std::shared_ptr<connector_state_t> state,
@@ -1789,6 +1792,16 @@ void start_next_async_write (std::shared_ptr<connector_state_t> state)
             }
             if (!immediate_failure) {
                 connection = state->connection;
+                if (connection->fallback_authenticated) {
+                    const auto request_id = state->active_write->fallback_request_id;
+                    if (request_id != 0) {
+                        const auto request = state->pending_requests.find (request_id);
+                        if (request != state->pending_requests.end ()
+                            && request->second.write_id == write_id) {
+                            request->second.claim_fallback_authentication (*connection);
+                        }
+                    }
+                }
                 frame = std::move (state->active_write->frame);
             }
         }
@@ -2296,7 +2309,7 @@ reserve_request_attempt_locked (const std::shared_ptr<connector_state_t> &state,
           }
           schedule_request_pump (state);
       },
-      retry ? request_id : 0);
+      retry ? request_id : 0, request_id);
     return {seq, request.write_id};
 }
 

@@ -83,7 +83,8 @@ connector를 사용한다.** 브라우저 샌드박스에서 OS 소켓을 열 �
 | 환경 | 사용 가능한 transport |
 |---|---|
 | **브라우저 계열**(웹, Cocos web, Unity WebGL, Godot Web) | **`ws`, `wss`만** |
-| 네이티브(`.NET`·C++·Java) | `tcp`, `tls`, `ws`, `wss` |
+| 네이티브 `.NET`·C++ | `tcp`, `tls`, `ws`, `wss`, `udp` |
+| 네이티브 Java | `tcp`, `tls`, `ws`, `wss` |
 
 **브라우저 계열이 `tcp://`·`tls://` endpoint를 받으면 구성 오류로 즉시 실패한다.** 런타임에
 조용히 실패하지 않는다. 이는 구현 제약이 아니라 플랫폼 제약이다.
@@ -620,6 +621,7 @@ await connector.Close.Async(cancellationToken);    // callback 밖에서는 공�
 | 압축 | Lz4(§8) |
 | payload 크기 | 한도 없음(비신뢰만 transport 한도), [§4.7](#47-payload-크기) |
 | TLS 인증서 검증 | 켜짐 — 검증 생략 option의 기본값은 꺼짐이며 테스트의 자체 서명 인증서에만 사용한다 |
+| UDP(QUIC) 서버 인증서 | CA는 PEM 파일 경로 option으로 준다. Windows·Android·iOS에서는 필수이며 없으면 connect가 `ConfigurationError`(§9)로 실패한다. Linux는 없으면 시스템 신뢰 저장소를 쓴다. 검증 이름 option이 없으면 endpoint host로 검증한다 |
 
 ### 6.2 종료 사유
 
@@ -851,7 +853,7 @@ connector는 **테스트에서 push를 관측하는 대기 표면**을 공개 AP
 수신 메시지 큐(§10)를 관측해야만 판정할 수 있는 것. connector 인스턴스의 메서드다.
 
 아래 표면은 packet 이름의 두 형태를 모두 둔다(§5). 정확한 인자와 overload, 완료 종결자
-(`.Async`/`.submit`/`.run`)는 각 언어 문서가 소유하며, 나머지 조건은 builder 체이닝으로 좁힌다.
+(`.Async`/`.submit`/`.run`)는 각 언어 문서가 소유하며, 나머지 조건은 builder 체이닝으로 좁힌다. Builder 메서드는 그 builder 자체를 바꾸고 같은 builder를 돌려준다. 반환값을 쓰지 않아도 바뀐 조건이 그 실행에 들어간다(서버 call 객체와 같은 규칙, [Interaction model §2](../server/00-foundation/04-interaction-model.ko.md), 2026-12-15 사용자 결정, #29).
 
 | 표면 | 계약 | 실패 |
 |------|------|------|

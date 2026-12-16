@@ -53,6 +53,8 @@ cat .run/stream.port
 If the printed port differs from the default `22700`, change the `Endpoint` default in
 `EngineLobbyClientActor.h`.
 
+For a `udp://` (QUIC) endpoint, set `CaCertificatePath` (path to the PEM CA file that verifies the QUIC server) and `ServerName` (the QUIC server certificate verification name; empty uses the endpoint host) in the connect options. The CA path is required on Windows, Android and iOS. Stream connector common spec §6.1 owns the rule.
+
 ## Run the project
 
 1. Open `EngineLobby.uproject` in Unreal Editor 5.4 and build the C++ module.

@@ -11,14 +11,38 @@ namespace Systems.Zlink.Stream.Connector.Internal;
 
 #endif
 
-internal static class ZLinkFrameworkJsonDocument
+internal static partial class ZLinkFrameworkJsonDocument
 {
+    private const int MaxIndexedProperties = 64;
     private static readonly Contract EmptyContract = new([], null);
     private static readonly ConditionalWeakTable<JsonTypeInfo, Contract> Contracts = new();
 
     private sealed record Property(byte[] Name, JsonPropertyInfo Metadata);
 
-    private sealed record Contract(Property[] Properties, JsonTypeInfo? Element);
+    private sealed record Contract(Property[] Properties, JsonTypeInfo? Element)
+    {
+#if ZLINK_FRAMEWORK
+        internal ScalarObjectReader? ScalarReader { get; init; }
+#endif
+    }
+
+    private static Contract CreateObjectContract(JsonTypeInfo type)
+    {
+        var properties = type
+            .Properties.Select(static property => new Property(
+                Encoding.UTF8.GetBytes(property.Name),
+                property
+            ))
+            .ToArray();
+#if ZLINK_FRAMEWORK
+        return new Contract(properties, null)
+        {
+            ScalarReader = ScalarObjectReader.Create(type, properties),
+        };
+#else
+        return new Contract(properties, null);
+#endif
+    }
 
     private static Contract GetContract(JsonTypeInfo? typeInfo, JsonTypeInfoKind kind) =>
         typeInfo?.Kind == kind
@@ -27,15 +51,9 @@ internal static class ZLinkFrameworkJsonDocument
                 static type =>
                     type.Kind switch
                     {
-                        JsonTypeInfoKind.Object when type.Properties.Count is > 0 and <= 64 =>
-                            new Contract(
-                                type.Properties.Select(static property => new Property(
-                                        Encoding.UTF8.GetBytes(property.Name),
-                                        property
-                                    ))
-                                    .ToArray(),
-                                null
-                            ),
+                        JsonTypeInfoKind.Object
+                            when type.Properties.Count is > 0 and <= MaxIndexedProperties =>
+                            CreateObjectContract(type),
                         JsonTypeInfoKind.Enumerable when GetElementType(type.Type) is { } element =>
                             new Contract([], type.Options.GetTypeInfo(element)),
                         _ => EmptyContract,
@@ -84,14 +102,7 @@ internal static class ZLinkFrameworkJsonDocument
 
         try
         {
-            var reader = new Utf8JsonReader(
-                payload,
-                new JsonReaderOptions
-                {
-                    CommentHandling = JsonCommentHandling.Disallow,
-                    AllowTrailingCommas = false,
-                }
-            );
+            var reader = new Utf8JsonReader(payload);
             ValidateTokens(ref reader, typeInfo, documentRoot: true);
         }
         catch (JsonException error)
@@ -114,10 +125,8 @@ internal static class ZLinkFrameworkJsonDocument
             reader.TokenType == JsonTokenType.StartArray
                 ? GetContract(typeInfo, JsonTypeInfoKind.Enumerable).Element
                 : null;
-        ulong seen = 0;
-        var next = 0;
+        var names = new ObjectNames(properties);
         JsonPropertyInfo? property = null;
-        HashSet<string>? objectProperties = null;
         while (reader.Read())
         {
             switch (reader.TokenType)
@@ -136,36 +145,14 @@ internal static class ZLinkFrameworkJsonDocument
                     property = null;
                     break;
                 case JsonTokenType.PropertyName:
-                    var index = FindProperty(ref reader, properties, next);
-                    if (index >= 0)
-                    {
-                        var bit = 1UL << index;
-                        if ((seen & bit) != 0)
-                            throw new JsonException(
-                                $"Duplicate JSON property '{reader.GetString()}'."
-                            );
-                        seen |= bit;
-                        next = index + 1;
-                        property = properties[index].Metadata;
-                        break;
-                    }
-
-                    property = null;
-                    objectProperties ??= new HashSet<string>(StringComparer.Ordinal);
-                    var name =
-                        reader.GetString()
-                        ?? throw new JsonException("JSON property name is null.");
-                    if (!objectProperties.Add(name))
-                        throw new JsonException($"Duplicate JSON property '{name}'.");
+                    var index = names.Add(ref reader);
+                    property = index >= 0 ? properties[index].Metadata : null;
                     break;
                 case JsonTokenType.EndObject:
                 case JsonTokenType.EndArray:
                     return;
                 case JsonTokenType.Number:
-                    if (!reader.TryGetDouble(out var number) || double.IsInfinity(number))
-                        throw new JsonException(
-                            "framework-json-v1 only accepts finite JSON numbers."
-                        );
+                    ValidateNumber(ref reader);
                     property = null;
                     break;
                 default:
@@ -175,17 +162,50 @@ internal static class ZLinkFrameworkJsonDocument
         }
     }
 
-    private static int FindProperty(ref Utf8JsonReader reader, Property[] properties, int next)
+    private static void ValidateNumber(ref Utf8JsonReader reader)
     {
-        if (
-            (uint)next < (uint)properties.Length
-            && PropertyMatches(ref reader, properties[next].Name)
-        )
-            return next;
-        for (var index = 0; index < properties.Length; index++)
-            if (index != next && PropertyMatches(ref reader, properties[index].Name))
+        if (!reader.TryGetDouble(out var number) || double.IsInfinity(number))
+            throw new JsonException("framework-json-v1 only accepts finite JSON numbers.");
+    }
+
+    private struct ObjectNames(Property[] properties)
+    {
+        private int _next;
+        private HashSet<string>? _other;
+        internal ulong Seen { get; private set; }
+
+        internal int Add(ref Utf8JsonReader reader)
+        {
+            var index = FindProperty(ref reader);
+            if (index >= 0)
+            {
+                var bit = 1UL << index;
+                if ((Seen & bit) != 0)
+                    throw new JsonException($"Duplicate JSON property '{reader.GetString()}'.");
+                Seen |= bit;
+                _next = index + 1;
                 return index;
-        return -1;
+            }
+
+            _other ??= new HashSet<string>(StringComparer.Ordinal);
+            var name = reader.GetString() ?? throw new JsonException("JSON property name is null.");
+            if (!_other.Add(name))
+                throw new JsonException($"Duplicate JSON property '{name}'.");
+            return -1;
+        }
+
+        private int FindProperty(ref Utf8JsonReader reader)
+        {
+            if (
+                (uint)_next < (uint)properties.Length
+                && PropertyMatches(ref reader, properties[_next].Name)
+            )
+                return _next;
+            for (var index = 0; index < properties.Length; index++)
+                if (index != _next && PropertyMatches(ref reader, properties[index].Name))
+                    return index;
+            return -1;
+        }
     }
 
     private static bool PropertyMatches(ref Utf8JsonReader reader, byte[] name) =>

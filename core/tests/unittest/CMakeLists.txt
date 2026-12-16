@@ -19,6 +19,8 @@ set(unittests
     unittest_zmp_engine_controls
     unittest_pubsub_raw_hwm
     unittest_ws_transport_config
+    unittest_ws_read_completion
+    unittest_poller_progress_under_ready_input
     unittest_single_lane_accounting
     unittest_submit_errors
     unittest_submit_retry
@@ -197,6 +199,9 @@ foreach(test ${unittests})
   endif()
 
   target_link_libraries(${test} testutil-common test-core)
+  if(test STREQUAL "unittest_ws_read_completion" AND ZLINK_HAVE_ASIO_WSS)
+    target_link_libraries(${test} OpenSSL::SSL OpenSSL::Crypto)
+  endif()
   if(test STREQUAL "unittest_connect_io_thread_placement")
     foreach(symbol
         _ZN5zlink14session_base_t6createEPNS_11io_thread_tEbPNS_13socket_base_tERKNS_9options_tEPNS_9address_tE
@@ -210,6 +215,8 @@ foreach(test ${unittests})
   if(test STREQUAL "unittest_request_writable_registration")
     set_property(TARGET ${test} APPEND_STRING PROPERTY LINK_FLAGS
       " -Wl,--wrap=_ZNK5zlink6pipe_t33request_correlation_release_epochEv")
+    set_property(TARGET ${test} APPEND_STRING PROPERTY LINK_FLAGS
+      " -Wl,--wrap=_ZN5zlink17socket_completion24publish_writable_waitersEPNS0_13queue_state_tEPK18zlink_routing_id_t28zlink_send_complete_result_tibm")
   endif()
   set_property(TARGET ${test} PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)
 

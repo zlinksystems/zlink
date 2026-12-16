@@ -4,67 +4,93 @@ using Zlink.Framework.Contracts.Errors;
 namespace ZLink.Framework.Perf;
 
 // Application cohort accounting only. No socket state, retry, transport polling or completion pump.
-public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
+public sealed class Measurement : IDisposable
 {
+    private readonly RoleConfig config;
+    private readonly bool primary;
     private readonly object gate = new();
+    private readonly object errorGate = new();
     private readonly ProcessSampler sampler = new();
-    private Histogram latency = new();
-    private readonly Dictionary<string, ulong> counts = [];
+    private readonly List<ThreadCounters> shards = [];
+    private readonly ThreadLocal<ThreadCounters> localCounters;
+    private readonly Dictionary<string, ulong> errorOutcomes = [];
     private readonly Dictionary<string, ulong> byKind = [],
-        harness = [],
-        language = [];
+        harness = [], language = [];
     private readonly List<object> errors = [];
     private readonly List<object> publicStateSamples = [];
-    private readonly Dictionary<string, ulong> directional = [];
-    private ulong inflight,
-        maxInflight;
-    private int activeHandlers;
+    private long inflight, maxInflight, liveWork;
     private int firstSendProbeRecorded;
     private TaskCompletionSource? drainWaiter;
-    private long start,
-        end;
-    private string? startUnix,
-        endUnix;
-    private string phase = "setup",
-        resetSeq = "0";
-    private bool sealedResults;
+    private PhaseWindow current = new("setup", "0", 0, 0, false);
+    private string? startUnix, endUnix;
     private ResetReply? resetAck;
     private readonly Dictionary<string, PerfTriggerReply> starts = [];
     private Task phaseTask = Task.CompletedTask;
+
+    public Measurement(RoleConfig config, bool primary)
+    {
+        this.config = config;
+        this.primary = primary;
+        Pattern = new(config.workload.payloadSize);
+        localCounters = new(() =>
+        {
+            lock (gate)
+            {
+                var shard = new ThreadCounters();
+                shards.Add(shard);
+                return shard;
+            }
+        });
+    }
+
+    private sealed record PhaseWindow(string Phase, string ResetSeq, long Start, long End, bool Sealed);
+
+    private sealed class ThreadCounters
+    {
+        public ulong Sent;
+        public ulong Completed;
+        public long InflightArea;
+        public Histogram? Latency;
+        public readonly Dictionary<string, ulong> Directional = [];
+
+        public void Clear()
+        {
+            Sent = 0;
+            Completed = 0;
+            InflightArea = 0;
+            Latency = null;
+            Directional.Clear();
+        }
+    }
+
+    // With gate held, take all shard locks in registration order. A writer takes one
+    // shard and never takes gate while holding it.
+    private readonly struct CounterBarrier : IDisposable
+    {
+        private readonly List<ThreadCounters> shards;
+        private readonly int count;
+
+        public CounterBarrier(List<ThreadCounters> shards)
+        {
+            this.shards = shards;
+            count = shards.Count;
+            for (var i = 0; i < count; i++)
+                Monitor.Enter(shards[i]);
+        }
+
+        public void Dispose()
+        {
+            for (var i = count - 1; i >= 0; i--)
+                Monitor.Exit(shards[i]);
+        }
+    }
+
     public RoleConfig Config => config;
-    public PayloadPattern Pattern { get; } = new(config.workload.payloadSize);
-    public string Phase
-    {
-        get
-        {
-            lock (gate)
-                return phase;
-        }
-    }
-    public string ResetSeq
-    {
-        get
-        {
-            lock (gate)
-                return resetSeq;
-        }
-    }
-    public long EndTicks
-    {
-        get
-        {
-            lock (gate)
-                return end;
-        }
-    }
-    public long StartTicks
-    {
-        get
-        {
-            lock (gate)
-                return start;
-        }
-    }
+    public PayloadPattern Pattern { get; }
+    public string Phase => Volatile.Read(ref current).Phase;
+    public string ResetSeq => Volatile.Read(ref current).ResetSeq;
+    public long EndTicks => Volatile.Read(ref current).End;
+    public long StartTicks => Volatile.Read(ref current).Start;
     public Task PhaseTask
     {
         get
@@ -76,15 +102,15 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
 
     public long CallDeadlineTicks()
     {
-        lock (gate)
-            return start == 0
-                ? checked(
-                    PerfClock.Now
-                    + (long)config.workload.setupTimeoutMs * PerfClock.NanosecondsPerMillisecond
-                )
-                : checked(
-                    end + (long)config.workload.drainTimeoutMs * PerfClock.NanosecondsPerMillisecond
-                );
+        var window = Volatile.Read(ref current);
+        return window.Start == 0
+            ? checked(
+                PerfClock.Now
+                + (long)config.workload.setupTimeoutMs * PerfClock.NanosecondsPerMillisecond
+            )
+            : checked(
+                window.End + (long)config.workload.drainTimeoutMs * PerfClock.NanosecondsPerMillisecond
+            );
     }
 
     public TimeSpan CallTimeout(bool driver = false)
@@ -102,29 +128,47 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
         return TimeSpan.FromMilliseconds(milliseconds);
     }
 
-    private bool IsDrained() => inflight == 0 && activeHandlers == 0;
+    private bool IsDrained() => liveWork == 0;
 
     public Task WaitForOperationsAsync()
     {
         lock (gate)
+        {
+            using var barrier = new CounterBarrier(shards);
             return IsDrained()
                 ? Task.CompletedTask
-                : (drainWaiter ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+                : GetDrainWaiter().Task;
+        }
+    }
+
+    private TaskCompletionSource GetDrainWaiter()
+    {
+        if (drainWaiter is null)
+            Volatile.Write(ref drainWaiter, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        return drainWaiter;
+    }
+
+    private void FinishWork()
+    {
+        // The shard stays locked through the zero transition and notification. A new
+        // waiter can only be installed after every current writer has left its shard.
+        if (Interlocked.Decrement(ref liveWork) == 0 && Volatile.Read(ref drainWaiter) is not null)
+            Interlocked.Exchange(ref drainWaiter, null)?.SetResult();
     }
 
     public bool CanIssue
     {
         get
         {
-            lock (gate)
-                return !sealedResults && start != 0 && PerfClock.Now < end;
+            var window = Volatile.Read(ref current);
+            return !window.Sealed && window.Start != 0 && PerfClock.Now < window.End;
         }
     }
     public bool HasErrors
     {
         get
         {
-            lock (gate)
+            lock (errorGate)
                 return byKind.Count + harness.Count + language.Count != 0;
         }
     }
@@ -132,7 +176,7 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
     {
         get
         {
-            lock (gate)
+            lock (errorGate)
                 return errors.ToArray();
         }
     }
@@ -160,23 +204,26 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
     public (string direction, string packetName)[] MessageTypes { get; set; } =
     [("request", nameof(PerfEchoRequest)), ("reply", nameof(PerfEchoReply))];
 
-    public PerfEchoRequest Request(int stream, ulong sequence, bool probe = false) =>
-        new()
+    public PerfEchoRequest Request(int stream, ulong sequence, bool probe = false)
+    {
+        var window = Volatile.Read(ref current);
+        var requestPhase = probe || window.Phase == "warmup" ? "warmup" : "measured";
+        return new()
         {
             runId = config.runId,
             cellId = config.cellId,
-            resetSeq = probe ? "0" : ResetSeq,
-            phase = probe || Phase == "warmup" ? "warmup" : "measured",
+            resetSeq = probe ? "0" : window.ResetSeq,
+            phase = requestPhase,
             clientId = stream,
             sequence = DecimalText.Of(sequence),
-            correlationId =
-                $"{config.cellId}/{(probe || Phase == "warmup" ? "warmup" : "measured")}/{stream}/{sequence}",
+            correlationId = $"{config.cellId}/{requestPhase}/{stream}/{sequence}",
             sentTicks = DecimalText.Of(PerfClock.Now),
             clockDomainId = PerfClock.Domain,
             returnSpotId = null,
             returnChannel = null,
             payload = Pattern.Base64,
         };
+    }
 
     // A send/send request names its return address (§10.4, §10.6); an echo request names none.
     public void ValidateRequest(
@@ -215,6 +262,7 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
     {
         lock (gate)
         {
+            var resetSeq = current.ResetSeq;
             if (
                 trigger.runId != config.runId
                 || trigger.cellId != config.cellId
@@ -226,25 +274,19 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
             var key = trigger.phase + "/" + trigger.resetSeq;
             if (starts.TryGetValue(key, out var previous))
                 return previous with { state = "alreadyStarted" };
+            using var barrier = new CounterBarrier(shards);
             if (
                 !phaseTask.IsCompleted
                 || !IsDrained()
-                || (trigger.phase == "warmup" ? phase != "setup" : phase != "reset")
+                || (trigger.phase == "warmup" ? current.Phase != "setup" : current.Phase != "reset")
             )
                 return Ack(trigger, false, "rejected", "Previous phase has not drained and reset.");
-            phase = trigger.phase;
-            sealedResults = false;
-            start = PerfClock.Now;
-            end = checked(
-                start
-                + (long)(
-                    (
-                        phase == "warmup"
-                            ? config.workload.warmupSeconds
-                            : config.workload.durationSeconds
-                    ) * 1e9
-                )
-            );
+            var start = PerfClock.Now;
+            var seconds = trigger.phase == "warmup"
+                ? config.workload.warmupSeconds
+                : config.workload.durationSeconds;
+            var end = checked(start + (long)(seconds * 1e9));
+            Volatile.Write(ref current, new(trigger.phase, resetSeq, start, end, false));
             startUnix = PerfClock.UnixMs;
             sampler.Start();
             var ack = Ack(trigger, true, "started", null);
@@ -275,7 +317,7 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
 
     private async Task RunPhase(Func<Task>? workload)
     {
-        var currentPhase = Phase;
+        var window = Volatile.Read(ref current);
         Task operations;
         try
         {
@@ -304,7 +346,7 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
                 publicStateSamples.Add(initialPublicState);
         while (true)
         {
-            var remaining = end - PerfClock.Now;
+            var remaining = window.End - PerfClock.Now;
             if (remaining <= 0)
                 break;
             await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(100, remaining / 1e6)))
@@ -319,17 +361,17 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
             }
         }
         // Warmup must drain before reset; measured seals the window with unresolved work counted as inflight.
-        if (currentPhase == "warmup")
+        if (window.Phase == "warmup")
         {
             await observedOperations.ConfigureAwait(false);
             await WaitForOperationsAsync().ConfigureAwait(false);
         }
         lock (gate)
         {
+            using var barrier = new CounterBarrier(shards);
             sampler.End();
             endUnix = PerfClock.UnixMs;
-            sealedResults = true;
-            phase = "complete";
+            Volatile.Write(ref current, window with { Phase = "complete", Sealed = true });
         }
     }
 
@@ -338,8 +380,11 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
         var requested = DecimalText.U64(request.resetSeq);
         lock (gate)
         {
+            using var barrier = new CounterBarrier(shards);
             var drained =
-                phaseTask.IsCompleted && (start == 0 || PerfClock.Now >= end) && IsDrained();
+                phaseTask.IsCompleted
+                && (current.Start == 0 || PerfClock.Now >= current.End)
+                && IsDrained();
             if (
                 request.runId == config.runId
                 && request.cellId == config.cellId
@@ -350,9 +395,9 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
             string? reason =
                 request.runId != config.runId || request.cellId != config.cellId
                     ? "Different run or cell."
-                : requested == 0 || requested <= DecimalText.U64(resetSeq)
+                : requested == 0 || requested <= DecimalText.U64(current.ResetSeq)
                     ? "resetSeq must advance."
-                : !drained || phase == "setup" ? "Warmup or measured operations have not drained."
+                : !drained || current.Phase == "setup" ? "Warmup or measured operations have not drained."
                 : HasErrors ? "Previous phase failed."
                 : null;
             if (reason is not null)
@@ -368,22 +413,21 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
                     reason,
                     []
                 );
-            counts.Clear();
-            byKind.Clear();
-            harness.Clear();
-            language.Clear();
-            errors.Clear();
-            directional.Clear();
+            lock (errorGate)
+            {
+                errorOutcomes.Clear();
+                byKind.Clear();
+                harness.Clear();
+                language.Clear();
+                errors.Clear();
+            }
+            foreach (var shard in shards)
+                shard.Clear();
             publicStateSamples.Clear();
-            latency = new();
             maxInflight = 0;
-            drainWaiter = null;
-            start = end = 0;
             startUnix = endUnix = null;
-            sealedResults = false;
             OnReset?.Invoke();
-            resetSeq = request.resetSeq;
-            phase = "reset";
+            Volatile.Write(ref current, new("reset", request.resetSeq, 0, 0, false));
             var resetAt = PerfClock.UnixMs;
             var epoch = resetCapacity?.Invoke();
             Dictionary<string, NullReason> reasons = [];
@@ -398,7 +442,7 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
                 config.cellId,
                 config.role,
                 config.roleInstance,
-                resetSeq,
+                request.resetSeq,
                 resetAt,
                 epoch.HasValue ? DecimalText.Of(epoch.Value) : null,
                 null,
@@ -409,15 +453,27 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
 
     public bool BeginOperation(out long started, string direction = "request")
     {
-        lock (gate)
+        var shard = localCounters.Value!;
+        lock (shard)
         {
             started = PerfClock.Now;
-            if (sealedResults || start == 0 || started >= end)
+            var window = Volatile.Read(ref current);
+            if (window.Sealed || window.Start == 0 || started >= window.End)
                 return false;
-            Increment(counts, "sent");
-            inflight = checked(inflight + 1);
-            maxInflight = Math.Max(maxInflight, inflight);
-            Increment(directional, direction);
+            shard.Sent = checked(shard.Sent + 1);
+            Interlocked.Increment(ref liveWork);
+            var pending = Interlocked.Increment(ref inflight);
+            // A start contributes to the end of the window until a terminal shortens it.
+            shard.InflightArea += window.End - started;
+            var peak = Volatile.Read(ref maxInflight);
+            while (pending > peak)
+            {
+                var previous = Interlocked.CompareExchange(ref maxInflight, pending, peak);
+                if (previous == peak)
+                    break;
+                peak = previous;
+            }
+            Increment(shard.Directional, direction);
             return true;
         }
     }
@@ -429,40 +485,47 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
     )
     {
         var completed = completedTicks ?? PerfClock.Now;
-        lock (gate)
+        var shard = localCounters.Value!;
+        lock (shard)
         {
-            if (sealedResults)
+            var window = Volatile.Read(ref current);
+            if (window.Sealed)
                 return false;
-            inflight--;
-            if (IsDrained())
-                drainWaiter?.TrySetResult();
-            if (completed >= end)
-                return false;
-            if (error is null)
+            Interlocked.Decrement(ref inflight);
+            try
             {
-                Increment(counts, "completed");
-                latency.Record(completed - started);
-                return true;
+                if (completed >= window.End)
+                    return false;
+                shard.InflightArea -= window.End - completed;
+                if (error is null)
+                {
+                    shard.Completed = checked(shard.Completed + 1);
+                    (shard.Latency ??= new()).Record(completed - started);
+                    return true;
+                }
+                lock (errorGate)
+                    RecordError(error, true);
+                return false;
             }
-            RecordError(error, true);
-            return false;
+            finally
+            {
+                FinishWork();
+            }
         }
     }
 
     public void HandlerEnter()
     {
-        lock (gate)
-            activeHandlers++;
+        var shard = localCounters.Value!;
+        lock (shard)
+            Interlocked.Increment(ref liveWork);
     }
 
     public void HandlerExit()
     {
-        lock (gate)
-        {
-            activeHandlers--;
-            if (IsDrained())
-                drainWaiter?.TrySetResult();
-        }
+        var shard = localCounters.Value!;
+        lock (shard)
+            FinishWork();
     }
 
     public void RecordReply(PerfEchoRequest request) => RecordApplicationCall(request, "reply");
@@ -470,22 +533,27 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
     // A public call this process starts (send) or a typed reply it returns, counted once inside its own window.
     public void RecordApplicationCall(PerfEchoRequest request, string direction)
     {
-        lock (gate)
+        var shard = localCounters.Value!;
+        lock (shard)
+        {
+            var window = Volatile.Read(ref current);
             if (
-                request.resetSeq == resetSeq
-                && start != 0
-                && PerfClock.Now < end
-                && request.phase == (resetSeq == "0" ? "warmup" : "measured")
+                request.resetSeq == window.ResetSeq
+                && window.Start != 0
+                && PerfClock.Now < window.End
+                && request.phase == (window.ResetSeq == "0" ? "warmup" : "measured")
             )
-                Increment(directional, direction);
+                Increment(shard.Directional, direction);
+        }
     }
 
     public void RecordDiagnostic(Exception error)
     {
         lock (gate)
         {
-            if (!sealedResults)
-                RecordError(error, false);
+            if (!current.Sealed)
+                lock (errorGate)
+                    RecordError(error, false);
         }
     }
 
@@ -520,7 +588,7 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
                 category = "timeout";
         }
         if (outcome)
-            Increment(counts, category);
+            Increment(errorOutcomes, category);
         if (errors.Count < 32)
             errors.Add(
                 new
@@ -535,12 +603,31 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
     }
 
     private static void Increment(Dictionary<string, ulong> values, string key) =>
-        values[key] = checked(values.GetValueOrDefault(key) + 1);
+        Add(values, key, 1);
+
+    private static void Add(Dictionary<string, ulong> values, string key, ulong count) =>
+        values[key] = checked(values.GetValueOrDefault(key) + count);
 
     public PerfMetricsSnapshot Snapshot(object? publicStatus)
     {
         lock (gate)
         {
+            using var barrier = new CounterBarrier(shards);
+            var (phase, resetSeq, start, end, _) = current;
+            var latency = new Histogram();
+            var counts = new Dictionary<string, ulong>(errorOutcomes);
+            Dictionary<string, ulong> directional = [];
+            long inflightArea = 0;
+            foreach (var shard in shards)
+            {
+                Add(counts, "sent", shard.Sent);
+                Add(counts, "completed", shard.Completed);
+                inflightArea += shard.InflightArea;
+                if (shard.Latency is { } samples)
+                    latency.Merge(samples);
+                foreach (var (direction, count) in shard.Directional)
+                    Add(directional, direction, count);
+            }
             Dictionary<string, object?> metrics = [],
                 histograms = [],
                 runtime = [];
@@ -627,7 +714,7 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
                         key switch
                         {
                             "logicalStreams" => (ulong)config.workload.logicalStreams!.Value,
-                            _ => maxInflight,
+                            _ => (ulong)maxInflight,
                         }
                     );
                 else
@@ -648,6 +735,19 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
                 );
             }
             var seconds = start == 0 ? (double?)null : (end - start) / 1e9;
+            if (primary && end > start && PerfClock.Now >= end)
+                metrics["load.inflight.mean"] = (double)inflightArea / (end - start);
+            else
+                MetricCatalog.Null(
+                    metrics,
+                    reasons,
+                    "metrics",
+                    "load.inflight.mean",
+                    primary ? "PHASE_NOT_STARTED" : "NOT_APPLICABLE",
+                    primary
+                        ? "No completed measurement window is available."
+                        : "This process has no applicable source load observation."
+                );
             var applicationCount = directional.Values.Aggregate(0UL, (a, b) => checked(a + b));
             metrics["throughput.kops"] =
                 primary && seconds > 0
@@ -735,7 +835,7 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
                 name = "application active handlers",
                 unit = "count",
                 type = "integer",
-                value = DecimalText.Of((ulong)activeHandlers),
+                value = DecimalText.Of((ulong)(liveWork - inflight)),
             };
             var window = new Window(
                 startUnix,
@@ -803,6 +903,12 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
             };
             if (CoreVersion is not null)
                 provenance["coreVersion"] = CoreVersion;
+            provenance["gc"] = new
+            {
+                server = System.Runtime.GCSettings.IsServerGC,
+                concurrent = GC.GetConfigurationVariables().GetValueOrDefault("ConcurrentGC"),
+                latencyMode = System.Runtime.GCSettings.LatencyMode.ToString(),
+            };
             ThreadPool.GetMaxThreads(out var maxWorkerThreads, out var maxCompletionThreads);
             ThreadPool.GetMinThreads(out var minWorkerThreads, out var minCompletionThreads);
             provenance["executor"] = new
@@ -842,5 +948,9 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
         }
     }
 
-    public void Dispose() => sampler.Dispose();
+    public void Dispose()
+    {
+        localCounters.Dispose();
+        sampler.Dispose();
+    }
 }

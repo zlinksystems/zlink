@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.channels.ZLinkRequestCall;
+import systems.zlink.framework.channels.ZLinkRequestStage;
 import systems.zlink.framework.perf.Measurement;
 import systems.zlink.framework.perf.PayloadPattern;
 import systems.zlink.framework.perf.PerfDriveReply;
@@ -97,7 +98,12 @@ class S2sRequestWindowGateTest {
                                                                                         .perf
                                                                                         .PerfClock
                                                                                         .now())));
-                                        yield reply;
+                                        yield proxy(
+                                                ZLinkRequestStage.class,
+                                                (stage, stageMethod, stageArgs) ->
+                                                        stageMethod.getName().equals("admitted")
+                                                                ? CompletableFuture.completedFuture(null)
+                                                                : stageMethod.invoke(reply, stageArgs));
                                     }
                                     default -> null;
                                 });

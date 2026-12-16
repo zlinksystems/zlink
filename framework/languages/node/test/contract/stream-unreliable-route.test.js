@@ -2,7 +2,6 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const wire = require('../../packages/stream-wire/dist');
 const { ZLinkStreamBindingRuntime } = require('../../packages/framework/dist/internal');
-const { SubmitResult, ZLinkBackendResultError } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { ZLinkManagedStream } = require('../../packages/framework/dist/runtime/streams/managed-stream');
 const { ZLinkSubmitStatus } = require('../../packages/framework/dist/runtime/messaging/submission-result');
 const {
@@ -13,7 +12,7 @@ const { ZLinkStreamFrameMessageFactory } = require('../../packages/framework/dis
 
 // Spec stream-connector 32 §5.1: the path of an unreliable send is chosen from the connection's
 // transport, which Core reports in ConnectionReady. UDP keeps Send plus the Core prefix; every
-// byte-stream transport sends kind 6; INPROC fails; there is no reliable fallback.
+// byte-stream transport, including INPROC, sends kind 6.
 
 function sendHeader() {
   return {
@@ -22,7 +21,7 @@ function sendHeader() {
   };
 }
 
-function recordingSocket(accept = true) {
+function recordingSocket() {
   const unreliable = [];
   const reliable = [];
   return {
@@ -30,7 +29,7 @@ function recordingSocket(accept = true) {
     reliable,
     sendUnreliable(rid, channel, generation, headerLength, body) {
       unreliable.push({ rid, channel, generation, headerLength, body: Buffer.from(body) });
-      return accept;
+      return true;
     },
     async submit(_rid, message) { reliable.push(message.data()); }
   };
@@ -168,15 +167,18 @@ test('bound Actor unreliable send carries the slot generation read in the Sessio
   }
 });
 
-test('INPROC unreliable send fails with Core NotSupported and never becomes a reliable send', async () => {
-  const socket = recordingSocket(false);
+test('INPROC unreliable send reaches Core as a kind 6 header with the chosen channel', async () => {
+  const socket = recordingSocket();
   const stream = connected(socket, 'inproc://peer');
   const frame = { header: sendHeader(), payload: Buffer.from('{}') };
-  await assert.rejects(() => stream.submitUnreliableFrame(frame, 1), (error) =>
-    error.cause instanceof ZLinkBackendResultError &&
-    error.cause.operation === 'submit' && error.cause.result === SubmitResult.NotSupported
-  );
+  assert.equal((await stream.submitUnreliableFrame(frame, 1)).status, ZLinkSubmitStatus.Submitted);
   assert.equal(socket.unreliable.length, 1);
+  const [sent] = socket.unreliable;
+  const header = decodeStreamHeader(sent.body.subarray(0, sent.headerLength));
+  assert.equal(sent.channel, 1);
+  assert.equal(header.kind, ZLinkStreamMessageKind.Unreliable);
+  assert.equal(header.channel, 1);
+  assert.deepEqual(sent.body.subarray(sent.headerLength), frame.payload);
   assert.equal(socket.reliable.length, 0);
 });
 

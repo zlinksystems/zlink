@@ -911,9 +911,10 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
             return new ValidatedScan(prefix, uuidHex(), "", request.limit(), true, false);
         }
         String cursor = Objects.requireNonNull(request.cursor().value(), "request.cursor.value");
-        int cursorBytes = utf8Length(cursor);
+        systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits.validateCursor(
+                cursor);
         int separator = cursor.lastIndexOf(':');
-        if (cursorBytes < 1 || cursorBytes > MAXIMUM_VERSION_BYTES || separator != 32) {
+        if (separator != 32) {
             return ValidatedScan.expired(prefix, request.limit());
         }
         String scanId = cursor.substring(0, separator);

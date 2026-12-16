@@ -344,11 +344,7 @@ internal sealed class ZlinkStreamConnectorLifecycle(
             )
                 await TransitionToDisconnectedAsync(error, cancellationToken).ConfigureAwait(false);
             else
-                await HandleDisconnectAsync(
-                        error,
-                        ZlinkStreamCloseReason.TransportError,
-                        cancellationToken
-                    )
+                await HandleDisconnectAsync(error, GetConnectCloseReason(error), cancellationToken)
                     .ConfigureAwait(false);
             if (ex is ZlinkStreamException)
                 throw;
@@ -401,7 +397,7 @@ internal sealed class ZlinkStreamConnectorLifecycle(
                         // with unlimited attempts never reaches this point.
                         await TransitionToDisconnectedAsync(lastError, CancellationToken.None)
                             .ConfigureAwait(false);
-                        StartDisconnectNotification(ZlinkStreamCloseReason.TransportError);
+                        StartDisconnectNotification(GetConnectCloseReason(lastError));
                         throw new ZlinkStreamException(lastError);
                     }
 
@@ -722,9 +718,7 @@ internal sealed class ZlinkStreamConnectorLifecycle(
 
             // A first connect that never reached Connected still leaves a reason behind,
             // so callers can tell how the attempt ended (stream-connector spec §6.2).
-            // A connect attempt fails at the transport, so the reason is TransportError, where
-            // §9 also puts ConnectTimeout and TlsValidationFailed.
-            _lastCloseReason = ZlinkStreamCloseReason.TransportError;
+            _lastCloseReason = GetConnectCloseReason(error);
             change = SetStateLocked(ZlinkStreamConnectionState.Disconnected, error);
         }
 
@@ -780,10 +774,17 @@ internal sealed class ZlinkStreamConnectorLifecycle(
         return default(ValueTask);
     }
 
+    private static ZlinkStreamCloseReason GetConnectCloseReason(ZlinkStreamError error) =>
+        (error.Exception as ZlinkQuicDisconnect)?.Outcome.CloseReason
+        ?? ZlinkStreamCloseReason.TransportError;
+
     private static ZlinkStreamCloseReason MapCloseReason(ZlinkStreamError error) =>
-        error.Code is ZlinkStreamErrorCode.FrameDecodeFailed
-            ? ZlinkStreamCloseReason.ProtocolError
-            : ZlinkStreamCloseReason.TransportError;
+        (error.Exception as ZlinkQuicDisconnect)?.Outcome.CloseReason
+        ?? (
+            error.Code is ZlinkStreamErrorCode.FrameDecodeFailed
+                ? ZlinkStreamCloseReason.ProtocolError
+                : ZlinkStreamCloseReason.TransportError
+        );
 
     private async ValueTask CloseConnectionAsync(
         IZlinkStreamConnection? connection,

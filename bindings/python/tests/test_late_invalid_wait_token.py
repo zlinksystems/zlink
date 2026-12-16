@@ -78,11 +78,10 @@ def test_late_invalid_wait_token_is_discarded(monkeypatch, operation, kind, earl
                 enqueue(kind, contexts[0])
                 drain_one()
                 assert closed == [(kind, contexts[0])]
-                assert not owner._early_writable
+                assert not any(owner._early_writable.values())
 
-            def submit(_target, parts, _flags, entry, _timeout_ms=None):
-                owner._close_unsubmitted(parts)
-                contexts.append(entry.context)
+            def record_submission(context):
+                contexts.append(context)
                 if len(contexts) == 1:
                     return int(zlink.SubmitResult.BACKPRESSURED), errno.EINVAL, token
                 if len(contexts) == 2:
@@ -93,6 +92,14 @@ def test_late_invalid_wait_token_is_discarded(monkeypatch, operation, kind, earl
                     return int(zlink.SubmitResult.BACKPRESSURED), errno.EAGAIN, token
                 return int(zlink.SubmitResult.OK), 0, 0
 
+            def submit_initial(_target, _parts, _flags, context):
+                return record_submission(context)
+
+            def submit(_target, parts, _flags, entry, _timeout_ms=None):
+                owner._close_unsubmitted(parts)
+                return record_submission(entry.context)
+
+            monkeypatch.setattr(owner, "_submit_initial_send", submit_initial)
             monkeypatch.setattr(owner, "_submit_parts", submit)
             monkeypatch.setattr(native, "zlink_completion_recv", receive)
             monkeypatch.setattr(native, "zlink_completion_close", close)
@@ -104,6 +111,7 @@ def test_late_invalid_wait_token_is_discarded(monkeypatch, operation, kind, earl
                 rejected.submit()
             assert_protocol_failure(failure.value)
             del failure
+            assert not owner._early_writable
 
             submission = socket.send().message(b"next").submit()
             assert submission.result == zlink.SubmitResult.BACKPRESSURED
@@ -113,6 +121,7 @@ def test_late_invalid_wait_token_is_discarded(monkeypatch, operation, kind, earl
                 assert not submission.admitted.done()
                 enqueue(ZLINK_COMPLETION_WRITABLE, contexts[1])
                 drain_one()
+            assert not owner._early_writable
             assert len(contexts) == 2
 
             await asyncio.wait_for(submission.admitted, timeout=2)

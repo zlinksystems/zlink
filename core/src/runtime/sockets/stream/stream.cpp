@@ -276,8 +276,8 @@ void zlink::stream_t::xpipe_terminated (pipe_t *pipe_)
     pipe_->stream_packet_state ().reset ();
     //  The engine may still be tearing down on its io thread; no later
     //  submit may queue a slot for this connection.
-    if (pipe_->unreliable_outbox)
-        pipe_->unreliable_outbox->close ();
+    if (pipe_->engine_unreliable_outbox)
+        pipe_->engine_unreliable_outbox->close ();
 
     std::vector<route_snapshot_t> retired_snapshots;
     {
@@ -1125,25 +1125,24 @@ bool zlink::stream_t::xhas_out ()
     return true;
 }
 
-bool zlink::stream_t::xsend_writable_target_ready (
+uint64_t zlink::stream_t::xsend_writable_target_room (
   const zlink_routing_id_t *target_rid_or_null_)
 {
     uint32_t routing_id = 0;
     if (!target_rid_or_null_ || target_rid_or_null_->size != 4)
-        return false;
+        return 0;
     routing_id = get_uint32 (target_rid_or_null_->data);
 
     route_shard_t &shard = route_shard_for (routing_id);
     pipe_t *const route_pipe = find_route (shard, routing_id);
     if (!route_pipe || !route_pipe->is_lifecycle_active ())
-        return false;
+        return 0;
     uint64_t pair_id = 0;
     uint64_t pair_generation = 0;
     if (!stream_exact_target_identity (route_pipe, &pair_id,
                                        &pair_generation))
-        return false;
-    return route_pipe->check_write_admission ()
-           == pipe_message_admission_ready;
+        return 0;
+    return route_pipe->check_write_room ();
 }
 
 bool zlink::stream_t::xsend_writable_target_known (
@@ -1187,10 +1186,8 @@ int zlink::stream_t::send_unreliable (
         return -1;
     }
     socket_public_api_lock_scope_t guard (lifecycle_coordinator ());
-    if (is_ctx_terminated ()) {
-        errno = ETERM;
+    if (process_submit_commands () != 0)
         return -1;
-    }
     if (!target_ || target_->size != sizeof (uint32_t)) {
         errno = ENOTCONN;
         return -1;
@@ -1201,7 +1198,7 @@ int zlink::stream_t::send_unreliable (
         errno = ENOTCONN;
         return -1;
     }
-    stream_unreliable_outbox_t *const outbox = route->unreliable_outbox.get ();
+    stream_unreliable_outbox_t *const outbox = route->stream_unreliable_outbox ();
     if (!outbox) {
         errno = ENOTSUP;
         return -1;

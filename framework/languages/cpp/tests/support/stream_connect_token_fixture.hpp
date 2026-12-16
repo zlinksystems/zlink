@@ -74,6 +74,7 @@ void completion ();
 void configuration ();
 void wire (bool tls);
 void shared_record ();
-void shared_record_committed ();
+void shared_record_committed (bool quic = false);
+void quic_login (const char *endpoint, const char *ca, const char *name, const char *json);
 
 } // namespace zlink::framework::test::stream_connect_tokens

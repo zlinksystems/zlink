@@ -16,7 +16,7 @@ namespace zlink::framework::test::stream_connect_tokens
 
 void validation ()
 {
-    // Core issuer accepts 1–60 seconds (core/udp/issuer/include/zlink_udp_issuer.h:30,45–48;
+    // Core issuer accepts 1–60 seconds (core/connect-token/include/zlink_udp_issuer.h:30,45–48;
     // core/doc/spec/core/socket/08-stream.ko.md:142–145 identifies the owning UDP spec).
     constexpr auto max_lifetime = ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS;
     const std::uint8_t issuer_key[ZLINK_UDP_TOKEN_KEY_BYTES]{1};
@@ -211,6 +211,10 @@ int main (int argc, char **argv)
             shared_record ();
         else if (argc == 2 && std::strcmp (argv[1], "shared_record_committed") == 0)
             shared_record_committed ();
+        else if (argc == 2 && std::strcmp (argv[1], "quic_shared_record") == 0)
+            shared_record_committed (true);
+        else if (argc == 6 && std::strcmp (argv[1], "quic_login") == 0)
+            quic_login (argv[2], argv[3], argv[4], argv[5]);
         else
             return 2;
     }

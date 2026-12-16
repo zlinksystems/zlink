@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.streams;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -205,9 +204,73 @@ final class ZLinkStreamRuntimeIngressTest {
         assertEquals(List.of("reconnected"), reconnected.packetNames);
     }
 
+    @Test
+    void command44KeepsDuplicateRidAndSealedSessionLookupSemantics() throws Exception {
+        var stream = new FakeStream();
+        var sessions = new HashMap<String, Map<RoutingId, ZLinkStreamRuntime.SessionState>>();
+        var firstStreamSessions = new HashMap<RoutingId, ZLinkStreamRuntime.SessionState>();
+        var secondStreamSessions = new HashMap<RoutingId, ZLinkStreamRuntime.SessionState>();
+        sessions.put("stream", firstStreamSessions);
+        sessions.put("second", secondStreamSessions);
+        var stateLane = new ZLinkStateLane();
+        var runtime =
+                startDeterministic(stream, new AtomicLong(), ignored -> {}, stateLane, sessions);
+
+        stream.enqueue(PEER_A, frame("command44-lookup", "{}"));
+        awaitCondition(() -> firstStreamSessions.containsKey(PEER_A), "Session was not registered");
+        var state = firstStreamSessions.get(PEER_A);
+        secondStreamSessions.put(PEER_A, state);
+
+        var actor = new ZLinkBackendActorRef(RoutingId.from("actor-node"), "route-actor", 1);
+        var route =
+                sessionAbort(
+                        sessionSeal(
+                                new ZLinkServiceM6BWireCodec.RelocationIdentity(26, 44),
+                                actor,
+                                PEER_A,
+                                1));
+        var codec = new ZLinkServiceM6BWireCodec();
+        try {
+            var duplicateFailure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    runtime.handleSessionRelocationRoute(
+                                                    route.coordinator().nodeRid(),
+                                                    codec.encodeSessionRelocationRoute(route))
+                                            .toCompletableFuture()
+                                            .join());
+            assertEquals(
+                    "command 44 requires one exact local Session",
+                    duplicateFailure.getCause().getMessage());
+
+            assertTrue(state.serials().sealAdmission());
+            stateLane.awaitTurn(() -> firstStreamSessions.remove(PEER_A));
+            var sealedFailure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    runtime.handleSessionRelocationRoute(
+                                                    route.coordinator().nodeRid(),
+                                                    codec.encodeSessionRelocationRoute(route))
+                                            .toCompletableFuture()
+                                            .join());
+            assertEquals(
+                    "command 44 requires one exact local Session",
+                    sealedFailure.getCause().getMessage());
+        } finally {
+            stateLane.awaitTurn(
+                    () -> {
+                        firstStreamSessions.remove(PEER_A);
+                        secondStreamSessions.remove(PEER_A);
+                        return null;
+                    });
+        }
+    }
+
     @ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-    void udpStartupConfiguresTokenOptionsBeforeBindingBothEndpoints(boolean explicitFallbackBind) {
+    void udpStartupConfiguresTlsBeforeBindingBothEndpoints(boolean explicitFallbackBind) {
         org.junit.jupiter.api.Assumptions.assumeTrue(
                 System.getenv("ZLINK_UDP_NATIVE_DIR") != null,
                 "Set ZLINK_UDP_NATIVE_DIR to the directory with the Core UDP issuer");
@@ -218,19 +281,14 @@ final class ZLinkStreamRuntimeIngressTest {
         byte[] previous = ConnectTokenFixture.key((byte) 11);
         var tokens = ConnectTokenFixture.options(key, previous, ConnectTokenFixture.SPOT);
         var callOrder = new ArrayList<String>();
-        var transferred = new ArrayList<byte[]>();
         var stream =
                 new FakeStream() {
                     @Override
-                    public void configureUdp(
-                            byte[] current, byte[] previousKey, long protocol, String address) {
-                        assertArrayEquals(key, current);
-                        assertArrayEquals(previous, previousKey);
-                        assertEquals(ConnectTokenFixture.PROTOCOL, protocol);
-                        assertEquals(ConnectTokenFixture.SPOT, address);
-                        transferred.add(current);
-                        transferred.add(previousKey);
-                        callOrder.add("configureUdp");
+                    public void setTlsServer(String certificate, String key, boolean clientCert) {
+                        assertEquals("certificate.pem", certificate);
+                        assertEquals("key.pem", key);
+                        assertTrue(clientCert);
+                        callOrder.add("setTlsServer");
                     }
 
                     @Override
@@ -247,7 +305,7 @@ final class ZLinkStreamRuntimeIngressTest {
         var builder =
                 options.addStreamNode("stream")
                         .bind("UDP://127.0.0.1:0")
-                        .setTlsServer("certificate.pem", "key.pem")
+                        .setTlsServer("certificate.pem", "key.pem", true)
                         .setFallbackEndpoint("TLS://127.0.0.1:40002")
                         .registerSession(TestSession.class)
                         .authenticationPacketName("Login")
@@ -266,14 +324,9 @@ final class ZLinkStreamRuntimeIngressTest {
         var runtime = start(stream, registration);
         runtimes.add(runtime);
 
-        assertEquals(List.of("configureUdp", udp, fallback), callOrder);
+        assertEquals(List.of("setTlsServer", udp, fallback), callOrder);
         assertEquals(
                 udpBound, runtime.boundListenerEndpoint(registration.streamNodes().getFirst()));
-        for (byte[] copy : transferred) {
-            assertArrayEquals(new byte[32], copy);
-        }
-        assertArrayEquals(key, tokens.key());
-        assertArrayEquals(previous, tokens.previousKey());
     }
 
     @ParameterizedTest
@@ -296,16 +349,12 @@ final class ZLinkStreamRuntimeIngressTest {
                 .connectTokenVerification(tokenOptions);
         options.addStreamNode("tls")
                 .bind("tls://127.0.0.1:40003")
+                .setTlsServer("certificate.pem", "key.pem")
                 .registerSession(TlsTokenSession.class)
                 .authenticationPacketName("Login")
                 .connectTokenVerification(tokenOptions);
         options.validate();
-        var udp =
-                new FakeStream() {
-                    @Override
-                    public void configureUdp(
-                            byte[] current, byte[] previous, long protocol, String address) {}
-                };
+        var udp = new FakeStream();
         var tls = new FakeStream();
         var sockets = List.of(udp, tls).iterator();
         var registration = options.registration();
@@ -613,6 +662,15 @@ final class ZLinkStreamRuntimeIngressTest {
             stream.enqueue(PEER_A, frame("waiting-for-route", "{}"));
             awaitCondition(() -> runtime.sessionContextCount() == 1, "Session was not registered");
             var session = TestSession.created.getFirst();
+            // Await post-timestamp packet enqueue (04-session/01-stream-session.en.md:292).
+            awaitCondition(
+                    () ->
+                            lastRegistration
+                                            .applicationJobQueue()
+                                            .snapshot()
+                                            .queuedApplicationJobs()
+                                    == 1,
+                    "First inbound packet was not queued");
             clock.set(Duration.ofSeconds(1).toNanos());
             runLivenessTimers(runtime);
             assertEquals(List.of("disconnected"), session.transportClosed.get(5, TimeUnit.SECONDS));
@@ -749,6 +807,8 @@ final class ZLinkStreamRuntimeIngressTest {
         try (AutoCloseable ignored =
                 installClosedMetricSink(reasons, heartbeatTimeoutReasonRecorded::countDown)) {
             runLivenessTimers(runtime);
+            // Await reader expiry send (04-session/01-stream-session.en.md:289).
+            assertTrue(stream.sessionClosingSendsLatch.await(5, TimeUnit.SECONDS));
             assertEquals(1, stream.sessionClosingSends.get());
             assertTrue(heartbeatTimeoutReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("heartbeat_timeout"), reasons);
@@ -2089,11 +2149,19 @@ final class ZLinkStreamRuntimeIngressTest {
             awaitCondition(
                     () -> handlerCalls() == expected.required("handlerCalls").asInt(),
                     "handler call count for " + step);
+            // Exclude reserved receive permit (04-session/03-authentication-admission.en.md:38,46).
+            var permitSnapshot = new AtomicReference<ZLinkApplicationJobQueue.Snapshot>();
             awaitCondition(
-                    () ->
-                            lastRegistration.applicationJobQueue().snapshot().permitsInUse()
-                                    == expected.required("heldPermits").asInt(),
+                    () -> {
+                        var snapshot = lastRegistration.applicationJobQueue().snapshot();
+                        permitSnapshot.set(snapshot);
+                        return snapshot.permitsInUse() - snapshot.reservedSupplyPermits()
+                                == expected.required("heldPermits").asInt();
+                    },
                     "ingress permit count for " + step);
+            // The single stream reader reserves at most one next-receive permit.
+            long reserved = permitSnapshot.get().reservedSupplyPermits();
+            assertTrue(reserved == 0 || reserved == 1, "reserved supply permits for " + step);
             assertEquals(expected.required("inFlight").asInt(), inFlight(), step::toString);
         }
 

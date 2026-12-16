@@ -9,7 +9,7 @@
 #include "utils/macros.hpp"
 
 #ifdef ZLINK_HAVE_UDP
-#include "issuer/secure_zero.h"
+#include "secure_zero.h"
 #endif
 
 zlink::options_t::stream_udp_options_t::~stream_udp_options_t ()

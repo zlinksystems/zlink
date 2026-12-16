@@ -131,10 +131,14 @@ def test_tokenless_backpressure_preserves_original_message(operation, monkeypatc
             poller.add_socket(dealer, zlink.PollEventFlag.POLLCOMPLETION, 1)
             owner = dealer._completion_owner
 
+            def refuse_initial(_target, _parts, _flags, _context):
+                return int(zlink.SubmitResult.BACKPRESSURED), errno.EAGAIN, 0
+
             def refuse(target, parts, flags, entry=None, timeout_ms=None):
                 owner._close_unsubmitted(parts)
                 return int(zlink.SubmitResult.BACKPRESSURED), errno.EAGAIN, 0
 
+            monkeypatch.setattr(owner, "_submit_initial_send", refuse_initial)
             monkeypatch.setattr(owner, "_submit_parts", refuse)
             with pytest.raises(zlink.SubmitError) as raised:
                 getattr(dealer, operation)().message(source).submit()

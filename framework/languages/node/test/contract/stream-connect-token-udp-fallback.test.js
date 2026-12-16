@@ -83,6 +83,7 @@ function createFixture(t) {
       .addStreamNode('spot')
       .bind(endpoints.udp)
       .setFallbackEndpoint(endpoints.tls)
+      .setTlsServer('certificate.pem', 'key.pem')
       .setAuthenticationAdmission('Login', 1)
       .setConnectTokenVerification(settings)
       .registerSession(LoginSession);
@@ -107,7 +108,7 @@ function createFixture(t) {
     backendAdapterFactory: {
       createStreamAdapter: () => ({
         createStreamSocket: () => ({
-          configureUdp() {},
+          setTlsServer() {},
           bind(endpoint) {
             boundEndpoints.add(endpoint);
           },

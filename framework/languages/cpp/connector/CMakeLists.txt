@@ -513,3 +513,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   set_tests_properties(test_connector_unreal_fifo PROPERTIES
     LABELS "contract;connector-contract;framework-contract" TIMEOUT 15)
 endif()
+
+if(ZLINK_STREAM_CONNECTOR_WITH_QUIC AND ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
+  enable_testing()
+  add_executable(test_connector_udp_fallback tests/test_connector_udp_fallback.cpp)
+  target_compile_features(test_connector_udp_fallback PRIVATE cxx_std_20)
+  target_include_directories(test_connector_udp_fallback PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/core/src"
+    "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/quic-client")
+  target_link_libraries(test_connector_udp_fallback PRIVATE zlink::stream_connector)
+  zlink_framework_cpp_add_boost_headers(test_connector_udp_fallback)
+  foreach(_scenario public_options forbidden immediate secure_race late close_failure memory authentication)
+    add_test(NAME test_connector_udp_fallback_${_scenario}
+      COMMAND test_connector_udp_fallback ${_scenario})
+  endforeach()
+endif()

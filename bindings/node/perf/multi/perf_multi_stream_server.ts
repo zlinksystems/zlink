@@ -5,6 +5,7 @@
 const readline = require('node:readline');
 const zlink = require('@zlink-systems/zlink');
 const { configureTlsServer } = require('../common/perf_tls');
+const { packetFrame } = require('./perf_multi_stream_frame');
 const {
   parseMultiArgs,
   resolveMultiStreamClientCount
@@ -15,17 +16,6 @@ const {
   emitMultiSocketHwmDetail,
   waitForConnectionReadyCount,
 } = require('./perf_multi_runtime');
-
-function packetFrame(header, body) {
-  const headerData = header.data();
-  const bodyData = body.data();
-  const frame = Buffer.allocUnsafe(6 + headerData.length + bodyData.length);
-  frame.writeUInt16BE(headerData.length, 0);
-  frame.writeUInt32BE(bodyData.length, 2);
-  headerData.copy(frame, 6);
-  bodyData.copy(frame, 6 + headerData.length);
-  return frame;
-}
 
 function isGoneRoutingSendError(error) {
   return error instanceof zlink.SubmitError
@@ -181,7 +171,7 @@ async function main() {
       while (!control.stopRequested()) {
         while (stream.recvPacket(packet, zlink.RecvFlags.DontWait)) {
           const routingId = zlink.RoutingId.from(packet.routingId.toBytes());
-          const frame = packetFrame(packet.header, packet.body);
+          const frame = packetFrame(packet.header.data(), packet.body.data());
           packet.close();
           const task = sendStream(stream, routingId, frame);
           pending.add(task);

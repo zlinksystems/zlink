@@ -227,14 +227,16 @@ jobs:
         env:
           ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
         run: |
-          cmake -S core/udp -B "$ZLINK_UDP_NATIVE_DIR/build" \
+          cmake -S core/connect-token -B "$ZLINK_UDP_NATIVE_DIR/issuer" \
             -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-            -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
-            -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe zlink_udp_test_reader
-          cp "$ZLINK_UDP_NATIVE_DIR/build/"{libzlink_udp_issuer.so,zlink_udp_server,udp_auth_probe,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
+            -DCMAKE_C_FLAGS_DEBUG='-O0 -g0'
+          cmake --build "$ZLINK_UDP_NATIVE_DIR/issuer" --parallel 2 --target zlink_udp_issuer zlink_udp_test_reader
+          cmake -S core/udp -B "$ZLINK_UDP_NATIVE_DIR/build" \
+            -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
+            -DZLINK_UDP_CRYPTO=openssl
+          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_server udp_auth_probe
+          cp "$ZLINK_UDP_NATIVE_DIR/issuer/"{libzlink_udp_issuer.so,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
+          cp "$ZLINK_UDP_NATIVE_DIR/build/"{zlink_udp_server,udp_auth_probe} "$ZLINK_UDP_NATIVE_DIR/"
 
       - name: Install OpenSSL for the native UDP issuer (macOS)
         if: ${{ matrix.target.name == 'osx-arm64' }}
@@ -255,18 +257,16 @@ jobs:
           build_dir="$ZLINK_UDP_NATIVE_DIR"
           if [[ "$RUNNER_OS" == "macOS" ]]; then
             OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
-            cmake -S core/udp -B "$build_dir" \
+            cmake -S core/connect-token -B "$build_dir" \
               -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
               -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
+              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF
           else
-            cmake -S core/udp -B "$build_dir" \
+            cmake -S core/connect-token -B "$build_dir" \
               -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
               -DVCPKG_TARGET_TRIPLET=x64-windows \
               -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
-              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
-              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
+              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF
             echo "$VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin" >> "$GITHUB_PATH"
           fi
           cmake --build "$build_dir" --config Debug --parallel 2 --target zlink_udp_issuer zlink_udp_test_reader
@@ -291,6 +291,16 @@ jobs:
 
       - name: Run framework contract tests (Debug, net8.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Debug net8.0
+
+      - name: Build Windows QUIC ABI fixture
+        if: ${{ matrix.target.name == 'win-x64' }}
+        shell: bash
+        run: |
+          fixture_dir="$RUNNER_TEMP/zlink-quic-abi"
+          cmake -S framework/languages/dotnet/tests/Systems.Zlink.Stream.Connector.Tests/Transport -B "$fixture_dir"
+          cmake --build "$fixture_dir" --config Debug --target zlink_quic_abi_fixture
+          echo "ZLINK_QUIC_TEST_SHIM=$fixture_dir/Debug/zlink_quic_client.dll" >> "$GITHUB_ENV"
+          echo "$fixture_dir/Debug" >> "$GITHUB_PATH"
 
       - name: Run stream connector tests (Debug, net8.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Debug net8.0
@@ -341,6 +351,15 @@ jobs:
 
       - name: Run scheduling regression checks (Release, net10.0)
         run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Release net10.0
+
+      - name: Upload passing Windows connector results
+        if: ${{ matrix.target.name == 'win-x64' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: dotnet-quic-connector-results-win-x64
+          path: ${{ runner.temp }}/zlink-test-results/Systems.Zlink.Stream.Connector.Tests-*/test.trx
+          if-no-files-found: error
+          retention-days: 14
 
       # macOS·Windows 실패는 이 기계에서 재현되지 않는다(#17, 0.19.0). TRX에는 테스트별
       # stdout과 stack이 들어 있어 raw 로그보다 원인을 좁히기 쉽다. 실패했을 때만 올린다.

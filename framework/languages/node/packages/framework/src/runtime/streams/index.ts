@@ -356,14 +356,6 @@ export class ZLinkStreamRuntimeManager {
       }
       const { fallbackEndpoint } = streamNode;
       const transport = fallbackEndpoint === undefined ? 'tcp' : 'udp';
-      if (transport === 'udp') {
-        socket.configureUdp!(
-          tokenOptions!.key!,
-          tokenOptions!.previousKey,
-          tokenOptions!.protocolId!,
-          tokenOptions!.spotAddress!
-        );
-      }
       socket.bind(streamNode.bind!);
       const boundEndpoint = socket.lastEndpoint ?? streamNode.bind!;
       const advertisedEndpoint = buildAdvertisedEndpoint(
@@ -371,7 +363,7 @@ export class ZLinkStreamRuntimeManager {
         streamNode.advertiseHost,
         transport
       );
-      if (transport === 'udp') socket.bind(fallbackEndpoint!);
+      if (fallbackEndpoint !== undefined) socket.bind(fallbackEndpoint);
       if (advertisedEndpoint === undefined) {
         throw new ZLinkConfigurationException(
           `STREAM node '${nodeName}' advertised host is incompatible with the bind endpoint, received '${boundEndpoint}'.`

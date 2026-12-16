@@ -42,7 +42,7 @@
             <CopyToOutputDirectory>Never</CopyToOutputDirectory>
         </None>
     </ItemGroup>
-    <!-- The UDP connect-token issuer (core/udp) ships only in this package; Zlink.Framework
+    <!-- The UDP connect-token issuer (core/connect-token) ships only in this package; Zlink.Framework
          gets it through its Zlink PackageReference. -->
     <ItemGroup Condition="'$(ZLinkLinuxX64UdpIssuerRoot)' != ''">
         <None Include="$(ZLinkLinuxX64UdpIssuerRoot)\libzlink_udp_issuer.so">
@@ -59,6 +59,10 @@
             <Link>runtimes\win-x64\native\%(Filename)%(Extension)</Link>
             <CopyToOutputDirectory>Never</CopyToOutputDirectory>
         </None>
+    </ItemGroup>
+    <ItemGroup Condition="'$(ZLinkLinuxX64UdpIssuerRoot)' != '' Or '$(ZLinkWindowsX64UdpIssuerRoot)' != ''">
+        <None Include="../../../../core/connect-token/NOTICE"
+              Pack="true" PackagePath="licenses/zlink_udp_issuer/" />
     </ItemGroup>
     <!-- The UDP client (core/udp, Core 1.30.0 asset) ships the same way as the issuer. -->
     <ItemGroup Condition="'$(ZLinkLinuxX64UdpClientRoot)' != ''">
