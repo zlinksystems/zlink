@@ -63,7 +63,10 @@ final class ZLinkAutoConnectLoopTest {
                         reconciler(resolver, executor, options),
                         options,
                         () -> CompletableFuture.completedFuture(null),
-                        () -> { var limit = deadline.get(); return limit == null || !Instant.now().isBefore(limit); });
+                        () -> {
+                            var limit = deadline.get();
+                            return limit == null || !Instant.now().isBefore(limit);
+                        });
         try {
             loop.start();
             loop.reconcileNow();

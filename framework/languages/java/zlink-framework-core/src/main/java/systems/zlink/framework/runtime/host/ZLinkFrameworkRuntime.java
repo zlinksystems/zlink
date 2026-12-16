@@ -2468,8 +2468,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         boolean directClose = deadline == null;
         long startedNanos = System.nanoTime();
         if (directClose) {
-            deadline = terminationDeadline.updateAndGet(
-                    current -> current == null ? ZLinkDrainDeadline.after(directCloseBudget) : current);
+            deadline =
+                    terminationDeadline.updateAndGet(
+                            current ->
+                                    current == null
+                                            ? ZLinkDrainDeadline.after(directCloseBudget)
+                                            : current);
         }
         var closeDeadline = deadline;
         var storeTimer = directClose ? scheduleShutdownDeadline(closeDeadline, () -> {}) : null;
@@ -2629,7 +2633,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         });
     }
 
-    private ScheduledFuture<?> scheduleShutdownDeadline(ZLinkDrainDeadline deadline, Runnable onDeadline) {
+    private ScheduledFuture<?> scheduleShutdownDeadline(
+            ZLinkDrainDeadline deadline, Runnable onDeadline) {
         return ZLinkExecutionSubmission.scheduleAfter(
                 () -> {
                     registration.locations().expireStores();
@@ -2669,8 +2674,10 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 }
                 publishRuntimeState(ZLinkFrameworkRuntimeState.DRAINING);
                 runDrain(meshBarrier, acceptedTargetRelocations);
-                var timer = scheduleShutdownDeadline(
-                        deadline, () -> forceStop(InternalDrainForceReason.DEADLINE_EXCEEDED));
+                var timer =
+                        scheduleShutdownDeadline(
+                                deadline,
+                                () -> forceStop(InternalDrainForceReason.DEADLINE_EXCEEDED));
                 drained.whenComplete((result, failure) -> timer.cancel(false));
             } catch (RuntimeException | Error failure) {
                 forceStop(InternalDrainForceReason.TEARDOWN_FAILED, failure);
