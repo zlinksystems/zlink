@@ -67,8 +67,8 @@ final class ZLinkAutoConnectLoopTest {
             assertFalse(observed.get().isCancellationRequested());
             deadline.set(Instant.EPOCH);
             assertTrue(observed.get().isCancellationRequested());
-            loop.stop().toCompletableFuture().get(2, TimeUnit.SECONDS);
             first.complete(List.of(peer()));
+            loop.stop().toCompletableFuture().get(2, TimeUnit.SECONDS);
             loop.reconcileNow();
             assertEquals(1, scans.get());
             assertEquals(List.of(), executor.operations);

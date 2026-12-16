@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -101,8 +102,12 @@ final class ZLinkAutoConnectLoop implements AutoCloseable {
         }
         settling.whenComplete(
                 (ignored, tickResult) -> {
+                    Throwable cause =
+                            tickResult instanceof CompletionException
+                                    ? tickResult.getCause()
+                                    : tickResult;
                     Throwable tickFailure =
-                            tickResult instanceof CancellationException ? null : tickResult;
+                            cause instanceof CancellationException ? null : tickResult;
                     reconciler
                             .shutdown()
                             .whenComplete(
