@@ -6,7 +6,11 @@ import type { PendingOperation } from '../../foundation/operation-registry';
 import { routingIdsEqual } from '../../routing-id';
 import { requestDurableService } from '../../foundation/durable-service-request';
 import { encodeRoutingIdStorageHex, toBackendRoutingId } from '../../routing-id';
-import { decodeStreamWireFrame, decodeStreamWireHeader } from '@zlink-systems/stream-wire';
+import {
+  decodeStreamWireFrame,
+  decodeStreamWireHeader,
+  ZlinkStreamHeaderFlags
+} from '@zlink-systems/stream-wire';
 import { streamFrameWithActorSlot } from '../../streams/protocol';
 import {
   RoutingId as BindingRoutingId,
@@ -2602,11 +2606,13 @@ class RawStreamSessionService implements StreamSessionService {
     if (channel !== undefined) {
       if (parts.length !== 1 || ingress?.submitUnreliable === undefined) return false;
       const frame = decodeStreamWireFrame(parts[0]!);
+      const header = decodeStreamWireHeader(frame.header);
+      if ((header.flags & ZlinkStreamHeaderFlags.PayloadCompressed) !== 0) return false;
       return await ingress.submitUnreliable(
         actorId,
         target,
         {
-          header: decodeStreamWireHeader(frame.header),
+          header,
           payload: frame.payload
         },
         channel
