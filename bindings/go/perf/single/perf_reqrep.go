@@ -60,9 +60,8 @@ func (c *requestCompletion) reply(window batchWindow, submission zlink.RequestSu
 		if err != nil {
 			return nil, err
 		}
-		// The poller truncates to milliseconds. Fail only after an empty
-		// nonblocking poll, including when the finish budget is exhausted.
-		if n == 0 && timeout >= 0 && timeout < time.Millisecond {
+		// A bounded wait consumes the rest of the batch finish budget.
+		if n == 0 && timeout >= 0 {
 			return nil, errors.New("single batch completion timed out")
 		}
 	}

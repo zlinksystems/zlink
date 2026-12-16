@@ -70,12 +70,12 @@ func (w batchWindow) receiveWait(now int64, timeout time.Duration) time.Duration
 		return -1
 	}
 	remaining := timeout - time.Duration(now-w.end)
-	if remaining <= 0 {
+	if remaining < time.Millisecond {
 		return 0
 	}
 	// The socket and poller truncate to whole milliseconds, so a budget
 	// shorter than a millisecond permits an immediate attempt only.
-	return remaining
+	return remaining.Truncate(time.Millisecond)
 }
 
 func (w batchWindow) receiveBatch(
@@ -116,7 +116,14 @@ func (w batchWindow) receiveBatch(
 				}
 				perfcommon.Must(options.SetReceiveTimeout(wait))
 			}
-			requireReceived(receive(zlink.RecvFlagsNone))
+			ok, err := receive(zlink.RecvFlagsNone)
+			if wait > 0 {
+				perfcommon.Must(options.SetReceiveTimeout(-1))
+				if counts != nil {
+					counts.timeoutSets++
+				}
+			}
+			requireReceived(ok, err)
 		}
 		if counts != nil {
 			counts.received++
@@ -137,7 +144,7 @@ func (w batchWindow) record(parts []*zlink.Message, receivedAt, requestStart int
 		return
 	}
 	sentAt, valid := perfcommon.SentTimestampNsFromMessagePhase(part, w.msgSize, perfcommon.PhaseActive)
-	if !valid || (requestStart != 0 && (sentAt < requestStart || sentAt >= w.end)) {
+	if !valid || (requestStart != 0 && (sentAt <= 0 || sentAt < requestStart || sentAt > receivedAt)) {
 		return
 	}
 	var latency int64

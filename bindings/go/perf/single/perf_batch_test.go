@@ -78,6 +78,7 @@ func TestBatchWindowCountsOnlyValidActiveMessages(t *testing.T) {
 	record(210, 201, 0, perfcommon.PhaseActive, nil)
 	record(110, 99, start, perfcommon.PhaseActive, nil)
 	record(170, end, start, perfcommon.PhaseActive, nil)
+	record(170, 171, start, perfcommon.PhaseActive, nil)
 	record(170, 160, 0, perfcommon.PhaseWarmup, nil)
 	record(170, 160, 0, perfcommon.PhaseActive, func(frames [][]byte) [][]byte {
 		binary.LittleEndian.PutUint32(frames[0][4:8], perfcommon.MetricRunID+1)
@@ -208,6 +209,9 @@ func TestReceiveBatchDrainsBeforeBlockingAndSharesFinishBudget(t *testing.T) {
 		t.Fatalf("batch performed %d receives, want %d", calls, len(wants))
 	}
 
+	if wait, err := options.ReceiveTimeout(); err != nil || wait != -time.Millisecond {
+		t.Fatalf("blocking timeout not restored: %v, %v", wait, err)
+	}
 	window.end = perfcommon.MonotonicNowNs() - int64(40*time.Millisecond)
 	firstReceives := []zlink.RecvFlags{zlink.RecvFlagsDontWait, zlink.RecvFlagsNone}
 	calls = 0
@@ -423,5 +427,23 @@ func TestRunReqRepCompletesMalformedRequestsAndCountsValidReplies(t *testing.T) 
 	})
 	if !result.Valid || result.Count == 0 {
 		t.Fatalf("no valid replies after malformed requests: %+v", result)
+	}
+}
+
+func TestBoundedCompletionWaitStopsOnEmptyPoll(t *testing.T) {
+	ready, cancel := context.WithCancel(context.Background())
+	cancel()
+	polls := 0
+	poll := completionPollFunc(func(wait time.Duration) (int, error) {
+		polls++
+		if polls > 1 {
+			t.Fatal("empty bounded poll repeated")
+		}
+		return 0, nil
+	})
+	c := requestCompletion{poller: poll, ready: ready, finishTimeout: time.Second}
+	window := batchWindow{end: perfcommon.MonotonicNowNs(), stats: perfcommon.NewSingleStats()}
+	if _, err := c.reply(window, &pendingReply{}); err == nil || polls != 1 {
+		t.Fatalf("polls %d, err %v", polls, err)
 	}
 }
