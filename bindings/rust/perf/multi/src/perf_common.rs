@@ -563,7 +563,7 @@ pub fn run_routed_relay(router: &RouterSocket, ctx: &Context, args: &MultiArgs, 
         let wait_ms = deadline
             .saturating_duration_since(Instant::now())
             .as_millis()
-            .clamp(1, i64::MAX as u128) as i64;
+            .clamp(1, 50) as i64;
         revents = wait(wait_ms);
     }
     assert!(!replies.any_pending(), "relay admission drain timed out");
@@ -757,36 +757,64 @@ pub fn is_valid_message(data: &[u8], expected_size: usize) -> bool {
         && decode_msg_size(data) as usize == expected_size
 }
 
+pub enum ReceivePath {
+    // The one-way receiver checks the window before recv. Its peer tags
+    // latency samples using the sender's own epoch.
+    OneWay { before: u64 },
+    Echo,
+    Request,
+}
+
+// None rejects a record. A valid echo also settles its outstanding send
+// during drain, independently of whether it contributes a paced diagnostic.
 pub fn record_measurement_receive(
     data: &[u8],
     size: usize,
     now: u64,
     end: u64,
     sample_start: Option<u64>,
-    divisor: f64,
+    path: ReceivePath,
     stats: &mut LatencyStats,
-) -> bool {
+) -> Option<bool> {
     if !is_valid_message(data, size) {
-        return false;
+        return None;
     }
     let phase = decode_phase(data);
-    if let Some(start) = sample_start {
-        if phase == PHASE_LATENCY {
+    let received = match path {
+        ReceivePath::OneWay { before } => before,
+        _ => now,
+    };
+    let Some(start) = sample_start else {
+        if phase != PHASE_ACTIVE {
+            return None;
+        }
+        if matches!(path, ReceivePath::Request) {
             let sent = decode_sent_ts_ns(data);
-            if sent > 0
-                && now >= sent as u64
-                && (divisor == 1.0 || (start..end).contains(&(sent as u64)))
-            {
-                stats.record_ns((now - sent as u64) as f64 / divisor);
+            if sent <= 0 || sent as u64 > now {
+                return None;
             }
         }
-        matches!(phase, PHASE_WARMUP | PHASE_LATENCY) && now >= start && now < end
-    } else {
-        if phase == PHASE_ACTIVE && active_receive(now, end) {
+        if active_receive(received, end) {
             stats.record_received();
         }
-        false
+        return Some(false);
+    };
+
+    let in_window = now >= start && received < end;
+    if phase != PHASE_LATENCY {
+        return (phase == PHASE_WARMUP && matches!(path, ReceivePath::OneWay { .. }))
+            .then_some(in_window);
     }
+    let sent = decode_sent_ts_ns(data);
+    if sent > 0 && sent as u64 <= now {
+        let elapsed = (now - sent as u64) as f64;
+        match path {
+            ReceivePath::OneWay { .. } => stats.record_ns(elapsed),
+            _ if (start..end).contains(&(sent as u64)) => stats.record_ns(elapsed * 0.5),
+            _ => {}
+        }
+    }
+    Some(in_window)
 }
 
 // -- Latency stats -----------------------------------------------------------
@@ -1806,7 +1834,7 @@ mod tests {
             let mut payload = vec![0; 64];
             encode_header_at(&mut payload, PHASE_ACTIVE, 64, 1, sent);
             let mut stats = LatencyStats::with_sample_cap(8);
-            record_measurement_receive(&payload, 64, 100, 101, None, 2.0, &mut stats);
+            record_measurement_receive(&payload, 64, 100, 101, None, ReceivePath::Echo, &mut stats);
             let result = stats.finish();
             assert_eq!(result.count, 1);
             assert_eq!(result.latency_count, 0);
@@ -1819,20 +1847,45 @@ mod tests {
         let mut payload = vec![0; 64];
         encode_header_at(&mut payload, PHASE_LATENCY, 64, 1, 100);
         let mut stats = LatencyStats::with_sample_cap(8);
-        assert!(record_measurement_receive(
-            &payload,
-            64,
-            120,
-            200,
-            Some(100),
-            2.0,
-            &mut stats,
-        ));
+        assert!(
+            record_measurement_receive(
+                &payload,
+                64,
+                120,
+                200,
+                Some(100),
+                ReceivePath::Echo,
+                &mut stats,
+            )
+            .unwrap()
+        );
         let result = stats.finish();
         assert_eq!(result.count, 1);
         assert_eq!(result.latency_count, 1);
         assert_eq!(result.mean_ns, 10.0);
         assert!(result.is_valid());
+    }
+
+    #[test]
+    fn paced_echo_samples_use_send_time_even_during_drain() {
+        let mut stats = LatencyStats::with_sample_cap(4);
+        let mut data = [0; 64];
+        for sent in [99, 100, 199, 200] {
+            encode_header_at(&mut data, PHASE_LATENCY, 64, 1, sent);
+            assert_eq!(
+                record_measurement_receive(
+                    &data,
+                    64,
+                    210,
+                    200,
+                    Some(100),
+                    ReceivePath::Echo,
+                    &mut stats
+                ),
+                Some(false)
+            );
+        }
+        assert_eq!(stats.finish().latency_count, 2);
     }
 
     #[test]

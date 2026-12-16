@@ -551,19 +551,18 @@ fn process_completion(
         Ok(parts) => {
             let observed = common::now_ns();
             let payload = common::message_payload(&parts);
-            let sent = common::decode_sent_ts_ns(payload);
-            if sent <= 0 || sent as u64 > observed {
-                return 0;
-            }
-            u64::from(common::record_measurement_receive(
-                payload,
-                message_size,
-                observed,
-                end,
-                sample_start,
-                2.0,
-                latency,
-            ))
+            u64::from(
+                common::record_measurement_receive(
+                    payload,
+                    message_size,
+                    observed,
+                    end,
+                    sample_start,
+                    common::ReceivePath::Request,
+                    latency,
+                )
+                .unwrap_or(false),
+            )
         }
         Err(ZlinkError::Request(error))
             if error.code() == zlink::RequestResult::TimedOut || common::now_ns() >= end =>

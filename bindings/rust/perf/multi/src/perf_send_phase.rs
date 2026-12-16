@@ -1,7 +1,7 @@
 use super::{
     ConcurrentTasks, HEADER_SIZE, LatencyStats, MultiArgs, PHASE_ACTIVE, PHASE_LATENCY,
-    PHASE_WARMUP, SETTLE_NS, Schedule, SenderRotation, decode_phase, encode_header,
-    is_valid_message, message_payload, now_ns, record_measurement_receive, reply_turn, wait_ms,
+    PHASE_WARMUP, ReceivePath, SETTLE_NS, Schedule, SenderRotation, encode_header_at,
+    message_payload, now_ns, record_measurement_receive, reply_turn, wait_ms,
 };
 use zlink::{Message, POLLIN, PollEvent, Poller, Received, SendSubmission, SubmitResult};
 
@@ -19,7 +19,7 @@ impl SendPhase<'_> {
     fn phase(&self, now: u64) -> u8 {
         match &self.schedule {
             None => PHASE_ACTIVE,
-            Some(schedule) if now < schedule.epoch + SETTLE_NS => PHASE_WARMUP,
+            Some(schedule) if !self.echo && now < schedule.epoch + SETTLE_NS => PHASE_WARMUP,
             Some(_) => PHASE_LATENCY,
         }
     }
@@ -81,11 +81,12 @@ pub fn run_send_phase(
             let slot = rotation.slot;
             if rotation.can_submit() && !tasks.is_pending(slot) {
                 sequence += 1;
-                encode_header(
+                encode_header_at(
                     &mut payload,
                     phase.phase(now),
                     args.msg_size as u32,
                     sequence,
+                    now,
                 );
                 let message = Message::try_from(payload.as_slice()).expect("message");
                 let submission = submit(slot, message);
@@ -114,7 +115,7 @@ pub fn run_send_phase(
         let next = if now >= end {
             drain_end
         } else if let Some(schedule) = &phase.schedule {
-            if schedule.due(now) {
+            if phase.echo && schedule.due(now) {
                 end
             } else {
                 end.min(schedule.next())
@@ -122,7 +123,11 @@ pub fn run_send_phase(
         } else {
             end
         };
-        let wait = if progress { 0 } else { wait_ms(now, next) };
+        let wait = if progress && (phase.echo || !paced) {
+            0
+        } else {
+            wait_ms(now, next)
+        };
         let count = poller.wait(&mut events, wait).expect("poller wait");
         if pending && count > 0 {
             // Poller::wait can complete admissions and return their echoes together.
@@ -141,25 +146,19 @@ pub fn run_send_phase(
                 assert!(now < drain_end, "reply drain timed out");
                 let data = message_payload(received.parts());
                 assert!(!data.is_empty(), "invalid echo parts");
-                let expected = if paced {
-                    matches!(decode_phase(data), PHASE_LATENCY | PHASE_WARMUP)
-                } else {
-                    decode_phase(data) == PHASE_ACTIVE
-                };
-                if !expected || !is_valid_message(data, args.msg_size) {
-                    continue;
-                }
-                let pending = &mut outstanding[event.slot];
-                *pending = pending.checked_sub(1).expect("unexpected echo");
-                paced_received += u64::from(record_measurement_receive(
+                if let Some(in_window) = record_measurement_receive(
                     data,
                     args.msg_size,
                     now,
                     end,
                     sample_start,
-                    2.0,
+                    ReceivePath::Echo,
                     stats,
-                ));
+                ) {
+                    let pending = &mut outstanding[event.slot];
+                    *pending = pending.checked_sub(1).expect("unexpected echo");
+                    paced_received += u64::from(in_window);
+                }
                 if paced && reply_turn(&mut replies) {
                     advance(&mut phase, &mut outstanding, true);
                 }
