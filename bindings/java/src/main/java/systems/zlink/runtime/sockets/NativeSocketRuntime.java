@@ -87,7 +87,7 @@ final class NativeSocketRuntime implements AutoCloseable {
         this.own = true;
         this.socketTypeHint = type;
         try {
-            this.socketCore = new SocketCore(this);
+            this.socketCore = new SocketCore(this, ctx);
         } catch (RuntimeException | Error failure) {
             Native.close(handle);
             handle = MemorySegment.NULL;
@@ -109,7 +109,7 @@ final class NativeSocketRuntime implements AutoCloseable {
         this.own = own;
         this.socketTypeHint = socketTypeHint;
         try {
-            this.socketCore = new SocketCore(this);
+            this.socketCore = new SocketCore(this, null);
         } catch (RuntimeException | Error failure) {
             if (own && handle != null && handle.address() != 0L) {
                 Native.close(handle);

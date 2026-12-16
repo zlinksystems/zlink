@@ -109,7 +109,7 @@ public sealed class test_writable_token_delivery
         using var context = Zlink.CreateContext();
         using var socket = context.CreateRouterSocket();
         object owner = CompletionOwnerTestAccess.Owner(socket);
-        CompletionOwnerTestAccess.Invoke(owner, "TransferToPublic", new object());
+        CompletionOwnerTestAccess.Invoke(owner, "PublishPublic", new object());
         RoutingId target = CoreTestSupport.RoutingIdUtf8("original-target");
         Type entryType = ownerType.GetNestedType(request
             ? "RequestCompletionEntry" : "SendCompletionEntry",
@@ -123,7 +123,7 @@ public sealed class test_writable_token_delivery
             IntPtr.Zero);
         using Message part = Message.From("retained");
         const ulong token = 73;
-        CompletionOwnerTestAccess.Invoke(entry, request ? "ArmWritable" : "Arm",
+        CompletionOwnerTestAccess.Invoke(entry, "Arm",
             token, new[] { part });
         Task pending = (Task)CompletionOwnerTestAccess.Property(entry, "Task");
 
@@ -145,7 +145,7 @@ public sealed class test_writable_token_delivery
 
         // A nonconforming RID is deliberately injected to prove the binding
         // does not replace the Core terminal result after token/context lookup.
-        CompletionOwnerTestAccess.Invoke(entry, "Capture", completion);
+        CompletionOwnerTestAccess.Invoke(entry, "Capture", completion, null);
 
         ZlinkSubmitException error = await Assert.ThrowsAsync<ZlinkSubmitException>(
             () => pending);

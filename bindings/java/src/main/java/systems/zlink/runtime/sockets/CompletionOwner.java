@@ -24,20 +24,23 @@ import systems.zlink.runtime.nativeapi.NativeRoutingIds;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.RecursiveAction;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.locks.ReentrantLock;
 
 /** Socket-local owner for Core pull completions and writable send retries. */
 final class CompletionOwner implements AutoCloseable {
@@ -45,9 +48,9 @@ final class CompletionOwner implements AutoCloseable {
     private static final int SEND_NOT_FOUND = 801;
     private static final int SEND_NOT_CONNECTED = 802;
     private static final int RECV_DONT_WAIT = 1;
-    private static final CompletionStage<Void> COMPLETED_ADMISSION =
-        CompletableFuture.completedStage(null);
-    private static final AtomicLong CLOSED_COMPLETIONS = new AtomicLong();
+    private static final SendSubmission COMPLETED_SEND =
+        new SendSubmissionValue(SubmitResult.OK, CompletableFuture.completedStage(null));
+    private static final SubmitAttempt IMMEDIATE_OK = new SubmitAttempt(SubmitResult.OK, 0, 0L);
 
     // Thread-local native headers never escape a submit/drain. Public messages
     // and stages retain their independent ownership and are not pooled here.
@@ -85,24 +88,37 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     private final NativeSocketRuntime socket;
-    private final ConcurrentHashMap<Long, Pending<?>> pending =
-        new ConcurrentHashMap<>();
     private final SocketCore core;
-    private final HashMap<Long, WritableCompletion> earlyWritable =
-        new HashMap<>();
-    // Core echoes user context in this socket's completion queue only.
-    private long nextContext = 1L;
-    private long[] unpublishedSends = new long[4];
-    private int unpublishedSendCount;
-    private final ReentrantLock drainLock = new ReentrantLock();
-    private final ReentrantLock inlineDrainLock = new ReentrantLock();
-    private final ConcurrentLinkedQueue<Pending<?>> retries =
-        new ConcurrentLinkedQueue<>();
+    private final AtomicLong nextContext = new AtomicLong(1);
+    private final Registry pending = new Registry();
+    private final ArrayDeque<Pending<?>> retries = new ArrayDeque<>();
+    // Core grants the completion bit to one poller. Its old snapshot may
+    // still be draining after a successful destroy and a new registration.
+    // Each retained registration contributes two. The low bit belongs to
+    // the single active drain, even if remove drops the last registration.
+    private static final int ENDED = -2;
+    private static final int INLINE = -1;
+    private static final int DRAINING = 1;
+    private static final int REGISTERED = 2;
+    private final AtomicInteger consumer = new AtomicInteger();
+    private final ConcurrentLinkedQueue<Thread> waiters = new ConcurrentLinkedQueue<>();
     private final CompletionStrand strand = new CompletionStrand();
     private PublicSettlement publicSettlementHead;
     private PublicSettlement publicSettlementTail;
-    private boolean finalized;
-    private Object publicOwner;
+
+    // Install before starting the consumer. The default observer has no
+    // per-record counters, allocations or conditional callbacks.
+    interface Observer {
+        Observer NONE = new Observer() {};
+
+        default void afterAdoption(List<Message> parts) {}
+        default void recordClosed() {}
+        default void beforeHandoff() {}
+        default void beforeWaiterLink() {}
+        default void beforePark() {}
+    }
+
+    Observer observer = Observer.NONE;
 
     CompletionOwner(NativeSocketRuntime socket, SocketCore core) {
         this.socket = Objects.requireNonNull(socket, "socket");
@@ -112,56 +128,27 @@ final class CompletionOwner implements AutoCloseable {
     SendSubmission submitSend(RoutingId target, List<Message> parts) {
         MemorySegment handle = core.submitHandle();
         boolean hasPublicOwner = hasPublicOwner();
-        long token = nextSendContextToken();
-        SubmitAttempt attempt;
-        List<Message> retained;
+        Pending<Void> state = register(PendingKind.RETRY_SEND, target, 0, false);
         try {
-            attempt = submitPartsAttempt(handle, target, parts,
-                SendFlags.DONT_WAIT.value(), 0,
-                MemorySegment.ofAddress(token), true, false, 0L);
+            SubmitAttempt attempt = submitPartsAttempt(handle, target, parts,
+                SendFlags.DONT_WAIT.value(), 0, state.context(), true, false, 0L);
             if (attempt.result() == SubmitResult.OK) {
-                if (attempt.completionId() != 0L) {
-                    throw new ZlinkSubmitException(
-                        SubmitResult.INTERNAL_ERROR);
-                }
-                discardUnpublishedSend(token);
+                if (attempt.completionId() != 0L)
+                    throw new ZlinkSubmitException(SubmitResult.INTERNAL_ERROR);
                 closeParts(parts);
-                return new SendSubmissionValue(SubmitResult.OK,
-                    COMPLETED_ADMISSION);
+                state.finish(null, null, false);
+                return COMPLETED_SEND;
             }
-            if (!isWritableWait(attempt)) {
+            if (!isWritableWait(attempt))
                 throw submitFailure(attempt);
-            }
-            if (!hasPublicOwner) {
+            if (!hasPublicOwner)
                 throw new ZlinkSubmitException(SubmitResult.INVALID_STATE);
-            }
-            retained = retainParts(parts);
+            state.stage(parts, attempt.completionId());
+            return new SendSubmissionValue(SubmitResult.BACKPRESSURED, state.admitted);
         } catch (RuntimeException | Error failure) {
-            discardUnpublishedSend(token);
+            state.finish(null, failure, false);
             throw failure;
         }
-        Pending<Void> state;
-        boolean rejectClosed;
-        synchronized (core.ownerLock) {
-            removeUnpublishedSendLocked(token);
-            state = new Pending<>(token, PendingKind.RETRY_SEND, target,
-                retained, 0, false);
-            state.armWritable(attempt.completionId());
-            rejectClosed = core.isClosed();
-            if (!rejectClosed)
-                pending.put(token, state);
-            core.ownerLock.notifyAll();
-        }
-        if (rejectClosed)
-            state.rejectClosed();
-        try {
-            closeParts(parts);
-        } catch (RuntimeException | Error failure) {
-            state.reject(failure);
-            throw failure;
-        }
-        return new SendSubmissionValue(SubmitResult.BACKPRESSURED,
-            state.admitted);
     }
 
     void submitSendBlocking(RoutingId target, List<Message> parts) {
@@ -178,43 +165,25 @@ final class CompletionOwner implements AutoCloseable {
         ensurePublicOwner();
         int timeoutMs = timeoutMillis(timeout);
         Pending<List<Message>> state = register(PendingKind.REQUEST, target,
-            List.of(), timeoutMs, false);
-        SubmitAttempt attempt;
-        List<Message> retained;
+            timeoutMs, false);
         try {
-            attempt = submitPartsAttempt(handle, target, parts,
-                SendFlags.DONT_WAIT.value(), timeoutMs, state.context(),
-                true, true, 0L);
+            SubmitAttempt attempt = submitPartsAttempt(handle, target, parts,
+                SendFlags.DONT_WAIT.value(), timeoutMs, state.context(), true, true, 0L);
             if (attempt.result() == SubmitResult.OK) {
-                if (attempt.completionId() == 0L) {
-                    throw new ZlinkSubmitException(
-                        SubmitResult.INTERNAL_ERROR);
-                }
-                state.publishRequest(attempt.completionId());
+                if (attempt.completionId() == 0L)
+                    throw new ZlinkSubmitException(SubmitResult.INTERNAL_ERROR);
                 closeParts(parts);
-                return new RequestSubmissionValue(SubmitResult.OK,
-                    state.admitted, state.future);
-            }
-            if (!isWritableWait(attempt)) {
+                state.publish(Phase.REPLY, attempt.completionId(), false);
+            } else if (isWritableWait(attempt)) {
+                state.stage(parts, attempt.completionId());
+            } else {
                 throw submitFailure(attempt);
             }
-            retained = retainParts(parts);
+            return new RequestSubmissionValue(attempt.result(), state.admitted, state.future);
         } catch (RuntimeException | Error failure) {
-            state.reject(failure);
+            state.finish(null, failure, false);
             throw failure;
         }
-        try {
-            if (!state.retain(retained)) {
-                closeParts(retained);
-            }
-            state.armWritable(attempt.completionId());
-            closeParts(parts);
-        } catch (RuntimeException | Error failure) {
-            state.reject(failure);
-            throw failure;
-        }
-        return new RequestSubmissionValue(SubmitResult.BACKPRESSURED,
-            state.admitted, state.future);
     }
 
     List<Message> submitRequestBlocking(RoutingId target,
@@ -225,12 +194,8 @@ final class CompletionOwner implements AutoCloseable {
             CompletionStrand active = CompletionStrand.ACTIVE.get();
             boolean crossStrand = active != null && active != strand;
             Pending<List<Message>> state = submitRequestWithFlags(handle, target, parts,
-                timeout, SendFlags.NONE.value(), crossStrand);
-            if (crossStrand) {
-                drainCrossStrand(state);
-            } else {
-                drainInline(state);
-            }
+                timeout, SendFlags.NONE.value(), active != null);
+            drainInline(state, crossStrand);
             return state.future.join();
         } catch (java.util.concurrent.CompletionException failure) {
             if (failure.getCause() instanceof RuntimeException runtime) {
@@ -245,7 +210,7 @@ final class CompletionOwner implements AutoCloseable {
             Duration timeout, int flags, boolean privateReply) {
         Pending<List<Message>> state = null;
         try {
-            state = register(PendingKind.REQUEST, null, List.of(), 0, privateReply);
+            state = register(PendingKind.REQUEST, null, 0, privateReply);
             SubmitAttempt attempt;
             attempt = submitPartsAttempt(handle, target, parts,
                 flags, timeoutMillis(timeout), state.context(), true,
@@ -256,10 +221,10 @@ final class CompletionOwner implements AutoCloseable {
                 throw new ZlinkSubmitException(
                     SubmitResult.INTERNAL_ERROR);
             }
-            state.publishRequest(attempt.completionId());
+            state.publish(Phase.REPLY, attempt.completionId(), false);
         } catch (RuntimeException | Error failure) {
             if (state != null)
-                state.reject(failure);
+                state.finish(null, failure, false);
             throw failure;
         }
         return state;
@@ -348,7 +313,7 @@ final class CompletionOwner implements AutoCloseable {
             }
             long id = completion
                 ? idOut.get(ValueLayout.JAVA_LONG, 0) : 0L;
-            return new SubmitAttempt(SubmitResult.OK, 0, id);
+            return id == 0 ? IMMEDIATE_OK : new SubmitAttempt(SubmitResult.OK, 0, id);
         } finally {
             for (int index = submitted ? initialized : 0;
                  index < initialized; index++) {
@@ -393,105 +358,121 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     private <T> Pending<T> register(PendingKind kind, RoutingId target,
-                                    List<Message> retained,
-                                    int requestTimeoutMs, boolean privateReply) {
-        synchronized (core.ownerLock) {
-            core.ensureOpenForSubmitLocked();
-            long token = nextContextTokenLocked();
-            Pending<T> state = new Pending<>(token, kind, target, retained,
-                requestTimeoutMs, privateReply);
-            pending.put(token, state);
-            return state;
+                                    int timeoutMs, boolean privateReply) {
+        Pending<T> entry = new Pending<>(nextContextToken(), kind, target, timeoutMs, privateReply);
+        pending.add(entry);
+        if (core.isClosed() || consumer.get() == ENDED) {
+            var failure = closedSubmit();
+            entry.finish(null, failure, false);
+            throw failure;
         }
+        return entry;
+    }
+
+    private static ZlinkSubmitException closedSubmit() {
+        return new ZlinkSubmitException(SubmitResult.TERMINATED, NativeErrno.ESHUTDOWN);
     }
 
     private long nextContextToken() {
-        synchronized (core.ownerLock) {
-            core.ensureOpenForSubmitLocked();
-            long token = nextContextTokenLocked();
-            return token;
-        }
+        core.ensureOpenForSubmit();
+        long token = nextContext.getAndIncrement();
+        return token != 0 ? token : nextContext.getAndIncrement();
     }
 
-    private long nextSendContextToken() {
-        synchronized (core.ownerLock) {
-            core.ensureOpenForSubmitLocked();
-            long token = nextContextTokenLocked();
-            if (unpublishedSendCount == unpublishedSends.length)
-                unpublishedSends = Arrays.copyOf(unpublishedSends,
-                    unpublishedSends.length * 2);
-            unpublishedSends[unpublishedSendCount++] = token;
-            return token;
-        }
+    // Readers retain a stable snapshot. Only the prefix before a removed
+    // identity needs copying, even when concurrent inserts change the head.
+    // The last entry is its own one-element list. Only a collision needs a link.
+    sealed interface Bucket {
+        Pending<?> entry();
+        Bucket next();
     }
 
-    private void discardUnpublishedSend(long token) {
-        synchronized (core.ownerLock) {
-            removeUnpublishedSendLocked(token);
-            if (earlyWritable.remove(token) != null)
-                core.ownerLock.notifyAll();
-        }
-    }
+    private record Link(Pending<?> entry, Bucket next) implements Bucket {}
 
-    private void removeUnpublishedSendLocked(long token) {
-        for (int i = 0; i < unpublishedSendCount; i++) {
-            if (unpublishedSends[i] == token) {
-                unpublishedSends[i] = unpublishedSends[--unpublishedSendCount];
-                return;
+    private static final class Registry {
+        private static final Link SEALED = new Link(null, null);
+        private final AtomicReferenceArray<Bucket> buckets = new AtomicReferenceArray<>(64);
+
+        private int index(long token) {
+            return (int) token & (buckets.length() - 1);
+        }
+
+        void add(Pending<?> entry) {
+            int i = index(entry.token);
+            Bucket head;
+            do {
+                head = buckets.get(i);
+                if (head == SEALED)
+                    throw closedSubmit();
+            } while (!buckets.compareAndSet(i, head, prepend(entry, head)));
+        }
+
+        private static Bucket prepend(Pending<?> entry, Bucket next) {
+            return next == null ? entry : new Link(entry, next);
+        }
+
+        Pending<?> find(long token) {
+            for (Bucket p = buckets.get(index(token)); p != null && p != SEALED; p = p.next())
+                if (p.entry().token == token)
+                    return p.entry();
+            return null;
+        }
+
+        void remove(Pending<?> entry) {
+            int i = index(entry.token);
+            while (true) {
+                Bucket head = buckets.get(i);
+                if (head == SEALED)
+                    return;
+                Bucket at = head;
+                Bucket prefix = null;
+                while (at != null && at.entry() != entry) {
+                    prefix = prepend(at.entry(), prefix);
+                    at = at.next();
+                }
+                if (at == null)
+                    return;
+                Bucket next = at.next();
+                for (; prefix != null; prefix = prefix.next())
+                    next = prepend(prefix.entry(), next);
+                if (buckets.compareAndSet(i, head, next))
+                    return;
+            }
+        }
+
+        void seal(boolean asynchronous) {
+            for (int i = 0; i < buckets.length(); i++) {
+                Bucket head = buckets.getAndSet(i, SEALED);
+                for (Bucket p = head; p != null && p != SEALED; p = p.next())
+                    p.entry().terminate(asynchronous);
             }
         }
     }
 
-    private boolean unpublishedSendLocked(long token) {
-        for (int i = 0; i < unpublishedSendCount; i++) {
-            if (unpublishedSends[i] == token)
-                return true;
-        }
-        return false;
-    }
-
-    private long nextContextTokenLocked() {
-        long token;
-        do {
-            token = nextContext++;
-        } while (token == 0L || pending.containsKey(token));
-        return token;
-    }
-
     int drain() {
-        drainLock.lock();
+        int role;
+        do {
+            role = consumer.get();
+            if (role < REGISTERED || (role & DRAINING) != 0)
+                return 0;
+        } while (!consumer.compareAndSet(role, role | DRAINING));
         try {
-            return drainLocked(true);
+            return drainAvailable();
         } finally {
-            finishDrain();
+            try {
+                handoff();
+            } finally {
+                if (consumer.updateAndGet(value -> value & ~DRAINING) == 0)
+                    wakeWaiters();
+            }
         }
     }
 
-    private void finishDrain() {
-        if (publicSettlementHead == null) {
-            drainLock.unlock();
+    private void handoff() {
+        if (publicSettlementHead == null)
             return;
-        }
-
-        CompletionStrand.Submission submission = null;
-        boolean completeInline;
-        // Keep the handoff ordered with respect to the next capture.
-        synchronized (strand) {
-            PublicSettlement tail = publicSettlementTail;
-            PublicSettlement head = detachPublicSettlements();
-            drainLock.unlock();
-            boolean schedule = strand.enqueue(head, tail);
-            completeInline = schedule && strand.closed;
-            if (completeInline)
-                strand.runner = Thread.currentThread();
-            else if (schedule)
-                submission = strand.takeSubmission();
-        }
-        if (completeInline) {
-            strand.completeQueued(true);
-        } else if (submission != null) {
-            ForkJoinPool.commonPool().execute(submission);
-        }
+        observer.beforeHandoff();
+        strand.post(detachPublicSettlements());
     }
 
     private void enqueuePublicSettlement(PublicSettlement state) {
@@ -510,70 +491,76 @@ final class CompletionOwner implements AutoCloseable {
         return head;
     }
 
-    private void drainInline(Pending<List<Message>> target) {
-        if (hasPublicOwner())
-            return;
-        // Wait without the native or ownership locks. A running continuation
-        // can itself use a blocking terminal after the poller releases ownership.
-        boolean acquired = strand.enterInline();
-        inlineDrainLock.lock();
-        try {
-            if (hasPublicOwner())
-                return;
-            while (!target.future.isDone()) {
-                drainLock.lock();
-                try {
-                    // A final public drain may have captured the target before
-                    // the poller released ownership. Consume it before reading.
-                    if (!strand.hasQueued()) {
-                        receiveOneBlocking();
-                        drainLocked(true);
-                    }
-                } catch (RuntimeException | Error failure) {
-                    target.reject(failure, true);
-                    throw failure;
-                } finally {
-                    synchronized (strand) {
-                        if (publicSettlementHead != null) {
-                            PublicSettlement tail = publicSettlementTail;
-                            strand.enqueue(detachPublicSettlements(), tail);
-                        }
-                        drainLock.unlock();
-                    }
-                    strand.completeQueued(false);
-                }
-            }
-        } finally {
-            inlineDrainLock.unlock();
-            if (acquired)
-                strand.completeQueued(true);
+    // Only blocking callers and a registration racing an inline receive
+    // need a waiter. Recheck after linking to cover an earlier handoff.
+    private void awaitChange(java.util.function.BooleanSupplier waiting) {
+        Thread thread = Thread.currentThread();
+        observer.beforeWaiterLink();
+        waiters.add(thread);
+        if (waiting.getAsBoolean()) {
+            observer.beforePark();
+            LockSupport.park(this);
+        }
+        waiters.remove(thread);
+    }
+
+    private void wakeWaiters() {
+        if (!waiters.isEmpty()) {
+            for (Thread thread : waiters.toArray(Thread[]::new))
+                LockSupport.unpark(thread);
         }
     }
 
-    private void drainCrossStrand(Pending<List<Message>> target) {
-        // Holding a user continuation on one strand must not wait for another
-        // strand's user continuation. Only this call can observe its own reply.
-        while (!target.future.isDone()) {
-            drainLock.lock();
-            try {
-                if (hasPublicOwner())
+    private void drainInline(Pending<List<Message>> target, boolean crossStrand) {
+        boolean interrupted = false;
+        try {
+            while (!target.future.isDone()) {
+                if (consumer.get() == ENDED)
                     return;
-                if (!target.future.isDone()) {
-                    receiveOneBlocking();
-                    drainLocked(true);
+                if (consumer.get() != 0 || (!crossStrand && !strand.available())) {
+                    interrupted |= Thread.interrupted();
+                    awaitChange(() -> !target.future.isDone() && consumer.get() != ENDED
+                        && (consumer.get() != 0 || (!crossStrand && !strand.available())));
+                    continue;
                 }
-            } catch (RuntimeException | Error failure) {
-                target.reject(failure, true);
-                throw failure;
-            } finally {
-                finishDrain();
+                // Cross-strand calls have a private reply. Neither runner
+                // may wait for the other to finish its user continuation.
+                boolean acquired = !crossStrand && strand.enterInline();
+                if (!crossStrand && !acquired && !strand.isCurrent())
+                    continue;
+                try {
+                    if (!consumer.compareAndSet(0, INLINE))
+                        continue;
+                    try {
+                        if (!target.future.isDone() && (crossStrand || !strand.hasQueued())) {
+                            receiveOneBlocking();
+                            drainAvailable();
+                        }
+                    } catch (RuntimeException | Error failure) {
+                        target.finish(null, failure, true);
+                        throw failure;
+                    } finally {
+                        try {
+                            handoff();
+                        } finally {
+                            consumer.compareAndSet(INLINE, 0);
+                            wakeWaiters();
+                        }
+                    }
+                } finally {
+                    if (!crossStrand)
+                        strand.completeQueued(acquired);
+                }
             }
+        } finally {
+            if (interrupted)
+                Thread.currentThread().interrupt();
         }
     }
 
     private void receiveOneBlocking() {
-        if (core.isClosed())
-            throw new IllegalStateException("socket is closed");
+        if (core.isClosed() || consumer.get() == ENDED)
+            throw closedSubmit();
         MemorySegment handle = socket.handle();
         MemorySegment completion = NATIVE_SCRATCH.get().completion;
         while (true) {
@@ -584,27 +571,22 @@ final class CompletionOwner implements AutoCloseable {
                 throw new ZlinkRecvException(RecvResult.fromValue(rc),
                     Native.errno());
             }
-            capture(completion, true);
+            capture(completion);
             return;
         }
     }
 
-    private int drainLocked(boolean settleInline) {
+    private int drainAvailable() {
         int progress = 0;
         MemorySegment handle = socket.handle();
         MemorySegment completion = NATIVE_SCRATCH.get().completion;
-        while (!core.isClosed()) {
+        while (!core.isClosed() && consumer.get() != ENDED) {
             int rc = Native.completionRecv(handle, completion,
                 RECV_DONT_WAIT);
             if (rc == RecvResult.NO_DATA.value()) {
                 Pending<?> state;
-                while (!core.isClosed() && (state = retries.poll()) != null) {
-                    if (!state.awaitingWritable())
-                        continue;
-                    if (state.kind == PendingKind.REQUEST)
-                        retryRequest(state, settleInline);
-                    else
-                        retrySend(state, settleInline);
+                while (!core.isClosed() && consumer.get() != ENDED && (state = retries.poll()) != null) {
+                    state.retry();
                 }
                 break;
             }
@@ -615,63 +597,35 @@ final class CompletionOwner implements AutoCloseable {
                 throw new ZlinkRecvException(RecvResult.fromValue(rc),
                     Native.errno());
             }
-            if (capture(completion, settleInline))
-                progress++;
+            capture(completion);
+            progress++;
         }
         return progress;
     }
 
-    private boolean capture(MemorySegment completion, boolean settleInline) {
-        Pending<?> state = null;
+    private void capture(MemorySegment completion) {
+        Pending<?> entry;
         Object result = null;
-        boolean storedEarly = false;
-        long token;
         try {
-            MemorySegment context = completion.get(ValueLayout.ADDRESS,
-                NativeLayouts.COMPLETION_CONTEXT_OFFSET);
-            token = context.address();
-            synchronized (core.ownerLock) {
-                state = pending.get(token);
-                if (state == null && unpublishedSendLocked(token)) {
-                    WritableCompletion record = (WritableCompletion)
-                        readResult(completion, false);
-                    earlyWritable.put(token, record);
-                    storedEarly = true;
-                } else if (state != null
-                           && state.kind != PendingKind.REQUEST) {
-                    result = readResult(completion, false);
-                }
-            }
-            if (state != null && state.kind == PendingKind.REQUEST
-                    && state.awaitPublication())
-                result = readResult(completion,
-                    state.expectsRequestCompletion());
-            else if (state != null && result == null)
-                state = null;
-        } finally {
-            Native.completionClose(completion);
-            CLOSED_COMPLETIONS.incrementAndGet();
-        }
-        if (storedEarly) {
-            boolean interrupted = false;
-            synchronized (core.ownerLock) {
-                while (unpublishedSendLocked(token) && !core.isClosed()) {
+            long token = completion.get(ValueLayout.ADDRESS,
+                NativeLayouts.COMPLETION_CONTEXT_OFFSET).address();
+            entry = pending.find(token);
+            if (entry != null) {
+                AttemptState current = entry.awaitPublication();
+                if (current.phase != Phase.DONE) {
                     try {
-                        core.ownerLock.wait();
-                    } catch (InterruptedException failure) {
-                        interrupted = true;
+                        result = readResult(completion, current.phase == Phase.REPLY);
+                    } catch (RuntimeException failure) {
+                        result = failure;
                     }
                 }
-                result = earlyWritable.remove(token);
-                if (!core.isClosed() && result != null)
-                    state = pending.get(token);
             }
-            if (interrupted)
-                Thread.currentThread().interrupt();
+        } finally {
+            Native.completionClose(completion);
+            observer.recordClosed();
         }
-        if (state != null)
-            state.capture(result, settleInline);
-        return true;
+        if (result != null)
+            entry.capture(result);
     }
 
     private Object readResult(MemorySegment completion, boolean request) {
@@ -697,7 +651,9 @@ final class CompletionOwner implements AutoCloseable {
                         NativeLayouts.COMPLETION_REPLY_COUNT_OFFSET);
                     Message[] replies = InternalAccess
                         .messageFromOwnedMessageVectorShared(parts, count);
-                    outcome = List.of(replies);
+                    List<Message> adopted = List.of(replies);
+                    observer.afterAdoption(adopted);
+                    outcome = adopted;
                 }
             }
             return new RequestCompletion(completionId, outcome);
@@ -715,165 +671,57 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     private boolean hasPublicOwner() {
-        synchronized (core.ownerLock) {
-            return publicOwner != null;
-        }
+        return consumer.get() >= REGISTERED;
     }
 
     private void ensurePublicOwner() {
-        synchronized (core.ownerLock) {
-            core.ensureOpenForSubmitLocked();
-            if (publicOwner == null)
-                throw new ZlinkSubmitException(SubmitResult.INVALID_STATE);
+        if (!hasPublicOwner()) {
+            if (consumer.get() == ENDED || core.isClosed())
+                throw closedSubmit();
+            throw new ZlinkSubmitException(SubmitResult.INVALID_STATE);
         }
     }
 
-    boolean transferToPublic(Object claimant) {
-        Objects.requireNonNull(claimant, "claimant");
-        inlineDrainLock.lock();
+    void transferToPublic() {
+        boolean interrupted = false;
         try {
-            drainLock.lock();
-            try {
-                synchronized (core.ownerLock) {
-                    if (core.isClosed())
-                        throw new IllegalStateException("socket is closed");
-                    if (publicOwner == claimant)
-                        return false;
-                    if (publicOwner != null)
-                        throw new IllegalStateException(
-                            "completion queue already has a public poller owner");
-                    publicOwner = claimant;
-                }
-            } finally {
-                drainLock.unlock();
-            }
-        } finally {
-            inlineDrainLock.unlock();
-        }
-        return true;
-    }
-
-    void releasePublic(Object claimant) {
-        Objects.requireNonNull(claimant, "claimant");
-        drainLock.lock();
-        try {
-            synchronized (core.ownerLock) {
-                if (publicOwner != claimant)
+            while (true) {
+                int role = consumer.get();
+                if (role == ENDED)
                     return;
-                publicOwner = null;
+                if (role == INLINE) {
+                    interrupted |= Thread.interrupted();
+                    awaitChange(() -> consumer.get() == INLINE);
+                } else if (consumer.compareAndSet(role, role + REGISTERED)) {
+                    return;
+                }
             }
         } finally {
-            drainLock.unlock();
+            if (interrupted)
+                Thread.currentThread().interrupt();
         }
     }
 
-    private void retrySend(Pending<?> untyped, boolean settleInline) {
-        @SuppressWarnings("unchecked")
-        Pending<Void> state = (Pending<Void>) untyped;
-        if (!state.beginRetry()) {
-            return;
-        }
-        SubmitAttempt attempt;
-        try {
-            MemorySegment handle = core.submitHandle();
-            attempt = submitPartsAttempt(handle, state.target, state.retained,
-                SendFlags.DONT_WAIT.value(), 0, state.context(), true,
-                false, 0L);
-        } catch (RuntimeException | Error failure) {
-            state.finishRetry(true);
-            state.reject(failure, settleInline);
-            return;
-        }
-
-        boolean failed = attempt.result() != SubmitResult.OK
-            && !isWritableWait(attempt);
-        if (state.finishRetry(failed)) {
-            return;
-        }
-
-        if (attempt.result() == SubmitResult.OK) {
-            if (attempt.completionId() != 0L) {
-                state.reject(new ZlinkSubmitException(
-                    SubmitResult.INTERNAL_ERROR), settleInline);
-                return;
-            }
-            state.completeSend(settleInline);
-            return;
-        }
-        if (isWritableWait(attempt)) {
-            state.armWritable(attempt.completionId());
-        } else {
-            state.reject(submitFailure(attempt), settleInline);
-        }
+    void releasePublic() {
+        if (consumer.updateAndGet(role -> role == ENDED ? ENDED : role - REGISTERED) == 0)
+            wakeWaiters();
     }
 
-    private void retryRequest(Pending<?> untyped, boolean settleInline) {
-        @SuppressWarnings("unchecked")
-        Pending<List<Message>> state =
-            (Pending<List<Message>>) untyped;
-        if (!state.beginRetry()) {
-            return;
-        }
-        SubmitAttempt attempt;
-        try {
-            MemorySegment handle = core.submitHandle();
-            attempt = submitPartsAttempt(handle, state.target, state.retained,
-                SendFlags.DONT_WAIT.value(), state.requestTimeoutMs,
-                state.context(), true, true, 0L);
-        } catch (RuntimeException | Error failure) {
-            state.finishRetry(true);
-            state.reject(failure, settleInline);
-            return;
-        }
-        boolean failed = attempt.result() != SubmitResult.OK
-            && !isWritableWait(attempt);
-        if (state.finishRetry(failed)) {
-            return;
-        }
-
-        if (attempt.result() == SubmitResult.OK) {
-            if (attempt.completionId() == 0L) {
-                state.reject(new ZlinkSubmitException(
-                    SubmitResult.INTERNAL_ERROR), settleInline);
-                return;
-            }
-            state.publishRequest(attempt.completionId(), settleInline);
-            try {
-                state.releaseRetained();
-            } catch (RuntimeException | Error failure) {
-                state.reject(failure, settleInline);
-            }
-            return;
-        }
-        if (isWritableWait(attempt)) {
-            state.armWritable(attempt.completionId());
-        } else {
-            state.reject(submitFailure(attempt), settleInline);
-        }
-    }
-
-    void rejectPendingClosed() {
-        for (Pending<?> state : pending.values()) {
-            state.rejectClosed();
-        }
+    void shutdown() {
+        end(true);
     }
 
     @Override
     public void close() {
-        synchronized (core.ownerLock) {
-            if (finalized)
-                return;
-            finalized = true;
-            publicOwner = this;
-            core.ownerLock.notifyAll();
-        }
-        rejectPendingClosed();
-        pending.clear();
-        synchronized (core.ownerLock) {
-            earlyWritable.clear();
-        }
-        retries.clear();
+        end(false);
         strand.close();
+    }
+
+    private void end(boolean asynchronous) {
+        if (consumer.getAndSet(ENDED) != ENDED) {
+            pending.seal(asynchronous);
+            wakeWaiters();
+        }
     }
 
     private static SubmitAttempt classifyFailure(SubmitResult result, int errno,
@@ -915,10 +763,6 @@ final class CompletionOwner implements AutoCloseable {
         return (int) timeout.toMillis();
     }
 
-    static long closedCompletionCount() {
-        return CLOSED_COMPLETIONS.get();
-    }
-
     private enum PendingKind {
         REQUEST,
         RETRY_SEND
@@ -957,155 +801,91 @@ final class CompletionOwner implements AutoCloseable {
             implements RequestSubmission {
     }
 
-    // Test seam. Wrap captured settlements so tests can observe each complete()
-    // invocation, including attempts a CompletableFuture would ignore.
+    // The fixture pauses the runner inside the preceding callback.
     void wrapQueuedSettlements(java.util.function.UnaryOperator<Runnable> wrap) {
-        synchronized (strand) {
-            PublicSettlement original = strand.head;
-            strand.head = null;
-            strand.tail = null;
-            while (original != null) {
-                Runnable completion = wrap.apply(original::complete);
-                PublicSettlement observed = new PublicSettlement() {
-                    @Override
-                    void complete() {
-                        completion.run();
-                    }
-                };
-                strand.enqueue(observed, observed);
-                original = original.next;
-            }
+        for (PublicSettlement batch : strand.queue) {
+            for (PublicSettlement p = batch; p != null; p = p.next)
+                p.observer = wrap.apply(p::complete);
         }
     }
 
-    private static final class CompletionStrand {
-        private static final Object SCHEDULED = new Object();
+    private final class CompletionStrand {
         private static final ThreadLocal<CompletionStrand> ACTIVE = new ThreadLocal<>();
-
+        private final ConcurrentLinkedQueue<PublicSettlement> queue = new ConcurrentLinkedQueue<>();
+        private final AtomicReference<Object> runner = new AtomicReference<>();
+        // Only the runner touches the unconsumed suffix, including on reentry.
         private PublicSettlement head;
-        private PublicSettlement tail;
-        // Guarded by this monitor. An active runner is represented by its thread.
-        private Object runner;
-        private boolean closed;
-        // Called with the strand monitor held. The existing nodes form the FIFO.
-        boolean enqueue(PublicSettlement batch, PublicSettlement last) {
-            if (tail == null) {
-                head = batch;
+
+        void post(PublicSettlement batch) {
+            queue.add(batch);
+            schedule();
+        }
+
+        void settleOnClose(PublicSettlement settlement) {
+            if (enterInline()) {
+                queue.add(settlement);
+                completeQueued(true);
             } else {
-                tail.next = batch;
+                post(settlement);
             }
-            tail = last;
-            if (runner != null)
-                return false;
-            runner = SCHEDULED;
-            return true;
         }
 
-        synchronized boolean hasQueued() {
-            return head != null;
+        private void schedule() {
+            if (runner.get() != null)
+                return;
+            Submission ticket = new Submission();
+            if (runner.compareAndSet(null, ticket))
+                ForkJoinPool.commonPool().execute(ticket);
         }
 
-        // Called with the strand monitor held. The runner can release the queue
-        // before ForkJoinPool finishes the task.
-        private Submission takeSubmission() {
-            return new Submission();
+        boolean hasQueued() {
+            return head != null || !queue.isEmpty();
         }
 
-        private void runScheduled() {
-            synchronized (this) {
-                if (runner != SCHEDULED)
-                    return;
-                runner = Thread.currentThread();
-            }
-            completeQueued(true);
+        boolean isCurrent() {
+            return runner.get() == Thread.currentThread();
+        }
+
+        boolean available() {
+            Object current = runner.get();
+            return current == null || current == Thread.currentThread();
         }
 
         boolean enterInline() {
-            Thread current = Thread.currentThread();
-            boolean interrupted = false;
-            synchronized (this) {
-                if (runner == current)
-                    return false;
-                while (runner != null) {
-                    try {
-                        wait();
-                    } catch (InterruptedException failure) {
-                        interrupted = true;
-                    }
-                }
-                runner = current;
-            }
-            if (interrupted)
-                current.interrupt();
-            return true;
+            return runner.compareAndSet(null, Thread.currentThread());
         }
 
         void close() {
-            boolean acquired;
-            synchronized (this) {
-                closed = true;
-                Thread current = Thread.currentThread();
-                acquired = runner == SCHEDULED;
-                if (acquired)
-                    runner = current;
-                if (runner != current)
-                    return;
-                // An active runner on another thread finishes its own queue.
-                // Waiting for user code here could deadlock a closing caller.
-            }
-            completeQueued(acquired);
+            if (isCurrent())
+                completeQueued(false);
         }
 
-        void completeQueued(boolean releaseWhenEmpty) {
+        void completeQueued(boolean release) {
             CompletionStrand previous = ACTIVE.get();
             ACTIVE.set(this);
             try {
-                runQueue(releaseWhenEmpty);
+                while (head != null || (head = queue.poll()) != null) {
+                    PublicSettlement current = head;
+                    head = current.next;
+                    current.next = null;
+                    if (current.observer != null)
+                        current.observer.run();
+                    else
+                        current.complete();
+                }
             } finally {
-                if (previous == null) {
+                if (previous == null)
                     ACTIVE.remove();
-                } else {
+                else
                     ACTIVE.set(previous);
+                if (release) {
+                    boolean remaining = head != null;
+                    runner.set(null);
+                    if (remaining || !queue.isEmpty())
+                        schedule();
+                    wakeWaiters();
                 }
             }
-        }
-
-        private void runQueue(boolean releaseWhenEmpty) {
-            while (true) {
-                PublicSettlement next;
-                synchronized (this) {
-                    next = head;
-                    if (next == null) {
-                        if (releaseWhenEmpty) {
-                            runner = null;
-                            notifyAll();
-                        }
-                        return;
-                    }
-                    head = next.next;
-                    if (head == null)
-                        tail = null;
-                    next.next = null;
-                }
-                try {
-                    next.complete();
-                } catch (RuntimeException | Error failure) {
-                    if (releaseWhenEmpty)
-                        resumeAfterFailure();
-                    throw failure;
-                }
-            }
-        }
-
-        private void resumeAfterFailure() {
-            Submission submission;
-            synchronized (this) {
-                submission = head == null ? null : takeSubmission();
-                runner = submission == null ? null : SCHEDULED;
-                notifyAll();
-            }
-            if (submission != null)
-                ForkJoinPool.commonPool().execute(submission);
         }
 
         private final class Submission extends RecursiveAction {
@@ -1114,7 +894,8 @@ final class CompletionOwner implements AutoCloseable {
             @Override
             protected void compute() {
                 try {
-                    runScheduled();
+                    if (runner.compareAndSet(this, Thread.currentThread()))
+                        completeQueued(true);
                 } catch (RuntimeException | Error failure) {
                     Thread thread = Thread.currentThread();
                     Thread.UncaughtExceptionHandler handler = thread.getUncaughtExceptionHandler();
@@ -1132,350 +913,377 @@ final class CompletionOwner implements AutoCloseable {
 
     private abstract static class PublicSettlement {
         private PublicSettlement next;
+        private Runnable observer;
 
         abstract void complete();
     }
 
-    private final class Pending<T> extends PublicSettlement {
-        private final long token;
-        private final PendingKind kind;
-        private final RoutingId target;
-        private List<Message> retained;
-        private final int requestTimeoutMs;
-        private final CompletableFuture<T> future = new CompletableFuture<>();
-        private final CompletableFuture<Void> admitted =
-            new CompletableFuture<>() {
-                @Override
-                public boolean cancel(boolean mayInterruptIfRunning) {
-                    synchronized (Pending.this) {
-                        if (kind == PendingKind.RETRY_SEND
-                                && retryActive) {
-                            cancelRequested = true;
-                            return true;
-                        }
-                    }
-                    boolean cancelled = super.cancel(mayInterruptIfRunning);
-                    if (cancelled && kind == PendingKind.RETRY_SEND) {
-                        abandonSend();
-                    }
-                    return cancelled;
+    private enum Delivery { CALLER, DRAIN, ASYNC, CLOSE }
+    private enum Phase { CALL, PUBLISHING, WRITABLE, READY, REPLY, DONE }
+    private static final int CANCEL_ADMISSION = 1;
+    private static final int CANCEL_REPLY = 2;
+    private static final int CLOSING = 4;
+
+    // Identity distinguishes successive attempts even when a token repeats.
+    private record AttemptState(Phase phase, long id, int claims) {
+        boolean closing() {
+            return (claims & CLOSING) != 0;
+        }
+
+        AttemptState claim(int bit) {
+            return new AttemptState(phase, id, claims | bit);
+        }
+    }
+
+    private static final AttemptState FIRST = new AttemptState(Phase.CALL, 0, 0);
+    private static final AttemptState DONE = new AttemptState(Phase.DONE, 0, 0);
+    private static final AttemptState FAILED = new AttemptState(Phase.DONE, 0, CLOSING);
+    private static final VarHandle STATE;
+
+    static {
+        try {
+            STATE = MethodHandles.lookup().findVarHandle(Pending.class, "state", AttemptState.class);
+        } catch (ReflectiveOperationException failure) {
+            throw new ExceptionInInitializerError(failure);
+        }
+    }
+
+    private static final class Stage<V> extends CompletableFuture<V> {
+        private volatile Pending<?> entry;
+        private final int bit;
+
+        Stage(Pending<?> entry, int bit) {
+            this.entry = entry;
+            this.bit = bit;
+        }
+
+        @Override
+        public boolean cancel(boolean interrupt) {
+            Pending<?> pending = entry;
+            if (pending == null || isDone())
+                return super.cancel(interrupt);
+            while (true) {
+                AttemptState current = pending.state;
+                if (current.closing())
+                    return isCancelled();
+                if (current == DONE)
+                    return super.cancel(interrupt);
+                if (STATE.compareAndSet(pending, current, current.claim(bit))) {
+                    // Native failure takes precedence over in-flight cancellation.
+                    return current.phase == Phase.CALL || super.cancel(interrupt);
                 }
-            };
-        private boolean published;
-        private boolean dispatched;
-        private long completionId;
-        private boolean requestAdmitted;
-        // A cross-strand blocking request's stages are private to submitRequestBlocking.
+            }
+        }
+
+        void cancelOnStrand() {
+            if (!isDone())
+                super.cancel(false);
+        }
+    }
+
+    private final class Pending<T> extends PublicSettlement implements Bucket {
+        private final long token;
+        private final RoutingId target;
+        private final int requestTimeoutMs;
         private final boolean privateReply;
+        private volatile AttemptState state = FIRST;
+        private volatile Thread joiner;
+        private List<Message> retained = List.of();
+        private final Stage<T> future;
+        private Stage<Void> admitted;
         private Object terminalValue;
         private Throwable terminalFailure;
-        private boolean retryActive;
-        private boolean cancelRequested;
-        private boolean closeRequested;
+        private int cancellations;
 
         Pending(long token, PendingKind kind, RoutingId target,
-                List<Message> retained, int requestTimeoutMs, boolean privateReply) {
+                int requestTimeoutMs, boolean privateReply) {
             this.token = token;
-            this.kind = kind;
             this.target = target;
-            this.retained = retained;
             this.requestTimeoutMs = requestTimeoutMs;
             this.privateReply = privateReply;
+            future = kind == PendingKind.REQUEST ? new Stage<>(this, CANCEL_REPLY) : null;
+            if (future != null)
+                admitted = new Stage<>(this, CANCEL_ADMISSION);
+        }
+
+        @Override
+        public Pending<T> entry() {
+            return this;
+        }
+
+        @Override
+        public Bucket next() {
+            return null;
         }
 
         MemorySegment context() {
             return MemorySegment.ofAddress(token);
         }
 
-        void publishRequest(long id) {
-            publishRequest(id, false);
+        void stage(List<Message> parts, long id) {
+            if (admitted == null)
+                admitted = new Stage<>(this, CANCEL_ADMISSION);
+            retained = retainParts(parts);
+            closeParts(parts);
+            publish(Phase.WRITABLE, id, false);
         }
 
-        void publishRequest(long id, boolean settleInline) {
-            boolean completeAdmission;
-            synchronized (this) {
-                if (dispatched) {
-                    return;
+        private void releaseRetained() {
+            List<Message> parts = retained;
+            retained = List.of();
+            closeParts(parts);
+        }
+
+        // The publisher owns staging through the call. Freeze cancellation
+        // claims, then order admission ahead of any reply or close outcome.
+        void publish(Phase phase, long id, boolean retry) {
+            AttemptState current;
+            if (retry) {
+                AttemptState publishing;
+                do {
+                    current = state;
+                    publishing = new AttemptState(Phase.PUBLISHING, id, current.claims);
+                } while (!STATE.compareAndSet(this, current, publishing));
+                if (phase == Phase.REPLY)
+                    releaseRetained();
+                int claims = publishing.claims;
+                if (phase == Phase.REPLY || (claims & ~CLOSING) != 0) {
+                    enqueuePublicSettlement(new PublicSettlement() {
+                        @Override
+                        void complete() {
+                            if ((claims & CANCEL_ADMISSION) != 0)
+                                admitted.cancelOnStrand();
+                            else if (phase == Phase.REPLY)
+                                admitted.complete(null);
+                            if ((claims & CANCEL_REPLY) != 0)
+                                future.cancelOnStrand();
+                        }
+                    });
+                    handoff();
                 }
-                completionId = id;
-                published = true;
-                completeAdmission = !requestAdmitted;
-                requestAdmitted = true;
-                notifyAll();
-            }
-            if (completeAdmission) {
-                completeAdmission(settleInline);
-            }
-        }
-
-        /** Keeps the message copies for the WRITABLE resubmission. */
-        synchronized boolean retain(List<Message> parts) {
-            if (dispatched) {
-                return false;
-            }
-            retained = parts;
-            return true;
-        }
-
-        void armWritable(long id) {
-            synchronized (this) {
-                if (dispatched) {
-                    return;
-                }
-                completionId = id;
-                published = true;
-                if (kind == PendingKind.REQUEST)
-                    requestAdmitted = false;
-                notifyAll();
-            }
-        }
-
-        /**
-         * Joins a record the drain read before the submit result was
-         * published (async model 5). Only this entry's monitor is held, so
-         * concurrent submits and other entries are not blocked.
-         *
-         * @return false when the entry ended first and the record is unmatched
-         */
-        boolean awaitPublication() {
-            boolean interrupted = false;
-            synchronized (this) {
-                while (!published && !dispatched) {
-                    try {
-                        wait();
-                    } catch (InterruptedException failure) {
-                        interrupted = true;
-                    }
-                }
-                if (interrupted) {
-                    Thread.currentThread().interrupt();
-                }
-                return !dispatched;
-            }
-        }
-
-        void capture(Object value, boolean settleInline) {
-            if (value instanceof RequestCompletion) {
-                captureRequest(value, settleInline);
-            } else {
-                captureWritable(value, settleInline);
-            }
-        }
-
-        private void captureRequest(Object capturedResult,
-                                    boolean settleInline) {
-            long expectedId;
-            synchronized (this) {
-                if (dispatched) {
-                    closeCapturedValue(capturedResult);
-                    return;
-                }
-                expectedId = completionId;
-            }
-            RequestCompletion completion = (RequestCompletion) capturedResult;
-            if (completion.completionId() != expectedId) {
-                ZlinkRequestException failure =
-                        new ZlinkRequestException(RequestResult.PROTOCOL_ERROR);
-                try {
-                    closeCapturedValue(completion.outcome());
-                } catch (RuntimeException | Error closeFailure) {
-                    failure.addSuppressed(closeFailure);
-                }
-                settle(null, failure, settleInline);
-                return;
-            }
-            capturedResult = completion.outcome();
-            if (capturedResult instanceof Throwable failure) {
-                settle(null, failure, settleInline);
-            } else {
-                settle(capturedResult, null, settleInline);
-            }
-        }
-
-        private void captureWritable(Object value, boolean settleInline) {
-            if (!(value instanceof WritableCompletion completion)) {
-                reject(new ZlinkSubmitException(
-                    SubmitResult.INTERNAL_ERROR), settleInline);
-                return;
-            }
-
-            Throwable failure = null;
-            synchronized (this) {
-                if (dispatched) {
-                    return;
-                }
-                if (completion.kind() != CompletionKind.WRITABLE.value()
-                        || completion.completionId() != completionId
-                        || completion.context() != token) {
-                    failure = new ZlinkSubmitException(
-                        SubmitResult.INTERNAL_ERROR);
-                } else if (completion.sendResult() == SEND_NOT_FOUND
-                           || completion.sendResult() == SEND_NOT_CONNECTED) {
-                    failure = writableFailure(completion.sendResult(),
-                                              completion.terminalErrno());
-                } else if (completion.sendResult() != SEND_ADMITTED) {
-                    failure = new ZlinkSubmitException(
-                        SubmitResult.INTERNAL_ERROR,
-                        NativeErrno.EPROTO);
-                }
-            }
-            if (failure != null) {
-                reject(failure, settleInline);
-            } else {
-                // Core requires the current queue to reach NO_DATA before
-                // a WRITABLE token can trigger another native submission.
-                retries.add(this);
-            }
-        }
-
-        synchronized boolean expectsRequestCompletion() {
-            return kind == PendingKind.REQUEST && requestAdmitted;
-        }
-
-        void releaseRetained() {
-            List<Message> released;
-            synchronized (this) {
-                released = retained;
-                retained = List.of();
-            }
-            closeParts(released);
-        }
-
-        void abandonSend() {
-            if (prepareSettlement(null, null)) {
-                complete();
-            }
-        }
-
-        synchronized boolean beginRetry() {
-            if (core.isClosed() || dispatched || (kind == PendingKind.RETRY_SEND
-                    && admitted.isCancelled())) {
-                return false;
-            }
-            retryActive = true;
-            return true;
-        }
-
-        boolean finishRetry(boolean failed) {
-            boolean cancel;
-            boolean close;
-            synchronized (this) {
-                retryActive = false;
-                cancel = cancelRequested && !failed;
-                close = closeRequested;
-                cancelRequested = false;
-                closeRequested = false;
-            }
-            if (cancel) {
-                admitted.cancel(false);
-            } else if (close) {
-                rejectClosed();
-            }
-            return cancel || close;
-        }
-
-        void completeSend(boolean inline) {
-            settle(null, null, inline);
-        }
-
-        private void completeAdmission(boolean inline) {
-            if (inline) {
-                enqueuePublicSettlement(new PublicSettlement() {
-                    @Override
-                    void complete() {
-                        admitted.complete(null);
-                    }
-                });
-            } else {
+            } else if (phase == Phase.REPLY) {
                 admitted.complete(null);
             }
+            do {
+                current = state;
+                if (current.closing()) {
+                    finish(null, terminated(), retry);
+                    return;
+                }
+            } while (!STATE.compareAndSet(this, current, new AttemptState(phase, id, current.claims)));
+            signalPublication();
         }
 
-        void reject(Throwable failure) {
-            settle(null, Objects.requireNonNull(failure, "failure"), false);
+        AttemptState awaitPublication() {
+            AttemptState current = state;
+            if (current.phase != Phase.CALL && current.phase != Phase.PUBLISHING)
+                return current;
+            boolean interrupted = false;
+            joiner = Thread.currentThread();
+            while (true) {
+                current = state;
+                if (current.phase != Phase.CALL && current.phase != Phase.PUBLISHING)
+                    break;
+                LockSupport.park(this);
+                interrupted |= Thread.interrupted();
+            }
+            joiner = null;
+            if (interrupted)
+                Thread.currentThread().interrupt();
+            return current;
         }
 
-        void reject(Throwable failure, boolean inline) {
-            settle(null, Objects.requireNonNull(failure, "failure"), inline);
+        private void signalPublication() {
+            Thread thread = joiner;
+            if (thread != null)
+                LockSupport.unpark(thread);
         }
 
-        private void settle(Object value, Throwable failure, boolean inline) {
-            if (!prepareSettlement(value, failure)) {
+        void capture(Object result) {
+            AttemptState current = state;
+            if (result instanceof Throwable failure) {
+                finish(null, failure, true);
+            } else if (result instanceof RequestCompletion reply) {
+                if (current.phase == Phase.DONE) {
+                    closeCapturedValue(reply);
+                } else if (reply.completionId != current.id) {
+                    closeCapturedValue(reply);
+                    finish(null, new ZlinkRequestException(RequestResult.PROTOCOL_ERROR), true);
+                } else if (reply.outcome instanceof Throwable failure) {
+                    finish(null, failure, true);
+                } else {
+                    finish(reply.outcome, null, true);
+                }
+            } else {
+                captureWritable((WritableCompletion) result);
+            }
+        }
+
+        private void captureWritable(WritableCompletion record) {
+            while (true) {
+                AttemptState current = state;
+                if (current.phase != Phase.WRITABLE)
+                    return;
+                if (record.kind == CompletionKind.WRITABLE.value()
+                        && record.completionId != current.id)
+                    return; // An older attempt cannot consume the armed token.
+                if (record.kind != CompletionKind.WRITABLE.value() || record.context != token) {
+                    finish(null, new ZlinkSubmitException(SubmitResult.INTERNAL_ERROR), true);
+                } else if (record.sendResult == SEND_NOT_FOUND
+                        || record.sendResult == SEND_NOT_CONNECTED) {
+                    finish(null, writableFailure(record.sendResult, record.terminalErrno), true);
+                } else if (record.sendResult != SEND_ADMITTED || record.terminalErrno != 0) {
+                    finish(null, new ZlinkSubmitException(SubmitResult.INTERNAL_ERROR,
+                        NativeErrno.EPROTO), true);
+                } else if (STATE.compareAndSet(this, current,
+                        new AttemptState(Phase.READY, current.id, current.claims))) {
+                    retries.add(this);
+                } else {
+                    continue;
+                }
                 return;
             }
-            if (inline && !privateReply) {
-                enqueuePublicSettlement(this);
-            } else {
-                complete();
+        }
+
+        void retry() {
+            AttemptState current;
+            do {
+                current = state;
+                if (current.phase != Phase.READY)
+                    return;
+                if (consumer.get() == ENDED || core.isClosed()) {
+                    finish(null, terminated(), true);
+                    return;
+                }
+                if ((current.claims & CANCEL_ADMISSION) != 0
+                        && (future == null || (current.claims & CANCEL_REPLY) != 0)) {
+                    finish(null, null, true);
+                    return;
+                }
+            } while (!STATE.compareAndSet(this, current, new AttemptState(Phase.CALL, current.id,
+                current.claims)));
+            try {
+                boolean request = future != null;
+                SubmitAttempt attempt = submitPartsAttempt(core.submitHandle(), target, retained,
+                    SendFlags.DONT_WAIT.value(), requestTimeoutMs, context(), true, request, 0L);
+                if (isWritableWait(attempt)) {
+                    publish(Phase.WRITABLE, attempt.completionId(), true);
+                } else if (attempt.result() != SubmitResult.OK) {
+                    finish(null, submitFailure(attempt), true);
+                } else if (request != (attempt.completionId() != 0)) {
+                    finish(null, new ZlinkSubmitException(SubmitResult.INTERNAL_ERROR), true);
+                } else if (request) {
+                    publish(Phase.REPLY, attempt.completionId(), true);
+                } else {
+                    finish(null, null, true);
+                }
+            } catch (RuntimeException | Error failure) {
+                finish(null, failure, true);
             }
         }
 
-        private boolean prepareSettlement(Object value, Throwable failure) {
-            synchronized (this) {
-                if (dispatched) {
-                    return false;
+        private RuntimeException terminated() {
+            return future != null
+                ? new ZlinkRequestException(RequestResult.TERMINATED, NativeErrno.ESHUTDOWN)
+                : closedSubmit();
+        }
+
+        void terminate(boolean asynchronous) {
+            while (true) {
+                AttemptState current = state;
+                if (current.phase == Phase.DONE || current.closing())
+                    return;
+                if (current.phase != Phase.CALL && current.phase != Phase.PUBLISHING) {
+                    Delivery delivery = asynchronous ? Delivery.ASYNC : Delivery.CLOSE;
+                    if (finishFrom(current, null, terminated(), delivery))
+                        return;
+                } else if (STATE.compareAndSet(this, current, current.claim(CLOSING))) {
+                    return;
                 }
-                dispatched = true;
-                terminalValue = value;
-                terminalFailure = failure;
-                notifyAll();
             }
-            pending.remove(token, this);
+        }
+
+        void finish(Object value, Throwable failure, boolean drain) {
+            while (true) {
+                AttemptState current = state;
+                if (current.phase == Phase.DONE) {
+                    closeCapturedValue(value);
+                    return;
+                }
+                if (finishFrom(current, value, failure, drain ? Delivery.DRAIN : Delivery.CALLER))
+                    return;
+            }
+        }
+
+        private boolean finishFrom(AttemptState current, Object value, Throwable failure,
+                                   Delivery delivery) {
+            if (!STATE.compareAndSet(this, current, failure == null ? DONE : FAILED))
+                return false;
+            signalPublication();
+            pending.remove(this);
+            terminalValue = value;
+            terminalFailure = failure;
+            if (current.phase != Phase.CALL || failure == null)
+                cancellations = current.claims;
             try {
                 releaseRetained();
             } catch (RuntimeException | Error closeFailure) {
                 if (terminalFailure == null) {
                     terminalFailure = closeFailure;
-                    try {
-                        closeCapturedValue(terminalValue);
-                    } catch (RuntimeException | Error valueCloseFailure) {
-                        if (valueCloseFailure != closeFailure)
-                            closeFailure.addSuppressed(valueCloseFailure);
-                    }
+                    closeCapturedValue(terminalValue);
                     terminalValue = null;
                 } else if (terminalFailure != closeFailure) {
                     terminalFailure.addSuppressed(closeFailure);
                 }
             }
+            if (admitted == null)
+                return true;
+            switch (delivery) {
+                case DRAIN -> {
+                    if (privateReply)
+                        complete();
+                    else
+                        enqueuePublicSettlement(this);
+                }
+                case ASYNC -> strand.post(this);
+                case CLOSE -> strand.settleOnClose(this);
+                case CALLER -> complete();
+            }
             return true;
+        }
+
+        private void cancelStages(int claims) {
+            if ((claims & CANCEL_ADMISSION) != 0)
+                admitted.cancelOnStrand();
+            if ((claims & CANCEL_REPLY) != 0)
+                future.cancelOnStrand();
         }
 
         @Override
         void complete() {
             try {
+                cancelStages(cancellations);
                 if (terminalFailure != null) {
-                    admitted.completeExceptionally(terminalFailure);
-                    future.completeExceptionally(terminalFailure);
+                    if (!admitted.isDone())
+                        admitted.completeExceptionally(terminalFailure);
+                    if (future != null)
+                        future.completeExceptionally(terminalFailure);
                 } else {
-                    admitted.complete(null);
+                    if (!admitted.isDone())
+                        admitted.complete(null);
                     @SuppressWarnings("unchecked")
                     T typed = (T) terminalValue;
-                    future.complete(typed);
+                    if (future != null && !future.complete(typed))
+                        closeCapturedValue(typed);
                 }
             } finally {
+                admitted.entry = null;
+                if (future != null)
+                    future.entry = null;
                 terminalValue = null;
                 terminalFailure = null;
-            }
-        }
-
-        synchronized boolean awaitingWritable() {
-            return published && !dispatched
-                && (kind != PendingKind.REQUEST || !requestAdmitted);
-        }
-
-        void rejectClosed() {
-            synchronized (this) {
-                if (retryActive) {
-                    closeRequested = true;
-                    return;
-                }
-            }
-            if (kind == PendingKind.REQUEST) {
-                reject(new ZlinkRequestException(RequestResult.TERMINATED,
-                    NativeErrno.ESHUTDOWN));
-            } else {
-                reject(new ZlinkSubmitException(SubmitResult.TERMINATED,
-                    NativeErrno.ESHUTDOWN));
+                if (future != null && !waiters.isEmpty())
+                    wakeWaiters();
             }
         }
     }

@@ -86,6 +86,22 @@ owns raw C readiness, `zlink_completion_recv()`, and record lifetime.
   [Core Polling §7](../../../core/doc/spec/core/05-polling.en.md#7-functions) decision for a destroy while `wait()`
   runs. The caller may close it after `wait()` ends.
 
+**The completion path holds no mutual-exclusion lock.** Submit, completion drain, joining a
+first result with an early record, WRITABLE resubmission, caller wait cancellation, and socket
+close are this path. Only one consumer, whichever is running the drain at that moment, changes a
+socket's completion state (lookup registrations, resubmission list, results to hand to an
+executor). Other threads (submitters, cancellers, closers) take no lock: they publish a result
+through an atomic per-request state transition, and hand over only what needs ordering through a
+lock-free multi-producer single-consumer queue. Passing the consumer role is also an atomic state
+change. The path uses no lock another thread must wait on while it is held, such as a mutex, a
+monitor (`synchronized`, `lock`), `ReentrantLock`, or a condition variable, and no standard
+concurrent data structure that takes such a lock internally. Lock contention creates a context
+switch per request and keeps the binding from following Core throughput (user decision
+2026-12-16, #25). This rule does not change the execution contract above: who advances
+completions, the blocking terminal's inline drain, and where user continuations run stay the
+same. A caller that actually stops to wait for its result (a blocking terminal's wait, an
+awaitable's wait) is not a lock, and no signal is sent when no waiter is present.
+
 High-level `PollCompletion` is a completion progress event returned after the binding takes at least one
 record from the native queue and either completes a live waiter or cleans up detached state. The queue
 can already be empty when it returns, and it does not guarantee a new public-awaitable state change. It
@@ -186,6 +202,13 @@ Raw C completion observations follow the
   `Submit(context.Context)` can receive completion while another thread or goroutine executes `wait()`.
 - Submitting an async completion-backed terminal without a `PollCompletion` owner fails immediately with typed `InvalidState`; the same submit advances after an owner is registered.
 - A blocking terminal drains inline without a poller owner or separate thread.
+
+**Lock-free completion path**
+
+- Running submitters, cancellers, closers, and the drain consumer concurrently acquires no
+  mutual-exclusion lock on the completion path (a per-language static check and race tests).
+  Regardless of the interleaving, each terminal completes exactly once and each native record is
+  closed exactly once.
 
 **Submit and completion races**
 

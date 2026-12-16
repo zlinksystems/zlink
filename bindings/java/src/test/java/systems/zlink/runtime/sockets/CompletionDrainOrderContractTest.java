@@ -39,7 +39,7 @@ class CompletionDrainOrderContractTest {
                 var completionThread = second.handle((ignored, failure) ->
                     Thread.currentThread());
                 Thread drainThread = Thread.currentThread();
-                assertEquals(2, owner.drain());
+                assertEquals(2, CompletionNativeFixture.drain(owner));
                 assertEquals(List.of("recv:21", "recv:22", "recv:NO_DATA", "submit:" + (request ? 23 : 0)), core.order);
                 assertNotSame(drainThread, completionThread.get(
                     TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS),
@@ -50,7 +50,7 @@ class CompletionDrainOrderContractTest {
                 if (request) {
                     assertFalse(waiter.isDone());
                     core.requestResult(core.submissions.getLast(), RequestResult.OK);
-                    assertEquals(1, owner.drain());
+                    assertEquals(1, CompletionNativeFixture.drain(owner));
                 }
                 waiter.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             }
@@ -62,7 +62,7 @@ class CompletionDrainOrderContractTest {
             assertTrue(abandoned.cancel(false));
             core.writable(abandonedToken, 0, 0);
             int submissionsBeforeDrain = core.submissions.size();
-            assertEquals(1, owner.drain());
+            assertEquals(1, CompletionNativeFixture.drain(owner));
             assertEquals(submissionsBeforeDrain, core.submissions.size(),
                 "a cancelled staged send must not be resubmitted");
             core.verify(6);

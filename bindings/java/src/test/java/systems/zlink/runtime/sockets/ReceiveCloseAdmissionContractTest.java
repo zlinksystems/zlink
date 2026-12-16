@@ -50,6 +50,10 @@ class ReceiveCloseAdmissionContractTest {
             thread.start();
             try {
                 assertTrue(core.streamReceiveReturned.await(5, TimeUnit.SECONDS));
+                assertTrue(packet.isEmpty());
+                assertThrows(IllegalStateException.class, packet::close);
+                assertThrows(IllegalStateException.class,
+                    () -> socket.recvPacket(packet, RecvFlags.DONT_WAIT));
                 ZlinkCloseException failure = assertThrows(ZlinkCloseException.class, socket::close);
                 assertEquals(CloseResult.BUSY, failure.getResult());
             } finally {
