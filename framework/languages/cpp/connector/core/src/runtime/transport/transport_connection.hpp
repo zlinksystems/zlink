@@ -114,6 +114,7 @@ class stream_connection_t : public std::enable_shared_from_this<stream_connectio
     virtual void async_read_packet (std::size_t max_size, packet_read_completion_t completion) = 0;
     virtual void async_write (std::vector<std::uint8_t> bytes,
                               std::function<void (boost::system::error_code)> completion) = 0;
+    virtual bool has_unreliable_datagram_path () const noexcept { return false; }
     virtual boost::system::error_code
     send_unreliable (std::uint8_t, std::uint16_t, std::uint16_t, std::span<const std::uint8_t>)
     {
