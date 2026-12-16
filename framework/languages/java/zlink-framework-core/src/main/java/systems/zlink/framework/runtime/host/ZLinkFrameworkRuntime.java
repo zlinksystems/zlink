@@ -2571,17 +2571,23 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             if (channels() != null) {
                                 channels().clearListenerRecords();
                             }
-                            if (directClose && registration.locations().handedOffStoreCalls()) {
+                            if (directClose && !Instant.now().isBefore(terminationDeadline.get())) {
+                                boolean handedOff = registration.locations().handedOffStoreCalls();
+                                var reason =
+                                        handedOff
+                                                ? InternalDrainForceReason.TEARDOWN_FAILED
+                                                : InternalDrainForceReason.DEADLINE_EXCEEDED;
                                 var terminal =
                                         new ZLinkTerminationResult(
                                                 ZLinkTerminationIntent.SHUTDOWN,
                                                 ZLinkTerminationOutcome.FORCE_STOPPED,
-                                                ZLinkTerminationReason.TEARDOWN_FAILED);
+                                                handedOff
+                                                        ? ZLinkTerminationReason.TEARDOWN_FAILED
+                                                        : ZLinkTerminationReason.DEADLINE_EXCEEDED);
                                 var completion = new CompletableFuture<ZLinkTerminationResult>();
                                 boolean ownsTerminal =
                                         activeTermination.compareAndSet(null, completion);
-                                completeForcedStop(
-                                        InternalDrainForceReason.TEARDOWN_FAILED, failure);
+                                completeForcedStop(reason, failure);
                                 if (ownsTerminal) {
                                     publishShutdownTerminal(terminal, startedNanos, failure);
                                     completion.complete(terminal);

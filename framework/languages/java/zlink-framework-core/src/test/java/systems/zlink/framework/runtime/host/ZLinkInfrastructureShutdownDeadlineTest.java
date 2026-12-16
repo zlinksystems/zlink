@@ -48,6 +48,29 @@ final class ZLinkInfrastructureShutdownDeadlineTest {
     }
 
     @Test
+    void directCloseWithExpiredBudgetAndNoStoreHandoffPublishesDeadlineExceeded() throws Exception {
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                        new DefaultZLinkFrameworkOptions(),
+                        new ZLinkJavaBackendAdapterFactory(),
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        new ZLinkFrameworkRuntimeTestAccess.Construction())) {
+            runtime.startupCompletion().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+            var closing = runtime.closeAsync(Duration.ZERO).toCompletableFuture();
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> closing.get(3, TimeUnit.SECONDS));
+            org.junit.jupiter.api.Assertions.assertInstanceOf(
+                    java.util.concurrent.TimeoutException.class, failure.getCause().getCause());
+            var terminal = runtime.status().terminationResult().orElseThrow();
+            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, terminal.outcome());
+            assertEquals(ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED, terminal.reason());
+        }
+    }
+
+    @Test
     void closeHandsOffUnresponsiveOwnerCleanupAndPreservesTeardownFailure() throws Exception {
         var store = new UnresponsiveCleanupStore();
         var options = new DefaultZLinkFrameworkOptions();
