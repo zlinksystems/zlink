@@ -84,86 +84,79 @@ fn main() {
     common::print_server_start_ready(args.msg_size);
     let stopping = Arc::new(AtomicBool::new(false));
     let control_stopping = Arc::clone(&stopping);
-    let dispatcher = std::thread::current();
     std::thread::spawn(move || {
         common::wait_for_stop_stdin();
         control_stopping.store(true, Ordering::Release);
-        dispatcher.unpark();
     });
-    let mut tasks = common::ConcurrentTasks::new(0);
+    let mut tasks = common::ConcurrentTasks::new(settings.clients);
     let poller = Poller::new().expect("poller");
-    poller
-        .add_socket(&stream, POLLIN | POLLCOMPLETION, 0)
-        .expect("poller add");
+    let mut interest = POLLIN | POLLCOMPLETION;
+    poller.add_socket(&stream, interest, 0).expect("poller add");
     let mut events = [PollEvent::default()];
     let mut drain_deadline = None;
     let mut packet = StreamPacket::empty();
     loop {
-        if stopping.load(Ordering::Acquire) && drain_deadline.is_none() {
-            drain_deadline = Some(
-                Instant::now() + Duration::from_millis(settings.send_timeout_ms.max(1) as u64),
-            );
-        }
-
-        let received_packet = match stream.recv_packet(&mut packet, RecvFlags::DONT_WAIT) {
-            Ok(true) => true,
-            Ok(false) => false,
-            Err(error) if error.code() == RecvResult::NoData => false,
-            Err(error) => panic!("stream packet receive failed: {error}"),
-        };
-        if received_packet {
-            let body = packet.body().expect("stream packet body").as_bytes();
-            if common::is_stop_token(body) {
-                stopping.store(true, Ordering::Release);
-            } else if !stopping.load(Ordering::Acquire) {
-                let routing_id = *packet.routing_id().expect("stream packet routing id");
-                let header = packet.header().expect("stream packet header").as_bytes();
-                let msg = build_packet_frame(header, body);
-                match stream.send(&routing_id).message(msg).submit() {
-                    Ok(submission) if submission.result == SubmitResult::Ok => {}
-                    Ok(submission) => {
-                        tasks.push(submission.admitted);
-                    }
-                    Err(err)
-                        if matches!(
-                            err.code(),
-                            SubmitResult::NotConnected | SubmitResult::NotFound
-                        ) => {}
-                    Err(err) => panic!("stream echo submit failed: {err}"),
-                }
-            }
-        }
-
-        let mut completed_send = false;
-        for (_, result) in tasks.poll_ready() {
-            completed_send = true;
-            match result {
-                Ok(()) => {}
-                Err(err)
-                    if matches!(
-                        err.code(),
-                        SubmitResult::NotConnected | SubmitResult::NotFound
-                    ) => {}
-                Err(err) => panic!("stream echo send failed: {err}"),
-            }
-        }
-
-        if stopping.load(Ordering::Acquire) {
-            let deadline = drain_deadline.get_or_insert_with(|| {
-                Instant::now() + Duration::from_millis(settings.send_timeout_ms.max(1) as u64)
-            });
-            if !tasks.any_pending() || Instant::now() >= *deadline {
+        let stop = stopping.load(Ordering::Acquire);
+        let wait = if stop {
+            if !tasks.any_pending() {
                 break;
             }
-            if !received_packet && !completed_send {
-                let wait = deadline.saturating_duration_since(Instant::now());
-                let wait_ms = wait.as_millis().clamp(1, i64::MAX as u128) as i64;
-                poller
-                    .wait(&mut events, wait_ms)
-                    .expect("stream drain poll");
+            let end =
+                *drain_deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(10));
+            assert!(Instant::now() < end, "stream admission drain timed out");
+            common::poll_timeout_until(end).min(100)
+        } else {
+            100
+        };
+        // Each raw connection can have only one unresolved echo.
+        let wanted = if stop || tasks.pending_count() == settings.clients {
+            POLLCOMPLETION
+        } else {
+            POLLIN | POLLCOMPLETION
+        };
+        if wanted != interest {
+            poller
+                .modify_socket(&stream, wanted)
+                .expect("stream interest");
+            interest = wanted;
+        }
+        match poller.wait(&mut events, wait) {
+            Ok(0) => continue,
+            Ok(_) => {}
+            Err(err) if err.internal_errno() == libc::EINTR => continue,
+            Err(err) => panic!("stream poll: {err}"),
+        }
+        if events[0].revents & POLLCOMPLETION != 0 {
+            tasks.poll_ready_with(|_, result: Result<(), zlink::SubmitError>| {
+                result.expect("stream echo admission");
+            });
+        }
+        if events[0].revents & POLLIN == 0 {
+            continue;
+        }
+        while tasks.pending_count() < settings.clients && !stopping.load(Ordering::Acquire) {
+            match stream.recv_packet(&mut packet, RecvFlags::DONT_WAIT) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(err) if err.code() == RecvResult::NoData => break,
+                Err(err) => panic!("stream receive: {err}"),
             }
-        } else if !received_packet && !completed_send {
-            poller.wait(&mut events, 1).expect("stream poll");
+            let route = packet.routing_id().expect("stream route");
+            assert!(!route.is_empty(), "empty stream route");
+            let body = packet.body().expect("stream body").as_bytes();
+            if common::is_stop_token(body) {
+                stopping.store(true, Ordering::Release);
+                break;
+            }
+            let header = packet.header().expect("stream header").as_bytes();
+            let submission = stream
+                .send(route)
+                .message(build_packet_frame(header, body))
+                .submit()
+                .expect("stream echo submit");
+            if submission.result == SubmitResult::Backpressured {
+                tasks.push(submission.admitted);
+            }
         }
     }
 }

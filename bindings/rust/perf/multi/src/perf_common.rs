@@ -233,6 +233,10 @@ impl<F: Future> ConcurrentTasks<F> {
         self.slots[slot].task.is_some()
     }
 
+    pub fn pending_count(&self) -> usize {
+        self.pending
+    }
+
     pub fn any_pending(&self) -> bool {
         self.pending != 0
     }
