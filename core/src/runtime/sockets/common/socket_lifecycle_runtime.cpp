@@ -60,6 +60,19 @@ thread_local zlink::socket_lifecycle_coordinator_t *
   zlink::socket_lifecycle_coordinator_t::_current_thread_public_api_sync_owner =
     NULL;
 
+#ifdef ZLINK_BUILD_TESTS
+namespace
+{
+thread_local uint64_t current_thread_sync_acquisitions = 0;
+}
+
+uint64_t
+zlink::socket_lifecycle_coordinator_t::test_current_thread_sync_acquisitions ()
+{
+    return current_thread_sync_acquisitions;
+}
+#endif
+
 bool zlink::socket_receive_runtime_t::acquire_turn ()
 {
     if (coordinator.public_api_sync_owned_by_current_thread ())
@@ -399,6 +412,9 @@ void zlink::socket_lifecycle_coordinator_t::mark_public_api_sync_owned ()
     _previous_thread_public_api_sync_owner =
       _current_thread_public_api_sync_owner;
     _current_thread_public_api_sync_owner = this;
+#ifdef ZLINK_BUILD_TESTS
+    ++current_thread_sync_acquisitions;
+#endif
 }
 
 void zlink::socket_lifecycle_coordinator_t::unmark_public_api_sync_owned ()

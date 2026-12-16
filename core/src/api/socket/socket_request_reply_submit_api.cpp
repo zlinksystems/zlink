@@ -350,16 +350,24 @@ zlink_submit_result_t finish_dontwait_request_admission_failure (
     const zlink_submit_result_t failure = finish_request_submit_failure (
       ctx_.state, ctx_.identity, ctx_.reserved_completion_id,
       ctx_.completion_id_out, normalized_errno);
-    // The pending entry is resolved under the request admission; the
-    // writable-wait registration below takes its own socket turn.
-    ctx_.send_scope->reset ();
-    if (failure == ZLINK_SUBMIT_OK || normalized_errno != EAGAIN)
+    // The pending entry is resolved under the request admission and, when
+    // the refused attempt kept it, its socket turn (lock order: sync, then
+    // the reply state mutex, as on the reply path). The writable-wait
+    // registration below reuses that turn, so a refusal takes the sync once.
+    if (failure == ZLINK_SUBMIT_OK || normalized_errno != EAGAIN) {
+        ctx_.send_scope->reset ();
         return failure;
+    }
 
-    if (ctx_.socket->register_send_writable_wait_after_failure (
-          normalized_errno, ctx_.peer_rid, ctx_.user_context,
-          ctx_.completion_id_out, ctx_.request_wait, ctx_.record_bytes)
-        != 0)
+    const int register_rc =
+      ctx_.socket->register_send_writable_wait_after_failure (
+        normalized_errno, ctx_.peer_rid, ctx_.user_context,
+        ctx_.completion_id_out, *ctx_.send_scope, ctx_.request_wait,
+        ctx_.record_bytes);
+    const int register_errno = errno;
+    ctx_.send_scope->reset ();
+    errno = register_errno;
+    if (register_rc != 0)
         return zlink::submit_result_internal::from_errno (errno);
     return ZLINK_SUBMIT_BACKPRESSURED;
 }
@@ -679,9 +687,9 @@ zlink_submit_result_t submit_request_record (
           pending_token, request_scope);
     if (submit_rc != 0) {
         const int saved_errno = errno;
-        if (request_scope)
-            request_scope->unlock_sync ();
         if (flags_ == ZLINK_SEND_FLAGS_DONTWAIT) {
+            // A refusal keeps the attempt's socket turn through cleanup and
+            // wait registration (finish_dontwait_request_admission_failure).
             request_admission_failure_ctx_t failure_ctx;
             failure_ctx.socket = handle_.socket;
             failure_ctx.peer_rid = peer_rid_;
@@ -696,6 +704,8 @@ zlink_submit_result_t submit_request_record (
             return finish_dontwait_request_admission_failure (
               failure_ctx, saved_errno);
         }
+        if (request_scope)
+            request_scope->unlock_sync ();
         return finish_request_submit_failure (
           request_state, pending_token.identity, reserved_completion_id,
           completion_id_out_, saved_errno);

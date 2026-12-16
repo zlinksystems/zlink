@@ -225,6 +225,71 @@ public sealed class StartupStoreStallTests
         }
     }
 
+    // Issue #401: the MeshNode §3.3 release wait of a Fixed RID first start
+    // is the designed Preparing state, so it is not reported as a failure.
+    [Fact]
+    public async Task MeshNodeHost_FixedRidInsideReleaseWait_StaysPreparingWithoutFailureReport()
+    {
+        var store = new GatedLocationStore(new ZLinkInMemoryProviderLocationStore());
+        await using var provider = BuildProvider(
+            store,
+            fixedRid: "stall-release-wait",
+            fencingMargin: TimeSpan.FromSeconds(10)
+        );
+        var failures = ObserveFailureReports(provider);
+        var hosted = HostedService(provider);
+        var host = provider.GetRequiredService<IZLinkFrameworkRuntime>();
+
+        try
+        {
+            await hosted.StartAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+            // Several 20 ms renewals retry the claim inside the 30 s wait.
+            await Task.Delay(TimeSpan.FromMilliseconds(200));
+
+            Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, host.Status.State);
+            Assert.Empty(failures);
+        }
+        finally
+        {
+            await hosted.StopAsync(CancellationToken.None);
+        }
+    }
+
+    // Issue #401: once the release wait has ended, a claim the Store does not
+    // confirm is a real unconfirmed publication and is reported.
+    [Fact]
+    public async Task MeshNodeHost_FixedRidUnconfirmedAfterReleaseWait_ReportsFailure()
+    {
+        var store = new GatedLocationStore(new ZLinkInMemoryProviderLocationStore())
+        {
+            DescriptorFault = DescriptorFault.Error,
+        };
+        await using var provider = BuildProvider(store, fixedRid: "stall-release-ended");
+        var failures = ObserveFailureReports(provider);
+        var hosted = HostedService(provider);
+        var host = provider.GetRequiredService<IZLinkFrameworkRuntime>();
+
+        try
+        {
+            await hosted.StartAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+            using var hang = new CancellationTokenSource(TestTimeouts.Hang);
+            while (failures.IsEmpty)
+                await Task.Delay(TimeSpan.FromMilliseconds(10), hang.Token);
+
+            Assert.Equal(ZLinkFrameworkRuntimeState.Preparing, host.Status.State);
+            Assert.All(
+                failures,
+                static failure =>
+                    Assert.IsType<ZLinkDescriptorPublicationUnconfirmedException>(failure)
+            );
+        }
+        finally
+        {
+            store.DescriptorFault = DescriptorFault.None;
+            await hosted.StopAsync(CancellationToken.None);
+        }
+    }
+
     // A definitive rejection by another live owner of the same RID is a
     // startup error, not an unconfirmed publication.
     [Fact]
@@ -269,7 +334,8 @@ public sealed class StartupStoreStallTests
     private static ServiceProvider BuildProvider(
         GatedLocationStore store,
         bool instanceSpots = false,
-        string? fixedRid = null
+        string? fixedRid = null,
+        TimeSpan? fencingMargin = null
     )
     {
         var services = new ServiceCollection();
@@ -283,9 +349,9 @@ public sealed class StartupStoreStallTests
             // answer into a timeout; a held Store still outlasts it.
             locations.OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(1);
             locations.OwnerLeaseTtl = TimeSpan.FromSeconds(30);
-            locations.OwnerLeaseFencingMargin = fixedRid is null
-                ? TimeSpan.FromSeconds(5)
-                : TimeSpan.FromTicks(1);
+            locations.OwnerLeaseFencingMargin =
+                fencingMargin
+                ?? (fixedRid is null ? TimeSpan.FromSeconds(5) : TimeSpan.FromTicks(1));
             var mesh = options.AddRouteMesh(MeshName).Listen("tcp://127.0.0.1:0");
             mesh = fixedRid is null
                 ? mesh.SetRoutingIdPrefix("stall")
@@ -298,6 +364,17 @@ public sealed class StartupStoreStallTests
                 );
         });
         return services.BuildServiceProvider();
+    }
+
+    // The failure reports an application observes on the runtime error sink.
+    private static System.Collections.Concurrent.ConcurrentQueue<Exception> ObserveFailureReports(
+        IServiceProvider provider
+    )
+    {
+        var failures = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        runtime.PrepareErrorSink().UnhandledCallbackException += failures.Enqueue;
+        return failures;
     }
 
     private static IHostedService HostedService(IServiceProvider provider) =>

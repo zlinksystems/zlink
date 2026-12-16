@@ -122,31 +122,31 @@ node_transport_t resolve_node_transport (const std::shared_ptr<channel_runtime_s
     return found == index->nodes.end () ? node_transport_t{} : found->second.transport;
 }
 
-template <typename TClientServerTransports, typename TRouteMeshTransports>
-auto resolve_route_client_channel_transport (
-  const std::shared_ptr<channel_runtime_state_t> &state,
-  const std::string &channel_name,
-  const TClientServerTransports &client_server_transports,
-  const TRouteMeshTransports &route_mesh_transports)
+// `select` picks the ClientServer map and the RouteMesh map of one operation kind from the
+// published channel transport index. Reading the snapshot keeps every route send and request
+// off the state lane (server spec 01-submit-and-completion §2: no lock shared between calls).
+template <typename TSelectTransports>
+auto resolve_route_client_channel_transport (const std::shared_ptr<channel_runtime_state_t> &state,
+                                             const std::string &channel_name,
+                                             TSelectTransports select)
 {
+    const auto index =
+      std::atomic_load_explicit (&state->channel_transports, std::memory_order_acquire);
+    const auto &[client_server_transports, route_mesh_transports] = select (*index);
     using route_client_channel_transport_t =
-      std::variant<typename TClientServerTransports::mapped_type,
-                   typename TRouteMeshTransports::mapped_type>;
-    return state->lane
-      .run_checked ([&] () -> std::optional<route_client_channel_transport_t> {
-          const auto client_server_transport = client_server_transports.find (channel_name);
-          if (client_server_transport != client_server_transports.end ()) {
-              return route_client_channel_transport_t (std::in_place_index<0>,
-                                                       client_server_transport->second);
-          }
-          const auto route_mesh_transport = route_mesh_transports.find (channel_name);
-          if (route_mesh_transport != route_mesh_transports.end ()) {
-              return route_client_channel_transport_t (std::in_place_index<1>,
-                                                       route_mesh_transport->second);
-          }
-          return std::nullopt;
-      })
-      .get ();
+      std::variant<typename std::decay_t<decltype (client_server_transports)>::mapped_type,
+                   typename std::decay_t<decltype (route_mesh_transports)>::mapped_type>;
+    const auto client_server_transport = client_server_transports.find (channel_name);
+    if (client_server_transport != client_server_transports.end ()) {
+        return std::optional<route_client_channel_transport_t> (route_client_channel_transport_t (
+          std::in_place_index<0>, client_server_transport->second));
+    }
+    const auto route_mesh_transport = route_mesh_transports.find (channel_name);
+    if (route_mesh_transport != route_mesh_transports.end ()) {
+        return std::optional<route_client_channel_transport_t> (
+          route_client_channel_transport_t (std::in_place_index<1>, route_mesh_transport->second));
+    }
+    return std::optional<route_client_channel_transport_t> ();
 }
 
 std::optional<channel_runtime_state_t::spot_mesh_request_t>
@@ -787,18 +787,22 @@ void channel_runtime_t::bind_mesh_channel_transport (
 {
     _state->lane
       .run_checked ([&] {
-          if (_state->client_server_senders.contains (channel_name)) {
-              throw framework_exception_t (
-                framework_error_kind_t::protocol_error,
-                "ChannelName is registered by both RouteMesh and ClientServer: " + channel_name);
-          }
-          if (_state->mesh_channel_senders.contains (channel_name)) {
-              throw framework_exception_t (
-                framework_error_kind_t::protocol_error,
-                "RouteMesh ChannelName is registered by more than one MeshNode: " + channel_name);
-          }
-          _state->mesh_channel_senders.emplace (channel_name, std::move (send));
-          _state->mesh_channel_requesters.emplace (std::move (channel_name), std::move (request));
+          _state->publish_channel_transports ([&] (auto &index) {
+              if (index.client_server_senders.contains (channel_name)) {
+                  throw framework_exception_t (
+                    framework_error_kind_t::protocol_error,
+                    "ChannelName is registered by both RouteMesh and ClientServer: "
+                      + channel_name);
+              }
+              if (index.mesh_channel_senders.contains (channel_name)) {
+                  throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                               "RouteMesh ChannelName is registered by more than "
+                                               "one MeshNode: "
+                                                 + channel_name);
+              }
+              index.mesh_channel_senders.emplace (channel_name, std::move (send));
+              index.mesh_channel_requesters.emplace (std::move (channel_name), std::move (request));
+          });
       })
       .get ();
 }
@@ -810,18 +814,22 @@ void channel_runtime_t::bind_client_server_transport (
 {
     _state->lane
       .run_checked ([&] {
-          if (_state->mesh_channel_senders.contains (channel_name)) {
-              throw framework_exception_t (
-                framework_error_kind_t::protocol_error,
-                "ChannelName is registered by both ClientServer and RouteMesh: " + channel_name);
-          }
-          if (_state->client_server_senders.contains (channel_name)) {
-              throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                           "ClientServer ChannelName is registered more than once: "
-                                             + channel_name);
-          }
-          _state->client_server_senders.emplace (channel_name, std::move (send));
-          _state->client_server_requesters.emplace (std::move (channel_name), std::move (request));
+          _state->publish_channel_transports ([&] (auto &index) {
+              if (index.mesh_channel_senders.contains (channel_name)) {
+                  throw framework_exception_t (
+                    framework_error_kind_t::protocol_error,
+                    "ChannelName is registered by both ClientServer and RouteMesh: "
+                      + channel_name);
+              }
+              if (index.client_server_senders.contains (channel_name)) {
+                  throw framework_exception_t (
+                    framework_error_kind_t::protocol_error,
+                    "ClientServer ChannelName is registered more than once: " + channel_name);
+              }
+              index.client_server_senders.emplace (channel_name, std::move (send));
+              index.client_server_requesters.emplace (std::move (channel_name),
+                                                      std::move (request));
+          });
       })
       .get ();
 }
@@ -830,8 +838,10 @@ void channel_runtime_t::unbind_client_server_transport (const std::string &chann
 {
     _state->lane
       .run_checked ([&] {
-          _state->client_server_senders.erase (channel_name);
-          _state->client_server_requesters.erase (channel_name);
+          _state->publish_channel_transports ([&] (auto &index) {
+              index.client_server_senders.erase (channel_name);
+              index.client_server_requesters.erase (channel_name);
+          });
       })
       .get ();
 }
@@ -1092,8 +1102,9 @@ route_client_t::submit_channel_send_erased (std::shared_ptr<detail::route_client
                                      "route client is not configured");
     }
     const auto channel_transport = detail::resolve_route_client_channel_transport (
-      state->runtime, channel_name, state->runtime->client_server_senders,
-      state->runtime->mesh_channel_senders);
+      state->runtime, channel_name, [] (const auto &index) {
+          return std::tie (index.client_server_senders, index.mesh_channel_senders);
+      });
     if (!channel_transport) {
         throw framework_exception_t (framework_error_kind_t::not_found,
                                      "ChannelName '" + channel_name + "' is not registered");
@@ -1516,8 +1527,9 @@ try {
                                                     "route client is not configured");
     }
     auto channel_transport = detail::resolve_route_client_channel_transport (
-      state->runtime, channel_name, state->runtime->client_server_requesters,
-      state->runtime->mesh_channel_requesters);
+      state->runtime, channel_name, [] (const auto &index) {
+          return std::tie (index.client_server_requesters, index.mesh_channel_requesters);
+      });
     if (!channel_transport) {
         return result_t<zlink::message_t>::failure (framework_error_kind_t::not_found,
                                                     "ChannelName '" + channel_name

@@ -669,6 +669,9 @@ zlink::socket_base_t::try_request_admission_submit_fast (
   std::optional<socket_public_send_scope_t> &send_scope_)
 {
     zlink_assert (send_scope_ && send_scope_->acquired ());
+    // Every result but admitted keeps the scope with its socket turn: a
+    // DONTWAIT refusal resolves and registers its wait in this same turn, and
+    // a blocking request releases the whole scope before selecting.
     socket_public_send_scope_t &fast_scope = *send_scope_;
     if (options.type == ZLINK_CORE_SOCKET_DEALER
         && !target_rid_or_null_) {
@@ -676,10 +679,8 @@ zlink::socket_base_t::try_request_admission_submit_fast (
             return request_admission_fast_failed;
 
         pipe_t *selected = NULL;
-        if (xselect_routed_submit_pipe (&selected, true) != 0 || !selected) {
-            fast_scope.unlock_sync ();
+        if (xselect_routed_submit_pipe (&selected, true) != 0 || !selected)
             return request_admission_fast_select_required;
-        }
         const int rc = try_admit_send_parts_scoped (
           parts_, part_count_, empty_routed_send_target, false, fast_scope,
           NULL, true, admission_observer_, admission_observer_userdata_,
@@ -712,7 +713,6 @@ zlink::socket_base_t::try_request_admission_submit_fast (
         const bool target_selected =
           selection_out_->logical_endpoint
           && !selection_out_->logical_endpoint->empty ();
-        fast_scope.unlock_sync ();
         return target_selected ? request_admission_fast_target_selected
                                : request_admission_fast_select_required;
     }
@@ -738,7 +738,6 @@ zlink::socket_base_t::try_request_admission_submit_fast (
             return request_admission_fast_failed;
         }
         selection_out_->resolved.peer_rid = *target_rid_or_null_;
-        fast_scope.unlock_sync ();
         return request_admission_fast_target_selected;
     }
 

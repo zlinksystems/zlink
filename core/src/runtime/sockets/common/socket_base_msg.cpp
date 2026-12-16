@@ -140,8 +140,15 @@ int zlink::socket_base_t::send (msg_t *msg_, int flags_)
 }
 
 int zlink::socket_base_t::send_complete_record (
-  msg_t *msg_, int flags_, bool manage_public_send_recovery_)
+  msg_t *msg_, int flags_, bool manage_public_send_recovery_,
+  std::optional<socket_public_send_scope_t> *hold_scope_)
 {
+    if (hold_scope_)
+        return begin_complete_send_scope (hold_scope_)
+                 ? send_scoped (msg_, flags_, **hold_scope_, NULL, false, NULL,
+                                NULL, manage_public_send_recovery_)
+                 : -1;
+
     socket_public_send_scope_t send_scope (
       lifecycle_coordinator (), true,
       socket_send_admission_complete);
@@ -180,8 +187,16 @@ int zlink::socket_base_t::send_routed (const zlink_routing_id_t *target_rid_,
 
 int zlink::socket_base_t::send_routed_complete_record (
   const zlink_routing_id_t *target_rid_, msg_t *msg_, int flags_,
-  bool manage_public_send_recovery_)
+  bool manage_public_send_recovery_,
+  std::optional<socket_public_send_scope_t> *hold_scope_)
 {
+    if (hold_scope_)
+        return begin_complete_send_scope (hold_scope_)
+                 ? send_routed_scoped (target_rid_, msg_, flags_,
+                                       **hold_scope_,
+                                       manage_public_send_recovery_)
+                 : -1;
+
     socket_public_send_scope_t send_scope (
       lifecycle_coordinator (), true, socket_send_admission_complete);
     if (!send_scope.acquired ())

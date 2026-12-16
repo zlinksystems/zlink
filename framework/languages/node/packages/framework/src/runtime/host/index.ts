@@ -1988,7 +1988,9 @@ export class ZLinkFrameworkRuntimeHost
   // Location runtime §5: a startup publication the Store does not confirm (a
   // provider error, or no answer within the renew timeout) leaves the host in
   // Preparing. The owner lease renewal handler retries publication while the
-  // host stays Preparing; only a settled rejection fails startup.
+  // host stays Preparing; only a settled rejection fails startup. A fixed RID
+  // claim inside its MeshNode §3.3 release wait is the normal first start and
+  // restart, so only an unconfirmed publication is reported as a task failure.
   private async publishOrStayPreparing(
     runtime: ZLinkLocationRuntime | undefined,
     publish: (signal: AbortSignal | undefined) => Promise<void>
@@ -1998,12 +2000,9 @@ export class ZLinkFrameworkRuntimeHost
       await publish(signal);
       return true;
     } catch (error) {
-      if (
-        runtime === undefined ||
-        (!(error instanceof ZLinkDescriptorPublicationUnconfirmedError) &&
-          !(error instanceof ZLinkOwnerLeaseReleaseDelayPendingError))
-      )
-        throw error;
+      if (runtime === undefined) throw error;
+      if (error instanceof ZLinkOwnerLeaseReleaseDelayPendingError) return false;
+      if (!(error instanceof ZLinkDescriptorPublicationUnconfirmedError)) throw error;
       this.runtimeOrPreStartErrorSink.reportRuntimeTaskException(
         'startup descriptor publication',
         error
