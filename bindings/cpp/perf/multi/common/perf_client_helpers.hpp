@@ -21,7 +21,7 @@ namespace multi
 class echo_reply_drain_t
 {
   public:
-    explicit echo_reply_drain_t (size_t sockets = 0) : _pending (sockets) {}
+    explicit echo_reply_drain_t (size_t sockets) : _pending (sockets) {}
 
     // Admission can precede delivery of the sender continuation.
     void submitted (size_t slot) { ++_pending[slot]; }
@@ -39,6 +39,30 @@ class echo_reply_drain_t
     bool empty () const
     {
         return std::all_of (_pending.begin (), _pending.end (), [] (size_t n) { return n == 0; });
+    }
+
+    // The diagnostic uses receipt time. The latency sample uses send time
+    // and can therefore arrive during drain.
+    bool record_echo (size_t slot, const perf_metric::header_t &header,
+                      std::chrono::steady_clock::time_point deadline,
+                      const perf_multi_measurement::schedule_t *schedule, int duration,
+                      unsigned long long &received, bench_latency_sampler_t &latency)
+    {
+        if (!finished (slot))
+            return false;
+        const auto now = perf_metric::now_ns ();
+        if (!schedule) {
+            if (now < std::chrono::duration_cast<std::chrono::nanoseconds> (
+                        deadline.time_since_epoch ()).count ())
+                ++received;
+            return true;
+        }
+        if (perf_multi_measurement::latency_sample (now, schedule->epoch_ns, duration))
+            ++received;
+        if (header.sent_ts_ns > 0 && header.sent_ts_ns <= now
+            && perf_multi_measurement::latency_sample (header.sent_ts_ns, schedule->epoch_ns, duration))
+            latency.add (static_cast<double> (now - header.sent_ts_ns) * 0.5);
+        return true;
     }
 
     void begin_dispatch () { _receive_burst.reset (); }

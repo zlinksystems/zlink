@@ -128,10 +128,6 @@ class router_router_client_bench_t
             debug_log ("run_phase(active) failed errno=" + std::to_string (errno));
             ok = false;
         }
-        if (ok && _result.active_count == 0) {
-            debug_log ("active_count stayed zero");
-            ok = false;
-        }
 
         unsigned long long paced_received = 0;
         if (ok) {
@@ -282,14 +278,9 @@ class router_router_client_bench_t
                 else if (admitted_ns < deadline_ns)
                     ++count;
             }
-            catch (const zlink::submit_error_t &err) {
-                if (!replies.finished (slot))
-                    co_return false;
-                if (err.result () != zlink::submit_result_t::not_connected
-                    && err.result () != zlink::submit_result_t::not_found
-                    && err.internal_errno () != EINTR)
-                    co_return false;
-                blocked = true;
+            catch (const zlink::submit_error_t &) {
+                replies.finished (slot);
+                co_return false;
             }
             if (blocked || burst.complete ()) {
                 burst.reset ();
@@ -380,7 +371,7 @@ class router_router_client_bench_t
                                                   replies, i, phase, deadline, active_sends,
                                                   schedule));
 
-            const auto dispatch_ready = [this, phase, deadline, lat_out, &latency, &count, &replies,
+            const auto dispatch_ready = [this, phase, deadline, &latency, &count, &replies,
                                          schedule, &coordinator] (const zlink::poll_event_t *events_,
                                                     size_t ready_count) {
                 replies.begin_dispatch ();
@@ -413,30 +404,11 @@ class router_router_client_bench_t
                                            + std::to_string (recv_rc));
                                 continue;
                             }
-                            if (perf_metric::is_expected (header, _run_id, phase, _msg_size)) {
-                                if (!replies.finished (slot_index))
-                                    return false;
-                                if (schedule && !perf_multi_measurement::latency_sample (
-                                      header.sent_ts_ns, schedule->epoch_ns, _settings.latency_duration_seconds))
-                                    continue;
-                                if (phase == perf_metric::phase_active
-                                    && std::chrono::steady_clock::now () >= deadline)
-                                    continue;
-                                ++count;
-                                if (lat_out && phase == perf_metric::phase_latency) {
-                                    const int64_t now_ns = perf_metric::now_ns ();
-                                    if (header.sent_ts_ns > 0
-                                        && now_ns >= header.sent_ts_ns) {
-                                        const double latency_ns =
-                                          static_cast<double> (
-                                            now_ns - header.sent_ts_ns)
-                                          * 0.5;
-                                        latency.add (latency_ns);
-                                    }
-                                }
-                            } else {
-                                debug_log ("active header mismatch");
-                            }
+                            if (perf_metric::is_expected (header, _run_id, phase, _msg_size)
+                                && !replies.record_echo (slot_index, header, deadline, schedule,
+                                                         _settings.latency_duration_seconds,
+                                                         count, latency))
+                                return false;
                         }
                     }
                 }
@@ -451,8 +423,7 @@ class router_router_client_bench_t
                     co_return false;
             }
 
-            if (count == 0
-                || (lat_out && phase == perf_metric::phase_latency && latency.count () == 0))
+            if (schedule ? latency.count () == 0 : (count == 0 || active_sends == 0))
                 co_return false;
 
             if (count_out)

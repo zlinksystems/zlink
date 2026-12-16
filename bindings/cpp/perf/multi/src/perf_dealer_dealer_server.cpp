@@ -154,8 +154,9 @@ bool perf_dealer_dealer_server (const std::string &lib_name,
                       header, phase_, msg_size, now, sample_start, deadline, count_))
                     continue;
                 if (paced) {
-                    latency.add (
-                      perf_metric::elapsed_latency_ns (perf_metric::now_ns (), header.sent_ts_ns));
+                    const auto sample_at = perf_metric::now_ns ();
+                    if (header.sent_ts_ns > 0 && header.sent_ts_ns <= sample_at)
+                        latency.add (static_cast<double> (sample_at - header.sent_ts_ns));
                 } else if (!auto_hwm_detail_emitted) {
                     perf::multi::emit_auto_hwm_detail (server, "server", "server", transport,
                                                        msg_size, "dealer");

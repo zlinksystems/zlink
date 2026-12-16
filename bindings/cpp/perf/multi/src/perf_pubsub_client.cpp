@@ -395,13 +395,14 @@ class pubsub_client_bench_t
                     ++paced_received[slot];
                     if (epoch == 0 && header.sent_ts_ns > 0)
                         epoch = static_cast<uint64_t> (header.sent_ts_ns);
-                    reference.add (
-                      perf_metric::elapsed_latency_ns (perf_metric::now_ns (), header.sent_ts_ns));
-                    if (catch_up_at != 0 && header.phase == perf_metric::phase_latency
-                        && header.sent_ts_ns > 0) {
+                    const auto sample_at = perf_metric::now_ns ();
+                    if (header.sent_ts_ns <= 0 || header.sent_ts_ns > sample_at)
+                        continue;
+                    const auto sample = static_cast<double> (sample_at - header.sent_ts_ns);
+                    reference.add (sample);
+                    if (catch_up_at != 0 && header.phase == perf_metric::phase_latency) {
                         ++latency_received[slot];
-                        latency.add (perf_metric::elapsed_latency_ns (perf_metric::now_ns (),
-                                                                      header.sent_ts_ns));
+                        latency.add (sample);
                     }
                 }
             }

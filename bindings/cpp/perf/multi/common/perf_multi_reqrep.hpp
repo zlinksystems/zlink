@@ -265,7 +265,7 @@ template <typename SocketT> class client_bench_t
           _completion->completed.load (std::memory_order_acquire);
         if (_completion->fatal.load (std::memory_order_acquire)
             || _completion->outstanding.load (std::memory_order_acquire) != 0
-            || completed == 0)
+            || completed == 0 || _completion->active_sends == 0)
             return false;
         const unsigned long long active_completed = completed;
         const uint64_t epoch = static_cast<uint64_t> (perf_metric::now_ns ());
@@ -499,6 +499,9 @@ template <typename SocketT> class client_bench_t
             && perf_metric::is_expected (header, completion_->run_id, phase,
                                          completion_->msg_size)) {
             const uint64_t completion_ns = static_cast<uint64_t> (perf_metric::now_ns ());
+            if (sample_start != 0 && completion_ns >= sample_start
+                && completion_ns < completion_->deadline_ns.load (std::memory_order_acquire))
+                completion_->completed.fetch_add (1, std::memory_order_relaxed);
             const bool in_window =
               phase == perf_metric::phase_active
                 ? completion_ns < completion_->deadline_ns.load (std::memory_order_acquire)
@@ -510,8 +513,9 @@ template <typename SocketT> class client_bench_t
                 if (phase == perf_metric::phase_latency) {
                     completion_->latency.add (
                       perf_metric::elapsed_latency_ns (completion_ns, header.sent_ts_ns) * 0.5);
+                } else {
+                    completion_->completed.fetch_add (1, std::memory_order_relaxed);
                 }
-                completion_->completed.fetch_add (1, std::memory_order_relaxed);
             }
         }
     }

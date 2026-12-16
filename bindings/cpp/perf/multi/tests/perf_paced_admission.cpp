@@ -66,8 +66,8 @@ perf::async_task_t<bool> send_until_blocked (perf::application_ready_queue_t &qu
             continue;
         }
         auto message = zlink::message_t::from (std::string ("blocked payload"));
-        auto submission = sender_.send ().message (message).async ();
         const auto due = schedule_.next_ns ();
+        auto submission = sender_.send ().message (message).async ();
         if (submission.result == ZLINK_SUBMIT_BACKPRESSURED) {
             if (schedule_.next_ns () != due || !schedule_.due (now_ns ()))
                 co_return false;

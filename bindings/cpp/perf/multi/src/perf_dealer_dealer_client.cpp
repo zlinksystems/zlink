@@ -289,9 +289,7 @@ class dealer_dealer_client_bench_t
                     co_await ready_queue.schedule ();
                 }
             }
-            catch (const zlink::submit_error_t &err) {
-                if (err.internal_errno () == EINTR)
-                    continue;
+            catch (const zlink::submit_error_t &) {
                 co_return false;
             }
         }
