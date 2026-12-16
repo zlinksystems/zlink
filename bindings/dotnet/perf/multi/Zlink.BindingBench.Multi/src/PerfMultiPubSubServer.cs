@@ -64,6 +64,7 @@ internal static class PerfMultiPubSubServer
             return 2;
         }
 
+        using var idleTimer = Zlink.CreateTimer();
         var schedule = new MultiPacedSchedule(
             MultiTargetRate(activeReceived, durationSeconds));
         ulong catchupDeadlineNs = schedule.EpochNs
@@ -88,7 +89,12 @@ internal static class PerfMultiPubSubServer
             {
                 int waitMs = schedule.WaitMilliseconds(nowNs, endNs);
                 if (waitMs > 0)
-                    schedule.Sleep(waitMs);
+                {
+                    long waitStart = Stopwatch.GetTimestamp();
+                    idleTimer.Start(TimeSpan.FromMilliseconds(waitMs), 1);
+                    _ = idleTimer.Recv();
+                    schedule.RecordPollWait(waitMs, waitStart);
+                }
                 continue;
             }
             StampMetricHeader(payload, runId,

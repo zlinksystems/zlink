@@ -105,7 +105,7 @@ internal static partial class PerfRunner
         private readonly long _epochTicks;
         private long _acceptedCount;
         private long _late1To2, _late2To5, _late5To15, _lateOver15;
-        private WaitStats _sleepWaits, _pollWaits;
+        private WaitStats _pollWaits;
 
         internal long AcceptedCount => Volatile.Read(ref _acceptedCount);
         internal long LateCount => _late1To2 + _late2To5 + _late5To15 + _lateOver15;
@@ -166,20 +166,12 @@ internal static partial class PerfRunner
                 Interlocked.Increment(ref _late1To2);
         }
 
-        internal void Sleep(int requestedMs)
-        {
-            long start = Stopwatch.GetTimestamp();
-            Thread.Sleep(requestedMs);
-            _sleepWaits.Record(requestedMs, Stopwatch.GetTimestamp() - start);
-        }
-
         internal void RecordPollWait(int requestedMs, long startTicks)
             => _pollWaits.Record(requestedMs, Stopwatch.GetTimestamp() - startTicks);
 
         internal void PrintTimingDiag(string pattern, int msgSize)
         {
             WriteStdoutLine(FormattableString.Invariant($"PACED_DIAG,{pattern},{msgSize},late_1_to_2ms,{_late1To2},late_2_to_5ms,{_late2To5},late_5_to_15ms,{_late5To15},late_gt_15ms,{_lateOver15}"));
-            _sleepWaits.Print(pattern, msgSize, "sleep");
             _pollWaits.Print(pattern, msgSize, "poll");
         }
 
