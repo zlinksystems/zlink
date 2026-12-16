@@ -347,7 +347,7 @@ async function main() {
             pattern: patternName,
             transport,
             msgSize,
-            clients: resolveTransportClients(patternName, transport, clients)
+            clients: resolveTransportClients(patternName, transport, clients, clientSource)
           };
           try {
             const { lines, metrics: activeMetrics } =

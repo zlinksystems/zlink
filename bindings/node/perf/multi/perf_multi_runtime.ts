@@ -14,7 +14,7 @@ const {
 const POLLIN = 1;
 const POLLCOMPLETION = zlink.PollEventFlag.PollCompletion;
 const { emitMultiSocketHwmDetail } = require('./perf_multi_auto_hwm');
-const { resolveMultiMonitorHwm } = require('./perf_multi_common');
+const { resolveMultiMonitorHwm, resolveMultiIoThreads } = require('./perf_multi_common');
 // Buffer inputs are copied into a zlink_msg_t during the public native call.
 // A zero-length tail therefore has no mutable payload ownership to transfer
 // and can be shared by every prebuilt measurement record in this process.
@@ -155,34 +155,6 @@ function applySocketPolicy(
       socket.options.noDrop = Boolean(options.noDrop);
     }
   }
-}
-
-function resolveMultiIoThreads(role, pattern) {
-  const normalizedRole = String(role || '').trim().toLowerCase();
-  const roleKey = normalizedRole === 'server' ? 'SERVER' : 'CLIENT';
-  const isStream = pattern === 'STREAM';
-  const envNames = isStream
-    ? [`PERF_MULTI_STREAM_${roleKey}_IO_THREADS`, `PERF_MULTI_${roleKey}_IO_THREADS`]
-    : [`PERF_MULTI_${roleKey}_IO_THREADS`];
-
-  for (const name of envNames) {
-    const value = integerEnv(name, NaN);
-    if (Number.isFinite(value) && value >= 0) {
-      return value;
-    }
-  }
-
-  const shared = integerEnv('PERF_IO_THREADS', NaN);
-  if (Number.isFinite(shared) && shared >= 0) {
-    return shared;
-  }
-
-  const fallback = integerEnv('PERF_MULTI_DEFAULT_IO_THREADS', integerEnv('PERF_DEFAULT_IO_THREADS', NaN));
-  if (Number.isFinite(fallback) && fallback >= 0) {
-    return fallback;
-  }
-
-  return 4;
 }
 
 function applyContextPolicy(ctx, role, pattern) {

@@ -81,6 +81,17 @@ function resolveMultiMonitorHwm(environment = process.env, explicit = undefined)
   return value;
 }
 
+function resolveMultiIoThreads(role, pattern, env = process.env) {
+  const key = role.toUpperCase();
+  const roleValue = env[`PERF_MULTI_${key}_IO_THREADS`] || env[`PERF_${key}_IO_THREADS`];
+  const streamValue = pattern === 'STREAM'
+    && (env[`PERF_MULTI_STREAM_${key}_IO_THREADS`] || env[`PERF_STREAM_${key}_IO_THREADS`]);
+  const fallback = pattern === 'STREAM' ? 4
+    : Number(env.PERF_MULTI_DEFAULT_IO_THREADS || env.PERF_DEFAULT_IO_THREADS) || 4;
+  const value = Number(roleValue || streamValue || env.PERF_IO_THREADS || fallback);
+  return Math.max(1, Number.isSafeInteger(value) ? value : fallback);
+}
+
 function resolveMultiStreamClientCount(
   clientCount,
   transport,
@@ -107,5 +118,6 @@ module.exports = {
   reservePort,
   resolveMultiConnectConcurrency,
   resolveMultiMonitorHwm,
+  resolveMultiIoThreads,
   resolveMultiStreamClientCount
 };

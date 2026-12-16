@@ -654,3 +654,30 @@ test('REQREP retains a rejected reply until POLLOUT and rotates it on repeated p
   assert.deepEqual(attempts, [1, 3, 1, 2, 1]);
   assert.deepEqual(interests, [[1, 2], [1]]);
 });
+
+test('STREAM uses the raw completion budget and resolves role before stream and shared IO', () => {
+  const { buildClientSpawn } = require('../../../dist-tools/perf/multi/perf_multi_orchestrator');
+  const previous = process.env.PERF_STREAM_CLIENT_BINARY;
+  process.env.PERF_STREAM_CLIENT_BINARY = 'perf_stream_client';
+  try {
+    const args = { pattern: 'STREAM', transport: 'tcp', clients: 4, msgSize: 64, duration: 1,
+      serverShutdownTimeoutMs: 9000, ioThreads: 2,
+      extraEnv: { PERF_MULTI_STREAM_CLIENT_IO_THREADS: '3', PERF_MULTI_CLIENT_IO_THREADS: '5',
+        PERF_MULTI_STREAM_COMPLETION_WAIT_MS: '', PERF_STREAM_COMPLETION_WAIT_MS: '' } };
+    const option = key => {
+      const argv = buildClientSpawn(null, ['--endpoint', 'tcp://test'], args).args;
+      assert.ok(argv.includes(key));
+      return argv[argv.indexOf(key) + 1];
+    };
+    assert.equal(option('--completion-wait-ms'), '500');
+    assert.equal(option('--io-threads'), '5');
+    args.extraEnv.PERF_MULTI_CLIENT_IO_THREADS = '';
+    args.extraEnv.PERF_CLIENT_IO_THREADS = '';
+    assert.equal(option('--io-threads'), '3');
+    args.extraEnv.PERF_MULTI_STREAM_COMPLETION_WAIT_MS = '123';
+    assert.equal(option('--completion-wait-ms'), '123');
+  } finally {
+    if (previous === undefined) delete process.env.PERF_STREAM_CLIENT_BINARY;
+    else process.env.PERF_STREAM_CLIENT_BINARY = previous;
+  }
+});
