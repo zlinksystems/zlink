@@ -10,7 +10,6 @@
 #include <stdexcept>
 #include <limits>
 #include <string_view>
-#include <thread>
 
 namespace perf::single
 {
@@ -215,14 +214,6 @@ void setup_connected_pair (zlink::socket_t &binder, zlink::socket_t &connector,
     wait_ready (connect_monitor, connector_is_router ? &connector : nullptr);
 }
 
-zlink::routing_id_t configure_router (zlink::router_socket_t &socket, const char *id)
-{
-    const auto rid = zlink::routing_id_t::from (std::string (id));
-    socket.set_routing_id (rid);
-    socket.options ().mandatory (true);
-    return rid;
-}
-
 bool pubsub_no_drop ()
 {
     return env_number ("PERF_SINGLE_PUBSUB_XPUB_NODROP", 1) != 0;
@@ -230,7 +221,7 @@ bool pubsub_no_drop ()
 
 void settle_pubsub ()
 {
-    std::this_thread::sleep_for (std::chrono::milliseconds (
+    zlink::poll (nullptr, 0, std::chrono::milliseconds (
       env_number ("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", 1000)));
 }
 

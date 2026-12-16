@@ -112,6 +112,7 @@ bool run_reqrep (measurement_t &measurement, const char *pattern, const std::str
             receive_batch_message (request, receive, measurement, replier, timeout, i == 0);
             require (request.reply_token ().has_value (), "REQREP message has no reply token");
 
+            require (request.routing_id () == sender_id, "invalid ROUTER request source");
             auto &parts = request.parts ();
             auto reply = request.reply ().message (parts.front ());
             for (size_t part = 1; part < parts.size (); ++part)

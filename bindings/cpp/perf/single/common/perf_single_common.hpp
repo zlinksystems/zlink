@@ -83,7 +83,6 @@ class measurement_t
 void setup_connected_pair (zlink::socket_t &binder, zlink::socket_t &connector,
                            const std::string &transport, const char *id,
                            bool binder_is_router = false, bool connector_is_router = false);
-zlink::routing_id_t configure_router (zlink::router_socket_t &socket, const char *id);
 void settle_pubsub ();
 bool pubsub_no_drop ();
 std::chrono::milliseconds single_send_timeout ();
@@ -129,7 +128,8 @@ int64_t receive_batch_message (Envelope &message, Receive &receive,
 template <typename Envelope, typename Socket, typename Send, typename Receive>
 bool run_one_way (measurement_t &measurement, const char *pattern,
                   const std::string &transport, const std::string &lib,
-                  Socket &receiver, Send send, Receive receive)
+                  Socket &receiver, Send send, Receive receive,
+                  const zlink::routing_id_t *peer = nullptr)
 {
     Envelope message;
     const auto timeout = batch_receive_timeout (std::is_same_v<Envelope, zlink::topic_message_t>);
@@ -139,6 +139,15 @@ bool run_one_way (measurement_t &measurement, const char *pattern,
         for (size_t i = 0; i < measurement.batch_size; ++i) {
             const auto received_at =
               receive_batch_message (message, receive, measurement, receiver, timeout, i == 0);
+            if constexpr (std::is_same_v<Envelope, zlink::topic_message_t>) {
+                require (!message.routing_id () && message.topic () == "bench",
+                         "invalid PUBSUB receive metadata");
+            } else if constexpr (std::is_same_v<Socket, zlink::router_socket_t>) {
+                require (peer && message.routing_id () == *peer && !message.reply_token (),
+                         "invalid one-way ROUTER receive metadata");
+            } else {
+                require (!message.routing_id (), "unexpected raw receive routing identity");
+            }
             measurement.record (message.parts (), received_at);
             message.close ();
         }

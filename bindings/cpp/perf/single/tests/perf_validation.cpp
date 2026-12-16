@@ -70,7 +70,7 @@ void run_malformed_reqrep ()
     configure_context (context);
     zlink::dealer_socket_t requester (context);
     zlink::router_socket_t replier (context);
-    configure_router (replier, "replier");
+    configure_route (requester, replier);
     setup_connected_pair (replier, requester, "inproc", "perf-validation", true);
     measurement_t measurement (64, measurement_kind::request_reply);
     run_reqrep (measurement, "DEALER_ROUTER_REQREP", "inproc", "current",
@@ -85,7 +85,7 @@ void run_reqrep_without_reply_token ()
     configure_context (context);
     zlink::dealer_socket_t requester (context);
     zlink::router_socket_t replier (context);
-    configure_router (replier, "replier");
+    configure_route (requester, replier);
     setup_connected_pair (replier, requester, "inproc", "perf-missing-token", true);
     requester.send ().message (zlink::message_t::from ("one-way")).submit ();
 
