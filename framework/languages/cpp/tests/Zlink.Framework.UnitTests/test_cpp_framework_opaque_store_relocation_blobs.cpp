@@ -206,6 +206,20 @@ TEST (CppFrameworkOpaqueRelocationStore, MissingReadBackRetriesSameReferenceAfte
     EXPECT_EQ (provider.put_references[0], provider.put_references[2]);
 }
 
+TEST (CppFrameworkOpaqueRelocationStore, ProviderTimeoutReconcilesAtTheSameReference)
+{
+    uncertain_put_relocation_store_t provider (framework_error_kind_t::deadline_exceeded);
+    provider_relocation_repository_t repository (provider);
+    const auto result =
+      repository
+        .put_relocation (bytes ("provider-timeout"), 1h, std::chrono::steady_clock::now () + 1min)
+        .result ();
+    ASSERT_TRUE (result);
+    ASSERT_EQ (provider.read_references.size (), 2u);
+    EXPECT_EQ (provider.read_references[0], result.value ().reference);
+    EXPECT_EQ (provider.read_references[1], result.value ().reference);
+}
+
 TEST (CppFrameworkOpaqueRelocationStore, ReconciliationDoesNotStopAtFixedAttemptCount)
 {
     uncertain_put_relocation_store_t provider;

@@ -45,6 +45,25 @@ template <typename Provider> class store_call_boundary_t
                                      "Shutdown Store deadline expired");
     }
 
+    template <typename T, typename Start>
+    static task_t<T> start_provider (Provider &provider, Start &start)
+    {
+        try {
+            return start (provider);
+        }
+        catch (...) {
+            return task_t<T> (detail::result_access_t::failure<T> (std::current_exception ()));
+        }
+    }
+
+    template <typename T> static result_t<T> provider_terminal (const result_t<T> &terminal)
+    {
+        if (const auto *error = terminal.error ();
+            error && error->kind () == framework_error_kind_t::deadline_exceeded)
+            return result_t<T>::failure (framework_error_kind_t::unavailable, error->what ());
+        return terminal;
+    }
+
     enum class call_phase_t
     {
         waiting,
@@ -76,14 +95,14 @@ template <typename Provider> class store_call_boundary_t
         auto waiting = call_phase_t::waiting;
         if (observer->phase.compare_exchange_strong (waiting, call_phase_t::submitted)) {
             const auto ambient = detail::enter_ambient_context ({}, false);
-            auto pending = (*input) (*provider);
+            auto pending = start_provider<T> (*provider, *input);
             detail::observe_task_terminal (
               pending, [provider = std::move (provider), input = std::move (input),
                         receiver = std::weak_ptr{observer}] (const result_t<T> &terminal) {
                   if (auto target = receiver.lock ();
                       target
                       && target->phase.exchange (call_phase_t::terminal) == call_phase_t::submitted)
-                      target->result.complete (terminal);
+                      target->result.complete (provider_terminal (terminal));
               });
         }
         if constexpr (std::is_void_v<T>) {

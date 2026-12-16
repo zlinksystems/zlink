@@ -239,6 +239,11 @@ class provider_relocation_repository_t final : public relocation_repository_t
                 co_return co_await _store.invoke<T> (std::move (start));
             }
         }
+        catch (const framework_exception_t &failure) {
+            if (failure.kind () != framework_error_kind_t::deadline_exceeded)
+                record_store_error (operation);
+            throw;
+        }
         catch (...) {
             record_store_error (operation);
             throw;
