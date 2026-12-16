@@ -51,10 +51,6 @@ enum RequestClientSocket {
     },
 }
 
-#[path = "../../reply_tasks.rs"]
-mod reply_tasks;
-use reply_tasks::ReplyTasks;
-
 type AdmissionTask = Pin<Box<dyn Future<Output = Result<(), SubmitError>> + Send>>;
 
 impl RequestClientSocket {
@@ -319,7 +315,7 @@ pub fn run_client(config: ReqRepConfig) {
         }
         let mut sender = 0;
         let mut sequences = vec![1u64; sockets.len()];
-        let mut requests = ReplyTasks::new(sockets.len());
+        let mut requests = common::ConcurrentTasks::new(sockets.len());
         let mut admissions = common::ConcurrentTasks::<AdmissionTask>::new(sockets.len());
         let mut latency = common::LatencyStats::new();
         let mut paced_received = 0;
@@ -371,7 +367,7 @@ pub fn run_client(config: ReqRepConfig) {
                 } else if common::now_ns() < end {
                     active_sends += 1;
                 }
-                requests.push(socket_index, submission.reply, &mut complete_reply);
+                requests.push(submission.reply);
             }
 
             if admissions.any_pending() && schedule.as_ref().is_none_or(|s| s.due(common::now_ns()))
@@ -388,7 +384,7 @@ pub fn run_client(config: ReqRepConfig) {
                     schedule.as_ref().is_none_or(|s| s.due(common::now_ns()))
                 });
             }
-            requests.poll_ready(&mut complete_reply);
+            requests.poll_ready_with(|_, reply| complete_reply(reply));
             if common::now_ns() < submit_end {
                 let wait_ms = if progressed {
                     0
@@ -403,7 +399,7 @@ pub fn run_client(config: ReqRepConfig) {
                 completion_poller
                     .wait(&mut completion_events, wait_ms)
                     .expect("request completion wait");
-                requests.poll_ready(&mut complete_reply);
+                requests.poll_ready_with(|_, reply| complete_reply(reply));
             }
         }
 
@@ -420,7 +416,7 @@ pub fn run_client(config: ReqRepConfig) {
                     schedule.admit(common::now_ns());
                 }
             }
-            progressed |= requests.poll_ready(&mut complete_reply) > 0;
+            progressed |= requests.poll_ready_with(|_, reply| complete_reply(reply)) > 0;
             if requests.any_pending() || admissions.any_pending() {
                 let wait_ms = if progressed {
                     0
@@ -430,7 +426,7 @@ pub fn run_client(config: ReqRepConfig) {
                 completion_poller
                     .wait(&mut completion_events, wait_ms)
                     .expect("request completion drain wait");
-                requests.poll_ready(&mut complete_reply);
+                requests.poll_ready_with(|_, reply| complete_reply(reply));
             }
         }
         assert!(
@@ -626,10 +622,9 @@ mod tests {
             .submit()
             .unwrap();
         assert_eq!(submission.result, SubmitResult::Ok);
-        let mut requests = ReplyTasks::new(1);
-        requests.push(0, submission.reply, &mut |_| {
-            panic!("reply completed before the server replied")
-        });
+        let mut requests = common::ConcurrentTasks::new(1);
+        requests.push(submission.reply);
+        requests.poll_ready_with(|_, _| panic!("reply completed before the server replied"));
 
         let mut received = zlink::Received::empty();
         assert!(router.recv(&mut received, RecvFlags::NONE).unwrap());
@@ -645,7 +640,7 @@ mod tests {
         assert_eq!(events[0].slot, 0);
         assert_ne!(events[0].revents & POLLCOMPLETION, 0);
         assert_eq!(
-            requests.poll_ready(&mut |reply| {
+            requests.poll_ready_with(|_, reply| {
                 let parts = reply.unwrap();
                 assert_eq!(parts.len(), 1);
                 assert_eq!(parts[0].as_bytes(), b"reply");
@@ -672,10 +667,9 @@ mod tests {
             .unwrap();
         assert_eq!(submission.result, SubmitResult::Backpressured);
 
-        let mut requests = ReplyTasks::new(1);
-        requests.push(0, submission.reply, &mut |_| {
-            panic!("reply completed before cancellation")
-        });
+        let mut requests = common::ConcurrentTasks::new(1);
+        requests.push(submission.reply);
+        requests.poll_ready_with(|_, _| panic!("reply completed before cancellation"));
         assert!(requests.any_pending());
 
         drop(submission.admitted);
@@ -683,7 +677,10 @@ mod tests {
         let count = poller.wait(&mut events, 0).unwrap();
         assert_eq!(count, 0, "cancellation produced a socket event");
         let mut completed = Vec::new();
-        assert_eq!(requests.poll_ready(&mut |reply| completed.push(reply)), 1);
+        assert_eq!(
+            requests.poll_ready_with(|_, reply| completed.push(reply)),
+            1
+        );
         assert_eq!(completed.len(), 1, "cancellation must complete one reply");
         assert!(matches!(
             completed.as_slice(),

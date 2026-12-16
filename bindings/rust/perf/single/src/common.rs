@@ -1,8 +1,10 @@
 //! Shared setup, batch progression, and metrics for single socket benchmarks.
 use std::path::Path;
-#[path = "../../reply_tasks.rs"]
-mod reply_tasks;
-use reply_tasks::ReplyTasks;
+#[path = "../../concurrent_tasks.rs"]
+mod concurrent_tasks;
+type ReplyTasks = concurrent_tasks::ConcurrentTasks<
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<Message>, ZlinkError>> + Send>>,
+>;
 use std::time::Duration;
 
 use zlink::{
@@ -521,7 +523,7 @@ fn drain_replies(
         // Even after the budget expires, pull completions already queued at Core.
         let wait = batch_wait_ms(active_deadline, timeout_ms);
         wait_for_batch(poller, events, wait);
-        requests.poll_ready(&mut |result| record(&result.expect("request completion")));
+        requests.poll_ready_with(|_, result| record(&result.expect("request completion")));
     }
 }
 
@@ -661,7 +663,7 @@ fn batch_replies_follow_completion_order() {
         mpsc,
     };
     use std::task::Poll;
-    let mut requests = ReplyTasks::new(2);
+    let mut requests = ReplyTasks::new(1);
     let (tx, rx) = mpsc::channel();
     let ready = Arc::new(AtomicBool::new(false));
     for index in 0..2 {
@@ -675,15 +677,16 @@ fn batch_replies_follow_completion_order() {
                 Poll::Pending
             }
         });
-        requests.push(index, Box::pin(future), &mut |_| panic!("early completion"));
+        requests.push(Box::pin(future));
     }
+    requests.poll_ready_with(|_, _| panic!("early completion"));
     let first = rx.recv().unwrap();
     let second = rx.recv().unwrap();
     ready.store(true, Ordering::Release);
     second.wake();
     first.wake();
     let mut order = Vec::new();
-    requests.poll_ready(&mut |result| order.push(result.unwrap()[0].as_bytes()[0]));
+    requests.poll_ready_with(|_, result| order.push(result.unwrap()[0].as_bytes()[0]));
     assert_eq!(order, [1, 0]);
     assert!(!requests.any_pending());
 }
@@ -709,9 +712,8 @@ fn expired_batch_budget_still_drains_queued_core_completion() {
         .expect("submit request");
     assert_eq!(submission.result, SubmitResult::Ok);
     let mut replies = ReplyTasks::new(1);
-    replies.push(0, submission.reply, &mut |_| {
-        panic!("unexpected early reply")
-    });
+    replies.push(submission.reply);
+    replies.poll_ready_with(|_, _| panic!("unexpected early reply"));
     let mut request = Received::empty();
     assert!(
         replier
@@ -779,11 +781,12 @@ pub fn run_reqrep(
                 index + 1,
                 config.batch,
             );
-            requests.push(index, submission.reply, &mut |result| {
-                result.expect("request completion");
-                panic!("reply before batch replier ran");
-            });
+            requests.push(submission.reply);
         }
+        requests.poll_ready_with(|_, result| {
+            result.expect("request completion");
+            panic!("reply before batch replier ran");
+        });
         let active_deadline = batch.active_deadline();
         for index in 0..config.batch {
             let mut request = Received::empty();
