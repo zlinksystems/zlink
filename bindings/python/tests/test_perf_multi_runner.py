@@ -4,7 +4,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
+from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 
@@ -368,20 +371,86 @@ class PerfMultiRunnerTests(unittest.TestCase):
         self.assertEqual(PYTHON_MULTI_DEFAULT_IO_THREADS, 4)
 
     def test_routed_sendsend_clients_recalculate_hwm_before_active_phase(self):
-        multi_dir = PERF_DIR / "multi"
-        for filename in (
-            "perf_multi_dealer_router_client.py",
-            "perf_multi_router_router_client.py",
+        import perf_multi_sendsend as sendsend
+
+        for socket_type in ("dealer", "router"):
+            module_name = f"perf_multi_{socket_type}_router_client"
+            with self.subTest(client=module_name):
+                self.check_sendsend_measurement_start(
+                    import_module(module_name),
+                    socket_type,
+                    sendsend,
+                )
+
+    def check_sendsend_measurement_start(self, client, socket_type, sendsend):
+        args = SimpleNamespace(
+            clients=2, transport="tcp", endpoint="unused", msg_size=64, duration=2
+        )
+        steps = mock.Mock()
+        steps.clock.return_value = 10.0
+        steps.close_monitor.return_value = False
+        ctx = mock.Mock(recalculate_auto_hwm=steps.recalculate_hwm)
+        sockets = [mock.Mock(), mock.Mock()]
+        monitors = [mock.MagicMock(), mock.MagicMock()]
+        for sock, monitor in zip(sockets, monitors):
+            sock.monitor_open.return_value = monitor
+            monitor.__enter__.return_value = monitor
+            monitor.__exit__.side_effect = steps.close_monitor
+
+        class ActiveWindowOpened(Exception):
+            pass
+
+        handoff = mock.AsyncMock(side_effect=ActiveWindowOpened)
+        coordinator = mock.Mock(run=handoff)
+        poller = mock.Mock(add_socket=steps.add_socket)
+        poller_scope = mock.MagicMock()
+        poller_scope.__enter__.return_value = poller
+        with (
+            mock.patch.multiple(
+                client,
+                parse_client_args=mock.Mock(return_value=args),
+                perf_client_context=mock.Mock(return_value=nullcontext(ctx)),
+                configure_multi_tls_client=mock.Mock(),
+                apply_multi_socket_options=mock.Mock(),
+                wait_monitor_event=steps.wait_ready,
+            ),
+            mock.patch.object(
+                zlink, f"create_{socket_type}_socket", side_effect=sockets
+            ),
+            mock.patch.object(zlink, "create_poller", return_value=poller_scope),
+            mock.patch.object(
+                zlink, "create_poll_events", wraps=zlink.create_poll_events
+            ) as events,
+            mock.patch.object(
+                sendsend, "MultiSendTurnCoordinator", return_value=coordinator
+            ),
+            mock.patch.object(sendsend, "time", SimpleNamespace(monotonic=steps.clock)),
         ):
-            with self.subTest(filename=filename):
-                source = (multi_dir / filename).read_text(encoding="utf-8")
-                ready_wait = source.index("for monitor in monitors:")
-                readiness_close = source.index("stack.close()", ready_wait)
-                recalculate = source.index("ctx.recalculate_auto_hwm()")
-                active_phase = source.index("active_deadline =")
-                self.assertLess(ready_wait, readiness_close)
-                self.assertLess(readiness_close, recalculate)
-                self.assertLess(recalculate, active_phase)
+            steps.attach_mock(events, "create_events")
+            with self.assertRaises(ActiveWindowOpened):
+                asyncio.run(client.main([]))
+
+        # Readiness monitors close before HWM is recalculated. Every socket
+        # must be registered before the clock opens the active window.
+        ready = zlink.MonitorEventMask.CONNECTION_READY
+        timeout_ms = client.resolve_multi_connect_ready_timeout_ms()
+        flags = zlink.PollEventFlag.POLLIN | zlink.PollEventFlag.POLLCOMPLETION
+        self.assertListEqual(
+            steps.mock_calls,
+            [
+                mock.call.wait_ready(monitors[0], ready, timeout_ms=timeout_ms),
+                mock.call.wait_ready(monitors[1], ready, timeout_ms=timeout_ms),
+                mock.call.close_monitor(monitors[1], None, None, None),
+                mock.call.close_monitor(monitors[0], None, None, None),
+                mock.call.recalculate_hwm(),
+                mock.call.create_events(2),
+                mock.call.add_socket(sockets[0], flags, 0),
+                mock.call.add_socket(sockets[1], flags, 1),
+                mock.call.clock(),
+            ],
+        )
+        handoff.assert_awaited_once()
+        self.assertEqual(handoff.await_args.args[0], 12.0)
 
     def test_dealer_dealer_releases_readiness_monitors_before_measurement(self):
         source = (
