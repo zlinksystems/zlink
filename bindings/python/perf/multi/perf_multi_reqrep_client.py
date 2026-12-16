@@ -118,11 +118,11 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                 )
                 now = time.monotonic
 
-                def observe_admission(due):
+                def observe_admission():
                     nonlocal accepted
                     when = now()
                     if schedule is not None:
-                        schedule.admit(due, when)
+                        schedule.admit(when)
                     elif when < active_deadline:
                         accepted += 1
 
@@ -164,11 +164,10 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
 
                 def settle_admission(index):
                     admission = admissions[index]
-                    if admission is not None and admission[0].done():
-                        terminal, due = admission
-                        terminal.result()
+                    if admission is not None and admission.done():
+                        admission.result()
                         admissions[index] = None
-                        observe_admission(due)
+                        observe_admission()
 
                 def settle_replies(index):
                     waiting = replies[index]
@@ -236,11 +235,6 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                                         )
                                     )
                                     seqs[index] += 1
-                                    due = (
-                                        schedule.reserve()
-                                        if schedule is not None
-                                        else None
-                                    )
                                     submission = submit_managed_request(
                                         sock,
                                         stamped,
@@ -250,14 +244,14 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                                         timeout_s=timeout_s,
                                     )
                                     replies[index].append(submission.reply)
-                                    submitted_any = True
                                     if (
                                         submission.result
                                         == zlink.SubmitResult.BACKPRESSURED
                                     ):
-                                        admissions[index] = submission.admitted, due
+                                        admissions[index] = submission.admitted
                                     else:
-                                        observe_admission(due)
+                                        submitted_any = True
+                                        observe_admission()
 
                                 current = now()
                                 until = active_deadline

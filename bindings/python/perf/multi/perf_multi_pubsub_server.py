@@ -85,9 +85,8 @@ def main(argv=None):
                 if now >= end:
                     break
                 if schedule.due(now):
-                    due = schedule.reserve()
                     publish(PHASE_WARMUP if caught_up is None else PHASE_LATENCY)
-                    schedule.admit(due, time.monotonic())
+                    schedule.admit(time.monotonic())
                 elif (timeout := wait_ms(now, min(end, schedule.next()))) > 0:
                     time.sleep(timeout / 1000)
 

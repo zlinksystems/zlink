@@ -363,14 +363,7 @@ def resolve_multi_reqrep_timeout_ms():
 
 
 def resolve_multi_reqrep_drain_timeout_ms():
-    request_timeout_ms = resolve_multi_reqrep_timeout_ms()
-    return _env_int(
-        "PERF_MULTI_REQREP_DRAIN_TIMEOUT_MS",
-        max(1000, request_timeout_ms * 4),
-    )
-
-
-
+    return max(resolve_multi_send_drain_timeout_ms(), 4 * resolve_multi_reqrep_timeout_ms())
 
 
 def resolve_multi_send_drain_timeout_ms():
@@ -552,10 +545,10 @@ class MultiSendTurnCoordinator:
         self._schedule = None
         self.accepted = 0
 
-    def _record_admission(self, due):
+    def _record_admission(self):
         now = time.monotonic()
         if self._schedule is not None:
-            self._schedule.admit(due, now)
+            self._schedule.admit(now)
         elif now < self._deadline:
             self.accepted += 1
 
@@ -576,27 +569,23 @@ class MultiSendTurnCoordinator:
                 self._burst = 0
                 visited += 1
                 continue
-            due = self._schedule.reserve() if self._schedule is not None else None
             submission = submit(index)
-            self._burst += 1
-            submitted += 1
             if submission.result == zlink_mod.SubmitResult.OK:
-                self._record_admission(due)
+                self._burst += 1
+                submitted += 1
+                self._record_admission()
             elif submission.result == zlink_mod.SubmitResult.BACKPRESSURED:
-                self._pending[index] = submission.admitted, due
+                self._pending[index] = submission.admitted
             else:
                 raise RuntimeError(f"multi send returned submit result {submission.result}")
         return submitted
 
     def _resume_ready(self):
-        for index, pending in enumerate(self._pending):
-            if pending is None:
-                continue
-            admission, due = pending
-            if admission.done():
+        for index, admission in enumerate(self._pending):
+            if admission is not None and admission.done():
                 admission.result()
                 self._pending[index] = None
-                self._record_admission(due)
+                self._record_admission()
 
     def poll_once(self, dispatch=None, timeout=0):
         ready_count = safe_poll(self._completion_poller, self._completion_events, timeout)
@@ -609,7 +598,7 @@ class MultiSendTurnCoordinator:
         return any(admission is not None for admission in self._pending)
 
     async def run(
-        self, active_deadline, submit, *, dispatch=None, drain_timeout_ms, schedule=None
+        self, active_deadline, submit, *, dispatch=None, drain_timeout_ms, schedule=None, outstanding=None
     ):
         """Drive shared sends and public completion polling for one phase."""
         self._schedule = schedule
@@ -623,11 +612,11 @@ class MultiSendTurnCoordinator:
             self.poll_once(dispatch, 0 if progressed else wait_ms(now, until))
             await asyncio.sleep(0)
 
-        drain_deadline = active_deadline + drain_timeout_ms / 1000
-        while self.has_pending():
+        drain_deadline = time.monotonic() + drain_timeout_ms / 1000
+        while self.has_pending() or (outstanding and outstanding()):
             now = time.monotonic()
             if now >= drain_deadline:
-                raise TimeoutError("multi send admission drain timed out")
+                raise TimeoutError("multi send or echo drain timed out")
             self.poll_once(dispatch, wait_ms(now, drain_deadline))
             await asyncio.sleep(0)
         self.poll_once(dispatch)
