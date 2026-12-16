@@ -415,6 +415,7 @@ module.exports = {
   latencyNsFromPayload,
   monotonicMs,
   medianMetrics,
+  percentile,
   metricLines,
   hasPrimaryMetricsFromResultLines,
   primaryMetricsFromResultLines,

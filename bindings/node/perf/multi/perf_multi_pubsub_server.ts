@@ -22,6 +22,7 @@ const {
   trySocketPublish
 } = require('./perf_multi_runtime');
 const {
+  MAX_BURST_PER_SENDER,
   PHASE_ACTIVE,
   PHASE_LATENCY,
   PHASE_WARMUP,
@@ -153,8 +154,6 @@ async function main() {
           const waitMs = schedule.waitMs(nowNs, endNs);
           if (waitMs > 0) {
             await new Promise((resolve) => setTimeout(resolve, waitMs));
-          } else {
-            await sleepImmediate();
           }
           continue;
         }
@@ -167,6 +166,8 @@ async function main() {
         while (!trySocketPublish(pub, TOPIC, measurementRecord)) await sleepImmediate();
         pacedSeq += 1n;
         schedule.accepted(monotonicNs());
+        // stdin delivers catch-up on the same event loop even when every send is due.
+        if (!caughtUp && schedule.acceptedCount % MAX_BURST_PER_SENDER === 0) await sleepImmediate();
       }
       const latencyMarker = createPayload(HEADER_SIZE);
       stampPayload(latencyMarker, {
@@ -185,6 +186,9 @@ async function main() {
         pattern: 'PUBSUB', options, activeSends, activeReceived, schedule, pacedReceived,
         latencySeconds, catchUpSeconds: caughtUp ? Number(catchUpReceiptNs - epochNs) / 1e9 : -1
       });
+      if (schedule.lateCount) {
+        console.log(`REFERENCE,current,PUBSUB,${options.transport},${options.msgSize},sender_late,${schedule.lateCount}`);
+      }
       activeDone = true;
     }
   } finally {

@@ -111,6 +111,7 @@ async function runPubsubClient(scenario) {
         if (polls === 1) time = activeDeadline + 1n;
         return false;
       }
+      message.topic = 'bench';
       message.parts = frames.shift();
       const { seq } = decodeMetricHeader(message.parts[0].data());
       if (polls === 2 && (scenario === 'timeout' || (scenario === 'active-boundary' && seq === 0n))) {
@@ -181,6 +182,7 @@ async function runPubsubClient(scenario) {
   await runInNewContext(
     readFileSync(clientPath, 'utf8'),
     {
+      Buffer,
       exports: {},
       require: (name) => overrides[name] ?? clientRequire(name),
       process: fakeProcess,
