@@ -179,9 +179,7 @@ public sealed partial class TopicMessage
         var candidate = _reusableSinglePart;
         if (candidate == null)
         {
-            // HOT PATH: the wrapper remains private until a receive succeeds.
-            // Rent only wrappers returned by Message.Dispose so a retained
-            // public Message can never be repurposed for another receive.
+            // The wrapper stays private until a receive succeeds.
             candidate = Message.RentForNativeReceive();
             _reusableSinglePart = candidate;
         }
@@ -248,7 +246,7 @@ public sealed partial class TopicMessage
         if (ReferenceEquals(singlePart, candidate))
         {
             // A successful receive transfers the private candidate to the
-            // public result. Released public wrappers are reused by the pool.
+            // public result.
             _reusableSinglePart = null;
         }
         _routingId = null;
