@@ -173,6 +173,7 @@ public sealed class MessageWrapperLifetimeTests(Xunit.Abstractions.ITestOutputHe
             )
         )
             return;
+        using var sent = Message.From("pooled-receive");
         using var probe = new MessageFinalizerProbe();
         var count = await probe.CountAsync(() =>
         {
@@ -196,7 +197,6 @@ public sealed class MessageWrapperLifetimeTests(Xunit.Abstractions.ITestOutputHe
                     var events = new PollEvent[1];
                     while (client.RoutesSnapshot().Count == 0)
                         Assert.True(poller.Wait(events, TimeSpan.FromSeconds(5)) > 0);
-                    using var sent = Message.From("pooled-receive");
                     client.Send(target).Message(sent).Submit();
                     using var received = Received.Create();
                     Assert.True(server.Recv(received));
