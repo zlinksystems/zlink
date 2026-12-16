@@ -39,6 +39,14 @@ function yieldToEventLoop() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
+function receiveWaitMs(now: bigint, deadline: bigint, drainDeadline: bigint,
+  producerDone: bigint, lastPayload: bigint) {
+  const quiet = (lastPayload > producerDone ? lastPayload : producerDone) + 50_000_000n;
+  const end = now < deadline ? deadline
+    : producerDone && quiet < drainDeadline ? quiet : drainDeadline;
+  return Math.min(100, Math.max(1, Number((end - now) / 1_000_000n)));
+}
+
 function readHeader(message, runId, size) {
   if (message.routingId || Buffer.byteLength(message.topic) !== 5) return null;
   const payload = measurementPayload(message.parts);
@@ -143,7 +151,8 @@ async function main() {
             }
             throw new Error('PUBSUB active drain timed out');
           }
-          const readyCount = poller.wait(pollBuffer, 10);
+          const readyCount = poller.wait(pollBuffer,
+            receiveWaitMs(nowNs, activeStopNs, drainDeadlineNs, activeDoneAtNs, lastPayloadNs));
           for (let offset = 0; offset < readyCount; offset += 1) {
             const index = pollBuffer.slot(offset);
             if (!Number.isInteger(index) || index < 0 || index >= subs.length
@@ -201,7 +210,8 @@ async function main() {
             drained = false;
             break;
           }
-          const readyCount = poller.wait(pollBuffer, 10);
+          const readyCount = poller.wait(pollBuffer,
+            receiveWaitMs(nowNs, phaseDeadlineNs, pacedDrainDeadlineNs, latencyDoneAtNs, lastPayloadNs));
           for (let offset = 0; offset < readyCount; offset += 1) {
             const index = pollBuffer.slot(offset);
             if (!Number.isInteger(index) || index < 0 || index >= subs.length

@@ -21,6 +21,7 @@ const {
   measurementParts,
   pollEvents,
   sendRouted,
+  sendStopTokenOnce,
   connectClients,
   waitPollerOne
 } = require('./perf_multi_runtime');
@@ -38,7 +39,6 @@ const {
 } = require('./perf_multi_measurement');
 
 const RETAINED_DRAIN_NS = 5_000_000_000n;
-const STOP_DRAIN_NS = 10_000_000_000n;
 
 async function drainAdmissions(senders, poll, yieldTurn) {
   const deadline = currentEpochNs() + RETAINED_DRAIN_NS;
@@ -151,24 +151,12 @@ async function main() {
       burst: MAX_BURST_PER_SENDER,
       drainCompletions: poll
     });
-    const sendStops = async () => {
+    const sendStops = () => {
       for (const dealer of dealers) {
-        const submission = sendRouted(dealer, [STOP_TOKEN_BYTES]);
-        if (submission.result === zlink.SubmitResult.Ok) continue;
-        if (submission.result !== zlink.SubmitResult.Backpressured) {
-          throw new Error(`DEALER_DEALER stop send rejected: ${submission.result}`);
-        }
-        let done = false;
-        let failure;
-        submission.admitted.then(() => { done = true; }, error => { failure = error; });
-        const deadline = currentEpochNs() + STOP_DRAIN_NS;
-        while (!done && !failure) {
-          const waitMs = pollTimeoutUntil(deadline, MAX_PACED_WAIT_MS);
-          if (!waitMs) throw new Error('DEALER_DEALER stop send timed out');
-          poll(waitMs);
-          await sleepImmediate();
-        }
-        if (failure) throw failure;
+        sendStopTokenOnce(dealer, () => {
+          dealer.send().message(STOP_TOKEN_BYTES).submit_sync();
+          return true;
+        });
       }
     };
     const readPhaseCount = async (token) => {
@@ -181,7 +169,7 @@ async function main() {
       return Number(count);
     };
 
-    await sendStops();
+    sendStops();
     const activeReceived = await readPhaseCount('PHASE_PACED');
     const rate = targetRate(activeReceived, options.duration);
     if (!(rate > 0)) throw new Error('DEALER_DEALER active receiver count is zero');
@@ -205,7 +193,7 @@ async function main() {
       if (senders.blockedCount) await sleepImmediate();
     }
     await drainAdmissions(senders, poll, sleepImmediate);
-    await sendStops();
+    sendStops();
 
     const pacedReceived = await readPhaseCount('PHASE_COMPLETE');
     printDiagnostic({

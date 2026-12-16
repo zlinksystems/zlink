@@ -41,7 +41,7 @@ const LARGE_ACTIVE_DRAIN_DURATION_FACTOR = 2;
 // The stop token from each sender marks the end of its ordered stream for
 // either phase. The receive deadline bounds the count window and its drain.
 function runReceiveWindow({
-  server, poller, pollBuffer, received, options, runId, phase, windowNs, onFrame
+  server, poller, pollBuffer, timer, received, options, runId, phase, windowNs, onFrame
 }) {
   const stopNs = currentEpochNs() + windowNs;
   const payloadSize = Math.max(options.msgSize, HEADER_SIZE);
@@ -51,19 +51,24 @@ function runReceiveWindow({
     ? LARGE_ACTIVE_DRAIN_MIN_SECONDS : ACTIVE_DRAIN_MIN_SECONDS) * 1_000_000_000n;
   const drainStopNs = stopNs + (drainNs > minNs ? drainNs : minNs);
   const sampleStartNs = stopNs - windowNs + SETTLE_NS;
+  // A single expiration wakes an idle receiver if a peer never sends STOP.
+  timer.start(drainStopNs - currentEpochNs(), 1n);
   const header = {};
   let stopped = 0;
   while (true) {
     const before = currentEpochNs();
     if (before >= drainStopNs) return false;
     if (!server.recv(received, zlink.RecvFlags.DontWait)) {
-      waitPollerOne(poller, pollBuffer, 10);
+      waitPollerOne(poller, pollBuffer, -1);
       continue;
     }
 
     const parts = received.parts;
     if (isStopTokenParts(parts)) {
-      if (++stopped === options.clients) return true;
+      if (++stopped === options.clients) {
+        timer.stop();
+        return true;
+      }
       continue;
     }
     const data = measurementPayload(parts)?.data();
@@ -83,6 +88,7 @@ async function main() {
   applyContextPolicy(ctx, 'server', 'DEALER_DEALER');
   const server = zlink.createDealerSocket(ctx);
   const poller = zlink.createPoller();
+  const timer = zlink.createTimer();
   const received = new zlink.Received();
   let pollBuffer = null;
   let rl = null;
@@ -93,7 +99,8 @@ async function main() {
     server.bind(options.endpoint);
     ctx.recalculateAutoHwm();
     poller.add(server, pollEvents(POLLIN), 0);
-    pollBuffer = zlink.createPollEvents(1);
+    poller.add(timer, 1);
+    pollBuffer = zlink.createPollEvents(2);
     console.log(`READY,${options.endpoint}`);
 
     rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -106,7 +113,7 @@ async function main() {
       }
 
       const runId = createRunId();
-      const window = { server, poller, pollBuffer, received, options, runId };
+      const window = { server, poller, pollBuffer, timer, received, options, runId };
       let activeReceived = 0;
       let detailEmitted = false;
       const activeDrained = runReceiveWindow({
@@ -157,6 +164,7 @@ async function main() {
     received.close();
     pollBuffer?.close();
     poller.close();
+    timer.close();
     server.close();
     ctx.close();
   }

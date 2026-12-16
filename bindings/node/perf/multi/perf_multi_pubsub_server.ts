@@ -19,6 +19,7 @@ const {
   applySocketPolicy,
   emitMultiSocketHwmDetail,
   measurementParts,
+  sendStopTokenOnce,
   trySocketPublish
 } = require('./perf_multi_runtime');
 const {
@@ -121,13 +122,13 @@ async function main() {
         seq += 1n;
       }
       const activeSends = Number(seq - 1n);
-      const activeMarker = createPayload(HEADER_SIZE);
-      stampPayload(activeMarker, {
-        phase: PHASE_ACTIVE, runId, msgSize: options.msgSize, seq: 0n, sentTsNs: 0n
-      });
-      while (!trySocketPublish(pub, TOPIC, measurementParts(activeMarker))) {
-        await sleepImmediate();
-      }
+      const sendMarker = (phase) => {
+        const marker = createPayload(HEADER_SIZE);
+        stampPayload(marker, { phase, runId, msgSize: options.msgSize, seq: 0n, sentTsNs: 0n });
+        const record = measurementParts(marker);
+        sendStopTokenOnce(pub, () => trySocketPublish(pub, TOPIC, record));
+      };
+      sendMarker(PHASE_ACTIVE);
       console.log(`PHASE_DONE,${options.msgSize},${PHASE_ACTIVE}`);
       const activeReceived = await waitForPhaseCommand('PHASE_PACED', drainWaitMs, (command) => {
         const match = /^PHASE_PACED,([0-9]+),([0-9]+)$/.exec(command);
@@ -143,7 +144,6 @@ async function main() {
       const latencyDurationNs = BigInt(Math.floor(latencySeconds * 1e9));
       const catchUpDeadlineNs = epochNs + latencyDurationNs;
       const phaseDeadlineNs = catchUpDeadlineNs + latencyDurationNs;
-      let pacedSeq = 1n;
       let caughtUp = false;
       while (monotonicNs() < phaseDeadlineNs) {
         const nowNs = monotonicNs();
@@ -161,19 +161,15 @@ async function main() {
           phase: caughtUp && nowNs >= catchUpReceiptNs ? PHASE_LATENCY : PHASE_WARMUP,
           runId,
           msgSize: options.msgSize,
-          seq: pacedSeq
+          seq
         });
         while (!trySocketPublish(pub, TOPIC, measurementRecord)) await sleepImmediate();
-        pacedSeq += 1n;
+        seq += 1n;
         schedule.accepted(monotonicNs());
         // stdin delivers catch-up on the same event loop even when every send is due.
         if (!caughtUp && schedule.acceptedCount % MAX_BURST_PER_SENDER === 0) await sleepImmediate();
       }
-      const latencyMarker = createPayload(HEADER_SIZE);
-      stampPayload(latencyMarker, {
-        phase: PHASE_LATENCY, runId, msgSize: options.msgSize, seq: 0n, sentTsNs: 0n
-      });
-      while (!trySocketPublish(pub, TOPIC, measurementParts(latencyMarker))) await sleepImmediate();
+      sendMarker(PHASE_LATENCY);
       console.log(`PHASE_DONE,${options.msgSize},${PHASE_LATENCY}`);
       const pacedReceived = await waitForPhaseCommand('PHASE_COMPLETE', drainWaitMs + latencySeconds * 1000,
         (command) => {

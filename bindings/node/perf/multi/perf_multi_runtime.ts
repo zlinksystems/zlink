@@ -4,6 +4,7 @@
 
 const zlink = require('@zlink-systems/zlink');
 const readline = require('node:readline');
+const { EINTR, EAGAIN, EWOULDBLOCK, ETIMEDOUT } = require('node:os').constants.errno;
 const { MonitorEventType, RecvFlags, RecvResult } = zlink;
 const {
   applyAutoHwmProfile,
@@ -252,14 +253,19 @@ function sendRouted(socket, ...args) {
   return op.submit();
 }
 
-// PERF_MULTI_TEST_POLICY § 1.3.1: emit the wire-level stop token once at
-// phase end. Callers pass a closure that performs the actual send (e.g.
-// router.send(routingId, ...)); a failed sentinel is a benchmark failure.
-async function sendStopTokenOnce(_socket, sendFn) {
-  const stopBytes = require('../perf_stop_token').STOP_TOKEN_BYTES;
-  if (!(await sendFn(stopBytes))) {
-    throw new Error('stop token send failed');
+// perf_common.hpp:66-96 bounds the blocking phase marker on each socket.
+function sendStopTokenOnce(socket, submit) {
+  socket.options.sendTimeout = 2000;
+  for (let attempt = 0; attempt < 5; ++attempt) {
+    try {
+      if (submit()) return;
+    } catch (error) {
+      if (!(error instanceof zlink.SubmitError)
+          || (error.result !== zlink.SubmitResult.Backpressured
+            && ![EINTR, EAGAIN, EWOULDBLOCK, ETIMEDOUT].includes(error.nativeErrno))) throw error;
+    }
   }
+  throw new Error('stop token send timed out');
 }
 
 function trySocketPublish(socket, topic, payload) {

@@ -91,7 +91,20 @@ test('DEALER_DEALER keeps its sender open through PHASE_COMPLETE', { timeout: 2_
     '@zlink-systems/zlink': {
       SubmitResult: { Ok: 0, Backpressured: 1 },
       createContext: () => ({ recalculateAutoHwm() {}, close() {} }),
-      createDealerSocket: () => ({ close: () => events.push('close') }),
+      createDealerSocket: () => ({
+        options: {},
+        send() {
+          return {
+            message(bytes) { assert.deepEqual(bytes, STOP_TOKEN_BYTES); return this; },
+            submit_sync() {
+              events.push(['stop', lastPhase]);
+              if (++stopCount === 1) forwardMultiPhase('PHASE_DRAINED,64,800', 'server', args, null, client);
+              else afterPacedStop();
+            }
+          };
+        },
+        close: () => events.push('close')
+      }),
       createPoller: () => ({ add() {}, close() {} }),
       createPollEvents: () => ({ close() {} })
     },
@@ -112,18 +125,8 @@ test('DEALER_DEALER keeps its sender open through PHASE_COMPLETE', { timeout: 2_
       emitMultiSocketHwmDetail() {},
       measurementParts: (payload) => [payload],
       pollEvents() {},
-      sendRouted(_socket, [record]) {
-        if (record.equals(STOP_TOKEN_BYTES)) {
-          events.push(['stop', lastPhase]);
-          stopCount += 1;
-          if (stopCount === 1) {
-            forwardMultiPhase('PHASE_DRAINED,64,800', 'server', args, null, client);
-          } else {
-            afterPacedStop();
-          }
-        }
-        return ok;
-      },
+      sendRouted() { return ok; },
+      sendStopTokenOnce: require('../../../dist-tools/perf/multi/perf_multi_runtime').sendStopTokenOnce,
       connectClients: async () => {},
       waitPollerOne() {}
     }
@@ -514,6 +517,7 @@ async function checkDealerDealerReceiveWindow(drainTimeout) {
       '@zlink-systems/zlink': {
         RecvFlags: { DontWait: 1 },
         Received: class { close() {} },
+        createTimer: () => ({ start() {}, stop() {}, close() {} }),
         createContext: () => ({ recalculateAutoHwm() {}, close }),
         createDealerSocket: () => ({
           bind() {},
@@ -553,8 +557,9 @@ async function checkDealerDealerReceiveWindow(drainTimeout) {
         pollEvents() {},
         waitPollerOne(_poller, _events, waitMs) {
           assert.ok(drainTimeout && phase === PHASE_LATENCY, 'unexpected receive poll');
+          assert.equal(waitMs, -1);
           pacedDrainPolls += 1;
-          now += BigInt(waitMs) * 1_000_000n;
+          now += 3_500_000_000n;
         }
       }
     };
@@ -680,4 +685,14 @@ test('STREAM uses the raw completion budget and resolves role before stream and 
     if (previous === undefined) delete process.env.PERF_STREAM_CLIENT_BINARY;
     else process.env.PERF_STREAM_CLIENT_BINARY = previous;
   }
+});
+
+test('blocking stop submission is bounded per socket and propagates terminal failure', () => {
+  const { sendStopTokenOnce } = require('../../../dist-tools/perf/multi/perf_multi_runtime');
+  const socket = { options: {} };
+  let attempts = 0;
+  assert.throws(() => sendStopTokenOnce(socket, () => { attempts++; return false; }), /timed out/);
+  assert.equal(attempts, 5);
+  assert.equal(socket.options.sendTimeout, 2000);
+  assert.throws(() => sendStopTokenOnce(socket, () => { throw new Error('terminal'); }), /terminal/);
 });

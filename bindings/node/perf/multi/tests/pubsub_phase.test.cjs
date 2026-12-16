@@ -313,6 +313,7 @@ test('PUBSUB server bounds each drain reply and waits for PHASE_PACED before sen
         applySocketPolicy() {},
         emitMultiSocketHwmDetail() {},
         measurementParts: (data) => data,
+        sendStopTokenOnce(_socket, submit) { assert.equal(submit(), true); },
         trySocketPublish(_socket, _topic, data) {
           const { phase, seq } = decodeMetricHeader(data);
           published.push({ phase, seq, at: now });
