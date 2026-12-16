@@ -56,36 +56,12 @@ public class ZLinkFrameworkAutoConfiguration {
     @ConditionalOnBean(ZLinkFrameworkEnabled.class)
     @ConditionalOnMissingBean
     public DefaultZLinkFrameworkOptions zlinkFrameworkOptions(
-            List<ZLinkFrameworkConfigurer> configurers, DefaultListableBeanFactory beanFactory) {
+            List<ZLinkFrameworkConfigurer> configurers) {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         for (ZLinkFrameworkConfigurer configurer : configurers) {
             configurer.configure(options);
         }
-        var registration = options.registration();
-        transferStoreDestruction(beanFactory, registration.locations().storeInstance());
-        transferStoreDestruction(beanFactory, registration.relocationStore());
         return options;
-    }
-
-    private static void transferStoreDestruction(
-            DefaultListableBeanFactory beanFactory, Object store) {
-        if (!(store instanceof AutoCloseable)) {
-            return;
-        }
-        for (String name : beanFactory.getSingletonNames()) {
-            if (beanFactory.getSingleton(name) != store
-                    || !beanFactory.containsBeanDefinition(name)) {
-                continue;
-            }
-            var definition = (RootBeanDefinition) beanFactory.getMergedBeanDefinition(name);
-            if (AbstractBeanDefinition.INFER_METHOD.equals(definition.getDestroyMethodName())) {
-                definition.registerExternallyManagedDestroyMethod("close");
-                // The Store was already instantiated for the configurer. Rebuild Spring's
-                // destruction callback from the updated definition, preserving other callbacks.
-                beanFactory.registerDisposableBean(
-                        name, () -> beanFactory.destroyBean(name, store));
-            }
-        }
     }
 
     @Bean
@@ -107,8 +83,34 @@ public class ZLinkFrameworkAutoConfiguration {
     public ZLinkFrameworkLifecycle zlinkFrameworkLifecycle(
             DefaultZLinkFrameworkOptions options,
             ZLinkBackendAdapterProvider backendAdapterFactory,
-            ZLinkHandlerActivator handlerFactory) {
-        return new ZLinkFrameworkLifecycle(options, backendAdapterFactory, handlerFactory);
+            ZLinkHandlerActivator handlerFactory,
+            DefaultListableBeanFactory beanFactory) {
+        var lifecycle = new ZLinkFrameworkLifecycle(options, backendAdapterFactory, handlerFactory);
+        var registration = options.registration();
+        transferStoreDestruction(beanFactory, registration.locations().storeInstance());
+        transferStoreDestruction(beanFactory, registration.relocationStore());
+        return lifecycle;
+    }
+
+    private static void transferStoreDestruction(
+            DefaultListableBeanFactory beanFactory, Object store) {
+        if (!(store instanceof AutoCloseable)) {
+            return;
+        }
+        for (String name : beanFactory.getSingletonNames()) {
+            if (beanFactory.getSingleton(name) != store
+                    || !beanFactory.containsBeanDefinition(name)) {
+                continue;
+            }
+            var definition = (RootBeanDefinition) beanFactory.getMergedBeanDefinition(name);
+            if (AbstractBeanDefinition.INFER_METHOD.equals(definition.getDestroyMethodName())) {
+                definition.registerExternallyManagedDestroyMethod("close");
+                // The Store was already instantiated for the configurer. Rebuild Spring's
+                // destruction callback from the updated definition, preserving other callbacks.
+                beanFactory.registerDisposableBean(
+                        name, () -> beanFactory.destroyBean(name, store));
+            }
+        }
     }
 
     @Bean

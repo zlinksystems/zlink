@@ -6,12 +6,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -21,13 +24,23 @@ import java.lang.reflect.Proxy;
 import java.util.concurrent.atomic.AtomicInteger;
 
 class SpringLocationStoreRegistrationTest {
-    @Test
-    void registeredStoreClosesOnceWhenSpringContextCloses() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void registeredStoreClosesOnceWhenSpringContextCloses(boolean customOptions) {
         AtomicInteger closes;
         try (var context = new AnnotationConfigApplicationContext()) {
             context.registerBean(
                     ZLinkBackendAdapterProvider.class, FakeZLinkBackendAdapterFactory::new);
             context.register(OwnedStoreConfig.class, ZLinkFrameworkAutoConfiguration.class);
+            if (customOptions) {
+                context.registerBean(
+                        DefaultZLinkFrameworkOptions.class,
+                        () -> {
+                            var options = new DefaultZLinkFrameworkOptions();
+                            options.addLocationStore(context.getBean(CloseableStore.class));
+                            return options;
+                        });
+            }
             context.refresh();
             closes = context.getBean(AtomicInteger.class);
             assertNotNull(context.getBean(ZLinkFrameworkRuntime.class).spotHandleResolver());
