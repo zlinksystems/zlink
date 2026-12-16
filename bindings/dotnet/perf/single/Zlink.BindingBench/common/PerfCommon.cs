@@ -49,9 +49,12 @@ internal sealed class SingleBatch
     internal void Record(IReadOnlyList<Message> parts, long receivedAt)
     {
         if (_phase != ActivePhase || receivedAt >= _deadline
-            || !PerfSocketIo.TryMeasurementPayload(parts, out Message payload)
-            || payload.Size != _options.Size
-            || !TryDecodeMetricHeader(payload.AsReadOnlySpan(), out var header)
+            || !PerfSocketIo.TryMeasurementPayload(parts, out Message payload))
+            return;
+
+        var body = payload.AsReadOnlySpan();
+        if (body.Length != _options.Size
+            || !TryDecodeMetricHeader(body, out var header)
             || header.RunId != RunId || header.Phase != ActivePhase
             || header.MsgSize != (uint)_options.Size)
             return;

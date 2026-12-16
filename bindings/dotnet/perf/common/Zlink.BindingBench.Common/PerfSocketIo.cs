@@ -26,7 +26,7 @@ public static class PerfSocketIo
         SendFlags flags = SendFlags.None)
     {
         _ = flags;
-        Message message = CreatePooledMessage(payload);
+        Message message = Message.From(payload);
         try
         {
             SendSubmission submission = socket.Send().Message(message).Async();
@@ -44,7 +44,7 @@ public static class PerfSocketIo
         SendFlags flags = SendFlags.None)
     {
         _ = flags;
-        Message message = CreatePooledMessage(payload);
+        Message message = Message.From(payload);
         Message? tail = MeasurementPartCount == 2 ? MeasurementTail() : null;
         try
         {
@@ -98,7 +98,7 @@ public static class PerfSocketIo
         RoutingId routingId, byte[] payload, SendFlags flags = SendFlags.None)
     {
         _ = flags;
-        Message message = CreatePooledMessage(payload);
+        Message message = Message.From(payload);
         try
         {
             SendSubmission submission = socket.Send(routingId).Message(message)
@@ -141,7 +141,7 @@ public static class PerfSocketIo
         RoutingId routingId, byte[] payload, SendFlags flags = SendFlags.None)
     {
         _ = flags;
-        Message message = CreatePooledMessage(payload);
+        Message message = Message.From(payload);
         Message? tail = MeasurementPartCount == 2 ? MeasurementTail() : null;
         try
         {
@@ -183,7 +183,7 @@ public static class PerfSocketIo
     public static int Send(IMessageSocket socket, ReadOnlySpan<byte> payload,
         SendFlags flags = SendFlags.None)
     {
-        Message message = CreatePooledMessage(payload);
+        Message message = Message.From(payload);
         try
         {
             var submit = socket.Send().Message(message);
@@ -204,7 +204,7 @@ public static class PerfSocketIo
     public static int SendMeasurement(IMessageSocket socket, ReadOnlySpan<byte> payload,
         SendFlags flags = SendFlags.None)
     {
-        Message message = CreatePooledMessage(payload);
+        Message message = Message.From(payload);
         Message? tail = MeasurementPartCount == 2 ? MeasurementTail() : null;
         try
         {
@@ -245,7 +245,7 @@ public static class PerfSocketIo
     public static int SendMeasurement(IDealerSocket socket,
         ReadOnlySpan<byte> payload, SendFlags flags = SendFlags.None)
     {
-        Message message = CreatePooledMessage(payload);
+        Message message = Message.From(payload);
         Message? tail = MeasurementPartCount == 2 ? MeasurementTail() : null;
         try
         {
@@ -277,7 +277,7 @@ public static class PerfSocketIo
     public static int Send(IRouterSocket socket, RoutingId routingId,
         ReadOnlySpan<byte> payload, SendFlags flags = SendFlags.None)
     {
-        Message message = CreatePooledMessage(payload);
+        Message message = Message.From(payload);
         try
         {
             var submit = socket.Send(routingId).Message(message);
@@ -298,7 +298,7 @@ public static class PerfSocketIo
     public static int SendMeasurement(IRouterSocket socket, RoutingId routingId,
         ReadOnlySpan<byte> payload, SendFlags flags = SendFlags.None)
     {
-        Message message = CreatePooledMessage(payload);
+        Message message = Message.From(payload);
         Message? tail = MeasurementPartCount == 2 ? MeasurementTail() : null;
         try
         {
@@ -339,7 +339,7 @@ public static class PerfSocketIo
     public static int Publish(IPublisherSocket socket, string topic,
         ReadOnlySpan<byte> payload, SendFlags flags = SendFlags.None)
     {
-        Message message = CreatePooledMessage(payload);
+        Message message = Message.From(payload);
         try
         {
             var submit = socket.TryPublish(topic).Message(message);
@@ -359,7 +359,7 @@ public static class PerfSocketIo
     public static int PublishMeasurement(IPublisherSocket socket, string topic,
         ReadOnlySpan<byte> payload, SendFlags flags = SendFlags.None)
     {
-        Message message = CreatePooledMessage(payload);
+        Message message = Message.From(payload);
         Message? tail = MeasurementPartCount == 2 ? MeasurementTail() : null;
         try
         {
@@ -387,15 +387,4 @@ public static class PerfSocketIo
             message.Dispose();
         }
     }
-
-    private static Message CreatePooledMessage(ReadOnlySpan<byte> payload)
-    {
-        // HOT PATH: a successful submit consumes the payload, but the caller
-        // must still dispose the wrapper. Managed bindings may use the
-        // existing per-thread Message pool to avoid wrapper GC churn.
-        Message message = Message.Allocate(payload.Length);
-        payload.CopyTo(message.AsSpan());
-        return message;
-    }
-
 }
