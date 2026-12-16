@@ -52,7 +52,7 @@ func TestRequestAllocations(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		budget float64
-	}{{"normal", 11}, {"writable", 23}, {"waiting", 11}} {
+	}{{"normal", 9}, {"writable", 21}, {"waiting", 9}} {
 		name := tc.name
 		allocs := testing.AllocsPerRun(100, func() {
 			completiontest.Stop()
