@@ -101,8 +101,8 @@ PIN_CPU=0
 BUILD_DIR=""
 EXPLICIT_MSG_SIZES=0
 COMMON_IO_THREADS="${PERF_IO_THREADS:-}"
-SERVER_IO_THREADS=""
-CLIENT_IO_THREADS=""
+SERVER_IO_THREADS="${PERF_MULTI_SERVER_IO_THREADS:-${PERF_SERVER_IO_THREADS:-}}"
+CLIENT_IO_THREADS="${PERF_MULTI_CLIENT_IO_THREADS:-${PERF_CLIENT_IO_THREADS:-}}"
 HWM=""
 SEND_HWM=""
 RECV_HWM=""
@@ -120,10 +120,8 @@ CONNECT_READY_TIMEOUT_MS="${PERF_MULTI_CONNECT_READY_TIMEOUT_MS:-${PERF_CONNECT_
 MONITOR_HWM_BYTES="${PERF_MULTI_MONITOR_HWM_BYTES:-${PERF_MONITOR_HWM_BYTES:-4096000}}"
 SERVER_BIND_PORT="0"
 ENV_PERF_IO_THREADS="${PERF_IO_THREADS:-}"
-ENV_MULTI_SERVER_IO_THREADS="${PERF_MULTI_SERVER_IO_THREADS:-}"
-ENV_MULTI_CLIENT_IO_THREADS="${PERF_MULTI_CLIENT_IO_THREADS:-}"
-ENV_MULTI_STREAM_SERVER_IO_THREADS="${PERF_MULTI_STREAM_SERVER_IO_THREADS:-}"
-ENV_MULTI_STREAM_CLIENT_IO_THREADS="${PERF_MULTI_STREAM_CLIENT_IO_THREADS:-}"
+ENV_MULTI_STREAM_SERVER_IO_THREADS="${PERF_MULTI_STREAM_SERVER_IO_THREADS:-${PERF_STREAM_SERVER_IO_THREADS:-}}"
+ENV_MULTI_STREAM_CLIENT_IO_THREADS="${PERF_MULTI_STREAM_CLIENT_IO_THREADS:-${PERF_STREAM_CLIENT_IO_THREADS:-}}"
 ENV_MULTI_HWM="${PERF_MULTI_HWM:-}"
 ENV_MULTI_SNDHWM="${PERF_MULTI_SNDHWM:-}"
 ENV_MULTI_RCVHWM="${PERF_MULTI_RCVHWM:-}"
@@ -437,26 +435,6 @@ resolve_memory_max_clients() {
     printf '%s\n' "${max_clients}"
 }
 
-cap_default_clients_for_memory() {
-    local clients="${1:-}"
-    if [[ "${EXPLICIT_CLIENTS}" -eq 1 ]]; then
-        printf '%s\n' "${clients}"
-        return
-    fi
-
-    local max_clients
-    max_clients="$(resolve_memory_max_clients)"
-    if ! is_uint "${clients}" || ! is_uint "${max_clients}"; then
-        printf '%s\n' "${clients}"
-        return
-    fi
-    if (( clients > max_clients )); then
-        printf '%s\n' "${max_clients}"
-        return
-    fi
-    printf '%s\n' "${clients}"
-}
-
 ensure_memory_budget() {
     local clients="${1:-}"
     MEMORY_SKIP_REASON=""
@@ -553,7 +531,7 @@ default_msg_sizes_for_pattern() {
 }
 
 default_io_threads_for_pattern() {
-    local pattern="$1"
+    if [[ "$1" == STREAM ]]; then printf 4; return; fi
     printf '%s' "${PERF_MULTI_DEFAULT_IO_THREADS:-${PERF_DEFAULT_IO_THREADS:-4}}"
 }
 
@@ -872,7 +850,6 @@ for run in $(seq 1 "${RUNS}"); do
                 PATTERN_CLIENTS="${EFFECTIVE_DEFAULT_CLIENTS}"
             fi
         fi
-        PATTERN_CLIENTS="$(cap_default_clients_for_memory "${PATTERN_CLIENTS}")"
         SERVER_BIN=""
         CLIENT_BIN=""
         case "${pat}" in
@@ -929,7 +906,7 @@ for run in $(seq 1 "${RUNS}"); do
                     break
                 fi
                 CASE_CLIENTS="${PATTERN_CLIENTS}"
-                if [[ "${pat}" == "STREAM" && "${transport}" != "tcp" ]]; then
+                if [[ "${EXPLICIT_CLIENTS}" == 0 && "${pat}" == "STREAM" && "${transport}" != "tcp" ]]; then
                     STREAM_NON_TCP_CLIENTS_MAX="${PERF_STREAM_NON_TCP_CLIENTS_MAX:-${PERF_MULTI_STREAM_NON_TCP_CLIENTS_MAX:-10000}}"
                     if [[ "${CASE_CLIENTS}" =~ ^[0-9]+$ && "${STREAM_NON_TCP_CLIENTS_MAX}" =~ ^[0-9]+$ \
                           && "${CASE_CLIENTS}" -gt "${STREAM_NON_TCP_CLIENTS_MAX}" ]]; then
@@ -950,15 +927,15 @@ for run in $(seq 1 "${RUNS}"); do
                 CLIENT_TIMEOUT_SECONDS="$(resolve_client_timeout_seconds "${pat}" "${transport}" "${size}" "${DURATION}")"
                 export PERF_MULTI_CLIENTS="${CASE_CLIENTS}"
                 pattern_default_io_threads="$(default_io_threads_for_pattern "${pat}")"
+                stream_server_io=""
+                stream_client_io=""
                 if [[ "${pat}" == "STREAM" ]]; then
-                    pattern_server_io_threads="${ENV_MULTI_STREAM_SERVER_IO_THREADS:-${ENV_MULTI_SERVER_IO_THREADS:-${pattern_default_io_threads}}}"
-                    pattern_client_io_threads="${ENV_MULTI_STREAM_CLIENT_IO_THREADS:-${ENV_MULTI_CLIENT_IO_THREADS:-${pattern_default_io_threads}}}"
-                else
-                    pattern_server_io_threads="${ENV_MULTI_SERVER_IO_THREADS:-${pattern_default_io_threads}}"
-                    pattern_client_io_threads="${ENV_MULTI_CLIENT_IO_THREADS:-${pattern_default_io_threads}}"
+                    stream_server_io="${ENV_MULTI_STREAM_SERVER_IO_THREADS}"
+                    stream_client_io="${ENV_MULTI_STREAM_CLIENT_IO_THREADS}"
                 fi
-                export PERF_MULTI_SERVER_IO_THREADS="${SERVER_IO_THREADS:-${COMMON_IO_THREADS:-${ENV_PERF_IO_THREADS:-${pattern_server_io_threads}}}}"
-                export PERF_MULTI_CLIENT_IO_THREADS="${CLIENT_IO_THREADS:-${COMMON_IO_THREADS:-${ENV_PERF_IO_THREADS:-${pattern_client_io_threads}}}}"
+                fallback_io="${COMMON_IO_THREADS:-${pattern_default_io_threads}}"
+                export PERF_MULTI_SERVER_IO_THREADS="${SERVER_IO_THREADS:-${stream_server_io:-${fallback_io}}}"
+                export PERF_MULTI_CLIENT_IO_THREADS="${CLIENT_IO_THREADS:-${stream_client_io:-${fallback_io}}}"
                 unset PERF_MULTI_HWM PERF_MULTI_SNDHWM PERF_MULTI_RCVHWM
                 if [[ -n "${HWM}" || -n "${ENV_MULTI_HWM}" ]]; then
                     export PERF_MULTI_HWM="${HWM:-${ENV_MULTI_HWM}}"
