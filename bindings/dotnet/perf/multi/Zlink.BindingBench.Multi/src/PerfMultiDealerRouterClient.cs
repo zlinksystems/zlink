@@ -161,13 +161,13 @@ internal static class PerfMultiDealerRouterClient
             Math.Max(sendDrainTimeoutMs, Math.Max(1, durationSeconds) * 3000));
         var rotation = new MultiSenderRotation(slots.Length);
         var replies = new PerfMultiEchoReplyDrain();
-        void RecordAccepted(ulong dueNs)
+        void RecordAccepted()
         {
             long nowTicks = Stopwatch.GetTimestamp();
             if (schedule != null)
             {
                 lock (schedule)
-                    schedule.Accepted(EpochNsFromTimestamp(nowTicks), dueNs);
+                    schedule.Accepted(EpochNsFromTimestamp(nowTicks));
             }
             if (nowTicks < benchDeadlineTicks)
                 Interlocked.Increment(ref accepted);
@@ -194,7 +194,7 @@ internal static class PerfMultiDealerRouterClient
                 ulong currentSeq = unchecked((ulong)++seq);
                 StampMetricHeader(slot.Payload.AsSpan(), runId,
                     phase, msgSize, currentSeq, nowNs);
-                if (StartAdmission(slot, replies, schedule, RecordAccepted))
+                if (StartAdmission(slot, replies, RecordAccepted))
                 {
                     submitted = true;
                     if (rotation.Accepted())
@@ -257,8 +257,7 @@ internal static class PerfMultiDealerRouterClient
     }
 
     private static bool StartAdmission(DealerRouterClientSlot slot,
-        PerfMultiEchoReplyDrain replies, MultiPacedSchedule? schedule,
-        Action<ulong> onAccepted)
+        PerfMultiEchoReplyDrain replies, Action onAccepted)
     {
         Message message = Message.Allocate(slot.Payload.Length);
         slot.Payload.AsSpan().CopyTo(message.AsSpan());
@@ -267,17 +266,16 @@ internal static class PerfMultiDealerRouterClient
         {
             SendSubmission submission = PerfSocketIo.SendMeasurementAsync(
                 (IDealerSocket)slot.Socket, message, SendFlags.None);
-            ulong dueNs = schedule?.Submitted() ?? 0;
             if (submission.Result == SubmitResult.Ok)
             {
-                onAccepted(dueNs);
+                onAccepted();
                 message.Dispose();
                 return true;
             }
 
             slot.BeginAdmission();
             _ = AwaitAdmissionAndDisposeAsync(submission.Admitted,
-                message, replies, slot, onAccepted, dueNs);
+                message, replies, slot, onAccepted);
             return false;
         }
         catch
@@ -298,13 +296,13 @@ internal static class PerfMultiDealerRouterClient
 
     private static async Task AwaitAdmissionAndDisposeAsync(Task admission,
         Message message, PerfMultiEchoReplyDrain replies,
-        DealerRouterClientSlot slot, Action<ulong> onAccepted, ulong dueNs)
+        DealerRouterClientSlot slot, Action onAccepted)
     {
         Exception? failure = null;
         try
         {
             await admission.ConfigureAwait(false);
-            onAccepted(dueNs);
+            onAccepted();
         }
         catch (Exception exception)
         {

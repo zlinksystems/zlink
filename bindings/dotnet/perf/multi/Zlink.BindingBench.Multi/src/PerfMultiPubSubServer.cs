@@ -97,7 +97,7 @@ internal static class PerfMultiPubSubServer
                 size, seq++, nowNs);
             if (!TryPublish(server, message))
                 return 2;
-            schedule.Accepted(EpochNs(), schedule.Submitted());
+            schedule.Accepted(EpochNs());
         }
         if (!PublishStopToken(server, size, runId,
                 PerfPhase.Latency, controlState))

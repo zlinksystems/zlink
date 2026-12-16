@@ -171,7 +171,10 @@ static void CheckSchedule()
 {
     var schedule = new MultiPacedSchedule(100);
     ulong epoch = schedule.EpochNs;
-    Require(schedule.Due(epoch) && schedule.Submitted() == epoch, "initial send missed the epoch");
+    Require(schedule.Due(epoch) && schedule.AcceptedCount == 0, "initial send missed the epoch");
+    Require(schedule.Due(epoch), "an unaccepted attempt consumed the shared slot");
+    schedule.Accepted(epoch);
+    Require(schedule.AcceptedCount == 1, "admission did not advance the shared schedule");
     ulong next = epoch + 10_000_000;
     Require(!schedule.Due(next - 1) && schedule.Due(next), "shared interval drifted");
     Require(schedule.WaitMilliseconds(epoch + 8_000_001, next) == 1, "wait was not floored");

@@ -138,14 +138,14 @@ internal static class PerfMultiDealerDealerClient
     {
         const uint runId = 1;
         int payloadSize = Math.Max(msgSize, PerfMetricHeaderSize);
-        var admissions = new (Task? Admission, ulong DueNs)[sockets.Count];
+        var admissions = new Task?[sockets.Count];
         int pending = 0;
         long accepted = 0;
         var rotation = new MultiSenderRotation(sockets.Count);
 
-        void RecordAccepted(ulong nowNs, ulong dueNs)
+        void RecordAccepted(ulong nowNs)
         {
-            schedule?.Accepted(nowNs, dueNs);
+            schedule?.Accepted(nowNs);
             if (nowNs < endNs)
                 accepted++;
         }
@@ -161,11 +161,11 @@ internal static class PerfMultiDealerDealerClient
 
             for (int i = 0; i < admissions.Length; i++)
             {
-                var (admission, dueNs) = admissions[i];
+                var admission = admissions[i];
                 if (admission is not { IsCompleted: true })
                     continue;
                 admission.GetAwaiter().GetResult();
-                RecordAccepted(EpochNs(), dueNs);
+                RecordAccepted(EpochNs());
                 admissions[i] = default;
                 pending--;
             }
@@ -180,7 +180,7 @@ internal static class PerfMultiDealerDealerClient
                  && !stopRequested();)
             {
                 int index = rotation.Index;
-                if (admissions[index].Admission != null)
+                if (admissions[index] != null)
                 {
                     rotation.Advance();
                     visited++;
@@ -196,11 +196,10 @@ internal static class PerfMultiDealerDealerClient
                     msgSize, unchecked((ulong)++seq), nowNs);
                 SendSubmission submission = PerfSocketIo.SendMeasurementAsync(
                     (IDealerSocket)sockets[index], message, SendFlags.None);
-                ulong dueNs = schedule?.Submitted() ?? 0;
                 nowNs = EpochNs();
                 if (submission.Result == SubmitResult.Backpressured)
                 {
-                    admissions[index] = (submission.Admitted, dueNs);
+                    admissions[index] = submission.Admitted;
                     pending++;
                     rotation.Advance();
                     visited++;
@@ -208,7 +207,7 @@ internal static class PerfMultiDealerDealerClient
                 }
 
                 submitted = true;
-                RecordAccepted(nowNs, dueNs);
+                RecordAccepted(nowNs);
                 if (rotation.Accepted())
                     visited++;
             }

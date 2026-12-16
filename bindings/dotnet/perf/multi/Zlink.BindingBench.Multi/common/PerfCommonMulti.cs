@@ -101,11 +101,11 @@ internal static partial class PerfRunner
         internal readonly double Rate;
         internal readonly ulong EpochNs;
         private readonly long _epochTicks;
-        private long _submittedCount;
+        private long _acceptedCount;
         private long _late1To2, _late2To5, _late5To15, _lateOver15;
         private WaitStats _sleepWaits, _pollWaits;
 
-        internal long AcceptedCount { get; private set; }
+        internal long AcceptedCount => Volatile.Read(ref _acceptedCount);
         internal long LateCount => _late1To2 + _late2To5 + _late5To15 + _lateOver15;
 
         internal MultiPacedSchedule(double rate)
@@ -116,7 +116,7 @@ internal static partial class PerfRunner
         }
 
         private ulong NextNs => EpochNs + (Rate > 0.0
-            ? (ulong)(_submittedCount * 1_000_000_000.0 / Rate) : 0);
+            ? (ulong)(AcceptedCount * 1_000_000_000.0 / Rate) : 0);
 
         internal bool Due(ulong nowNs) => Rate > 0.0 && nowNs >= NextNs;
 
@@ -145,18 +145,10 @@ internal static partial class PerfRunner
             return (int)Math.Min(ms, MaxWaitMs);
         }
 
-        // The submit loop owns the sequence. Completion order can differ
-        // from submission order, so each admission keeps its own due time.
-        internal ulong Submitted()
+        internal void Accepted(ulong nowNs)
         {
             ulong dueNs = NextNs;
-            _submittedCount++;
-            return dueNs;
-        }
-
-        internal void Accepted(ulong nowNs, ulong dueNs)
-        {
-            AcceptedCount++;
+            Volatile.Write(ref _acceptedCount, _acceptedCount + 1);
             if (nowNs <= dueNs)
                 return;
             ulong lateNs = nowNs - dueNs;

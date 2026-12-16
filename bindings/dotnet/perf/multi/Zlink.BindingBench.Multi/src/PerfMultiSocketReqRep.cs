@@ -256,13 +256,13 @@ internal static class PerfMultiSocketReqRep
         }
         bool HasCompletionError() => Volatile.Read(ref hasCompletionError) != 0;
 
-        void RecordAdmission(ulong dueNs)
+        void RecordAdmission()
         {
             long nowTicks = Stopwatch.GetTimestamp();
             if (schedule != null)
             {
                 lock (schedule)
-                    schedule.Accepted(EpochNsFromTimestamp(nowTicks), dueNs);
+                    schedule.Accepted(EpochNsFromTimestamp(nowTicks));
             }
             if (nowTicks < deadlineTicks)
                 Interlocked.Increment(ref accepted);
@@ -311,7 +311,7 @@ internal static class PerfMultiSocketReqRep
         }
 
         async Task ObserveRequestAsync(ClientSlot slot,
-            RequestSubmission submission, ulong dueNs)
+            RequestSubmission submission)
         {
             // Retire the request after both stages have been observed.
             if (submission.Result == SubmitResult.Backpressured)
@@ -319,7 +319,7 @@ internal static class PerfMultiSocketReqRep
                 try
                 {
                     await submission.Admitted.ConfigureAwait(false);
-                    RecordAdmission(dueNs);
+                    RecordAdmission();
                 }
                 catch (Exception ex)
                 {
@@ -417,14 +417,13 @@ internal static class PerfMultiSocketReqRep
                 try
                 {
                     RequestSubmission submission = Submit(slot);
-                    ulong dueNs = schedule?.Submitted() ?? 0;
                     if (submission.Result == SubmitResult.Ok)
-                        RecordAdmission(dueNs);
+                        RecordAdmission();
                     else if (submission.Result == SubmitResult.Backpressured)
                         slot.BeginAdmission();
                     Interlocked.Increment(ref pendingRequests);
-                    _ = ObserveRequestAsync(slot, submission, dueNs);
-                    submittedAny = true;
+                    _ = ObserveRequestAsync(slot, submission);
+                    submittedAny |= submission.Result == SubmitResult.Ok;
                 }
                 catch (Exception ex)
                 {
