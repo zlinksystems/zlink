@@ -210,9 +210,9 @@ func runMultiSendTurns(
 			return 0, err
 		}
 	}
-	drainWindow := multiSendDrainTimeout()
+	drainWindow := 5 * time.Second
 	if hasDrainWork != nil {
-		drainWindow = max(drainWindow, 3*window.StopAt.Sub(window.ActiveAt))
+		drainWindow = max(multiSendDrainTimeout(), 3*window.StopAt.Sub(window.ActiveAt))
 	}
 	deadline := time.Now().Add(drainWindow)
 	for coordinator.count > 0 || (hasDrainWork != nil && hasDrainWork()) {

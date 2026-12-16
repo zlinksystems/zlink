@@ -10,9 +10,9 @@ import (
 )
 
 type dealerDealerClient struct {
-	ctx    *zlink.Context
-	socket *zlink.DealerSocket
-	mon    *zlink.SocketMonitor
+	socket  *zlink.DealerSocket
+	mon     *zlink.SocketMonitor
+	payload []byte
 }
 
 func runMultiDealerDealerServer(cfg multiConfig) {
@@ -42,37 +42,56 @@ func runMultiDealerDealerServer(cfg multiConfig) {
 	events := make([]zlink.PollEvent, 1)
 	receive := func(window perfcommon.BenchmarkWindow, paced bool) (perfcommon.Result, uint64) {
 		stats := perfcommon.NewMultiStats()
-		end := window.StopAt.Add(multiSendDrainTimeout())
+		duration := window.StopAt.Sub(window.ActiveAt)
+		drain := max(2*time.Second, duration)
+		if cfg.msgSize >= 65536 {
+			drain = max(10*time.Second, 2*duration)
+		}
+		end := window.StopAt.Add(drain)
+		// A single deadline bounds a missing stop token without periodic wakeups.
+		timer, err := zlink.NewTimer()
+		perfcommon.Must(err)
+		defer timer.Close()
+		perfcommon.Must(poller.AddTimer(timer, 1))
+		defer poller.RemoveTimer(timer)
+		perfcommon.Must(timer.Start(uint64(max(time.Until(end), 1)), 1))
 		remaining := cfg.clients
 		var pacedReceived uint64
+		var received zlink.Received
 		for remaining > 0 && time.Now().Before(end) {
-			event, err := perfcommon.WaitPollerOne(poller, events, multiWait(time.Now(), end))
+			started := perfcommon.MonotonicNowNs()
+			ok, err := server.Recv(&received, zlink.RecvFlagsDontWait)
 			if err != nil && !perfcommon.IsTransient(err) {
 				perfcommon.Must(err)
 			}
-			if event == nil || event.Revents&perfcommon.ZLinkPollIn == 0 {
-				continue
-			}
-			var received zlink.Received
-			for remaining > 0 && time.Now().Before(end) {
-				ok, err := server.Recv(&received, zlink.RecvFlagsDontWait)
+			if !ok || err != nil {
+				event, err := perfcommon.WaitPollerOne(poller, events, -1)
 				if err != nil && !perfcommon.IsTransient(err) {
 					perfcommon.Must(err)
 				}
-				if !ok || err != nil {
+				if event != nil && event.Slot == 1 {
 					break
 				}
-				now := perfcommon.MonotonicNowNs()
-				parts := received.Parts()
-				if len(parts) == 1 && perfcommon.IsStopTokenMessage(parts[0]) {
-					remaining--
-				} else if part, err := perfcommon.MeasurementPayload(parts); err == nil {
-					if recordMultiReceive(stats, part.Data(), cfg.msgSize, now, window, paced, 1) {
-						pacedReceived++
-					}
-				}
-				_ = received.Close()
+				continue
 			}
+			parts := received.Parts()
+			if len(parts) > 0 && perfcommon.IsStopTokenMessage(parts[0]) {
+				if len(parts) != 1 {
+					perfcommon.Must(fmt.Errorf("invalid multipart stop token"))
+				}
+				remaining--
+			} else {
+				part, err := perfcommon.MeasurementPayload(parts)
+				perfcommon.Must(err)
+				observed := started
+				if paced {
+					observed = perfcommon.MonotonicNowNs()
+				}
+				if recordMultiReceive(stats, part.Data(), cfg.msgSize, observed, window, paced, 1) {
+					pacedReceived++
+				}
+			}
+			_ = received.Close()
 		}
 		if remaining != 0 {
 			perfcommon.Must(fmt.Errorf("multi dealer/dealer receive drain timed out"))
@@ -94,19 +113,10 @@ func runMultiDealerDealerServer(cfg multiConfig) {
 
 func runMultiDealerDealerClient(cfg multiConfig, endpoint string) {
 	clients := make([]dealerDealerClient, 0, cfg.clients)
-	var sharedCtx *zlink.Context
-	if useMultiDealerDealerSharedClientContext(cfg.transport, cfg.msgSize) {
-		var err error
-		sharedCtx, err = perfcommon.NewMultiClientContext()
-		perfcommon.Must(err)
-	}
+	clientCtx, err := perfcommon.NewMultiClientContext()
+	perfcommon.Must(err)
+	defer clientCtx.Close()
 	for i := 0; i < cfg.clients; i++ {
-		clientCtx := sharedCtx
-		if clientCtx == nil {
-			var err error
-			clientCtx, err = perfcommon.NewMultiClientContext()
-			perfcommon.Must(err)
-		}
 		client, err := clientCtx.DealerSocket()
 		perfcommon.Must(err)
 		clientMon := perfcommon.OpenMonitor(client)
@@ -116,46 +126,65 @@ func runMultiDealerDealerClient(cfg multiConfig, endpoint string) {
 		rid := zlink.NewRoutingID([]byte(fmt.Sprintf("dealer-%06d", i)))
 		perfcommon.Must(client.SetRoutingID(rid))
 		perfcommon.Must(client.Connect(endpoint))
-		clients = append(clients, dealerDealerClient{ctx: clientCtx, socket: client, mon: clientMon})
+		clients = append(clients, dealerDealerClient{socket: client, mon: clientMon})
 	}
 	for _, client := range clients {
 		perfcommon.WaitConnectedWithTimeout(perfcommon.MultiReadyTimeout(), client.mon)
 	}
 	// PERF_MULTI_TEST_POLICY § 1.6: connection count feeds the plan, so
 	// recalculate once every target connection is ready.
-	for _, client := range clients {
-		perfcommon.Must(client.ctx.RecalculateAutoHwm())
-		if sharedCtx != nil {
-			break
-		}
-	}
+	perfcommon.Must(clientCtx.RecalculateAutoHwm())
 	defer func() {
 		for _, client := range clients {
 			_ = client.mon.Close()
 			_ = client.socket.Close()
-			if sharedCtx == nil {
-				_ = client.ctx.Close()
-			}
-		}
-		if sharedCtx != nil {
-			_ = sharedCtx.Close()
 		}
 	}()
-
+	completionPoller, err := zlink.NewPoller()
+	perfcommon.Must(err)
+	defer completionPoller.Close()
+	completionEvents := make([]zlink.PollEvent, len(clients))
+	for index := range clients {
+		perfcommon.Must(completionPoller.AddSocket(clients[index].socket, zlink.PollCompletion, uintptr(index)))
+		clients[index].payload = perfcommon.PrepareMeasurementPayload(cfg.msgSize)
+	}
+	var sequence uint64
+	run := func(window perfcommon.BenchmarkWindow, schedule *multiSchedule) uint64 {
+		submit := func(index int) (zlink.SendSubmission, error) {
+			phase := perfcommon.PhaseActive
+			if schedule != nil {
+				phase = schedule.phase(time.Now())
+			}
+			sequence++
+			payload := clients[index].payload
+			perfcommon.StampPayloadPhaseAtSequence(payload, phase, perfcommon.MonotonicNowNs(), sequence)
+			return perfcommon.MeasurementParts(clients[index].socket.Send(), payload).Submit(context.Background())
+		}
+		progress := func(wait time.Duration, _ func() error) error {
+			_, err := completionPoller.Wait(completionEvents, wait)
+			if perfcommon.IsTransient(err) {
+				return nil
+			}
+			return err
+		}
+		sent, err := runMultiSendTurns(len(clients), window, schedule, cfg.pattern, submit, progress, nil, nil)
+		perfcommon.Must(err)
+		return sent
+	}
 	flushControlLine("CLIENT_READY,%d", cfg.msgSize)
 	if !waitForStartToken(cfg.msgSize) {
 		return
 	}
-	active := runMultiDealerDealerSendWindow(clients, cfg, activeDeadline(cfg.duration), nil)
+	active := run(activeDeadline(cfg.duration), nil)
 	for _, client := range clients {
-		sendMultiDealerStopToken(client.socket)
+		sendMultiDealerStopToken(client.socket, completionPoller, completionEvents)
 	}
 	received := readPhaseCount("PHASE_PACED", cfg.msgSize)
 	window := activeDeadline(settle + multiLatencyDuration(cfg.duration))
 	schedule := newMultiSchedule(window.ActiveAt, received, cfg.duration)
-	runMultiDealerDealerSendWindow(clients, cfg, window, schedule)
+	run(window, schedule)
 	for _, client := range clients {
-		sendMultiDealerStopToken(client.socket)
+		sendMultiDealerStopToken(client.socket, completionPoller, completionEvents)
 	}
 	paced := readPhaseCount("PHASE_COMPLETE", cfg.msgSize)
 	schedule.print(cfg, active, received, paced, false, -1)
@@ -167,48 +196,10 @@ func runMultiDealerDealerClient(cfg multiConfig, endpoint string) {
 	flushControlLine("CLIENT_DONE,%d", cfg.msgSize)
 }
 
-func useMultiDealerDealerSharedClientContext(transport string, msgSize int) bool {
-	return true
-}
-
-func runMultiDealerDealerSendWindow(clients []dealerDealerClient, cfg multiConfig, window perfcommon.BenchmarkWindow, schedule *multiSchedule) uint64 {
-	completionPoller, err := zlink.NewPoller()
-	perfcommon.Must(err)
-	defer completionPoller.Close()
-	completionEvents := make([]zlink.PollEvent, len(clients))
-	for index := range clients {
-		perfcommon.Must(completionPoller.AddSocket(clients[index].socket, zlink.PollCompletion, uintptr(index)))
-	}
-	payload := perfcommon.PrepareMeasurementPayload(cfg.msgSize)
-	submit := func(index int) (zlink.SendSubmission, error) {
-		phase := perfcommon.PhaseActive
-		if schedule != nil {
-			phase = schedule.phase(time.Now())
-		}
-		perfcommon.StampPayloadPhase(payload, phase)
-		return perfcommon.MeasurementParts(clients[index].socket.Send(), payload).Submit(context.Background())
-	}
-	progress := func(wait time.Duration, _ func() error) error {
-		_, err := completionPoller.Wait(completionEvents, wait)
-		if perfcommon.IsTransient(err) {
-			return nil
-		}
-		return err
-	}
-	sent, err := runMultiSendTurns(len(clients), window, schedule, cfg.pattern, submit, progress, nil, nil)
-	perfcommon.Must(err)
-	return sent
-}
-
 // sendMultiDealerStopToken pushes the wire-level stop token through the
 // dealer socket. Its public completion poller drives a WRITABLE retry before
 // the outer bound handles other terminal-phase connection/lifecycle failures.
-func sendMultiDealerStopToken(socket *zlink.DealerSocket) {
-	completionPoller, err := zlink.NewPoller()
-	perfcommon.Must(err)
-	defer completionPoller.Close()
-	perfcommon.Must(completionPoller.AddSocket(socket, zlink.PollCompletion, 0))
-	completionEvents := make([]zlink.PollEvent, 1)
+func sendMultiDealerStopToken(socket *zlink.DealerSocket, completionPoller *zlink.Poller, completionEvents []zlink.PollEvent) {
 	for attempt := 0; attempt < perfcommon.StopTokenSendAttempts; attempt++ {
 		submission, err := socket.Send().Bytes(perfcommon.StopToken).Submit(context.Background())
 		if err == nil {
@@ -217,9 +208,10 @@ func sendMultiDealerStopToken(socket *zlink.DealerSocket) {
 		if err == nil {
 			return
 		}
-		if err != nil && !perfcommon.IsTransient(err) {
-			return
+		if !perfcommon.IsTransient(err) {
+			perfcommon.Must(err)
 		}
 		perfcommon.PollIdle(perfcommon.StopTokenSendBackoff)
 	}
+	perfcommon.Must(fmt.Errorf("dealer stop token was not admitted"))
 }
