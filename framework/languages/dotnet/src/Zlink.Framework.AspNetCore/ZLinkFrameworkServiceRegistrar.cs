@@ -576,7 +576,8 @@ internal static class ZLinkFrameworkServiceRegistrar
 }
 
 internal sealed class ZLinkLocationStoreInstanceOwner(ZLinkLocationRegistration registration)
-    : IHostedService, IAsyncDisposable
+    : IHostedService,
+        IAsyncDisposable
 {
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 

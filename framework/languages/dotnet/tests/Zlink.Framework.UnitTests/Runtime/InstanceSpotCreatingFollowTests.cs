@@ -90,7 +90,10 @@ public sealed class InstanceSpotCreatingFollowTests
                 }
 
                 return ValueTask.FromResult(
-                    page with { Items = page.Items.Where(item => item.Key != targetKey).ToArray() }
+                    page with
+                    {
+                        Items = page.Items.Where(item => item.Key != targetKey).ToArray(),
+                    }
                 );
             };
 
