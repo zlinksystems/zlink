@@ -5,11 +5,19 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class ProviderRelocationRepositoryTests
 {
-    [Fact]
-    public async Task LostPutResponse_ReconcilesTheFrameworkIssuedReference()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LostPutResponse_ReconcilesTheFrameworkIssuedReference(bool providerTimeout)
     {
-        var provider = new AmbiguousRelocationStore(commitBeforeFailure: true);
-        var repository = new ZLinkProviderRelocationRepository(provider);
+        var provider = new AmbiguousRelocationStore(
+            commitBeforeFailure: true,
+            providerTimeout: providerTimeout
+        );
+        var repository = new ZLinkProviderRelocationRepository(
+            provider,
+            new ZLinkStoreLifetime(provider)
+        );
         var payload = new byte[] { 1, 2, 3, 4 };
 
         var first = await repository.PutRelocationAsync(payload, TimeSpan.FromMinutes(5));
@@ -142,7 +150,8 @@ public sealed class ProviderRelocationRepositoryTests
         bool hangRead = false,
         bool failNextPut = true,
         byte[]? readBytes = null,
-        bool hangPut = false
+        bool hangPut = false,
+        bool providerTimeout = false
     ) : IZLinkRelocationStore
     {
         private readonly Dictionary<string, StoredBlob> _stored = new(StringComparer.Ordinal);
@@ -189,6 +198,8 @@ public sealed class ProviderRelocationRepositoryTests
                     _stored.Add(reference.Value, new StoredBlob(payload.ToArray(), expiresAt, now));
                 }
 
+                if (providerTimeout)
+                    return ValueTask.FromCanceled<ZLinkBlobPutResult>(new CancellationToken(true));
                 throw new IOException("put response lost");
             }
 

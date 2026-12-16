@@ -1275,10 +1275,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
         {
             if (
                 error is ZLinkFrameworkException or ArgumentException
-                || (
-                    error is OperationCanceledException
-                    && (cancellationToken.IsCancellationRequested || lifetime?.HandedOff == true)
-                )
+                || ZLinkStoreLifetime.IsCallCancellation(error, cancellationToken)
             )
                 ExceptionDispatchInfo.Capture(error).Throw();
             throw new ZLinkFrameworkException(

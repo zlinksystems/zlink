@@ -19,6 +19,13 @@ internal sealed class ZLinkStoreLifetime(object provider)
         }
     }
 
+    internal static bool IsCallCancellation(Exception error, CancellationToken caller) =>
+        error is ShutdownCancellation
+        || (error is OperationCanceledException && caller.IsCancellationRequested);
+
+    private sealed class ShutdownCancellation()
+        : OperationCanceledException("The Store call is no longer observed by the runtime.");
+
     internal void BindDeadline(CancellationToken deadline)
     {
         lock (_gate)
@@ -37,7 +44,7 @@ internal sealed class ZLinkStoreLifetime(object provider)
         lock (_gate)
         {
             if (_expired || _closing is not null || _deadline.IsCancellationRequested)
-                return ValueTask.FromCanceled<TResult>(new CancellationToken(true));
+                return ValueTask.FromException<TResult>(new ShutdownCancellation());
             call = new(this, input);
             _pending.Add(call);
         }
@@ -189,7 +196,7 @@ internal sealed class ZLinkStoreLifetime(object provider)
         internal override void Detach()
         {
             _ = CancelProviderAsync();
-            _result.TrySetCanceled();
+            _result.TrySetException(new ShutdownCancellation());
         }
 
         private async Task CancelProviderAsync()

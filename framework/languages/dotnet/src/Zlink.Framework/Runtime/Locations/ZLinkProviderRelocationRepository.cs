@@ -20,13 +20,9 @@ internal sealed class ZLinkProviderRelocationRepository(
             return await PutAtCoreAsync(reference, payload, retention, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (IsProviderFailure(exception, cancellationToken))
         {
-            throw;
-        }
-        catch (Exception exception) when (IsProviderFailure(exception))
-        {
-            ZLinkRuntimeMetrics.RecordLocationStoreError("relocation_put");
+            ReportProviderFailure("relocation_put", exception);
             throw;
         }
     }
@@ -49,13 +45,9 @@ internal sealed class ZLinkProviderRelocationRepository(
                 )
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (IsProviderFailure(exception, cancellationToken))
         {
-            throw;
-        }
-        catch (Exception exception) when (IsProviderFailure(exception))
-        {
-            ZLinkRuntimeMetrics.RecordLocationStoreError("relocation_put");
+            ReportProviderFailure("relocation_put", exception);
             throw;
         }
     }
@@ -92,7 +84,7 @@ internal sealed class ZLinkProviderRelocationRepository(
                     .ConfigureAwait(false);
             }
             catch (Exception failure)
-                when (IsProviderFailure(failure)
+                when (IsProviderFailure(failure, cancellationToken)
                     && failure
                         is not OutOfMemoryException
                             and not StackOverflowException
@@ -140,13 +132,9 @@ internal sealed class ZLinkProviderRelocationRepository(
             result = await ReadAsync(new ZLinkBlobReference(reference), cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (IsProviderFailure(exception, cancellationToken))
         {
-            throw;
-        }
-        catch (Exception exception) when (IsProviderFailure(exception))
-        {
-            ZLinkRuntimeMetrics.RecordLocationStoreError("relocation_get");
+            ReportProviderFailure("relocation_get", exception);
             throw;
         }
         return result switch
@@ -185,13 +173,9 @@ internal sealed class ZLinkProviderRelocationRepository(
                     )
             ).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (IsProviderFailure(exception, cancellationToken))
         {
-            throw;
-        }
-        catch (Exception exception) when (IsProviderFailure(exception))
-        {
-            ZLinkRuntimeMetrics.RecordLocationStoreError("relocation_put");
+            ReportProviderFailure("relocation_put", exception);
             throw;
         }
         return result switch
@@ -229,13 +213,9 @@ internal sealed class ZLinkProviderRelocationRepository(
                     )
                     .ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (IsProviderFailure(exception, cancellationToken))
         {
-            throw;
-        }
-        catch (Exception exception) when (IsProviderFailure(exception))
-        {
-            ZLinkRuntimeMetrics.RecordLocationStoreError("relocation_delete");
+            ReportProviderFailure("relocation_delete", exception);
             throw;
         }
         return ZLinkRelocationDeleteResult.Deleted;
@@ -253,13 +233,24 @@ internal sealed class ZLinkProviderRelocationRepository(
                 cancellationToken
             );
 
-    private static bool IsProviderFailure(Exception exception) =>
+    private static bool IsProviderFailure(Exception exception, CancellationToken cancellationToken) =>
         exception
             is not ArgumentException
                 and not System.Text.Json.JsonException
-                and not OperationCanceledException
+        && !ZLinkStoreLifetime.IsCallCancellation(exception, cancellationToken)
         && exception
             is not ZLinkFrameworkException { Kind: not ZLinkFrameworkErrorKind.Unavailable };
+
+    private static void ReportProviderFailure(string operation, Exception exception)
+    {
+        ZLinkRuntimeMetrics.RecordLocationStoreError(operation);
+        if (exception is OperationCanceledException)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                "Relocation Store provider timed out.",
+                innerException: exception
+            );
+    }
 
     private static ZLinkRelocationStored Stored(
         ZLinkBlobReference reference,
