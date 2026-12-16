@@ -240,10 +240,15 @@ def histogram(samples, overflow=0):
 
 class HarnessTests(unittest.TestCase):
     def test_binding_comparison_requires_matching_conditions_and_records_both_rates(self):
-        binding = {"transport": "STREAM", "language": "node", "mode": "request", "payloadSize": 1024,
+        binding = {"transport": "DEALER-ROUTER", "language": "node", "mode": "request", "payloadSize": 1024,
                    "concurrency": 8, "warmupSeconds": 2.0, "durationSeconds": 5.0,
                    "completionBoundary": "typed-echo", "unit": "operations/s", "operationsPerSecond": 1000.0,
-                   "provenance": {"command": "binding benchmark", "sourceFile": "binding.log", "artifactSha256": "a" * 64}}
+                   "sourceSendHwmBytes": 65536, "targetSendHwmBytes": 65536,
+                   "sourceAppliedHwmBytes": 1048576, "targetAppliedHwmBytes": 1048576,
+                   "provenance": {"command": "binding benchmark", **{
+                       role: {"sourceFile": f"{role}.json", "artifactSha256": "a" * 64,
+                              "loadedCoreSha256": "b" * 64, "loadedBindingSha256": "c" * 64}
+                       for role in ("source", "target")}}}
         workload = {"payloadSize": 1024, "logicalStreams": 8, "warmupSeconds": 2.0, "durationSeconds": 5.0}
         with tempfile.TemporaryDirectory() as folder:
             cell = Path(folder)
@@ -271,10 +276,12 @@ class HarnessTests(unittest.TestCase):
         config = {"language": "node", "runId": "r", "cellId": "c", "configHash": "h",
                   "scenario": "stream-clientserver-comparison", "workload": {"payloadSize": 1024},
                   "topology": "clientserver"}
-        binding = {"observation": {"transport": "STREAM", "language": "node", "mode": "send",
+        binding = {"observation": {"transport": "DEALER-ROUTER", "language": "node", "mode": "send",
                                    "payloadSize": 1024, "concurrency": 8, "warmupSeconds": 2,
                                    "durationSeconds": 5, "completionBoundary": "send-admission",
                                    "unit": "operations/s", "operationsPerSecond": 1000,
+                                   "sourceSendHwmBytes": 65536, "targetSendHwmBytes": 65536,
+                                   "sourceAppliedHwmBytes": 1048576, "targetAppliedHwmBytes": 1048576,
                                    "provenance": {"command": "binding benchmark", "sourceFile": "binding.log",
                                                   "artifactSha256": "a" * 64}}, "inputSha256": "b" * 64}
 

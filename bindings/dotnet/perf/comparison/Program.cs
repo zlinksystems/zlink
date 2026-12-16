@@ -1,304 +1,380 @@
+// SPDX-License-Identifier: MPL-2.0
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Systems.Zlink;
 
-if (
-    args.Length != 6
-    || args[0] is not ("send" or "request")
-    || !int.TryParse(args[1], out int size)
-    || size is not (1024 or 4096)
-    || !int.TryParse(args[2], out int concurrency)
-    || concurrency < 1
-    || !int.TryParse(args[3], out int warmup)
-    || warmup < 0
-    || !int.TryParse(args[4], out int duration)
-    || duration < 1
-    || !int.TryParse(args[5], out int drainTimeoutMs)
-    || drainTimeoutMs < 1
-)
-    throw new ArgumentException("expected mode size concurrency warmup duration drain-timeout-ms");
-
-string mode = args[0];
-string payload = Convert.ToBase64String(
-    Enumerable.Range(0, size).Select(i => (byte)((31 * i + 17 * (i / 251) + 29) % 256)).ToArray()
-);
-string cellId = $"{mode}-{size}";
-const long Nanoseconds = 1_000_000_000;
-const int ReadyTimeoutMs = 10000;
-
-// bindings/cpp/perf/multi/common/perf_stream_frame.hpp:14 (stream_poll_interval).
-const int STREAM_POLL_INTERVAL_MS = 10;
-
-using var context = Zlink.CreateContext();
-using var socket = context.CreateStreamSocket();
-socket.Options.ReceiveMode = StreamReceiveMode.Packet;
-socket.Options.TcpNoDelay = true;
-context.RecalculateAutoHwm();
-socket.Bind("tcp://127.0.0.1:*");
-Console.WriteLine(socket.Options.LastEndpoint);
-Console.Out.Flush();
-
-// The peer's READY packet supplies the route through the public receive contract.
-using var packet = StreamPacket.Create();
-long readyDeadline = Stopwatch.GetTimestamp() + ReadyTimeoutMs * Stopwatch.Frequency / 1000;
-RoutingId route;
-using var poller = Zlink.CreatePoller();
-poller.Add(socket, PollEventFlags.PollIn | PollEventFlags.PollCompletion, 0);
-var events = new PollEvent[1];
-while (true)
-{
-    if (socket.RecvPacket(packet, RecvFlags.DontWait))
-    {
-        if (packet.Body?.GetString() != "READY" || packet.RoutingId is not { } id)
-            throw new InvalidDataException("invalid STREAM peer readiness packet");
-        route = id;
-        packet.Dispose();
-        break;
-    }
-    if (Stopwatch.GetTimestamp() >= readyDeadline)
-        throw new TimeoutException("STREAM connection readiness deadline exceeded");
-    poller.Wait(events, TimeSpan.FromMilliseconds(STREAM_POLL_INTERVAL_MS));
-}
-context.RecalculateAutoHwm();
-ulong sendHwmBytes = socket.Options.SendHighWaterMark;
-
-// All logical streams are registered before the warmup clock starts.
-long[] sequences = new long[concurrency];
-var outstanding = new Dictionary<string, (int slot, long sequence, string phase)>();
-using var sendCancellation = new CancellationTokenSource();
-Task?[] latestAdmissions = new Task?[concurrency];
-string[] admissionPhases = new string[concurrency];
-long warmupStart = Stopwatch.GetTimestamp();
-long measuredStart = warmupStart + warmup * Stopwatch.Frequency;
-long measuredEnd = measuredStart + duration * Stopwatch.Frequency;
-long drainEnd = measuredEnd + drainTimeoutMs * Stopwatch.Frequency / 1000;
-long completed = 0;
-long submitted = 0;
-long warmupCompleted = 0;
-int inFlight = 0;
-int peakInFlight = 0;
-int measuredPeak = 0;
-double measuredArea = 0;
-
-void ChangeInFlight(int delta, long now)
-{
-    if (now >= measuredStart && now < measuredEnd)
-        measuredPeak = Math.Max(measuredPeak, Math.Max(inFlight, inFlight + delta));
-    if (now >= measuredEnd)
-        measuredPeak = Math.Max(measuredPeak, inFlight);
-    measuredArea += delta * (double)(measuredEnd - Math.Clamp(now, measuredStart, measuredEnd));
-    inFlight += delta;
-}
-
-void Submit(int slot)
-{
-    long now = Stopwatch.GetTimestamp();
-    string phase = now < measuredStart ? "warmup" : "measured";
-    long sequence = ++sequences[slot];
-    string correlation = $"{cellId}/{phase}/{slot}/{sequence}";
-    byte[] body = JsonSerializer.SerializeToUtf8Bytes(
-        new
-        {
-            runId = "binding-comparison",
-            cellId,
-            resetSeq = phase == "warmup" ? "0" : "1",
-            phase,
-            clientId = slot,
-            sequence = sequence.ToString(CultureInfo.InvariantCulture),
-            correlationId = correlation,
-            sentTicks = ((long)((Int128)now * Nanoseconds / Stopwatch.Frequency)).ToString(
-                CultureInfo.InvariantCulture
-            ),
-            clockDomainId = "binding-dotnet-process",
-            returnSpotId = (string?)null,
-            returnChannel = (string?)null,
-            payload,
-        }
+if (args.Length == 2)
+    RouterPeer.Run(args[0], int.Parse(args[1]));
+else if (args.Length == 7)
+    await RunSource(
+        args[0],
+        int.Parse(args[1]),
+        int.Parse(args[2]),
+        int.Parse(args[3]),
+        int.Parse(args[4]),
+        int.Parse(args[5]),
+        args[6]
     );
-    using var frame = PerfStreamFraming.BuildPacket(ReadOnlySpan<byte>.Empty, body);
-    if (mode == "request")
-        outstanding.Add(correlation, (slot, sequence, phase));
-    long submittedAt = Stopwatch.GetTimestamp();
-    Task admitted = socket.Send(route).Message(frame).Async(sendCancellation.Token).Admitted;
-    submitted++;
-    latestAdmissions[slot] = admitted;
-    admissionPhases[slot] = phase;
-    ChangeInFlight(1, submittedAt);
-    peakInFlight = Math.Max(peakInFlight, inFlight);
-}
+else
+    throw new ArgumentException("expected target or source workload arguments");
 
-Exception? runFailure = null;
-try
+static async Task RunSource(
+    string mode,
+    int size,
+    int concurrency,
+    int warmupSeconds,
+    int durationSeconds,
+    int drainTimeoutMs,
+    string endpoint
+)
 {
-    for (int slot = 0; slot < concurrency; ++slot)
-        Submit(slot);
+    const int PollWaitMs = 10;
+    using var context = Zlink.CreateContext();
+    Comparison.ConfigureHwm(context);
+    using var socket = context.CreateDealerSocket();
+    using var poller = Zlink.CreatePoller();
+    poller.Add(socket, PollEventFlags.PollCompletion, 0);
+    socket.Connect(endpoint);
+    Comparison.Print(Comparison.Runtime());
+    if (Console.ReadLine() != "START")
+        throw new InvalidDataException("comparison start was not authorized");
 
-    while (Stopwatch.GetTimestamp() < measuredEnd || inFlight != 0)
+    var payload = Comparison.Payload(size);
+    var runId = Guid.NewGuid().ToString("N");
+    var cellId = $"{mode}-{size}";
+    var sequences = new ulong[concurrency];
+    var timeout = TimeSpan.FromMilliseconds(drainTimeoutMs);
+    var events = new PollEvent[1];
+    long submitted = 0;
+    int peakInFlight = 0;
+
+    async Task<T> Request<T>(Message message, Func<Message, T> decode)
     {
-        poller.Wait(events, TimeSpan.Zero);
-        bool progressed = false;
-        long now = Stopwatch.GetTimestamp();
-        if (now >= drainEnd)
-            throw new TimeoutException($"STREAM drain deadline exceeded with {inFlight} in flight");
-
-        for (int slot = 0; slot < concurrency; ++slot)
+        var pending = socket.Request().Message(message).Timeout(timeout).Async();
+        await Task.WhenAll(pending.Admitted, pending.Reply);
+        var parts = await pending.Reply;
+        try
         {
-            Task? admission = latestAdmissions[slot];
-            if (admission is null || !admission.IsCompleted)
-                continue;
-            progressed = true;
-            await admission;
-            latestAdmissions[slot] = null;
-            now = Stopwatch.GetTimestamp();
-            if (mode == "send")
-            {
-                ChangeInFlight(-1, now);
-                if (
-                    admissionPhases[slot] == "measured"
-                    && now >= measuredStart
-                    && now < measuredEnd
-                )
-                    completed++;
-                else if (admissionPhases[slot] == "warmup" && now < measuredStart)
-                    warmupCompleted++;
-                if (now < measuredEnd)
-                    Submit(slot);
-            }
+            return decode(parts.Single());
         }
-
-        if (mode == "request")
+        finally
         {
-            while (socket.RecvPacket(packet, RecvFlags.DontWait))
+            foreach (var part in parts)
+                part.Dispose();
+        }
+    }
+
+    async Task Barrier(string command)
+    {
+        using var message = Message.From(command);
+        if (await Request(message, part => part.GetString()).WaitAsync(timeout) != "OK")
+            throw new InvalidDataException("invalid comparison barrier reply");
+    }
+
+    async Task<(
+        long Completed,
+        double Seconds,
+        ulong AppliedHwm,
+        Dictionary<string, object> Metrics
+    )> Window(string phase, int duration)
+    {
+        long completed = 0;
+        long depthArea = 0;
+        int active = 0;
+        int windowPeak = 0;
+        long start = Stopwatch.GetTimestamp();
+        long end = start + duration * Stopwatch.Frequency;
+        ulong appliedHwm = context.GetCoreHwmBudgetSnapshot().TotalAppliedHwmBytes;
+        long deadline = end + (long)(timeout.TotalSeconds * Stopwatch.Frequency);
+        using var drain = new CancellationTokenSource(
+            Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), deadline)
+        );
+        await Task.WhenAll(Enumerable.Range(0, concurrency).Select(RunStream));
+        peakInFlight = Math.Max(peakInFlight, windowPeak);
+        return (
+            completed,
+            Stopwatch.GetElapsedTime(start, end).TotalSeconds,
+            appliedHwm,
+            new Dictionary<string, object>
             {
-                progressed = true;
+                ["load.inflight.max"] = windowPeak.ToString(CultureInfo.InvariantCulture),
+                ["load.inflight.mean"] = depthArea / (double)(end - start),
+            }
+        );
+
+        async Task RunStream(int clientId)
+        {
+            await Task.Yield();
+            while (Stopwatch.GetTimestamp() < end)
+            {
+                long issued = Stopwatch.GetTimestamp();
+                var id = Comparison.Identity(runId, cellId, phase, clientId, ++sequences[clientId]);
+                var request = new EchoRequest(
+                    id,
+                    Comparison.Ticks(),
+                    Comparison.ClockDomain,
+                    null,
+                    null,
+                    payload
+                );
+                using var message = Comparison.Encode(request);
+                int depth = Interlocked.Increment(ref active);
+                for (
+                    int peak = Volatile.Read(ref windowPeak);
+                    depth > peak;
+                    peak = Volatile.Read(ref windowPeak)
+                )
+                {
+                    if (Interlocked.CompareExchange(ref windowPeak, depth, peak) == peak)
+                        break;
+                }
+                Interlocked.Increment(ref submitted);
                 try
                 {
-                    using JsonDocument json = JsonDocument.Parse(
-                        packet.Body!.AsReadOnlySpan().ToArray()
-                    );
-                    JsonElement reply = json.RootElement;
-                    string correlation = reply.GetProperty("correlationId").GetString()!;
-                    if (!outstanding.Remove(correlation, out var sent))
-                        throw new InvalidDataException("unknown reply correlationId");
-                    string Expected(string name) =>
-                        name switch
-                        {
-                            "runId" => "binding-comparison",
-                            "cellId" => cellId,
-                            "resetSeq" => sent.phase == "warmup" ? "0" : "1",
-                            "phase" => sent.phase,
-                            "sequence" => sent.sequence.ToString(CultureInfo.InvariantCulture),
-                            "correlationId" => correlation,
-                            _ => throw new ArgumentException(name),
-                        };
-                    foreach (
-                        string name in new[]
-                        {
-                            "runId",
-                            "cellId",
-                            "resetSeq",
-                            "phase",
-                            "sequence",
-                            "correlationId",
-                        }
-                    )
-                        if (reply.GetProperty(name).GetString() != Expected(name))
-                            throw new InvalidDataException($"reply {name} mismatch");
-                    if (
-                        reply.GetProperty("clientId").GetInt32() != sent.slot
-                        || reply.GetProperty("payload").GetString() != payload
-                        || string.IsNullOrEmpty(reply.GetProperty("clockDomainId").GetString())
-                        || !long.TryParse(
-                            reply.GetProperty("receivedTicks").GetString(),
-                            NumberStyles.AllowLeadingSign,
-                            CultureInfo.InvariantCulture,
-                            out _
+                    if (mode == "request")
+                    {
+                        var reply = await Request(message, Comparison.Decode<EchoReply>)
+                            .WaitAsync(drain.Token);
+                        if (
+                            reply
+                                != new EchoReply(
+                                    id,
+                                    reply.ReceivedTicks,
+                                    reply.ClockDomainId,
+                                    payload
+                                )
+                            || !Comparison.ValidTicks(reply.ReceivedTicks)
+                            || string.IsNullOrEmpty(reply.ClockDomainId)
                         )
-                    )
-                        throw new InvalidDataException(
-                            "reply identity or canonical payload mismatch"
-                        );
-                    now = Stopwatch.GetTimestamp();
-                    ChangeInFlight(-1, now);
-                    if (sent.phase == "measured" && now >= measuredStart && now < measuredEnd)
-                        completed++;
-                    else if (sent.phase == "warmup" && now < measuredStart)
-                        warmupCompleted++;
-                    if (now < measuredEnd)
-                        Submit(sent.slot);
+                            throw new InvalidDataException("invalid echo reply");
+                    }
+                    else
+                    {
+                        await socket
+                            .Send()
+                            .Message(message)
+                            .Async()
+                            .Admitted.WaitAsync(drain.Token);
+                    }
+                    long terminal = Stopwatch.GetTimestamp();
+                    if (terminal >= deadline)
+                        throw new TimeoutException("comparison drain timed out");
+                    if (terminal < end)
+                        Interlocked.Increment(ref completed);
+                    Interlocked.Add(ref depthArea, Math.Max(0, Math.Min(end, terminal) - issued));
                 }
                 finally
                 {
-                    packet.Dispose();
+                    Interlocked.Decrement(ref active);
                 }
             }
         }
-        if (!progressed)
-            poller.Wait(events, TimeSpan.FromMilliseconds(STREAM_POLL_INTERVAL_MS));
     }
-}
-catch (Exception error)
-{
-    runFailure = error;
-    throw;
-}
-finally
-{
-    sendCancellation.Cancel();
-    try
+
+    async Task Run()
     {
-        await Task.WhenAll(
-                latestAdmissions
-                    .Where(task => task is not null)
-                    .Select(task => task!.ContinueWith(_ => { }))
-            )
-            .WaitAsync(TimeSpan.FromMilliseconds(drainTimeoutMs));
+        await Barrier($"!start {runId} {concurrency}");
+        await Window("warmup", warmupSeconds);
+        await Barrier($"!reset {submitted}");
+        var (completed, measuredSeconds, appliedHwm, metrics) = await Window(
+            "measured",
+            durationSeconds
+        );
+        await Barrier($"!stop {submitted}");
+        Comparison.Print(
+            new
+            {
+                mode,
+                payloadSize = size,
+                concurrency,
+                warmupSeconds,
+                durationSeconds,
+                drainTimeoutMs,
+                completed,
+                measuredSeconds,
+                submitted,
+                peakInFlight,
+                metrics,
+                gc = new
+                {
+                    server = System.Runtime.GCSettings.IsServerGC,
+                    concurrent = GC.GetConfigurationVariables().GetValueOrDefault("ConcurrentGC"),
+                    latencyMode = System.Runtime.GCSettings.LatencyMode.ToString(),
+                },
+                errors = 0,
+                sendHwmBytes = socket.Options.SendHighWaterMark,
+                appliedHwmBytes = appliedHwm,
+                completionBoundary = mode == "request" ? "typed-echo" : "send-admission",
+            }
+        );
     }
-    catch (TimeoutException) when (runFailure is not null)
-    {
-        // Keep the failure that caused cancellation when cleanup reaches its limit.
-    }
+
+    var pollWait = TimeSpan.FromMilliseconds(PollWaitMs);
+    var workload = Run();
+    while (!workload.IsCompleted)
+        poller.Wait(events, pollWait);
+    await workload;
 }
 
-if (peakInFlight != concurrency)
-    throw new InvalidOperationException("requested and active logical concurrency differ");
-
-string loadedCoreFile = File.ReadLines("/proc/self/maps")
-    .Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries).Last())
-    .Where(path => Path.GetFileName(path).StartsWith("libzlink.so", StringComparison.Ordinal))
-    .Distinct()
-    .Single();
-
-Console.WriteLine(
-    JsonSerializer.Serialize(
-        new
-        {
-            mode,
-            payloadSize = size,
-            concurrency,
-            peakInFlight,
-            metrics = new Dictionary<string, object>
-            {
-                ["load.inflight.max"] = measuredPeak.ToString(CultureInfo.InvariantCulture),
-                ["load.inflight.mean"] = measuredArea / (measuredEnd - measuredStart),
-            },
-            sendHwmBytes,
-            warmupSeconds = warmup,
-            durationSeconds = duration,
-            drainTimeoutMs,
-            completed,
-            submitted,
-            warmupCompleted,
-            errors = 0,
-            completionBoundary = mode == "send" ? "send-admission" : "typed-echo",
-            loadedCoreFile,
-            gc = new
-            {
-                server = System.Runtime.GCSettings.IsServerGC,
-                concurrent = GC.GetConfigurationVariables().GetValueOrDefault("ConcurrentGC"),
-                latencyMode = System.Runtime.GCSettings.LatencyMode.ToString(),
-            },
-        }
-    )
+internal record EchoIdentity(
+    string RunId,
+    string CellId,
+    string ResetSeq,
+    string Phase,
+    [property: JsonRequired] int ClientId,
+    string Sequence,
+    string CorrelationId
 );
+
+[method: JsonConstructor]
+internal sealed record EchoRequest(
+    string RunId,
+    string CellId,
+    string ResetSeq,
+    string Phase,
+    int ClientId,
+    string Sequence,
+    string CorrelationId,
+    string SentTicks,
+    string ClockDomainId,
+    string? ReturnSpotId,
+    string? ReturnChannel,
+    string Payload
+) : EchoIdentity(RunId, CellId, ResetSeq, Phase, ClientId, Sequence, CorrelationId)
+{
+    internal EchoRequest(
+        EchoIdentity id,
+        string ticks,
+        string domain,
+        string? spot,
+        string? channel,
+        string payload
+    )
+        : this(
+            id.RunId,
+            id.CellId,
+            id.ResetSeq,
+            id.Phase,
+            id.ClientId,
+            id.Sequence,
+            id.CorrelationId,
+            ticks,
+            domain,
+            spot,
+            channel,
+            payload
+        ) { }
+}
+
+[method: JsonConstructor]
+internal sealed record EchoReply(
+    string RunId,
+    string CellId,
+    string ResetSeq,
+    string Phase,
+    int ClientId,
+    string Sequence,
+    string CorrelationId,
+    string ReceivedTicks,
+    string ClockDomainId,
+    string Payload
+) : EchoIdentity(RunId, CellId, ResetSeq, Phase, ClientId, Sequence, CorrelationId)
+{
+    internal EchoReply(EchoIdentity id, string ticks, string domain, string payload)
+        : this(
+            id.RunId,
+            id.CellId,
+            id.ResetSeq,
+            id.Phase,
+            id.ClientId,
+            id.Sequence,
+            id.CorrelationId,
+            ticks,
+            domain,
+            payload
+        ) { }
+}
+
+internal static class Comparison
+{
+    internal static void ConfigureHwm(IContext context)
+    {
+        context.Options.CoreHwmProfile = AutoHwmProfile.Balanced;
+        context.Options.CoreHwmMemoryLimitBytes = 0;
+        context.Options.CoreHwmBudgetBytes = 0;
+        context.Options.AutoHwmEnabled = true;
+        context.RecalculateAutoHwm();
+    }
+
+    internal const string ClockDomain = "binding-dotnet-monotonic";
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        PropertyNameCaseInsensitive = false,
+        NumberHandling = JsonNumberHandling.Strict,
+    };
+
+    internal static string Ticks() =>
+        checked(
+            (long)((Int128)Stopwatch.GetTimestamp() * 1_000_000_000 / Stopwatch.Frequency)
+        ).ToString(CultureInfo.InvariantCulture);
+
+    internal static bool ValidTicks(string value) =>
+        long.TryParse(
+            value,
+            NumberStyles.AllowLeadingSign,
+            CultureInfo.InvariantCulture,
+            out var ticks
+        )
+        && value == ticks.ToString(CultureInfo.InvariantCulture);
+
+    internal static EchoIdentity Identity(
+        string runId,
+        string cellId,
+        string phase,
+        int slot,
+        ulong sequence
+    ) =>
+        new(
+            runId,
+            cellId,
+            phase == "warmup" ? "0" : "1",
+            phase,
+            slot,
+            sequence.ToString(CultureInfo.InvariantCulture),
+            $"{cellId}/{phase}/{slot}/{sequence}"
+        );
+
+    internal static string Payload(int size) =>
+        Convert.ToBase64String(
+            Enumerable
+                .Range(0, size)
+                .Select(i => (byte)((31 * i + 17 * (i / 251) + 29) % 256))
+                .ToArray()
+        );
+
+    internal static Message Encode<T>(T value) =>
+        Message.From(JsonSerializer.SerializeToUtf8Bytes(value, Json));
+
+    internal static T Decode<T>(Message message) =>
+        JsonSerializer.Deserialize<T>(message.AsReadOnlySpan(), Json)
+        ?? throw new InvalidDataException("missing echo DTO");
+
+    internal static Dictionary<string, string> Runtime() =>
+        new()
+        {
+            ["loadedCoreFile"] = File.ReadLines("/proc/self/maps")
+                .Where(line => line.Contains("/libzlink.so", StringComparison.Ordinal))
+                .Select(line => line[line.IndexOf('/')..])
+                .Distinct()
+                .Single(),
+            ["loadedBindingFile"] = typeof(Zlink).Assembly.Location,
+        };
+
+    internal static void Print<T>(T record)
+    {
+        Console.WriteLine(JsonSerializer.Serialize(record, Json));
+        Console.Out.Flush();
+    }
+}

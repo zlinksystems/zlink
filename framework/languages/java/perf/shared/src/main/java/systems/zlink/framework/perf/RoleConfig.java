@@ -38,9 +38,9 @@ public record RoleConfig(
         DiagnosticsConfig diagnostics,
         Map<String, Object> provenance) {
 
-    /** Comparison request slots advance after typed echo validation (§11.4). */
-    public boolean waitForRequestCompletion() {
-        return "stream-clientserver-comparison".equals(scenario) && "request".equals(mode);
+    /** Comparison slots advance after request validation or send admission (§11.4). */
+    public boolean useComparisonSlots() {
+        return "stream-clientserver-comparison".equals(scenario);
     }
 
     public RoleConfig {
