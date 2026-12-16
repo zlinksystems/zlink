@@ -102,36 +102,38 @@ internal static class PerfReqRep
                 reply.Submit();
             }
 
-            for (int i = 0; i < batch.Count; i++)
+            // Poller.Wait dispatches a group of replies. Retire every ready
+            // task before waiting again, even if an earlier request is pending.
+            int remaining = batch.Count;
+            while (remaining > 0)
             {
-                var completion = pending[i]!;
-                while (!completion.IsCompleted && batch.IsBeforeActiveDeadline)
-                    poller.Wait(events, Timeout.InfiniteTimeSpan);
-
-                if (!completion.IsCompleted)
+                TimeSpan timeout = batch.BatchWaitTimeout();
+                poller.Wait(events, timeout);
+                int before = remaining;
+                for (int i = 0; i < remaining;)
                 {
-                    poller.Wait(events, TimeSpan.Zero);
-                    while (!completion.IsCompleted)
+                    var completion = pending[i]!;
+                    if (!completion.IsCompleted)
                     {
-                        TimeSpan timeout = batch.BatchWaitTimeout();
-                        if (timeout == TimeSpan.Zero)
-                            throw new TimeoutException("Timed out finishing the reply batch.");
+                        i++;
+                        continue;
+                    }
 
-                        poller.Wait(events, timeout);
+                    long completedAt = Stopwatch.GetTimestamp();
+                    var parts = completion.GetAwaiter().GetResult();
+                    pending[i] = pending[--remaining];
+                    pending[remaining] = null;
+                    try
+                    {
+                        batch.Record(parts, completedAt);
+                    }
+                    finally
+                    {
+                        DisposeParts(parts);
                     }
                 }
-
-                long completedAt = Stopwatch.GetTimestamp();
-                var parts = completion.GetAwaiter().GetResult();
-                pending[i] = null;
-                try
-                {
-                    batch.Record(parts, completedAt);
-                }
-                finally
-                {
-                    DisposeParts(parts);
-                }
+                if (remaining == before && timeout == TimeSpan.Zero)
+                    throw new TimeoutException("Timed out finishing the reply batch.");
             }
         }
     }
