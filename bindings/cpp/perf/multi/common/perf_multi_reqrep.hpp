@@ -105,6 +105,7 @@ struct logical_request_t
     {
     }
 
+    uint64_t next_seq = 1;
     std::vector<char> payload;
     std::atomic<logical_launch_t> launch;
 };
@@ -127,16 +128,8 @@ struct bind_application_ready_queue_t
 
 template <typename SocketT> struct client_slot_t
 {
-    client_slot_t () :
-        socket (),
-        logical (),
-        next_seq (1)
-    {
-    }
-
     std::unique_ptr<SocketT> socket;
     logical_request_t logical;
-    uint64_t next_seq;
 };
 
 // This is an exceptional teardown path only.  A successfully accepted Core
@@ -388,12 +381,12 @@ template <typename SocketT> class client_bench_t
             // As in C REQREP, submit one request per sender visit.
             auto &slot = *_slots[cursor_];
             cursor_ = (cursor_ + 1) % _slots.size ();
-            const auto previous_seq = slot.next_seq;
+            const auto previous_seq = slot.logical.next_seq;
             if (!launch_request (slot, phase, schedule_)) {
                 _completion->fatal.store (true, std::memory_order_release);
                 return {false, submitted};
             }
-            submitted |= slot.next_seq != previous_seq;
+            submitted |= slot.logical.next_seq != previous_seq;
         }
         return {true, submitted};
     }
@@ -434,7 +427,7 @@ template <typename SocketT> class client_bench_t
         const uint64_t sent_ns = perf_metric::now_ns ();
         if (!perf_metric::stamp_payload (slot_.logical.payload.data (),
                                          slot_.logical.payload.size (), _completion->run_id, phase_,
-                                         _msg_size, slot_.next_seq, sent_ns))
+                                         _msg_size, slot_.logical.next_seq, sent_ns))
             return false;
 
         slot_.logical.launch.store (logical_launch_t::launching,
@@ -445,7 +438,6 @@ template <typename SocketT> class client_bench_t
         switch (slot_.logical.launch.load (std::memory_order_acquire)) {
             case logical_launch_t::ready:
             case logical_launch_t::waiting_admission:
-                ++slot_.next_seq;
                 return true;
             case logical_launch_t::fatal:
                 return false;
@@ -544,20 +536,17 @@ template <typename SocketT> class client_bench_t
               submission.result == ZLINK_SUBMIT_BACKPRESSURED;
             if (submission.result != ZLINK_SUBMIT_OK && !backpressured)
                 throw std::logic_error ("unexpected request submit result");
-            const uint64_t due_ns = schedule_ ? schedule_->submitted () : 0;
-            logical_->launch.store (
-              backpressured ? logical_launch_t::waiting_admission
-                            : logical_launch_t::ready,
-              std::memory_order_release);
             try {
                 if (backpressured) {
-                    co_await std::move (submission.admitted);
-                    logical_->launch.store (logical_launch_t::ready,
+                    logical_->launch.store (logical_launch_t::waiting_admission,
                                              std::memory_order_release);
+                    co_await std::move (submission.admitted);
                 }
+                ++logical_->next_seq;
+                logical_->launch.store (logical_launch_t::ready, std::memory_order_release);
                 const uint64_t admitted_ns = static_cast<uint64_t> (perf_metric::now_ns ());
                 if (schedule_)
-                    schedule_->accepted (admitted_ns, due_ns);
+                    schedule_->accepted (admitted_ns);
                 else if (admitted_ns < completion_->deadline_ns.load (std::memory_order_acquire))
                     ++completion_->active_sends;
                 std::vector<zlink::message_t> reply =
