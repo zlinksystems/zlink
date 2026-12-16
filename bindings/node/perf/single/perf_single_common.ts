@@ -201,16 +201,38 @@ async function withBatchReceiver<T>(
     receiveBlocking(index, receiveTimeout(activeDeadline));
   }
 
+  const poller = zlink.createPoller();
+  const events = zlink.createPollEvents(2);
+  const timer = zlink.createTimer();
+  let armed = false;
+
   function receiveBatchFirst(activeDeadline?: bigint): void {
-    // A wait started during active can span the entire finish budget.
-    if (activeDeadline !== undefined && currentEpochNs() >= activeDeadline) {
-      drainThenReceive(0, activeDeadline);
-    } else {
-      receiveBlocking(0, receiveTimeout(activeDeadline));
-    }
+    do {
+      if (activeDeadline !== undefined) {
+        const remaining = activeDeadline - currentEpochNs();
+        if (remaining <= 0n) {
+          drainThenReceive(0, activeDeadline);
+          return;
+        }
+        // One active deadline wakes the first receive even when the peer is silent.
+        if (!armed) {
+          timer.start(remaining, 1n);
+          armed = true;
+        }
+      }
+      poller.wait(events, -1);
+    } while (!receive(RecvFlags.DontWait));
   }
 
-  return run(receiveBatchFirst, drainThenReceive, receiveTimeout);
+  try {
+    poller.add(receiver, [PollEventFlag.PollIn], 0);
+    poller.add(timer, 1);
+    return await run(receiveBatchFirst, drainThenReceive, receiveTimeout);
+  } finally {
+    poller.close();
+    timer.close();
+    events.close();
+  }
 }
 
 async function runBatchPhases(

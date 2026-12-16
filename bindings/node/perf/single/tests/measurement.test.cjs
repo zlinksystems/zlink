@@ -32,6 +32,23 @@ test('first receive and completion waits share one absolute deadline, rounded do
   const deadline = 10_000_000n;
   const waits = [];
   const binding = require('@zlink-systems/zlink');
+  let expiration;
+  t.mock.method(binding, 'createTimer', () => ({
+    start(ns, count) {
+      assert.equal(count, 1n);
+      expiration = now + ns;
+    },
+    close() {}
+  }));
+  t.mock.method(binding, 'createPoller', () => ({
+    add() {},
+    wait(_events, timeout) {
+      assert.equal(timeout, -1);
+      assert.equal(expiration, deadline);
+      now = expiration;
+    },
+    close() {}
+  }));
   await withBatchReceiver(receiver, flags => {
     if (flags === binding.RecvFlags.DontWait) return false;
     waits.push(receiver.options.recvTimeout);
@@ -39,13 +56,13 @@ test('first receive and completion waits share one absolute deadline, rounded do
   }, async (first, rest, timeout) => {
     assert.equal(timeout(deadline), 109);
     first(deadline);
-    now += 25_000_000n;
+    now = 25_000_001n;
     rest(1, deadline);
     now += 84_000_000n;
     assert.equal(timeout(deadline), 0);
     assert.throws(() => rest(2, deadline), /timed out/);
   });
-  assert.deepEqual(waits, [109, 84]);
+  assert.deepEqual(waits, [100, 84]);
   assert.equal(receiver.options.recvTimeout, -1);
 });
 
