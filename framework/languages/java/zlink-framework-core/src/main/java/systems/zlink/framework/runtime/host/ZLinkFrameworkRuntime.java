@@ -38,6 +38,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkMeshBackendAdapter;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
 import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
@@ -87,6 +88,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Flow;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -191,7 +193,14 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
     private final AtomicReference<CompletableFuture<ZLinkTerminationResult>> activeTermination =
             new AtomicReference<>();
     private final AtomicReference<RelocationOperation> activeRelocation = new AtomicReference<>();
-    final AtomicReference<Instant> terminationDeadline = new AtomicReference<>();
+    final AtomicReference<ZLinkDrainDeadline> terminationDeadline = new AtomicReference<>();
+    private volatile Instant relocationDeadline;
+
+    private Instant reportedDeadline() {
+        var deadline = terminationDeadline.get();
+        return deadline == null ? relocationDeadline : deadline.wallTime();
+    }
+
     private final AtomicReference<ZLinkFrameworkRelocationResult> lastRelocationResult =
             new AtomicReference<>();
     private final AtomicReference<ZLinkFrameworkTerminationResult> lastTerminationResult =
@@ -347,9 +356,13 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                 publishRuntimeState(ZLinkFrameworkRuntimeState.ERROR);
                                 shutdown();
                             }
-                            return terminationDeadline.get();
+                            var deadline = terminationDeadline.get();
+                            return deadline == null ? null : deadline.monotonicTime();
                         },
-                        terminationDeadline::get,
+                        () -> {
+                            var deadline = terminationDeadline.get();
+                            return deadline == null || deadline.expired();
+                        },
                         () -> drainStarted.get() || closeGate.closing(),
                         telemetryHost,
                         construction);
@@ -1470,8 +1483,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                     currentState);
             return independentRelocationWaiter(completion);
         }
-        terminationDeadline.set(Instant.now().plus(deadline));
-        Instant relocationDeadline = terminationDeadline.get();
+        Instant relocationDeadline = Instant.now().plus(deadline);
+        this.relocationDeadline = relocationDeadline;
         ZLinkFrameworkRelocationReason topology = validateRelocationTopology();
         if (topology != ZLinkFrameworkRelocationReason.NONE) {
             completeRelocation(
@@ -1681,7 +1694,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                         : CompletableFuture.failedFuture(
                                                 new RelocationBlockedException(
                                                         toPublicRelocationReason(reason),
-                                                        "Host relocation target preflight failed")));
+                                                        "Host relocation target preflight"
+                                                                + " failed")));
     }
 
     private CompletionStage<Void> validateRelocationTargetPopulation(
@@ -1921,23 +1935,21 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         if (!activeTermination.compareAndSet(null, candidate)) {
             return beginTermination(deadline, forcedReason);
         }
+        terminationDeadline.set(ZLinkDrainDeadline.after(deadline));
         RelocationOperation interruptedRelocation = activeRelocation.get();
         if (interruptedRelocation != null) interruptedRelocation.cancellation().complete(null);
-        terminationDeadline.set(Instant.now().plus(deadline));
-        startTermination(candidate, deadline, forcedReason);
+        startTermination(candidate, forcedReason);
         return independentWaiter(candidate);
     }
 
     private void startTermination(
             CompletableFuture<ZLinkTerminationResult> completion,
-            Duration deadline,
             ZLinkTerminationReason forcedReason) {
         if (locationRuntime != null) {
             locationRuntime.cancelStartup();
         }
         long startedNanos = System.nanoTime();
-        drain(deadline)
-                .whenComplete(
+        drain().whenComplete(
                         (result, failure) -> {
                             if (completion.isDone()) {
                                 return;
@@ -2151,7 +2163,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 state,
                 state.isReadyState(),
                 state.acceptsWork(!drainStarted.get()),
-                Optional.ofNullable(terminationDeadline.get()),
+                Optional.ofNullable(reportedDeadline()),
                 Optional.ofNullable(lastRelocationResult.get()),
                 Optional.ofNullable(lastTerminationResult.get()),
                 safeToShutdown(state),
@@ -2452,12 +2464,15 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
     }
 
     private CompletionStage<Void> closeCoreAsync(Duration directCloseBudget) {
-        boolean directClose = activeTermination.get() == null;
+        var deadline = terminationDeadline.get();
+        boolean directClose = deadline == null;
         long startedNanos = System.nanoTime();
         if (directClose) {
-            terminationDeadline.set(Instant.now().plus(directCloseBudget));
-            scheduleShutdownDeadline(() -> {});
+            deadline = terminationDeadline.updateAndGet(
+                    current -> current == null ? ZLinkDrainDeadline.after(directCloseBudget) : current);
         }
+        var closeDeadline = deadline;
+        var storeTimer = directClose ? scheduleShutdownDeadline(closeDeadline, () -> {}) : null;
         if (locationAutoConnectHost != null) locationAutoConnectHost.sealDiscovery();
         ZLinkFrameworkRuntimeState currentState = runtimeState.get();
         if (currentState != ZLinkFrameworkRuntimeState.STOPPED
@@ -2472,7 +2487,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         if (channels() != null) {
             channels().beginClose();
         }
-        ZLinkFrameworkShutdown shutdown = new ZLinkFrameworkShutdown(terminationDeadline.get());
+        ZLinkFrameworkShutdown shutdown = new ZLinkFrameworkShutdown(closeDeadline::expired);
         shutdown.deferCloseStage("store_close", registration.locations()::closeStores);
         // Close completion admission after accepted runtime components have
         // finished their teardown, so graceful drain can still publish the
@@ -2514,11 +2529,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             shutdown.defer("location_close", locationRuntime::close);
             shutdown.defer("location_lifecycle_close", locationLifecycle::close);
             shutdown.deferCloseStage(
-                    "location_stop", () -> locationRuntime.stop(terminationDeadline.get()));
+                    "location_stop",
+                    () -> locationRuntime.stopAt(terminationDeadline.get().monotonicTime()));
             if (objectDescriptors != null) {
                 shutdown.deferStage(
                         "descriptor_remove",
-                        () -> objectDescriptors.remove(terminationDeadline.get()));
+                        () -> objectDescriptors.remove(terminationDeadline.get()::expired));
                 shutdown.deferStage(
                         "draining_publication",
                         () ->
@@ -2549,7 +2565,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         }
         if (channels() != null) {
             shutdown.deferCloseStage(
-                    "channel_close", () -> channels().closeAsync(terminationDeadline.get()));
+                    "channel_close",
+                    () -> channels().closeAsync(terminationDeadline.get().monotonicTime()));
         }
         if (locationAutoConnectHost != null) {
             shutdown.deferCloseStage("auto_connect_stop", locationAutoConnectHost::stop);
@@ -2571,7 +2588,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             if (channels() != null) {
                                 channels().clearListenerRecords();
                             }
-                            if (directClose && !Instant.now().isBefore(terminationDeadline.get())) {
+                            if (storeTimer != null) storeTimer.cancel(false);
+                            if (directClose && closeDeadline.expired()) {
                                 boolean handedOff = registration.locations().handedOffStoreCalls();
                                 var reason =
                                         handedOff
@@ -2611,24 +2629,21 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         });
     }
 
-    private void scheduleShutdownDeadline(Runnable onDeadline) {
-        ZLinkExecutionSubmission.scheduleAt(
-                terminationDeadline.get(),
+    private ScheduledFuture<?> scheduleShutdownDeadline(ZLinkDrainDeadline deadline, Runnable onDeadline) {
+        return ZLinkExecutionSubmission.scheduleAfter(
                 () -> {
                     registration.locations().expireStores();
                     onDeadline.run();
-                });
+                },
+                deadline.remainingNanos(),
+                TimeUnit.NANOSECONDS);
     }
 
-    private CompletionStage<InternalDrainResult> drain(Duration deadline) {
-        Objects.requireNonNull(deadline, "deadline");
-        if (deadline.isNegative()) {
-            throw new IllegalArgumentException("deadline must not be negative");
-        }
+    private CompletionStage<InternalDrainResult> drain() {
         if (drainStarted.compareAndSet(false, true)) {
             try {
-                terminationDeadline.compareAndSet(null, Instant.now().plus(deadline));
-                if (spotRetire != null) spotRetire.onStopDeadline(terminationDeadline.get());
+                var deadline = terminationDeadline.get();
+                if (spotRetire != null) spotRetire.onStopDeadline(deadline);
                 meshDrains.sealAll();
                 if (locationAutoConnectHost != null) locationAutoConnectHost.sealDiscovery();
                 meshNodes
@@ -2654,8 +2669,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                 }
                 publishRuntimeState(ZLinkFrameworkRuntimeState.DRAINING);
                 runDrain(meshBarrier, acceptedTargetRelocations);
-                scheduleShutdownDeadline(
-                        () -> forceStop(InternalDrainForceReason.DEADLINE_EXCEEDED));
+                var timer = scheduleShutdownDeadline(
+                        deadline, () -> forceStop(InternalDrainForceReason.DEADLINE_EXCEEDED));
+                drained.whenComplete((result, failure) -> timer.cancel(false));
             } catch (RuntimeException | Error failure) {
                 forceStop(InternalDrainForceReason.TEARDOWN_FAILED, failure);
             }
@@ -2773,7 +2789,8 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                                                                     () ->
                                                                                             spots().notifyClosing(
                                                                                                             terminationDeadline
-                                                                                                                    .get())));
+                                                                                                                    .get()
+                                                                                                                    .wallTime())));
                                                 });
                                 CompletionStage<Void> actorShutdown =
                                         spotClosing.thenCompose(
@@ -2809,13 +2826,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                                                                                                         .spots
                                                                                                                         .ZLinkSpotCloseReason
                                                                                                                         .HOST_SHUTDOWN,
-                                                                                                                Optional
-                                                                                                                        .ofNullable(
-                                                                                                                                terminationDeadline
-                                                                                                                                        .get())
-                                                                                                                        .orElseGet(
-                                                                                                                                Instant
-                                                                                                                                        ::now)))));
+                                                                                                                terminationDeadline
+                                                                                                                        .get()
+                                                                                                                        .wallTime()))));
                                 spotDrain.whenComplete(
                                         (workloadsIgnored, workloadFailure) -> {
                                             if (workloadFailure != null) {
@@ -2898,8 +2911,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         traceDrainStage("owner_cleanup", closeAsync())
                 .whenComplete(
                         (ignored, failure) -> {
-                            if (failure == null
-                                    && Instant.now().isBefore(terminationDeadline.get())) {
+                            if (failure == null && !terminationDeadline.get().expired()) {
                                 drained.complete(new InternalDrained());
                             } else {
                                 completeForcedStop(

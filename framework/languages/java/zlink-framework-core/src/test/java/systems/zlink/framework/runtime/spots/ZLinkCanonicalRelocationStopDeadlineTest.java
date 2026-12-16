@@ -12,15 +12,18 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.spots.ZLinkRelocationSettlementFixture.Fixture;
 
 import java.lang.reflect.Proxy;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -31,16 +34,19 @@ import java.util.concurrent.atomic.AtomicReference;
 final class ZLinkCanonicalRelocationStopDeadlineTest {
     @Test
     void unitWithHeldStoreReadEndsUnavailableAtTheDeadlineAndNeverCallsTheStoreAgain() {
-        var clock = new AtomicReference<>(Instant.now());
-        Fixture fixture = new Fixture(true, null, clock::get);
+        var wallClock = new AtomicReference<>(Instant.now());
+        var monotonicNow = new AtomicLong();
+        Fixture fixture = new Fixture(true, null, wallClock::get);
         fixture.stage();
         fixture.heldReads = new CompletableFuture<>();
         var settlement = settle(fixture);
         int callsAtDeadline = fixture.storeCalls.get();
 
-        Instant deadline = clock.get().plusSeconds(30);
-        fixture.source.stopAt(deadline);
-        clock.set(deadline);
+        long deadline = Duration.ofSeconds(30).toNanos();
+        fixture.source.stopAt(
+                new ZLinkDrainDeadline(
+                        wallClock.get().plusSeconds(30), deadline, monotonicNow::get));
+        monotonicNow.set(deadline);
         runDeadlineTimer(fixture);
 
         assertUnavailable(settlement);
@@ -51,19 +57,22 @@ final class ZLinkCanonicalRelocationStopDeadlineTest {
 
     @Test
     void unsettledUnitEndsUnavailableAtTheDeadlineAndItsQueuedRetryDoesNotCallTheStore() {
-        var clock = new AtomicReference<>(Instant.now());
-        Fixture fixture = new Fixture(true, null, clock::get);
+        var wallClock = new AtomicReference<>(Instant.now());
+        var monotonicNow = new AtomicLong();
+        Fixture fixture = new Fixture(true, null, wallClock::get);
         fixture.stage();
         var settlement = settle(fixture);
         assertFalse(settlement.isDone(), "the source still owns the authority");
         int callsAtDeadline = fixture.storeCalls.get();
 
-        Instant deadline = clock.get().plusSeconds(30);
-        fixture.source.stopAt(deadline);
+        long deadline = Duration.ofSeconds(30).toNanos();
+        fixture.source.stopAt(
+                new ZLinkDrainDeadline(
+                        wallClock.get().plusSeconds(30), deadline, monotonicNow::get));
         var timers = new ArrayList<Runnable>();
         fixture.management.drainTo(timers);
         assertEquals(2, timers.size(), "one Store retry and one deadline timer are pending");
-        clock.set(deadline);
+        monotonicNow.set(deadline);
         timers.get(1).run();
         assertUnavailable(settlement);
         timers.get(0).run();
@@ -74,19 +83,22 @@ final class ZLinkCanonicalRelocationStopDeadlineTest {
 
     @Test
     void failingStoreUnitEndsUnavailableAtTheDeadlineAndItsQueuedRetryDoesNotCallTheStore() {
-        var clock = new AtomicReference<>(Instant.now());
-        Fixture fixture = new Fixture(true, null, clock::get);
+        var wallClock = new AtomicReference<>(Instant.now());
+        var monotonicNow = new AtomicLong();
+        Fixture fixture = new Fixture(true, null, wallClock::get);
         fixture.stage();
         fixture.failReads.set(true);
         var settlement = settle(fixture);
         assertFalse(settlement.isDone(), "a failing Store is retried, not terminal");
         int callsAtDeadline = fixture.storeCalls.get();
 
-        Instant deadline = clock.get().plusSeconds(30);
-        fixture.source.stopAt(deadline);
+        long deadline = Duration.ofSeconds(30).toNanos();
+        fixture.source.stopAt(
+                new ZLinkDrainDeadline(
+                        wallClock.get().plusSeconds(30), deadline, monotonicNow::get));
         var timers = new ArrayList<Runnable>();
         fixture.management.drainTo(timers);
-        clock.set(deadline);
+        monotonicNow.set(deadline);
         timers.get(1).run();
         assertUnavailable(settlement);
         timers.get(0).run();
@@ -97,10 +109,11 @@ final class ZLinkCanonicalRelocationStopDeadlineTest {
 
     @Test
     void unitStartedAfterTheDeadlineEndsUnavailableWithoutAStoreCall() {
-        var clock = new AtomicReference<>(Instant.now());
-        Fixture fixture = new Fixture(true, null, clock::get);
+        var wallClock = new AtomicReference<>(Instant.now());
+        var monotonicNow = new AtomicLong();
+        Fixture fixture = new Fixture(true, null, wallClock::get);
         fixture.stage();
-        fixture.source.stopAt(clock.get().minusSeconds(1));
+        fixture.source.stopAt(new ZLinkDrainDeadline(wallClock.get(), 0, monotonicNow::get));
         int callsAtDeadline = fixture.storeCalls.get();
 
         assertUnavailable(settle(fixture));
@@ -111,8 +124,9 @@ final class ZLinkCanonicalRelocationStopDeadlineTest {
 
     @Test
     void earlyTimerWakeDoesNotNotifyTheJoinCaller() {
-        var clock = new AtomicReference<>(Instant.now());
-        Fixture fixture = new Fixture(true, null, clock::get);
+        var wallClock = new AtomicReference<>(Instant.now());
+        var monotonicNow = new AtomicLong();
+        Fixture fixture = new Fixture(true, null, wallClock::get);
         fixture.stage();
         fixture.heldReads = new CompletableFuture<>();
         var notifications = new AtomicInteger();
@@ -121,18 +135,21 @@ final class ZLinkCanonicalRelocationStopDeadlineTest {
                         .settleAuthority(
                                 fixture.targetRid,
                                 fixture.request.fence(),
-                                clock.get().plusSeconds(3600),
+                                wallClock.get().plusSeconds(3600),
                                 failure -> notifications.incrementAndGet())
                         .toCompletableFuture();
-        Instant deadline = clock.get().plusSeconds(30);
-        fixture.source.stopAt(deadline);
+        long deadline = Duration.ofSeconds(30).toNanos();
+        fixture.source.stopAt(
+                new ZLinkDrainDeadline(
+                        wallClock.get().plusSeconds(30), deadline, monotonicNow::get));
 
-        clock.set(deadline.minusNanos(1));
+        wallClock.updateAndGet(time -> time.minusSeconds(60));
+        monotonicNow.set(deadline - 1);
         runDeadlineTimer(fixture);
         assertFalse(settlement.isDone(), "the timer woke before the Stop deadline");
         assertEquals(0, notifications.get());
 
-        clock.set(deadline);
+        monotonicNow.set(deadline);
         runDeadlineTimer(fixture);
         assertUnavailable(settlement);
         assertEquals(1, notifications.get());
@@ -140,14 +157,17 @@ final class ZLinkCanonicalRelocationStopDeadlineTest {
 
     @Test
     void aRetryPausedBeforeTheProviderDoesNotStartAReadAtTheDeadline() {
-        var clock = new AtomicReference<>(Instant.now());
-        Fixture fixture = new Fixture(true, null, clock::get);
+        var wallClock = new AtomicReference<>(Instant.now());
+        var monotonicNow = new AtomicLong();
+        Fixture fixture = new Fixture(true, null, wallClock::get);
         fixture.stage();
         fixture.failReads.set(true);
         var settlement = settle(fixture);
         var retry = fixture.management.remove();
-        Instant deadline = clock.get().plusSeconds(30);
-        fixture.source.stopAt(deadline);
+        long deadline = Duration.ofSeconds(30).toNanos();
+        fixture.source.stopAt(
+                new ZLinkDrainDeadline(
+                        wallClock.get().plusSeconds(30), deadline, monotonicNow::get));
 
         var providerReads = new AtomicInteger();
         var provider =
@@ -159,12 +179,12 @@ final class ZLinkCanonicalRelocationStopDeadlineTest {
                                     assertEquals("read", method.getName());
                                     providerReads.incrementAndGet();
                                     return CompletableFuture.completedFuture(
-                                            new ZLinkStoreReadMissing(clock.get()));
+                                            new ZLinkStoreReadMissing(wallClock.get()));
                                 });
         var repository = new ZLinkProviderLocationRepository(provider);
         fixture.readAuthority =
                 cancellation -> {
-                    clock.set(deadline);
+                    monotonicNow.set(deadline);
                     return repository.read(fixture.authorityKey, cancellation);
                 };
 

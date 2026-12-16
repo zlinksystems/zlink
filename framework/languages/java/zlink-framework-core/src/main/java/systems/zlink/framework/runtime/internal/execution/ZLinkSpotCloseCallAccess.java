@@ -2,12 +2,15 @@ package systems.zlink.framework.runtime.internal.execution;
 
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BiFunction;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** Internal access to runtime execution controls owned by the execution queue. */
@@ -23,6 +26,66 @@ public final class ZLinkSpotCloseCallAccess {
 
     /** Implemented by the execution queue, which owns the package-private controls. */
     public interface SpotCloseCallAccess {
+        CompletionStage<Void> enqueueMessage(
+                ZLinkSerialExecutionQueue queue,
+                Object message,
+                Predicate<Object> retains,
+                Supplier<WireRecord> acceptedRecord,
+                Supplier<CompletionStage<Void>> operation,
+                Runnable release,
+                CompletableFuture<Void> admission);
+
+        CompletionStage<Void> enqueueRelocatable(
+                ZLinkSerialExecutionQueue queue,
+                WireRecord record,
+                Supplier<CompletionStage<Void>> operation,
+                Runnable relocationRelease,
+                CompletableFuture<Void> admission);
+
+        CompletionStage<Void> enqueueRelocatableLazyRecord(
+                ZLinkSerialExecutionQueue queue,
+                Supplier<WireRecord> record,
+                long recordSizeHint,
+                Supplier<CompletionStage<Void>> operation,
+                Runnable relocationRelease,
+                CompletableFuture<Void> admission);
+
+        CompletionStage<Void> enqueueActorRelocatableLazyRecord(
+                ZLinkSerialExecutionQueue queue,
+                Supplier<WireRecord> record,
+                long recordSizeHint,
+                Supplier<CompletionStage<Void>> operation,
+                Runnable relocationRelease,
+                CompletableFuture<Void> admission);
+
+        boolean tryEnqueueRelocatable(
+                ZLinkSerialExecutionQueue queue,
+                WireRecord record,
+                Supplier<CompletionStage<Void>> operation);
+
+        CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealRelocation(
+                ZLinkSerialExecutionQueue queue,
+                ZLinkSerialExecutionQueue.RelocationBoundary boundary);
+
+        CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealActiveRelocation(
+                ZLinkSerialExecutionQueue queue,
+                ZLinkSerialExecutionQueue.ActiveTurnSealHandle handle);
+
+        CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> relocationPreparationSeal(
+                ZLinkSerialExecutionQueue queue);
+
+        CompletionStage<Boolean> abortRelocation(
+                ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal);
+
+        CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> freezeRelocationIngress(
+                ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal);
+
+        CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> commitRelocation(
+                ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal);
+
+        Optional<List<ZLinkQueuedWireRecord>> commitRelocationOnGate(
+                ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal);
+
         void ensureAllowed(ZLinkSerialExecutionQueue queue);
 
         void executionPolicy(ZLinkSerialExecutionQueue queue, ExecutionPolicy policy);
@@ -48,9 +111,9 @@ public final class ZLinkSpotCloseCallAccess {
 
         CompletionStage<List<CompletableFuture<Void>>> admitDurablePrefix(
                 ZLinkSerialExecutionQueue queue,
-                List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+                List<ZLinkQueuedWireRecord> records,
                 BiFunction<
-                                ZLinkSerialExecutionQueue.QueuedRecord,
+                                ZLinkQueuedWireRecord,
                                 CompletableFuture<Void>,
                                 Supplier<CompletionStage<Void>>>
                         replay,
@@ -124,15 +187,106 @@ public final class ZLinkSpotCloseCallAccess {
 
     public static CompletionStage<List<CompletableFuture<Void>>> admitDurablePrefix(
             ZLinkSerialExecutionQueue queue,
-            List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+            List<ZLinkQueuedWireRecord> records,
             BiFunction<
-                            ZLinkSerialExecutionQueue.QueuedRecord,
+                            ZLinkQueuedWireRecord,
                             CompletableFuture<Void>,
                             Supplier<CompletionStage<Void>>>
                     replay,
             ZLinkApplicationJobQueue jobs) {
         return selectedAccess()
                 .admitDurablePrefix(Objects.requireNonNull(queue, "queue"), records, replay, jobs);
+    }
+
+    public static CompletionStage<Void> enqueueMessage(
+            ZLinkSerialExecutionQueue queue,
+            Object message,
+            Predicate<Object> retains,
+            Supplier<WireRecord> acceptedRecord,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable release,
+            CompletableFuture<Void> admission) {
+        return selectedAccess()
+                .enqueueMessage(
+                        queue, message, retains, acceptedRecord, operation, release, admission);
+    }
+
+    public static CompletionStage<Void> enqueueRelocatable(
+            ZLinkSerialExecutionQueue queue,
+            WireRecord record,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable relocationRelease,
+            CompletableFuture<Void> admission) {
+        return selectedAccess()
+                .enqueueRelocatable(queue, record, operation, relocationRelease, admission);
+    }
+
+    public static CompletionStage<Void> enqueueRelocatableLazyRecord(
+            ZLinkSerialExecutionQueue queue,
+            Supplier<WireRecord> record,
+            long recordSizeHint,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable relocationRelease,
+            CompletableFuture<Void> admission) {
+        return selectedAccess()
+                .enqueueRelocatableLazyRecord(
+                        queue, record, recordSizeHint, operation, relocationRelease, admission);
+    }
+
+    public static CompletionStage<Void> enqueueActorRelocatableLazyRecord(
+            ZLinkSerialExecutionQueue queue,
+            Supplier<WireRecord> record,
+            long recordSizeHint,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable relocationRelease,
+            CompletableFuture<Void> admission) {
+        return selectedAccess()
+                .enqueueActorRelocatableLazyRecord(
+                        queue, record, recordSizeHint, operation, relocationRelease, admission);
+    }
+
+    public static boolean tryEnqueueRelocatable(
+            ZLinkSerialExecutionQueue queue,
+            WireRecord record,
+            Supplier<CompletionStage<Void>> operation) {
+        return selectedAccess().tryEnqueueRelocatable(queue, record, operation);
+    }
+
+    public static CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealRelocation(
+            ZLinkSerialExecutionQueue queue,
+            ZLinkSerialExecutionQueue.RelocationBoundary boundary) {
+        return selectedAccess().trySealRelocation(queue, boundary);
+    }
+
+    public static CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> trySealActiveRelocation(
+            ZLinkSerialExecutionQueue queue,
+            ZLinkSerialExecutionQueue.ActiveTurnSealHandle handle) {
+        return selectedAccess().trySealActiveRelocation(queue, handle);
+    }
+
+    public static CompletionStage<Optional<ZLinkQueuedWireRecord.Seal>> relocationPreparationSeal(
+            ZLinkSerialExecutionQueue queue) {
+        return selectedAccess().relocationPreparationSeal(queue);
+    }
+
+    public static CompletionStage<Boolean> abortRelocation(
+            ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal) {
+        return selectedAccess().abortRelocation(queue, seal);
+    }
+
+    public static CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> freezeRelocationIngress(
+            ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal) {
+        return selectedAccess().freezeRelocationIngress(queue, seal);
+    }
+
+    public static CompletionStage<Optional<List<ZLinkQueuedWireRecord>>> commitRelocation(
+            ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal) {
+        return selectedAccess().commitRelocation(queue, seal);
+    }
+
+    public static Optional<List<ZLinkQueuedWireRecord>> commitRelocationOnGate(
+            ZLinkSerialExecutionQueue queue, ZLinkQueuedWireRecord.Seal seal) {
+        return selectedAccess().commitRelocationOnGate(queue, seal);
     }
 
     private static SpotCloseCallAccess selectedAccess() {

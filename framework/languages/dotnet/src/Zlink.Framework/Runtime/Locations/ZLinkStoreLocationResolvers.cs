@@ -1,10 +1,10 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Locations;
 
@@ -265,6 +265,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         Func<ZLinkSpotLocationKey, TState, ValueTask<TResult>> onCacheMiss
     )
     {
+        _runtime?.EnsureAuthorityAvailable(ZLinkAuthorityKeyKind.Spot, key.SpotId);
         var cached = await TryGetCachedAsync(_spotRoutes, key).ConfigureAwait(false);
         if (cached.Row is not { } row)
             return await onCacheMiss(key, state).ConfigureAwait(false);
@@ -335,7 +336,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                     "ZLinkSpotLocation-resolver-read",
                     cancellationToken,
                     storeToken =>
-                        _store.ReadAuthorityAsync(
+                        _store.ReadTypedAuthorityAsync(
                             ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(key.SpotId),
                             storeToken
                         )
@@ -400,6 +401,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         ZLinkLocationResolutionKind Kind
     )> ResolveActorRowCoreAsync(ZLinkActorLocationKey key, CancellationToken cancellationToken)
     {
+        _runtime?.EnsureAuthorityAvailable(ZLinkAuthorityKeyKind.Actor, key.ActorId);
         var cached = await TryGetCachedAsync(_actorRoutes, key).ConfigureAwait(false);
         if (cached.Found)
             return (cached.Row, true, ZLinkLocationResolutionKind.Ready);
@@ -494,7 +496,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                 "ZLinkActorLocation-resolver-read",
                 cancellationToken,
                 storeToken =>
-                    _store.ReadAuthorityAsync(
+                    _store.ReadTypedAuthorityAsync(
                         ZLinkActorAuthorityPayloadCodec.AuthorityKey(key.ActorId),
                         storeToken
                     )
@@ -543,6 +545,8 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
 
     internal ValueTask ObserveAuthorityAsync(ZLinkAuthorityKey key, string? storeVersion = null)
     {
+        if (storeVersion is null && ZLinkAuthorityKeyCodec.TryDecodeActor(key, out var actorId))
+            return InvalidateActorRouteAsync(new(actorId));
         if (!ZLinkAuthorityKeyCodec.TryDecodeSpot(key, out var spotId))
             return ValueTask.CompletedTask;
         var spotKey = new ZLinkSpotLocationKey(spotId);
@@ -819,10 +823,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         // application payload can still name the previous owner.
         if (
             snapshot.Relocation
-                is {
-                    Phase: >= ServiceWireCodec.RelocationPhase.Committed
-                        and <= ServiceWireCodec.RelocationPhase.Completed,
-                }
+                is { Phase: >= Pb.RelocationPhase.Committed and <= Pb.RelocationPhase.Completed }
             || !ZLinkUserSpotAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var user)
         )
         {
@@ -838,7 +839,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                 )
             )
                 return null;
-            dispatchOpen = canonical.Phase >= (byte)ServiceWireCodec.RelocationPhase.Activated;
+            dispatchOpen = canonical.RuntimePhase >= Pb.RelocationPhase.Activated;
         }
         else if (
             user.OwnerId != snapshot.OwnerId

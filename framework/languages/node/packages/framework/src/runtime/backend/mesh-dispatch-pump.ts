@@ -19,15 +19,6 @@ import {
   type ReceiveBatch,
   type ReceiveRecord
 } from '../foundation/service-runtime-contracts';
-import {
-  SERVICE_WIRE_COMMAND_OFFSET,
-  SERVICE_WIRE_MAJOR_OFFSET,
-  SERVICE_WIRE_PREFIX_SIZE
-} from '../foundation/service-wire-binary-primitives';
-import {
-  SERVICE_WIRE_MAGIC,
-  SERVICE_WIRE_MAJOR
-} from '../foundation/service-wire-constants.generated';
 import type { ZLinkBackendMeshNode } from './contracts';
 import { ZLINK_BACKEND_RECV_DONT_WAIT } from './runtime-values';
 const DEFAULT_MESH_READY_CAPACITY = 32;
@@ -614,7 +605,7 @@ export class ZLinkMeshDispatchPump {
 }
 
 function meshDispatchFailureContext(record: ReceiveRecord): ZLinkMeshDispatchFailureContext {
-  const commandId = serviceWireCommand(record);
+  const commandId = record.commandId;
   return {
     receiveKind: record.kind,
     operationKind: record.operationKind,
@@ -622,17 +613,6 @@ function meshDispatchFailureContext(record: ReceiveRecord): ZLinkMeshDispatchFai
     ...(record.sourceNodeRid === null ? {} : { sourceNodeRid: String(record.sourceNodeRid) }),
     ...(commandId === undefined ? {} : { commandId })
   };
-}
-
-function serviceWireCommand(record: ReceiveRecord): number | undefined {
-  if (record.parts.length !== 1) return undefined;
-  const bytes = record.parts[0]!.data();
-  return bytes.byteLength >= SERVICE_WIRE_PREFIX_SIZE &&
-    bytes[0] === SERVICE_WIRE_MAGIC[0] &&
-    bytes[1] === SERVICE_WIRE_MAGIC[1] &&
-    bytes[SERVICE_WIRE_MAJOR_OFFSET] === SERVICE_WIRE_MAJOR
-    ? bytes[SERVICE_WIRE_COMMAND_OFFSET]
-    : undefined;
 }
 
 function yieldToEventLoop(): Promise<void> {

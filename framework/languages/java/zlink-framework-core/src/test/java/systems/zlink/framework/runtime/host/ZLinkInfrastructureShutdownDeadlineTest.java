@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 
@@ -326,7 +327,8 @@ final class ZLinkInfrastructureShutdownDeadlineTest {
             CompletableFuture.anyOf(waiting, shutdown).get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertFalse(shutdown.isDone());
             if (!executorDeadline) {
-                runtime.terminationDeadline.set(Instant.EPOCH);
+                runtime.terminationDeadline.set(
+                        new ZLinkDrainDeadline(Instant.EPOCH, System.nanoTime(), System::nanoTime));
             }
         } finally {
             release.countDown();

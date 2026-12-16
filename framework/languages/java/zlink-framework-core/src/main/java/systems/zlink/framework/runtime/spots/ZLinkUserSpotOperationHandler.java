@@ -1,9 +1,11 @@
 package systems.zlink.framework.runtime.spots;
 
 import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
-import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_SPOT_CREATE_FAILED;
-import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_SPOT_GENERATION_STALE;
-import static systems.zlink.framework.runtime.protocol.ServiceWireConstants.FRAMEWORK_ERROR_SPOT_MOVING;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
@@ -25,6 +27,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRuntimeRules;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
@@ -49,10 +52,6 @@ final class ZLinkUserSpotOperationHandler
     // Schema terminal-failure-integrity pairs moving/stale failures with conflict (107).
     // Generic activation InvalidOperation uses invalidState (111) in the failure mapper.
     private static final int TERMINAL_CONFLICT = RequestResult.CONFLICT.value();
-    private static final int FAILURE_SPOT_CREATE_FAILED = (int) FRAMEWORK_ERROR_SPOT_CREATE_FAILED;
-    private static final int FAILURE_SPOT_GENERATION_STALE =
-            (int) FRAMEWORK_ERROR_SPOT_GENERATION_STALE;
-    private static final int FAILURE_SPOT_MOVING = (int) FRAMEWORK_ERROR_SPOT_MOVING;
     private static final ZLinkStoreCancellation OPEN = () -> false;
     private final String meshName;
     private final ZLinkInternalMeshNode node;
@@ -260,7 +259,7 @@ final class ZLinkUserSpotOperationHandler
                 ZLinkRequestFailureMapping.receivedFailure(
                         ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
                         "User Spot creation failed",
-                        FAILURE_SPOT_CREATE_FAILED,
+                        FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE,
                         Map.of(),
                         cause);
         int[] pair = ZLinkRequestFailureMapping.outgoing(failure);
@@ -275,7 +274,7 @@ final class ZLinkUserSpotOperationHandler
                         ZLinkCreationTerminalState.FAILED,
                         envelope,
                         Instant.ofEpochMilli(request.intent().deadlineUnixMs())
-                                .plus(ZLinkCreationOperationTerminal.RETENTION));
+                                .plus(ZLinkServiceRuntimeRules.CREATION_TERMINAL_RETENTION));
         return authorityStore
                 .abort(reservation, terminal, OPEN)
                 .thenCompose(
@@ -314,14 +313,12 @@ final class ZLinkUserSpotOperationHandler
             }
             if (decoded.creation().result()
                     == ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED) {
-                var frame = decoded.applicationPayloadFrame();
+                var frame = decoded.applicationPayload();
                 ZLinkMessage reply =
                         frame == null
                                 ? null
                                 : ZLinkMessage.fromEncoded(
-                                        ZLinkEncodedPayload.from(
-                                                payloads.decodeApplicationPayload(frame).payload()),
-                                        serializer);
+                                        ZLinkEncodedPayload.from(frame.payload()), serializer);
                 return CompletableFuture.completedFuture(
                         response(
                                 ZLinkServiceM6BWireCodec.UserSpotCreateResult.REJECTED,
@@ -332,16 +329,12 @@ final class ZLinkUserSpotOperationHandler
         } catch (IllegalArgumentException undecodable) {
             return failed(
                     RequestResult.PROTOCOL_ERROR.value(),
-                    (int)
-                            systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                    .FRAMEWORK_ERROR_REQUEST_PROTOCOL_ERROR,
+                    FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE,
                     "Invalid retained User Spot creation terminal");
         }
         return failed(
                 RequestResult.PROTOCOL_ERROR.value(),
-                (int)
-                        systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                .FRAMEWORK_ERROR_REQUEST_PROTOCOL_ERROR,
+                FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE,
                 "Unexpected retained User Spot creation result");
     }
 
@@ -391,11 +384,11 @@ final class ZLinkUserSpotOperationHandler
                                             .orElseThrow(
                                                     () ->
                                                             closeConflict(
-                                                                    FAILURE_SPOT_MOVING,
+                                                                    FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                                                     "invalid User Spot authority"));
                             if (snapshot.objectGeneration() != fence.objectGeneration()) {
                                 throw closeConflict(
-                                        FAILURE_SPOT_GENERATION_STALE,
+                                        FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE,
                                         "User Spot generation is stale");
                             }
                             if (authority.user().isEmpty()
@@ -412,7 +405,8 @@ final class ZLinkUserSpotOperationHandler
                                             != fence.authorityOwnerGeneration()
                                     || !snapshot.storeVersion().equals(fence.storeVersion())) {
                                 throw closeConflict(
-                                        FAILURE_SPOT_MOVING, "User Spot owner fence has changed");
+                                        FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
+                                        "User Spot owner fence has changed");
                             }
                             if (authority.state()
                                     == ZLinkServiceAuthorityPayloadCodec.State.CLOSING) {
@@ -423,14 +417,16 @@ final class ZLinkUserSpotOperationHandler
                                                 fence.authorityOwnerGeneration());
                                 if (closing == null || closing.commandFence() == null) {
                                     throw closeConflict(
-                                            FAILURE_SPOT_MOVING,
+                                            FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                             "Closing User Spot is missing its owner coordinator");
                                 }
                                 return runClose(closeOwner, closing);
                             }
                             if (authority.state()
                                     != ZLinkServiceAuthorityPayloadCodec.State.READY) {
-                                throw closeConflict(FAILURE_SPOT_MOVING, "User Spot is moving");
+                                throw closeConflict(
+                                        FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
+                                        "User Spot is moving");
                             }
                             ZLinkSpotLifecycle.CloseReadiness readiness =
                                     lifecycle.closeReadiness(
@@ -440,12 +436,12 @@ final class ZLinkUserSpotOperationHandler
                             }
                             if (readiness == ZLinkSpotLifecycle.CloseReadiness.LOCAL_MISSING) {
                                 throw closeConflict(
-                                        FAILURE_SPOT_MOVING,
+                                        FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                         "Ready User Spot is missing local admission");
                             }
                             if (readiness == ZLinkSpotLifecycle.CloseReadiness.GENERATION_STALE) {
                                 throw closeConflict(
-                                        FAILURE_SPOT_GENERATION_STALE,
+                                        FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE,
                                         "User Spot local generation is stale");
                             }
                             byte[] closing =
@@ -461,7 +457,7 @@ final class ZLinkUserSpotOperationHandler
                             SpotActivation activation = lifecycle.spotActivationFor(fence.spotId());
                             if (activation == null) {
                                 throw closeConflict(
-                                        FAILURE_SPOT_MOVING,
+                                        FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                         "Ready User Spot is missing local activation");
                             }
                             AtomicReference<String> closingVersion = new AtomicReference<>();
@@ -526,7 +522,7 @@ final class ZLinkUserSpotOperationHandler
                                                                                             return CompletableFuture
                                                                                                     .failedFuture(
                                                                                                             closeConflict(
-                                                                                                                    FAILURE_SPOT_MOVING,
+                                                                                                                    FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                                                                                                     "User Spot"
                                                                                                                             + " authority"
                                                                                                                             + " changed"
@@ -549,7 +545,7 @@ final class ZLinkUserSpotOperationHandler
                                                                                                                     ZLinkAuthorityStored
                                                                                                                             stored)) {
                                                                                                                 throw closeConflict(
-                                                                                                                        FAILURE_SPOT_MOVING,
+                                                                                                                        FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                                                                                                         "User Spot"
                                                                                                                                 + " authority"
                                                                                                                                 + " changed"
@@ -750,7 +746,7 @@ final class ZLinkUserSpotOperationHandler
         Throwable cause = failure == null ? null : unwrap(failure);
         boolean ownerChanged =
                 cause instanceof ZLinkUserSpotOperationException rejected
-                        && rejected.failureCode() == FAILURE_SPOT_MOVING;
+                        && rejected.failureCode() == FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
         if (coordinator.finished()
                 || isDefinitelyUncommitted(coordinator, failure)
                 || ownerChanged) {
@@ -773,7 +769,7 @@ final class ZLinkUserSpotOperationHandler
                                     || closing.authorityOwnerGeneration()
                                             != fence.authorityOwnerGeneration()) {
                                 throw closeConflict(
-                                        FAILURE_SPOT_MOVING,
+                                        FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                         "User Spot authority changed while closing");
                             }
                             return authorityStore
@@ -786,7 +782,7 @@ final class ZLinkUserSpotOperationHandler
                                             deleted -> {
                                                 if (!(deleted instanceof ZLinkAuthorityDeleted)) {
                                                     throw closeConflict(
-                                                            FAILURE_SPOT_MOVING,
+                                                            FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                                             "User Spot authority changed while closing");
                                                 }
                                             });
@@ -808,14 +804,13 @@ final class ZLinkUserSpotOperationHandler
         }
         ZLinkMessage reply = prepared.created().response().reply();
         if (!prepared.created().response().accepted()) {
-            byte[] frame =
+            ZLinkServiceM6AWireCodec.ApplicationPayload frame =
                     reply == null
                             ? null
-                            : payloads.encodeApplicationPayload(
-                                    new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                            "zlink.spot-create-reply",
-                                            LEGACY_JSON_CONTENT_TYPE,
-                                            reply.toEncodedPayload(serializer).bytes()));
+                            : new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                                    "zlink.spot-create-reply",
+                                    LEGACY_JSON_CONTENT_TYPE,
+                                    reply.toEncodedPayload(serializer).bytes());
             byte[] envelope =
                     wire.encodeCreationOperationTerminal(
                             new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
@@ -832,7 +827,7 @@ final class ZLinkUserSpotOperationHandler
                             ZLinkCreationTerminalState.REJECTED,
                             envelope,
                             Instant.ofEpochMilli(request.intent().deadlineUnixMs())
-                                    .plus(ZLinkCreationOperationTerminal.RETENTION));
+                                    .plus(ZLinkServiceRuntimeRules.CREATION_TERMINAL_RETENTION));
             return lifecycle
                     .discardReserved(prepared)
                     .thenCompose(
@@ -985,14 +980,17 @@ final class ZLinkUserSpotOperationHandler
 
     private static ZLinkFrameworkException createMoving(String message) {
         return ZLinkRequestFailureMapping.receivedFailure(
-                ZLinkFrameworkErrorKind.UNAVAILABLE, message, FAILURE_SPOT_MOVING, Map.of());
+                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                message,
+                FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
+                Map.of());
     }
 
     private static ZLinkFrameworkException createStale(String message) {
         return ZLinkRequestFailureMapping.receivedFailure(
                 ZLinkFrameworkErrorKind.INVALID_OPERATION,
                 message,
-                FAILURE_SPOT_GENERATION_STALE,
+                FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE,
                 Map.of());
     }
 

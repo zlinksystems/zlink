@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/service_control_fixture.hpp"
+
 #include "../support/m6b_cases.hpp"
 #include <zlink/framework/contracts/configuration/logging.hpp>
 #include <functional>
@@ -115,7 +117,7 @@ void verify_session_relocation_gateway_commit_is_atomic ()
       {31, 37},
       {"source-owner", 13, zlink::routing_id_t::from (std::string ("source-node")).to_bytes (), 4,
        "authority-v1"},
-      protocol::relocation_role_t::target,
+      protocol::pb::RELOCATION_ROLE_TARGET,
       {"relocating-actor", 7},
       session_owner.to_bytes (),
       5,
@@ -158,7 +160,7 @@ void verify_session_relocation_gateway_commit_is_atomic ()
     /* A later relocation can return the same Actor incarnation to its first
      * node. The physical Session and binding generation stay fixed while the
      * Actor authority, owner lease, and admitted high-water advance again. */
-    assert (gateway.admit_session_relay (target_ref, session_owner, session, 17, 20));
+    assert (gateway.admit_session_relay (target_ref, &session_owner, session, 17, 20));
     const stateful::stream_binding_t returned{
       target.connection,
       target.binding_generation,
@@ -563,7 +565,7 @@ void verify_same_node_session_seal_waits_for_active_ingress ()
       {81, 82},
       {"same-node-coordinator", 7, status.routing_id ().to_bytes (), status.lifecycle_generation (),
        "store-v1"},
-      protocol::relocation_role_t::coordinator,
+      protocol::pb::RELOCATION_ROLE_COORDINATOR,
       {actor_object->key, actor_object->object_generation, status.routing_id ().to_bytes (),
        status.lifecycle_generation (), actor_object->authority_owner_generation, 23},
       status.routing_id ().to_bytes (),
@@ -620,7 +622,7 @@ void verify_same_node_session_seal_waits_for_active_ingress ()
     protocol::session_relocation_route_t route{
       seal.relocation,
       seal.coordinator,
-      protocol::relocation_role_t::target,
+      protocol::pb::RELOCATION_ROLE_TARGET,
       {actor_object->key, actor_object->object_generation},
       status.routing_id ().to_bytes (),
       status.lifecycle_generation (),
@@ -692,7 +694,7 @@ void verify_absent_session_seal ()
       {81, 82},
       {"coordinator", 7, status.routing_id ().to_bytes (), status.lifecycle_generation (),
        "store-v1"},
-      protocol::relocation_role_t::source,
+      protocol::pb::RELOCATION_ROLE_SOURCE,
       {object.key, object.object_generation, status.routing_id ().to_bytes (),
        status.lifecycle_generation (), object.authority_owner_generation, 23},
       status.routing_id ().to_bytes (),
@@ -721,8 +723,8 @@ void verify_absent_session_seal ()
     const auto [admitted, result] = submit (seal);
     assert (admitted && result);
     const auto encoded = protocol::encode_session_relocation_sealed (result->sealed);
-    assert (protocol::decode_session_relocation_sealed_43 (encoded).seal_result
-            == protocol::service_wire_pilot_session_seal_result::binding_absent);
+    assert (::zlink::framework::test::decode_session_relocation_sealed (encoded).seal_result
+            == protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT);
     assert (!local->sessions ().remote_route_sealed (object.key));
     const auto connection = original_connection;
     const auto [error, binding] =
@@ -745,14 +747,14 @@ void verify_absent_session_seal ()
     assert (local->sessions ().unbind (binding).first == stateful::stateful_error_t::none);
     const auto absent_again = host::public_host_runtime_test_access_t::admit_seal (*local, seal);
     assert (absent_again.first && absent_again.second);
-    assert (protocol::decode_session_relocation_sealed_43 (
+    assert (::zlink::framework::test::decode_session_relocation_sealed (
               protocol::encode_session_relocation_sealed (*absent_again.second))
               .seal_result
-            == protocol::service_wire_pilot_session_seal_result::binding_absent);
+            == protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT);
     const protocol::session_relocation_route_t late_route{
       seal.relocation,
       seal.coordinator,
-      protocol::relocation_role_t::target,
+      protocol::pb::RELOCATION_ROLE_TARGET,
       {object.key, object.object_generation},
       seal.session_owner_node_routing_id,
       seal.session_owner_node_generation,
@@ -778,10 +780,10 @@ void verify_absent_session_seal ()
     assert (!host::public_host_runtime_test_access_t::admit_seal (*local, stale_owner).first);
     const auto sealed = host::public_host_runtime_test_access_t::admit_seal (*local, next_seal);
     assert (sealed.first && sealed.second);
-    assert (protocol::decode_session_relocation_sealed_43 (
+    assert (::zlink::framework::test::decode_session_relocation_sealed (
               protocol::encode_session_relocation_sealed (*sealed.second))
               .seal_result
-            == protocol::service_wire_pilot_session_seal_result::sealed);
+            == protocol::pb::SESSION_SEAL_RESULT_SEALED);
     auto committed = late_route;
     committed.relocation = next_seal.relocation;
     committed.binding_generation = next_binding.binding_generation;
@@ -833,10 +835,10 @@ void verify_absent_session_seal ()
     assert (local->sessions ().unbind (replacement).first == stateful::stateful_error_t::none);
     const auto removed = host::public_host_runtime_test_access_t::admit_seal (*local, next_seal);
     assert (removed.first && removed.second);
-    assert (protocol::decode_session_relocation_sealed_43 (
+    assert (::zlink::framework::test::decode_session_relocation_sealed (
               protocol::encode_session_relocation_sealed (*removed.second))
               .seal_result
-            == protocol::service_wire_pilot_session_seal_result::binding_absent);
+            == protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT);
     local->close ();
 }
 
@@ -884,7 +886,7 @@ void verify_configured_session_seal_timeout_closes_actual_owner ()
       {91, 92},
       {"configured-session-coordinator", 7, status.routing_id ().to_bytes (),
        status.lifecycle_generation (), "store-v1"},
-      protocol::relocation_role_t::coordinator,
+      protocol::pb::RELOCATION_ROLE_COORDINATOR,
       {actor_object->key, actor_object->object_generation, status.routing_id ().to_bytes (),
        status.lifecycle_generation (), actor_object->authority_owner_generation, 23},
       status.routing_id ().to_bytes (),
@@ -962,7 +964,7 @@ void verify_configured_session_seal_timeout_closes_actual_owner ()
     const protocol::session_relocation_route_t late_route{
       seal.relocation,
       seal.coordinator,
-      protocol::relocation_role_t::target,
+      protocol::pb::RELOCATION_ROLE_TARGET,
       {actor_object->key, actor_object->object_generation},
       status.routing_id ().to_bytes (),
       status.lifecycle_generation (),

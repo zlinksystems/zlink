@@ -1571,6 +1571,7 @@ lifecycle cleanup. Once shutdown starts, no new application payload is accepted.
 | .NET notation | `DateTimeOffset Deadline`; the drain-start API can also take a duration as `TimeSpan?`. |
 | Public composition | A single final time point fixed when drain starts. |
 | Creation/management | Computed by the framework from a caller-specified duration or a per-feature default. |
+| Expiry | Judged by whether the point fixed on the language runtime's monotonic clock when drain starts has been reached. The public absolute time (.NET `Deadline`) renders the same point on the wall clock. Adjustments or jumps of the host wall clock change neither the caller-specified duration nor the expiry ([Transport liveness §2](../02-channel-transport/05-transport-liveness.en.md#2-fixed-timing-and-the-public-api-boundary) elapsed-time rule). |
 | Lifetime | Shared by already-accepted work and lifecycle cleanup up to this point. Per-feature force-stop/fence rules apply after the deadline. |
 
 <a id="metadata-snapshot"></a>

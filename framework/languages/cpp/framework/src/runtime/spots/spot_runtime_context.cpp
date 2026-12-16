@@ -31,7 +31,6 @@
 
 namespace zlink::framework
 {
-namespace service = runtime::host;
 
 namespace
 {
@@ -140,7 +139,7 @@ spot_request_terminal_exception (runtime::foundation::operation_terminal_t termi
 }
 
 request_task_t<runtime::messaging::message_parts_t>
-request_spot_parts_async (service::spot_handle_t egress,
+request_spot_parts_async (runtime::host::spot_handle_t egress,
                           const zlink::routing_id_t &target_node_rid,
                           const spot_id_t &target_spot_id,
                           std::uint64_t target_generation,
@@ -160,7 +159,7 @@ request_spot_parts_async (service::spot_handle_t egress,
               "SPOT mesh request requires at least one message part"));
             co_return co_await output;
         }
-        service::pending_operation_t operation_id;
+        runtime::host::pending_operation_t operation_id;
         const auto submitted = co_await egress.request_to_spot (
           target_node_rid, target_spot_id, target_generation, native_parts, operation_id,
           zlink::send_flags_t::none, timeout, {},
@@ -538,7 +537,7 @@ task_t<bool> spot_context_t::close_erased ()
         return task_t<bool> (detail::result_access_t::failure<bool> (detail::with_failure_code (
           detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
                                                    "Instance Spot owner is moving"),
-          static_cast<std::uint32_t> (runtime::protocol::framework_error_code::spotMoving))));
+          static_cast<std::uint32_t> (runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING))));
     }
     state->ensure_relocation_turn_open ();
     if (state->serial_queue && state->serial_queue->is_current_lifecycle_turn ())

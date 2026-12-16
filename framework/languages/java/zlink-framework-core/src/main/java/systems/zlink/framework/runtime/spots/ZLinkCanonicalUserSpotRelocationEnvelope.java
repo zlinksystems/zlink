@@ -1,12 +1,13 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
-import systems.zlink.framework.spots.ZLinkSpot;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -18,9 +19,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.BiFunction;
-import java.util.function.Function;
 
-/** Projects one User Spot aggregate onto canonical relocation-envelope-v1. */
+/** Projects one User Spot aggregate onto canonical relocation-envelope-v2. */
 final class ZLinkCanonicalUserSpotRelocationEnvelope {
     private ZLinkCanonicalUserSpotRelocationEnvelope() {}
 
@@ -30,22 +30,23 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
             long expectedAuthorityOwnerGeneration,
             long applicationVersion,
             List<ZLinkSpotRetireControl.ParticipantFence> participants) {
-        return encode(
-                request,
-                relocationId,
-                expectedAuthorityOwnerGeneration,
-                applicationVersion,
-                participants,
-                List.of());
+        return encodePayload(
+                        request,
+                        relocationId,
+                        expectedAuthorityOwnerGeneration,
+                        applicationVersion,
+                        participants,
+                        List.of())
+                .bytes();
     }
 
-    static byte[] encode(
+    static ZLinkServiceRelocationEnvelopeCodec.StreamPayload encodePayload(
             ZLinkUserSpotAggregateStagingOwner.Request request,
             UUID relocationId,
             long expectedAuthorityOwnerGeneration,
             long applicationVersion,
             List<ZLinkSpotRetireControl.ParticipantFence> participants,
-            List<ServiceWirePilotCodec.RelocationSessionBinding> bindings) {
+            List<ServiceWireV1.RelocationSessionBinding> bindings) {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(relocationId, "relocationId");
         List<ZLinkSpotRetireControl.ParticipantFence> inventory = List.copyOf(participants);
@@ -57,15 +58,7 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
         for (var lane : request.acceptedJournal().entrySet()) {
             long participantId = participantId(inventory, lane.getKey());
             for (var record : lane.getValue()) {
-                //  Same rule as the Actor envelope: only canonical
-                //  service-wire-v1 frozen records can be replayed, so anything
-                //  else must not be encoded or the reader takes the next field
-                //  as its record `kind`. The accepted boundary still counts
-                //  the turn.
-                if (systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec
-                        .isCanonical(record.payload())) {
-                    journal.add(new Journal(participantId, record.sequence(), record.payload()));
-                }
+                journal.add(new Journal(participantId, record.sequence(), record.payload()));
                 boundaries.merge(participantId, record.sequence(), Math::max);
             }
         }
@@ -96,106 +89,59 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
             boundaries.put(participant, nextSequence);
         }
 
-        List<ServiceWirePilotCodec.RelocationApplicationState> states = new ArrayList<>();
-        for (int index = 0; index < inventory.size(); index++) {
-            var participant = inventory.get(index);
-            byte[] state;
-            if (participant.objectKind() != ZLinkPlacementObjectKind.ACTOR.value()) {
-                state = request.spotState();
-            } else {
-                var actor = actors.get(participant.objectId());
-                if (actor == null) throw invalid("Actor inventory differs from captured state");
-                state = actor.state();
-            }
-            states.add(
-                    new ServiceWirePilotCodec.RelocationApplicationState(
-                            index + 1L,
-                            participant.restoreSnapshot(),
-                            participant.restoreSnapshot() ? state : new byte[0]));
-        }
-        var work =
-                journal.stream()
-                        .map(
-                                entry ->
-                                        new ServiceWirePilotCodec.RelocationSavedWork(
-                                                entry.participantId(),
-                                                entry.sequence(),
-                                                entry.record()))
-                        .toList();
-        var registrations =
-                timers.stream()
-                        .map(
-                                value -> {
-                                    var timer = value.timer();
-                                    return new ServiceWirePilotCodec.RelocationTimerRegistration(
-                                            value.participantId(),
-                                            timer.name(),
-                                            timer.handlerType(),
-                                            timer.periodMilliseconds(),
-                                            timer.overrunPolicy(),
-                                            timer.maxCatchUpTicks(),
-                                            timer.stopOnUnhandledException(),
-                                            timer.lastCompletedDeliveryIndex(),
-                                            timer.lastCompletedScheduledIndex(),
-                                            timer.nextScheduledAtUnixMilliseconds());
-                                })
-                        .toList();
-        var pending =
-                pendingTimers.stream()
-                        .map(
-                                value -> {
-                                    var timer = value.timer();
-                                    var tick = timer.pending();
-                                    return new ServiceWirePilotCodec.RelocationPendingTimerTick(
-                                            value.participantId(),
-                                            value.sequence(),
-                                            timer.name(),
-                                            tick.deliveryIndex(),
-                                            tick.scheduledIndex(),
-                                            tick.scheduledAtUnixMilliseconds(),
-                                            tick.skippedTicks());
-                                })
-                        .toList();
         try {
-            return ZLinkServiceRelocationEnvelopeCodec.encode(
-                    new ServiceWirePilotCodec.RelocationEnvelopeV1(
-                            relocationId.getMostSignificantBits(),
-                            relocationId.getLeastSignificantBits(),
-                            request.spotKind() == ZLinkPlacementObjectKind.INSTANCE_SPOT
-                                    ? new ServiceWirePilotCodec.RelocationInstanceSpotIdentity(
-                                            request.spotStableType(),
-                                            request.spotId(),
-                                            request.objectGeneration())
-                                    : new ServiceWirePilotCodec.RelocationUserSpotIdentity(
-                                            request.spotId(),
-                                            request.objectGeneration(),
-                                            expectedAuthorityOwnerGeneration),
-                            applicationVersion,
-                            states,
-                            work,
-                            registrations,
-                            pending,
-                            bindings));
+            boolean instance = request.spotKind() == ZLinkPlacementObjectKind.INSTANCE_SPOT;
+            var object =
+                    new ZLinkCanonicalRelocationProtocol.ObjectFence(
+                            instance
+                                    ? ZLinkPlacementObjectKind.INSTANCE_SPOT
+                                    : ZLinkPlacementObjectKind.USER_SPOT,
+                            request.spotId(),
+                            instance ? request.spotStableType() : "",
+                            request.objectGeneration(),
+                            instance ? 0 : expectedAuthorityOwnerGeneration);
+            var writer =
+                    new ZLinkServiceRelocationEnvelopeCodec.Writer(
+                            ZLinkCanonicalRelocationProtocol.generatedId(relocationId),
+                            ZLinkCanonicalRelocationProtocol.generatedObject(object),
+                            applicationVersion);
+            for (int index = 0; index < inventory.size(); index++) {
+                var participant = inventory.get(index);
+                byte[] state;
+                if (participant.objectKind() != ZLinkPlacementObjectKind.ACTOR.value()) {
+                    state = request.spotState();
+                } else {
+                    var actor = actors.get(participant.objectId());
+                    if (actor == null) throw invalid("Actor inventory differs from captured state");
+                    state = actor.state();
+                }
+                writer.writeApplicationState(index + 1L, participant.restoreSnapshot(), state);
+            }
+            for (var entry : journal) {
+                writer.writeJournal(entry.participantId(), entry.sequence(), entry.record());
+            }
+            for (var value : timers) {
+                ZLinkSpotTimerRelocationEnvelope.writeRegistration(
+                        writer, value.participantId(), value.timer());
+            }
+            for (var value : pendingTimers) {
+                ZLinkSpotTimerRelocationEnvelope.writePendingTick(
+                        writer, value.participantId(), value.sequence(), value.timer());
+            }
+            for (var binding : bindings) {
+                writer.writeSessionBinding(binding);
+            }
+            return writer.finishPayload();
         } catch (IOException failure) {
             throw invalid("canonical User Spot relocation envelope: " + failure.getMessage());
         }
     }
 
     static ZLinkUserSpotAggregateStagingOwner.Request decode(
-            byte[] encoded,
-            RoutingId targetNodeRid,
-            Function<String, Class<? extends ZLinkSpot<?>>> spotTypes,
-            ZLinkSpotRetireControl.StageRequest stage) {
-        return decode(
-                encoded, targetNodeRid, (kind, stableType) -> spotTypes.apply(stableType), stage);
-    }
-
-    static ZLinkUserSpotAggregateStagingOwner.Request decode(
-            byte[] encoded,
+            ZLinkServiceRelocationEnvelopeCodec.Envelope root,
             RoutingId targetNodeRid,
             BiFunction<ZLinkPlacementObjectKind, String, Class<?>> spotTypes,
             ZLinkSpotRetireControl.StageRequest stage) {
-        var root = ZLinkServiceRelocationEnvelopeCodec.decode(encoded);
         if (root.relocationHigh() != stage.fence().aggregateId().getMostSignificantBits()
                 || root.relocationLow() != stage.fence().aggregateId().getLeastSignificantBits()
                 || !root.object().objectId().equals(stage.spotId())) {
@@ -203,10 +149,10 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
         }
         List<ZLinkSpotRetireControl.ParticipantFence> inventory = stage.participants();
         var kind =
-                root.object().kind() == ZLinkPlacementObjectKind.INSTANCE_SPOT.value()
+                root.object().objectKind() == ZLinkPlacementObjectKind.INSTANCE_SPOT
                         ? ZLinkPlacementObjectKind.INSTANCE_SPOT
                         : ZLinkPlacementObjectKind.USER_SPOT;
-        if (root.object().kind() != kind.value()
+        if (root.object().objectKind() != kind
                 || (kind == ZLinkPlacementObjectKind.INSTANCE_SPOT
                         && (inventory.size() != 1
                                 || !stage.stableType().equals(root.object().stableType())))) {
@@ -257,17 +203,14 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
         if (spotState == null) {
             throw invalid("canonical Spot participant is missing");
         }
-        LinkedHashMap<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> journal =
-                new LinkedHashMap<>();
+        LinkedHashMap<String, List<ZLinkQueuedWireRecord>> journal = new LinkedHashMap<>();
         for (var entry : root.savedWork()) {
             String lane = lanes.get(entry.participantId());
             if (lane == null) {
                 throw invalid("canonical journal participant is unknown");
             }
             journal.computeIfAbsent(lane, ignored -> new ArrayList<>())
-                    .add(
-                            new ZLinkSerialExecutionQueue.QueuedRecord(
-                                    entry.sequence(), entry.frozenRecord()));
+                    .add(new ZLinkQueuedWireRecord(entry.sequence(), entry.frozenRecord()));
         }
         Map<TimerKey, ZLinkServiceRelocationEnvelopeCodec.PendingTimerTick> pendingByName =
                 new HashMap<>();
@@ -333,8 +276,7 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
         if (spotType == null) {
             throw invalid("target does not register Spot stable type");
         }
-        LinkedHashMap<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> frozen =
-                new LinkedHashMap<>();
+        LinkedHashMap<String, List<ZLinkQueuedWireRecord>> frozen = new LinkedHashMap<>();
         journal.forEach((lane, records) -> frozen.put(lane, List.copyOf(records)));
         return new ZLinkUserSpotAggregateStagingOwner.Request(
                 kind,
@@ -368,10 +310,8 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
         return new IllegalArgumentException(message);
     }
 
-    private record Journal(long participantId, long sequence, byte[] record) {
-        private Journal {
-            record = record.clone();
-        }
+    private record Journal(long participantId, long sequence, WireRecord record) {
+        private Journal {}
     }
 
     private record PendingTimer(

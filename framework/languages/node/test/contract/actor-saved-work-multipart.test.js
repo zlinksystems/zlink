@@ -1,3 +1,4 @@
+const { readSavedWork: readFrozenRecord } = require('./helpers/relocation-stream');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
@@ -58,10 +59,10 @@ test('restores a C++ and Java multipart Actor request with its original reply fe
       bytes: encodeMultipartPayload([header, body])
     }
   });
-  assert.equal(record.recordKind, 10);
+  assert.ok(record.wire.body.case_10);
 
   const packet = decodeQueuedHandoffPacket(
-    { sequence: 2n, payload: record.canonicalBytes },
+    { sequence: 2n, payload: record },
     'previous-actor-owner'
   );
   assert.equal(packet.index, 1);
@@ -87,7 +88,7 @@ test('restores a C++ and Java multipart Actor request with its original reply fe
       bytes: legacy.payload
     }
   });
-  for (const saved of [legacy, { ...legacy, payload: legacyRecord.canonicalBytes }]) {
+  for (const saved of [legacy, { ...legacy, payload: legacyRecord }]) {
     const restored = decodeQueuedHandoffPacket(saved);
     assert.deepEqual(restored.source, packet.source);
     assert.equal(restored.header, packet.header);
@@ -96,16 +97,21 @@ test('restores a C++ and Java multipart Actor request with its original reply fe
   }
 });
 
-function readSavedWork(name, sequence) {
-  const hex = readFileSync(path.join(__dirname, 'fixtures', name), 'utf8').trim();
-  return decodeQueuedHandoffPacket(
-    { sequence, payload: Buffer.from(hex, 'hex') },
-    'previous-actor-owner'
+function readSavedWork(producer, sequence) {
+  // The original producer's v1 bytes supply the preserved multipart frame.
+  // libprotoc 3.21.12 encoded the same fences with the v0.1.8 wire schema.
+  const fixture = (suffix) => Buffer.from(
+    readFileSync(path.join(__dirname, 'fixtures', `actor-saved-work-${producer}${suffix}.hex`), 'utf8').trim(),
+    'hex'
   );
+  const v1 = fixture('.v1');
+  const frozen = readFrozenRecord(fixture(''));
+  assert.deepEqual(Buffer.from(frozen.rawPayload), v1.subarray(-frozen.rawPayload.length));
+  return decodeQueuedHandoffPacket({ sequence, payload: frozen }, 'previous-actor-owner');
 }
 
-test('replays the stream frame and reply route written by the .NET Actor journal', () => {
-  const packet = readSavedWork('actor-saved-work-dotnet.hex', 9n);
+test('replays the stream frame and reply route from the .NET Actor journal migrated to v2', () => {
+  const packet = readSavedWork('dotnet', 9n);
   assert.equal(packet.index, 8);
   assert.equal(packet.returnResponse, true);
   assert.deepEqual(
@@ -129,8 +135,8 @@ test('replays the stream frame and reply route written by the .NET Actor journal
   );
 });
 
-test('restores the original routing fences and follow hop from the .NET Actor journal', () => {
-  const packet = readSavedWork('actor-saved-work-dotnet.hex', 9n);
+test('restores the original routing fences and follow hop from the .NET Actor journal migrated to v2', () => {
+  const packet = readSavedWork('dotnet', 9n);
   const origin = packet.messageFollowOrigin;
   const context = packet.messageFollowContext;
   assert.deepEqual(
@@ -153,8 +159,8 @@ test('restores the original routing fences and follow hop from the .NET Actor jo
   );
 });
 
-test('restores the C++ writer Actor saved work with its original routing fences', () => {
-  const packet = readSavedWork('actor-saved-work-cpp.hex', 3n);
+test('restores the migrated C++ Actor saved work with its original routing fences', () => {
+  const packet = readSavedWork('cpp', 3n);
   assert.equal(packet.index, 2);
   assert.equal(packet.returnResponse, true);
   assert.deepEqual(

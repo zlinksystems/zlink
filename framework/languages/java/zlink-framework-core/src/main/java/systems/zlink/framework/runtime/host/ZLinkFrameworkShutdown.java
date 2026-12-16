@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.host;
 
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 
-import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -10,13 +9,14 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 final class ZLinkFrameworkShutdown {
-    private final Instant deadline;
+    private final BooleanSupplier expired;
 
-    ZLinkFrameworkShutdown(Instant deadline) {
-        this.deadline = deadline;
+    ZLinkFrameworkShutdown(BooleanSupplier expired) {
+        this.expired = expired;
     }
 
     private final ArrayDeque<Supplier<CompletionStage<Void>>> actions = new ArrayDeque<>();
@@ -40,14 +40,14 @@ final class ZLinkFrameworkShutdown {
     }
 
     private CompletionStage<Void> withinDeadline(Supplier<CompletionStage<Void>> action) {
-        if (!Instant.now().isBefore(deadline)) {
+        if (expired.getAsBoolean()) {
             return CompletableFuture.failedFuture(
                     new TimeoutException("host shutdown deadline expired"));
         }
         return action.get()
                 .thenCompose(
                         ignored ->
-                                Instant.now().isBefore(deadline)
+                                !expired.getAsBoolean()
                                         ? CompletableFuture.completedFuture(null)
                                         : CompletableFuture.failedFuture(
                                                 new TimeoutException(

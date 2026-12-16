@@ -220,6 +220,24 @@ void closing_waits_for_outcome (int kind_, bool busy_)
     terminated (fixture, kind_);
 }
 
+void public_drain_does_not_park_during_close ()
+{
+    fixture_t fixture;
+    auto owner = zlink::detail::runtime_state (fixture.client)->completion;
+    hook_t hook;
+    hook.socket = zlink::detail::native_handle (fixture.client);
+    hook.close = true;
+    active = &hook;
+    std::thread closer ([&] { fixture.client.close (); });
+    hook.wait (1);
+    auto drain = std::async (std::launch::async, [&] { return owner->drain (); });
+    const auto state = drain.wait_for (std::chrono::seconds (1));
+    hook.release ();
+    closer.join ();
+    assert (state == std::future_status::ready && drain.get () == 0);
+    active = nullptr;
+}
+
 void native_close_reentrancy_is_busy ()
 {
     fixture_t fixture;
@@ -480,6 +498,7 @@ int main ()
         closing_waits_for_outcome (kind, false);
         closing_waits_for_outcome (kind, true);
     }
+    public_drain_does_not_park_during_close ();
     native_close_reentrancy_is_busy ();
     completion_receive_holds_reservation ();
     preparation_failure_releases_reservation ();

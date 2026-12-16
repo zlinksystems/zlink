@@ -21,10 +21,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <initializer_list>
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -51,6 +53,9 @@ inline constexpr char prepared[] = "prepared";
 inline constexpr char committed[] = "committed";
 inline constexpr char aborted[] = "aborted";
 }
+
+inline constexpr std::uint32_t inventory_scan_page_items = 64;
+inline constexpr std::size_t inventory_scan_restart_limit = 8;
 
 
 /*
@@ -84,7 +89,7 @@ class provider_location_repository_t final : public location_repository_t
                                           location_store_cancellation_t cancellation);
 
       private:
-        [[noreturn]] static void rethrow_provider_failure ();
+        [[noreturn]] void rethrow_provider_failure (const char *operation);
 
         store_call_boundary_t<location_store_t> _provider;
         provider_location_repository_t &_repository;
@@ -99,6 +104,7 @@ class provider_location_repository_t final : public location_repository_t
     explicit provider_location_repository_t (
       location_store_t &store,
       std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring = {});
+    ~provider_location_repository_t () override;
 
     provider_location_repository_t (
       store_call_boundary_t<location_store_t> store,
@@ -335,6 +341,13 @@ class provider_location_repository_t final : public location_repository_t
     inline static const store_key_t counter_key{std::string (prefix) + "owner-counter"};
     inline static const store_key_t generation_floor_key{"zlink:v12:generation-floor"};
 
+    struct cleanup_validation_t
+    {
+        std::vector<store_scan_item_t> &records;
+        bool version_changed = false;
+        std::vector<json_t> entries;
+    };
+
     enum class generation_kind_t;
 
     struct stored_target_t;
@@ -381,6 +394,7 @@ class provider_location_repository_t final : public location_repository_t
     read_inventory (const aggregate_fence_t &fence,
                     const std::string &digest,
                     inventory_rejection_t *rejection = nullptr,
+                    cleanup_validation_t *cleanup = nullptr,
                     location_store_cancellation_t cancellation = {});
 
     task_t<std::optional<resolved_authority_t>>
@@ -389,7 +403,8 @@ class provider_location_repository_t final : public location_repository_t
                              location_store_cancellation_t cancellation = {});
 
     task_t<std::optional<resolved_authority_t>>
-    project_authority_async (const store_found_t &row,
+    project_authority_async (const store_key_t &key,
+                             const store_found_t &row,
                              location_store_cancellation_t cancellation = {});
 
     task_t<store_write_result_t>
@@ -401,6 +416,10 @@ class provider_location_repository_t final : public location_repository_t
                    std::chrono::steady_clock::time_point::max (),
                  location_store_cancellation_t cancellation = {});
 
+    task_t<store_write_result_t> apply_write_async (const store_write_request_t &request,
+                                                    const char *operation,
+                                                    std::chrono::steady_clock::time_point deadline,
+                                                    location_store_cancellation_t cancellation);
     task_t<std::optional<store_write_applied_t>>
     reconcile_write_async (const store_write_request_t &request,
                            std::chrono::steady_clock::time_point deadline,
@@ -437,6 +456,7 @@ class provider_location_repository_t final : public location_repository_t
     static std::uint64_t read_counter (const std::vector<std::byte> &bytes, bool generation);
 
     task_t<std::uint64_t> generation_floor ();
+    static store_key_t generation_key (const store_key_t &authority, generation_kind_t kind);
 
     task_t<std::optional<std::uint64_t>> issue_generation (const store_key_t &authority,
                                                            generation_kind_t kind,
@@ -453,7 +473,7 @@ class provider_location_repository_t final : public location_repository_t
     static store_key_t key_owner (std::string_view owner_id);
 
 
-    static std::optional<authority_key_t> authority_from_store_key (const store_key_t &key);
+    authority_key_t authority_from_store_key (const store_key_t &key);
 
     static std::string prefix_authority (std::string_view key_prefix = {});
 
@@ -633,13 +653,54 @@ class provider_location_repository_t final : public location_repository_t
     friend std::vector<std::byte> encode_authority (const authority_snapshot_t &value,
                                                     std::string_view visible_version);
 
-    static authority_snapshot_t decode_authority (const json_t &value,
-                                                  std::string provider_version,
-                                                  std::chrono::system_clock::time_point store_now);
+    static authority_snapshot_t
+    decode_authority_metadata (const json_t &value,
+                               std::string provider_version,
+                               std::chrono::system_clock::time_point store_now);
 
-    static authority_snapshot_t decode_authority (const std::vector<std::byte> &bytes,
-                                                  const store_version_t &provider_version,
-                                                  std::chrono::system_clock::time_point store_now);
+    framework_exception_t authority_data_loss (const store_key_t &key, const char *reason);
+    // A changed raw version invalidates the failed decode, including a scan snapshot.
+    task_t<std::optional<std::pair<json_t, authority_snapshot_t>>>
+    checked_authority_row (const store_key_t &key,
+                           const store_found_t &row,
+                           std::optional<actor_authority_payload_t> *actor = nullptr,
+                           location_store_cancellation_t cancellation = {});
+    struct isolation_scan_t
+    {
+        store_condition_t revision;
+        std::vector<store_scan_item_t> markers;
+        std::chrono::system_clock::time_point started;
+    };
+    task_t<isolation_scan_t> scan_isolation ();
+    void schedule_isolation_cleanup (isolation_scan_t scan, std::chrono::milliseconds lease_ttl);
+    void wait_isolation_cleanup ();
+    static store_put_t isolation_ack (const json_t &marker, const location_owner_token_t &token);
+    task_t<bool> confirm_isolation_holders (const json_t &marker, store_write_request_t &batch);
+    task_t<void> record_isolation_time (const store_key_t &key, const store_value_t &value);
+    task_t<void> finish_isolations (const isolation_scan_t &scan,
+                                    std::chrono::milliseconds lease_ttl);
+    task_t<bool> release_isolated_authority (const store_scan_item_t &item);
+    task_t<std::vector<store_scan_item_t>> isolation_rows (std::string prefix);
+    task_t<bool> prepare_isolated_release (const store_key_t &authority,
+                                           const store_found_t &raw,
+                                           store_write_request_t &batch);
+    task_t<isolation_scan_t> acknowledge_isolation (const location_owner_token_t &token,
+                                                    store_write_request_t &batch);
+    task_t<bool> guard_authority_mutations (store_write_request_t &request);
+    task_t<bool> guard_authorities (store_write_request_t &batch,
+                                    std::span<const aggregate_participant_t> participants = {},
+                                    const json_t *aborting = nullptr);
+    static store_key_t isolation_key (const store_key_t &authority);
+    task_t<void> require_visible (const store_key_t &key,
+                                  location_store_cancellation_t cancellation);
+    static store_put_t next_isolation_revision (const store_read_result_t &previous);
+    task_t<bool> isolate_authority (const store_key_t &key,
+                                    const store_version_t &version,
+                                    location_store_cancellation_t cancellation);
+    std::pair<json_t, authority_snapshot_t>
+    decode_authority_row (const store_key_t &key,
+                          const store_found_t &row,
+                          std::optional<actor_authority_payload_t> *actor = nullptr);
 
     static bool same_fence (const object_reservation_fence_t &left,
                             const object_reservation_fence_t &right);
@@ -767,6 +828,9 @@ class provider_location_repository_t final : public location_repository_t
     std::shared_ptr<framework::detail::monitoring_runtime_state_t> _monitoring;
     capacity_metrics_t _capacity_metrics;
     provider_boundary_t _store;
+    std::mutex _isolation_cleanup_mutex;
+    std::future<void> _isolation_cleanup;
+    std::stop_source _isolation_cleanup_stop;
 };
 
 } // namespace zlink::framework::runtime

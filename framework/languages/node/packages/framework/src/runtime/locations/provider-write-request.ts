@@ -1,8 +1,16 @@
 import {
   type ZLinkStoreCondition,
+  type ZLinkStoreKey,
+  type ZLinkStoreReadResult,
   type ZLinkStoreScanItem,
   type ZLinkStoreWriteRequest
 } from '../../contracts/Locations/Stores';
+
+export function conditionFor(key: ZLinkStoreKey, read: ZLinkStoreReadResult): ZLinkStoreCondition {
+  return read.kind === 'missing'
+    ? { kind: 'missing', key }
+    : { kind: 'version', key, expected: read.value.version };
+}
 
 export type VersionedStoreItem = Pick<ZLinkStoreScanItem, 'key'> & {
   readonly value: Pick<ZLinkStoreScanItem['value'], 'version'>;

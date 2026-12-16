@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "spot_authority_fixture.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
@@ -30,8 +31,12 @@ class observed_store_t final : public location_store_t
             auto callback = std::exchange (before_write, {});
             co_await callback ();
         }
-        writes.push_back (request);
-        co_return co_await inner.write (std::move (request));
+        const auto committed_request = request;
+        const auto result = co_await inner.write (std::move (request));
+        writes.push_back (committed_request);
+        if (after_write)
+            co_await after_write (committed_request, result);
+        co_return result;
     }
     task_t<store_scan_result_t> scan (store_scan_request_t request) override
     {
@@ -51,6 +56,8 @@ class observed_store_t final : public location_store_t
     std::vector<std::string> scan_prefixes;
     std::size_t scanned_items = 0;
     std::function<task_t<void> ()> before_write;
+    std::function<task_t<void> (const store_write_request_t &, const store_write_result_t &)>
+      after_write;
     bool fail_scan = false;
     bool expire_scan = false;
 };
@@ -125,6 +132,8 @@ class DiscardedAuthority : public ::testing::TestWithParam<bool>
                                              spot_type_capacity_delta_t{
                                                placement_object_kind_t::user_spot, "room", 1}}
                : placement_capacity_bundle_t{1, 0, std::nullopt};
+        if (spot)
+            r.creating_payload = zlink::framework::test::spot_authority_fixture (r, true);
         return r;
     }
 
@@ -136,14 +145,7 @@ class DiscardedAuthority : public ::testing::TestWithParam<bool>
           std::get<object_reserved_t> (repository->reserve (r).result ().value ());
         std::vector<std::byte> payload;
         if (user_spot)
-            payload = encode_user_spot_authority_payload (
-              {.stable_type = "room",
-               .spot_id = id,
-               .owner_id = owner.owner_id,
-               .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
-               .mesh_name = descriptor.mesh_name,
-               .node_rid = r.target.node_rid,
-               .node_generation = 1});
+            payload = zlink::framework::test::spot_authority_fixture (r, false);
         else
             payload = encode_actor_authority_payload (
               {.stable_type = "player",

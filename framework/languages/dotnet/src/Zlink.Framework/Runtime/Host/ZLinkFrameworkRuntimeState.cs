@@ -197,26 +197,40 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
 
     public ValueTask DisposeAsync() =>
         DisposeAsync(
-            Registration.TimeProvider.GetUtcNow() + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
+            Registration.TimeProvider.GetUtcNow()
+                + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
+            Registration.TimeProvider.GetElapsedTime(0, Registration.TimeProvider.GetTimestamp())
+                + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
         );
 
-    internal ValueTask DisposeAsync(DateTimeOffset deadline) =>
-        BeginDispose(CancellationToken.None, deadline, deadline);
+    internal ValueTask DisposeAsync(
+        DateTimeOffset deadline,
+        TimeSpan monotonicDeadline,
+        CancellationToken? spotCloseSignal = null
+    ) =>
+        BeginDispose(
+            CancellationToken.None,
+            monotonicDeadline,
+            new ZLinkSpotClosingDeadline(deadline, monotonicDeadline, spotCloseSignal)
+        );
 
     internal ValueTask ForceStopAsync(
         CancellationToken cancellationToken,
-        DateTimeOffset listenerCloseDeadline
+        TimeSpan listenerCloseDeadline
     ) =>
         BeginDispose(
             cancellationToken,
             listenerCloseDeadline,
-            Registration.TimeProvider.GetUtcNow() + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
+            ZLinkSpotClosingDeadline.After(
+                ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
+                Registration.TimeProvider
+            )
         );
 
     private ValueTask BeginDispose(
         CancellationToken forceStopToken,
-        DateTimeOffset listenerCloseDeadline,
-        DateTimeOffset spotCloseDeadline
+        TimeSpan listenerCloseDeadline,
+        ZLinkSpotClosingDeadline spotCloseDeadline
     ) =>
         new(
             ZLinkRuntimeTaskRunner.RunDisposal(
@@ -227,8 +241,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
 
     private async Task DisposeCoreAsync(
         CancellationToken forceStopToken,
-        DateTimeOffset listenerCloseDeadline,
-        DateTimeOffset spotCloseDeadline
+        TimeSpan listenerCloseDeadline,
+        ZLinkSpotClosingDeadline spotCloseDeadline
     )
     {
         // Leave the dispose gate before any disposal step runs.

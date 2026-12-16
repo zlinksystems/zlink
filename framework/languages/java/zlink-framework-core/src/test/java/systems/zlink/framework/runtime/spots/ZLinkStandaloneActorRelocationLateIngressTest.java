@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture.decode;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.messaging.Message;
@@ -70,9 +72,10 @@ final class ZLinkStandaloneActorRelocationLateIngressTest {
                             11,
                             false,
                             spots.primaryNode().entrySpot().spotId());
-            byte[] root =
-                    ZLinkCanonicalActorRelocationEnvelope.encode(
-                            id, ACTOR_ID, 7, 11, false, new byte[0], List.of());
+            var root =
+                    decode(
+                            ZLinkCanonicalActorRelocationEnvelope.encode(
+                                    id, ACTOR_ID, 7, 11, false, new byte[0], List.of()));
             var staged = owner.stage(request, root).toCompletableFuture().join();
             var backlog =
                     owner.closeDurableBacklog(

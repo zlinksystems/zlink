@@ -49,6 +49,7 @@ public final class InternalAccess {
 
     public interface ContextAccess {
         MemorySegment handle(Context context);
+        Runnable onShutdown(Context context, Runnable action);
         void setOption(Context context, ContextOption option, int value);
         void setOptionData(Context context, ContextOption option, String value);
         int getOption(Context context, ContextOption option);
@@ -65,8 +66,8 @@ public final class InternalAccess {
         int getDealerIntOption(Socket socket, int option);
         int getRouterIntOption(Socket socket, int option);
         void setRouterIntOption(Socket socket, int option, int value);
-        boolean completionTransferToPublic(Socket socket, Object claimant);
-        void completionReleasePublic(Socket socket, Object claimant);
+        void completionTransferToPublic(Socket socket);
+        void completionReleasePublic(Socket socket);
         int completionDrain(Socket socket);
         boolean inCallback();
         void enterCallback();
@@ -121,6 +122,10 @@ public final class InternalAccess {
         return contextAccess().handle(context);
     }
 
+    public static Runnable onContextShutdown(Context context, Runnable action) {
+        return contextAccess().onShutdown(context, action);
+    }
+
     public static SocketMonitor monitorSocket(MemorySegment handle,
                                               boolean own) {
         return monitorAccess().create(handle, own);
@@ -149,14 +154,12 @@ public final class InternalAccess {
         return socketAccess().handle(socket);
     }
 
-    public static boolean completionTransferToPublic(Socket socket,
-                                                     Object claimant) {
-        return socketAccess().completionTransferToPublic(socket, claimant);
+    public static void completionTransferToPublic(Socket socket) {
+        socketAccess().completionTransferToPublic(socket);
     }
 
-    public static void completionReleasePublic(Socket socket,
-                                               Object claimant) {
-        socketAccess().completionReleasePublic(socket, claimant);
+    public static void completionReleasePublic(Socket socket) {
+        socketAccess().completionReleasePublic(socket);
     }
 
     public static int completionDrain(Socket socket) {

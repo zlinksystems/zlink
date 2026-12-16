@@ -1,3 +1,4 @@
+import type { SpotClosingDeadline } from './spot-closing';
 import { creationPreparationError } from '../creation-preparation-error';
 import { resolveSpotNodeObjectRole } from '../../contracts/Configuration/RegistrationNormalizers';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
@@ -384,12 +385,9 @@ export class ZLinkSpotNodeRuntimeManager {
         if (spotNode.router?.advertiseHost !== undefined) {
           node.setAdvertiseHost(spotNode.router.advertiseHost);
         }
-        const stableTypes = [
-          ...Object.keys(spotNode.spotFactoryRegistrations ?? {}),
-          ...Object.keys(spotNode.instanceSpotFactoryRegistrations ?? {}),
-          ...Object.keys(spotNode.actorFactoryRegistrations ?? {})
-        ];
-        const instanceSpotTypes = Object.keys(spotNode.instanceSpotFactoryRegistrations ?? {});
+        const actors = effectiveActorRegistrations(spotNode);
+        const userSpots = effectiveUserSpotRegistrations(spotNode);
+        const instanceSpots = effectiveInstanceSpotRegistrations(spotNode);
         node.configureObjectPlacement({
           role: resolveSpotNodeObjectRole(spotNode),
           placementWeight: spotNode.placementWeight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT,
@@ -399,9 +397,17 @@ export class ZLinkSpotNodeRuntimeManager {
           ),
           pendingCapacityLimit:
             spotNode.activationConcurrencyLimit ?? DEFAULT_ACTIVATION_CONCURRENCY_LIMIT,
-          objectCapabilities: [
-            ...stableTypes.map((type) => `object-type:${type}`),
-            ...instanceSpotTypes.map((type) => `instance-spot-type:${type}`)
+          statefulCapabilities: [
+            ...actors.map(([type, factory]) => objectCapability('actor', type, factory)),
+            ...userSpots.map(([type, factory]) => objectCapability('user_spot', type, factory)),
+            ...instanceSpots.map(([type, factory]) =>
+              objectCapability('instance_spot', type, factory)
+            )
+          ],
+          spotTypes: [
+            ...userSpots.map(([type]) => type),
+            ...instanceSpots.map(([type]) => type),
+            ...(spotNode.entrySpotType === undefined ? [] : [spotNode.entrySpotType.name])
           ],
           ...(this.options.registration.maintenanceWave === undefined
             ? {}
@@ -945,11 +951,11 @@ export class ZLinkSpotNodeRuntimeManager {
     ).filter(([, channel]) => channel.server === true);
   }
 
-  dispose(signal?: AbortSignal, deadline?: Date): Promise<void> {
+  dispose(signal?: AbortSignal, deadline?: SpotClosingDeadline): Promise<void> {
     return this.disposal.run(() => this.disposeCore(signal, deadline));
   }
 
-  private async disposeCore(signal?: AbortSignal, deadline?: Date): Promise<void> {
+  private async disposeCore(signal?: AbortSignal, deadline?: SpotClosingDeadline): Promise<void> {
     const autoConnectLoops = [...this.autoConnectLoops];
     const entryActivations = [...this.entryActivations.values()];
     const meshPumps = [...this.meshPumps.values()];

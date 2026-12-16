@@ -2,6 +2,7 @@
 
 #include "support.hpp"
 #include <Runtime/Messaging/completion_owner.hpp>
+#include <Runtime/Messaging/operation_state.hpp>
 
 #include <atomic>
 #include <cassert>
@@ -38,8 +39,8 @@ template <typename T> class test_task_t
     std::future<T> _future;
 };
 
-test_task_t<std::vector<zlink::message_t>> await_reply (
-  zlink::async_result_t<std::vector<zlink::message_t>> result_)
+test_task_t<std::vector<zlink::message_t>>
+await_reply (zlink::async_result_t<std::vector<zlink::message_t>> result_)
 {
     co_return co_await std::move (result_);
 }
@@ -62,15 +63,18 @@ class close_task_t
         assert (_future.wait_for (std::chrono::seconds (5)) == std::future_status::ready);
         _future.get ();
     }
+
   private:
     std::future<void> _future;
 };
 
-close_task_t close_from_poller_continuation (
-  zlink::dealer_socket_t &dealer_,
-  zlink::async_result_t<std::vector<zlink::message_t>> result_)
+close_task_t
+close_from_poller_continuation (zlink::dealer_socket_t &dealer_,
+                                zlink::async_result_t<std::vector<zlink::message_t>> result_)
 {
+    const auto caller = std::this_thread::get_id ();
     auto reply = co_await std::move (result_);
+    assert (std::this_thread::get_id () == caller);
     assert (!reply.empty ());
     dealer_.close ();
 }
@@ -102,18 +106,16 @@ void test_async_request_public_poller_progress_and_owner_transfer ()
 
     zlink::poller_t poller;
     poller.add (dealer, zlink::poll_event_flag_t::pollcompletion, 17);
-    std::thread responder ([&] {
-        receive_and_reply (router, "async-request", "async-reply");
-    });
+    std::thread responder ([&] { receive_and_reply (router, "async-request", "async-reply"); });
 
     zlink::message_t request = zlink_cpp_contract::make_message ("async-request");
-    auto result = dealer.request ().message (request)
-                    .timeout (std::chrono::seconds (2)).async ();
+    auto result = dealer.request ().message (request).timeout (std::chrono::seconds (2)).async ();
     zlink::poll_event_t event{};
     assert (poller.wait (&event, 1, std::chrono::seconds (5)) == 1);
     assert (event.slot == 17);
     assert ((static_cast<short> (event.revents)
-             & static_cast<short> (zlink::poll_event_flag_t::pollcompletion)) != 0);
+             & static_cast<short> (zlink::poll_event_flag_t::pollcompletion))
+            != 0);
     auto reply = await_reply (std::move (result.reply)).get ();
     assert (reply.size () == 1 && reply[0].to_string () == "async-reply");
     responder.join ();
@@ -137,21 +139,19 @@ void test_blocking_request_progresses_with_public_poller_wait_thread ()
 
     zlink::poller_t poller;
     poller.add (dealer, zlink::poll_event_flag_t::pollcompletion, 23);
-    std::thread responder ([&] {
-        receive_and_reply (router, "public-blocking-request", "public-blocking-reply");
-    });
+    std::thread responder (
+      [&] { receive_and_reply (router, "public-blocking-request", "public-blocking-reply"); });
     std::thread waiter ([&] {
         zlink::poll_event_t event{};
         assert (poller.wait (&event, 1, std::chrono::seconds (5)) == 1);
         assert (event.slot == 23);
         assert ((static_cast<short> (event.revents)
-                 & static_cast<short> (zlink::poll_event_flag_t::pollcompletion)) != 0);
+                 & static_cast<short> (zlink::poll_event_flag_t::pollcompletion))
+                != 0);
     });
 
-    zlink::message_t request =
-      zlink_cpp_contract::make_message ("public-blocking-request");
-    auto reply = dealer.request ().message (request)
-                   .timeout (std::chrono::seconds (2)).submit ();
+    zlink::message_t request = zlink_cpp_contract::make_message ("public-blocking-request");
+    auto reply = dealer.request ().message (request).timeout (std::chrono::seconds (2)).submit ();
     waiter.join ();
     responder.join ();
     assert (reply.size () == 1 && reply[0].to_string () == "public-blocking-reply");
@@ -171,13 +171,11 @@ void test_dropped_async_result_late_completion_cleanup ()
     zlink::poller_t poller;
     poller.add (dealer, zlink::poll_event_flag_t::pollcompletion, 31);
 
-    std::thread responder ([&] {
-        receive_and_reply (router, "drop-request", "late-reply");
-    });
+    std::thread responder ([&] { receive_and_reply (router, "drop-request", "late-reply"); });
     {
         zlink::message_t request = zlink_cpp_contract::make_message ("drop-request");
-        auto dropped = dealer.request ().message (request)
-                         .timeout (std::chrono::seconds (2)).async ();
+        auto dropped =
+          dealer.request ().message (request).timeout (std::chrono::seconds (2)).async ();
         (void) dropped;
     }
     responder.join ();
@@ -188,16 +186,16 @@ void test_dropped_async_result_late_completion_cleanup ()
 
 void test_request_completion_publish_and_capture_join_once ()
 {
-    auto result = std::make_shared<
-      zlink::detail::async_operation_state_t<std::vector<zlink::message_t>>> ();
-    zlink::detail::completion_entry_t entry (result);
+    auto result =
+      std::make_shared<zlink::detail::async_operation_state_t<std::vector<zlink::message_t>>> ();
+    zlink::detail::completion_entry_t entry (result.get ());
     zlink_completion_t completion{};
     completion.struct_size = sizeof (completion);
     completion.kind = ZLINK_COMPLETION_REQUEST;
     completion.completion_id = 41;
     completion.user_context = &entry;
     completion.request_result = ZLINK_REQUEST_OK;
-    entry.publish (41);
+    entry.publish (&entry, 41);
     entry.capture (completion);
     assert (result->ready ());
     assert (result->take ().empty ());
@@ -217,8 +215,10 @@ void test_non_ok_request_is_typed_without_payload ()
     zlink::message_t request = zlink_cpp_contract::make_message ("timeout");
     bool timed_out = false;
     try {
-        (void) dealer.request ().message (request)
-          .timeout (std::chrono::milliseconds (30)).submit ();
+        (void) dealer.request ()
+          .message (request)
+          .timeout (std::chrono::milliseconds (30))
+          .submit ();
     }
     catch (const zlink::request_error_t &error) {
         timed_out = error.result () == zlink::request_result_t::timed_out;
@@ -239,13 +239,11 @@ void test_public_poller_continuation_can_close_socket ()
     dealer.connect (endpoint);
     zlink::poller_t poller;
     poller.add (dealer, zlink::poll_event_flag_t::pollcompletion, 37);
-    std::thread responder ([&] {
-        receive_and_reply (router, "close-request", "close-reply");
-    });
+    std::thread responder ([&] { receive_and_reply (router, "close-request", "close-reply"); });
     zlink::message_t request = zlink_cpp_contract::make_message ("close-request");
     close_task_t task = close_from_poller_continuation (
-      dealer, dealer.request ().message (request)
-                .timeout (std::chrono::seconds (2)).async ().reply);
+      dealer,
+      dealer.request ().message (request).timeout (std::chrono::seconds (2)).async ().reply);
     zlink::poll_event_t event{};
     assert (poller.wait (&event, 1, std::chrono::seconds (5)) == 1);
     task.get ();
@@ -272,13 +270,12 @@ void test_router_multipart_receive_preserves_request_record_and_reply_owner ()
     std::thread requester ([&] {
         zlink::message_t request = zlink_cpp_contract::make_message ("multipart-request");
         try {
-            auto reply = dealer.request ().message (request)
-                           .timeout (std::chrono::seconds (1)).submit ();
+            auto reply =
+              dealer.request ().message (request).timeout (std::chrono::seconds (1)).submit ();
             assert (!request.valid ());
             assert (reply.size () == 1);
             assert (reply[0].to_string () == "multipart-reply");
-            request_result_promise.set_value (
-              static_cast<int> (zlink::request_result_t::ok));
+            request_result_promise.set_value (static_cast<int> (zlink::request_result_t::ok));
         }
         catch (const zlink::request_error_t &error) {
             request_result_promise.set_value (static_cast<int> (error.result ()));
@@ -299,12 +296,12 @@ void test_router_multipart_receive_preserves_request_record_and_reply_owner ()
     zlink::message_t rejected = zlink_cpp_contract::make_message ("wrong-owner");
     try {
         other_router.reply (*received.routing_id (), *received.reply_token ())
-          .message (rejected).submit ();
+          .message (rejected)
+          .submit ();
     }
     catch (const zlink::submit_error_t &error) {
-        owner_mismatch_rejected.store (
-          error.result () == zlink::submit_result_t::invalid_argument,
-          std::memory_order_release);
+        owner_mismatch_rejected.store (error.result () == zlink::submit_result_t::invalid_argument,
+                                       std::memory_order_release);
     }
     assert (rejected.valid ());
 
@@ -320,8 +317,41 @@ void test_router_multipart_receive_preserves_request_record_and_reply_owner ()
 
 } // namespace
 
+void test_resume_lifetime ()
+{
+    zlink::detail::async_operation_state_t<void> state;
+    auto lifetime = std::make_shared<int> (0);
+    state.bind_lifetime (lifetime);
+    bool scheduled = false;
+    assert (state.suspend (std::noop_coroutine (), [&] (auto) { scheduled = true; }));
+    lifetime.reset ();
+    assert (state.complete ());
+    assert (!scheduled);
+}
+
+void test_second_consumer ()
+{
+    auto state = std::make_shared<zlink::detail::async_operation_state_t<void>> ();
+    state->bind_lifetime (state);
+    int scheduled = 0;
+    assert (state->suspend (std::noop_coroutine (), [&] (auto resume) {
+        ++scheduled;
+        resume ();
+    }));
+    try {
+        state->suspend (std::noop_coroutine (), [&] (auto) { scheduled = -1; });
+        assert (false && "second consumer accepted");
+    }
+    catch (const std::logic_error &) {
+    }
+    assert (state->complete ());
+    assert (scheduled == 1);
+}
+
 int main ()
 {
+    test_resume_lifetime ();
+    test_second_consumer ();
     test_async_request_public_poller_progress_and_owner_transfer ();
     test_blocking_request_progresses_with_public_poller_wait_thread ();
     test_dropped_async_result_late_completion_cleanup ();

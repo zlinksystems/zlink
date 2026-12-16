@@ -25,7 +25,6 @@ import type {
   ZLinkSpotLocation
 } from '../../contracts/Locations/Rows';
 import type { ZLinkBackendSocketMonitor, ZLinkBackendSocketMonitorEvent } from '../backend';
-import { isWallClockDeadlineExpired } from '../execution/deadline-timer';
 import { startOutsideStateLane, ZLinkStateLane } from '../execution/state-lane';
 import { normalizeOpaqueRoutingId } from '../routing-id';
 import {
@@ -195,14 +194,14 @@ class ShutdownDeadlineTrace {
   ) {}
 
   async runStep<T>(stage: string, operation: () => T | Promise<T>, meshName?: string): Promise<T> {
-    const wallNowMs = Date.now();
-    this.captureAtDeadline(false, wallNowMs);
+    const startedAtMs = performance.now();
+    this.captureAtDeadline(false, startedAtMs);
     if (this.pendingSteps !== undefined) return operation();
     const step = {
       stage,
       meshName,
-      startedAtMs: performance.now(),
-      budgetMs: this.deadlineAtMs - wallNowMs
+      startedAtMs,
+      budgetMs: this.deadlineAtMs - startedAtMs
     };
     this.active.add(step);
     try {
@@ -213,11 +212,11 @@ class ShutdownDeadlineTrace {
     }
   }
 
-  captureAtDeadline(aborted = false, wallNowMs = Date.now()): void {
+  captureAtDeadline(aborted = false, nowMs = performance.now()): void {
     if (this.pendingSteps !== undefined) return;
-    if (!aborted && !isWallClockDeadlineExpired(this.deadlineAtMs, wallNowMs)) return;
+    if (!aborted && nowMs < this.deadlineAtMs) return;
     // The event loop can finish a late step before running the existing deadline timer.
-    const cutoffAtMs = performance.now() - Math.max(0, wallNowMs - this.deadlineAtMs);
+    const cutoffAtMs = Math.min(nowMs, this.deadlineAtMs);
     this.pendingSteps = Array.from(this.active, ({ stage, meshName, startedAtMs, budgetMs }) => ({
       stage,
       meshName,

@@ -119,20 +119,6 @@ export class ZLinkSpotActorJoinDispatch {
       resolveActor: actors.resolveActor,
       getTarget: () => actors.getTarget() as ZLinkActorJoinAdmissionTarget & ZLinkSpot,
       defaultAccept: actors.defaultAccept,
-      actorPacketHandler: options.packets?.handle,
-      bindRemoteSession:
-        options.packets?.bindRemoteSession === undefined
-          ? undefined
-          : (actor, sourceNodeRid, sourceSessionRid) =>
-              options.packets!.bindRemoteSession!(
-                {
-                  actorId: actor.actorId,
-                  generation: actor.objectGeneration,
-                  nodeRid: actor.nodeRid
-                },
-                sourceNodeRid,
-                sourceSessionRid
-              ),
       routedBoundSessionReceiver: options.boundSessionRuntime?.receiveRoutedBoundSession.bind(
         options.boundSessionRuntime
       ),
@@ -144,9 +130,6 @@ export class ZLinkSpotActorJoinDispatch {
         options.boundSessionRuntime?.receiveRoutedBoundSessionError.bind(
           options.boundSessionRuntime
         ),
-      actorPacketTargetProvider: options.boundSessionRuntime?.actorPacketTargetForState.bind(
-        options.boundSessionRuntime
-      ),
       messageSerializers: options.messageSerializers,
       providerResolver: options.providerResolver,
       dispatchErrors: options.dispatchErrors,

@@ -38,7 +38,7 @@ using zlink::framework::test::begin_reserved_object;
 TEST (ActorMaintenanceJoin, TargetRestoreFailureKindSurvivesJoinSettlement)
 {
     const auto explicit_not_found = fw::detail::classify_remote_actor_join_target_failure (
-      fw::runtime::protocol::framework_error_code::spotRouteNotFound);
+      fw::runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_ROUTE_NOT_FOUND);
     EXPECT_EQ (explicit_not_found, fw::framework_error_kind_t::not_found);
     EXPECT_EQ (fw::detail::classify_remote_actor_join_target_failure (std::nullopt),
                fw::framework_error_kind_t::internal_failure);

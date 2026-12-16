@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
@@ -7,6 +6,7 @@ using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Configuration.Builders;
 using Zlink.Framework.Runtime.Locations;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -358,10 +358,9 @@ public sealed partial class EntrySpotActorDispatchTests
                         ZLinkActorCreationTerminalCodec.Encode(
                             new ActorCreateOperationTerminal(
                                 RequestResult.Ok,
-                                ServiceWireConstants.FrameworkErrorCode.None,
+                                Pb.FrameworkErrorCode.Unspecified,
                                 new ActorCreateCompletion(ActorCreateResult.Created, actor)
-                            ),
-                            runtime.Registration.Codecs
+                            )
                         ),
                         DateTimeOffset
                             .FromUnixTimeMilliseconds(checked((long)deadlineUnixMs))

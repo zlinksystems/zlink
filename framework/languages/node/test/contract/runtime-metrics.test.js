@@ -533,7 +533,7 @@ test('channel terminal metrics normalize all five outcomes including caller canc
       if (outcome === 'cancelled') { caller.abort(); throw caller.signal.reason; }
       const terminalResult = outcome === 'timed_out' ? RequestResult.TimedOut : outcome === 'shutdown' ? RequestResult.Terminated : outcome === 'failed' ? RequestResult.NotFound : 0;
       const header = channelEnvelope.decodeChannelHeader(parts.map(part => ZLinkBufferMessage.from(part)));
-      receiver.operationCompleted(entry.id, { terminalResult, failureErrno: 0, parts: terminalResult === 0 ? channelEnvelope.encodeChannelReplyParts(header, { ok: true }).map(part => ZLinkBufferMessage.from(part)) : [] }, undefined);
+      receiver.operationCompleted(entry.id, { terminalResult, failureCode: 0, parts: terminalResult === 0 ? channelEnvelope.encodeChannelReplyParts(header, { ok: true }).map(part => ZLinkBufferMessage.from(part)) : [] }, undefined);
     }};
     const transport = new ZLinkRuntimeRouteTransport(() => undefined, undefined,
       () => ({ meshNode: () => node, meshCompletionTable: () => table }),
@@ -732,7 +732,7 @@ for (const throwing of [false, true]) {
       assert.equal(carrier.operation, entry);
       assert.equal(carrier.pending, entry.promise);
       assert.equal(physicalEntry, entry);
-      receiver.operationCompleted(entry.id, { terminalResult: 0, failureErrno: 0, parts }, undefined);
+      receiver.operationCompleted(entry.id, { terminalResult: 0, failureCode: 0, parts }, undefined);
       const results = await outcomes;
       if (throwing) {
         assert.deepEqual(results.map(result => result.status), ['rejected', 'rejected']);

@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.actors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -12,6 +14,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.testing.ZLinkDescriptorLeaseTestFixture;
 
@@ -43,15 +46,14 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
             // Each hop forwards to the Store-issued tenure, not the staging
             // generation, so the second hop's source fence matches the first.
             var header =
-                    new ZLinkServiceM6BWireCodec.ActorMessage(
-                            false, 0, null, 1, 42, 0, null, routeA);
+                    new ZLinkServiceM6BWireCodec.ActorMessage(false, null, 1, 42, 0, null, routeA);
             var failures = new ArrayList<Throwable>();
             assertTrue(
                     first.relayMessageFollow(
                             RoutingId.from("client"),
                             17,
                             header,
-                            new byte[0],
+                            null,
                             List.of(Message.from("header"), Message.from("payload")),
                             null,
                             null,
@@ -62,7 +64,6 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
             var secondHeader =
                     new ZLinkServiceM6BWireCodec.ActorMessage(
                             false,
-                            0,
                             null,
                             header.operationHigh(),
                             header.operationLow(),
@@ -74,7 +75,7 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
                             RoutingId.from("client"),
                             17,
                             secondHeader,
-                            new byte[0],
+                            null,
                             List.of(Message.from("header"), Message.from("payload")),
                             null,
                             null,
@@ -104,9 +105,8 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
             runtime.relayMessageFollow(
                     RoutingId.from("client"),
                     17,
-                    new ZLinkServiceM6BWireCodec.ActorMessage(
-                            false, 0, null, 1, 43, 0, null, source),
-                    new byte[0],
+                    new ZLinkServiceM6BWireCodec.ActorMessage(false, null, 1, 43, 0, null, source),
+                    null,
                     List.of(Message.from("header"), Message.from("payload")),
                     null,
                     null,
@@ -129,15 +129,14 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
             var failures = new ArrayList<Throwable>();
             var released = new java.util.concurrent.atomic.AtomicInteger();
             var header =
-                    new ZLinkServiceM6BWireCodec.ActorMessage(
-                            false, 0, null, 1, 43, 0, null, source);
+                    new ZLinkServiceM6BWireCodec.ActorMessage(false, null, 1, 43, 0, null, source);
             var ordinary = List.of(Message.from("header"), Message.from("payload"));
             assertFalse(
                     runtime.relayMessageFollow(
                             RoutingId.from("client"),
                             17,
                             header,
-                            new byte[0],
+                            null,
                             ordinary,
                             null,
                             null,
@@ -156,7 +155,7 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
                             RoutingId.from("client"),
                             17,
                             header,
-                            new byte[0],
+                            null,
                             List.of(Message.from("header"), Message.from("payload")),
                             null,
                             null,
@@ -186,14 +185,13 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
             var released = new java.util.concurrent.atomic.AtomicInteger();
             var failures = new ArrayList<Throwable>();
             var header =
-                    new ZLinkServiceM6BWireCodec.ActorMessage(
-                            false, 0, null, 1, 42, 0, null, source);
+                    new ZLinkServiceM6BWireCodec.ActorMessage(false, null, 1, 42, 0, null, source);
             assertTrue(
                     runtime.relayMessageFollow(
                             RoutingId.from("client"),
                             17,
                             header,
-                            new byte[0],
+                            null,
                             List.of(Message.from("header"), Message.from("payload")),
                             null,
                             null,
@@ -215,7 +213,7 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
                             RoutingId.from("client"),
                             17,
                             header,
-                            new byte[0],
+                            null,
                             List.of(Message.from("header"), Message.from("payload")),
                             null,
                             null,
@@ -236,7 +234,7 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
                             RoutingId.from("client"),
                             17,
                             header,
-                            new byte[0],
+                            null,
                             List.of(Message.from("header"), Message.from("payload")),
                             null,
                             null,
@@ -284,9 +282,21 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
                                         });
         var now = Instant.now();
         var snapshot =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         "issued-version",
-                        new byte[0],
+                        new ZLinkActorAuthorityPayloadCodec()
+                                .encode(
+                                        ZLinkActorAuthorityPayloadCodec.State.READY,
+                                        "actor-type",
+                                        issued.actor().actorId(),
+                                        "entry",
+                                        1,
+                                        1,
+                                        "issued-owner",
+                                        issued.ownerLeaseGeneration(),
+                                        "mesh",
+                                        issued.actor().nodeRid(),
+                                        issued.targetNodeGeneration()),
                         OBJECT_GENERATION,
                         issued.authorityOwnerGeneration(),
                         "issued-owner",

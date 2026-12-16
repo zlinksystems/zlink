@@ -13,7 +13,8 @@ export interface ZLinkActorJoinRelocation {
     readonly target: ZLinkSpotRouteTarget;
     /** Private RelocationId; never the public Join OperationId. */
     readonly relocationId: string;
-    readonly completionOperationId?: ZLinkActorJoinOperationId;
+    readonly operationId: ZLinkActorJoinOperationId;
+    readonly completionRequested: boolean;
     readonly canonicalRecovery?: {
       readonly handoffId: string;
       readonly requestContentType: string;

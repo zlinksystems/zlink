@@ -12,6 +12,7 @@ import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
@@ -91,6 +92,8 @@ final class ZLinkSpotStoreFailureKindTest {
     @org.junit.jupiter.params.provider.ValueSource(strings = {"read", "write", "scan"})
     void repositoryClassifiesEverySpiOperationAndRetainsCause(String operation) {
         var cause = new TimeoutException("private provider details");
+        // A claim reads the revision and scans isolation markers before its conditional write.
+        var backing = new ZLinkInMemoryProviderLocationStore();
         var provider =
                 (ZLinkLocationStore)
                         Proxy.newProxyInstance(
@@ -99,10 +102,7 @@ final class ZLinkSpotStoreFailureKindTest {
                                 (proxy, method, arguments) ->
                                         method.getName().equals(operation)
                                                 ? CompletableFuture.failedFuture(cause)
-                                                : CompletableFuture.completedFuture(
-                                                        new systems.zlink.framework.locationprovider
-                                                                .ZLinkStoreReadMissing(
-                                                                java.time.Instant.now())));
+                                                : method.invoke(backing, arguments));
         var boundary = new ZLinkProviderLocationRepository(provider);
         var pending =
                 switch (operation) {

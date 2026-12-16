@@ -1,12 +1,12 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Service;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -740,17 +740,18 @@ public sealed class MeshReceiveHandoffTests
                     return false;
                 var header = result.Parts[0].AsReadOnlySpan();
                 if (
-                    ZLinkServiceWireCodec.TryDecodePrefix(header, out var command, out _, out _)
-                    && command
-                        == (
-                            channelRequests
-                                ? ServiceWireConstants.Command.ChannelRequest
-                                : ServiceWireConstants.Command.NodeSend
-                        )
+                    ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                        header,
+                        result.Parts.Count,
+                        out var record,
+                        out _,
+                        result.Parts.Count == 2 ? result.Parts[1].Size : null
+                    )
+                    && record.CommandCase
+                        == (channelRequests ? WireCommand.ChannelRequest : WireCommand.NodeSend)
                 )
                 {
-                    // The service wire packs payload into this frame. Match its
-                    // NodeSend ordinal; the handler checks the decoded marker.
+                    // Match the ingress ordinal; the handler checks the decoded marker.
                     var ordinal = Interlocked.Increment(ref _nodeSends);
                     if (ordinal == 1)
                         FirstReceived.TrySetResult(Environment.CurrentManagedThreadId);

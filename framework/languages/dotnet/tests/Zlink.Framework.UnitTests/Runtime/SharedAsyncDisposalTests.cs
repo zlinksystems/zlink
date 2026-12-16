@@ -48,7 +48,11 @@ public sealed class SharedAsyncDisposalTests
         var stopping = (
             forceStop
                 ? runtime.ForceStopAsync(timeout.Token)
-                : runtime.StopAsync(clock.GetUtcNow() + budget, timeout.Token)
+                : runtime.StopAsync(
+                    clock.GetUtcNow() + budget,
+                    clock.GetElapsedTime(0, clock.GetTimestamp()) + budget,
+                    timeout.Token
+                )
         ).AsTask();
         try
         {

@@ -10,6 +10,8 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.*;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
+
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
@@ -77,11 +79,7 @@ public final class ZLinkSessionFenceTestHost implements AutoCloseable {
             ZLinkServiceNodeDescriptor local, ZLinkServiceNodeDescriptor peer) {
         var lane = new ZLinkStateLane(Runnable::run);
         var topology = new ZLinkServiceTopologyRegistry(local, lane);
-        if (peer != null)
-            topology.admit(
-                    peer,
-                    "manual",
-                    systems.zlink.framework.runtime.protocol.ServiceWireConstants.COMMAND_ADMIT);
+        if (peer != null) topology.admit(peer, "manual", ServiceRecord.ADMIT_FIELD_NUMBER);
         var node =
                 new ZLinkJavaRawMeshNode(
                         "game",
@@ -234,8 +232,6 @@ public final class ZLinkSessionFenceTestHost implements AutoCloseable {
         var header =
                 new ZLinkServiceM6BWireCodec.ActorMessage(
                         true,
-                        systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                .FLAG_BOUND_SESSION,
                         sequence,
                         null,
                         new ZLinkServiceM6BWireCodec.ActorRouteFence(target, 1, authority, lease),
@@ -250,7 +246,7 @@ public final class ZLinkSessionFenceTestHost implements AutoCloseable {
                                 session.ownerId(),
                                 sessionRoute().sessionOwnerLeaseGeneration()),
                         header,
-                        () -> new byte[0],
+                        () -> null,
                         List.of(message),
                         null,
                         ignored -> result.complete(true),

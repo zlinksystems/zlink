@@ -8,8 +8,8 @@ import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
-import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -126,14 +126,14 @@ public final class ZLinkStreamBindingIndex {
     }
 
     public CompletionStage<Boolean> submit(
-            ZLinkBoundSessionPushCodec.Header command,
+            ZLinkServiceM6BWireCodec.BoundSessionSend command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
         return lane.runNowOrQueue(() -> submitOnLane(command, payload, null, null, false))
                 .thenCompose(terminal -> terminal);
     }
 
     CompletionStage<Boolean> submitOnLane(
-            ZLinkBoundSessionPushCodec.Header command,
+            ZLinkServiceM6BWireCodec.BoundSessionSend command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload,
             ZLinkMessageFlowTracer flow,
             RoutingId sourceNodeRid,

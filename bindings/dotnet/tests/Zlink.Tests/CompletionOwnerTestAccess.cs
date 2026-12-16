@@ -1,4 +1,3 @@
-using System.Collections;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 
@@ -78,8 +77,12 @@ internal static class CompletionOwnerTestAccess
 
     internal static object[] Entries(object owner)
     {
-        lock (Field(owner, "_sync"))
-            return ((IDictionary)Field(owner, "_entries")).Values
-                .Cast<object>().ToArray();
+        // Callers observe the registry at a barrier or after the operation.
+        var entries = new List<object>();
+        foreach (var head in (Array)Field(owner, "_buckets"))
+            for (var link = head; link is not null; link = Field(link, "Next"))
+                if (Field(link, "Entry") is { } entry)
+                    entries.Add(entry);
+        return entries.ToArray();
     }
 }

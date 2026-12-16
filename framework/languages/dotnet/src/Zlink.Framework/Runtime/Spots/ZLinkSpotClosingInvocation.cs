@@ -22,30 +22,23 @@ internal static class ZLinkSpotClosingInvocation
         Func<ZLinkSpotClosingContext, CancellationToken, ValueTask> callback,
         ZLinkSpotCloseReason reason,
         DateTimeOffset deadline,
-        TimeProvider timeProvider
+        CancellationToken deadlineSignal
     )
     {
         ArgumentNullException.ThrowIfNull(callback);
-        var remaining = deadline - timeProvider.GetUtcNow();
-        if (remaining <= TimeSpan.Zero)
+        if (deadlineSignal.IsCancellationRequested)
             throw new DeadlineExceededException(
                 "The SPOT closing deadline elapsed before the lifecycle callback started."
             );
 
-        using var cleanupSource = new CancellationTokenSource();
-        using var timer = ZLinkDeadlineDelay.ScheduleUtcCancellation(
-            deadline,
-            timeProvider,
-            cleanupSource
-        );
         try
         {
-            await callback(new ZLinkSpotClosingContext(reason, deadline), cleanupSource.Token)
+            await callback(new ZLinkSpotClosingContext(reason, deadline), deadlineSignal)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException cancellation)
-            when (cleanupSource.IsCancellationRequested
-                && cancellation.CancellationToken == cleanupSource.Token
+            when (deadlineSignal.IsCancellationRequested
+                && cancellation.CancellationToken == deadlineSignal
             )
         {
             throw new DeadlineExceededException(
@@ -61,7 +54,7 @@ internal static class ZLinkSpotClosingInvocation
             throw new InvalidOperationException("The SPOT closing callback failed.", exception);
         }
 
-        if (reason == ZLinkSpotCloseReason.HostShutdown && timeProvider.GetUtcNow() >= deadline)
+        if (reason == ZLinkSpotCloseReason.HostShutdown && deadlineSignal.IsCancellationRequested)
             throw new DeadlineExceededException(
                 "The SPOT closing deadline elapsed during the lifecycle callback."
             );

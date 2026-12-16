@@ -4,9 +4,8 @@ const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
 const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const { RequestResult, SubmitResult, ZLinkBackendResultError } = require('../../packages/framework/dist/runtime/backend/runtime-values');
-const { decodeActorJoin28 } = require('../../packages/framework/dist/runtime/protocol/service_wire_pilot_codec.generated');
+const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const { encodeStatefulReply } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-const { encodeApplicationPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 
 function joinFixture(request, { canonical = true, entry = false, initiallyReady = true } = {}) {
   const attempts = [];
@@ -20,7 +19,7 @@ function joinFixture(request, { canonical = true, entry = false, initiallyReady 
     setServiceIngress() {},
     topology: { peer: rid => rid === 'target-node' ? { descriptor: { lifecycleGeneration: 11n } } : undefined },
     async requestService(target, parts, timeoutMs) {
-      const attempt = { target, parts, timeoutMs, at: performance.now(), record: decodeActorJoin28(parts) };
+      const attempt = { target, parts, timeoutMs, at: performance.now(), record: decodeRouteMeshIngress(parts, true).wire.actorJoin };
       attempts.push(attempt);
       try { return await request(attempt, attempts.length); }
       catch (error) { ready = false; throw error; }
@@ -47,9 +46,14 @@ function joinFixture(request, { canonical = true, entry = false, initiallyReady 
       return runtime[method](...args);
     },
     terminal(attempt, accepted = true) {
-      return [encodeStatefulReply(attempt.record.correlation, RequestResult.Ok, 0, {
-        kind: 'actorJoin', joinResult: accepted ? 0 : 1, spot, membershipEpoch: 2n
-      }), encodeApplicationPayload({ packetName: 'JoinReply', contentType: 'application/json', payload: Buffer.from('{"original":true}') })];
+      const descriptor = { packetName: 'JoinReply', contentType: 'application/json' };
+      return [
+        encodeStatefulReply(attempt.record.correlation, RequestResult.Ok, 0, {
+          kind: 'actorJoin', joinResult: accepted ? 0 : 1, spot, membershipEpoch: 2n,
+          receiveChunkLimitBytes: 32 * 1024
+        }, descriptor),
+        Buffer.from('{"original":true}')
+      ];
     }
   };
 }

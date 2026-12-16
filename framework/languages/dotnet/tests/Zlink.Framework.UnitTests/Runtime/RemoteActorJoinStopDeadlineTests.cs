@@ -607,6 +607,10 @@ public sealed class RemoteActorJoinStopDeadlineTests
 
         private long _utcOffsetTicks;
 
+        public override long GetTimestamp() => _timers.GetTimestamp();
+
+        public override long TimestampFrequency => _timers.TimestampFrequency;
+
         public override DateTimeOffset GetUtcNow() =>
             base.GetUtcNow().AddTicks(Volatile.Read(ref _utcOffsetTicks));
 

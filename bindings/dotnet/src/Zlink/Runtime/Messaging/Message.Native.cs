@@ -15,7 +15,11 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         get => ref NativeMsg;
     }
 
-    internal bool IsValid { get; private set; }
+    internal bool IsValid
+    {
+        get => _storage is { IsValid: true };
+        private set => _storage!.IsValid = value;
+    }
 
     internal void AdoptInitializedNative()
     {
@@ -54,6 +58,7 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         if (!IsValid)
             return 0;
         var refcount = NativeMethods.zlink_msg_refcnt(ref NativeMsg, out var error);
+        GC.KeepAlive(this);
         ZlinkException.ThrowConfigIfError(error);
         return refcount;
     }
@@ -66,6 +71,7 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         if (dest == IntPtr.Zero)
             throw new InvalidOperationException("Message data is null.");
         data.CopyTo(new Span<byte>((void*)dest, data.Length));
+        GC.KeepAlive(this);
     }
 
     private unsafe Span<byte> AsSpanCore()
@@ -119,14 +125,14 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         }
 
         new ReadOnlySpan<byte>((void*)data, (int)size).CopyTo(destination);
+        GC.KeepAlive(this);
         bytesWritten = (int)size;
         return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    // Public disposal ends the payload. A wrapper still referenced by its
-    // owning envelope stays out of the pool until that owner cleans it up, so
-    // a later receive cannot rent a wrapper the envelope will still release.
+    // Public disposal ends the payload. The receive envelope can still
+    // replace the frame until it releases the header.
     private void DisposeCore()
     {
         Close();
@@ -238,6 +244,7 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         try
         {
             rc = NativeMethods.zlink_msg_copy(ref dest, ref NativeMsg);
+            GC.KeepAlive(this);
             if (rc != 0)
                 throw ZlinkException.CreateConfigException((ConfigResult)rc);
         }
@@ -265,7 +272,7 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void DisposeNativeOwned()
     {
-        // The owner has dropped its reference: the wrapper may be pooled now.
+        // The receive envelope has ended the lease on this storage.
         Close();
         ReturnToPoolOrRelease();
     }

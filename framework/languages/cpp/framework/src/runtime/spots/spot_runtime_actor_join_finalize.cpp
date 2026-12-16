@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace
 {
 class remote_actor_commit_turn_state_t
@@ -762,14 +760,10 @@ void spot_node_runtime_t::finalize_remote_actor_to_spot_async (
                                   key, std::string (target_spot_id));
                                 const auto confirm_execution_ready = [&] {
                                     if (node->location_lifecycle) {
-                                        const auto actors = executor->actor_executor_snapshot ();
-                                        if (actors) {
-                                            const auto actor = actors->find (key);
-                                            if (actor != actors->end ())
-                                                actor->second->queue ()->confirm_execution_ready (
-                                                  node->location_lifecycle->execution_runtime ()
-                                                    .execution_clock () ());
-                                        }
+                                        if (const auto actor = executor->find_actor_executor (key))
+                                            actor->queue ()->confirm_execution_ready (
+                                              node->location_lifecycle->execution_runtime ()
+                                                .execution_clock () ());
                                     }
                                 };
                                 if (!delivered) {

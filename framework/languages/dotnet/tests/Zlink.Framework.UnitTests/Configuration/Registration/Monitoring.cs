@@ -1,10 +1,10 @@
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Codecs;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -82,7 +82,7 @@ public sealed class MonitoringTests : RegistrationValidationSupport
                     2,
                     "store-v17"
                 ),
-                1,
+                ZLinkRelocationRole.Source,
                 new ZLinkServiceWireCodec.SessionActorRouteFenceRecord(
                     new ZLinkServiceWireCodec.SessionActorIdentityRecord("snapshot-seal", 5),
                     RoutingId.From("source"),
@@ -106,10 +106,7 @@ public sealed class MonitoringTests : RegistrationValidationSupport
                 CancellationToken.None
             );
             Assert.NotNull(absent);
-            Assert.Equal(
-                ServiceWirePilotCodec.SessionSealResult.BindingAbsent,
-                absent.Value.SealResult
-            );
+            Assert.Equal(Pb.SessionSealResult.BindingAbsent, absent.Value.SealResult);
             var changed = seal with { Coordinator = seal.Coordinator with { OwnerId = "changed" } };
             await Assert.ThrowsAsync<InvalidDataException>(async () =>
                 await coordinator.SealCanonicalSessionRouteAsync(changed, CancellationToken.None)
@@ -129,10 +126,7 @@ public sealed class MonitoringTests : RegistrationValidationSupport
                 CancellationToken.None
             );
             Assert.NotNull(expired);
-            Assert.Equal(
-                ServiceWirePilotCodec.SessionSealResult.BindingAbsent,
-                expired.Value.SealResult
-            );
+            Assert.Equal(Pb.SessionSealResult.BindingAbsent, expired.Value.SealResult);
             Assert.Equal(changed.Coordinator, expired.Value.Coordinator);
         }
         finally

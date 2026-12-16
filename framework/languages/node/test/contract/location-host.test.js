@@ -32,6 +32,11 @@ const detachedTaskRunner = new ZLinkRuntimeTaskRunner(
 );
 const nestjs = require('../../packages/nestjs/dist');
 
+function mockHostTimers(t, start = Date.now()) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start });
+  t.mock.method(performance, 'now', () => Date.now() - start);
+}
+
 for (const scenario of [
   'before deadline',
   'after deadline with cancellation',
@@ -39,7 +44,7 @@ for (const scenario of [
   'started by host drain with a later deadline'
 ]) {
   test(`Host shutdown handles owner cleanup ${scenario}`, { timeout: 5000 }, async (t) => {
-    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    mockHostTimers(t);
     const drainFirst = scenario === 'started by host drain with a later deadline';
     // Keep both deadlines in the drain scenario within one discovery polling interval.
     const deadlineMs = drainFirst ? 100 : 10_000;
@@ -205,7 +210,7 @@ for (const scenario of [
 }
 
 function createPollingHost(t, { scan, write } = {}) {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 });
+  mockHostTimers(t, 100_000);
   const provider = new framework.ZLinkInMemoryProviderLocationStore();
   const storeCalls = [];
   const callbacks = [];
@@ -2038,11 +2043,10 @@ for (const storage of ['provider', 'in-memory']) {
       const stopResult = Promise.allSettled([stopping]);
       await firstDisposeEntered.promise;
       shuttingDown = host.shutdown({ deadlineMs: 50 });
-      const deadlineAtMs = host.status.deadline.getTime();
       const shutdownResult = Promise.allSettled([shuttingDown]);
       releaseFirstDispose.resolve();
       await retryDisposeEntered.promise;
-      t.mock.method(Date, 'now', () => deadlineAtMs);
+      scenario.advance(50);
       releaseRetryDispose.resolve();
 
       const [result] = await shutdownResult;

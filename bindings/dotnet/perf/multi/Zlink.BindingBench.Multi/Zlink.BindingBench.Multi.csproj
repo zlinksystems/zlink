@@ -9,8 +9,6 @@
          stop-the-world pauses on the perf hot path. The runner spawns one
          process per (pattern, transport, size) so the larger heap warm-up
          cost is amortized across the duration window. -->
-    <ServerGarbageCollection>true</ServerGarbageCollection>
-    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../stream_drain_timeout_ms.txt" LogicalName="stream_drain_timeout_ms.txt" />

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/spot_authority_fixture.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/host_readiness.hpp"
@@ -145,7 +146,9 @@ TEST (ZLinkFrameworkStoreLocationResolvers, OwnerReadOrderObservationCountsOnlyT
     owner_lease_time_store_t store (inner, "observed-owner",
                                     owner_lease_time_store_t::lease_view_t::live);
     const fw::store_key_t owner_key{std::string ("owner-lease") + '\0' + "observed-owner"};
-    const fw::store_key_t authority_key{"zla1:s:13:observed-spot"};
+    const auto suffix = std::string (1, '\0') + "spot" + '\0' + "observed-spot";
+    const fw::store_key_t authority_key{"authority" + suffix};
+    const fw::store_key_t marker_key{"authority-isolation" + suffix};
     const auto enter = [] (const std::string &flow_id) {
         return flow_context_t::scope_t (flow_value_t{flow_id, fw::flow_origin_t::application,
                                                      fw::message_flow_log_mode_t::normal,
@@ -159,6 +162,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, OwnerReadOrderObservationCountsOnlyT
     {
         auto scope = enter (observed);
         read (authority_key);
+        read (marker_key);
         read (owner_key);
     }
     EXPECT_TRUE (store.owner_was_read_in_expected_order ());
@@ -168,6 +172,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, OwnerReadOrderObservationCountsOnlyT
     store.observe_owner_read_order ("observed-spot", 1, observed);
     {
         auto scope = enter (observed);
+        read (marker_key);
         read (owner_key);
         read (authority_key);
     }
@@ -386,7 +391,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
     request.key = {fw::placement_object_kind_t::user_spot, "spot-1"};
     request.intent.stable_type = "room";
     request.target = {"mesh-1", fw::node_rid_t::from_string ("node-1"), 1, claimed->token};
-    request.creating_payload = {std::byte{0}};
+    request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
     request.capacity_bundle.spot_slots = 1;
     request.capacity_bundle.spot_type =
       fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::user_spot, "room", 1};
@@ -395,7 +400,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
     ASSERT_NE (reservation, nullptr);
     const auto committed =
       repository
-        .commit ({request.key, reservation->fence, user_spot_authority_payload ("spot-1", 1)})
+        .commit ({request.key, reservation->fence,
+                  zlink::framework::test::spot_authority_fixture (request, false)})
         .result ()
         .value ();
     ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (committed));

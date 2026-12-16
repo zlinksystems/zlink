@@ -195,10 +195,12 @@ TEST (LocalCallbackCause, PublicUserSpotOnCreatePreservesEmptyApplicationExcepti
       zf::runtime::mesh_node_host_service_detail::decode_user_spot_creation_terminal (
         page->items.front ().value.bytes, {});
     ASSERT_TRUE (failed);
-    EXPECT_EQ (failed->reply.header.terminal_result, 105u);
-    EXPECT_EQ (
-      failed->reply.header.failure_code,
-      static_cast<std::uint32_t> (zf::runtime::protocol::framework_error_code::spotCreateFailed));
+    EXPECT_EQ (failed->reply.header.terminal_result,
+               static_cast<std::uint32_t> (
+                 zf::runtime::protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR));
+    EXPECT_EQ (failed->reply.header.failure_code,
+               static_cast<std::uint32_t> (
+                 zf::runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED));
 }
 
 void verify_actor_callback_cause (bool factory_failure)

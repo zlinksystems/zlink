@@ -73,6 +73,85 @@ public sealed class test_optimization_guard
             StringComparison.Ordinal);
     }
 
+    private static readonly System.Text.RegularExpressions.Regex Forbidden = new(
+        @"\b(lock|synchronized|Monitor(?=\s*\.)|ReentrantLock|condition|Mutex|SpinWait|SpinLock|" +
+        @"Semaphore(Slim)?|ReaderWriterLock(Slim)?|BlockingCollection|Concurrent\w*|ArrayPool|" +
+        @"ManualResetEvent(Slim)?|AutoResetEvent|CountdownEvent|Barrier|WaitHandle|EventWaitHandle|" +
+        @"WaitAny|WaitAll|SignalAndWait|WaitAsync|WaitOne|Wait|Join|Sleep|Yield|Delay|SpinUntil|SpinOnce|EnterReadLock|EnterWriteLock|Synchronized)\b");
+
+    private static IEnumerable<string> Violations(string source, string file = "")
+    {
+        var code = System.Text.RegularExpressions.Regex.Replace(source,
+            @"//[^\n]*|/\*[\s\S]*?\*/", "");
+        var method = "";
+        foreach (var line in code.Split('\n').Select(line => line.Trim()))
+        {
+            if (line.StartsWith("private ") || line.StartsWith("public ") || line.StartsWith("internal "))
+                method = line;
+            if (!Forbidden.IsMatch(line))
+                continue;
+            if (file == "Poller.cs" && line == "public int Wait(Span<PollEvent> destination, TimeSpan timeout)")
+                continue;
+            if (file == "CompletionOwner.cs")
+            {
+                // The only parked callers wait for their turn or submit result.
+                if (line == "signal.WaitOne();" && (method.StartsWith("private void DrainInline(")
+                    || method == "private long Join()"))
+                    continue;
+                if (line is "private long Join()" or "state = Join();" or
+                    "internal readonly ManualResetEvent Signal = new(false);" or
+                    "private ManualResetEvent? _join;" or
+                    "using var signal = new ManualResetEvent(false);")
+                    continue;
+            }
+            yield return line;
+        }
+    }
+
+    [Theory]
+    [InlineData("ArrayPool<byte>.Shared.Rent(9)")]
+    [InlineData("new SpinLock()")]
+    [InlineData("new SemaphoreSlim(1)")]
+    [InlineData("new ManualResetEventSlim()")]
+    [InlineData("new ConcurrentBag<int>()")]
+    [InlineData("new ConcurrentStack<int>()")]
+    [InlineData("new BlockingCollection<int>()")]
+    [InlineData("new ReaderWriterLockSlim()")]
+    [InlineData("signal.WaitOne();")]
+    [InlineData("gate.Wait()")]
+    [InlineData("gate.WaitOne()")]
+    [InlineData("Monitor.Enter(sync)")]
+    public void completion_guard_rejects_blocking_primitives(string statement)
+    {
+        Assert.Single(Violations("/* ignored */ " + statement));
+        Assert.Empty(Violations("Interlocked.Exchange(ref state, 0); // " + statement));
+    }
+
+    [Fact]
+    public void completion_paths_use_no_mutual_exclusion()
+    {
+        var root = Path.Combine(BindingRoot(), "src", "Zlink", "Runtime");
+        var files = new[] { "Completion*.cs", "Message*.cs", "*Submit*.cs",
+            "NativeMessageParts.cs", "MultipartMessageCollection.cs", "OperationMessageBuffer.cs", "RequestReplySupport.cs" }
+            .SelectMany(pattern => Directory.GetFiles(Path.Combine(root, "Messaging"), pattern))
+            .Concat(new[] { "Eventing/Poller.cs", "Handles/Context.cs", "Sockets/SocketHandle.cs",
+                "Sockets/SocketOperations.Send.cs", "Sockets/SocketOperations.Request.cs",
+                "Sockets/SocketOperations.Reply.cs", "Sockets/DealerSocket.cs", "Sockets/RouterSocket.cs",
+                "Sockets/SocketKernel.cs", "Sockets/SocketKernel.Lifecycle.cs", "Sockets/SocketKernel.Send.cs",
+                "Sockets/SocketKernel.SendCore.cs", "Sockets/SocketKernel.MultipartSubmit.cs",
+                "Sockets/SocketKernel.ReceiveCore.cs" }.Select(name => Path.Combine(root, name)));
+        var poller = File.ReadAllText(Path.Combine(root, "Eventing", "Poller.cs"));
+        Assert.DoesNotContain("TryBeginClose(", poller);
+        Assert.DoesNotContain("DestroyHandle(", poller);
+        var nativeOwner = File.ReadAllText(Path.Combine(root, "Handles", "NativeOwner.cs"));
+        Assert.Empty(Violations(nativeOwner.Remove(
+            nativeOwner.IndexOf("protected bool TryBeginClose()", StringComparison.Ordinal),
+            nativeOwner.IndexOf("protected void EndClose()", StringComparison.Ordinal)
+            - nativeOwner.IndexOf("protected bool TryBeginClose()", StringComparison.Ordinal))));
+        Assert.Empty(files.SelectMany(path => Violations(File.ReadAllText(path), Path.GetFileName(path))
+            .Select(line => $"{Path.GetFileName(path)} {line}")));
+    }
+
     [Fact]
     public void completion_progress_has_no_runtime_background_owner()
     {
@@ -140,7 +219,7 @@ public sealed class test_optimization_guard
         int retainedSnapshot = source.IndexOf(
             "retained = RequestReplySupport.CloneParts(parts);",
             firstAttempt, StringComparison.Ordinal);
-        int writableRetry = source.IndexOf("private void RetryRequest()",
+        int writableRetry = source.IndexOf("internal void Retry()",
             retainedSnapshot, StringComparison.Ordinal);
 
         Assert.True(requestPath >= 0);

@@ -1,8 +1,10 @@
+using Zlink.Framework.Runtime.Service;
+
 namespace Zlink.Framework.Contracts.Messaging;
 
 public sealed partial class ZLinkMessage
 {
-    internal const string DefaultContentType = "application/json";
+    internal static string DefaultContentType => ZLinkServiceRuntimeRules.FrameworkJsonContentType;
 
     public string? ContentType { get; }
 

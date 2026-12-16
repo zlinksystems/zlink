@@ -932,7 +932,7 @@ class exercise_t final : public zf::hosted_service_t
             require_ready (intent_arrived, "intent request did not reach the Closing owner");
             const auto held = _store->inspect_authority ().result ().value ();
             const auto &fence = std::get<zf::authority_snapshot_t> (held);
-            const auto payload = zf::runtime::decode_instance_closing_state (fence.payload);
+            const auto payload = zf::runtime::decode_instance_closing_state (fence);
             if (!payload || payload->stable_type != stable_type || payload->spot_id != spot_id
                 || payload->object_generation != fence.object_generation
                 || payload->authority_owner_generation != fence.authority_owner_generation
@@ -1725,8 +1725,9 @@ TEST (ZLinkFrameworkSpotReincarnateConformance, IntentAfterReleaseDecisionFollow
     EXPECT_EQ ("Unavailable", expect.at ("messageTerminal"));
     EXPECT_EQ (zf::framework_error_kind_t::unavailable, evidence->physical_refusal_kind);
     EXPECT_EQ ("spotMoving", expect.at ("messageFailureCode"));
-    EXPECT_EQ (static_cast<std::uint32_t> (zf::runtime::protocol::framework_error_code::spotMoving),
-               evidence->physical_refusal_code);
+    EXPECT_EQ (
+      static_cast<std::uint32_t> (zf::runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING),
+      evidence->physical_refusal_code);
     ASSERT_TRUE (exercise->intent_result);
     ASSERT_TRUE (*exercise->intent_result)
       << (exercise->intent_result->error () ? exercise->intent_result->error ()->what () : "");

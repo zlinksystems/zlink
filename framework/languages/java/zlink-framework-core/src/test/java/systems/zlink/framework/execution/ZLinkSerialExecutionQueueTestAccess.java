@@ -1,7 +1,15 @@
 package systems.zlink.framework.execution;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
+
+import zlink.framework.service.v1.ServiceWireV1;
+
 public final class ZLinkSerialExecutionQueueTestAccess {
     private ZLinkSerialExecutionQueueTestAccess() {}
+
+    public static WireRecord fixtureRecord(byte[] payload) {
+        return new WireRecord(ServiceWireV1.FrozenRecord.getDefaultInstance(), payload);
+    }
 
     public static Object activeRecord(ZLinkSerialExecutionQueue queue) {
         return queue.active;

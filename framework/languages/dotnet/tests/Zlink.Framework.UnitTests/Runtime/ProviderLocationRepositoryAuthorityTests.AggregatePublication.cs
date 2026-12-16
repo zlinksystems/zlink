@@ -1,10 +1,11 @@
 using System.Text;
 using System.Text.Json;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.UnitTests.Runtime;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -56,7 +57,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         {
             Relocation = new(
                 aggregate.AggregateId,
-                ServiceWireCodec.RelocationPhase.Prepared,
+                Pb.RelocationPhase.Prepared,
                 new(
                     source.Rid.ToHex(),
                     source.LifecycleGeneration,
@@ -126,7 +127,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     .AsTask()
             );
             Assert.Empty(
-                await repository.ReadRelocationRepliesAsync(aggregate.AggregateId, default)
+                await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(
+                    provider,
+                    aggregate.AggregateId,
+                    default
+                )
             );
             var unchanged = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                 await repository.ReadAuthorityAsync(participant.Key)
@@ -149,7 +154,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
         Assert.NotNull(commit);
-        var rows = await repository.ReadRelocationRepliesAsync(aggregate.AggregateId, default);
+        var rows = await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(
+            provider,
+            aggregate.AggregateId,
+            default
+        );
         Assert.Equal(requestCount, rows.Count);
         foreach (var row in rows)
         {
@@ -211,7 +220,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var aggregate = AggregateRequest([participant], target, targetOwner);
         var preparedRelocation = new ZLinkAuthorityRelocation(
             aggregate.AggregateId,
-            ServiceWireCodec.RelocationPhase.Prepared,
+            Pb.RelocationPhase.Prepared,
             coordinator.Identity,
             new(
                 target.Rid.ToHex(),
@@ -262,10 +271,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(preparedRelocation, sourceBefore.Relocation);
         var preserve = capture with
         {
-            Relocation = preparedRelocation with
-            {
-                Phase = ServiceWireCodec.RelocationPhase.Aborted,
-            },
+            Relocation = preparedRelocation with { Phase = Pb.RelocationPhase.Aborted },
         };
         var rejected = Assert.IsType<ZLinkAuthorityCompareExchangeResult.Conflict>(
             await repository.CompareExchangeAuthorityAsync(
@@ -326,7 +332,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 Assert.Equal(
                     preparedRelocation with
                     {
-                        Phase = ServiceWireCodec.RelocationPhase.Committed,
+                        Phase = Pb.RelocationPhase.Committed,
                     },
                     targetAfter.Relocation
                 );

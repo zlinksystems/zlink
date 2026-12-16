@@ -4,13 +4,28 @@ const {
   RawServiceMeshRuntime
 } = require('../../packages/framework/dist/runtime/foundation/raw-service-mesh-runtime');
 const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const {
+  encodeRouteMeshAdmission,
+  serviceRecordCommand
+} = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const {
+  decodeServiceWireRecord,
+  encodeServiceRecord
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+
 const {
   ApplicationJobQueue,
   resolveApplicationJobQueueConfiguration
 } = require('../../packages/framework/dist/runtime/host/application-job-queue');
 
 const PROBE_INTERVAL_MS = 100;
+
+const applicationPayload = {
+  packetName: 'Notice',
+  contentType: 'application/octet-stream',
+  payload: Buffer.from('payload')
+};
 
 function descriptor(nodeRoutingId) {
   return {
@@ -23,7 +38,7 @@ function descriptor(nodeRoutingId) {
     state: 'serving',
     securityIdentity: 'default',
     applicationVersion: 1n,
-    protocolCapabilities: [wire.M6A_SERVICE_WIRE_REQUIRED_CAPABILITY],
+    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY],
     objectRole: 'server',
     placementWeight: 100,
     activeCapacityLimit: 100,
@@ -53,9 +68,9 @@ function fixture(deferred) {
           localEndpoint: () => descriptor('local').advertisedEndpoint,
           routesSnapshot: () => [{ routingId: 'peer', routeGeneration: 11n }],
           submitSend(target, parts) {
-            const command = wire.decodeHeader(parts[0]).command;
+            const command = serviceRecordCommand(decodeServiceWireRecord(parts).value);
             sent.push(command);
-            if (deferred && command === wire.M6aServiceWireCommand.hello) {
+            if (deferred && command === ServiceWireCommand.hello) {
               return {
                 result: SubmitResult.Backpressured,
                 admitted: new Promise((resolve) => {
@@ -81,7 +96,7 @@ function fixture(deferred) {
     runtime,
     sent,
     requested,
-    hellos: () => sent.filter((command) => command === wire.M6aServiceWireCommand.hello).length,
+    hellos: () => sent.filter((command) => command === ServiceWireCommand.hello).length,
     async completeHello() {
       complete?.();
       await new Promise(setImmediate);
@@ -89,7 +104,7 @@ function fixture(deferred) {
     receive(command) {
       received.push({
         sourceRid: 'peer', sourceRoute: Buffer.from('peer'), routeGeneration: 11n,
-        parts: [wire.encodeRouteMeshAdmission(command, descriptor('peer'))], close() {}
+        parts: [encodeRouteMeshAdmission(command, descriptor('peer'))], close() {}
       });
       return runtime.pumpOne();
     },
@@ -119,9 +134,9 @@ for (const deferred of [false, true]) {
     try {
       await f.runtime.observeSelectedRoutes();
       await f.completeHello();
-      await f.receive(wire.M6aServiceWireCommand.hello);
+      await f.receive(ServiceWireCommand.hello);
       assert.ok(
-        f.sent.includes(wire.M6aServiceWireCommand.admit),
+        f.sent.includes(ServiceWireCommand.admit),
         'local ADMIT submission succeeds'
       );
       assert.ok(
@@ -134,12 +149,12 @@ for (const deferred of [false, true]) {
       assert.equal(f.runtime.topology.selectChannel('alpha'), undefined);
       assert.equal(f.runtime.topology.selectPlacement(), undefined);
       const before = f.sent.length;
-      assert.equal(await f.runtime.sendToNode('peer', Buffer.from('payload')), false);
+      assert.equal(await f.runtime.sendToNode('peer', applicationPayload), false);
       assert.equal(
-        await f.runtime.sendToChannel('alpha', Buffer.from('payload')),
+        await f.runtime.sendToChannel('alpha', applicationPayload),
         SubmitResult.NotConnected
       );
-      const request = f.runtime.requestToNode('peer', Buffer.from('payload'), 1000);
+      const request = f.runtime.requestToNode('peer', applicationPayload, 1000);
       let completed = false;
       void request.promise.then(() => { completed = true; }, () => { completed = true; });
       await new Promise(setImmediate);
@@ -152,7 +167,7 @@ for (const deferred of [false, true]) {
         await f.completeHello();
         assert.equal(f.hellos(), period + 1);
       }
-      await f.receive(wire.M6aServiceWireCommand.admit);
+      await f.receive(ServiceWireCommand.admit);
       await assert.rejects(request.promise, /Core request reached/);
       assert.deepEqual(f.requested, ['peer']);
       assert.equal(f.runtime.isPeerRouteReady('peer', 1n), true);
@@ -161,14 +176,14 @@ for (const deferred of [false, true]) {
       assert.equal(backend.status().admittedPeerCount, 1);
       assert.equal(f.runtime.topology.selectChannel('alpha').descriptor.nodeRoutingId, 'peer');
       assert.equal(f.runtime.topology.selectPlacement().descriptor.nodeRoutingId, 'peer');
-      assert.equal(await f.runtime.sendToNode('peer', Buffer.from('payload')), true);
+      assert.equal(await f.runtime.sendToNode('peer', applicationPayload), true);
       await assert.rejects(
-        f.runtime.requestToNode('peer', Buffer.from('payload'), 1000).promise,
+        f.runtime.requestToNode('peer', applicationPayload, 1000).promise,
         /Core request reached/
       );
       assert.deepEqual(f.requested, ['peer', 'peer']);
-      await f.receive(wire.M6aServiceWireCommand.admit);
-      await f.receive(wire.M6aServiceWireCommand.hello);
+      await f.receive(ServiceWireCommand.admit);
+      await f.receive(ServiceWireCommand.hello);
       assert.equal(backend.status().admittedPeerCount, 1);
       assert.equal(
         readyTransitions.length,
@@ -195,18 +210,18 @@ test('object placement and route replacement use the same inbound ADMIT fact', (
   const topology = new ServiceTopologyRegistry(descriptor('local'));
   const peer = {
     ...descriptor('peer'),
-    protocolCapabilities: [...descriptor('peer').protocolCapabilities, 'object-type:T'].sort()
+    statefulCapabilities: [{ objectKind: 'actor', stableType: 'T', policy: 'disabled' }]
   };
   const receive = (command, route) => topology.admit(peer, route, undefined, undefined, command);
-  assert.equal(receive(wire.M6aServiceWireCommand.hello, 'route:11'), 'admitted');
+  assert.equal(receive(ServiceWireCommand.hello, 'route:11'), 'admitted');
   assert.equal(topology.selectObjectPlacementWithStatus('T').status, 'unavailable');
   assert.equal(
     topology.selectObjectPlacement('T', () => true),
     undefined
   );
-  assert.equal(receive(wire.M6aServiceWireCommand.admit, 'route:11'), 'admitted');
+  assert.equal(receive(ServiceWireCommand.admit, 'route:11'), 'admitted');
   assert.equal(topology.selectObjectPlacement('T').nodeRoutingId, 'peer');
-  assert.equal(receive(wire.M6aServiceWireCommand.hello, 'route:12'), 'admitted');
+  assert.equal(receive(ServiceWireCommand.hello, 'route:12'), 'admitted');
   assert.equal(topology.hasRemoteAdmit('peer', 'route:12'), false);
   assert.equal(topology.selectObjectPlacementWithStatus('T').status, 'unavailable');
   assert.equal(
@@ -217,23 +232,15 @@ test('object placement and route replacement use the same inbound ADMIT fact', (
     topology.selectPlacement(() => true),
     undefined
   );
-  assert.equal(receive(wire.M6aServiceWireCommand.admit, 'route:12'), 'admitted');
+  assert.equal(receive(ServiceWireCommand.admit, 'route:12'), 'admitted');
   assert.equal(topology.selectObjectPlacement('T').nodeRoutingId, 'peer');
 });
 
 test('local HELLO admission permits inbound liveness before remote ADMIT', async () => {
-  const {
-    createServiceWireCodec
-  } = require('../../packages/framework/dist/runtime/foundation/service-wire-codec');
-  const codec = createServiceWireCodec({
-    magic: wire.M6A_SERVICE_WIRE_MAGIC,
-    major: wire.M6A_SERVICE_WIRE_MAJOR,
-    commands: wire.M6aServiceWireCommand
-  });
   const f = fixture(false);
   try {
     await f.runtime.observeSelectedRoutes();
-    await f.receive(wire.M6aServiceWireCommand.hello);
+    await f.receive(ServiceWireCommand.hello);
     assert.equal(f.runtime.isPeerRouteReady('peer'), false);
     assert.equal(
       await f.receiveRecord(
@@ -242,17 +249,14 @@ test('local HELLO admission permits inbound liveness before remote ADMIT', async
           sourceRoute: Buffer.from('peer'),
           routeGeneration: 11n,
           parts: [
-            codec.encodeLivenessRecord({
-              command: wire.M6aServiceWireCommand.livenessProbe,
-              probeId: 1n
-            })
+            encodeServiceRecord('livenessProbe', { probeId: 1n })
           ],
           close() {}
         }
       ),
       'infrastructure'
     );
-    assert.equal(f.sent.at(-1), wire.M6aServiceWireCommand.livenessAck);
+    assert.equal(f.sent.at(-1), ServiceWireCommand.livenessAck);
     assert.equal(f.runtime.isPeerRouteReady('peer'), false);
   } finally {
     f.runtime.close();

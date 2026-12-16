@@ -10,6 +10,8 @@ const deferred = require('./helpers/deferred.cjs');
 const { testRedisUrl, connectTestRedis } = require('./helpers/test-redis');
 const {
   aggregateDescriptor,
+  actorAuthorityPayload,
+  userSpotAuthorityPayload,
   userSpotReserveRequest
 } = require('./helpers/location-aggregate-fixture');
 const frameworkInternal = require('../../packages/framework/dist/internal');
@@ -37,10 +39,12 @@ const {
   internalFrameworkWireReply
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
 const {
-  decodeCreationOperationTerminalV1,
-  enumWireFrameworkErrorCode,
-  enumWireRequestTerminalResult
-} = require('../../packages/framework/dist/runtime/protocol/service_wire_codec.generated');
+  decodeCreationOperationTerminal,
+  encodeCreationOperationTerminal
+} = require('../../packages/framework/dist/runtime/foundation/creation-operation-terminal-codec');
+const { ServiceWireFrameworkErrorCode } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+const { encodeServiceInstanceAuthorityPayload } = require('../../packages/framework/dist/runtime/foundation/service-authority-payload-codec');
 
 const { ZLINK_PROVIDER_MAX_VALUE_BYTES } = frameworkInternal;
 
@@ -103,7 +107,7 @@ function actorRequest(target, bytes) {
       requestBytes: bytes
     },
     target,
-    creatingPayload: Buffer.from('creating'),
+    creatingPayload: actorAuthorityPayload('actor-creation-request', target, 'creating', 'player'),
     capacity: { actors: 1, spots: 0 }
   };
 }
@@ -144,7 +148,7 @@ async function reserveMaxRequestActor(store, provider) {
     ...transition(placement, reserved),
     completion: {
       kind: 'created',
-      readyPayload: Buffer.from('ready'),
+      readyPayload: actorAuthorityPayload('actor-creation-request', placement.target, 'ready', 'player'),
       terminal: {
         ...terminalPublication(),
         operation: {
@@ -152,12 +156,7 @@ async function reserveMaxRequestActor(store, provider) {
           sourceNodeGeneration: 7n,
           operationId: { high: 0x1n, low: 0xabcdefn }
         },
-        terminalEnvelope: Buffer.from(
-          fs
-            .readFileSync(path.resolve(__dirname, 'fixtures/creation-terminal-node.hex'), 'utf8')
-            .trim(),
-          'hex'
-        )
+        terminalEnvelope: createdTerminalEnvelope()
       }
     }
   });
@@ -227,6 +226,17 @@ test(
     }
   }
 );
+
+function createdTerminalEnvelope() {
+  return encodeCreationOperationTerminal({
+    terminalResult: RequestResult.Ok,
+    failureCode: ServiceWireFrameworkErrorCode.none,
+    creation: {
+      createResult: 'created',
+      actor: { actorId: 'actor-creation-request', objectGeneration: 1n }
+    }
+  });
+}
 
 function terminalPublication() {
   return {
@@ -351,17 +361,17 @@ for (const kind of ['actor', 'user_spot']) {
 
       const terminal = await store.readCreationTerminal(publication.operation);
       assert.equal(terminal.kind, 'found');
-      const decoded = decodeCreationOperationTerminalV1(terminal.terminalEnvelope, {
+      const decoded = decodeCreationOperationTerminal(terminal.terminalEnvelope, {
         effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: ZLINK_PROVIDER_MAX_VALUE_BYTES,
         effectiveCompleteMessageBytes: ZLINK_PROVIDER_MAX_VALUE_BYTES
       });
       const expectedReply = internalFrameworkWireReply(expectedFailure);
       assert.equal(
-        enumWireRequestTerminalResult(decoded.terminalResult),
+        decoded.terminalResult,
         expectedReply.terminalResult
       );
-      assert.equal(enumWireFrameworkErrorCode(decoded.failureCode), expectedReply.failureCode);
-      assert.equal(decoded.hasCreation, 'false');
+      assert.equal(decoded.failureCode, expectedReply.failureCode);
+      assert.equal(decoded.creation, undefined);
       assert.equal(
         (await store.readAuthority(encodeAuthorityKey(kind, request.key.globalId))).kind,
         'missing'
@@ -420,7 +430,10 @@ for (const backend of ['authority', 'provider']) {
       switch (action) {
         case 'commit':
           assert.equal(
-            (await store.commit({ ...completion, readyPayload: Buffer.from('ready') })).kind,
+            (await store.commit({
+              ...completion,
+              readyPayload: userSpotAuthorityPayload(request.key.globalId, target, 'ready')
+            })).kind,
             'committed'
           );
           break;
@@ -523,17 +536,17 @@ for (const kind of ['actor', 'user_spot']) {
     );
     const terminal = await store.readCreationTerminal(publication.operation);
     assert.equal(terminal.kind, 'found');
-    const decoded = decodeCreationOperationTerminalV1(terminal.terminalEnvelope, {
+    const decoded = decodeCreationOperationTerminal(terminal.terminalEnvelope, {
       effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: ZLINK_PROVIDER_MAX_VALUE_BYTES,
       effectiveCompleteMessageBytes: ZLINK_PROVIDER_MAX_VALUE_BYTES
     });
     const expectedReply = internalFrameworkWireReply(expectedFailure);
     assert.equal(
-      enumWireRequestTerminalResult(decoded.terminalResult),
+      decoded.terminalResult,
       expectedReply.terminalResult
     );
-    assert.equal(enumWireFrameworkErrorCode(decoded.failureCode), expectedReply.failureCode);
-    assert.equal(decoded.hasCreation, 'false');
+    assert.equal(decoded.failureCode, expectedReply.failureCode);
+    assert.equal(decoded.creation, undefined);
     assert.equal(
       (await store.readAuthority(encodeAuthorityKey(kind, request.key.globalId))).kind,
       'missing'
@@ -590,6 +603,16 @@ test('Instance Spot cold activation keeps its Relocation Store reference', async
     ...base,
     key: { ...base.key, kind: 'instance_spot' },
     intent: { stableType: base.intent.stableType, ...receipt },
+    creatingPayload: encodeServiceInstanceAuthorityPayload({
+      state: 'coldActivating',
+      stableType: base.intent.stableType,
+      spotId: base.key.globalId,
+      ownerId: target.owner.ownerId,
+      ownerLeaseGeneration: target.owner.leaseGeneration,
+      ownerMeshName: target.meshName,
+      ownerNodeRid: target.nodeRid,
+      ownerNodeGeneration: target.nodeLifecycleGeneration
+    }),
     capacity: {
       ...base.capacity,
       spotType: { ...base.capacity.spotType, objectKind: 'instance_spot' }
@@ -640,12 +663,7 @@ test('in-memory authority checks encoded size before reserve, completion and CAS
   assert.equal(reserved.kind, 'reserved');
   const terminal = {
     ...terminalPublication(),
-    terminalEnvelope: Buffer.from(
-      fs
-        .readFileSync(path.resolve(__dirname, 'fixtures/creation-terminal-node.hex'), 'utf8')
-        .trim(),
-      'hex'
-    )
+    terminalEnvelope: createdTerminalEnvelope()
   };
   const complete = (readyPayload) =>
     store.completeCreation({
@@ -658,7 +676,7 @@ test('in-memory authority checks encoded size before reserve, completion and CAS
     request.intent.requestBytes
   );
   assert.equal((await store.readCreationTerminal(terminal.operation)).kind, 'missing');
-  const ready = await complete(Buffer.from('ready'));
+  const ready = await complete(actorAuthorityPayload('actor-creation-request', target, 'ready', 'player'));
   assert.equal(ready.kind, 'created');
   await assert.rejects(
     store.compareExchangeAuthority(key, ready.ready.storeVersion, {
@@ -846,11 +864,11 @@ for (const input of ['invalid envelope', 'Entry Spot not accepting']) {
     assert.equal(terminal.kind, input === 'invalid envelope' ? 'found' : 'missing');
     if (terminal.kind === 'found') {
       assert.equal(
-        decodeCreationOperationTerminalV1(terminal.terminalEnvelope, {
+        decodeCreationOperationTerminal(terminal.terminalEnvelope, {
           effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: ZLINK_PROVIDER_MAX_VALUE_BYTES,
           effectiveCompleteMessageBytes: ZLINK_PROVIDER_MAX_VALUE_BYTES
         }).failureCode,
-        'actorCreateFailed'
+        ServiceWireFrameworkErrorCode.actorCreateFailed
       );
     }
     assert.equal(await store.readCreationRequest(reserved.reservationId), undefined);
@@ -975,10 +993,10 @@ test(
       ServiceStatefulRuntime
     } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
     const {
-      M6bServiceWireCommand,
       decodeStatefulReply,
       encodeActorCreateHeader
     } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+    const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
     const reply = deferred();
     let ingress;
     const runtime = new ServiceStatefulRuntime(
@@ -1008,16 +1026,16 @@ test(
             signal
           )
       });
+      const parts = [encodeActorCreateHeader(command)];
       await ingress({
-        command: M6bServiceWireCommand.actorCreate,
-        flags: 0,
+        wire: decodeRouteMeshIngress(parts, true).wire,
         sourceRoutingId: command.sourceNodeRid,
         sourceNodeGeneration: command.sourceNodeGeneration,
         requestSequence: 1n,
-        parts: [encodeActorCreateHeader(command)]
+        parts
       });
       const response = decodeStatefulReply(
-        (await reply.promise)[0],
+        await reply.promise,
         command.correlation,
         'actorCreate'
       );

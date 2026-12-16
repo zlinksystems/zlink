@@ -11,12 +11,14 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 
 /** Keeps the public opaque provider boundary separate from Framework-owned location records. */
@@ -282,6 +284,21 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     }
 
     @Override
+    public CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
+            String ownerId,
+            Duration leaseTtl,
+            Function<Set<String>, CompletionStage<Void>> discard) {
+        return observeStore(
+                LocationOperation.COMPARE_EXCHANGE, () -> owners.claim(ownerId, leaseTtl, discard));
+    }
+
+    @Override
+    public CompletionStage<ZLinkOwnerLeaseReadResult> confirmOwnerLease(
+            String ownerId, Function<Set<String>, CompletionStage<Void>> discard) {
+        return observeStore(LocationOperation.READ, () -> owners.confirm(ownerId, discard));
+    }
+
+    @Override
     public CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(String ownerId) {
         return observeStore(LocationOperation.READ, () -> owners.read(ownerId));
     }
@@ -298,6 +315,23 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
             ZLinkLocationOwnerToken token, Duration leaseTtl) {
         return observeStore(LocationOperation.LEASE_RENEW, () -> owners.renew(token, leaseTtl));
+    }
+
+    @Override
+    public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+            ZLinkLocationOwnerToken token,
+            Duration leaseTtl,
+            Function<Set<String>, CompletionStage<Void>> discard) {
+        return observeStore(
+                LocationOperation.LEASE_RENEW, () -> owners.renew(token, leaseTtl, discard));
+    }
+
+    @Override
+    public CompletionStage<Boolean> cleanupIsolation(
+            String key, Duration minimumAge, ZLinkStoreCancellation cancellation) {
+        return observeStore(
+                LocationOperation.RELEASE,
+                () -> authority.cleanupIsolation(key, minimumAge, cancellation));
     }
 
     @Override

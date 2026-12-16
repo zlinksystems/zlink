@@ -13,9 +13,8 @@ const {
   ReadyDomain,
   ReceiveKind
 } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
-const {
-  encodeActorLeftCommand
-} = require('../../packages/framework/dist/runtime/protocol/service_wire_codec.generated');
+const { encodeServiceRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const relocationControlIngress = require('./helpers/relocation-control-ingress');
 const {
   messageFlowDelivery
 } = require('../../packages/framework/dist/runtime/diagnostics/message-flow-delivery');
@@ -188,7 +187,7 @@ for (const notification of ['delayed', 'lost', 'early-v12']) {
           operation();
           return {
             terminalResult: 0,
-            failureErrno: 0,
+            failureCode: 0,
             operationKind: 7,
             parts: [],
             kindData: {
@@ -279,8 +278,6 @@ for (const notification of ['delayed', 'lost', 'early-v12']) {
       spot: { spotId: sourceSpot.ref.spotId, objectGeneration: sourceSpot.ref.generation }
     };
     const command = {
-      command: 'actorLeft',
-      flags: 0,
       actor: { actorId: sourceRef.actorId, objectGeneration: sourceRef.generation },
       previousMembership,
       currentAuthorityOwnerGeneration: committed.authorityOwnerGeneration
@@ -290,14 +287,20 @@ for (const notification of ['delayed', 'lost', 'early-v12']) {
       sender = target.targetNodeRid,
       senderGeneration = target.targetNodeGeneration
     ) => {
-      const [frame] = encodeActorLeftCommand(value, {});
-      return runtime.tryHandleControl('play', {
+      const frame = encodeServiceRecord('actorLeft', {
+        actorId: value.actor.actorId,
+        actorObjectGeneration: value.actor.objectGeneration,
+        previousMembershipSpotId: value.previousMembership.spot.spotId,
+        previousMembershipSpotObjectGeneration: value.previousMembership.spot.objectGeneration,
+        currentAuthorityOwnerGeneration: value.currentAuthorityOwnerGeneration
+      });
+      return runtime.tryHandleControl('play', relocationControlIngress({
         domain: ReadyDomain.Infrastructure,
         kind: ReceiveKind.NodeSend,
         sourceNodeRid: sender,
         sourceNodeGeneration: senderGeneration,
         parts: [{ data: () => frame }]
-      });
+      }));
     };
     const telemetry = t.mock.method(messageFlowDelivery(), 'submit');
     const unmatched = () => {

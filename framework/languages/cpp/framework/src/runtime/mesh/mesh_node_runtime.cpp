@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/utils/weak_runtime_owner.hpp"
 #include <algorithm>
@@ -138,7 +139,8 @@ void mesh_node_runtime_t::configure_relocation_runtime (
     if (!authority || !relocations)
         throw configuration_error ("Relocation runtime requires Location and Relocation Stores");
     if (relocation_limits.payload_chunk_limit_bytes == 0
-        || relocation_limits.payload_chunk_limit_bytes > runtime::protocol::relocationChunkBytes
+        || relocation_limits.payload_chunk_limit_bytes
+             > runtime::protocol::service_wire::BOUNDS.relocationChunkBytes
         || relocation_limits.cutover_wait_timeout <= std::chrono::milliseconds::zero ())
         throw configuration_error ("Relocation transfer options are out of range");
     _relocation_authority = std::move (authority);

@@ -89,6 +89,20 @@ C의 raw readiness, `zlink_completion_recv()`와 record 수명은
   [Core Polling §7](../../../core/doc/spec/core/05-polling.ko.md#7-함수)의 판정이다. 호출자는 `wait()` 종료 뒤
   close를 다시 호출할 수 있다.
 
+**Completion 경로에는 상호 배제 잠금을 두지 않는다.** Submit, completion drain, 첫 결과와
+이른 record의 합류, WRITABLE 재제출, caller wait 취소, socket close가 이 경로다. 소켓의
+completion 상태(조회 등록, 재제출 목록, 실행자로 넘길 결과)는 그 순간 drain을 실행하는 소비자
+하나만 바꾼다. 다른 thread(제출자, 취소자, 종료자)는 잠금을 잡지 않고 요청별 원자 상태 전이로
+결과를 게시하거나, 순서가 필요한 인계만 잠금 없는 다중 생산자·단일 소비자 큐로 넘긴다. 소비자
+역할을 넘길 때도 원자 상태로 넘긴다. Mutex, monitor(`synchronized`·`lock`), `ReentrantLock`,
+condition variable처럼 다른 thread가 잡은 동안 기다려야 하는 잠금을 쓰지 않으며, 표준 동시
+자료구조가 내부에서 잠금을 잡으면 그 자료구조도 이 경로에 쓰지 않는다. 잠금 경합이 요청마다
+문맥 전환을 만들어 binding이 Core 처리량을 따라가지 못하기 때문이다(2026-12-16 사용자 결정,
+#25). 이 규칙은 위의 실행 계약을 바꾸지 않는다 — completion을 진행하는 주체, blocking terminal의
+in-line drain, 사용자 continuation을 실행하는 곳은 그대로다. 결과를 기다리는 caller가 실제로
+멈추는 것(blocking terminal의 대기, awaitable의 대기)은 잠금이 아니며, 깨울 대기자가 없으면
+신호하지 않는다.
+
 고수준 `PollCompletion`은 native queue에서 한 건 이상을 꺼내 live waiter를 끝내거나 detached
 state를 정리한 뒤 반환하는 completion progress event다. 반환할 때 queue가 이미 비어 있을 수
 있고 public awaitable의 새 상태 변화를 보장하지 않는다. `POLLIN`이 함께 준비돼도 application
@@ -188,6 +202,12 @@ C의 raw completion 관측은
 - Blocking terminal은 poller owner 없이도 호출 thread의 in-line drain만으로 자신의 completion을
   한 번 받아 완료하며, 별도 thread를 만들지 않는다.
 
+
+**잠금 없는 completion 경로**
+
+- 제출자·취소자·종료자·drain 소비자를 겹쳐 실행해도 completion 경로에서 상호 배제 잠금을
+  획득하지 않는다(언어별 정적 검사와 경합 시험). 겹친 순서와 무관하게 각 terminal은 한 번만
+  완료하고, native record는 한 번만 닫힌다.
 
 **Submit과 completion 경합**
 

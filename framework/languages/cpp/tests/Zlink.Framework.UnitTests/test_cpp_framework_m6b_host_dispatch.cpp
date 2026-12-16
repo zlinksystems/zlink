@@ -535,8 +535,7 @@ void verify_public_host_fifo_drains_before_liveness_probe ()
     const auto &record = (*marker->records.front ());
     assert (record.source_routing_id == target_status.routing_id ().to_bytes ());
     assert (record.parts ().size () == 2);
-    const auto marker_parts = protocol::decode_application_parts (
-      protocol::decode_application_payload (protocol::message_bytes (record.parts ().back ())));
+    const auto marker_parts = protocol::decode_service_multipart (record.parts ().back ().copy ());
     assert (marker_parts.size () == 1);
     assert (marker_parts.front ().to_string () == "after-probe-ack");
     assert (source->transport ().mailbox ().release (*marker));

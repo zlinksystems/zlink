@@ -113,9 +113,9 @@ inline std::optional<std::string> actor_type_from_authority (runtime::live_locat
     if (!snapshot || snapshot->allocation.state != placement_allocation_state_t::active
         || snapshot->allocation.object_kind != placement_object_kind_t::actor)
         return std::nullopt;
-    const auto projection =
-      runtime::decode_actor_authority_payload (snapshot->payload, snapshot->object_generation);
-    if (!projection || projection->actor.actor_id ().value () != actor_id)
+    const auto projection = runtime::decode_actor_authority_payload (
+      snapshot->payload, snapshot->object_generation, actor_id);
+    if (!projection)
         return std::nullopt;
     return std::string (
       ::zlink::framework::detail::actor_ref_access_t::actor_type (projection->actor));
@@ -229,6 +229,9 @@ class actor_dispatch_admission_token_t final
                               warm.found_location = found_location->second;
                               warm.actor_instance = found_instance->second;
                               warm.context_state = found_context->second._state;
+                              if (const auto coordinator =
+                                    warm.context_state->ensure_spot_serial_executor ())
+                                  (void) coordinator->ensure_actor_queue (_actor_key);
                               warm.spot_instance = warm.context_state->spot_instance;
                               warm.mesh_name = warm.context_state->mesh_name;
                               const auto found_generation =
@@ -248,8 +251,6 @@ class actor_dispatch_admission_token_t final
                                   == user_spot_execution_mode_t::per_actor) {
                                   warm.dispatch_on_spot_serial = false;
                               }
-                              detail::record_actor_instance_index_unlocked (
-                                *_state, actor_ref, warm.actor_instance.get ());
                               snapshot.warm_materialization.emplace (std::move (warm));
                           }
                       }

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
+using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -23,6 +24,8 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -814,7 +817,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         using (
             var hello = Message.From(
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
-                    ServiceWireConstants.Command.Hello,
+                    WireCommand.Hello,
                     RelocationBehaviorHost.MeshName,
                     sessionOwner
                         .Runtime.GetListenerStatus(
@@ -848,48 +851,42 @@ public sealed partial class RelocationBehaviorConformanceTests
                     out _
                 )
             );
-            if (command == ServiceWireConstants.Command.Admit)
+            if (command == WireCommand.Admit)
                 break;
-            Assert.Equal(ServiceWireConstants.Command.Hello, command);
+            Assert.Equal(WireCommand.Hello, command);
         }
         // The raw Session owner can submit after receiving ADMIT, but never answers HELLO.
         Assert.False(Assert.Single(actorNode.MeshPeers()).IsAdmitted);
-        var request = new ServiceWireCodec.BoundSessionBind38(
-            0,
-            new(1),
-            new(
-                new(new(actorId), new(staleActor ? actorRef.Generation + 1 : actorRef.Generation)),
-                new(actorStatus.RoutingId.ToBytes().ToArray()),
-                new(actorStatus.LifecycleGeneration),
-                new(authority),
-                new(lease)
-            ),
-            new(RoutingId.From("bind-before-admit-session").ToBytes().ToArray()),
-            new ServiceWireCodec.BoundSessionBindingTransitionCase0(
-                ServiceWireCodec.BoundSessionBindingState.Active,
-                new(1)
-            )
-        );
-        using var head = Message.From(
-            ServiceWireCodec.EncodeBoundSessionBind38(
-                request,
-                ServiceWireCodec.DecodeContext.Empty
-            )[0]
-        );
+        var request = new Pb.BoundSessionBind
+        {
+            Correlation = 1,
+            Actor = new()
+            {
+                ActorId = actorId,
+                ActorObjectGeneration = staleActor ? actorRef.Generation + 1 : actorRef.Generation,
+                TargetNodeRid = ByteString.CopyFrom(actorStatus.RoutingId.ToBytes()),
+                TargetNodeGeneration = actorStatus.LifecycleGeneration,
+                ExpectedAuthorityOwnerGeneration = authority,
+                ExpectedOwnerLeaseGeneration = lease,
+            },
+            SessionRid = ByteString.CopyFrom(RoutingId.From("bind-before-admit-session").ToBytes()),
+            Binding = new() { Case1 = new() { BindingGeneration = 1 } },
+        };
+        using var head = Message.From(ZLinkServiceWireCodec.EncodeBoundSessionBind(request));
         var pending = peer.Request().Message(head).Timeout(TimeSpan.FromSeconds(2)).Async().Reply;
         await PumpAsync(pending, drainHello: true);
         var reply = await pending;
         try
         {
             Assert.True(
-                ZLinkServiceWireCodec.TryDecodeReply(
+                ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(
                     Assert.Single(reply).AsReadOnlyMemory().Span,
-                    out var terminal,
-                    out _
+                    Zlink.Framework.Runtime.Protocol.ServiceWireV1.MeshOperationKind.StreamBind,
+                    out var terminal
                 )
             );
             Assert.Equal(
-                (int)(staleActor ? RequestResult.InternalError : RequestResult.Ok),
+                staleActor ? Pb.RequestTerminalResult.InternalError : Pb.RequestTerminalResult.Ok,
                 terminal.TerminalResult
             );
             Assert.Equal(!staleActor, actorState.TryGetBoundSession(out var binding));
@@ -923,7 +920,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                             out _
                         )
                     );
-                    Assert.Equal(ServiceWireConstants.Command.Hello, command);
+                    Assert.Equal(WireCommand.Hello, command);
                 }
                 await Task.Delay(1, stop.Token);
             }
@@ -1101,10 +1098,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 .Runtime.SealCanonicalSessionActorRouteAsync(seal, CancellationToken.None)
                 .AsTask()
                 .WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(
-                ServiceWirePilotCodec.SessionSealResult.Sealed,
-                response!.Value.SealResult
-            );
+            Assert.Equal(Pb.SessionSealResult.Sealed, response!.Value.SealResult);
             await readStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(releaseRead.Task.IsCompleted);
             Assert.Equal(0UL, ownerNode.ObservePeerRoute(target.LocalNodeRid).ReadyGeneration);
@@ -1782,7 +1776,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 if (
                     activity.GetTagItem(ZLinkTraceFormat.ActorIdField)?.ToString() == actorId
                     && activity.GetTagItem(ZLinkTraceFormat.PacketNameField)?.ToString()
-                        == nameof(ServiceWireConstants.Command.RelocationPrepare)
+                        == nameof(WireCommand.RelocationPrepare)
                     && activity.GetTagItem(ZLinkTraceFormat.PhaseField)?.ToString()
                         == ZLinkTraceFormat.OutcomeKey(ZLinkMessageFlowOutcome.Sent)
                     && activity.GetTagItem(ZLinkTraceFormat.DetailField)?.ToString()
@@ -3005,27 +2999,26 @@ public sealed partial class RelocationBehaviorConformanceTests
             await transport.RemoteSessionPushSubmitted.Task.WaitAsync(TimeSpan.FromSeconds(1));
             await transport.SessionRouteStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
             await transport.SessionRouteCompleted.Task.WaitAsync(TimeSpan.FromSeconds(1));
-            var submittedPush = Assert.IsType<ServiceWireCodec.BoundSessionSend36>(
-                transport.RemoteSessionPush
-            );
+            var submittedPush = Assert.IsType<Pb.BoundSessionSend>(transport.RemoteSessionPush);
+            Assert.Equal(source.LocalNodeRid, transport.RemoteSessionPushTarget);
             var appliedRoute = Assert.IsType<ZLinkServiceWireCodec.SessionRelocationRouteRecord>(
                 transport.SessionRoute
             );
             Assert.Equal(
                 appliedRoute.Actor.ObjectGeneration,
-                submittedPush.Actor.Actor.ObjectGeneration.Value
+                submittedPush.Actor.ActorObjectGeneration
             );
             Assert.Equal(
                 appliedRoute.Route.TargetNodeGeneration,
-                submittedPush.Actor.TargetNodeGeneration.Value
+                submittedPush.Actor.TargetNodeGeneration
             );
             Assert.Equal(
                 appliedRoute.Route.TargetAuthorityOwnerGeneration,
-                submittedPush.Actor.ExpectedAuthorityOwnerGeneration.Value
+                submittedPush.Actor.ExpectedAuthorityOwnerGeneration
             );
             Assert.Equal(
                 appliedRoute.Session.BindingGeneration,
-                submittedPush.ExpectedBindingGeneration.Value
+                submittedPush.ExpectedBindingGeneration
             );
             var delivery = await Task.WhenAny(stream.FirstWrite.Task, sourceFailure.Task)
                 .WaitAsync(TimeSpan.FromSeconds(1));
@@ -3156,8 +3149,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         {
             if (
                 acceptedKey.Task.IsCompleted
-                || snapshot.Relocation
-                    is not { Phase: ServiceWireCodec.RelocationPhase.Committed } committed
+                || snapshot.Relocation is not { Phase: Pb.RelocationPhase.Committed } committed
             )
                 return;
 
@@ -3179,13 +3171,14 @@ public sealed partial class RelocationBehaviorConformanceTests
                 1,
                 1,
                 (uint)RequestResult.Ok,
-                ServiceWireConstants.FrameworkErrorCode.None
+                Pb.FrameworkErrorCode.Unspecified
             );
+            var rawPayload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([
+                (ReadOnlyMemory<byte>)"stored reply"u8.ToArray(),
+            ]);
             var reply = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([
-                ZLinkServiceWireCodec.EncodeReplyRelay(relay),
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart([
-                    (ReadOnlyMemory<byte>)"stored reply"u8.ToArray(),
-                ]),
+                ZLinkServiceWireCodec.EncodeReplyRelay(relay, rawPayload.Length),
+                rawPayload,
             ]);
             var pending = new ZLinkRelocationReplyRow(
                 committed.RelocationId,
@@ -3417,10 +3410,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             );
             await secondNormalization.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(2, Volatile.Read(ref normalizationAttempts));
-            Assert.Equal(
-                ServiceWireCodec.RelocationPhase.Activated,
-                callback.Snapshot.Relocation?.Phase
-            );
+            Assert.Equal(Pb.RelocationPhase.Activated, callback.Snapshot.Relocation?.Phase);
             await WaitForSteadyActorAuthorityAsync(locationStore, actorId);
             Assert.Single(trace.JoinCompletions);
             return;
@@ -3625,7 +3615,11 @@ public sealed partial class RelocationBehaviorConformanceTests
                 var relocationId = committed.Snapshot.Relocation!.RelocationId;
                 _ = await saved.WaitAsync(TimeSpan.FromSeconds(15));
                 var acceptedRow = Assert.Single(
-                    await authorityStore.ReadRelocationRepliesAsync(relocationId, default)
+                    await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(
+                        locationStore,
+                        relocationId,
+                        default
+                    )
                 );
                 Assert.True(
                     acceptedRow.Entry.Delivery
@@ -3691,7 +3685,13 @@ public sealed partial class RelocationBehaviorConformanceTests
             var completedId = completedRelocation!.Snapshot.Relocation!.RelocationId;
             await WaitUntilAsync(async () =>
                 Assert
-                    .Single(await authorityStore.ReadRelocationRepliesAsync(completedId, default))
+                    .Single(
+                        await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(
+                            locationStore,
+                            completedId,
+                            default
+                        )
+                    )
                     .Entry.Delivery
                     is ZLinkRelocationCompletionDelivery.TerminalReceived
                         or ZLinkRelocationCompletionDelivery.AlreadyTerminal
@@ -3843,7 +3843,13 @@ public sealed partial class RelocationBehaviorConformanceTests
         var actor = await actors.FindAsync(actorId);
         Assert.Equal(destination.LocalNodeRid, actor?.NodeRid);
         var relocationId = await firstPublication.Task.WaitAsync(timeout);
-        Assert.Single(await authority.ReadRelocationRepliesAsync(relocationId, default));
+        Assert.Single(
+            await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(
+                locations,
+                relocationId,
+                default
+            )
+        );
         Assert.Single(trace.DeliveredMarkers, marker => marker == "saved");
     }
 
@@ -5328,23 +5334,28 @@ internal sealed class CanonicalRelocationTransportProbe
     internal TaskCompletionSource SessionRouteCompleted { get; } = Signal();
     internal Action<RoutingId, Guid>? OnSessionRelocationCompleted { get; set; }
     internal long ReadyReplyTimestamp;
-    internal ServiceWireCodec.BoundSessionSend36? RemoteSessionPush;
+    internal Pb.BoundSessionSend? RemoteSessionPush;
+    internal RoutingId RemoteSessionPushTarget;
     internal ZLinkServiceWireCodec.SessionRelocationRouteRecord? SessionRoute;
     internal int DataSendCount;
     internal Action? OnCanonicalActorJoinSubmitted { get; init; }
     internal Action<RoutingId, UserSpotCloseFence>? OnUserSpotClose { get; init; }
     internal int TargetAbortCallCount => Volatile.Read(ref _targetAbortCallCount);
-    internal Guid RelocationId =>
-        ZLinkRelocationTransferPayload
-            .DecodeEnvelope(
-                (
-                    _preparePayload
-                    ?? throw new InvalidOperationException(
-                        "No canonical prepare payload was captured."
-                    )
-                ).Encoded
-            )
-            .AggregateId;
+    internal Guid RelocationId => DecodeCapturedEnvelope().AggregateId;
+
+    private ZLinkRelocationEnvelope DecodeCapturedEnvelope()
+    {
+        var payload =
+            _preparePayload
+            ?? throw new InvalidOperationException("No canonical prepare payload was captured.");
+        var manifest =
+            _prepare ?? throw new InvalidOperationException("No canonical prepare was captured.");
+        return ZLinkRelocationEnvelopeCodec.DecodeOwned(
+            payload.Encoded,
+            expectedStream: (manifest.PayloadTotalLength, manifest.PayloadChecksumCrc32c)
+        );
+    }
+
     private int _targetRollbackDestroyCount;
     private int _activeRollbackDestroyCallbacks;
     internal int ActiveRollbackDestroyCallbacks =>
@@ -5398,14 +5409,7 @@ internal sealed class CanonicalRelocationTransportProbe
             ?? throw new InvalidOperationException("No canonical relocation target was captured.")
         ).PrepareAsync(
             _prepare ?? throw new InvalidOperationException("No canonical prepare was captured."),
-            ZLinkRelocationTransferPayload.DecodeEnvelope(
-                (
-                    _preparePayload
-                    ?? throw new InvalidOperationException(
-                        "No canonical prepare payload was captured."
-                    )
-                ).Encoded
-            ),
+            DecodeCapturedEnvelope(),
             (
                 _prepare
                 ?? throw new InvalidOperationException("No canonical prepare was captured.")
@@ -5422,17 +5426,10 @@ internal sealed class CanonicalRelocationTransportProbe
             ?? throw new InvalidOperationException("No canonical relocation target was captured.")
         ).PrepareAsync(
             _prepare ?? throw new InvalidOperationException("No canonical prepare was captured."),
-            //  Direct transfer carries the schema relocation-envelope-v1
+            //  Direct transfer carries the schema relocation-envelope-v2
             //  logical stream. Decode it through the transfer payload codec
             //  so the probe follows the production wire boundary.
-            ZLinkRelocationTransferPayload.DecodeEnvelope(
-                (
-                    _preparePayload
-                    ?? throw new InvalidOperationException(
-                        "No canonical prepare payload was captured."
-                    )
-                ).Encoded
-            ),
+            DecodeCapturedEnvelope(),
             (
                 _prepare
                 ?? throw new InvalidOperationException("No canonical prepare was captured.")
@@ -5458,14 +5455,7 @@ internal sealed class CanonicalRelocationTransportProbe
                     _prepare.TargetAttemptGeneration + attemptIncrement
                 ),
             },
-            ZLinkRelocationTransferPayload.DecodeEnvelope(
-                (
-                    _preparePayload
-                    ?? throw new InvalidOperationException(
-                        "No canonical prepare payload was captured."
-                    )
-                ).Encoded
-            ),
+            DecodeCapturedEnvelope(),
             _prepareSourceNodeRid,
             new ZLinkCanonicalRelocationPreparationLease(),
             cancellationToken
@@ -5599,31 +5589,29 @@ internal sealed class CanonicalRelocationTransportProbe
         CutoverSendSubmitted.TrySetResult();
     }
 
-    internal async ValueTask SendBoundaryRecordBeforeCutoverAsync(ReadOnlyMemory<byte> record)
+    internal async ValueTask SendBoundaryRecordBeforeCutoverAsync(
+        ZLinkServiceWireCodec.FrozenRecord frozen
+    )
     {
         var transport =
             _transport ?? throw new InvalidOperationException("No cutover transport was captured.");
         var cutover = _cutover ?? throw new InvalidOperationException("No cutover was captured.");
         Assert.False(ReleaseCutoverSend.Task.IsCompleted);
         Assert.Equal(0UL, cutover.BoundaryRecordCount);
-        await SendDataAsync(
-            transport,
-            _targetNodeRid,
+        ZLinkServiceWireCodec.RelocationDataRecord[] records =
+        [
             new(
                 cutover.RelocationId,
                 cutover.TargetAttemptGeneration,
                 cutover.Coordinator,
                 cutover.SenderRole,
                 cutover.Object,
-                new(record)
+                frozen
             ),
-            CancellationToken.None
-        );
-        _cutover = cutover with
-        {
-            BoundaryRecordCount = 1,
-            BoundaryChecksumCrc32c = ZLinkRelocationBoundaryBatch.ComputeChecksum([record]),
-        };
+        ];
+        var checksum = ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum(records);
+        await SendDataAsync(transport, _targetNodeRid, records[0], CancellationToken.None);
+        _cutover = cutover with { BoundaryRecordCount = 1, BoundaryChecksumCrc32c = checksum };
     }
 
     internal ValueTask ReplayCutoverAsync(CancellationToken cancellationToken) =>
@@ -5652,12 +5640,12 @@ internal sealed class CanonicalRelocationTransportProbe
 
     internal Func<ZLinkManagedMeshNode, Task>? BeforeSourceLeaveSubmission { get; set; }
     internal bool DuplicateSourceLeave { get; init; }
-    internal Action<ServiceWireCodec.ActorLeft29>? InterceptSourceLeave { get; init; }
+    internal Action<Pb.ActorLeft>? InterceptSourceLeave { get; init; }
 
     internal async ValueTask SendSourceLeaveAsync(
         ZLinkBackendSpotNodeWrapper transport,
         RoutingId sourceNodeRid,
-        ServiceWireCodec.ActorLeft29 command,
+        Pb.ActorLeft command,
         CancellationToken cancellationToken
     )
     {
@@ -5691,40 +5679,25 @@ internal sealed class CanonicalRelocationTransportProbe
         SourceLeaveSubmitted.TrySetResult();
     }
 
-    internal void RecordRemoteSessionPushSubmission() => RemoteSessionPushSubmitted.TrySetResult();
-
-    internal async ValueTask SendNodeAsync(
-        IZLinkBackendSpotNode transport,
-        RoutingId targetNodeRid,
-        IReadOnlyList<Message> parts,
-        SendFlags flags,
-        CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata
-    )
+    internal void RecordRemoteSessionPush(RoutingId target, Pb.BoundSessionSend record)
     {
-        await transport
-            .SendToNodeAsync(targetNodeRid, parts, flags, cancellationToken, metadata)
-            .ConfigureAwait(false);
+        RemoteSessionPush = record;
+        RemoteSessionPushTarget = target;
+        RemoteSessionPushSubmitted.TrySetResult();
     }
 
     internal async ValueTask SendBoundSessionAsync(
         IZLinkBackendBoundSessionSend transport,
-        RoutingId sessionNodeRid,
-        ServiceWireCodec.BoundSessionSend36 record,
+        RoutingId target,
+        Pb.BoundSessionSend record,
         byte[] frame,
         CancellationToken cancellationToken
     )
     {
         await transport
-            .SendBoundSessionAsync(sessionNodeRid, record, frame, cancellationToken)
+            .SendBoundSessionAsync(target, record, frame, cancellationToken)
             .ConfigureAwait(false);
-        RecordRemoteSessionPush(record);
-    }
-
-    internal void RecordRemoteSessionPush(ServiceWireCodec.BoundSessionSend36 record)
-    {
-        RemoteSessionPush = record;
-        RecordRemoteSessionPushSubmission();
+        RecordRemoteSessionPush(target, record);
     }
 
     internal async ValueTask RouteSessionAsync(
@@ -5789,7 +5762,7 @@ internal sealed class CanonicalRelocationTransportProbe
         public bool TrySubmitSourceMembershipLeave(
             RoutingId sender,
             ulong senderGeneration,
-            ServiceWireCodec.ActorLeft29 command
+            Pb.ActorLeft command
         ) => inner.TrySubmitSourceMembershipLeave(sender, senderGeneration, command);
 
         public ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
@@ -5804,7 +5777,7 @@ internal sealed class CanonicalRelocationTransportProbe
             node.NativeTerminalReplySubmitOverride = (_, command) =>
             {
                 if (
-                    command != ServiceWireConstants.Command.RelocationReady
+                    command != WireCommand.RelocationReady
                     || Interlocked.Exchange(ref probe._failTargetReadyOnce, 0) == 0
                 )
                     return null;
@@ -6079,18 +6052,9 @@ internal class ProbedBackendSpotNode : DispatchProxy
             return _probe.SendBoundSessionAsync(
                 (IZLinkBackendBoundSessionSend)_target,
                 (RoutingId)args[0]!,
-                (ServiceWireCodec.BoundSessionSend36)args[1]!,
+                (Pb.BoundSessionSend)args[1]!,
                 (byte[])args[2]!,
                 (CancellationToken)args[3]!
-            );
-        if (targetMethod.Name == nameof(IZLinkBackendSpotNode.SendToNodeAsync))
-            return _probe.SendNodeAsync(
-                (IZLinkBackendSpotNode)_target,
-                (RoutingId)args[0]!,
-                (IReadOnlyList<Message>)args[1]!,
-                (SendFlags)args[2]!,
-                (CancellationToken)args[3]!,
-                (ReadOnlyMemory<byte>)args[4]!
             );
         if (
             targetMethod.Name
@@ -6125,7 +6089,7 @@ internal class ProbedBackendSpotNode : DispatchProxy
             return _probe.SendSourceLeaveAsync(
                 (ZLinkBackendSpotNodeWrapper)_target,
                 (RoutingId)args[0]!,
-                (ServiceWireCodec.ActorLeft29)args[1]!,
+                (Pb.ActorLeft)args[1]!,
                 (CancellationToken)args[2]!
             );
 
@@ -6153,7 +6117,7 @@ internal class ProbedBackendSpotNode : DispatchProxy
                 targetMethod.Name == nameof(IZLinkBackendBoundSessionSend.SendBoundSession)
                 && result is SubmitResult.Ok
             )
-                _probe.RecordRemoteSessionPush((ServiceWireCodec.BoundSessionSend36)args[1]!);
+                _probe.RecordRemoteSessionPush((RoutingId)args[0]!, (Pb.BoundSessionSend)args[1]!);
             return result;
         }
         catch (TargetInvocationException error) when (error.InnerException is { } inner)

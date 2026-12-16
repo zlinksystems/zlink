@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
@@ -44,7 +45,11 @@ public sealed partial class EntrySpotActorDispatchTests
                 deadline = DateTimeOffset.UtcNow + TestTimeout;
                 stopError = await Record.ExceptionAsync(() =>
                     runtime
-                        .StopAsync(deadline, CancellationToken.None)
+                        .StopAsync(
+                            deadline,
+                            Stopwatch.GetElapsedTime(0) + TestTimeout,
+                            CancellationToken.None
+                        )
                         .AsTask()
                         .WaitAsync(TestTimeout)
                 );
@@ -198,7 +203,11 @@ public sealed partial class EntrySpotActorDispatchTests
                 runtime.GetSpotNodeRuntime("entry").EntrySpotActivation!.EntrySpot
             );
             var stop = runtime
-                .StopAsync(DateTimeOffset.UtcNow + TestTimeout, CancellationToken.None)
+                .StopAsync(
+                    DateTimeOffset.UtcNow + TestTimeout,
+                    Stopwatch.GetElapsedTime(0) + TestTimeout,
+                    CancellationToken.None
+                )
                 .AsTask();
             try
             {

@@ -24,7 +24,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescript
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
 import systems.zlink.framework.runtime.spots.SpotNodeRegistration;
 
-import java.time.Instant;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -48,7 +47,7 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
     private final ZLinkLocationOptions options;
     private final ZLinkClientServerRuntimeConfiguration clientServers;
     private final ZLinkFanoutRuntimeConfiguration fanout;
-    private final Supplier<Instant> shutdownDeadline;
+    private final BooleanSupplier shutdownExpired;
     private final BooleanSupplier discoverySealed;
     final List<ZLinkAutoConnectLoop> loops = new CopyOnWriteArrayList<>();
     private volatile boolean clientServersStarted;
@@ -61,7 +60,7 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
             ZLinkClientServerRuntimeConfiguration clientServers,
             ZLinkFanoutRuntimeConfiguration fanout,
             ZLinkRuntimeEventDispatcher runtimeEvents,
-            Supplier<Instant> shutdownDeadline,
+            BooleanSupplier shutdownExpired,
             BooleanSupplier discoverySealed) {
         this.runtimeEvents = Objects.requireNonNull(runtimeEvents, "runtimeEvents");
         this.runtime = Objects.requireNonNull(runtime, "runtime");
@@ -69,7 +68,7 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
         this.options = Objects.requireNonNull(options, "options");
         this.clientServers = clientServers;
         this.fanout = fanout;
-        this.shutdownDeadline = Objects.requireNonNull(shutdownDeadline, "shutdownDeadline");
+        this.shutdownExpired = Objects.requireNonNull(shutdownExpired, "shutdownExpired");
         this.discoverySealed = Objects.requireNonNull(discoverySealed, "discoverySealed");
     }
 
@@ -329,7 +328,7 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
                         failure ->
                                 runtimeEvents.publishRuntimeTaskFailure("auto-connect", failure));
         ZLinkAutoConnectLoop loop =
-                new ZLinkAutoConnectLoop(reconciler, options, refreshCapacity, shutdownDeadline);
+                new ZLinkAutoConnectLoop(reconciler, options, refreshCapacity, shutdownExpired);
         loops.add(loop);
         if (discoverySealed.getAsBoolean()) loop.seal();
         return loop;

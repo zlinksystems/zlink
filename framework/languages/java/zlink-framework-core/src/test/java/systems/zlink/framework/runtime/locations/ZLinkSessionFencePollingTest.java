@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import org.junit.jupiter.api.RepeatedTest;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -392,7 +394,7 @@ final class ZLinkSessionFencePollingTest {
                                 mismatch == 4 ? -1 : allocation.descriptorLifecycleGeneration(),
                                 allocation.capacityBundle());
                 var changed =
-                        new ZLinkAuthoritySnapshot(
+                        authoritySnapshot(
                                 after.storeVersion(),
                                 after.payload(),
                                 mismatch == 0

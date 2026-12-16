@@ -149,7 +149,6 @@ test('oversize reply records the requestFailed reply in one result CAS', async (
 test('source boundary snapshots replay request identities and excludes sends', async () => {
   const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/internal');
   const {
-    decodeServiceWireFrozenRecord,
     encodeServiceWireFrozenActorApplicationRecord
   } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
   const key = { value: defaultIdentity.objectKey };
@@ -192,7 +191,7 @@ test('source boundary snapshots replay request identities and excludes sends', a
     owner: {
       async replayRelayedMessage(_staging, objectKey, message) {
         assert.equal(objectKey, key.value);
-        const record = decodeServiceWireFrozenRecord(message.payload);
+        const record = message.payload;
         stage.staging.hidden
           .get(key.value)
           .replayPackets.push(makePacket(Number(record.replyRouteId ?? 0n)));

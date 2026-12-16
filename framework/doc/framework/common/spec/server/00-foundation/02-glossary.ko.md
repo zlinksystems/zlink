@@ -1489,6 +1489,7 @@ request reply는 deadline까지 처리한 뒤 descriptor, owner lease와 listene
 | .NET 표기 | `DateTimeOffset Deadline`; drain 시작 API에서는 `TimeSpan?`으로 기간을 지정할 수 있다. |
 | 공개 구성 | Drain을 시작할 때 고정한 마지막 시점 하나다. |
 | 생성·관리 | Framework가 caller가 지정한 기간 또는 기능별 기본값으로 계산한다. |
+| 만료 판정 | Drain을 시작할 때 언어 runtime의 monotonic clock으로 고정한 시점에 도달했는지로 판정한다. 공개 절대 시각(.NET `Deadline`)은 같은 시점의 wall clock 표기다. Host wall clock의 조정·점프는 caller가 지정한 기간과 만료 시점을 바꾸지 않는다([Transport liveness §2](../02-channel-transport/05-transport-liveness.ko.md#2-고정된-시간과-public-api-경계)의 경과 시간 규칙). |
 | 수명 | 이미 수락한 작업과 lifecycle cleanup이 이 시점까지 공유한다. Deadline 뒤에는 기능별 force-stop·fence 규칙을 적용한다. |
 
 <a id="metadata-snapshot"></a>

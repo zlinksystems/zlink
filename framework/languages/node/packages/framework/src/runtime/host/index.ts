@@ -1,9 +1,6 @@
+import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
 import { creationPreparationError } from '../creation-preparation-error';
-import {
-  isWallClockDeadlineExpired,
-  scheduleDeadline,
-  scheduleWallClockDeadline
-} from '../execution/deadline-timer';
+import { scheduleDeadline, scheduleDeadlineAt } from '../execution/deadline-timer';
 import { startActorTeardown } from '../actors/actor-runtime-state';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { ZLinkFrameworkException, ZLinkFrameworkErrorKind } from '../../contracts';
@@ -47,7 +44,6 @@ import {
   ZLinkFrameworkRuntimeState,
   ZLinkFrameworkTerminationOutcome,
   ZLinkFrameworkTerminationReason,
-  zlinkMessageMetadata,
   ZLinkObjectRole,
   ZLinkPeerState,
   ZLinkSpotCreateState,
@@ -79,7 +75,6 @@ import {
   type ZLinkActorManagerOptions,
   DefaultZLinkActorClient,
   publishInitialActorAuthority,
-  ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
   ZLinkActorHandoffCoordinator,
   ZLinkActorTransferRegistry
 } from '../actors';
@@ -118,12 +113,6 @@ import {
   ZLinkRuntimeRouteTransport,
   type ZLinkDispatchErrorSink
 } from '../channels';
-import {
-  decodeChannelEnvelope,
-  decodeChannelPayload,
-  encodeChannelErrorReplyParts,
-  encodeChannelReplyParts
-} from '../channels/channel-envelope';
 import type { ZLinkFrameworkRegistration } from '../configuration';
 import {
   type ZLinkRuntimeEventPublisher,
@@ -250,7 +239,6 @@ import { ZLinkSpotNodeRuntimeOptionsFactory } from './spot-node-runtime-options-
 import { ZLinkSpotRuntimeOptionsFactory } from './spot-runtime-options-factory';
 import { ZLinkStatefulAuthorityRouteRuntime } from './stateful-authority-route-runtime';
 import { ZLinkUserSpotCreationCoordinator } from './user-spot-creation-coordinator';
-import { decodeRemoteActorPacketRelay } from '../spots/spot-remote-route-codec';
 import { decodeStreamHeader } from '../streams/protocol';
 import {
   admissionQueueSpotType,
@@ -304,7 +292,11 @@ export class ZLinkFrameworkRuntimeHost
   private runtimeStatus?: ZLinkFrameworkRuntimeStatus;
   private readonly runtimeObservationSource = Symbol('zlink.framework-runtime');
   private runtimeDeadline?: Date;
-  private shutdownDeadline?: AbortController;
+  private shutdownDeadline?: {
+    readonly controller: AbortController;
+    readonly at: number;
+    readonly timer: ReturnType<typeof scheduleDeadlineAt>;
+  };
   private runtimeRelocationResult?: ZLinkFrameworkRelocationResult;
   private runtimeTerminationResult?: ZLinkFrameworkTerminationResult;
   private relocationOperation?: Promise<ZLinkFrameworkRelocationResult>;
@@ -567,20 +559,14 @@ export class ZLinkFrameworkRuntimeHost
           actorType: route.actorType
         };
       },
-      confirmRemoteActorSessionBinding: (actor, sessionRid, signal, options) => {
+      confirmRemoteActorSessionBinding: (actor, signal, options) => {
         const sessionNode = this.spotNodeRuntime?.primaryMeshNode;
         return sessionNode === undefined
           ? Promise.resolve()
-          : this.boundSessionRelay.actorPackets.confirmRemoteSessionBinding(
-              actor,
-              sessionNode.status().routingId as never,
-              sessionRid,
-              signal,
-              options
-            );
+          : this.boundSessionRelay.actorPackets.confirmRemoteSessionBinding(actor, signal, options);
       },
-      relay: (actor, header, payload) =>
-        this.boundSessionRelay.actorPackets.relayActorPacket(actor, header, payload),
+      relay: (actor, header, payload, binding) =>
+        this.boundSessionRelay.actorPackets.relayActorPacket(actor, header, payload, binding),
       notifyDisconnected: (actor, signal, binding, authorityFence) =>
         this.boundSessionRelay.actorPackets.notifyBoundActorDisconnected(
           actor,
@@ -591,7 +577,8 @@ export class ZLinkFrameworkRuntimeHost
     });
     this.actorHandoff = new ZLinkActorHandoffCoordinator({
       requests: this.requests,
-      routedTransport: this.routeTransport,
+      relayMessageFollow: (...args) =>
+        this.boundSessionRelay.actorPackets.relayMessageFollow(...args),
       messageFollowDurationMs: options.registration.locations.options.messageFollowDurationMs,
       requestTimeoutMs: options.registration.requestTimeoutMs,
       requestSource: (actorId) => {
@@ -779,6 +766,7 @@ export class ZLinkFrameworkRuntimeHost
       factories?.createBoundSessionRelay ??
       ((relayOptions: ZLinkBoundSessionRelayOptions) => new ZLinkBoundSessionRelay(relayOptions));
     this.boundSessionRelay = createBoundSessionRelay({
+      messageSerializers: options.registration.messageSerializers,
       diagnosticLease: this.diagnosticLease,
       currentOwner: () => this.locationOwner.currentRuntime?.currentOwnerToken,
       admission: this.admission,
@@ -814,9 +802,7 @@ export class ZLinkFrameworkRuntimeHost
                 : runtime.meshCompletionTable(meshName)
             );
       },
-      actorLocationResolver: () => this.createActorLocationResolver(),
       authorityStore: () => this.locationOwner.currentStores?.locationStore,
-      flowCreationEnabled: () => this.flowCreationEnabled(),
       destroyedActorRefs: this.destroyedActorRefs,
       errorSink: () => this.errorSink ?? this.preStartErrorSink
     });
@@ -910,7 +896,7 @@ export class ZLinkFrameworkRuntimeHost
       messageFlow: () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink).flow,
       registration: options.registration,
       shutdownRequested: () => this.shutdownRequested.signal,
-      shutdownDeadline: () => this.shutdownDeadline?.signal,
+      shutdownDeadline: () => this.shutdownDeadline?.controller.signal,
       ensureEntryActivation: (meshName) => {
         const runtime = this.spotNodeRuntime;
         if (runtime === undefined) throw new Error('Relocation target runtime is not started.');
@@ -1272,10 +1258,9 @@ export class ZLinkFrameworkRuntimeHost
     deadlineMs: number,
     teardown?: Promise<void>
   ): Promise<ZLinkFrameworkTerminationResult> {
-    return await this.runWithShutdownDeadline(deadlineMs, async () => {
+    const operation = async (deadlineAtMs: number) => {
       const deadline = this.runtimeDeadline!;
-      const deadlineAtMs = deadline.getTime();
-      const shutdownSignal = this.shutdownDeadline!.signal;
+      const shutdownSignal = this.shutdownDeadline!.controller.signal;
       this.shutdownRequested.abort(new Error('Shutdown requested.'));
       return traceHostShutdown(deadlineAtMs, shutdownSignal, this.telemetryLease, async (step) => {
         let reason: ZLinkFrameworkTerminationReason;
@@ -1347,7 +1332,7 @@ export class ZLinkFrameworkRuntimeHost
         }
         if (this.hasStoreHandoff()) {
           reason = ZLinkFrameworkTerminationReason.TeardownFailed;
-        } else if (shutdownSignal.aborted || isWallClockDeadlineExpired(deadlineAtMs)) {
+        } else if (shutdownSignal.aborted || performance.now() >= deadlineAtMs) {
           reason = ZLinkFrameworkTerminationReason.DeadlineExceeded;
         }
         return this.completeTermination({
@@ -1358,29 +1343,45 @@ export class ZLinkFrameworkRuntimeHost
           reason
         });
       });
-    });
+    };
+    return await this.runWithShutdownDeadline(
+      deadlineMs,
+      operation,
+      this.shutdownOperationStartedAt
+    );
   }
 
   private async runWithShutdownDeadline<T>(
     deadlineMs: number,
-    operation: () => Promise<T>
+    operation: (deadlineAtMs: number) => Promise<T>,
+    shutdownStartedAt?: number
   ): Promise<T> {
-    if (this.shutdownDeadline !== undefined) return await operation();
-    const deadline = new AbortController();
-    this.shutdownDeadline = deadline;
+    const current = this.shutdownDeadline;
+    if (current !== undefined && shutdownStartedAt === undefined) {
+      return await operation(current.at);
+    }
+    // An explicit shutdown can join teardown already started by stop(). Keep its
+    // signal for the work in flight, and give the shutdown admission the timer.
+    const deadline = current?.controller ?? new AbortController();
+    current?.timer.cancel();
+    const at = (shutdownStartedAt ?? performance.now()) + deadlineMs;
     const ownsRuntimeDeadline = this.runtimeDeadline === undefined;
     this.runtimeDeadline ??= new Date(Date.now() + deadlineMs);
-    const timer = scheduleWallClockDeadline(this.runtimeDeadline.getTime(), () => {
+    const timer = scheduleDeadlineAt(() => {
       const reason = createDeadlineExceededError('Shutdown deadline exceeded.');
       for (const store of this.ownedStores.values()) store.expire(reason);
       deadline.abort(reason);
-    });
+    }, at);
+    const owned = { controller: deadline, at, timer };
+    this.shutdownDeadline = owned;
     try {
-      return await operation();
+      return await operation(at);
     } finally {
       timer.cancel();
-      this.shutdownDeadline = undefined;
-      if (ownsRuntimeDeadline) this.runtimeDeadline = undefined;
+      if (this.shutdownDeadline === owned) {
+        this.shutdownDeadline = undefined;
+        if (ownsRuntimeDeadline) this.runtimeDeadline = undefined;
+      }
     }
   }
 
@@ -1666,7 +1667,7 @@ export class ZLinkFrameworkRuntimeHost
       channelRuntime.prepareMeshDispatch(this.executionState.taskRunner);
       spotNodeRuntime = new ZLinkSpotNodeRuntimeManager({
         diagnosticLease: this.telemetryLease,
-        shutdownSignal: () => this.shutdownDeadline?.signal,
+        shutdownSignal: () => this.shutdownDeadline?.controller.signal,
         requests: this.requests,
         ...this.createSpotNodeRuntimeOptions(context, dispatchErrors),
         listenerRecords
@@ -1685,7 +1686,7 @@ export class ZLinkFrameworkRuntimeHost
         spotNodeRuntime,
         channelRuntime,
         this.executionState.abortController.signal,
-        () => this.shutdownDeadline!.signal
+        () => this.shutdownDeadline!.controller.signal
       );
       startedLocationRuntime = locationRuntime;
       const locationStore = this.locationOwner.currentStores?.locationStore;
@@ -1777,7 +1778,7 @@ export class ZLinkFrameworkRuntimeHost
           rollbackRuntimeStart({
             context: this.executionState ?? context,
             startedLocationRuntime: startedLocationRuntime ?? this.locationOwner.currentRuntime,
-            shutdownSignal: this.shutdownDeadline!.signal,
+            shutdownSignal: this.shutdownDeadline!.controller.signal,
             streamRuntime,
             spotNodeRuntime,
             channelRuntime,
@@ -1907,8 +1908,11 @@ export class ZLinkFrameworkRuntimeHost
     await stopRuntimeParts({
       state,
       locationSnapshot,
-      cleanupDeadline: this.runtimeDeadline,
-      shutdownSignal: this.shutdownDeadline!.signal,
+      cleanupDeadline: {
+        wallTime: this.runtimeDeadline!,
+        signal: this.shutdownDeadline!.controller.signal
+      },
+      shutdownSignal: this.shutdownDeadline!.controller.signal,
       streamRuntime,
       spotNodeRuntime,
       channelRuntime,
@@ -2246,7 +2250,11 @@ export class ZLinkFrameworkRuntimeHost
     }
     await traceShutdownStep(
       'owner_cleanup.spots',
-      () => this.spotManager?.drainForShutdown(meshName, signal, this.runtimeDeadline),
+      () =>
+        this.spotManager?.drainForShutdown(meshName, signal, {
+          wallTime: this.runtimeDeadline!,
+          signal: this.shutdownDeadline!.controller.signal
+        }),
       meshName
     );
     await traceShutdownStep(
@@ -2893,7 +2901,7 @@ export class ZLinkFrameworkRuntimeHost
                   };
             return {
               terminalResult: RequestResult.Ok,
-              failureCode: 0,
+              failureCode: ServiceWireFrameworkErrorCode.none,
               tail: {
                 kind: 'userSpotCreate' as const,
                 createResult:
@@ -3055,7 +3063,7 @@ export class ZLinkFrameworkRuntimeHost
           close: async (record, signal) => {
             return {
               terminalResult: RequestResult.Ok,
-              failureCode: 0,
+              failureCode: ServiceWireFrameworkErrorCode.none,
               tail: {
                 kind: 'userSpotClose' as const,
                 closed: await coordinator.handleRemoteClose(
@@ -3510,24 +3518,13 @@ export class ZLinkFrameworkRuntimeHost
     if (record.domain === ReadyDomain.Infrastructure)
       return dispatch.call(receiver as TReceiver, context as TContext);
     if (
+      (record.kind === ReceiveKind.ActorSend || record.kind === ReceiveKind.ActorRequest) &&
       !this.admission.accepts(meshName, record.kind) &&
-      (record.kind === ReceiveKind.NodeSend ||
-        record.kind === ReceiveKind.NodeRequest ||
-        record.kind === ReceiveKind.SpotSend ||
-        record.kind === ReceiveKind.SpotRequest)
+      record.parts.length > 0 &&
+      decodeStreamHeader(record.parts[0].data(), this.flowCreationEnabled()).name ===
+        ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET
     ) {
-      const relay = decodeRemoteActorPacketRelay(
-        record.parts,
-        { serializers: this.options.registration.messageSerializers },
-        this.flowCreationEnabled()
-      );
-      if (
-        relay !== undefined &&
-        decodeStreamHeader(Buffer.from(relay.header, 'base64'), this.flowCreationEnabled()).name ===
-          ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET
-      ) {
-        return dispatch.call(receiver as TReceiver, context as TContext);
-      }
+      return dispatch.call(receiver as TReceiver, context as TContext);
     }
     return this.admission.run(
       meshName,
@@ -3831,38 +3828,6 @@ export class ZLinkFrameworkRuntimeHost
     record: ReceiveRecord,
     admit?: ZLinkMeshDispatchAdmission
   ): Promise<void> {
-    const envelope = decodeChannelEnvelope(record.parts, undefined, this.flowCreationEnabled());
-    if (envelope.packetName === ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET) {
-      const payload = decodeChannelPayload(envelope, {
-        serializers: this.options.registration.messageSerializers
-      });
-      const context = {
-        meshName,
-        packetName: envelope.packetName,
-        contentType: envelope.header.contentType,
-        sourceNodeRid: String(record.sourceNodeRid ?? '') as RoutingId,
-        metadata: zlinkMessageMetadata(envelope.header.metadata),
-        correlationId: envelope.header.correlationId ?? undefined,
-        receivedAt: record.receivedAt ?? new Date()
-      };
-      try {
-        const dispatch = async () => {
-          const response = await this.boundSessionRelay.actorPackets.receiveRemoteActorPacketRelay(
-            payload,
-            context
-          );
-          if (record.kind === ReceiveKind.SpotRequest)
-            record.reply(encodeChannelReplyParts(envelope.header, response));
-        };
-        await (admit === undefined ? dispatch() : admit(dispatch));
-      } catch (error) {
-        if (record.kind !== ReceiveKind.SpotRequest) {
-          throw error;
-        }
-        record.reply(encodeChannelErrorReplyParts(envelope.header, error));
-      }
-      return;
-    }
     if (
       (await this.spotNodeRuntime?.dispatchEntrySpotRecord(meshName, owner, record, admit)) === true
     ) {

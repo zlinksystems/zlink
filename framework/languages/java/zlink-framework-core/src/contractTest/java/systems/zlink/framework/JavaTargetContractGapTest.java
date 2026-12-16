@@ -289,8 +289,7 @@ final class JavaTargetContractGapTest {
         assertClassAbsent(
                 "systems.zlink.framework.runtime.internal.binding.spot.ActorTransferPhase");
 
-        assertNotPublic(
-                "systems.zlink.framework.runtime.internal.service.ZLinkCanonicalRelocationControlCodec");
+        assertNotPublic("systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocol");
         assertNotPublic(
                 "systems.zlink.framework.runtime.internal.service.ZLinkInMemoryLocationAuthority");
         for (String type :
@@ -323,9 +322,7 @@ final class JavaTargetContractGapTest {
                     "ZLinkServiceNodeDescriptor",
                     "ZLinkServiceOperationRegistry",
                     "ZLinkServiceRelocationWireCodec",
-                    "ZLinkServiceTopologyRegistry",
-                    "ZLinkServiceWireCodec",
-                    "ZLinkServiceWireFrame"
+                    "ZLinkServiceTopologyRegistry"
                 }) {
             assertInternalRuntimeSpi("systems.zlink.framework.runtime.internal.service." + type);
         }
