@@ -7,19 +7,19 @@ void test_queued_send_and_request ()
     completion_test::fixture_t fixture;
     completion_test::active = &fixture;
     const auto target = zlink::routing_id_t::from ("peer");
-    auto send = fixture.socket.send (target)
-                  .message (zlink::message_t::from ("send")).async ();
+    auto send = fixture.socket.send (target).message (zlink::message_t::from ("send")).async ();
     auto request = fixture.socket.request (target)
                      .message (zlink::message_t::from ("request"))
-                     .timeout (std::chrono::seconds (5)).async ();
+                     .timeout (std::chrono::seconds (5))
+                     .async ();
     auto send_wait = std::move (send.admitted).operator co_await ();
     auto request_wait = std::move (request.reply).operator co_await ();
     fixture.writable (0, "peer");
     fixture.writable (1, "peer");
     fixture.events.clear ();
     assert (fixture.owner->drain () == 2);
-    const std::vector<std::string> expected = {
-      "recv:1", "recv:2", "NO_DATA", "submit:send", "submit:request"};
+    const std::vector<std::string> expected = {"recv:1", "recv:2", "NO_DATA", "submit:send",
+                                               "submit:request"};
     assert (fixture.events == expected);
     assert (send_wait.await_ready ());
     send_wait.await_resume ();
@@ -53,24 +53,23 @@ void test_writable_before_send_registration ()
     fixture.first_submit = [&] {
         fixture.writable (0, "peer");
         drain = std::thread ([&] { assert (fixture.owner->drain () == 1); });
-        assert (received_future.wait_for (std::chrono::seconds (5))
-                == std::future_status::ready);
+        assert (received_future.wait_for (std::chrono::seconds (5)) == std::future_status::ready);
         assert (at_no_data_future.wait_for (std::chrono::milliseconds (50))
                 == std::future_status::timeout);
     };
     auto send = fixture.socket.send (zlink::routing_id_t::from ("peer"))
-                  .message (zlink::message_t::from ("early-send")).async ();
+                  .message (zlink::message_t::from ("early-send"))
+                  .async ();
     auto wait = std::move (send.admitted).operator co_await ();
-    assert (at_no_data_future.wait_for (std::chrono::seconds (5))
-            == std::future_status::ready);
+    assert (at_no_data_future.wait_for (std::chrono::seconds (5)) == std::future_status::ready);
     assert (!wait.await_ready ());
     assert (fixture.attempts.size () == 1);
     allow_no_data.set_value ();
     drain.join ();
     assert (wait.await_ready ());
     wait.await_resume ();
-    const std::vector<std::string> expected = {
-      "submit:early-send", "recv:1", "NO_DATA", "submit:early-send"};
+    const std::vector<std::string> expected = {"submit:early-send", "recv:1", "NO_DATA",
+                                               "submit:early-send"};
     assert (fixture.events == expected);
 }
 
@@ -101,8 +100,7 @@ void test_late_writable_after_send_registration_failure ()
             && "late WRITABLE waited for a SEND whose registration failed");
     assert (drained.get () == 1);
     assert (fixture.attempts.size () == 1);
-    const std::vector<std::string> expected = {
-      "submit:registration-failed", "recv:1", "NO_DATA"};
+    const std::vector<std::string> expected = {"submit:registration-failed", "recv:1", "NO_DATA"};
     assert (fixture.events == expected);
 }
 
@@ -122,7 +120,8 @@ void test_single_consumer_handoff ()
     entered.wait ();
     auto submit = std::async (std::launch::async, [&] {
         auto send = fixture.socket.send (zlink::routing_id_t::from ("peer"))
-                      .message (zlink::message_t::from ("handoff")).async ();
+                      .message (zlink::message_t::from ("handoff"))
+                      .async ();
         assert (fixture.owner->drain () == 0);
         return send;
     });
@@ -153,12 +152,12 @@ void test_early_request_waits_for_admission ()
     fixture.first_submit = [&] {
         fixture.writable (0, "peer");
         drain = std::async (std::launch::async, [&] { return fixture.owner->drain (); });
-        assert (received_future.wait_for (std::chrono::seconds (5))
-                == std::future_status::ready);
+        assert (received_future.wait_for (std::chrono::seconds (5)) == std::future_status::ready);
         assert (drain.wait_for (std::chrono::milliseconds (50)) == std::future_status::timeout);
     };
     auto request = fixture.socket.request (zlink::routing_id_t::from ("peer"))
-                     .message (zlink::message_t::from ("early-request")).async ();
+                     .message (zlink::message_t::from ("early-request"))
+                     .async ();
     assert (request.result == ZLINK_SUBMIT_BACKPRESSURED);
     assert (drain.get () == 1);
     auto admitted = std::move (request.admitted).operator co_await ();
@@ -180,7 +179,8 @@ void test_close_before_publication ()
     };
     auto request = std::async (std::launch::async, [&] {
         return fixture.socket.request (zlink::routing_id_t::from ("peer"))
-          .message (zlink::message_t::from ("closing")).async ();
+          .message (zlink::message_t::from ("closing"))
+          .async ();
     });
     entered.wait ();
     fixture.owner->shutdown ();
@@ -209,8 +209,8 @@ void test_colliding_registrations ()
     const auto target = zlink::routing_id_t::from ("peer");
     std::vector<zlink::send_submission_t> sends;
     for (size_t i = 0; i < 130; ++i)
-        sends.push_back (fixture.socket.send (target)
-                           .message (zlink::message_t::from ("collision")).async ());
+        sends.push_back (
+          fixture.socket.send (target).message (zlink::message_t::from ("collision")).async ());
     for (size_t i = sends.size (); i > 0; --i)
         fixture.writable (i - 1, "peer");
     assert (fixture.owner->drain () == sends.size ());

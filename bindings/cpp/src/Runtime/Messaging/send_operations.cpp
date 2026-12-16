@@ -15,11 +15,10 @@ namespace
 
 struct send_completion_bundle_t
 {
-    send_completion_bundle_t (
-      std::unique_ptr<detail::operation_state_t> operation_,
-      void *submit_context_, uint64_t wait_token_) :
-        result (),
-        entry (&result, std::move (operation_), submit_context_, wait_token_)
+    send_completion_bundle_t (std::unique_ptr<detail::operation_state_t> operation_,
+                              void *submit_context_,
+                              uint64_t wait_token_) :
+        result (), entry (&result, std::move (operation_), submit_context_, wait_token_)
     {
     }
 
@@ -27,11 +26,11 @@ struct send_completion_bundle_t
     detail::completion_entry_t entry;
 };
 
-send_submission_t submit_send_awaitable (
-  std::unique_ptr<detail::operation_state_t> state_)
+send_submission_t submit_send_awaitable (std::unique_ptr<detail::operation_state_t> state_)
 {
-    if (!state_ || (state_->kind != detail::operation_kind_t::raw_send
-                    && state_->kind != detail::operation_kind_t::raw_routed_send)) {
+    if (!state_
+        || (state_->kind != detail::operation_kind_t::raw_send
+            && state_->kind != detail::operation_kind_t::raw_routed_send)) {
         if (state_) {
             detail::restore_async_send_sources (*state_);
             detail::release_state (std::move (state_));
@@ -79,14 +78,11 @@ send_submission_t submit_send_awaitable (
     std::shared_ptr<send_completion_bundle_t> bundle;
     std::shared_ptr<detail::completion_entry_t> entry;
     try {
-        bundle = std::make_shared<send_completion_bundle_t> (
-          std::move (state_), registration->context (), wait_token);
+        bundle = std::make_shared<send_completion_bundle_t> (std::move (state_),
+                                                             registration->context (), wait_token);
         bundle->result.bind_lifetime (bundle);
-        bundle->result.set_detach_handler ([entry = &bundle->entry] {
-            entry->abandon ();
-        });
-        entry = std::shared_ptr<detail::completion_entry_t> (
-          bundle, &bundle->entry);
+        bundle->result.set_detach_handler ([entry = &bundle->entry] { entry->abandon (); });
+        entry = std::shared_ptr<detail::completion_entry_t> (bundle, &bundle->entry);
         entry->detach_send_sources ();
         registration->publish (entry);
     }
@@ -99,8 +95,7 @@ send_submission_t submit_send_awaitable (
     detail::async_result_state_t<void> *const result = &bundle->result;
     return {ZLINK_SUBMIT_BACKPRESSURED,
             detail::async_result_access_t::make<void> (
-              std::shared_ptr<detail::async_result_state_t<void>> (
-                std::move (bundle), result))};
+              std::shared_ptr<detail::async_result_state_t<void>> (std::move (bundle), result))};
 }
 
 } // namespace
@@ -158,10 +153,10 @@ send_submission_t send_submit_operation_t::async () &&
 }
 
 publish_submit_operation_t::~publish_submit_operation_t () = default;
-publish_submit_operation_t::publish_submit_operation_t (
-  publish_submit_operation_t &&) noexcept = default;
-publish_submit_operation_t &publish_submit_operation_t::operator= (
-  publish_submit_operation_t &&) noexcept = default;
+publish_submit_operation_t::publish_submit_operation_t (publish_submit_operation_t &&) noexcept =
+  default;
+publish_submit_operation_t &
+publish_submit_operation_t::operator= (publish_submit_operation_t &&) noexcept = default;
 
 publish_submit_operation_t &&publish_submit_operation_t::message (message_t &part_) &&
 {

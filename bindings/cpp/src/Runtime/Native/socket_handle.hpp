@@ -42,10 +42,7 @@ class socket_handle_t
     socket_handle_t (const socket_handle_t &) = delete;
     socket_handle_t &operator= (const socket_handle_t &) = delete;
 
-    bool valid () const noexcept
-    {
-        return (_state.load (std::memory_order_acquire) & closed) == 0;
-    }
+    bool valid () const noexcept { return (_state.load (std::memory_order_acquire) & closed) == 0; }
 
     // Bound once before the socket is published; never changed during use.
     std::weak_ptr<socket_runtime_state_t> runtime;
@@ -83,7 +80,8 @@ class socket_handle_t
         uint64_t expected = 0;
         if (!_state.compare_exchange_strong (expected, closing, std::memory_order_acq_rel,
                                              std::memory_order_acquire)) {
-            if (expected & closed) return 0;
+            if (expected & closed)
+                return 0;
             errno = EBUSY;
             return ZLINK_CLOSE_BUSY;
         }

@@ -51,15 +51,9 @@ bool contains_aggregate_call (const std::string &body, const std::string &symbol
 void assert_public_contract_includes_only (const std::filesystem::path &root)
 {
     const std::vector<std::string> forbidden_include_fragments = {
-      "<zlink.h>",
-      "\"zlink.h\"",
-      "Runtime/",
-      "Native/",
-      "native_",
-      "_access.hpp",
-      "detail.hpp",
-      "socket_handle.hpp",
-      "request_progress.hpp",
+      "<zlink.h>",  "\"zlink.h\"",       "Runtime/",
+      "Native/",    "native_",           "_access.hpp",
+      "detail.hpp", "socket_handle.hpp", "request_progress.hpp",
     };
 
     std::vector<std::filesystem::path> files;
@@ -124,15 +118,9 @@ int main ()
         all += read_file (file) + "\n";
 
     const std::vector<std::string> removed_part_symbols = {
-      "zlink_send_part",
-      "zlink_recv_part",
-      "zlink_publish_part",
-      "zlink_subscribe_part",
-      "zlink_router_recv_part",
-      "zlink_request_part",
-      "zlink_reply_part",
-      "zlink_xpub_recv_part",
-      "ZLINK_PART_",
+      "zlink_send_part",      "zlink_recv_part",        "zlink_publish_part",
+      "zlink_subscribe_part", "zlink_router_recv_part", "zlink_request_part",
+      "zlink_reply_part",     "zlink_xpub_recv_part",   "ZLINK_PART_",
       "zlink_part_flag_t",
     };
     for (const auto &symbol : removed_part_symbols)
@@ -164,72 +152,61 @@ int main ()
     assert (all.find ("ZLINK_COMPLETION_WRITABLE") != std::string::npos);
     assert (all.find ("ZLINK_COMPLETION_SEND") == std::string::npos);
 
-    const std::string request_reply = read_file (
-      cpp_root / "src" / "Runtime" / "Messaging" / "request_reply.cpp");
-    const std::size_t blocking_terminal = request_reply.find (
-      "request_submit_operation_t::submit ()");
-    const std::size_t provisional = request_reply.find (
-      "registration (*runtime->completion)", blocking_terminal);
-    const std::size_t native_submit = request_reply.find (
-      "submit_raw_request_state (", provisional);
-    assert (blocking_terminal != std::string::npos
-            && provisional != std::string::npos
-            && native_submit != std::string::npos
-            && provisional < native_submit);
+    const std::string request_reply =
+      read_file (cpp_root / "src" / "Runtime" / "Messaging" / "request_reply.cpp");
+    const std::size_t blocking_terminal =
+      request_reply.find ("request_submit_operation_t::submit ()");
+    const std::size_t provisional =
+      request_reply.find ("registration (*runtime->completion)", blocking_terminal);
+    const std::size_t native_submit =
+      request_reply.find ("submit_raw_request_state (", provisional);
+    assert (blocking_terminal != std::string::npos && provisional != std::string::npos
+            && native_submit != std::string::npos && provisional < native_submit);
 
     assert (all.find ("std::this_thread::sleep_for") == std::string::npos);
 
-    const std::string completion_owner = read_file (
-      cpp_root / "src" / "Runtime" / "Messaging" / "completion_owner.cpp");
-    const std::string completion_owner_header = read_file (
-      cpp_root / "src" / "Runtime" / "Messaging" / "completion_owner.hpp");
+    const std::string completion_owner =
+      read_file (cpp_root / "src" / "Runtime" / "Messaging" / "completion_owner.cpp");
+    const std::string completion_owner_header =
+      read_file (cpp_root / "src" / "Runtime" / "Messaging" / "completion_owner.hpp");
     assert (completion_owner.find ("ZLINK_RECV_NO_DATA") != std::string::npos);
     assert (completion_owner.find ("completion_guard_t guard") != std::string::npos);
     assert (completion_owner.find ("slot->join ()") != std::string::npos);
-    assert (completion_owner.find ("registration_t::publish")
-            != std::string::npos);
+    assert (completion_owner.find ("registration_t::publish") != std::string::npos);
     assert (completion_owner.find ("std::thread") == std::string::npos);
     assert (completion_owner.find ("runtime_loop") == std::string::npos);
     assert (completion_owner.find ("zlink_poller_new") == std::string::npos);
     assert (completion_owner_header.find ("<thread>") == std::string::npos);
-    assert (completion_owner_header.find ("_runtime_thread")
-            == std::string::npos);
+    assert (completion_owner_header.find ("_runtime_thread") == std::string::npos);
     assert (completion_owner.find ("ZLINK_RECV_FLAGS_NONE") != std::string::npos);
-    assert (request_reply.find ("drain_inline (entry)", blocking_terminal)
-            != std::string::npos);
-    const std::size_t request_attempt = completion_owner.find (
-      "submit_request_attempt (bool initial_)");
-    const std::size_t request_refused = completion_owner.find (
-      "if (!admitted)", request_attempt);
-    const std::size_t request_snapshot = completion_owner.find (
-      "own_async_send_parts", request_refused);
-    assert (request_attempt != std::string::npos
-            && request_refused != std::string::npos
-            && request_snapshot != std::string::npos
-            && request_refused < request_snapshot);
+    assert (request_reply.find ("drain_inline (entry)", blocking_terminal) != std::string::npos);
+    const std::size_t request_attempt =
+      completion_owner.find ("submit_request_attempt (bool initial_)");
+    const std::size_t request_refused = completion_owner.find ("if (!admitted)", request_attempt);
+    const std::size_t request_snapshot =
+      completion_owner.find ("own_async_send_parts", request_refused);
+    assert (request_attempt != std::string::npos && request_refused != std::string::npos
+            && request_snapshot != std::string::npos && request_refused < request_snapshot);
 
     // S1 reserves a reusable slot before submit. After warmup, each
     // immediate success allocates nothing (send_without_wait_token counts
     // allocations across two full passes over the registration buckets).
-    const std::string send_operations = read_file (
-      cpp_root / "src" / "Runtime" / "Messaging" / "send_operations.cpp");
-    const std::size_t reserve_slot = send_operations.find (
-      "registration.emplace (*runtime->completion)");
-    const std::size_t send_submit = send_operations.find (
-      "detail::submit_raw_send_state (*state_, submit_context,");
-    const std::size_t send_bundle = send_operations.find (
-      "std::make_shared<send_completion_bundle_t> (", send_submit);
-    const std::size_t send_registration = send_operations.find (
-      "registration->publish (entry)", send_bundle);
+    const std::string send_operations =
+      read_file (cpp_root / "src" / "Runtime" / "Messaging" / "send_operations.cpp");
+    const std::size_t reserve_slot =
+      send_operations.find ("registration.emplace (*runtime->completion)");
+    const std::size_t send_submit =
+      send_operations.find ("detail::submit_raw_send_state (*state_, submit_context,");
+    const std::size_t send_bundle =
+      send_operations.find ("std::make_shared<send_completion_bundle_t> (", send_submit);
+    const std::size_t send_registration =
+      send_operations.find ("registration->publish (entry)", send_bundle);
     const std::size_t send_admitted_result = send_operations.find (
       "static const auto ready = std::make_shared<detail::immediate_send_result_t> ()");
     assert (reserve_slot != std::string::npos && reserve_slot < send_submit
-            && send_submit != std::string::npos
-            && send_bundle != std::string::npos
-            && send_registration != std::string::npos
-            && send_admitted_result != std::string::npos
-            && send_submit < send_admitted_result
-            && send_admitted_result < send_bundle
+            && send_submit != std::string::npos && send_bundle != std::string::npos
+            && send_registration != std::string::npos && send_admitted_result != std::string::npos
+            && send_submit < send_admitted_result && send_admitted_result < send_bundle
             && send_bundle < send_registration);
 
     assert_public_contract_includes_only (cpp_root / "samples");

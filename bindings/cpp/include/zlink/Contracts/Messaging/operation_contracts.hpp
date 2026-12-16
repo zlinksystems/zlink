@@ -22,8 +22,7 @@ namespace zlink
 
 namespace detail
 {
-using async_continuation_scheduler_t =
-  std::function<void (std::function<void ()>)>;
+using async_continuation_scheduler_t = std::function<void (std::function<void ()>)>;
 
 template <typename T> class async_result_state_t
 {
@@ -86,7 +85,7 @@ template <typename T> class async_result_t
         {
             _continuation = continuation_;
             detail::async_continuation_scheduler_t scheduler;
-            if constexpr (requires (TPromise &promise_) {
+            if constexpr (requires (TPromise & promise_) {
                               detail::async_continuation_scheduler_t (
                                 promise_.zlink_continuation_scheduler ());
                           }) {
@@ -115,10 +114,7 @@ template <typename T> class async_result_t
     };
 
   public:
-    async_result_t (async_result_t &&other_) noexcept :
-        _state (std::move (other_._state))
-    {
-    }
+    async_result_t (async_result_t &&other_) noexcept : _state (std::move (other_._state)) {}
 
     async_result_t &operator= (async_result_t &&other_) noexcept
     {
@@ -164,8 +160,7 @@ namespace detail
 struct async_result_access_t
 {
     template <typename T>
-    static async_result_t<T>
-    make (std::shared_ptr<async_result_state_t<T>> state_)
+    static async_result_t<T> make (std::shared_ptr<async_result_state_t<T>> state_)
     {
         return async_result_t<T> (std::move (state_));
     }
@@ -201,9 +196,9 @@ struct operation_state_t;
 
 /// @brief Accepts further parts and the blocking or awaitable send terminal.
 /// @note Parts are consumed on a successful submit (see @ref send_operation_t).
-class send_submit_operation_t : private detail::operation_builder_base_t<
-                                  detail::operation_state_t,
-                                  detail::pooled_operation_state_policy_t>
+class send_submit_operation_t
+    : private detail::operation_builder_base_t<detail::operation_state_t,
+                                               detail::pooled_operation_state_policy_t>
 {
     using base_t = detail::operation_builder_base_t<detail::operation_state_t,
                                                     detail::pooled_operation_state_policy_t>;
@@ -233,9 +228,9 @@ class send_submit_operation_t : private detail::operation_builder_base_t<
 /// @brief Accepts further parts, flags, and the synchronous publish submit.
 /// @note PUB/XPUB deliberately expose no async terminal. Their default lossy
 ///       semantics do not wait at HWM; NODROP reports synchronous backpressure.
-class publish_submit_operation_t : private detail::operation_builder_base_t<
-                                     detail::operation_state_t,
-                                     detail::pooled_operation_state_policy_t>
+class publish_submit_operation_t
+    : private detail::operation_builder_base_t<detail::operation_state_t,
+                                               detail::pooled_operation_state_policy_t>
 {
     using base_t = detail::operation_builder_base_t<detail::operation_state_t,
                                                     detail::pooled_operation_state_policy_t>;
@@ -259,9 +254,9 @@ class publish_submit_operation_t : private detail::operation_builder_base_t<
 };
 
 /// @brief Builds a PUB/XPUB publish whose only terminal is submit().
-class publish_operation_t : private detail::operation_builder_base_t<
-                              detail::operation_state_t,
-                              detail::pooled_operation_state_policy_t>
+class publish_operation_t
+    : private detail::operation_builder_base_t<detail::operation_state_t,
+                                               detail::pooled_operation_state_policy_t>
 {
     using base_t = detail::operation_builder_base_t<detail::operation_state_t,
                                                     detail::pooled_operation_state_policy_t>;
@@ -294,9 +289,9 @@ class publish_operation_t : private detail::operation_builder_base_t<
  *       message_t holds its payload again after a failed submit. A part added
  *       from an rvalue has no caller object left to restore and stays consumed.
  */
-class send_operation_t : private detail::operation_builder_base_t<
-                           detail::operation_state_t,
-                           detail::pooled_operation_state_policy_t>
+class send_operation_t
+    : private detail::operation_builder_base_t<detail::operation_state_t,
+                                               detail::pooled_operation_state_policy_t>
 {
     using base_t = detail::operation_builder_base_t<detail::operation_state_t,
                                                     detail::pooled_operation_state_policy_t>;
@@ -323,9 +318,9 @@ class send_operation_t : private detail::operation_builder_base_t<
 
 /// @brief Accepts further parts, reply timeout, and the two C++ request terminals.
 /// @note Parts are consumed on a successful submit (see @ref send_operation_t for the ownership model).
-class request_submit_operation_t : private detail::operation_builder_base_t<
-                                     detail::operation_state_t,
-                                     detail::pooled_operation_state_policy_t>
+class request_submit_operation_t
+    : private detail::operation_builder_base_t<detail::operation_state_t,
+                                               detail::pooled_operation_state_policy_t>
 {
     using base_t = detail::operation_builder_base_t<detail::operation_state_t,
                                                     detail::pooled_operation_state_policy_t>;
@@ -357,9 +352,9 @@ class request_submit_operation_t : private detail::operation_builder_base_t<
 };
 
 /// @brief Builds a request: add the request parts, then start and await a reply.
-class request_operation_t : private detail::operation_builder_base_t<
-                              detail::operation_state_t,
-                              detail::pooled_operation_state_policy_t>
+class request_operation_t
+    : private detail::operation_builder_base_t<detail::operation_state_t,
+                                               detail::pooled_operation_state_policy_t>
 {
     using base_t = detail::operation_builder_base_t<detail::operation_state_t,
                                                     detail::pooled_operation_state_policy_t>;
@@ -383,9 +378,9 @@ class request_operation_t : private detail::operation_builder_base_t<
 
 /// @brief Accepts further parts and the synchronous terminal of a reply builder.
 /// @note Parts are consumed on a successful submit (see @ref send_operation_t for the ownership model).
-class reply_submit_operation_t : private detail::operation_builder_base_t<
-                                   detail::operation_state_t,
-                                   detail::pooled_operation_state_policy_t>
+class reply_submit_operation_t
+    : private detail::operation_builder_base_t<detail::operation_state_t,
+                                               detail::pooled_operation_state_policy_t>
 {
     using base_t = detail::operation_builder_base_t<detail::operation_state_t,
                                                     detail::pooled_operation_state_policy_t>;
@@ -407,9 +402,9 @@ class reply_submit_operation_t : private detail::operation_builder_base_t<
 };
 
 /// @brief Builds a reply to a received request: add the reply parts, then submit().
-class reply_operation_t : private detail::operation_builder_base_t<
-                            detail::operation_state_t,
-                            detail::pooled_operation_state_policy_t>
+class reply_operation_t
+    : private detail::operation_builder_base_t<detail::operation_state_t,
+                                               detail::pooled_operation_state_policy_t>
 {
     using base_t = detail::operation_builder_base_t<detail::operation_state_t,
                                                     detail::pooled_operation_state_policy_t>;

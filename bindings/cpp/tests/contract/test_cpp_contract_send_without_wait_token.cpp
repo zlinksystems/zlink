@@ -28,9 +28,11 @@ struct send_fixture_t
 
 send_fixture_t *active = nullptr;
 
-zlink_submit_result_t submit_send (
-  zlink_msg_t *parts_, size_t part_count_, zlink_send_flags_t flags_,
-  void *context_, zlink_completion_id_t *id_)
+zlink_submit_result_t submit_send (zlink_msg_t *parts_,
+                                   size_t part_count_,
+                                   zlink_send_flags_t flags_,
+                                   void *context_,
+                                   zlink_completion_id_t *id_)
 {
     auto &fixture = *active;
     assert (flags_ == ZLINK_SEND_FLAGS_DONTWAIT && context_ && id_);
@@ -38,8 +40,7 @@ zlink_submit_result_t submit_send (
     for (size_t i = 0; i < part_count_; ++i) {
         const auto &expected = fixture.expected_parts[i];
         assert (zlink_msg_size (&parts_[i]) == expected.size ());
-        assert (std::memcmp (zlink_msg_data (&parts_[i]), expected.data (),
-                             expected.size ()) == 0);
+        assert (std::memcmp (zlink_msg_data (&parts_[i]), expected.data (), expected.size ()) == 0);
         assert (zlink_msg_close (&parts_[i]) == ZLINK_CONFIG_OK);
         assert (zlink_msg_init (&parts_[i]) == ZLINK_CONFIG_OK);
     }
@@ -60,8 +61,7 @@ zlink_submit_result_t submit_send (
     return ZLINK_SUBMIT_BACKPRESSURED;
 }
 
-template <typename SendFn>
-bool expect_tokenless_backpressure (const char *path_, SendFn send_)
+template <typename SendFn> bool expect_tokenless_backpressure (const char *path_, SendFn send_)
 {
     try {
         send_ ();
@@ -70,8 +70,7 @@ bool expect_tokenless_backpressure (const char *path_, SendFn send_)
         if (error.result () == zlink::submit_result_t::backpressured
             && error.internal_errno () == EAGAIN)
             return true;
-        std::fprintf (stderr, "%s: expected BACKPRESSURED/EAGAIN, got %s\n",
-                      path_, error.what ());
+        std::fprintf (stderr, "%s: expected BACKPRESSURED/EAGAIN, got %s\n", path_, error.what ());
         return false;
     }
     std::fprintf (stderr, "%s: expected a submit error\n", path_);
@@ -79,9 +78,11 @@ bool expect_tokenless_backpressure (const char *path_, SendFn send_)
 }
 
 template <typename Socket, typename SubmitFn, size_t N>
-bool test_tokenless_backpressure (Socket &socket_, SubmitFn submit_,
-                                 const std::array<std::string, N> &payloads_,
-                                 const char *initial_path_, const char *retry_path_)
+bool test_tokenless_backpressure (Socket &socket_,
+                                  SubmitFn submit_,
+                                  const std::array<std::string, N> &payloads_,
+                                  const char *initial_path_,
+                                  const char *retry_path_)
 {
     const auto owner = zlink::detail::runtime_state (socket_)->completion;
     send_fixture_t fixture{payloads_};
@@ -94,9 +95,8 @@ bool test_tokenless_backpressure (Socket &socket_, SubmitFn submit_,
         parts[i] = zlink::message_t::from (payloads_[i]);
         data[i] = parts[i].data ();
     }
-    const bool initial = expect_tokenless_backpressure (initial_path_, [&] {
-        (void) std::apply (submit_, parts);
-    });
+    const bool initial =
+      expect_tokenless_backpressure (initial_path_, [&] { (void) std::apply (submit_, parts); });
     assert (fixture.attempts == 1);
     for (size_t i = 0; i < N; ++i) {
         assert (parts[i].valid ());
@@ -114,9 +114,8 @@ bool test_tokenless_backpressure (Socket &socket_, SubmitFn submit_,
     fixture.accept = false;
     for (size_t i = 0; i < N; ++i)
         parts[i] = zlink::message_t::from (payloads_[i]);
-    const bool moved = expect_tokenless_backpressure (initial_path_, [&] {
-        (void) std::apply (submit_, std::move (parts));
-    });
+    const bool moved = expect_tokenless_backpressure (
+      initial_path_, [&] { (void) std::apply (submit_, std::move (parts)); });
     assert (fixture.attempts == 3);
     for (const auto &part : parts)
         assert (!part.valid ());
@@ -131,9 +130,8 @@ bool test_tokenless_backpressure (Socket &socket_, SubmitFn submit_,
     assert (!admitted.await_ready ());
     assert (owner->drain () == 1);
     assert (fixture.attempts == 2 && admitted.await_ready ());
-    const bool retry = expect_tokenless_backpressure (retry_path_, [&] {
-        admitted.await_resume ();
-    });
+    const bool retry =
+      expect_tokenless_backpressure (retry_path_, [&] { admitted.await_resume (); });
 
     owner->shutdown ();
     active = nullptr;
@@ -141,22 +139,29 @@ bool test_tokenless_backpressure (Socket &socket_, SubmitFn submit_,
 }
 } // namespace
 
-extern "C" zlink_submit_result_t __wrap_zlink_send (
-  void *, zlink_msg_t *parts_, size_t part_count_, zlink_send_flags_t flags_,
-  void *context_, zlink_completion_id_t *id_)
+extern "C" zlink_submit_result_t __wrap_zlink_send (void *,
+                                                    zlink_msg_t *parts_,
+                                                    size_t part_count_,
+                                                    zlink_send_flags_t flags_,
+                                                    void *context_,
+                                                    zlink_completion_id_t *id_)
 {
     return submit_send (parts_, part_count_, flags_, context_, id_);
 }
 
-extern "C" zlink_submit_result_t __wrap_zlink_send_rid (
-  void *, const zlink_routing_id_t *, zlink_msg_t *parts_, size_t part_count_,
-  zlink_send_flags_t flags_, void *context_, zlink_completion_id_t *id_)
+extern "C" zlink_submit_result_t __wrap_zlink_send_rid (void *,
+                                                        const zlink_routing_id_t *,
+                                                        zlink_msg_t *parts_,
+                                                        size_t part_count_,
+                                                        zlink_send_flags_t flags_,
+                                                        void *context_,
+                                                        zlink_completion_id_t *id_)
 {
     return submit_send (parts_, part_count_, flags_, context_, id_);
 }
 
-extern "C" zlink_recv_result_t __wrap_zlink_completion_recv (
-  void *, zlink_completion_t *completion_, zlink_recv_flags_t flags_)
+extern "C" zlink_recv_result_t
+__wrap_zlink_completion_recv (void *, zlink_completion_t *completion_, zlink_recv_flags_t flags_)
 {
     assert (flags_ == ZLINK_RECV_FLAGS_DONTWAIT);
     if (active && active->writable.completion_id != 0) {
@@ -210,7 +215,8 @@ int main ()
     zlink::context_t context;
     zlink::pair_socket_t pair (context);
     const bool raw = test_tokenless_backpressure (
-      pair, [&] (auto &&part_) {
+      pair,
+      [&] (auto &&part_) {
           return pair.send ().message (std::forward<decltype (part_)> (part_)).async ();
       },
       std::to_array<std::string> ({"single-part payload backed by native storage"}),
@@ -219,13 +225,15 @@ int main ()
     zlink::router_socket_t router (context);
     const auto target = zlink::routing_id_t::from ("target");
     const bool routed = test_tokenless_backpressure (
-      router, [&] (auto &&first_, auto &&second_) {
+      router,
+      [&] (auto &&first_, auto &&second_) {
           return router.send (target)
             .message (std::forward<decltype (first_)> (first_))
-            .message (std::forward<decltype (second_)> (second_)).async ();
+            .message (std::forward<decltype (second_)> (second_))
+            .async ();
       },
       std::to_array<std::string> ({"first routed part backed by native storage",
-                                       "second routed part backed by native storage"}),
+                                   "second routed part backed by native storage"}),
       "routed SEND initial", "routed SEND retry");
     return raw && routed ? 0 : 1;
 }

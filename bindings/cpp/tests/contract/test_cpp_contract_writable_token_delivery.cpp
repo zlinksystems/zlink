@@ -198,7 +198,8 @@ void dropped_request_stages_do_not_resubmit ()
     completion_test::active = &fixture;
     {
         auto request = fixture.socket.request (zlink::routing_id_t::from ("peer"))
-                         .message (zlink::message_t::from ("abandoned")).async ();
+                         .message (zlink::message_t::from ("abandoned"))
+                         .async ();
         assert (request.result == ZLINK_SUBMIT_BACKPRESSURED);
     }
     fixture.writable (0, "peer");

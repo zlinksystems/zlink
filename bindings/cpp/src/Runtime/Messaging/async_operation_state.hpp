@@ -28,8 +28,8 @@ class async_resume_slot_t
     void abandon (std::coroutine_handle<> continuation_) noexcept
     {
         void *expected = continuation_.address ();
-        (void) _continuation.compare_exchange_strong (
-          expected, nullptr, std::memory_order_acq_rel, std::memory_order_acquire);
+        (void) _continuation.compare_exchange_strong (expected, nullptr, std::memory_order_acq_rel,
+                                                      std::memory_order_acquire);
     }
 
     void resume () noexcept
@@ -66,8 +66,7 @@ class immediate_send_result_t final : public async_result_state_t<void>
   public:
     bool ready () const noexcept override { return true; }
 
-    bool suspend (std::coroutine_handle<>,
-                  async_continuation_scheduler_t) override
+    bool suspend (std::coroutine_handle<>, async_continuation_scheduler_t) override
     {
         // Already terminal: the awaiter must resume without suspending.
         return false;
@@ -80,14 +79,10 @@ class immediate_send_result_t final : public async_result_state_t<void>
 
 // A single consumer publishes the scheduler before installing its slot.
 // Completion either observes that slot or makes suspend return false.
-template <typename T>
-class async_operation_state_t final : public async_result_state_t<T>
+template <typename T> class async_operation_state_t final : public async_result_state_t<T>
 {
   public:
-    void bind_lifetime (const std::shared_ptr<void> &lifetime_) noexcept
-    {
-        _lifetime = lifetime_;
-    }
+    void bind_lifetime (const std::shared_ptr<void> &lifetime_) noexcept { _lifetime = lifetime_; }
 
     void set_detach_handler (std::function<void ()> handler_)
     {
@@ -173,7 +168,14 @@ class async_operation_state_t final : public async_result_state_t<T>
         return true;
     }
 
-    enum state_t { open, binding, waiting, detached, terminal };
+    enum state_t
+    {
+        open,
+        binding,
+        waiting,
+        detached,
+        terminal
+    };
     std::atomic<state_t> _state{open};
     std::atomic_flag _claimed{};
     std::optional<std::conditional_t<std::is_void_v<T>, bool, T>> _value;

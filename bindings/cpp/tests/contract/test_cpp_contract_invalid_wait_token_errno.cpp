@@ -9,8 +9,7 @@ void assert_unregistered (completion_test::fixture_t &fixture, void *context)
     assert (!fixture.owner->find (context));
 }
 
-template <typename Submit>
-void assert_protocol_error (Submit submit)
+template <typename Submit> void assert_protocol_error (Submit submit)
 {
     try {
         submit ();
@@ -31,8 +30,7 @@ int main ()
         unsigned releases = 0;
         auto message = zlink::advanced::external_message_t::from (
           std::as_writable_bytes (std::span (payload)),
-          [] (void *, void *hint) { ++*static_cast<unsigned *> (hint); },
-          &releases);
+          [] (void *, void *hint) { ++*static_cast<unsigned *> (hint); }, &releases);
         completion_test::fixture_t fixture;
         completion_test::active = &fixture;
         const auto target = zlink::routing_id_t::from ("submit-target");

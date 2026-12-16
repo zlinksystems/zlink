@@ -20,7 +20,8 @@ class poller_item_registry_t
     {
       public:
         explicit reader_t (poller_item_registry_t &registry_) :
-            registry (registry_), first (registry._readers.fetch_add (1) == 0),
+            registry (registry_),
+            first (registry._readers.fetch_add (1) == 0),
             snapshot (registry._current.load ())
         {
         }

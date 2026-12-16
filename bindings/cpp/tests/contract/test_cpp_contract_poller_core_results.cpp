@@ -55,8 +55,8 @@ extern "C" zlink_config_result_t __wrap_zlink_poller_remove (void *poller, void 
     return rc;
 }
 
-extern "C" zlink_config_result_t __wrap_zlink_poller_add_fd (
-  void *poller, zlink_fd_t fd, void *data, short events)
+extern "C" zlink_config_result_t
+__wrap_zlink_poller_add_fd (void *poller, zlink_fd_t fd, void *data, short events)
 {
     ++native_adds;
     if (before_add)
@@ -91,8 +91,8 @@ extern "C" int __wrap_zlink_poller_size (void *poller, zlink_config_result_t *er
 
 extern "C" void *__real_zlink_ctx_new ();
 
-extern "C" zlink_recv_result_t __real_zlink_completion_recv (
-  void *, zlink_completion_t *, zlink_recv_flags_t);
+extern "C" zlink_recv_result_t
+__real_zlink_completion_recv (void *, zlink_completion_t *, zlink_recv_flags_t);
 
 extern "C" zlink_config_result_t __real_zlink_socket_connection_attempts_snapshot (
   void *, zlink_connection_attempt_t *, size_t, size_t *, char *, size_t, size_t *);
@@ -164,8 +164,8 @@ void test_close_before_native_call (bool waiting)
             poller.close ();
         }
         catch (const zlink::close_error_t &failure) {
-            std::fprintf (stderr, "close errno=%d native destroys=%d\n",
-                          failure.internal_errno (), destroys.load () - before);
+            std::fprintf (stderr, "close errno=%d native destroys=%d\n", failure.internal_errno (),
+                          destroys.load () - before);
             CHECK (false);
         }
         returned = true;
@@ -175,8 +175,8 @@ void test_close_before_native_call (bool waiting)
     if (waiting)
         probed.wait ();
     CHECK (!returned && destroys == before);
-    CHECK (has_config_result ([&] { (void) poller.size (); },
-                              zlink::config_result_t::invalid_handle));
+    CHECK (
+      has_config_result ([&] { (void) poller.size (); }, zlink::config_result_t::invalid_handle));
     proceed.count_down ();
     first.join ();
     if (second.joinable ())
@@ -188,11 +188,12 @@ void test_close_before_native_call (bool waiting)
     CHECK (destroys == before + 1 && !poller.valid ());
     const int adds = native_adds, waits = native_waits, sizes = native_sizes;
     zlink::poll_event_t event;
-    CHECK (has_config_result ([&] { (void) poller.size (); },
-                              zlink::config_result_t::invalid_handle));
+    CHECK (
+      has_config_result ([&] { (void) poller.size (); }, zlink::config_result_t::invalid_handle));
     CHECK (has_config_result ([&] { add (0); }, zlink::config_result_t::invalid_handle));
-    CHECK (has_config_result ([&] { (void) poller.wait (&event, 1, std::chrono::milliseconds (0)); },
-                              zlink::config_result_t::invalid_handle));
+    CHECK (
+      has_config_result ([&] { (void) poller.wait (&event, 1, std::chrono::milliseconds (0)); },
+                         zlink::config_result_t::invalid_handle));
     CHECK (native_adds == adds && native_waits == waits && native_sizes == sizes);
     std::printf ("pre-entry %s: destroys=1 calls after destroy=0\n", waiting ? "wait" : "two adds");
     close (fd[0]);
@@ -240,8 +241,8 @@ void test_claim_on_registry_retry (bool modify)
         poller.modify (socket, completion);
     else
         poller.add (socket, completion, 1);
-    std::printf ("%s copies=%d transfers=%d releases=%d\n", modify ? "modify" : "add",
-                 copies, transfers, releases);
+    std::printf ("%s copies=%d transfers=%d releases=%d\n", modify ? "modify" : "add", copies,
+                 transfers, releases);
     CHECK (copies == 3 && poller.size () == 2);
     CHECK (transfers == 1 && releases == 0);
     CHECK (has_config_result ([&] { other.add (socket, completion, 3); },
@@ -263,14 +264,14 @@ void test_replaced_registration ()
     zlink::context_t context;
     zlink::dealer_socket_t socket (context);
     zlink::poller_t poller;
-    const auto flags = zlink::poll_event_flag_t::pollconnect
-                       | zlink::poll_event_flag_t::pollcompletion;
+    const auto flags =
+      zlink::poll_event_flag_t::pollconnect | zlink::poll_event_flag_t::pollcompletion;
     poller.add (socket, flags, 1);
     after_remove = [&] { poller.add (socket, flags, 2); };
     CHECK (poller.remove (socket));
     after_remove = {};
-    CHECK (has_config_result ([&] { poller.add (socket, flags, 3); },
-                              zlink::config_result_t::conflict));
+    CHECK (
+      has_config_result ([&] { poller.add (socket, flags, 3); }, zlink::config_result_t::conflict));
     socket.connect (zlink_cpp_contract::unique_inproc ("replacement"));
     zlink::poll_event_t event;
     CHECK (poller.wait (&event, 1, std::chrono::seconds (1)) == 1 && event.slot == 2);
@@ -295,7 +296,10 @@ void test_add_visibility (bool wait_first)
         before_wait = {};
     } else {
         std::latch entered (1), finish (1);
-        after_add = [&] { entered.count_down (); finish.wait (); };
+        after_add = [&] {
+            entered.count_down ();
+            finish.wait ();
+        };
         std::thread adding (add);
         entered.wait ();
         CHECK (poller.wait (&event, 1, std::chrono::milliseconds (0)) == 1);
@@ -338,8 +342,10 @@ void test_unread_completion ()
     client.connect (endpoint);
     zlink::poller_t poller;
     poller.add (client, zlink::poll_event_flag_t::pollcompletion, 5);
-    auto request = client.request ().message (zlink::message_t::from ("q"))
-                     .timeout (std::chrono::seconds (2)).async ();
+    auto request = client.request ()
+                     .message (zlink::message_t::from ("q"))
+                     .timeout (std::chrono::seconds (2))
+                     .async ();
     zlink::received_t received;
     CHECK (server.recv (received) == 0);
     auto response = zlink::message_t::from ("r");
@@ -393,9 +399,8 @@ void test_concurrent_registration_and_close ()
     paused_fd = a[0];
     std::thread first ([&] { poller.add_fd (a[0], zlink::poll_event_flag_t::pollin, 1); });
     added.wait ();
-    auto second = std::async (std::launch::async, [&] {
-        poller.add_fd (b[0], zlink::poll_event_flag_t::pollin, 2);
-    });
+    auto second = std::async (std::launch::async,
+                              [&] { poller.add_fd (b[0], zlink::poll_event_flag_t::pollin, 2); });
     CHECK (second.wait_for (std::chrono::seconds (2)) == std::future_status::ready);
     second.get ();
     publish.count_down ();
@@ -410,11 +415,11 @@ void test_concurrent_registration_and_close ()
 
     zlink::context_t context;
     zlink::dealer_socket_t socket (context);
-    poller.add (socket, zlink::poll_event_flag_t::pollconnect
-                         | zlink::poll_event_flag_t::pollcompletion, 4);
+    poller.add (
+      socket, zlink::poll_event_flag_t::pollconnect | zlink::poll_event_flag_t::pollcompletion, 4);
     zlink::dealer_socket_t other (context);
-    poller.add (other, zlink::poll_event_flag_t::pollconnect
-                        | zlink::poll_event_flag_t::pollcompletion, 8);
+    poller.add (
+      other, zlink::poll_event_flag_t::pollconnect | zlink::poll_event_flag_t::pollcompletion, 8);
     socket.connect (zlink_cpp_contract::unique_inproc ("conversion"));
     other.connect (zlink_cpp_contract::unique_inproc ("other-conversion"));
     pause_wait = true;
@@ -568,10 +573,15 @@ void expect_protocol_violation (zlink::socket_t &socket_, snapshot_reply_t reply
 {
     replies_for (reply_);
     bool rejected = false;
-    try { (void) socket_.connection_attempts_snapshot (); }
-    catch (const zlink::config_error_t &) { CHECK (false); }
+    try {
+        (void) socket_.connection_attempts_snapshot ();
+    }
+    catch (const zlink::config_error_t &) {
+        CHECK (false);
+    }
     catch (const std::runtime_error &error_) {
-        rejected = std::strstr (error_.what (), "connection snapshot protocol violation") != nullptr;
+        rejected =
+          std::strstr (error_.what (), "connection snapshot protocol violation") != nullptr;
     }
     CHECK (rejected);
     CHECK (snapshot_call == 2);
@@ -599,9 +609,12 @@ void test_context_requires_snapshot_capability ()
                     zlink::context_t context;
                 }
             }
-            catch (const zlink::config_error_t &) { CHECK (false); }
+            catch (const zlink::config_error_t &) {
+                CHECK (false);
+            }
             catch (const std::runtime_error &error_) {
-                violation = std::strstr (error_.what (), "connection snapshot protocol violation") != nullptr;
+                violation =
+                  std::strstr (error_.what (), "connection snapshot protocol violation") != nullptr;
             }
             CHECK (violation && snapshot_call == 1);
             CHECK (context_creations == before);
@@ -609,7 +622,8 @@ void test_context_requires_snapshot_capability ()
             ++rejected;
         }
     }
-    std::printf ("context capability: unexpected_native_results_rejected=%zu before_ctx_new=1\n", rejected);
+    std::printf ("context capability: unexpected_native_results_rejected=%zu before_ctx_new=1\n",
+                 rejected);
 }
 
 void test_snapshot_projection ()
@@ -662,26 +676,43 @@ void test_snapshot_projection ()
     for (int field = 0; field < 3; ++field)
         for (uint32_t value : {uint32_t{10}, uint32_t{1} << 31, UINT32_MAX}) {
             auto bad = valid_snapshot_reply ();
-            if (field == 0) bad.row.state = value;
-            if (field == 1) bad.row.last_failure.kind = value;
-            if (field == 2) bad.row.last_failure.stage = value;
+            if (field == 0)
+                bad.row.state = value;
+            if (field == 1)
+                bad.row.last_failure.kind = value;
+            if (field == 2)
+                bad.row.last_failure.stage = value;
             expect_protocol_violation (socket, bad);
             ++rejected;
         }
-    auto bad_state = valid_snapshot_reply (); bad_state.row.state = 3;
-    expect_protocol_violation (socket, bad_state); ++rejected;
-    auto bad_stage = valid_snapshot_reply (); bad_stage.row.last_failure.stage = 7;
-    expect_protocol_violation (socket, bad_stage); ++rejected;
+    auto bad_state = valid_snapshot_reply ();
+    bad_state.row.state = 3;
+    expect_protocol_violation (socket, bad_state);
+    ++rejected;
+    auto bad_stage = valid_snapshot_reply ();
+    bad_stage.row.last_failure.stage = 7;
+    expect_protocol_violation (socket, bad_stage);
+    ++rejected;
     for (int fault = 0; fault < 8; ++fault) {
         auto bad = valid_snapshot_reply ();
-        if (fault == 0) bad.row.intent_id = 0;
-        if (fault == 1) bad.row.revision = 0;
-        if (fault == 2) bad.row.endpoint_offset = SIZE_MAX;
-        if (fault == 3) bad.row.endpoint_length = SIZE_MAX;
-        if (fault == 4) bad.row.endpoint_offset = bad.bytes;
-        if (fault == 5) bad.row.endpoint_length = bad.bytes;
-        if (fault == 6) bad.terminate = false;
-        if (fault == 7) { bad.row.endpoint_offset = 2; bad.row.endpoint_length = 2; }
+        if (fault == 0)
+            bad.row.intent_id = 0;
+        if (fault == 1)
+            bad.row.revision = 0;
+        if (fault == 2)
+            bad.row.endpoint_offset = SIZE_MAX;
+        if (fault == 3)
+            bad.row.endpoint_length = SIZE_MAX;
+        if (fault == 4)
+            bad.row.endpoint_offset = bad.bytes;
+        if (fault == 5)
+            bad.row.endpoint_length = bad.bytes;
+        if (fault == 6)
+            bad.terminate = false;
+        if (fault == 7) {
+            bad.row.endpoint_offset = 2;
+            bad.row.endpoint_length = 2;
+        }
         expect_protocol_violation (socket, bad);
         ++rejected;
     }
@@ -690,27 +721,42 @@ void test_snapshot_projection ()
         auto size = valid_snapshot_reply ();
         size.result = ZLINK_CONFIG_BUFFER_TOO_SMALL;
         auto bad = valid_snapshot_reply ();
-        if (rows) ++bad.count; else ++bad.bytes;
-        snapshot_replies = {size, bad}; snapshot_call = 0; inject_snapshot = true;
+        if (rows)
+            ++bad.count;
+        else
+            ++bad.bytes;
+        snapshot_replies = {size, bad};
+        snapshot_call = 0;
+        inject_snapshot = true;
         bool rejected_count = false;
-        try { (void) socket.connection_attempts_snapshot (); }
-        catch (const std::runtime_error &) { rejected_count = true; }
-        CHECK (rejected_count); ++rejected;
+        try {
+            (void) socket.connection_attempts_snapshot ();
+        }
+        catch (const std::runtime_error &) {
+            rejected_count = true;
+        }
+        CHECK (rejected_count);
+        ++rejected;
     }
     snapshot_replies = {valid_snapshot_reply ()};
     snapshot_replies[0].result = ZLINK_CONFIG_BUSY;
-    snapshot_call = 0; inject_snapshot = true;
+    snapshot_call = 0;
+    inject_snapshot = true;
     bool query_error = false;
-    try { (void) socket.connection_attempts_snapshot (); }
+    try {
+        (void) socket.connection_attempts_snapshot ();
+    }
     catch (const zlink::config_error_t &error_) {
-        query_error = error_.result () == zlink::config_result_t::busy
-                      && error_.internal_errno () == EBUSY;
+        query_error =
+          error_.result () == zlink::config_result_t::busy && error_.internal_errno () == EBUSY;
     }
     CHECK (query_error && snapshot_call == 1);
     inject_snapshot = false;
     socket.close ();
     CHECK (owned[0].endpoint == reply.endpoint);
-    std::printf ("snapshot projection: legal=%zu malformed_rejected=%zu query_errors=1 owned_utf8=1\n", accepted, rejected);
+    std::printf (
+      "snapshot projection: legal=%zu malformed_rejected=%zu query_errors=1 owned_utf8=1\n",
+      accepted, rejected);
 }
 
 void test_snapshot_capacity_growth ()
@@ -719,18 +765,28 @@ void test_snapshot_capacity_growth ()
     zlink::dealer_socket_t socket (context);
     auto deficit = valid_snapshot_reply ();
     deficit.result = ZLINK_CONFIG_BUFFER_TOO_SMALL;
-    deficit.count = 1; deficit.bytes = 0;
-    auto arena = deficit; arena.bytes = 4;
-    auto rows = arena; rows.count = 2;
-    auto both = rows; both.count = 3; both.bytes = 12;
-    auto final = valid_snapshot_reply (); final.count = 3; final.bytes = 12;
+    deficit.count = 1;
+    deficit.bytes = 0;
+    auto arena = deficit;
+    arena.bytes = 4;
+    auto rows = arena;
+    rows.count = 2;
+    auto both = rows;
+    both.count = 3;
+    both.bytes = 12;
+    auto final = valid_snapshot_reply ();
+    final.count = 3;
+    final.bytes = 12;
     final.endpoint = std::string ("abc\0def\0ghi", 11);
     for (size_t i = 0; i < 3; ++i) {
-        auto row = final.row; row.endpoint_offset = i * 4; row.intent_id = i + 1;
+        auto row = final.row;
+        row.endpoint_offset = i * 4;
+        row.intent_id = i + 1;
         final.rows.push_back (row);
     }
     snapshot_replies = {deficit, arena, rows, both, final};
-    snapshot_call = 0; inject_snapshot = true;
+    snapshot_call = 0;
+    inject_snapshot = true;
     const auto result = socket.connection_attempts_snapshot ();
     CHECK (result.size () == 3);
     CHECK (result[0].endpoint == "abc" && result[0].intent_id == 1);
@@ -738,16 +794,17 @@ void test_snapshot_capacity_growth ()
     CHECK (result[2].endpoint == "ghi" && result[2].intent_id == 3);
     CHECK (snapshot_call == 5);
     inject_snapshot = false;
-    std::puts ("snapshot growth: row_only=1 arena_only=1 alternating=1 both_deficient=1 full_success=1");
+    std::puts (
+      "snapshot growth: row_only=1 arena_only=1 alternating=1 both_deficient=1 full_success=1");
 }
 
 void test_snapshot_stream_upcast ()
 {
     zlink::context_t context;
     zlink::stream_socket_t stream (context);
-    CHECK (has_config_result ([&] {
-        (void) static_cast<zlink::socket_t &> (stream).connection_attempts_snapshot ();
-    }, zlink::config_result_t::not_supported));
+    CHECK (has_config_result (
+      [&] { (void) static_cast<zlink::socket_t &> (stream).connection_attempts_snapshot (); },
+      zlink::config_result_t::not_supported));
     std::puts ("snapshot STREAM upcast: native_not_supported=1");
 }
 
@@ -778,7 +835,7 @@ void test_pollconnect_existing_event_paths ()
     CHECK (zlink::poll (&item, 1, std::chrono::milliseconds (0)) == 1);
     CHECK (static_cast<short> (item.revents) == ZLINK_POLLCONNECT);
     poller.modify (socket, zlink::poll_event_flag_t::pollconnect
-                           | zlink::poll_event_flag_t::pollcompletion);
+                             | zlink::poll_event_flag_t::pollcompletion);
     inject_readiness_bits = true;
     CHECK (poller.wait (&event, 1, std::chrono::milliseconds (0)) == 1);
     inject_readiness_bits = false;
@@ -788,7 +845,8 @@ void test_pollconnect_existing_event_paths ()
     CHECK (socket.connection_attempts_snapshot ().size () == 2);
     CHECK (poller.wait (&event, 1, std::chrono::milliseconds (0)) == 0);
     poller.close ();
-    std::puts ("pollconnect: poller=1 one_shot=1 deficit_keeps_ready=1 racing_change=1 independent_bits=3 empty_completion_drains=1");
+    std::puts ("pollconnect: poller=1 one_shot=1 deficit_keeps_ready=1 racing_change=1 "
+               "independent_bits=3 empty_completion_drains=1");
 }
 
 } // namespace
@@ -825,8 +883,9 @@ extern "C" void *__wrap_zlink_ctx_new ()
     return __real_zlink_ctx_new ();
 }
 
-extern "C" zlink_recv_result_t __wrap_zlink_completion_recv (
-  void *socket_, zlink_completion_t *completion_, zlink_recv_flags_t flags_)
+extern "C" zlink_recv_result_t __wrap_zlink_completion_recv (void *socket_,
+                                                             zlink_completion_t *completion_,
+                                                             zlink_recv_flags_t flags_)
 {
     // Pause in event conversion, after the native wait call has returned.
     if (pause_wait.exchange (false)) {
@@ -846,23 +905,28 @@ extern "C" zlink_recv_result_t __wrap_zlink_completion_recv (
     return rc;
 }
 
-extern "C" zlink_config_result_t __wrap_zlink_socket_connection_attempts_snapshot (
-  void *socket_, zlink_connection_attempt_t *rows_, size_t capacity_, size_t *count_,
-  char *arena_, size_t arena_capacity_, size_t *bytes_)
+extern "C" zlink_config_result_t
+__wrap_zlink_socket_connection_attempts_snapshot (void *socket_,
+                                                  zlink_connection_attempt_t *rows_,
+                                                  size_t capacity_,
+                                                  size_t *count_,
+                                                  char *arena_,
+                                                  size_t arena_capacity_,
+                                                  size_t *bytes_)
 {
     if (!inject_snapshot) {
         short readiness_before = 0;
         if (observed_socket) {
-            auto item = zlink::poll_item_t::from_socket (
-              *observed_socket, zlink::poll_event_flag_t::pollconnect);
+            auto item = zlink::poll_item_t::from_socket (*observed_socket,
+                                                         zlink::poll_event_flag_t::pollconnect);
             CHECK (zlink::poll (&item, 1, std::chrono::milliseconds (0)) >= 0);
             readiness_before = static_cast<short> (item.revents);
         }
         const auto rc = __real_zlink_socket_connection_attempts_snapshot (
           socket_, rows_, capacity_, count_, arena_, arena_capacity_, bytes_);
         if (observed_socket && rc == ZLINK_CONFIG_BUFFER_TOO_SMALL) {
-            auto item = zlink::poll_item_t::from_socket (
-              *observed_socket, zlink::poll_event_flag_t::pollconnect);
+            auto item = zlink::poll_item_t::from_socket (*observed_socket,
+                                                         zlink::poll_event_flag_t::pollconnect);
             CHECK (zlink::poll (&item, 1, std::chrono::milliseconds (0)) >= 0);
             CHECK (static_cast<short> (item.revents) == readiness_before);
             ++real_deficits;
@@ -934,8 +998,7 @@ int main (int argc_, char **argv_)
     }
     if (argc_ == 1 || std::strcmp (argv_[1], "duplicate") == 0)
         test_duplicate_source_uses_core_conflict ();
-    if (argc_ == 1 || std::strcmp (argv_[1], "concurrency") == 0)
-    {
+    if (argc_ == 1 || std::strcmp (argv_[1], "concurrency") == 0) {
         test_concurrent_registration_and_close ();
         test_active_wait_uses_core_busy ();
     }

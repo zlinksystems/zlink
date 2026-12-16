@@ -14,7 +14,10 @@
 namespace zlink
 {
 
-namespace detail { class completion_owner_t; }
+namespace detail
+{
+class completion_owner_t;
+}
 
 struct poller_item_t
 {

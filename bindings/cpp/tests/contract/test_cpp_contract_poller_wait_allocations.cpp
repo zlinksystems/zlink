@@ -39,8 +39,8 @@ int main ()
         return 1;
     poller.add_fd (replacement[0], zlink::poll_event_flag_t::pollin, 77);
     if (write (replacement[1], &ready, 1) != 1
-        || poller.wait (&event, 1, std::chrono::milliseconds (0)) != 1
-        || event.slot != 77 || event.fd != replacement[0])
+        || poller.wait (&event, 1, std::chrono::milliseconds (0)) != 1 || event.slot != 77
+        || event.fd != replacement[0])
         return 1;
     poller.remove_fd (replacement[0]);
     close (replacement[0]);

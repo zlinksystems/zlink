@@ -24,14 +24,19 @@ class socket_handle_t;
 class completion_entry_t
 {
   public:
-    enum class capture_result_t { pending, terminal, retry };
+    enum class capture_result_t
+    {
+        pending,
+        terminal,
+        retry
+    };
 
-    explicit completion_entry_t (
-      async_operation_state_t<std::vector<message_t>> *reply_,
-      async_operation_state_t<void> *admitted_ = nullptr,
-      std::unique_ptr<operation_state_t> operation_ = {});
+    explicit completion_entry_t (async_operation_state_t<std::vector<message_t>> *reply_,
+                                 async_operation_state_t<void> *admitted_ = nullptr,
+                                 std::unique_ptr<operation_state_t> operation_ = {});
     completion_entry_t (async_operation_state_t<void> *admitted_,
-                        std::unique_ptr<operation_state_t> operation_, void *context_,
+                        std::unique_ptr<operation_state_t> operation_,
+                        void *context_,
                         uint64_t wait_token_);
     ~completion_entry_t ();
 
@@ -72,7 +77,12 @@ class completion_entry_t
     uint64_t _completion_id = 0;
     std::vector<message_t> _reply_parts;
     std::exception_ptr _failure;
-    enum result_t { pending, sleeping, complete };
+    enum result_t
+    {
+        pending,
+        sleeping,
+        complete
+    };
     std::atomic<result_t> _result{pending};
 };
 

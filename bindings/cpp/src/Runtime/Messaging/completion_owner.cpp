@@ -92,18 +92,23 @@ bool is_lifecycle_errno (int err_) noexcept
 
 } // namespace
 
-completion_entry_t::completion_entry_t (
-  async_operation_state_t<std::vector<message_t>> *reply_,
-  async_operation_state_t<void> *admitted_, std::unique_ptr<operation_state_t> operation_) :
+completion_entry_t::completion_entry_t (async_operation_state_t<std::vector<message_t>> *reply_,
+                                        async_operation_state_t<void> *admitted_,
+                                        std::unique_ptr<operation_state_t> operation_) :
     _send (false), _reply (reply_), _admitted (admitted_), _operation (std::move (operation_))
 {
 }
 
 completion_entry_t::completion_entry_t (async_operation_state_t<void> *admitted_,
                                         std::unique_ptr<operation_state_t> operation_,
-                                        void *context_, uint64_t wait_token_) :
-    _send (true), _context (context_), _reply (nullptr), _admitted (admitted_),
-    _operation (std::move (operation_)), _completion_id (wait_token_)
+                                        void *context_,
+                                        uint64_t wait_token_) :
+    _send (true),
+    _context (context_),
+    _reply (nullptr),
+    _admitted (admitted_),
+    _operation (std::move (operation_)),
+    _completion_id (wait_token_)
 {
 }
 
@@ -172,7 +177,7 @@ void completion_entry_t::stop (int reason_) noexcept
         fail (std::make_exception_ptr (submit_error_t (send_terminal_result (reason_), reason_)));
     } else {
         const auto result = is_lifecycle_errno (reason_) ? request_result_t::terminated
-                                                        : request_result_t::internal_error;
+                                                         : request_result_t::internal_error;
         fail (std::make_exception_ptr (request_error_t (result, reason_)));
     }
 }
@@ -221,7 +226,8 @@ completion_entry_t::capture (zlink_completion_t &completion_) noexcept
         const auto error = completion_.send_terminal_errno;
         guard.close ();
         if (kind != ZLINK_COMPLETION_WRITABLE)
-            fail (std::make_exception_ptr (submit_error_t (submit_result_t::internal_error, EPROTO)));
+            fail (
+              std::make_exception_ptr (submit_error_t (submit_result_t::internal_error, EPROTO)));
         else if (result != ZLINK_SEND_ADMITTED || error)
             fail (std::make_exception_ptr (send_completion_error (result, error)));
         else if (!release_attempt ())
@@ -308,7 +314,12 @@ struct completion_owner_t::slot_t
     slot_t *next = nullptr;
     void *key = nullptr;
     std::shared_ptr<completion_entry_t> entry;
-    enum phase_t { submitting, joining, published };
+    enum phase_t
+    {
+        submitting,
+        joining,
+        published
+    };
     std::atomic<phase_t> _phase{submitting};
 
     bool pin () noexcept
@@ -594,7 +605,8 @@ void completion_owner_t::transfer_to_public (const void *poller_owner_)
     if (_shutdown.load ())
         throw config_error_t (config_result_t::invalid_state, ESHUTDOWN);
     const void *expected = nullptr;
-    if (!_public_owner.compare_exchange_strong (expected, poller_owner_) && expected != poller_owner_)
+    if (!_public_owner.compare_exchange_strong (expected, poller_owner_)
+        && expected != poller_owner_)
         throw config_error_t (config_result_t::invalid_state, EBUSY);
 }
 
