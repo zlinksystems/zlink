@@ -31,10 +31,10 @@ hot path를 전송 1건 기준 단계로 나눈 아이템 목록이다. ID는 §
 ### 즉시 성공 send (DONTWAIT → OK, completion_id 0)
 | ID | 아이템 | 근거·효과 |
 |---|---|---|
-| S1 | OK send에 completion entry·Promise/Future·waiter map을 만들지 않는다(토큰 반환 뒤에만) | Node: 성공마다 entry·Promise·map 2회 등록 → DEALER_ROUTER 28k, 제거 후 145k |
+| S1 | OK send마다 completion entry·Promise/Future·waiter map을 새로 할당하지 않는다 — 정상 상태 힙 할당 0. 조기 record 합류를 위해 submit 전에 재사용 등록 슬롯을 잡는 것은 할당이 없을 때만 허용(C++ `test_cpp_contract_send_without_wait_token`, #25) | Node: 성공마다 entry·Promise·map 2회 등록 → DEALER_ROUTER 28k, 제거 후 145k |
 | S2 | OK send마다 native poller·goroutine·thread를 만들지 않는다 | Go 81.5k→190k; Rust send마다 poller 생성/파괴 제거 |
 | S3 | payload를 바이트로 복사·보관하지 않는다. 재전송 snapshot은 거절 시점에만, `zlink_msg_copy`(refcount 공유) | C multi helper 전송당 2회 복사 제거; Python 7.9k→20k; .NET snapshot을 거절 시점으로 |
-| S4 | socket 배타 락을 submit 전체에 걸지 않는다(shared submit / exclusive close) | Rust: submit gate Mutex→RwLock |
+| S4 | submit·completion 경로에 상호 배제 잠금(RwLock 포함)을 두지 않는다 — 상태 주인 하나 + 원자 상태([binding 스펙 hot path 규칙](../../bindings/doc/spec/README.ko.md), async-execution-model §4) | Rust: submit gate Mutex→RwLock(옛 단계) → 잠금 제거(#25, 2026-12-17) |
 | S5 | 2-part staging은 heap 대신 inline/stack/scratch | C++ inline, .NET stack+ArrayPool, Java scratch 재사용, Node inline 8-part |
 
 ### 거절된 send (BACKPRESSURED + 대기 토큰)
