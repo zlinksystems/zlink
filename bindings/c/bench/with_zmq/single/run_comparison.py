@@ -146,20 +146,7 @@ def resolve_linux_paths() -> Tuple[str, str, str]:
     ]
     build_dir = next((p for p in possible_paths if os.path.exists(p)), possible_paths[0])
 
-    linux_dist_dir = os.path.join(
-        BENCH_ZMQ_ROOT,
-        "libzmq",
-        "libzmq_dist",
-        "linux-x64",
-        "lib",
-    )
-    default_dist_dir = os.path.join(BENCH_ZMQ_ROOT, "libzmq", "libzmq_dist", "lib")
-    libzmq_lib_dir = os.path.abspath(
-        linux_dist_dir if os.path.exists(linux_dist_dir) else default_dist_dir
-    )
-    env_libzmq_dir = os.environ.get("BENCH_LIBZMQ_LIB_DIR")
-    if env_libzmq_dir:
-        libzmq_lib_dir = os.path.abspath(env_libzmq_dir)
+    libzmq_lib_dir = os.environ.get("BENCH_LIBZMQ_LIB_DIR", "")
 
     build_root = build_dir
     base = os.path.basename(build_root)
@@ -580,7 +567,7 @@ def get_env_for_lib(lib_name: str, base_env: Dict[str, str], libzmq_lib_dir: str
     else:
         if lib_name == "zlink":
             env["LD_LIBRARY_PATH"] = f"{zlink_lib_dir}:{env.get('LD_LIBRARY_PATH', '')}"
-        else:
+        elif libzmq_lib_dir:
             env["LD_LIBRARY_PATH"] = f"{libzmq_lib_dir}:{env.get('LD_LIBRARY_PATH', '')}"
     return env
 

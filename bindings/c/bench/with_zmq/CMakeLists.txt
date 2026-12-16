@@ -1,28 +1,40 @@
-# Define standard libzmq location
-if(WIN32)
-    set(STD_LIBZMQ_PLATFORM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libzmq/libzmq_dist/windows-x64")
-    if(EXISTS "${STD_LIBZMQ_PLATFORM_ROOT}")
-        set(STD_LIBZMQ_ROOT "${STD_LIBZMQ_PLATFORM_ROOT}")
-    else()
-        set(STD_LIBZMQ_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libzmq/libzmq_dist")
-    endif()
-else()
-    set(STD_LIBZMQ_PLATFORM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libzmq/libzmq_dist/linux-x64")
-    if(EXISTS "${STD_LIBZMQ_PLATFORM_ROOT}")
-        set(STD_LIBZMQ_ROOT "${STD_LIBZMQ_PLATFORM_ROOT}")
-    else()
-        set(STD_LIBZMQ_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libzmq/libzmq_dist")
-    endif()
-endif()
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
-set(STD_LIBZMQ_INCLUDE_DIR "${STD_LIBZMQ_ROOT}/include")
+if(NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY)
+    if(WIN32)
+        set(STD_LIBZMQ_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libzmq/libzmq_dist/windows-x64")
+        file(GLOB STD_LIBZMQ_LIBRARY "${STD_LIBZMQ_ROOT}/lib/*.lib")
+        file(GLOB STD_LIBZMQ_DLL "${STD_LIBZMQ_ROOT}/bin/*.dll")
+    else()
+        set(STD_LIBZMQ_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libzmq/libzmq_dist/linux-x64")
+        find_library(STD_LIBZMQ_LIBRARY NAMES zmq libzmq.so.5)
+        if(NOT STD_LIBZMQ_LIBRARY)
+            message(FATAL_ERROR "with_zmq requires system libzmq 4.3.5. Install libzmq3-dev (or libzmq5 on Debian/Ubuntu).")
+        endif()
 
-if(WIN32)
-    # Automatically find the .lib and .dll regardless of the versioned filename
-    file(GLOB STD_LIBZMQ_LIBRARY "${STD_LIBZMQ_ROOT}/lib/*.lib")
-    file(GLOB STD_LIBZMQ_DLL "${STD_LIBZMQ_ROOT}/bin/*.dll")
-else()
-    file(GLOB STD_LIBZMQ_LIBRARY "${STD_LIBZMQ_ROOT}/lib/libzmq.so*")
+        # Check the linked library itself, including installs with no pkg-config metadata.
+        include(CheckCXXSourceRuns)
+        include(CMakePushCheckState)
+        cmake_push_check_state(RESET)
+        set(CMAKE_REQUIRED_INCLUDES "${STD_LIBZMQ_ROOT}/include")
+        set(CMAKE_REQUIRED_LIBRARIES "${STD_LIBZMQ_LIBRARY}")
+        unset(ZLINK_STD_LIBZMQ_VERSION_MATCHES CACHE)
+        check_cxx_source_runs("
+            #include <zmq.h>
+            int main() {
+                int major, minor, patch;
+                zmq_version(&major, &minor, &patch);
+                return major != ZMQ_VERSION_MAJOR || minor != ZMQ_VERSION_MINOR
+                    || patch != ZMQ_VERSION_PATCH;
+            }" ZLINK_STD_LIBZMQ_VERSION_MATCHES)
+        cmake_pop_check_state()
+        if(NOT ZLINK_STD_LIBZMQ_VERSION_MATCHES)
+            message(FATAL_ERROR
+                "with_zmq requires a runnable libzmq matching its 4.3.5 headers. "
+                "Version check failed for ${STD_LIBZMQ_LIBRARY}.")
+        endif()
+    endif()
+    set(STD_LIBZMQ_INCLUDE_DIR "${STD_LIBZMQ_ROOT}/include")
 endif()
 
 set(ZLINK_INCLUDE_DIR "${ZLINK_C_BINDINGS_DIR}/include")
@@ -55,11 +67,6 @@ function(add_std_zmq_bench_single name source)
             "${STD_LIBZMQ_DLL}"
             "$<TARGET_FILE_DIR:${name}>"
         )
-    else()
-        set_target_properties(${name} PROPERTIES
-            BUILD_RPATH "${STD_LIBZMQ_ROOT}/lib"
-            INSTALL_RPATH "${STD_LIBZMQ_ROOT}/lib"
-        )
     endif()
 endfunction()
 
@@ -87,11 +94,6 @@ function(add_std_zmq_bench_multi name source)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${STD_LIBZMQ_DLL}"
             "$<TARGET_FILE_DIR:${name}>"
-        )
-    else()
-        set_target_properties(${name} PROPERTIES
-            BUILD_RPATH "${STD_LIBZMQ_ROOT}/lib"
-            INSTALL_RPATH "${STD_LIBZMQ_ROOT}/lib"
         )
     endif()
 endfunction()
@@ -198,8 +200,6 @@ if(NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY
     add_std_zmq_bench_single(comp_std_zmq_dealer_dealer single/zmq/bench_zmq_dealer_dealer.cpp)
     add_std_zmq_bench_single(comp_std_zmq_dealer_router single/zmq/bench_zmq_dealer_router.cpp)
     add_std_zmq_bench_single(comp_std_zmq_router_router single/zmq/bench_zmq_router_router.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_stream
-                      multi/zmq/bench_zmq_multi_stream.cpp)
     add_std_zmq_bench_multi(comp_std_zmq_multi_dealer_dealer_client
                       multi/zmq/bench_zmq_multi_dealer_dealer_client.cpp)
     add_std_zmq_bench_multi(comp_std_zmq_multi_dealer_dealer_server
