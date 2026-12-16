@@ -1936,6 +1936,40 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     }
 
     [Fact]
+    public async Task Concurrent_Location_Resolution_Publishes_One_Repository()
+    {
+        using var barrier = new Barrier(2);
+        var registrations = Enumerable
+            .Range(0, 500)
+            .Select(_ => new ZLinkLocationRegistration
+            {
+                StoreInstance = new UnresponsiveCleanupProvider(),
+            })
+            .ToArray();
+        IZLinkLocationRepository?[] Resolve()
+        {
+            return registrations
+                .Select(registration =>
+                {
+                    Assert.True(barrier.SignalAndWait(TimeSpan.FromSeconds(5)));
+                    return registration.ResolveStore();
+                })
+                .ToArray();
+        }
+
+        var first = Task.Factory.StartNew(Resolve, TaskCreationOptions.LongRunning);
+        var second = Task.Factory.StartNew(Resolve, TaskCreationOptions.LongRunning);
+        var firstRepositories = await first;
+        var secondRepositories = await second;
+        for (var index = 0; index < registrations.Length; index++)
+        {
+            Assert.NotNull(firstRepositories[index]);
+            Assert.Same(firstRepositories[index], secondRepositories[index]);
+            await registrations[index].CloseStoresAsync();
+        }
+    }
+
+    [Fact]
     public async Task Host_Disposal_Closes_Registered_Provider_Once()
     {
         var provider = new UnresponsiveCleanupProvider();
