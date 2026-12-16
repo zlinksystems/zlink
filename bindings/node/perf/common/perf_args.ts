@@ -32,6 +32,13 @@ function integerEnv(name, fallback) {
   return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
 }
 
+function singleDurationSeconds(value: number) {
+  if (!Number.isInteger(value) || value < 1 || value > 0x7fff_ffff) {
+    throw new Error('--duration must be a positive integer in seconds');
+  }
+  return value;
+}
+
 function singleSocketTimeoutMs(name: string, fallback = SINGLE_SOCKET_TIMEOUT_MS): number {
   const raw = process.env[name];
   const timeout = raw === undefined || raw === '' ? fallback : Number(raw);
@@ -346,5 +353,6 @@ module.exports = {
   resolveMultiConnectReadyTimeoutMs,
   resolveMultiPatternNames,
   resolveSinglePatternNames,
+  singleDurationSeconds,
   singleSocketTimeoutMs
 };

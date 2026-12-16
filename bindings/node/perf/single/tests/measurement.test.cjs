@@ -48,3 +48,11 @@ test('first receive and completion waits share one absolute deadline, rounded do
   assert.deepEqual(waits, [109, 84]);
   assert.equal(receiver.options.recvTimeout, -1);
 });
+
+test('single accepts only positive integer durations in the C range', () => {
+  const { singleDurationSeconds } = require('../../../dist-tools/perf/common/perf_args');
+  assert.equal(singleDurationSeconds(1), 1);
+  for (const duration of [0, 0.1, NaN, 2 ** 31]) {
+    assert.throws(() => singleDurationSeconds(duration), /positive integer/);
+  }
+});

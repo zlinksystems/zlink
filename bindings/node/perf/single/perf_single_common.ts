@@ -10,7 +10,7 @@ const zlink: typeof import('../../src') = require('@zlink-systems/zlink');
 const { MonitorEventType, PollEventFlag, RecvFlags, RecvResult } = zlink;
 const {
   createMetricCollector, createPayload, createRunId,
-  integerEnv, MIN_MSG_SIZE, parseSingleBatch, SINGLE_WARMUP_MS, singleSocketTimeoutMs,
+  integerEnv, MIN_MSG_SIZE, parseSingleBatch, SINGLE_WARMUP_MS, singleDurationSeconds, singleSocketTimeoutMs,
   summarizeMetrics, stampPayload
 } = require('../common/perf_metrics');
 const currentEpochNs: () => bigint = require('../common/perf_metrics').currentEpochNs;
@@ -298,8 +298,7 @@ function parseSingleBinaryArgs(argv: string[]) {
     throw new Error(`invalid single msg size: ${rawSize}`);
   }
   const transport = rawTransport.toLowerCase();
-  const duration = Number(process.env.PERF_SINGLE_DURATION_SECONDS ?? 5);
-  if (!Number.isFinite(duration) || duration <= 0) throw new Error('invalid single duration');
+  const duration = singleDurationSeconds(Number(process.env.PERF_SINGLE_DURATION_SECONDS ?? 5));
   return { libName, transport, msgSize, duration };
 }
 
