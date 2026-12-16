@@ -22,9 +22,9 @@ export async function runRequestStreams(
   canIssue: () => boolean,
   issue: (stream: number) => Promise<void> | { admitted: Promise<void>; completed: Promise<void> },
   onError: (error: unknown) => void,
-  waitForCompletion = false
+  perStream = false
 ): Promise<void> {
-  if (waitForCompletion) {
+  if (perStream) {
     return runTerminalStreams(streams, canIssue, async (stream) => {
       try {
         const operation = issue(stream);

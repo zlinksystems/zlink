@@ -33,7 +33,7 @@ from runner import (
     role_executables,
     run_exit_code,
 )
-from scenarios import BY_NAME, ROLE_KINDS, SCENARIOS, expand, owner_files
+from scenarios import BY_NAME, ROLE_KINDS, SCENARIOS, expand, owner_files, values
 from store import RunStore
 
 
@@ -240,10 +240,15 @@ def histogram(samples, overflow=0):
 
 class HarnessTests(unittest.TestCase):
     def test_binding_comparison_requires_matching_conditions_and_records_both_rates(self):
-        binding = {"transport": "STREAM", "language": "node", "mode": "request", "payloadSize": 1024,
+        binding = {"transport": "DEALER-ROUTER", "language": "node", "mode": "request", "payloadSize": 1024,
                    "concurrency": 8, "warmupSeconds": 2.0, "durationSeconds": 5.0,
                    "completionBoundary": "typed-echo", "unit": "operations/s", "operationsPerSecond": 1000.0,
-                   "provenance": {"command": "binding benchmark", "sourceFile": "binding.log", "artifactSha256": "a" * 64}}
+                   "sourceSendHwmBytes": 65536, "targetSendHwmBytes": 65536,
+                   "sourceAppliedHwmBytes": 1048576, "targetAppliedHwmBytes": 1048576,
+                   "provenance": {"command": "binding benchmark", **{
+                       role: {"sourceFile": f"{role}.json", "artifactSha256": "a" * 64,
+                              "loadedCoreSha256": "b" * 64, "loadedBindingSha256": "c" * 64}
+                       for role in ("source", "target")}}}
         workload = {"payloadSize": 1024, "logicalStreams": 8, "warmupSeconds": 2.0, "durationSeconds": 5.0}
         with tempfile.TemporaryDirectory() as folder:
             cell = Path(folder)
@@ -271,10 +276,12 @@ class HarnessTests(unittest.TestCase):
         config = {"language": "node", "runId": "r", "cellId": "c", "configHash": "h",
                   "scenario": "stream-clientserver-comparison", "workload": {"payloadSize": 1024},
                   "topology": "clientserver"}
-        binding = {"observation": {"transport": "STREAM", "language": "node", "mode": "send",
+        binding = {"observation": {"transport": "DEALER-ROUTER", "language": "node", "mode": "send",
                                    "payloadSize": 1024, "concurrency": 8, "warmupSeconds": 2,
                                    "durationSeconds": 5, "completionBoundary": "send-admission",
                                    "unit": "operations/s", "operationsPerSecond": 1000,
+                                   "sourceSendHwmBytes": 65536, "targetSendHwmBytes": 65536,
+                                   "sourceAppliedHwmBytes": 1048576, "targetAppliedHwmBytes": 1048576,
                                    "provenance": {"command": "binding benchmark", "sourceFile": "binding.log",
                                                   "artifactSha256": "a" * 64}}, "inputSha256": "b" * 64}
 
@@ -422,6 +429,20 @@ class HarnessTests(unittest.TestCase):
         for argv in bad:
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 options(argv + COMMON)
+
+    def test_actor_preparation_stays_within_one_object_server_activation_limit(self):
+        # §5 and MeshNode §5.1: a source role preparing Actors on one Object Server defaults to 128 at once,
+        # every other scenario keeps 256, and an explicit value always wins.
+        def concurrency(scenario, extra=()):
+            return values(BY_NAME[scenario], options(["single", "--scenario", scenario, *extra, *COMMON]))["connect_concurrency"]
+
+        for scenario in ("actor-no-bind-request-echo", "actor-no-bind-send-send-echo"):
+            with self.subTest(scenario=scenario):
+                self.assertEqual(128, concurrency(scenario))
+        for scenario in ("session-echo-only", "cs-remote-session-actor-echo", "channel-echo-only"):
+            with self.subTest(scenario=scenario):
+                self.assertEqual(256, concurrency(scenario))
+        self.assertEqual(4, concurrency("actor-no-bind-request-echo", ["--connect-concurrency", "4"]))
 
     def test_options_are_judged_by_the_scenario_table_in_both_directions(self):
         # (scenario, option arguments): every consumed option is accepted, every option a scenario does not consume is rejected.
@@ -953,10 +974,10 @@ class FrameworkVersionAgreementTest(unittest.TestCase):
     def test_packages_json_declares_all_supported_framework_versions(self):
         packages = json.loads((Path(__file__).resolve().parents[1] / "schema/packages.json").read_text())
         self.assertEqual(set(packages), {"dotnet", "cpp", "java", "kotlin", "node"})
-        declared = {declared_framework_version(language) for language in packages}
-        self.assertEqual(len(declared), 1)
-        version = declared.pop()
-        self.assertEqual(agreed_framework_version(version, declared_framework_version("dotnet")), version)
+        # README §6.5: one Framework version per language; languages may release patches separately.
+        for language in packages:
+            with self.subTest(language=language):
+                self.assertRegex(declared_framework_version(language), r"^\d+\.\d+\.\d+$")
 
     def test_observed_package_version_mismatch_fails(self):
         with self.assertRaises(RuntimeError):

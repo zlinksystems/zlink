@@ -138,6 +138,40 @@ test('comparison request slots stay occupied through typed echo validation', asy
   assert.ok(peak <= 2, `in-flight peak ${peak} exceeded two slots`);
 });
 
+test('comparison Channel send has an independent pending admission per stream', async (t) => {
+  const roleConfig = config({
+    role: 'channel', scenario: 'stream-clientserver-comparison', mode: 'send',
+    topology: 'clientserver', channelName: 'echo',
+    workload: { ...config().workload, logicalStreams: 2 }
+  });
+  let now = 1000n;
+  t.mock.method(PerfClock, 'now', () => now);
+  const measurement = openMeasurement(roleConfig);
+  measurement.end = now + 100n;
+  const pending = [];
+  const client = {
+    sendToChannel(_channel, request) {
+      return { submit: () => new Promise(resolve => pending.push({ stream: request.clientId, resolve })) };
+    }
+  };
+  const scenario = new ChannelEchoOnlyScenario(client, measurement, roleConfig, undefined, {
+    snapshot: () => ({ isReady: true, readyTargetCount: 1 })
+  }, new ObjectsReadiness(false, ''));
+  const running = scenario.run();
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  try {
+    await tick();
+    assert.deepEqual(pending.map(({ stream }) => stream), [0, 1]);
+    pending[1].resolve();
+    await tick();
+    assert.deepEqual(pending.map(({ stream }) => stream), [0, 1, 1]);
+  } finally {
+    now = measurement.end;
+    for (const operation of pending) operation.resolve();
+    await running;
+  }
+});
+
 test('STREAM comparison Channel source reuses each slot only after its typed echo', async (t) => {
   const logicalStreams = 2;
   const roleConfig = config({
