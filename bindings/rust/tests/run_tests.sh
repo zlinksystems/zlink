@@ -79,6 +79,7 @@ run_test_file behavior_tests
 run_test_file send_failure_tests
 run_test_file receive_failure_tests
 run_test_file routed_async_tests
+run_test_file completion_lock_tests
 run_test_file boundary_tests
 run_test_file option_tests
 run_test_file optional_socket_duration_tests
