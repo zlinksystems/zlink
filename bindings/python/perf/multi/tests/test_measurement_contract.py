@@ -12,8 +12,37 @@ def test_pending_sends_do_not_advance_schedule():
     turn = common.MultiSendTurnCoordinator(None, None, 2)
     turn._schedule = Schedule(0, 100, 1)
     pending = SimpleNamespace(result=zlink.SubmitResult.BACKPRESSURED, admitted=object())
-    assert turn._submit_round(float("inf"), lambda slot: pending) == 0
+    turn._submit_round(float("inf"), lambda slot: pending)
+    assert turn._schedule.accepted == 0
     assert turn._schedule.next() == 0
+
+
+@pytest.mark.parametrize("paced", [False, True])
+def test_pending_send_waits_for_completion_signal(monkeypatch, paced):
+    clock = SimpleNamespace(monotonic=lambda: 1.0)
+    monkeypatch.setattr(common, "time", clock)
+    turn = common.MultiSendTurnCoordinator(None, None, 1)
+    waits = []
+
+    async def run():
+        terminal = asyncio.get_running_loop().create_future()
+
+        def poll(_, events, timeout):
+            waits.append(timeout)
+            if not terminal.done():
+                terminal.set_result(None)
+                clock.monotonic = lambda: 2.0
+            return 1
+
+        monkeypatch.setattr(common, "safe_poll", poll)
+        pending = zlink.SendSubmission(zlink.SubmitResult.BACKPRESSURED, terminal)
+        await turn.run(
+            2.0, lambda slot: pending, drain_timeout_ms=1000,
+            schedule=Schedule(1.0, 100, 1) if paced else None,
+        )
+
+    asyncio.run(run())
+    assert waits[0] == 50
 
 
 def test_latency_uses_send_window():

@@ -571,9 +571,9 @@ class MultiSendTurnCoordinator:
                 visited += 1
                 continue
             submission = submit(index)
+            submitted += 1
             if submission.result == zlink_mod.SubmitResult.OK:
                 self._burst += 1
-                submitted += 1
                 self._record_admission()
             elif submission.result == zlink_mod.SubmitResult.BACKPRESSURED:
                 self._pending[index] = submission.admitted
@@ -603,9 +603,12 @@ class MultiSendTurnCoordinator:
     ):
         """Drive shared sends and public completion polling for one phase."""
         self._schedule = schedule
+        counter = schedule if schedule is not None else self
 
         while time.monotonic() < active_deadline:
-            progressed = self._submit_round(active_deadline, submit)
+            before = counter.accepted
+            self._submit_round(active_deadline, submit)
+            progressed = counter.accepted != before
             now = time.monotonic()
             until = active_deadline
             if schedule is not None and not schedule.due(now):
