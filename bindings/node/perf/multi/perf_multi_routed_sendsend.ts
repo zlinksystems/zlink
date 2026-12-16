@@ -135,7 +135,7 @@ async function runRoutedSendSendRounds({
   sendDrainNs = 0n,
   replyDrain = null,
   submit = sendPayload,
-  drainReplies = async (_timeoutMs = 0) => {},
+  drainReplies = async (_timeoutMs = 0, _submitDue = null, _deadlineNs = null) => {},
   yieldTurn = sleepImmediate,
   nowNs = currentEpochNs
 }) {

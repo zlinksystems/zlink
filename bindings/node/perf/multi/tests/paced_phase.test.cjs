@@ -590,3 +590,67 @@ async function checkDealerDealerReceiveWindow(drainTimeout) {
       assert.ok(headers.every((header) => header === headers[0]), 'reuse one header per window');
     }
 }
+
+test('REQREP retains a rejected reply until POLLOUT and rotates it on repeated pressure', async () => {
+  const binding = require('@zlink-systems/zlink');
+  const control = new EventEmitter();
+  control.close = () => {};
+  const requests = [1, 2, 3];
+  const attempts = [];
+  const interests = [];
+  const router = {
+    bind() {}, close() {},
+    recv(message) {
+      if (!requests.length) return false;
+      message.id = requests.shift();
+      message.routingId = binding.RoutingId.from(Buffer.from([message.id === 3 ? 2 : 1]));
+      message.parts = [{}, { data: () => Buffer.alloc(0) }];
+      message.replyToken = {};
+      return true;
+    }
+  };
+  let poll = 0;
+  const mock = {
+    'node:readline': { createInterface: () => control },
+    '@zlink-systems/zlink': {
+      ...binding,
+      Received: class {
+        close() { this.parts = null; }
+        reply() {
+          const id = this.id;
+          assert.ok(this.parts);
+          return {
+            message() { return this; },
+            submit() {
+              attempts.push(id);
+              if (id === 1 && attempts.length <= 3) {
+                throw new binding.SubmitError(binding.SubmitResult.Backpressured);
+              }
+            }
+          };
+        }
+      },
+      createContext: () => ({ recalculateAutoHwm() {}, close() {} }),
+      createRouterSocket: () => router,
+      createPoller: () => ({
+        add() {}, close() {},
+        modify(_router, flags) { interests.push(flags); }
+      }),
+      createPollEvents: () => ({ close() {} })
+    },
+    '../common/perf_tls': { configureTlsServer() {} },
+    './perf_multi_runtime': {
+      POLLIN: 1, pollEvents: () => [1],
+      applyContextPolicy() {}, applySocketPolicy() {}, emitMultiSocketHwmDetail() {},
+      waitPollerOne() {
+        if (++poll === 5) control.emit('line', 'STOP');
+        assert.ok(poll <= 5);
+        return { revents: poll === 1 ? 1 : 2 };
+      }
+    }
+  };
+  await loadRunner('../../../dist-tools/perf/multi/perf_multi_socket_reqrep', mock,
+    "runSocketReqRepServer({msgSize:64}, 'DEALER_ROUTER_REQREP', false)", { log() {} });
+  assert.deepEqual(attempts, [1, 3, 1, 2, 1]);
+  assert.deepEqual(interests, [[1, 2], [1]]);
+});

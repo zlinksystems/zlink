@@ -10,12 +10,12 @@ const {
   createRunId,
   currentEpochNs,
   decodeMetricHeader,
-  HEADER_SIZE,
   sleepImmediate,
   stampPayload
 } = require('../common/perf_metrics');
-const { configureTlsClient } = require('../common/perf_tls');
+const { configureTlsClient, configureTlsServer } = require('../common/perf_tls');
 const {
+  POLLIN,
   POLLCOMPLETION,
   appendMeasurement,
   applyContextPolicy,
@@ -26,7 +26,7 @@ const {
   connectClients
 } = require('./perf_multi_runtime');
 const {
-  MULTI_DRAIN_LIMIT_NS,
+  sendDrainTimeoutMs,
   MAX_PACED_WAIT_MS,
   SenderRotation,
   PHASE_ACTIVE,
@@ -90,9 +90,6 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     // whole ready condition. A binding runner must not add one.
 
     const runId = createRunId(1);
-    const activeStartNs = currentEpochNs();
-    const activeStopNs = activeStartNs
-      + BigInt(Math.floor(options.duration * 1_000_000_000));
     const latencyCollector = createMetricCollector({
       suite: 'multi', runId, msgSize: options.msgSize, roundTrip: true
     });
@@ -100,12 +97,13 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       Number(process.env.PERF_MULTI_REQREP_TIMEOUT_MS ?? 200));
     let seq = 1n;
 
+    const drainNs = BigInt(Math.max(sendDrainTimeoutMs(), requestTimeoutMs * 4)) * 1_000_000n;
     const payloadTemplates = sockets.map(() => createPayload(options.msgSize));
     const submitCount = sockets.length;
     const pending = new Set();
     const blocked = new Map();
     const available = sockets.map(() => true);
-    let nextSocket = 0;
+    let draining = false;
     let requestFailure = null;
     let requestTimeouts = 0;
     let activeSends = 0;
@@ -141,16 +139,15 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
           requestTimeouts += 1;
           return;
         }
-        throw error;
+        if (!(draining && error instanceof zlink.RequestError)) throw error;
       } finally {
         closeParts(parts);
       }
     };
 
     const submitRequest = (index, phase, sentTsNs = undefined) => {
-      // A logical request owns its payload across the binding's managed
-      // admission and reply stages.
-      const payload = Buffer.from(payloadTemplates[index]);
+      // submit copies Buffer input. A blocked slot stays unavailable until admitted.
+      const payload = payloadTemplates[index];
       stampPayload(payload, { phase, runId, msgSize: options.msgSize, seq, sentTsNs });
       seq += 1n;
       const operation = routerClient
@@ -168,37 +165,38 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       return submission;
     };
 
-    while (currentEpochNs() < activeStopNs) {
-      const sendStart = nextSocket;
-      for (let offset = 0; offset < submitCount; offset += 1) {
-        const index = (sendStart + offset) % sockets.length;
+    const activeStopNs = currentEpochNs() + BigInt(Math.floor(options.duration * 1e9));
+    const submitStopNs = currentEpochNs() + BigInt(Math.floor(options.duration * 1e9));
+    while (currentEpochNs() < submitStopNs && !requestFailure) {
+      let submitted = false;
+      for (let index = 0; index < submitCount; ++index) {
         if (!available[index]) continue;
         const submission = submitRequest(index, PHASE_ACTIVE);
         if (submission.result === zlink.SubmitResult.Backpressured) {
           available[index] = false;
           const admission = submission.admitted.then(
-            () => { available[index] = true; activeSends += 1; },
+            () => { available[index] = true; if (currentEpochNs() < activeStopNs) activeSends += 1; },
             (error) => { requestFailure = error; }
           ).finally(() => blocked.delete(index));
           blocked.set(index, admission);
         } else {
-          activeSends += 1;
+          submitted = true;
+          if (currentEpochNs() < activeStopNs) activeSends += 1;
         }
       }
-      nextSocket = (sendStart + submitCount) % sockets.length;
       if (requestFailure) throw requestFailure;
       // Match the C multi REQREP turn: after one bounded socket sweep, drain
       // the single completion-only poller once and let Promise continuations
       // run. A fully backpressured sweep may wait for the Core signal; a sweep
       // that submitted work only probes readiness.
-      const waitMs = blocked.size === sockets.length
-        ? pollTimeoutUntil(activeStopNs, MAX_PACED_WAIT_MS)
+      const waitMs = !submitted
+        ? pollTimeoutUntil(submitStopNs, MAX_PACED_WAIT_MS)
         : 0;
       waitPollerOne(completionPoller, completionEvents, waitMs);
       await sleepImmediate();
     }
-    const drainStopNs = currentEpochNs()
-      + BigInt(Math.max(1_000, requestTimeoutMs * 4)) * 1_000_000n;
+    draining = true;
+    const drainStopNs = currentEpochNs() + drainNs;
     while ((pending.size > 0 || blocked.size > 0)
            && currentEpochNs() < drainStopNs && !requestFailure) {
       waitPollerOne(
@@ -227,7 +225,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     const pacedStopNs = sampleStartNs + BigInt(Math.floor(latencySeconds * 1_000_000_000));
     sampleStopNs = pacedStopNs;
     const senders = new SenderRotation(schedule, pacedStopNs, sockets.length);
-    const pacedDrainStopNs = pacedStopNs + MULTI_DRAIN_LIMIT_NS;
+    draining = false;
     while (currentEpochNs() < pacedStopNs && !requestFailure) {
       // Use the same turn budget as in the active sweep, with one request per sender.
       const submitted = senders.submitDue(submitRequest, 1, submitCount);
@@ -236,6 +234,8 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       await sleepImmediate();
     }
 
+    draining = true;
+    const pacedDrainStopNs = currentEpochNs() + drainNs;
     while ((pending.size > 0 || senders.blockedCount > 0)
            && currentEpochNs() < pacedDrainStopNs && !requestFailure) {
       senders.checkFailure();
@@ -277,4 +277,88 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
   }
 }
 
-module.exports = { runSocketReqRepClient };
+// submit() consumes the parts on success and throws SubmitError on rejection.
+// Only the replier has no managed WRITABLE token.
+function tryReply(request) {
+  let reply = request.reply();
+  for (const part of request.parts) reply = reply.message(part);
+  try {
+    reply.submit();
+    return true;
+  } catch (error) {
+    if (error instanceof zlink.SubmitError && error.result === zlink.SubmitResult.Backpressured) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function runSocketReqRepServer(options, pattern, routerClient) {
+  const ctx = zlink.createContext();
+  applyContextPolicy(ctx, 'server', pattern);
+  const router = zlink.createRouterSocket(ctx);
+  const poller = zlink.createPoller();
+  const events = zlink.createPollEvents(1);
+  const pending = [];
+  const byRoute = new Map();
+  let request = new zlink.Received();
+  let rl;
+  let stopped = false;
+  try {
+    applySocketPolicy(router);
+    configureTlsServer(router, options.transport);
+    if (routerClient) router.setRoutingId(zlink.RoutingId.from(Buffer.from('SERVER', 'ascii')));
+    router.bind(options.endpoint);
+    ctx.recalculateAutoHwm();
+    emitMultiSocketHwmDetail(router, 'endpoint', options.transport, options.msgSize);
+    const read = pollEvents(POLLIN);
+    const write = zlink.PollEventFlag.PollOut;
+    poller.add(router, read, 0);
+    rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+    rl.on('line', line => { if (line === 'STOP' || line === 'QUIT') stopped = true; });
+    console.log(`READY,${options.endpoint}`);
+    while (!stopped) {
+      const ready = waitPollerOne(poller, events, 100);
+      await sleepImmediate();
+      if (stopped || !ready) continue;
+      if (ready.revents & POLLIN) {
+        while (router.recv(request, zlink.RecvFlags.DontWait)) {
+          if (!request.routingId?.size || !request.replyToken || !measurementPayload(request.parts)) {
+            throw new Error('invalid request route, token or multipart payload');
+          }
+          const route = pending.length ? request.routingId.toHex() : null;
+          if (!byRoute.has(route) && tryReply(request)) continue;
+          const key = route ?? request.routingId.toHex();
+          byRoute.set(key, (byRoute.get(key) ?? 0) + 1);
+          pending.push({ request, key });
+          request = new zlink.Received();
+          if (pending.length === 1) poller.modify(router, [...read, write]);
+        }
+      }
+      if ((ready.revents & write) && pending.length) {
+        const front = pending[0];
+        const accepted = tryReply(front.request);
+        pending.shift();
+        if (!accepted) {
+          pending.push(front);
+          continue;
+        }
+        front.request.close();
+        const left = byRoute.get(front.key) - 1;
+        if (left) byRoute.set(front.key, left);
+        else byRoute.delete(front.key);
+        if (!pending.length) poller.modify(router, read);
+      }
+    }
+  } finally {
+    for (const entry of pending) entry.request.close();
+    request.close();
+    rl?.close();
+    events.close();
+    poller.close();
+    router.close();
+    ctx.close();
+  }
+}
+
+module.exports = { runSocketReqRepClient, runSocketReqRepServer };
