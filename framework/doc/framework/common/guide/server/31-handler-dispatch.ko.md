@@ -274,6 +274,15 @@ MessagePack과 사용자 serializer는 host의 구성에서 등록한다.
     `application/x-protobuf`에 serializer를 등록하면 내장 Protobuf codec을 교체한다.
     payload 타입 하나의 serializer만 바꾸려면 다른 content type으로 등록한다.
 
+=== "Java"
+
+    Protobuf codec은 `com.google.protobuf.MessageLite`를 구현한 생성 타입에 적용한다.
+
+=== "Kotlin"
+
+    Protobuf codec은 `com.google.protobuf.MessageLite`를 구현한 생성 타입에 적용한다.
+    Kotlin Framework는 Java Framework의 내장 Protobuf codec을 그대로 사용한다.
+
 === "Node/TypeScript"
 
     Protobuf codec은 protobufjs가 생성한 message class에 적용한다.
