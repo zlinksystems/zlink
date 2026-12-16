@@ -37,11 +37,11 @@ final class PerfMultiRoutedRelay {
         // admission), which turns ordinary echo backpressure into a relay
         // failure. The public async submit lets Core pace admission and owns
         // the WRITABLE retry, exactly like the C relay's retry snapshot.
-        PerfMultiRoutedReplyQueue<PendingReply> replies =
+        PerfMultiRoutedReplyQueue<Received> replies =
             new PerfMultiRoutedReplyQueue<>(
                 reply -> submitReply(
-                    server, reply.routingId(), reply.parts()),
-                PendingReply::close,
+                    server, reply.getRoutingId().orElseThrow(), reply.parts()),
+                Received::close,
                 cause -> isStaleRoute(cause) || stopRequested.get());
         try (Received received = new Received();
              PerfSocketPollSet pollSet = PerfSocketPollSet.fromSockets(List.of(server), PollEventFlags.POLLIN,
@@ -58,7 +58,7 @@ final class PerfMultiRoutedRelay {
                     PerfMultiRoutedSendCoordinator.sendDrainTimeout(),
                     pollSet::poll)
                 && !replies.hasFailure()) {
-                System.err.println("RELAY_DRAIN_DETAIL,timed_out,pending="
+                throw new IllegalStateException("relay drain timed out, pending="
                     + replies.pendingCount() + ",sending=" + replies.sending());
             }
         }
@@ -79,13 +79,10 @@ final class PerfMultiRoutedRelay {
             RouterSocket server,
             Received received,
             AtomicBoolean stopRequested,
-            PerfMultiRoutedReplyQueue<PendingReply> replies) {
+            PerfMultiRoutedReplyQueue<Received> replies) {
         while (!stopRequested.get() && !replies.hasFailure()) {
-            // Do not pull another request out of Core's receive queue while
-            // the previous reply is still awaiting admission. The C relay
-            // refuses a second reply under a live wait token. Return to the
-            // shared public poller so it can drive that completion; leaving
-            // the next request in Core preserves source backpressure.
+            // Public submit exposes admission, but no reservation-full signal.
+            // Keep the envelope until submit has consumed its parts.
             if (replies.sending()) {
                 return;
             }
@@ -103,14 +100,8 @@ final class PerfMultiRoutedRelay {
                 return;
             }
 
-            RoutingId routingId = RoutingId.from(
-                received.getRoutingId().orElseThrow().toBytes());
-            Message payload = PerfUtil.measurementPayload(received.parts());
-            if (payload != null) {
-                // Public submit consumes the received parts before returning
-                // its admission stage, so closing and refilling the envelope
-                // cannot reclaim a part retained by the pending send.
-                replies.enqueue(new PendingReply(routingId, received.parts()));
+            if (PerfUtil.measurementPartsValid(received.parts())) {
+                replies.enqueue(received);
             }
             received.close();
         }
@@ -164,14 +155,5 @@ final class PerfMultiRoutedRelay {
             || errno == PerfErrno.EHOSTUNREACH
             || errno == ENOTCONN_WIN
             || errno == EHOSTUNREACH_WIN;
-    }
-
-    /** One routed reply waiting for its public submit turn. */
-    private record PendingReply(RoutingId routingId, List<Message> parts) {
-        void close() {
-            for (Message part : parts) {
-                part.close();
-            }
-        }
     }
 }

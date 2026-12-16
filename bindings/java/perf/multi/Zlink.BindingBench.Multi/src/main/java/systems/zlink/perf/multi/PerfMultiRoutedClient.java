@@ -45,7 +45,7 @@ final class PerfMultiRoutedClient {
                 TimeUnit.SECONDS.toNanos(latencySeconds));
             var active = PerfMultiRoutedSendCoordinator.run(socketCount, activeEnd, pollSet,
                 index -> send(index, size, buffers[index], multipart, PerfUtil.PHASE_ACTIVE, sender),
-                replyDrainer(reply, receiver, replies, activeEnd),
+                replyDrainer(reply, receiver, replies),
                 drainTimeout, label, null);
 
             long activeReceived = metrics.eventCount();
@@ -57,7 +57,7 @@ final class PerfMultiRoutedClient {
             long pacedEnd = replies.startPaced(schedule.epoch());
             var paced = PerfMultiRoutedSendCoordinator.run(socketCount, pacedEnd, pollSet,
                 index -> send(index, size, buffers[index], multipart, PerfUtil.PHASE_LATENCY, sender),
-                replyDrainer(reply, receiver, replies, pacedEnd),
+                replyDrainer(reply, receiver, replies),
                 drainTimeout, label + " paced", schedule);
 
             PerfMultiPacing.printDiagnostics(config, active.admittedCount(), schedule.rate(),
@@ -77,30 +77,20 @@ final class PerfMultiRoutedClient {
     }
 
     static PerfMultiRoutedSendCoordinator.ReplyDrainer replyDrainer(
-            Received reply, Receiver receiver, PerfMultiRoutedReplyMetrics replies, long phaseEnd) {
-        return (index, draining, turn) ->
-            drain(index, reply, receiver, replies, phaseEnd, draining, turn);
-    }
-
-    private static int drain(int index, Received reply, Receiver receiver,
-                             PerfMultiRoutedReplyMetrics replies, long phaseEnd,
-                             boolean draining, Runnable onReply) {
-        int matched = 0;
-        for (int received = 0;
-             (!draining || received < PerfMultiPacing.MAX_BURST_PER_SENDER)
-                 && receiver.receive(index, reply); received++) {
-            long receivedAt = System.nanoTime();
-            if (replies.recordReply(PerfUtil.measurementPayload(reply.parts()), receivedAt)) {
-                matched++;
+            Received reply, Receiver receiver, PerfMultiRoutedReplyMetrics replies) {
+        return (index, draining, onReply) -> {
+            int matched = 0;
+            while (receiver.receive(index, reply)) {
+                long receivedAt = System.nanoTime();
+                if (replies.recordReply(PerfUtil.measurementPayload(reply.parts()), receivedAt)) {
+                    matched++;
+                }
+                if (onReply != null) {
+                    onReply.run();
+                }
             }
-            if (onReply != null) {
-                onReply.run();
-            }
-            if (!draining && receivedAt >= phaseEnd) {
-                break;
-            }
-        }
-        return matched;
+            return matched;
+        };
     }
 
     @FunctionalInterface

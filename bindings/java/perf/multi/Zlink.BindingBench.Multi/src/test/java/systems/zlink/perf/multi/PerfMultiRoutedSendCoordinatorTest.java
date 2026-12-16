@@ -77,7 +77,7 @@ class PerfMultiRoutedSendCoordinatorTest {
                 }
                 received[0]++;
                 return true;
-            }, replies, Long.MAX_VALUE);
+            }, replies);
 
             var failure = assertThrows(IllegalStateException.class,
                 () -> PerfMultiRoutedSendCoordinator.run(1, Long.MAX_VALUE, pollSet,
@@ -136,7 +136,7 @@ class PerfMultiRoutedSendCoordinatorTest {
                 return okSubmission(admittedReads);
             }, dueSchedule());
 
-        assertTrue(coordinator.submitDue());
+        assertTrue(coordinator.submitRound());
         assertEquals(128, order.size());
         assertEquals(Collections.nCopies(64, 0), order.subList(0, 64));
         assertEquals(Collections.nCopies(64, 1), order.subList(64, 128));
@@ -154,11 +154,24 @@ class PerfMultiRoutedSendCoordinatorTest {
                     : okSubmission(admittedReads);
             }, dueSchedule());
 
-        assertTrue(coordinator.submitDue());
+        assertTrue(coordinator.submitRound());
         assertEquals(69, order.size());
         assertEquals(Collections.nCopies(5, 0), order.subList(0, 5));
         assertEquals(Collections.nCopies(64, 1), order.subList(5, 69));
         assertEquals(0, coordinator.pendingCount());
+    }
+
+    @Test
+    void blockedSenderLeavesTheFirstTickForAnotherSocket() {
+        var pending = new CompletableFuture<Void>();
+        var schedule = new PerfMultiPacing.Schedule(System.nanoTime(), 0.01);
+        var coordinator = new PerfMultiRoutedSendCoordinator.BackpressureCoordinator(
+            2, Long.MAX_VALUE, index -> index == 0 ? backpressuredSubmission(pending)
+                : okSubmission(new AtomicInteger()), schedule);
+        assertTrue(coordinator.submitRound());
+        assertEquals(1, coordinator.admittedCount());
+        pending.complete(null);
+        assertEquals(2, coordinator.admittedCount());
     }
 
     @Test
@@ -179,12 +192,9 @@ class PerfMultiRoutedSendCoordinatorTest {
         });
 
         assertTrue(coordinator.submitRound());
-        assertEquals(List.of(0, 1, 2), order);
+        assertEquals(List.of(0, 0, 1, 1, 2, 2), order);
         assertEquals(0, admittedReads.get(),
             "OK must not inspect or await admitted()");
-        assertTrue(coordinator.submitRound());
-        assertEquals(List.of(0, 1, 2, 1, 2, 0), order,
-            "OK sockets remain immediately eligible in rotating order");
         assertFalse(coordinator.submitRound(),
             "only BACKPRESSURED sockets become unavailable");
 
@@ -192,7 +202,7 @@ class PerfMultiRoutedSendCoordinatorTest {
             pending.get(index).complete(null);
         }
         order.clear();
-        assertTrue(coordinator.submitRound());
+        assertFalse(coordinator.submitRound());
         assertEquals(List.of(0, 1, 2), order);
     }
 
@@ -209,13 +219,13 @@ class PerfMultiRoutedSendCoordinatorTest {
             return backpressuredSubmission(stage);
         });
 
-        assertTrue(coordinator.submitRound());
+        assertFalse(coordinator.submitRound());
         Thread completionThread = new Thread(() -> stages.get(0).complete(null),
             "test-admission-completion");
         completionThread.start();
         completionThread.join();
 
-        assertTrue(coordinator.submitRound());
+        assertFalse(coordinator.submitRound());
         assertEquals(List.of(callerThread, callerThread), submitThreads,
             "completion threads must never submit directly");
     }
@@ -235,7 +245,7 @@ class PerfMultiRoutedSendCoordinatorTest {
         assertTrue(coordinator.submitRound());
         assertTrue(coordinator.submitRound());
         assertEquals(1, submissions[0]);
-        assertEquals(2, submissions[1],
+        assertEquals(128, submissions[1],
             "an OK socket must continue while its peer waits for admission");
         assertEquals(0, admittedReads.get());
 
@@ -249,19 +259,20 @@ class PerfMultiRoutedSendCoordinatorTest {
         CompletableFuture<Void> stage = new CompletableFuture<>();
         var coordinator = coordinator(1,
             index -> backpressuredSubmission(stage));
-        assertTrue(coordinator.submitRound());
+        assertFalse(coordinator.submitRound());
 
         int[] turns = {0};
         long drained = coordinator.awaitPendingWhileReceiving(
             Duration.ofSeconds(5), "test teardown drain", 0L, waitMillis -> {
                 if (++turns[0] == 3) {
                     stage.complete(null);
+                    return 1;
                 }
-                return 2;
+                return 0;
             });
 
         assertEquals(3, turns[0]);
-        assertEquals(6L, drained);
+        assertEquals(1L, drained);
         assertEquals(0, coordinator.pendingCount());
     }
 
@@ -270,15 +281,17 @@ class PerfMultiRoutedSendCoordinatorTest {
         var coordinator = coordinator(1,
             index -> okSubmission(new AtomicInteger()));
         assertTrue(coordinator.submitRound());
-        assertEquals(1L, coordinator.admittedCount());
+        assertEquals(64L, coordinator.admittedCount());
 
         int[] turns = {0};
         long drained = coordinator.awaitPendingWhileReceiving(
             Duration.ofSeconds(5), "test teardown drain", 0L,
-            waitMillis -> ++turns[0] < 3 ? 0 : 1);
+            waitMillis -> ++turns[0] < 3 ? 0 : 64);
 
         assertEquals(3, turns[0]);
-        assertEquals(1L, drained);
+        assertEquals(64L, drained);
+        assertThrows(IllegalStateException.class, () -> coordinator.awaitPendingWhileReceiving(
+            Duration.ofSeconds(1), "extra echo", 65, wait -> 0));
     }
 
     @Test
@@ -299,7 +312,7 @@ class PerfMultiRoutedSendCoordinatorTest {
     void teardownReportsTimeoutForOutstandingBackpressure() {
         var coordinator = coordinator(1,
             index -> backpressuredSubmission(new CompletableFuture<>()));
-        assertTrue(coordinator.submitRound());
+        assertFalse(coordinator.submitRound());
 
         int[] turns = {0};
         IllegalStateException failure = assertThrows(IllegalStateException.class,
