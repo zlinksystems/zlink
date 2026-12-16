@@ -40,20 +40,7 @@ pub fn timeout_ms(ms: i32) -> Option<std::time::Duration> {
 pub const STOP_TOKEN: &[u8] = b"__zlink_perf_stop__";
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub fn send_stop_bounded(mut submit: impl FnMut() -> Result<(), SubmitError>) {
-    for _ in 0..5 {
-        match submit() {
-            Ok(()) => return,
-            Err(err)
-                if matches!(
-                    err.internal_errno(),
-                    libc::EINTR | libc::EAGAIN | libc::ETIMEDOUT
-                ) => {}
-            Err(err) => panic!("stop submit failed: {err}"),
-        }
-    }
-    panic!("stop submit timed out");
-}
+pub const PUBSUB_TOPIC: &str = "bench";
 
 pub const HEADER_SIZE: usize = 29;
 pub const PHASE_WARMUP: u8 = 0;
@@ -759,15 +746,6 @@ pub fn is_stop_message(parts: &[Message]) -> bool {
     matches!(parts, [part] if is_stop_token(part.as_bytes()))
 }
 
-pub fn is_phase_marker(data: &[u8], size: usize, phase: u8) -> bool {
-    data.len() == HEADER_SIZE
-        && decode_magic(data) == MAGIC
-        && decode_run_id(data) == BENCHMARK_RUN_ID
-        && decode_msg_size(data) as usize == size
-        && decode_phase(data) == phase
-        && data[13..HEADER_SIZE].iter().all(|byte| *byte == 0)
-}
-
 pub fn is_valid_message(data: &[u8], expected_size: usize) -> bool {
     data.len() >= HEADER_SIZE
         && decode_magic(data) == MAGIC
@@ -791,7 +769,10 @@ pub fn record_measurement_receive(
     if let Some(start) = sample_start {
         if phase == PHASE_LATENCY {
             let sent = decode_sent_ts_ns(data);
-            if sent > 0 && now >= sent as u64 && (divisor == 1.0 || (start..end).contains(&(sent as u64))) {
+            if sent > 0
+                && now >= sent as u64
+                && (divisor == 1.0 || (start..end).contains(&(sent as u64)))
+            {
                 stats.record_ns((now - sent as u64) as f64 / divisor);
             }
         }

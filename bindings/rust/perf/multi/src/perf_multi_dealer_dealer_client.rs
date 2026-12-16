@@ -129,9 +129,14 @@ fn main() {
 
 fn send_stop(sockets: &[DealerSocket]) {
     for socket in sockets {
-        socket.common_options().set_send_timeout(Some(common::STOP_TIMEOUT)).expect("stop timeout");
-        common::send_stop_bounded(|| {
-            socket.send().message(Message::try_from(common::STOP_TOKEN).expect("stop token")).submit_sync()
-        });
+        socket
+            .common_options()
+            .set_send_timeout(Some(common::STOP_TIMEOUT))
+            .expect("stop timeout");
+        socket
+            .send()
+            .message(Message::try_from(common::STOP_TOKEN).expect("stop token"))
+            .submit_sync()
+            .expect("stop token admission");
     }
 }
