@@ -8,12 +8,19 @@ package completiontest
 
 /*
 #cgo CFLAGS: -I../../../include
-#cgo LDFLAGS: -Wl,--wrap=zlink_completion_recv -Wl,--wrap=zlink_send -Wl,--wrap=zlink_send_rid -Wl,--wrap=zlink_request -Wl,--wrap=zlink_reply -Wl,--wrap=zlink_ctx_shutdown -Wl,--wrap=zlink_ctx_term -Wl,--wrap=zlink_poller_wait -Wl,--wrap=zlink_poller_modify -Wl,--wrap=zlink_poll -Wl,--wrap=zlink_close
+#cgo LDFLAGS: -Wl,--wrap=zlink_completion_recv -Wl,--wrap=zlink_send -Wl,--wrap=zlink_send_rid -Wl,--wrap=zlink_request -Wl,--wrap=zlink_reply -Wl,--wrap=zlink_ctx_shutdown -Wl,--wrap=zlink_ctx_term -Wl,--wrap=zlink_poller_wait -Wl,--wrap=zlink_poller_modify -Wl,--wrap=zlink_poll -Wl,--wrap=zlink_close -Wl,--wrap=zlink_poller_size -Wl,--wrap=zlink_poller_destroy -Wl,--wrap=zlink_poller_add -Wl,--wrap=zlink_poller_remove
+#cgo LDFLAGS: -Wl,--wrap=zlink_poller_add_fd -Wl,--wrap=zlink_poller_modify_fd -Wl,--wrap=zlink_poller_remove_fd -Wl,--wrap=zlink_poller_add_timer -Wl,--wrap=zlink_poller_remove_timer
 #include <stdint.h>
 #include <stdlib.h>
 void fixture_start(void *socket);
 void fixture_stop(void);
 void fixture_watch_context(void *context);
+void fixture_pause(int);
+int fixture_paused(void);
+void fixture_release(void);
+int fixture_destroys(void);
+int fixture_poller_calls(void);
+void fixture_wake(uintptr_t);
 void fixture_override_empty_poller_wait_once(void);
 void fixture_override_missing_poller_modify_once(void);
 void fixture_override_poll_failure_once(void);
@@ -73,3 +80,24 @@ func Request(id uint64, context uintptr) {
 }
 
 func Trace() string { return C.GoString(C.fixture_trace()) }
+
+const (
+	AfterSubmit = iota + 1
+	AfterAdd
+	AfterRemove
+	BeforeWait
+	BeforeNoData
+	AfterModify
+	AfterSize
+	BeforeDestroy
+	BeforeCloseBusy
+	BeforeTerm
+	AfterDestroy
+)
+
+func Pause(at int)      { C.fixture_pause(C.int(at)) }
+func Paused() bool      { return C.fixture_paused() != 0 }
+func Release()          { C.fixture_release() }
+func Destroys() int     { return int(C.fixture_destroys()) }
+func PollerCalls() int  { return int(C.fixture_poller_calls()) }
+func Wake(slot uintptr) { C.fixture_wake(C.uintptr_t(slot)) }

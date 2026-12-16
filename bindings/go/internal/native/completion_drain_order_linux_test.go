@@ -24,7 +24,7 @@ func TestWritableResubmitsOnlyAfterNoData(t *testing.T) {
 			second.publish(42)
 			completiontest.Writable(41, entry.handleKey, "submit-target")
 			completiontest.Request(42, second.handleKey)
-			drained, err := owner.drain(true)
+			drained, err := owner.drain()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -38,8 +38,8 @@ func TestWritableResubmitsOnlyAfterNoData(t *testing.T) {
 			if drained.processed != 2 {
 				t.Fatalf("first drain = %+v, want the original WRITABLE and REQUEST records", drained)
 			}
-			if !second.settled || second.err != nil {
-				t.Fatalf("second queued completion was not delivered: settled=%v err=%v", second.settled, second.err)
+			if !second.isSettled() || second.err != nil {
+				t.Fatalf("second queued completion was not delivered: settled=%v err=%v", second.isSettled(), second.err)
 			}
 			if kind == completionRequest {
 				select {
@@ -47,13 +47,13 @@ func TestWritableResubmitsOnlyAfterNoData(t *testing.T) {
 					t.Fatal("retry's new completion was consumed by the original drain")
 				default:
 				}
-				drained, err = owner.drain(true)
+				drained, err = owner.drain()
 				if err != nil || drained.processed != 1 {
 					t.Fatalf("next drain = (%+v, %v), want the retry's one REQUEST completion", drained, err)
 				}
 			}
-			if !entry.settled || entry.err != nil || len(owner.entries) != 0 {
-				t.Fatalf("retry did not settle cleanly: settled=%v err=%v entries=%d", entry.settled, entry.err, len(owner.entries))
+			if !entry.isSettled() || entry.err != nil || len(owner.pending()) != 0 {
+				t.Fatalf("retry did not settle cleanly: settled=%v err=%v entries=%d", entry.isSettled(), entry.err, len(owner.pending()))
 			}
 		})
 	}
@@ -69,16 +69,20 @@ func TestWritableRetryCancellationDuringDrain(t *testing.T) {
 			}
 			// Hold the second completion at its submit/capture join, so caller
 			// cancellation occurs after WRITABLE capture and before NO_DATA.
-			defer second.publish(42)
+			defer func() {
+				if second.state.Load() == unpublished {
+					second.publish(42)
+				}
+			}()
 			completiontest.Writable(41, entry.handleKey, "submit-target")
 			completiontest.Request(42, second.handleKey)
 			done := make(chan error, 1)
-			go func() { _, err := owner.drain(true); done <- err }()
+			go func() { _, err := owner.drain(); done <- err }()
 			captured := false
 			for i := 0; i < 100_000; i++ {
-				second.mu.Lock()
-				captured = second.captured
-				second.mu.Unlock()
+
+				captured = second.slot.waiter.Load() != nil
+
 				if captured {
 					break
 				}
@@ -87,7 +91,7 @@ func TestWritableRetryCancellationDuringDrain(t *testing.T) {
 			if !captured {
 				t.Fatal("drain did not reach the second queued completion")
 			}
-			entry.cancel(context.Canceled)
+			entry.stop(context.Canceled, false)
 			second.publish(42)
 			if err := <-done; err != nil {
 				t.Fatal(err)
@@ -95,8 +99,8 @@ func TestWritableRetryCancellationDuringDrain(t *testing.T) {
 			if got := completiontest.Trace(); got != "WQN" {
 				t.Fatalf("canceled retry made a native submission: trace=%q", got)
 			}
-			if !entry.settled || !errors.Is(entry.err, context.Canceled) || len(owner.entries) != 0 {
-				t.Fatalf("canceled waiter cleanup: settled=%v err=%v entries=%d", entry.settled, entry.err, len(owner.entries))
+			if !entry.isSettled() || !errors.Is(entry.err, context.Canceled) || len(owner.pending()) != 0 {
+				t.Fatalf("canceled waiter cleanup: settled=%v err=%v entries=%d", entry.isSettled(), entry.err, len(owner.pending()))
 			}
 			if len(writableFixturePayload(entry).owned) != 0 {
 				t.Fatal("canceled waiter retained its payload")

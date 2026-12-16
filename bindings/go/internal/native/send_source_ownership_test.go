@@ -197,9 +197,8 @@ func TestManagedSendStagingFailureAfterWaitTokenSettlesOnce(t *testing.T) {
 	}
 	owner := router.socketCore.completion
 	entries := func() int {
-		owner.mu.Lock()
-		defer owner.mu.Unlock()
-		return len(owner.entries)
+
+		return len(owner.pending())
 	}
 	if n := entries(); n != 1 {
 		t.Fatalf("registered entries = %d, want the token tombstone", n)

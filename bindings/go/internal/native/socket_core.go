@@ -11,7 +11,6 @@ import "C"
 
 import (
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -19,7 +18,7 @@ import (
 
 type socketCore struct {
 	handle     atomic.Pointer[byte]
-	closeMu    sync.Mutex
+	closing    closeGroup
 	context    *Context
 	completion *completionOwner
 }
@@ -92,8 +91,10 @@ func (s *socketCore) Close() error {
 	if s == nil {
 		return nil
 	}
-	s.closeMu.Lock()
-	defer s.closeMu.Unlock()
+	return s.closing.run(s.close)
+}
+
+func (s *socketCore) close() error {
 	if s.raw() == nil {
 		return nil
 	}

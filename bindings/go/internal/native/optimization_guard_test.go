@@ -93,7 +93,7 @@ func TestCompletionProgressHasNoRuntimeBackgroundOwner(t *testing.T) {
 			t.Fatalf("completion owner contains background drain token %q", forbidden)
 		}
 	}
-	if !strings.Contains(body, "publicOwner *Poller") ||
+	if !strings.Contains(body, "publicOwner atomic.Pointer[pollerEntry]") ||
 		!strings.Contains(body, "SubmitInvalidState") {
 		t.Fatal("completion owner must require the public poller for async progress")
 	}

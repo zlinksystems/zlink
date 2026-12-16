@@ -9,6 +9,7 @@ package native
 import "C"
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -25,12 +26,40 @@ func RuntimeVersion() Version {
 	return Version{Major: int(major), Minor: int(minor), Patch: int(patch)}
 }
 
+// Concurrent Close callers observe the same native result. Only a failed
+// attempt is replaced, so a later explicit Close can retry it.
+type closeGroup struct {
+	current atomic.Pointer[closeAttempt]
+}
+
+type closeAttempt struct {
+	done chan struct{}
+	err  error
+}
+
+func (g *closeGroup) run(closeNative func() error) error {
+	for {
+		if active := g.current.Load(); active != nil {
+			<-active.done
+			return active.err
+		}
+		call := &closeAttempt{done: make(chan struct{})}
+		if g.current.CompareAndSwap(nil, call) {
+			call.err = closeNative()
+			if call.err != nil {
+				g.current.Store(nil)
+			}
+			close(call.done)
+			return call.err
+		}
+	}
+}
+
 type Context struct {
 	handle           atomic.Pointer[byte]
 	closed           atomic.Bool
-	closeMu          sync.Mutex
-	socketsMu        sync.Mutex
-	sockets          map[*socketCore]struct{}
+	closing          closeGroup
+	sockets          atomic.Pointer[[]*socketCore]
 	optionsMu        sync.RWMutex
 	options          *ContextOptions
 	threadNamePrefix string
@@ -49,7 +78,7 @@ func NewContext() (*Context, error) {
 	if handle == nil {
 		return nil, configErrorFromErrno(cgoErrno(cerr))
 	}
-	ctx := &Context{sockets: make(map[*socketCore]struct{})}
+	ctx := &Context{}
 	ctx.handle.Store((*byte)(handle))
 	ctx.options = &ContextOptions{ctx: ctx}
 	return ctx, nil
@@ -66,8 +95,10 @@ func (c *Context) Close() error {
 	if c == nil {
 		return nil
 	}
-	c.closeMu.Lock()
-	defer c.closeMu.Unlock()
+	return c.closing.run(c.close)
+}
+
+func (c *Context) close() error {
 	if c.closed.Load() || c.raw() == nil {
 		return nil
 	}
@@ -95,36 +126,31 @@ func (c *Context) Shutdown() error {
 	return closeErrorFromCall(rc, cerr)
 }
 
-func (c *Context) registerSocket(socket *socketCore) {
-	if c == nil || socket == nil {
-		return
+func (c *Context) registerSocket(socket *socketCore)   { c.updateSockets(socket, true) }
+func (c *Context) unregisterSocket(socket *socketCore) { c.updateSockets(socket, false) }
+func (c *Context) updateSockets(socket *socketCore, add bool) {
+	for {
+		old := c.sockets.Load()
+		var next []*socketCore
+		if old != nil {
+			next = slices.Clone(*old)
+		}
+		if add {
+			next = append(next, socket)
+		} else if i := slices.Index(next, socket); i >= 0 {
+			next = slices.Delete(next, i, i+1)
+		}
+		if c.sockets.CompareAndSwap(old, &next) {
+			return
+		}
 	}
-	c.socketsMu.Lock()
-	c.sockets[socket] = struct{}{}
-	c.socketsMu.Unlock()
-}
-
-func (c *Context) unregisterSocket(socket *socketCore) {
-	if c == nil || socket == nil {
-		return
-	}
-	c.socketsMu.Lock()
-	delete(c.sockets, socket)
-	c.socketsMu.Unlock()
 }
 
 func (c *Context) shutdownSocketCompletions() {
-	if c == nil {
-		return
-	}
-	c.socketsMu.Lock()
-	sockets := make([]*socketCore, 0, len(c.sockets))
-	for socket := range c.sockets {
-		sockets = append(sockets, socket)
-	}
-	c.socketsMu.Unlock()
-	for _, socket := range sockets {
-		socket.completion.shutdownOwner()
+	if sockets := c.sockets.Load(); sockets != nil {
+		for _, socket := range *sockets {
+			socket.completion.shutdownOwner()
+		}
 	}
 }
 

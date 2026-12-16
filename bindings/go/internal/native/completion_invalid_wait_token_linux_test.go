@@ -55,9 +55,9 @@ func TestInvalidWaitTokenErrno(t *testing.T) {
 				t.Fatalf("caller message = %q", got)
 			}
 			owner := socket.completion
-			owner.mu.Lock()
-			entries, inFlight := len(owner.entries), len(owner.inflightSends)
-			owner.mu.Unlock()
+
+			entries, inFlight := len(owner.pending()), len(owner.unpublished())
+
 			if entries != 0 || inFlight != 0 || completiontest.Trace() != "B" {
 				t.Fatalf("failed submit left entries=%d, in-flight sends=%d, trace=%q",
 					entries, inFlight, completiontest.Trace())
@@ -68,7 +68,7 @@ func TestInvalidWaitTokenErrno(t *testing.T) {
 			owner, entry := newWritableFixture(t, kind)
 			completiontest.InvalidWaitTokenOnce()
 			completiontest.Writable(41, entry.handleKey, "submit-target")
-			if _, err := owner.drain(true); err != nil {
+			if _, err := owner.drain(); err != nil {
 				t.Fatal(err)
 			}
 			select {
@@ -77,7 +77,7 @@ func TestInvalidWaitTokenErrno(t *testing.T) {
 			default:
 				t.Fatal("invalid retry token left the waiter pending")
 			}
-			if len(owner.entries) != 0 || len(writableFixturePayload(entry).owned) != 0 {
+			if len(owner.pending()) != 0 || len(writableFixturePayload(entry).owned) != 0 {
 				t.Fatal("failed retry retained the entry or staged payload")
 			}
 		})

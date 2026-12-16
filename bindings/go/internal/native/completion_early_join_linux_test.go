@@ -52,15 +52,14 @@ func TestSendEarlyWritableJoinsBeforeDrainReturns(t *testing.T) {
 
 	drained := make(chan error, 1)
 	go func() {
-		_, drainErr := socket.completion.drain(true)
+		_, drainErr := socket.completion.drain()
 		drained <- drainErr
 	}()
 	waitUntilEarlyJoin(t, func() bool {
 		owner := socket.completion
-		owner.mu.Lock()
-		defer owner.mu.Unlock()
-		for _, record := range owner.inflightSends {
-			return record != nil && len(owner.entries) == 0
+
+		for _, record := range owner.unpublished() {
+			return record != nil && len(owner.pending()) == 0
 		}
 		return false
 	})
@@ -91,9 +90,9 @@ func TestSendEarlyWritableJoinsBeforeDrainReturns(t *testing.T) {
 		t.Fatalf("Admitted() error = %v", err)
 	}
 	owner := socket.completion
-	owner.mu.Lock()
-	entries, inFlight := len(owner.entries), len(owner.inflightSends)
-	owner.mu.Unlock()
+
+	entries, inFlight := len(owner.pending()), len(owner.unpublished())
+
 	if entries != 0 || inFlight != 0 {
 		t.Fatalf("completion state after retry: entries=%d in-flight sends=%d", entries, inFlight)
 	}
