@@ -28,7 +28,7 @@ impl PollerStorage {
         Ok(Poller {
             inner: Box::new(PollerStorage {
                 handle,
-                sockets: arc_swap::ArcSwap::from_pointee(Default::default()),
+                sockets: Default::default(),
                 raw_events: std::cell::Cell::new(Vec::new()),
             }),
         })
@@ -40,7 +40,7 @@ impl PollerStorage {
         }
         check_close_rc(unsafe { ffi::zlink_poller_destroy(&mut self.handle) })?;
         let owner = self as *const Self as usize;
-        let registered = self.sockets.swap(Arc::default());
+        let registered = self.sockets.take();
         for completion in registered.values() {
             completion.release_public(owner);
         }
@@ -91,18 +91,10 @@ impl PollerStorage {
         let key = handle as usize;
         if events & POLLCOMPLETION != 0 {
             completion.acquire_public_with(owner, apply)?;
-            self.sockets.rcu(|current| {
-                let mut next = (**current).clone();
-                next.insert(key, completion.clone());
-                next
-            });
-        } else if self.sockets.load().contains_key(&key) {
+            Arc::make_mut(&mut self.sockets.borrow_mut()).insert(key, completion);
+        } else if self.sockets.borrow().contains_key(&key) {
             completion.release_public_with(owner, apply)?;
-            self.sockets.rcu(|current| {
-                let mut next = (**current).clone();
-                next.remove(&key);
-                next
-            });
+            Arc::make_mut(&mut self.sockets.borrow_mut()).remove(&key);
         } else {
             apply()?;
         }
@@ -183,7 +175,7 @@ impl PollerStorage {
         events: &mut [PollEvent],
         timeout_ms: i64,
     ) -> Result<usize, ZlinkError> {
-        let registered = self.sockets.load_full();
+        let registered = self.sockets.borrow().clone();
         let mut raw_events = self.raw_events.take();
         if raw_events.len() < events.len() {
             raw_events.resize(

@@ -1,11 +1,12 @@
 use zlink::{
-    DealerSocket, PairSocket, PubSocket, RouterSocket, StreamSocket, SubSocket, XPubSocket,
+    DealerSocket, PairSocket, Poller, PubSocket, RouterSocket, StreamSocket, SubSocket, XPubSocket,
     XSubSocket,
 };
 
 #[test]
 fn all_raw_sockets_can_move_to_another_thread() {
     fn assert_send<T: Send>() {}
+    assert_send::<Poller>();
     assert_send::<DealerSocket>();
     assert_send::<PairSocket>();
     assert_send::<PubSocket>();
@@ -25,6 +26,7 @@ fn raw_sockets_do_not_offer_shared_concurrent_access() {
     impl<T: Sync> AmbiguousIfSync<u8> for T {}
 
     // Type inference picks () only when there is no applicable Sync impl.
+    let _ = <Poller as AmbiguousIfSync<_>>::check;
     let _ = <DealerSocket as AmbiguousIfSync<_>>::check;
     let _ = <PairSocket as AmbiguousIfSync<_>>::check;
     let _ = <PubSocket as AmbiguousIfSync<_>>::check;

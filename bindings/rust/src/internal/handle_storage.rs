@@ -16,7 +16,7 @@ unsafe impl Sync for ContextStorage {}
 
 pub(crate) struct PollerStorage {
     pub(crate) handle: *mut c_void,
-    pub(crate) sockets: arc_swap::ArcSwap<HashMap<usize, Arc<super::CompletionOwner>>>,
+    pub(crate) sockets: std::cell::RefCell<Arc<HashMap<usize, Arc<super::CompletionOwner>>>>,
     // A reentrant wait from a Waker must not alias the outer event slice.
     pub(crate) raw_events: Cell<Vec<ffi::zlink_poller_event_t>>,
 }
