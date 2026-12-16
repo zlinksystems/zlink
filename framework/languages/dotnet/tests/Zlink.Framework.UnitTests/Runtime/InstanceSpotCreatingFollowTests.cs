@@ -67,11 +67,10 @@ public sealed class InstanceSpotCreatingFollowTests
                 descriptor.MeshName,
                 descriptor.Rid
             );
-            var hidePendingTarget = new AsyncLocal<bool>();
             var creatingScans = 0;
             store.FilterScanPage = page =>
             {
-                if (!hidePendingTarget.Value || !page.Items.Any(item => item.Key == targetKey))
+                if (!page.Items.Any(item => item.Key == targetKey))
                     return page;
 
                 // Keep the initializing owner hidden from the caller's Creating lookup.
@@ -94,9 +93,7 @@ public sealed class InstanceSpotCreatingFollowTests
             if (selectMesh)
                 send.InMesh(SpotCloseHost.MeshName);
 
-            hidePendingTarget.Value = true;
             var pending = send.Async().AsTask();
-            hidePendingTarget.Value = false;
             var first = await Task.WhenAny(pending, polledAfterDeadline.Task)
                 .WaitAsync(watchdog.Token);
             if (first == pending)
@@ -116,7 +113,7 @@ public sealed class InstanceSpotCreatingFollowTests
                     );
                     store.BeforeRead = key =>
                     {
-                        if (!hidePendingTarget.Value || key != authorityKey)
+                        if (key != authorityKey)
                             return Task.CompletedTask;
                         readEntered.TrySetResult();
                         return releaseRead.Task;
@@ -137,9 +134,7 @@ public sealed class InstanceSpotCreatingFollowTests
                 return;
             }
 
-            hidePendingTarget.Value = true;
             var request = host.RequestInstanceAsync(spotId, "request-deadline", timeout);
-            hidePendingTarget.Value = false;
             var expired = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 request.WaitAsync(watchdog.Token)
             );
@@ -147,6 +142,7 @@ public sealed class InstanceSpotCreatingFollowTests
             Assert.Equal("Creating", await host.AuthorityAsync(spotId));
             Assert.False(pending.IsCompleted);
 
+            store.FilterScanPage = null;
             releaseInitialization.SetResult();
             var original = await originalAttempt.WaitAsync(watchdog.Token);
             Assert.Equal("Ready", await host.AuthorityAsync(spotId));

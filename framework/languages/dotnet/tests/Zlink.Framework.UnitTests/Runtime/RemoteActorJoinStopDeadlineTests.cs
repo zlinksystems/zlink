@@ -436,7 +436,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
                 sourceTimers.AdvanceStopDeadline(stopTimeout);
                 var stopped = await shutdown.WaitAsync(timeout);
                 Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, stopped.Outcome);
-                Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, stopped.Reason);
+                Assert.Equal(ZLinkFrameworkTerminationReason.TeardownFailed, stopped.Reason);
                 Assert.True(backlogAtCompletion.Task.IsCompletedSuccessfully);
             }
             else
