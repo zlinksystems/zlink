@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a binding comparison client and record its source and binary."""
+"""Build both binding comparison roles and record their runtime files."""
 import argparse
 import hashlib
 import json
@@ -48,11 +48,9 @@ def main():
               "binaryFile": str(binary.resolve()),
               "binarySha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
     if args.language == "node":
-        script = ROOT / "bindings/node/perf/comparison/client.js"
-        record["clientScriptSha256"] = hashlib.sha256(script.read_bytes()).hexdigest()
+        scripts = sorted((ROOT / "bindings/node/perf/comparison").glob("*.js"))
         record["runtimeSha256"] = runtime_hashes([
-            binary, core, *sorted((ROOT / "bindings/node/dist").rglob("*.js")),
-            ROOT / "bindings/node/dist-tools/perf/multi/perf_multi_stream_frame.js"])
+            binary, core, *sorted((ROOT / "bindings/node/dist").rglob("*.js")), *scripts])
     else:
         record["runtimeSha256"] = runtime_hashes([
             binary, binary.with_name("Systems.Zlink.dll"),
