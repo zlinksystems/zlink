@@ -5,7 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Map;
+import static systems.zlink.runtime.sockets.CompletionNativeFixture.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -32,7 +32,6 @@ class InvalidWaitTokenErrnoContractTest {
         try (Context context = Zlink.createContext();
              DealerSocket dealer = context.createDealerSocket()) {
             CompletionOwner owner = CompletionNativeFixture.claim((NativeSocketBase) dealer);
-            Map<?, ?> pending = (Map<?, ?>) field(owner, "pending");
             long nextId = 41;
             for (boolean request : new boolean[] {false, true}) {
                 CompletionNativeFixture.Submission rejectedInitial;
@@ -42,8 +41,7 @@ class InvalidWaitTokenErrnoContractTest {
                     assertProtocolError(assertThrows(ZlinkSubmitException.class,
                         () -> submit(dealer, message, request)));
                     assertArrayEquals(payload, message.data());
-                    assertTrue(pending.isEmpty());
-                    assertEquals(0, field(owner, "unpublishedSendCount"));
+                    assertTrue(entries(owner).isEmpty());
                     rejectedInitial = core.submissions.getLast();
                 }
 
@@ -51,24 +49,23 @@ class InvalidWaitTokenErrnoContractTest {
                     scriptBackpressure(core, nextId++, NativeErrno.EAGAIN);
                     var admitted = submit(dealer, message, request);
                     assertFalse(admitted.isDone());
-                    var state = pending.values().iterator().next();
+                    var state = entries(owner).getFirst();
                     Message staged = (Message) ((List<?>) field(state, "retained")).getFirst();
                     assertArrayEquals(payload, staged.data());
                     scriptBackpressure(core, nextId++, NativeErrno.EINVAL);
                     core.writable(core.submissions.getLast(), 0, 0);
-                    assertEquals(1, owner.drain());
+                    assertEquals(1, CompletionNativeFixture.drain(owner));
                     assertProtocolError(assertInstanceOf(ZlinkSubmitException.class,
                         CompletionNativeFixture.failure(admitted)));
-                    assertTrue(pending.isEmpty());
+                    assertTrue(entries(owner).isEmpty());
                     assertTrue(((List<?>) field(state, "retained")).isEmpty());
                     assertEquals(0, staged.size());
                     rejectedRetry = core.submissions.getLast();
                 }
                 assertLateRecordsCloseDuringSubmit(core, dealer, owner, request,
                     nextId++, rejectedInitial, rejectedRetry);
-                assertTrue(pending.isEmpty());
-                assertEquals(0, field(owner, "unpublishedSendCount"));
-                assertTrue(((Map<?, ?>) field(owner, "earlyWritable")).isEmpty());
+                assertTrue(entries(owner).isEmpty());
+                assertTrue(core.completions.isEmpty());
             }
             core.verify(8);
         }
@@ -84,7 +81,7 @@ class InvalidWaitTokenErrnoContractTest {
             SubmitResult.BACKPRESSURED, NativeErrno.EAGAIN, id, true));
         try (Message message = Message.from("next")) {
             var submit = new FutureTask<>(() -> submit(dealer, message, request));
-            var drain = new FutureTask<>(owner::drain);
+            var drain = new FutureTask<>(() -> CompletionNativeFixture.drain(owner));
             Thread submitter = Thread.ofPlatform().daemon().start(submit);
             Thread drainer = null;
             try {
@@ -95,11 +92,11 @@ class InvalidWaitTokenErrnoContractTest {
                 assertNotEquals(rejectedRetry.context(), later.context());
                 core.writable(rejectedInitial, 0, 0);
                 core.requestResult(rejectedRetry, RequestResult.OK);
-                long closedBefore = CompletionOwner.closedCompletionCount();
+                int closedBefore = core.closedRecords();
                 drainer = Thread.ofPlatform().daemon().start(drain);
                 assertEquals(2, drain.get(TestSupport.DEFAULT_TIMEOUT_MS,
                     TimeUnit.MILLISECONDS));
-                assertEquals(closedBefore + 2, CompletionOwner.closedCompletionCount());
+                assertEquals(closedBefore + 2, core.closedRecords());
                 assertFalse(submit.isDone());
             } finally {
                 core.releaseAdmission.countDown();
@@ -111,7 +108,7 @@ class InvalidWaitTokenErrnoContractTest {
             var admitted = submit.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             assertFalse(admitted.isDone());
             core.writable(core.submissions.getLast(), 801, NativeErrno.ENOENT);
-            assertEquals(1, owner.drain());
+            assertEquals(1, CompletionNativeFixture.drain(owner));
             var failure = assertInstanceOf(ZlinkSubmitException.class,
                 CompletionNativeFixture.failure(admitted));
             assertEquals(SubmitResult.NOT_FOUND, failure.getResult());
@@ -135,11 +132,5 @@ class InvalidWaitTokenErrnoContractTest {
     private static void assertProtocolError(ZlinkSubmitException error) {
         assertEquals(SubmitResult.INTERNAL_ERROR, error.getResult());
         assertEquals(NativeErrno.EPROTO, error.getNativeErrno());
-    }
-
-    private static Object field(Object target, String name) throws ReflectiveOperationException {
-        var field = target.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(target);
     }
 }

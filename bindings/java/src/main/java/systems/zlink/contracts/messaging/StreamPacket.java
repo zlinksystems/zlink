@@ -3,15 +3,16 @@
 package systems.zlink.contracts.messaging;
 
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.internal.ContractAccess;
 
 /** Caller-owned reusable output for one framed STREAM packet. */
 public final class StreamPacket implements AutoCloseable {
-    private RoutingId routingId;
-    private Message header;
-    private Message body;
-    private boolean receiving;
+    private record Contents(RoutingId routingId, Message header, Message body) {}
+    private static final Contents EMPTY = new Contents(null, null, null);
+    private static final Contents RECEIVING = new Contents(null, null, null);
+    private final AtomicReference<Contents> contents = new AtomicReference<>(EMPTY);
 
     static {
         ContractAccess.register(new ContractAccess.StreamPacketAccess() {
@@ -36,62 +37,56 @@ public final class StreamPacket implements AutoCloseable {
     public StreamPacket() {
     }
 
-    public synchronized boolean isEmpty() {
-        return routingId == null && header == null && body == null;
+    public boolean isEmpty() {
+        Contents current = contents.get();
+        return current == EMPTY || current == RECEIVING;
     }
 
-    public synchronized Optional<RoutingId> routingId() {
-        return Optional.ofNullable(routingId);
+    public Optional<RoutingId> routingId() {
+        return Optional.ofNullable(contents.get().routingId);
     }
 
-    public synchronized Message header() {
+    public Message header() {
+        Message header = contents.get().header;
         if (header == null)
             throw new IllegalStateException("stream packet is empty");
         return header;
     }
 
-    public synchronized Message body() {
+    public Message body() {
+        Message body = contents.get().body;
         if (body == null)
             throw new IllegalStateException("stream packet is empty");
         return body;
     }
 
     @Override
-    public synchronized void close() {
-        if (receiving)
-            throw new IllegalStateException("stream packet receive is active");
-        reset();
+    public void close() {
+        reset(EMPTY);
     }
 
-    private synchronized void beginReceive() {
-        if (receiving)
-            throw new IllegalStateException("stream packet receive is active");
-        reset();
-        receiving = true;
+    private void beginReceive() {
+        reset(RECEIVING);
     }
 
-    private synchronized void completeReceive(RoutingId newRoutingId,
-                                              Message newHeader,
-                                              Message newBody) {
-        if (!receiving)
+    private void completeReceive(RoutingId routingId, Message header, Message body) {
+        if (!contents.compareAndSet(RECEIVING, new Contents(routingId, header, body)))
             throw new IllegalStateException("stream packet receive is not active");
-        routingId = newRoutingId;
-        header = newHeader;
-        body = newBody;
-        receiving = false;
     }
 
-    private synchronized void failReceive() {
-        reset();
-        receiving = false;
+    private void failReceive() {
+        contents.compareAndSet(RECEIVING, EMPTY);
     }
 
-    private void reset() {
-        closeQuietly(header);
-        closeQuietly(body);
-        routingId = null;
-        header = null;
-        body = null;
+    private void reset(Contents next) {
+        Contents previous;
+        do {
+            previous = contents.get();
+            if (previous == RECEIVING)
+                throw new IllegalStateException("stream packet receive is active");
+        } while (!contents.compareAndSet(previous, next));
+        closeQuietly(previous.header);
+        closeQuietly(previous.body);
     }
 
     private static void closeQuietly(Message message) {

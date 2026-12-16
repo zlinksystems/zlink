@@ -23,6 +23,7 @@ import systems.zlink.contracts.sockets.XSubSocket;
 import systems.zlink.runtime.nativeapi.InternalAccess;
 import systems.zlink.runtime.nativeapi.Native;
 import systems.zlink.runtime.nativeapi.NativeHelpers;
+import systems.zlink.runtime.nativeapi.RuntimeResources;
 import systems.zlink.runtime.nativeapi.NativeLayouts;
 import systems.zlink.runtime.sockets.NativeSockets;
 import java.lang.foreign.Arena;
@@ -30,16 +31,38 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicReference;
 
 final class NativeContext implements Context {
     private final ContextOptions options;
     private volatile MemorySegment handle;
-    // Core releases a handle once; one owner at a time runs the native close
-    // and later callers observe its outcome.
-    private final Object closeLock = new Object();
+    private final AtomicReference<CompletableFuture<Void>> termination = new AtomicReference<>();
+    private final ConcurrentLinkedQueue<Runnable> shutdownActions = new ConcurrentLinkedQueue<>();
+    private volatile boolean shutdown;
+
+    private Runnable onShutdown(Runnable action) {
+        shutdownActions.add(action);
+        if (shutdown && shutdownActions.remove(action))
+            action.run();
+        return () -> shutdownActions.remove(action);
+    }
+
+    private void notifyShutdown() {
+        shutdown = true;
+        Runnable action;
+        while ((action = shutdownActions.poll()) != null)
+            action.run();
+    }
 
     static {
         InternalAccess.register(new InternalAccess.ContextAccess() {
+            @Override
+            public Runnable onShutdown(Context context, Runnable action) {
+                return ((NativeContext) context).onShutdown(action);
+            }
+
             @Override
             public MemorySegment handle(Context context) {
                 return ((NativeContext) context).handle();
@@ -159,6 +182,7 @@ final class NativeContext implements Context {
         if (rc != 0) {
             throw new ZlinkCloseException(CloseResult.fromValue(rc), Native.errno());
         }
+        notifyShutdown();
     }
 
     @Override
@@ -262,18 +286,23 @@ final class NativeContext implements Context {
 
     @Override
     public void close() {
-        synchronized (closeLock) {
-            MemorySegment current = handle;
-            if (current == null || current.address() == 0) {
-                return;
-            }
-            int shutdown = Native.ctxShutdown(current);
-            if (shutdown != 0)
-                throw new ZlinkCloseException(CloseResult.fromValue(shutdown), Native.errno());
-            int term = Native.ctxTerm(current);
+        var result = new CompletableFuture<Void>();
+        var existing = termination.compareAndExchange(null, result);
+        if (existing != null) {
+            RuntimeResources.awaitClose(existing);
+            return;
+        }
+        try {
+            shutdown();
+            int term = Native.ctxTerm(handle);
             if (term != 0)
                 throw new ZlinkCloseException(CloseResult.fromValue(term), Native.errno());
             handle = MemorySegment.NULL;
+            result.complete(null);
+        } catch (RuntimeException | Error failure) {
+            termination.set(null);
+            result.completeExceptionally(failure);
+            throw failure;
         }
     }
 

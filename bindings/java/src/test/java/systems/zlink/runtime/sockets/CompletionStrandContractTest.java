@@ -79,7 +79,7 @@ class CompletionStrandContractTest {
             fixture.waitFor(1);
             await(entered);
 
-            Object strand = strand(fixture.a);
+            var barrier = new CompletionBarrier();
             var measured = new FutureTask<>(() -> {
                 fixture.waitFor(1);
                 var events = new PollEvents(2);
@@ -100,16 +100,20 @@ class CompletionStrandContractTest {
                 fixture.echo("late");
                 var other = request(fixture.b, "other").thenAccept(Message::closeAll);
                 Thread poller;
-                synchronized (strand) {
-                    poller = Thread.ofPlatform().daemon().start(measured);
-                    // Pause the poller after native capture and before strand handoff.
-                    TestSupport.awaitCondition(() -> poller.getState() == Thread.State.BLOCKED
-                        && java.util.Arrays.stream(poller.getStackTrace()).anyMatch(frame ->
-                            frame.getClassName().equals(CompletionOwner.class.getName())
-                                && frame.getMethodName().equals("drain")));
+                owner(fixture.a).observer = new CompletionOwner.Observer() {
+                    @Override
+                    public void beforeHandoff() {
+                        barrier.run();
+                    }
+                };
+                poller = Thread.ofPlatform().daemon().start(measured);
+                try {
+                    barrier.awaitEntry();
                     fixture.echo("other");
                     fixture.a.close();
                     start = System.nanoTime();
+                } finally {
+                    barrier.release();
                 }
                 long finished;
                 try {
@@ -538,15 +542,8 @@ class CompletionStrandContractTest {
     private static void awaitIdle(Object strand) throws ReflectiveOperationException {
         var runner = strand.getClass().getDeclaredField("runner");
         runner.setAccessible(true);
-        TestSupport.awaitCondition(() -> {
-            synchronized (strand) {
-                try {
-                    return runner.get(strand) == null;
-                } catch (IllegalAccessException failure) {
-                    throw new AssertionError(failure);
-                }
-            }
-        });
+        var active = (AtomicReference<?>) runner.get(strand);
+        TestSupport.awaitCondition(() -> active.get() == null);
     }
 
     private static CompletionOwner owner(DealerSocket socket) {

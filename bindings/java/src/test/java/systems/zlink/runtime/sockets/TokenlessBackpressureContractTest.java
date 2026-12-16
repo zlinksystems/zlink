@@ -47,7 +47,7 @@ class TokenlessBackpressureContractTest {
                     : dealer.send().message(Message.from("retry")).submit().admitted().toCompletableFuture();
                 core.writable(core.submissions.getLast(), 0, 0);
                 core.attempts.add(new CompletionNativeFixture.Attempt(SubmitResult.BACKPRESSURED, NativeErrno.EAGAIN, 0));
-                assertEquals(1, owner.drain());
+                assertEquals(1, CompletionNativeFixture.drain(owner));
                 assertBackpressure(assertInstanceOf(ZlinkSubmitException.class, CompletionNativeFixture.failure(waiter)));
             }
             core.verify(2);

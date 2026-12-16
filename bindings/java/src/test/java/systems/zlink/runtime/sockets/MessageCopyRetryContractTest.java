@@ -5,7 +5,7 @@ import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
+import static systems.zlink.runtime.sockets.CompletionNativeFixture.field;
 import java.util.Queue;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.CountDownLatch;
@@ -29,6 +29,39 @@ import systems.zlink.runtime.nativeapi.NativeErrno;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MessageCopyRetryContractTest {
+    private static Queue<?> sharedSlots() throws ReflectiveOperationException {
+        Field shared = Class.forName("systems.zlink.contracts.messaging.Message$MessageSlotPool")
+            .getDeclaredField("SHARED");
+        shared.setAccessible(true);
+        return (Queue<?>) shared.get(null);
+    }
+
+    @Test
+    void sharedSlotsStayBoundedAcrossThreads() throws Exception {
+        CompletionNativeFixture.runProbe(SharedPool.class);
+    }
+
+    static class SharedPool {
+        public static void main(String[] args) throws Exception {
+            Queue<?> shared = sharedSlots();
+            Message[] messages = new Message[4097];
+            for (int pass = 0; pass < 2; pass++) {
+                for (int i = 0; i < messages.length; i++)
+                    messages[i] = new Message(1);
+                assertTrue(shared.isEmpty());
+                var returned = new FutureTask<Void>(() -> {
+                    for (Message message : messages)
+                        message.close();
+                    return null;
+                });
+                Thread.ofPlatform().start(returned);
+                returned.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                assertEquals(4096, shared.size());
+                assertEquals(4096, shared.stream().distinct().count());
+            }
+        }
+    }
+
     @Test
     void retryRetainsHeaderThroughTerminalRaceUnderLoad() throws Exception {
         MessageSlotFixture.runProbe(getClass());
@@ -70,19 +103,12 @@ class MessageCopyRetryContractTest {
         System.out.println("retry barrier + terminal/socket-close race under two copy loads: 200 PASS; forced early return: detected");
     }
 
-    private static Object field(Object target, String name) throws ReflectiveOperationException {
-        Field field = target.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(target);
-    }
-
     private static long address(Message message) {
         return ContractAccess.nativeMessageAddress(ContractAccess.messageNativeHandle(message));
     }
 
     private static Message retained(CompletionOwner owner) throws ReflectiveOperationException {
-        Map<?, ?> pending = (Map<?, ?>) field(owner, "pending");
-        List<?> parts = (List<?>) field(pending.values().iterator().next(), "retained");
+        List<?> parts = (List<?>) field(CompletionNativeFixture.entries(owner).getFirst(), "retained");
         return (Message) parts.getFirst();
     }
 
@@ -112,7 +138,7 @@ class MessageCopyRetryContractTest {
             core.writable(core.submissions.getLast(), 0, 0);
             core.attempts.add(new CompletionNativeFixture.Attempt(SubmitResult.OK, 0, 42, true));
             core.closeBusyDuringAdmission = true;
-            FutureTask<Integer> drain = new FutureTask<>(owner::drain);
+            FutureTask<Integer> drain = new FutureTask<>(() -> CompletionNativeFixture.drain(owner));
             Thread drainer = Thread.ofPlatform().start(drain);
             List<Message> acquired = new ArrayList<>();
             int closesAfterRetry;
@@ -120,8 +146,8 @@ class MessageCopyRetryContractTest {
                 assertTrue(core.admissionEntered.await(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS));
                 assertEquals(CloseResult.BUSY,
                     assertThrows(ZlinkCloseException.class, dealer::close).getResult());
-                // Exercise the terminal notification while Pending.retryActive is true.
-                owner.rejectPendingClosed();
+                // Exercise the terminal notification during the native retry.
+                owner.shutdown();
                 assertFalse(reply.isDone());
                 assertEquals(closes, counts.closes(header));
                 assertEquals(2, source.refCount());
@@ -146,10 +172,7 @@ class MessageCopyRetryContractTest {
             assertEquals(closes + 1, closesAfterRetry, "retained payload must close once");
             assertEquals(1, source.refCount());
             if (!forceEarlyReturn) {
-                Field sharedField = Class.forName("systems.zlink.contracts.messaging.Message$MessageSlotPool")
-                    .getDeclaredField("SHARED");
-                sharedField.setAccessible(true);
-                Queue<?> shared = (Queue<?>) sharedField.get(null);
+                Queue<?> shared = sharedSlots();
                 // The warmed load threads reuse their own local slots.
                 assertEquals(1, shared.stream().filter(slot -> {
                     try {

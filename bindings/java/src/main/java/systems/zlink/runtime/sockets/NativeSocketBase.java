@@ -80,17 +80,13 @@ abstract class NativeSocketBase implements Socket {
             }
 
             @Override
-            public boolean completionTransferToPublic(Socket socket,
-                                                      Object claimant) {
-                return nativeSocket(socket).runtime.completionOwner()
-                    .transferToPublic(claimant);
+            public void completionTransferToPublic(Socket socket) {
+                nativeSocket(socket).runtime.completionOwner().transferToPublic();
             }
 
             @Override
-            public void completionReleasePublic(Socket socket,
-                                                Object claimant) {
-                nativeSocket(socket).runtime.completionOwner()
-                    .releasePublic(claimant);
+            public void completionReleasePublic(Socket socket) {
+                nativeSocket(socket).runtime.completionOwner().releasePublic();
             }
 
             @Override
