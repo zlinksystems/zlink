@@ -243,9 +243,7 @@ completion_entry_t::capture (zlink_completion_t &completion_) noexcept
             const auto result = static_cast<request_result_t> (completion_.request_result);
             throw request_error_t (result, request_errno (result));
         }
-        parts.resize (completion_.reply_part_count);
-        for (size_t i = 0; i < parts.size (); ++i)
-            adopt_native_message (parts[i], &completion_.reply_parts[i]);
+        parts = adopt_native_parts (completion_.reply_parts, completion_.reply_part_count);
     }
     catch (...) {
         parts.clear ();
