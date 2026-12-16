@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "runtime/locations/store_call_boundary.hpp"
+
 #include <runtime/locations/location_repository.hpp>
 #include "runtime/diagnostics/runtime_metrics.hpp"
 #include <runtime/execution/task_result.hpp>
@@ -34,7 +36,15 @@ class provider_relocation_repository_t final : public relocation_repository_t
     explicit provider_relocation_repository_t (
       relocation_store_t &store,
       std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring = {}) :
-        _store (&store), _monitoring (std::move (monitoring))
+        provider_relocation_repository_t (store_call_boundary_t<relocation_store_t> (store),
+                                          std::move (monitoring))
+    {
+    }
+
+    provider_relocation_repository_t (
+      store_call_boundary_t<relocation_store_t> store,
+      std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring) :
+        _monitoring (std::move (monitoring)), _store (std::move (store))
     {
     }
 
@@ -61,27 +71,27 @@ class provider_relocation_repository_t final : public relocation_repository_t
         const auto retention_ms = std::chrono::duration_cast<std::chrono::milliseconds> (retention);
         const auto checksum =
           zlink::framework::detail::crc32c (std::span<const std::byte> (payload));
+        auto input = std::make_shared<const std::vector<std::byte>> (std::move (payload));
         auto reference = make_reference ();
         for (;;) {
             if (auto terminal = check_operation ())
                 return std::move (*terminal);
             auto pending_put = observe_spi<blob_put_result_t> (
-              "relocation_put", [this, &reference, &payload, retention_ms] {
-                  return _store->put (blob_reference_t{reference}, payload, retention_ms);
+              "relocation_put", [reference, input, retention_ms] (relocation_store_t &provider) {
+                  return provider.put (blob_reference_t{reference}, *input, retention_ms);
               });
             auto response = detail::observe_task_result_for (
               pending_put,
               std::chrono::ceil<std::chrono::milliseconds> (operation_deadline
                                                             - std::chrono::steady_clock::now ()),
               cancellation);
-            if (auto terminal = check_operation ()) {
-                detail::observe_task_terminal (pending_put, [payload = std::move (payload)] (
-                                                              const result_t<blob_put_result_t> &) {
-                    static_cast<void> (payload);
-                });
+            if (auto terminal = check_operation ())
                 return std::move (*terminal);
-            }
             auto result = std::move (*response);
+            if (!result && result.error ()
+                && result.error ()->kind () == framework_error_kind_t::deadline_exceeded)
+                return failed<relocation_stored_t> (framework_error_kind_t::deadline_exceeded,
+                                                    result.error ()->what ());
             if (result) {
                 const auto &written = result.value ();
                 if (const auto *stored = std::get_if<blob_stored_t> (&written))
@@ -97,7 +107,9 @@ class provider_relocation_repository_t final : public relocation_repository_t
             if (auto terminal = check_operation ())
                 return std::move (*terminal);
             auto pending_read = observe_spi<blob_read_result_t> (
-              "relocation_get", [&] { return _store->read (blob_reference_t{reference}); });
+              "relocation_get", [reference] (relocation_store_t &provider) {
+                  return provider.read (blob_reference_t{reference});
+              });
             auto read_response = detail::observe_task_result_for (
               pending_read,
               std::chrono::ceil<std::chrono::milliseconds> (operation_deadline
@@ -111,7 +123,7 @@ class provider_relocation_repository_t final : public relocation_repository_t
                   read, "relocation Store read-back failed"));
             }
             if (const auto *found = std::get_if<blob_found_t> (&read.value ())) {
-                if (found->bytes != payload) {
+                if (found->bytes != *input) {
                     reference = make_reference ();
                     continue;
                 }
@@ -127,7 +139,9 @@ class provider_relocation_repository_t final : public relocation_repository_t
         if (cancellation.stop_requested ())
             co_return co_await cancelled<relocation_read_result_t> ();
         auto pending = observe_spi<blob_read_result_t> (
-          "relocation_get", [&] { return _store->read (blob_reference_t{std::move (reference)}); });
+          "relocation_get", [reference = std::move (reference)] (relocation_store_t &provider) {
+              return provider.read (blob_reference_t{reference});
+          });
         auto result = co_await await_result (std::move (pending));
         if (!result) {
             co_return detail::propagate_failure<relocation_read_result_t> (
@@ -147,11 +161,13 @@ class provider_relocation_repository_t final : public relocation_repository_t
         if (retention <= std::chrono::hours::zero ())
             co_return co_await failed<relocation_renew_result_t> (
               framework_error_kind_t::protocol_error, "relocation retention must be positive");
-        auto pending = observe_spi<blob_renew_result_t> ("lease_renew", [&] {
-            return _store->renew (
-              blob_reference_t{std::move (reference)},
-              std::chrono::duration_cast<std::chrono::milliseconds> (retention));
-        });
+        auto pending = observe_spi<blob_renew_result_t> (
+          "lease_renew",
+          [reference = std::move (reference), retention] (relocation_store_t &provider) {
+              return provider.renew (
+                blob_reference_t{reference},
+                std::chrono::duration_cast<std::chrono::milliseconds> (retention));
+          });
         auto result = co_await await_result (std::move (pending));
         if (!result) {
             co_return detail::propagate_failure<relocation_renew_result_t> (
@@ -168,9 +184,10 @@ class provider_relocation_repository_t final : public relocation_repository_t
     {
         if (cancellation.stop_requested ())
             co_return co_await cancelled<relocation_delete_result_t> ();
-        auto pending = observe_spi<void> ("relocation_delete", [&] {
-            return _store->erase (blob_reference_t{std::move (reference)});
-        });
+        auto pending = observe_spi<void> (
+          "relocation_delete", [reference = std::move (reference)] (relocation_store_t &provider) {
+              return provider.erase (blob_reference_t{reference});
+          });
         auto result = co_await await_result (std::move (pending));
         if (!result) {
             co_return detail::propagate_failure<relocation_delete_result_t> (
@@ -215,7 +232,12 @@ class provider_relocation_repository_t final : public relocation_repository_t
     template <typename T, typename Start> task_t<T> observe_spi (const char *operation, Start start)
     {
         try {
-            co_return co_await start ();
+            if constexpr (std::is_void_v<T>) {
+                co_await _store.invoke<T> (std::move (start));
+                co_return;
+            } else {
+                co_return co_await _store.invoke<T> (std::move (start));
+            }
         }
         catch (...) {
             record_store_error (operation);
@@ -230,7 +252,7 @@ class provider_relocation_repository_t final : public relocation_repository_t
                              {{"operation", operation}});
     }
     std::shared_ptr<framework::detail::monitoring_runtime_state_t> _monitoring;
-    relocation_store_t *_store;
+    store_call_boundary_t<relocation_store_t> _store;
 };
 
 } // namespace zlink::framework::runtime

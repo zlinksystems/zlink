@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/host/app_internal.hpp"
+#include "runtime/configuration/service_scope.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/diagnostics/runtime_metrics.hpp"
@@ -1144,6 +1145,9 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
         state.termination_teardown_changed.wait (lock, [&] { return state.teardown_complete; });
     }
 
+    auto services = state.services.build_provider ();
+    detail::service_scope_access_t::release_store_instances (services);
+
     termination_result_t terminal{termination_outcome_t::stopped, termination_reason_t::none};
     if (const auto *forced = std::get_if<shutdown_forced_t> (&result)) {
         terminal.outcome = termination_outcome_t::force_stopped;
@@ -1155,6 +1159,9 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
                 terminal.reason = termination_reason_t::teardown_failed;
                 break;
         }
+    }
+    if (state.termination_operation.store_calls_handed_off->load ()) {
+        terminal = {termination_outcome_t::force_stopped, termination_reason_t::teardown_failed};
     }
     runtime::runtime_metrics_t metrics (state.monitoring);
     if (metrics.enabled ()) {

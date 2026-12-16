@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "service_scope.hpp"
+#include <zlink/framework/contracts/locations/stores.hpp>
 
 #include <atomic>
 #include <mutex>
@@ -178,6 +179,17 @@ class service_registry_t
         return descriptors.find (type) != descriptors.end ();
     }
 
+    // Called after the host has stopped every consumer of a registered Store.
+    // Drop both the published instance and any input retained by its factory.
+    void release_singleton (std::type_index type) noexcept
+    {
+        const auto found = descriptors.find (type);
+        if (found == descriptors.end ())
+            return;
+        std::erase (owned_singletons, &found->second);
+        descriptors.erase (found);
+    }
+
     std::shared_ptr<void> singleton (service_descriptor_t &descriptor, service_provider_t &provider)
     {
         if (descriptor.published.load (std::memory_order_acquire)) {
@@ -259,6 +271,12 @@ detail::service_scope_t detail::service_scope_t::create (service_provider_t &pro
                                                "service provider is closed");
     }
     return service_scope_t (service_scope_access_t::create_child (provider, kind));
+}
+
+void detail::service_scope_access_t::release_store_instances (service_provider_t &provider) noexcept
+{
+    provider._registry->release_singleton (std::type_index (typeid (location_store_t)));
+    provider._registry->release_singleton (std::type_index (typeid (relocation_store_t)));
 }
 
 service_provider_t detail::service_scope_access_t::create_child (service_provider_t &provider,

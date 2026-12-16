@@ -189,4 +189,104 @@ TEST (ZLinkFrameworkOpaqueStoreProviders, Cleanup3462DescriptorReadBeforeDeadlin
 {
     expect_cleanup3462_descriptor_deadline (false);
 }
+
+struct owner_cleanup_probe_t
+{
+    std::atomic_bool armed{false};
+    std::atomic_int calls{0};
+    std::atomic_int destroyed{0};
+    std::promise<void> entered;
+    std::promise<void> disposed;
+    task_completion_source_t<void> release;
+};
+
+class pending_owner_cleanup_store_t final : public location_store_t
+{
+  public:
+    explicit pending_owner_cleanup_store_t (std::shared_ptr<owner_cleanup_probe_t> probe) :
+        _probe (std::move (probe))
+    {
+    }
+
+    ~pending_owner_cleanup_store_t () override
+    {
+        ++_probe->destroyed;
+        _probe->disposed.set_value ();
+    }
+
+    task_t<store_read_result_t> read (store_key_t key) override
+    {
+        ++_probe->calls;
+        return _inner.read (std::move (key));
+    }
+
+    task_t<store_write_result_t> write (store_write_request_t request) override
+    {
+        ++_probe->calls;
+        return _inner.write (std::move (request));
+    }
+
+    task_t<store_scan_result_t> scan (store_scan_request_t request) override
+    {
+        ++_probe->calls;
+        if (request.prefix.starts_with ("authority") && _probe->armed.exchange (false)) {
+            _probe->entered.set_value ();
+            co_await _probe->release.task ();
+            auto page = std::get<store_scan_page_t> (co_await _inner.scan (std::move (request)));
+            page.next_cursor = store_scan_cursor_t{"late"};
+            co_return page;
+        }
+        co_return co_await _inner.scan (std::move (request));
+    }
+
+  private:
+    std::shared_ptr<owner_cleanup_probe_t> _probe;
+    in_memory_location_store_t _inner;
+};
+
+TEST (ZLinkFrameworkOpaqueStoreProviders, ShutdownHandsOffUnresponsiveOwnerCleanup)
+{
+    auto probe = std::make_shared<owner_cleanup_probe_t> ();
+    auto entered = probe->entered.get_future ();
+    auto disposed = probe->disposed.get_future ();
+    {
+        auto app = app_t::create ();
+        auto &options = app.add_zlink_framework ();
+        options.add_location_store (std::make_shared<pending_owner_cleanup_store_t> (probe));
+        std::jthread running ([&] { app.run (0, nullptr); });
+        struct stop_on_exit_t
+        {
+            app_t &app;
+            owner_cleanup_probe_t &probe;
+            bool release_on_exit = true;
+            ~stop_on_exit_t ()
+            {
+                if (release_on_exit)
+                    probe.release.complete (result_t<void>::success ());
+                app.request_stop ();
+            }
+        } guard{app, *probe};
+        const auto ready_by = std::chrono::steady_clock::now () + 5s;
+        while (!app.is_ready () && std::chrono::steady_clock::now () < ready_by)
+            std::this_thread::yield ();
+        ASSERT_TRUE (app.is_ready ());
+        probe->armed = true;
+        auto shutdown = app.shutdown (500ms);
+        ASSERT_EQ (entered.wait_for (2s), std::future_status::ready);
+        const auto terminal = shutdown.result_for (2s);
+        ASSERT_TRUE (terminal.has_value ()) << "Shutdown still waits for the Store terminal";
+        ASSERT_TRUE (*terminal);
+        EXPECT_EQ (terminal->value ().outcome, termination_outcome_t::force_stopped);
+        EXPECT_EQ (terminal->value ().reason, termination_reason_t::teardown_failed);
+        EXPECT_EQ (app.shutdown (500ms).result ().value ().reason, terminal->value ().reason);
+        running.join ();
+        EXPECT_EQ (probe->destroyed.load (), 0);
+        const auto calls = probe->calls.load ();
+        probe->release.complete (result_t<void>::success ());
+        guard.release_on_exit = false;
+        ASSERT_EQ (disposed.wait_for (2s), std::future_status::ready);
+        EXPECT_EQ (probe->calls.load (), calls);
+        EXPECT_EQ (probe->destroyed.load (), 1);
+    }
+}
 }

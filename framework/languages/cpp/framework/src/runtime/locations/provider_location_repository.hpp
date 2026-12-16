@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "runtime/locations/store_call_boundary.hpp"
+
 #include "runtime/locations/authority_record_codec.hpp"
 
 #include "runtime/diagnostics/capacity_metrics.hpp"
@@ -64,7 +66,7 @@ class provider_location_repository_t final : public location_repository_t
     class provider_boundary_t final : public location_store_t
     {
       public:
-        explicit provider_boundary_t (location_store_t &provider,
+        explicit provider_boundary_t (store_call_boundary_t<location_store_t> provider,
                                       provider_location_repository_t &repository) noexcept;
 
         task_t<store_read_result_t> read (store_key_t key) override;
@@ -84,7 +86,7 @@ class provider_location_repository_t final : public location_repository_t
       private:
         [[noreturn]] static void rethrow_provider_failure ();
 
-        location_store_t &_provider;
+        store_call_boundary_t<location_store_t> _provider;
         provider_location_repository_t &_repository;
     };
 
@@ -97,6 +99,10 @@ class provider_location_repository_t final : public location_repository_t
     explicit provider_location_repository_t (
       location_store_t &store,
       std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring = {});
+
+    provider_location_repository_t (
+      store_call_boundary_t<location_store_t> store,
+      std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring);
 
     task_t<void> ensure_store_format (std::stop_token cancellation) override;
 

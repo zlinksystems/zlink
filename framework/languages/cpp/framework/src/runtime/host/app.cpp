@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/host/app_internal.hpp"
+#include "runtime/configuration/service_scope.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
@@ -490,6 +491,8 @@ try {
         runtime::probe_http_startup (runtime::http_startup_event_t::shutdown_worker_joined);
 #endif
     } else {
+        auto services = _state->services.build_provider ();
+        detail::service_scope_access_t::release_store_instances (services);
         _state->complete_termination ({termination_outcome_t::stopped, termination_reason_t::none});
     }
     _state->monitoring->runtime_failures->release_runtime_diagnostic_reporter ();

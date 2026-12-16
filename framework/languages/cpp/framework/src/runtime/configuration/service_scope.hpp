@@ -23,6 +23,8 @@ class service_scope_access_t
         return std::static_pointer_cast<T> (provider.resolve (std::type_index (typeid (T))));
     }
 
+    static void release_store_instances (service_provider_t &provider) noexcept;
+
     static service_provider_t create_child (service_provider_t &provider,
                                             service_scope_kind_t kind);
     static service_scope_kind_t kind (const service_provider_t &provider) noexcept;
