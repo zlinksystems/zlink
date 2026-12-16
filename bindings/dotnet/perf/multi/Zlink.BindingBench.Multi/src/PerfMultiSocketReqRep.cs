@@ -293,11 +293,7 @@ internal static class PerfMultiSocketReqRep
         void RecordAdmission()
         {
             long nowTicks = Stopwatch.GetTimestamp();
-            if (schedule != null)
-            {
-                lock (schedule)
-                    schedule.Accepted(EpochNsFromTimestamp(nowTicks));
-            }
+            schedule?.Accepted(EpochNsFromTimestamp(nowTicks));
             if (nowTicks < metricDeadline)
                 Interlocked.Increment(ref accepted);
         }
@@ -416,7 +412,7 @@ internal static class PerfMultiSocketReqRep
             {
                 if (s_debugEnabled)
                     DebugLogLimited(ref s_debugClientReplyLogs,
-                        "socket_reqrep_client: completion excluded: {ex.Result}");
+                        $"socket_reqrep_client: completion excluded: {ex.Result}");
             }
             catch (Exception ex)
             {

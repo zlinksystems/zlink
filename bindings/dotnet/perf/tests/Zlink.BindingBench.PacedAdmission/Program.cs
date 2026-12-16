@@ -187,7 +187,10 @@ static void CheckSchedule()
     Require(schedule.WaitMilliseconds(epoch + 9_000_001, next) == 0, "sub-ms wait did not recheck");
     Require(MultiPacedSchedule.MillisecondsUntil(epoch, epoch + 51_000_000) == 50,
         "wait exceeded 50 ms");
-    Console.WriteLine("PASS 2/3 shared epoch and wait rounding");
+    Parallel.For(0, 256, _ => schedule.Accepted(epoch));
+    Require(schedule.AcceptedCount == 257 && !schedule.Due(epoch + 2_569_999_999)
+        && schedule.Due(epoch + 2_570_000_000), "concurrent admissions lost a shared slot");
+    Console.WriteLine("PASS 2/3 shared epoch, concurrent admissions and wait rounding");
 }
 
 static void Require(bool condition, string message)

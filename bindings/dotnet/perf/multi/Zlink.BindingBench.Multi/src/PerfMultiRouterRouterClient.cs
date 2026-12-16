@@ -179,11 +179,7 @@ internal static class PerfMultiRouterRouterClient
         void RecordAccepted()
         {
             long nowTicks = Stopwatch.GetTimestamp();
-            if (schedule != null)
-            {
-                lock (schedule)
-                    schedule.Accepted(EpochNsFromTimestamp(nowTicks));
-            }
+            schedule?.Accepted(EpochNsFromTimestamp(nowTicks));
             if (nowTicks < benchDeadlineTicks)
                 Interlocked.Increment(ref accepted);
         }

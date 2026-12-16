@@ -117,8 +117,10 @@ internal static partial class PerfRunner
             EpochNs = PerfShared.EpochNsFromTimestamp(_epochTicks);
         }
 
-        private ulong NextNs => EpochNs + (Rate > 0.0
-            ? (ulong)(AcceptedCount * 1_000_000_000.0 / Rate) : 0);
+        private ulong NextNs => DueNs(AcceptedCount);
+
+        private ulong DueNs(long index) => EpochNs + (Rate > 0.0
+            ? (ulong)(index * 1_000_000_000.0 / Rate) : 0);
 
         internal bool Due(ulong nowNs) => Rate > 0.0 && nowNs >= NextNs;
 
@@ -149,19 +151,19 @@ internal static partial class PerfRunner
 
         internal void Accepted(ulong nowNs)
         {
-            ulong dueNs = NextNs;
-            Volatile.Write(ref _acceptedCount, _acceptedCount + 1);
+            // Immediate and deferred admissions share the same sequence.
+            ulong dueNs = DueNs(Interlocked.Increment(ref _acceptedCount) - 1);
             if (nowNs <= dueNs)
                 return;
             ulong lateNs = nowNs - dueNs;
             if (lateNs > 15 * NsPerMs)
-                _lateOver15++;
+                Interlocked.Increment(ref _lateOver15);
             else if (lateNs > 5 * NsPerMs)
-                _late5To15++;
+                Interlocked.Increment(ref _late5To15);
             else if (lateNs > 2 * NsPerMs)
-                _late2To5++;
+                Interlocked.Increment(ref _late2To5);
             else if (lateNs > NsPerMs)
-                _late1To2++;
+                Interlocked.Increment(ref _late1To2);
         }
 
         internal void Sleep(int requestedMs)

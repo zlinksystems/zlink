@@ -194,9 +194,8 @@ internal static class PerfMultiDealerDealerClient
                             latencyDurationSeconds)
                             ? PerfPhase.Latency : PerfPhase.Warmup,
                     msgSize, unchecked((ulong)++seq), nowNs);
-                using Message message = Message.From(payload);
                 SendSubmission submission = PerfSocketIo.SendMeasurementAsync(
-                    (IDealerSocket)sockets[index], message, SendFlags.None);
+                    (IDealerSocket)sockets[index], payload, SendFlags.None);
                 nowNs = EpochNs();
                 if (submission.Result == SubmitResult.Backpressured)
                 {
