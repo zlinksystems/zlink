@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
@@ -27,8 +29,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 final class ZLinkAutoConnectLoopTest {
-    @Test
-    void sealStopsQueuedDiscoveryAndPreservesTheInFlightDeadline() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void sealStopsQueuedDiscoveryAndPreservesTheInFlightDeadline(boolean completeBeforeStop)
+            throws Exception {
         var first = new CompletableFuture<List<ZLinkAutoConnectPeer>>();
         var deadline = new AtomicReference<>(Instant.MAX);
         var observed = new AtomicReference<ZLinkStoreCancellation.Admission>();
@@ -67,8 +71,10 @@ final class ZLinkAutoConnectLoopTest {
             assertFalse(observed.get().isCancellationRequested());
             deadline.set(Instant.EPOCH);
             assertTrue(observed.get().isCancellationRequested());
-            first.complete(List.of(peer()));
-            loop.stop().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            if (completeBeforeStop) first.complete(List.of(peer()));
+            var stopping = loop.stop();
+            if (!completeBeforeStop) first.complete(List.of(peer()));
+            stopping.toCompletableFuture().get(2, TimeUnit.SECONDS);
             loop.reconcileNow();
             assertEquals(1, scans.get());
             assertEquals(List.of(), executor.operations);
