@@ -220,7 +220,7 @@ internal static class PerfMultiDealerDealerClient
             nowNs = EpochNs();
         }
 
-        ulong drainEndNs = EpochNs() + 5_000_000_000UL;
+        ulong drainEndNs = EpochNs() + (ulong)ResolveMultiSendDrainTimeoutMs() * 1_000_000UL;
         while (pending > 0)
         {
             nowNs = EpochNs();

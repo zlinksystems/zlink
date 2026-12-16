@@ -106,7 +106,9 @@ internal static class PerfMultiDealerDealerServer
     {
         using var poller = Zlink.CreatePoller();
         poller.Add(server, PollEventFlags.PollIn, 0);
-        var events = new PollEvent[1];
+        using var drainTimer = Zlink.CreateTimer();
+        poller.Add(drainTimer, 1);
+        var events = new PollEvent[2];
         long start = Stopwatch.GetTimestamp();
         long deadline = start + (long)(durationSeconds * Stopwatch.Frequency);
         double drainSeconds = msgSize >= 65536
@@ -114,15 +116,29 @@ internal static class PerfMultiDealerDealerServer
             : Math.Max(2.0, durationSeconds);
         long drainDeadline = deadline + (long)(drainSeconds * Stopwatch.Frequency);
         latSamples.PacedSampleStartNs = EpochNsFromTimestamp(start) + MultiSettleNs;
+        drainTimer.Start(TimeSpan.FromSeconds(durationSeconds + drainSeconds), 1);
         int stops = 0;
+        bool readable = false;
         while (!controlState.StopRequested)
         {
+            if (!readable)
+            {
+                int ready = poller.Wait(events, Timeout.InfiniteTimeSpan);
+                for (int i = 0; i < ready; i++)
+                {
+                    if (events[i].Slot == 1)
+                        return false;
+                    readable |= (events[i].Revents & PollEventFlags.PollIn) != 0;
+                }
+                if (!readable)
+                    continue;
+            }
             long now = Stopwatch.GetTimestamp();
             if (now >= drainDeadline)
                 break;
             if (!server.Recv(received, RecvFlags.DontWait))
             {
-                poller.Wait(events, TimeSpan.FromMilliseconds(10));
+                readable = false;
                 continue;
             }
 
