@@ -132,7 +132,7 @@ public sealed class test_binding_core_parity
         Type ownerType = CompletionOwnerTestAccess.RuntimeType(
             "Systems.Zlink.CompletionOwner");
         object owner = CompletionOwnerTestAccess.Owner(dealer);
-        CompletionOwnerTestAccess.Invoke(owner, "TransferToPublic", new object());
+        CompletionOwnerTestAccess.Invoke(owner, "PublishPublic", new object());
         using var cancellation = new CancellationTokenSource();
         Type entryType = ownerType.GetNestedType("SendCompletionEntry",
             System.Reflection.BindingFlags.NonPublic)!;
@@ -142,10 +142,13 @@ public sealed class test_binding_core_parity
         Message abandoned = Message.From("abandoned");
         CompletionOwnerTestAccess.Invoke(entry, "Arm", 73UL,
             new[] { abandoned });
-        Type stateType = entryType.Assembly.GetType(
-            "Systems.Zlink.CompletionOwner+SendEntryState")!;
-        CompletionOwnerTestAccess.SetField(entry, "_state",
-            Enum.Parse(stateType, "Retrying"));
+        var record = Activator.CreateInstance(CompletionOwnerTestAccess.RuntimeType(
+            "Systems.Zlink.Runtime.Native.ZlinkCompletion"))!;
+        CompletionOwnerTestAccess.SetField(record, "Kind", CompletionKind.Writable);
+        CompletionOwnerTestAccess.SetField(record, "CompletionId", 73UL);
+        CompletionOwnerTestAccess.SetField(record, "UserContext",
+            CompletionOwnerTestAccess.Property(entry, "Context"));
+        CompletionOwnerTestAccess.Invoke(entry, "Capture", record);
 
         cancellation.Cancel();
         CompletionOwnerTestAccess.Invoke(entry, "Retry");

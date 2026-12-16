@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
 using System.Collections;
-using System.Buffers;
 
 namespace Systems.Zlink;
 
@@ -9,14 +8,11 @@ internal sealed class MultipartMessageCollection : IReadOnlyList<Message>, IDisp
 {
     private readonly int _count;
     private Message[]? _messages;
-    private readonly bool _rented;
 
-    private MultipartMessageCollection(Message[] messages, int count = -1,
-        bool rented = false)
+    private MultipartMessageCollection(Message[] messages)
     {
         _messages = messages;
-        _count = count < 0 ? messages.Length : count;
-        _rented = rented;
+        _count = messages.Length;
     }
 
     internal bool IsSinglePart => Count == 1;
@@ -30,7 +26,6 @@ internal sealed class MultipartMessageCollection : IReadOnlyList<Message>, IDisp
 
         for (var i = 0; i < _count; i++)
             messages[i].DisposeNativeOwned();
-        ReturnStorage(messages);
     }
 
     public int Count => _count;
@@ -58,11 +53,9 @@ internal sealed class MultipartMessageCollection : IReadOnlyList<Message>, IDisp
         return GetEnumerator();
     }
 
-    internal static MultipartMessageCollection FromMessages(Message[] messages,
-        int count = -1, bool rented = false)
+    internal static MultipartMessageCollection FromMessages(Message[] messages)
     {
-        return new MultipartMessageCollection(messages ?? Array.Empty<Message>(),
-            count, rented);
+        return new MultipartMessageCollection(messages ?? Array.Empty<Message>());
     }
 
     internal static MultipartMessageCollection FromSingle(Message message)
@@ -77,18 +70,8 @@ internal sealed class MultipartMessageCollection : IReadOnlyList<Message>, IDisp
         var messages = _messages;
         if (messages == null)
             return Array.Empty<Message>();
-        // Public ownership transfer needs independent, exact-length storage.
-        // The collection's private pooled buffer cannot escape its lifetime.
-        var result = _rented ? messages.AsSpan(0, _count).ToArray() : messages;
         _messages = null;
-        ReturnStorage(messages);
-        return result;
-    }
-
-    private void ReturnStorage(Message[] messages)
-    {
-        if (_rented)
-            ArrayPool<Message>.Shared.Return(messages, clearArray: true);
+        return messages;
     }
 
     private Message[] GetMessages()

@@ -60,9 +60,40 @@ internal sealed class Context : NativeOwner, IContext
     public void Shutdown()
     {
         EnsureNotDisposed();
-        var rc = NativeMethods.zlink_ctx_shutdown(Handle);
-        if (rc != 0)
-            throw ZlinkException.CreateCloseException((CloseResult)rc);
+        ShutdownCore();
+    }
+
+    // A poller can see ETERM before ctx_shutdown returns. Only contexts
+    // actually shutting down accept a notification from that poller.
+    private static readonly Action Terminated = static () => { };
+    private Action? _shutdown;
+
+    internal void OnTermination(CompletionOwner owner)
+    {
+        while (Volatile.Read(ref _shutdown) is { } pending)
+        {
+            if (ReferenceEquals(pending, Terminated))
+            {
+                owner.CompleteClose();
+                return;
+            }
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _shutdown,
+                    pending + owner.CompleteClose, pending), pending))
+                return;
+        }
+    }
+
+    private void ShutdownCore()
+    {
+        Action starting = static () => { };
+        Interlocked.CompareExchange(ref _shutdown, starting, null);
+        var rc = (CloseResult)NativeMethods.zlink_ctx_shutdown(Handle);
+        if (rc != CloseResult.Ok)
+        {
+            Interlocked.CompareExchange(ref _shutdown, null, starting);
+            throw ZlinkException.CreateCloseException(rc);
+        }
+        Interlocked.Exchange(ref _shutdown, Terminated)?.Invoke();
     }
 
     public void RecalculateAutoHwm()
@@ -156,9 +187,7 @@ internal sealed class Context : NativeOwner, IContext
         var closed = false;
         try
         {
-            var shutdown = (CloseResult)NativeMethods.zlink_ctx_shutdown(_handle);
-            if (shutdown != CloseResult.Ok)
-                throw ZlinkException.CreateCloseException(shutdown);
+            ShutdownCore();
             var rc = (CloseResult)TermNative(_handle);
             if (rc != CloseResult.Ok)
                 throw ZlinkException.CreateCloseException(rc);

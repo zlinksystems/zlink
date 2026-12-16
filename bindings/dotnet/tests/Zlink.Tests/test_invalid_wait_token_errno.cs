@@ -164,7 +164,12 @@ public sealed class InvalidWaitTokenErrnoTests
         await RunScenario(scenario, nameof(Late_record_does_not_join_next_send));
     }
 
-    private static async Task RunScenario(string scenario, string testMethod)
+    private static Task RunScenario(string scenario, string testMethod) =>
+        RunScenario(scenario, typeof(InvalidWaitTokenErrnoTests), testMethod,
+            ScenarioVariable, ShimSource);
+
+    internal static async Task RunScenario(string scenario, Type suite,
+        string testMethod, string variable, string shimSource)
     {
         var directory = Directory.CreateTempSubdirectory("zlink-invalid-wait-token-");
         try
@@ -174,7 +179,7 @@ public sealed class InvalidWaitTokenErrnoTests
                     RuntimeInformation.RuntimeIdentifier, "native", "libzlink.so.0");
             var shim = Path.Combine(directory.FullName, "libinvalid_wait_token.so");
             var source = Path.Combine(directory.FullName, "invalid_wait_token.c");
-            await File.WriteAllTextAsync(source, ShimSource);
+            await File.WriteAllTextAsync(source, shimSource);
             await Run(new ProcessStartInfo("cc")
             {
                 ArgumentList =
@@ -189,12 +194,12 @@ public sealed class InvalidWaitTokenErrnoTests
             {
                 ArgumentList =
                 {
-                    "vstest", typeof(InvalidWaitTokenErrnoTests).Assembly.Location,
-                    $"--TestCaseFilter:FullyQualifiedName={typeof(InvalidWaitTokenErrnoTests).FullName}.{testMethod}"
+                    "vstest", suite.Assembly.Location,
+                    $"--TestCaseFilter:FullyQualifiedName={suite.FullName}.{testMethod}"
                 },
                 Environment =
                 {
-                    [ScenarioVariable] = scenario,
+                    [variable] = scenario,
                     ["ZLINK_LIBRARY_PATH"] = shim
                 }
             }, ChildProcessDeadline);
@@ -238,7 +243,7 @@ public sealed class InvalidWaitTokenErrnoTests
                 Task.Run(() =>
                 {
                     Assert.Single(CompletionOwnerTestAccess.Entries(owner));
-                    object result = CompletionOwnerTestAccess.Invoke(owner, "Drain")!;
+                    object result = CompletionRegistrationAccess.Drain(owner, poller)!;
                     Assert.Equal(1, CompletionOwnerTestAccess.Property(result, "TotalCount"));
                     Assert.Equal(1, closed());
                 }).WaitAsync(DrainDeadline).GetAwaiter().GetResult());
@@ -265,7 +270,7 @@ public sealed class InvalidWaitTokenErrnoTests
             Assert.False(submission.Admitted.IsCompleted);
 
             queueNext();
-            CompletionOwnerTestAccess.Invoke(owner, "Drain");
+            CompletionRegistrationAccess.Drain(owner, poller);
             await submission.Admitted.WaitAsync(ScenarioDeadline);
             Assert.Equal(2, closed());
             Assert.Empty(CompletionOwnerTestAccess.Entries(owner));
@@ -312,7 +317,7 @@ public sealed class InvalidWaitTokenErrnoTests
             CompletionOwnerTestAccess.SetField(completion, "UserContext",
                 CompletionOwnerTestAccess.Property(entry, "Context"));
             CompletionOwnerTestAccess.Invoke(entry, "Capture", completion);
-            CompletionOwnerTestAccess.Invoke(owner, "Drain");
+            CompletionRegistrationAccess.Drain(owner, poller);
 
             Assert.True(admitted.IsCompleted, "An invalid token must not wait for WRITABLE.");
             var error = await Assert.ThrowsAsync<ZlinkSubmitException>(() => admitted);

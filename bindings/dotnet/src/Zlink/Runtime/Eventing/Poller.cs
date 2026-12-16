@@ -4,271 +4,172 @@ using Systems.Zlink.Runtime.Native;
 
 namespace Systems.Zlink;
 
-internal sealed class Poller : NativeOwner, IPoller
+internal sealed class Poller : IPoller
 {
-    private readonly List<PollItem> _items = new();
-    private ZlinkPollerEvent[] _nativeEvents = Array.Empty<ZlinkPollerEvent>();
+    private State? _state = new(CreateHandle());
 
-    public Poller() : base(CreateHandle())
-    {
-        _items.Clear();
-        _nativeEvents = Array.Empty<ZlinkPollerEvent>();
-    }
-
-    internal int Count
+    public int Size
     {
         get
         {
-            EnsureNotDisposed();
-            var rc = NativeMethods.zlink_poller_size(_handle, out var errorOut);
-            if (rc < 0)
-                throw ZlinkException.CreateConfigException((ConfigResult)errorOut);
-            return rc;
+            using var reader = Enter();
+            int size = NativeMethods.zlink_poller_size(reader.State.Handle, out var error);
+            if (size < 0)
+                throw ZlinkException.CreateConfigException((ConfigResult)error);
+            return size;
         }
     }
 
-    public int Size => Count;
+    public void Add(IZlinkSocket socket, PollEventFlags events, nuint slot) =>
+        Configure(socket, events, slot);
 
-    public void Add(IZlinkSocket socket, PollEventFlags events, nuint slot)
+    public void Modify(IZlinkSocket socket, PollEventFlags events) =>
+        Configure(socket, events, null);
+
+    private void Configure(IZlinkSocket socket, PollEventFlags events, nuint? slot)
     {
-        EnsureNotDisposed();
-        var concreteSocket = SocketInterop.RequireSocket(socket, nameof(socket));
-        var socketHandle = concreteSocket.Handle;
+        using var reader = Enter();
+        var source = SocketInterop.RequireSocket(socket, nameof(socket));
         EnumValidation.EnsurePollEvents(events, nameof(events));
-
-        var ownsCompletion = (events & PollEventFlags.PollCompletion) != 0;
-        CompletionOwner? completionOwner = null;
-        var acquiredCompletion = false;
-        if (ownsCompletion)
-        {
-            completionOwner = concreteSocket.Kernel.Completion;
-            acquiredCompletion = completionOwner.TransferToPublic(this);
-        }
-
-        var userData = SlotToUserData(slot);
-        var rc = NativeMethods.zlink_poller_add(_handle, socketHandle,
-            userData, (short)events);
-        if (rc != 0)
-        {
-            if (acquiredCompletion)
-                completionOwner!.ReleasePublic(this);
-            ZlinkException.ThrowConfigIfError(rc);
-        }
-        RegisterItem(new PollItem(PollItemKind.Socket, socket, socketHandle, 0,
-            null, events, slot, completionOwner, ownsCompletion));
+        var handle = source.Handle;
+        var completion = (events & PollEventFlags.PollCompletion) != 0
+            ? source.Kernel.Completion : null;
+        var state = reader.State;
+        int rc = slot.HasValue
+            ? NativeMethods.zlink_poller_add(state.Handle, handle,
+                SlotToUserData(slot.Value), (short)events)
+            : NativeMethods.zlink_poller_modify(state.Handle, handle, (short)events);
+        ZlinkException.ThrowConfigIfError(rc);
+        state.Update(source, new PollItem(source, handle, completion));
     }
 
     public void Add(ISocketMonitor monitor, PollEventFlags events, nuint slot)
     {
-        EnsureNotDisposed();
-        var concreteMonitor = SocketInterop.RequireMonitor(monitor, nameof(monitor));
-        var rc = NativeMethods.zlink_poller_add(_handle, concreteMonitor.Handle,
-            SlotToUserData(slot), (short)events);
-        ZlinkException.ThrowConfigIfError(rc);
-        RegisterItem(new PollItem(PollItemKind.Monitor, null, concreteMonitor.Handle,
-            0, null, events, slot, null, false) { Monitor = concreteMonitor });
+        using var reader = Enter();
+        var source = SocketInterop.RequireMonitor(monitor, nameof(monitor));
+        var handle = source.Handle;
+        ZlinkException.ThrowConfigIfError(NativeMethods.zlink_poller_add(
+            reader.State.Handle, handle, SlotToUserData(slot), (short)events));
+        reader.State.Update(source, new PollItem(source, handle, null));
     }
 
     public void AddFd(int fd, PollEventFlags events, nuint slot)
     {
-        EnsureNotDisposed();
+        using var reader = Enter();
         EnumValidation.EnsurePollEvents(events, nameof(events));
-
-        var userData = SlotToUserData(slot);
-        var rc = NativeMethods.zlink_poller_add_fd(_handle, fd, userData,
-            (short)events);
-        if (rc != 0)
-            ZlinkException.ThrowConfigIfError(rc);
-        RegisterItem(new PollItem(PollItemKind.Fd, null, IntPtr.Zero, fd, null,
-            events, slot, null, false));
+        ZlinkException.ThrowConfigIfError(NativeMethods.zlink_poller_add_fd(
+            reader.State.Handle, fd, SlotToUserData(slot), (short)events));
     }
 
     public void Add(IZlinkTimer timer, nuint slot)
     {
-        EnsureNotDisposed();
-        var concreteTimer = SocketInterop.RequireTimer(timer, nameof(timer));
-
-        var userData = SlotToUserData(slot);
-        var rc = NativeMethods.zlink_poller_add_timer(_handle,
-            concreteTimer.Handle, userData);
-        if (rc != 0)
-            ZlinkException.ThrowConfigIfError(rc);
-        RegisterItem(new PollItem(PollItemKind.Timer, null, IntPtr.Zero, 0,
-            concreteTimer, PollEventFlags.PollIn, slot, null, false));
-    }
-
-    public void Modify(IZlinkSocket socket, PollEventFlags events)
-    {
-        EnsureNotDisposed();
-        var socketHandle = SocketInterop.RequirePollableHandle(socket,
-            nameof(socket));
-        EnumValidation.EnsurePollEvents(events, nameof(events));
-
-        var index = FindSocket(socketHandle);
-        if (index < 0)
-            throw new ArgumentException("socket is not registered",
-                nameof(socket));
-
-        var item = _items[index];
-        var wantsCompletion = (events & PollEventFlags.PollCompletion) != 0;
-        var acquiredCompletion = false;
-        if (!item.OwnsCompletion && wantsCompletion)
-        {
-            item.CompletionOwner ??= SocketInterop.RequireSocket(
-                item.Socket!, nameof(socket)).Kernel.Completion;
-            acquiredCompletion = item.CompletionOwner.TransferToPublic(this);
-        }
-
-        var rc = NativeMethods.zlink_poller_modify(_handle, socketHandle,
-            (short)events);
-        if (rc != 0)
-        {
-            if (acquiredCompletion)
-                item.CompletionOwner!.ReleasePublic(this);
-            ZlinkException.ThrowConfigIfError(rc);
-        }
-        var hadCompletion = item.OwnsCompletion;
-        item.Events = events;
-        item.OwnsCompletion = wantsCompletion;
-        if (hadCompletion && !wantsCompletion)
-            item.CompletionOwner!.ReleasePublic(this);
+        using var reader = Enter();
+        var source = SocketInterop.RequireTimer(timer, nameof(timer));
+        var handle = source.Handle;
+        ZlinkException.ThrowConfigIfError(NativeMethods.zlink_poller_add_timer(
+            reader.State.Handle, handle, SlotToUserData(slot)));
+        reader.State.Update(source, new PollItem(source, handle, null));
     }
 
     public void Modify(ISocketMonitor monitor, PollEventFlags events)
     {
-        EnsureNotDisposed();
-        var concreteMonitor = SocketInterop.RequireMonitor(monitor, nameof(monitor));
-        var index = FindMonitor(concreteMonitor);
-        if (index < 0)
-            throw new ArgumentException("monitor is not registered", nameof(monitor));
-        var rc = NativeMethods.zlink_poller_modify(_handle, concreteMonitor.Handle,
-            (short)events);
-        ZlinkException.ThrowConfigIfError(rc);
-        _items[index].Events = events;
+        using var reader = Enter();
+        var source = SocketInterop.RequireMonitor(monitor, nameof(monitor));
+        ZlinkException.ThrowConfigIfError(NativeMethods.zlink_poller_modify(
+            reader.State.Handle, source.Handle, (short)events));
     }
 
     public void ModifyFd(int fd, PollEventFlags events)
     {
-        EnsureNotDisposed();
+        using var reader = Enter();
         EnumValidation.EnsurePollEvents(events, nameof(events));
-
-        var index = FindFd(fd);
-        if (index < 0)
-            throw new ArgumentException("fd is not registered", nameof(fd));
-
-        var rc = NativeMethods.zlink_poller_modify_fd(_handle, fd,
-            (short)events);
-        ZlinkException.ThrowConfigIfError(rc);
-        _items[index].Events = events;
+        ZlinkException.ThrowConfigIfError(NativeMethods.zlink_poller_modify_fd(
+            reader.State.Handle, fd, (short)events));
     }
 
     public bool Remove(IZlinkSocket socket)
     {
-        EnsureNotDisposed();
-        _ = SocketInterop.RequireSocket(socket, nameof(socket));
-
-        var index = FindSocket(socket);
-        if (index < 0)
-            return false;
-
-        var socketHandle = _items[index].SocketHandle;
-        var rc = NativeMethods.zlink_poller_remove(_handle, socketHandle);
-        ZlinkException.ThrowConfigIfError(rc);
-        var item = _items[index];
-        UnregisterItem(index);
-        if (item.OwnsCompletion)
-            item.CompletionOwner!.ReleasePublic(this);
-        return true;
+        using var reader = Enter();
+        var source = SocketInterop.RequireSocket(socket, nameof(socket));
+        var state = reader.State;
+        // A closed source remains registered and pinned by Core until remove.
+        var handle = state.FindHandle(source) ?? source.Handle;
+        return state.Remove(source, NativeMethods.zlink_poller_remove(state.Handle, handle));
     }
 
     public bool Remove(ISocketMonitor monitor)
     {
-        EnsureNotDisposed();
-        var concreteMonitor = SocketInterop.RequireMonitor(monitor, nameof(monitor));
-        var index = FindMonitor(concreteMonitor);
-        if (index < 0)
-            return false;
-        var rc = NativeMethods.zlink_poller_remove(_handle, _items[index].SocketHandle);
-        ZlinkException.ThrowConfigIfError(rc);
-        UnregisterItem(index);
-        return true;
+        using var reader = Enter();
+        var source = SocketInterop.RequireMonitor(monitor, nameof(monitor));
+        var state = reader.State;
+        return state.Remove(source, NativeMethods.zlink_poller_remove(
+            state.Handle, state.FindHandle(source) ?? source.Handle));
     }
 
     public bool Remove(IZlinkTimer timer)
     {
-        EnsureNotDisposed();
-        var concreteTimer = SocketInterop.RequireTimer(timer, nameof(timer));
-
-        var index = FindTimer(concreteTimer.Handle);
-        if (index < 0)
-            return false;
-
-        var rc = NativeMethods.zlink_poller_remove_timer(_handle,
-            concreteTimer.Handle);
-        ZlinkException.ThrowConfigIfError(rc);
-        UnregisterItem(index);
-        return true;
+        using var reader = Enter();
+        var source = SocketInterop.RequireTimer(timer, nameof(timer));
+        return reader.State.Remove(source, NativeMethods.zlink_poller_remove_timer(
+            reader.State.Handle, source.Handle));
     }
 
     public bool Remove(int fd)
     {
-        EnsureNotDisposed();
+        using var reader = Enter();
+        return Removed(NativeMethods.zlink_poller_remove_fd(reader.State.Handle, fd));
+    }
 
-        var index = FindFd(fd);
-        if (index < 0)
+    private static bool Removed(int rc)
+    {
+        if ((ConfigResult)rc == ConfigResult.NotFound)
             return false;
-
-        var rc = NativeMethods.zlink_poller_remove_fd(_handle, fd);
         ZlinkException.ThrowConfigIfError(rc);
-        UnregisterItem(index);
         return true;
     }
 
-    public void Clear()
-    {
-        EnsureNotDisposed();
+    public void Clear() => Destroy(true, clear: true);
 
-        _ = DestroyHandle(DestroyNative, throwOnError: true);
-        ReleaseCompletionOwners();
-        _items.Clear();
-        _nativeEvents = Array.Empty<ZlinkPollerEvent>();
-
-        _handle = NativeMethods.zlink_poller_new();
-        if (_handle == IntPtr.Zero)
-        {
-            _handle = IntPtr.Zero;
-            throw ZlinkException.CreateConfigException(
-                NativeMethods.GetLastPInvokeError());
-        }
-    }
-
-    public void Close()
-    {
-        Dispose();
-    }
+    public void Close() => Dispose();
 
     public int Wait(Span<PollEvent> destination, TimeSpan timeout)
     {
-        EnsureNotDisposed();
-        var capacity = Math.Min(destination.Length, Math.Max(1, _items.Count));
-        EnsureEventCapacity(capacity);
+        using var reader = Enter();
+        var state = reader.State;
+        var items = state.Items;
+        // A second native call may start while the previous one is mapping
+        // its events. Only the current reader can use this buffer.
+        var events = Interlocked.Exchange(ref state.Scratch, null);
+        if (events is null || events.Length < destination.Length)
+            events = new ZlinkPollerEvent[destination.Length];
+        try
+        {
+            return WaitCore(state, items, events, destination, timeout);
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref state.Scratch, events, null);
+        }
+    }
+
+    private static unsafe int WaitCore(State state, PollItem[] items,
+        ZlinkPollerEvent[] events, Span<PollEvent> destination, TimeSpan timeout)
+    {
         var timeoutMs = ToTimeoutMilliseconds(timeout);
-        var deadline = timeoutMs > 0
-            ? Environment.TickCount64 + timeoutMs
-            : 0;
+        var deadline = timeoutMs > 0 ? Environment.TickCount64 + timeoutMs : 0;
         while (true)
         {
-            var ready = WaitNative(timeoutMs, capacity, out var errorOut);
+            int ready, error;
+            fixed (ZlinkPollerEvent* buffer = events)
+                ready = NativeMethods.zlink_poller_wait_pinned(state.Handle, buffer,
+                    destination.Length, timeoutMs, out error);
             if (ready < 0)
             {
-                // Only a terminated queue settles waiters: an EINTR or EBUSY
-                // wait error leaves every WRITABLE/REQUEST record unread and
-                // level-true for the next Wait, so the waiters stay valid.
-                if (ZlinkException.IsTerminationError(
-                        NativeMethods.GetLastPInvokeError()))
-                    FailPublicWaitsTerminated();
-                throw ZlinkException.CreateConfigException(
-                    (ConfigResult)errorOut);
+                var errno = NativeMethods.GetLastPInvokeError();
+                if (ZlinkException.IsTerminationError(errno))
+                    foreach (var item in items)
+                        item.Completion?.FailPublicWaitTerminated();
+                throw new ZlinkConfigException((ConfigResult)error, errno);
             }
             if (ready == 0)
                 return 0;
@@ -276,33 +177,27 @@ internal sealed class Poller : NativeOwner, IPoller
             var written = 0;
             for (var i = 0; i < ready; i++)
             {
-                var nativeEvent = _nativeEvents[i];
-                var completionReady = (nativeEvent.Events
-                    & (short)PollEventFlags.PollCompletion) != 0;
-                var writableReady = (nativeEvent.Events
-                    & (short)PollEventFlags.PollOut) != 0;
-                var errorReady = (nativeEvent.Events
-                    & (short)PollEventFlags.PollErr) != 0;
-                if (completionReady || writableReady || errorReady)
+                var nativeEvent = events[i];
+                const PollEventFlags progress = PollEventFlags.PollCompletion |
+                    PollEventFlags.PollOut | PollEventFlags.PollErr;
+                if ((nativeEvent.Events & (short)progress) != 0)
                 {
-                    var itemIndex = FindSocket(nativeEvent.Socket);
-                    if (itemIndex >= 0 && _items[itemIndex].OwnsCompletion)
+                    foreach (var item in items)
                     {
-                        var drained = _items[itemIndex].CompletionOwner!.Drain();
-                        if (completionReady && drained.TotalCount == 0)
-                            nativeEvent.Events &= unchecked(
-                                (short)~(short)PollEventFlags.PollCompletion);
+                        if (item.Handle != nativeEvent.Socket || item.Completion is null)
+                            continue;
+                        if (item.Completion.Drain(state).TotalCount == 0)
+                            nativeEvent.Events &= unchecked((short)~(short)PollEventFlags.PollCompletion);
+                        break;
                     }
                 }
-                if (nativeEvent.Events == 0)
-                    continue;
-                destination[written++] = MapEvent(nativeEvent);
+                if (nativeEvent.Events != 0)
+                    destination[written++] = MapEvent(nativeEvent);
             }
-            if (written != 0 || timeoutMs == 0)
+            if (written != 0 || timeoutMs == 0 || state.Retired)
                 return written;
 
-            // Only an empty drain (the records were consumed elsewhere) is a
-            // false wake-up; continue the same wait for its remaining deadline.
+            // An empty drain consumes no progress. Keep the original deadline.
             if (timeoutMs > 0)
             {
                 var remaining = deadline - Environment.TickCount64;
@@ -325,24 +220,139 @@ internal sealed class Poller : NativeOwner, IPoller
         return ValueTask.CompletedTask;
     }
 
-    ~Poller()
-    {
-        Destroy(false);
-    }
+    ~Poller() => Destroy(false);
 
-    private static int DestroyNative(ref IntPtr handle)
+    private void Destroy(bool throwOnError, bool clear = false)
     {
-        return NativeMethods.zlink_poller_destroy(ref handle);
-    }
-
-    private void Destroy(bool throwOnError)
-    {
-        _ = DestroyHandle(DestroyNative, throwOnError, _ =>
+        var state = Volatile.Read(ref _state);
+        if (state is null)
         {
-            ReleaseCompletionOwners();
-            _items.Clear();
-            _nativeEvents = Array.Empty<ZlinkPollerEvent>();
-        });
+            if (clear)
+                throw new ObjectDisposedException(nameof(Poller));
+            return;
+        }
+        var handle = state.Handle;
+        int rc = NativeMethods.zlink_poller_destroy(ref handle);
+        if (rc != 0)
+        {
+            if (throwOnError)
+                throw ZlinkException.CreateCloseException((CloseResult)rc);
+            return;
+        }
+        state.Retire();
+        Volatile.Write(ref _state, null);
+        if (clear)
+            Volatile.Write(ref _state, new State(CreateHandle()));
+    }
+
+    private Reader Enter()
+    {
+        var state = Volatile.Read(ref _state);
+        if (state is null || !state.TryEnter())
+            throw new ObjectDisposedException(nameof(Poller));
+        return new Reader(this, state);
+    }
+
+    private readonly ref struct Reader(Poller poller, State state)
+    {
+        internal State State => state;
+
+        public void Dispose()
+        {
+            state.Exit();
+            GC.KeepAlive(poller);
+        }
+    }
+
+    // Core owns masks, slots and fd registrations. Managed snapshots retain
+    // the source wrappers and identify the completion queue for each event.
+    private sealed record PollItem(object Source, IntPtr Handle, CompletionOwner? Completion);
+
+    private sealed class State(IntPtr handle)
+    {
+        internal readonly IntPtr Handle = handle;
+        internal ZlinkPollerEvent[]? Scratch;
+        private PollItem[] _items = Array.Empty<PollItem>();
+        internal PollItem[] Items => Volatile.Read(ref _items);
+
+        // The sign bit requests cleanup. Only the transition to that bit
+        // with zero readers releases the managed registrations.
+        private int _readers;
+        internal bool Retired => Volatile.Read(ref _readers) < 0;
+
+        internal bool TryEnter()
+        {
+            int count;
+            do
+            {
+                count = Volatile.Read(ref _readers);
+                if (count < 0)
+                    return false;
+            } while (Interlocked.CompareExchange(ref _readers, count + 1, count) != count);
+            return true;
+        }
+
+        internal void Exit()
+        {
+            if (Interlocked.Decrement(ref _readers) == int.MinValue)
+                Cleanup();
+        }
+
+        internal void Retire()
+        {
+            if (Interlocked.Or(ref _readers, int.MinValue) == 0)
+                Cleanup();
+        }
+
+        private void Cleanup()
+        {
+            foreach (var item in _items)
+                item.Completion?.ReleasePublic(this);
+            _items = Array.Empty<PollItem>();
+            Scratch = null;
+        }
+
+        internal IntPtr? FindHandle(object source)
+        {
+            foreach (var item in Items)
+                if (ReferenceEquals(item.Source, source))
+                    return item.Handle;
+            return null;
+        }
+
+        internal bool Remove(object source, int rc)
+        {
+            if (!Removed(rc))
+                return false;
+            Update(source, null);
+            return true;
+        }
+
+        internal void Update(object source, PollItem? replacement)
+        {
+            while (true)
+            {
+                var current = Items;
+                int index = 0;
+                while (index < current.Length && !ReferenceEquals(current[index].Source, source))
+                    ++index;
+                var prior = index < current.Length ? current[index] : null;
+                if (prior == replacement)
+                    return;
+                var next = new PollItem[current.Length + (prior is null ? 1 : replacement is null ? -1 : 0)];
+                Array.Copy(current, next, index);
+                if (replacement is not null)
+                    next[index] = replacement;
+                if (prior is not null)
+                    Array.Copy(current, index + 1, next, replacement is null ? index : index + 1,
+                        current.Length - index - 1);
+                if (Interlocked.CompareExchange(ref _items, next, current) != current)
+                    continue;
+                prior?.Completion?.ReleasePublic(this);
+                replacement?.Completion?.PublishPublic(this);
+                return;
+            }
+        }
     }
 
     private static List<string> GetMissingExports()
@@ -361,80 +371,7 @@ internal sealed class Poller : NativeOwner, IPoller
         return (int)Math.Ceiling(millis);
     }
 
-    private void EnsureEventCapacity(int count)
-    {
-        if (_nativeEvents.Length < count)
-            _nativeEvents = new ZlinkPollerEvent[count];
-    }
-
-    private unsafe int WaitNative(int timeoutMs, int capacity,
-        out int errorOut)
-    {
-        fixed (ZlinkPollerEvent* events = _nativeEvents)
-        {
-            return NativeMethods.zlink_poller_wait_pinned(_handle, events,
-                capacity, timeoutMs, out errorOut);
-        }
-    }
-
-    private int FindSocket(IntPtr handle)
-    {
-        for (var i = 0; i < _items.Count; i++)
-        {
-            var item = _items[i];
-            if (item.IsSocket && item.SocketHandle == handle)
-                return i;
-        }
-
-        return -1;
-    }
-
-    private int FindSocket(IZlinkSocket socket)
-    {
-        for (var i = 0; i < _items.Count; i++)
-        {
-            var item = _items[i];
-            if (item.IsSocket && ReferenceEquals(item.Socket, socket))
-                return i;
-        }
-
-        return -1;
-    }
-
-    private int FindMonitor(SocketMonitor monitor)
-    {
-        for (var i = 0; i < _items.Count; i++)
-            if (_items[i].Kind == PollItemKind.Monitor
-                && ReferenceEquals(_items[i].Monitor, monitor))
-                return i;
-        return -1;
-    }
-
-    private int FindFd(int fd)
-    {
-        for (var i = 0; i < _items.Count; i++)
-        {
-            var item = _items[i];
-            if (item.Kind == PollItemKind.Fd && item.Fd == fd)
-                return i;
-        }
-
-        return -1;
-    }
-
-    private int FindTimer(IntPtr handle)
-    {
-        for (var i = 0; i < _items.Count; i++)
-        {
-            var item = _items[i];
-            if (item.Kind == PollItemKind.Timer && item.Timer?.Handle == handle)
-                return i;
-        }
-
-        return -1;
-    }
-
-    private PollEvent MapEvent(ZlinkPollerEvent nativeEvent)
+    private static PollEvent MapEvent(ZlinkPollerEvent nativeEvent)
     {
         var sourceKind = (PollSourceKind)nativeEvent.MonitorSourceKind;
         var fd = sourceKind == PollSourceKind.Fd ? nativeEvent.Fd : 0;
@@ -452,35 +389,6 @@ internal sealed class Poller : NativeOwner, IPoller
         return unchecked((nuint)userData);
     }
 
-    private void RegisterItem(PollItem item)
-    {
-        _items.Add(item);
-    }
-
-    private void UnregisterItem(int index)
-    {
-        _items.RemoveAt(index);
-    }
-
-    private void ReleaseCompletionOwners()
-    {
-        foreach (var item in _items)
-            if (item.OwnsCompletion)
-                item.CompletionOwner!.ReleasePublic(this);
-    }
-
-    private void FailPublicWaitsTerminated()
-    {
-        foreach (var item in _items)
-            if (item.OwnsCompletion)
-                item.CompletionOwner!.FailPublicWaitTerminated();
-    }
-
-    private void EnsureNotDisposed()
-    {
-        EnsureNativeHandle(nameof(Poller));
-    }
-
     private static IntPtr CreateHandle()
     {
         var missing = GetMissingExports();
@@ -493,44 +401,5 @@ internal sealed class Poller : NativeOwner, IPoller
             throw ZlinkException.CreateConfigException(
                 NativeMethods.GetLastPInvokeError());
         return handle;
-    }
-
-    private enum PollItemKind
-    {
-        Socket,
-        Monitor,
-        Fd,
-        Timer
-    }
-
-    private sealed class PollItem
-    {
-        public PollItem(PollItemKind kind, IZlinkSocket? socket,
-            IntPtr socketHandle, int fd, Timer? timer, PollEventFlags events,
-            nuint slot, CompletionOwner? completionOwner,
-            bool ownsCompletion)
-        {
-            Kind = kind;
-            Socket = socket;
-            SocketHandle = socketHandle;
-            Fd = fd;
-            Timer = timer;
-            Events = events;
-            Slot = slot;
-            CompletionOwner = completionOwner;
-            OwnsCompletion = ownsCompletion;
-        }
-
-        public PollItemKind Kind { get; }
-        public IZlinkSocket? Socket { get; }
-        public SocketMonitor? Monitor { get; init; }
-        public IntPtr SocketHandle { get; }
-        public int Fd { get; }
-        public Timer? Timer { get; }
-        public PollEventFlags Events { get; set; }
-        public nuint Slot { get; }
-        public CompletionOwner? CompletionOwner { get; set; }
-        public bool OwnsCompletion { get; set; }
-        public bool IsSocket => Kind == PollItemKind.Socket;
     }
 }
