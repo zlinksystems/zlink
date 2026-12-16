@@ -99,7 +99,7 @@ internal static class ZLinkFrameworkServiceRegistrar
         ZLinkFrameworkRegistration registration
     )
     {
-        services.AddSingleton(registration);
+        services.AddSingleton(_ => registration.CreateHostRegistration());
         services.TryAddSingleton<IZLinkBackendAdapterFactory, ZLinkDotNetBackendAdapterFactory>();
         services.TryAddSingleton<ZLinkMessageFlowLogger>(provider =>
         {
@@ -431,29 +431,23 @@ internal static class ZLinkFrameworkServiceRegistrar
         services.AddSingleton(locations.Options);
         if (locations.StoreInstance is { } store)
         {
-            services.AddSingleton(_ => new ZLinkLocationStoreInstanceOwner(locations));
+            services.AddSingleton(static provider => new ZLinkLocationStoreInstanceOwner(
+                provider.GetRequiredService<ZLinkFrameworkRegistration>().Locations
+            ));
             services.AddSingleton<IHostedService>(static provider =>
                 provider.GetRequiredService<ZLinkLocationStoreInstanceOwner>()
             );
             services.AddSingleton<IZLinkLocationStore>(store);
             if (locations.RelocationStoreInstance is { } relocationStore)
                 services.AddSingleton<IZLinkRelocationStore>(relocationStore);
-            services.AddSingleton(locations.ResolveStore()!);
-        }
-        else if (locations.UseInMemoryStores)
-        {
-            services.AddSingleton(locations.ResolveStore()!);
-        }
-        else if (locations.ResolveStore() is { } repository)
-        {
-            services.AddSingleton(repository);
-        }
-        else
-        {
-            return services;
         }
 
-        services.AddSingleton(new ZLinkLocationStoreHealth(registration.TimeProvider));
+        services.AddSingleton(static provider =>
+            provider.GetRequiredService<ZLinkFrameworkRegistration>().Locations.ResolveStore()!
+        );
+        services.AddSingleton(static provider => new ZLinkLocationStoreHealth(
+            provider.GetRequiredService<ZLinkFrameworkRegistration>().TimeProvider
+        ));
         services.AddSingleton(provider => new ZLinkOwnerLeaseTracker(
             provider.GetRequiredService<IZLinkLocationRepository>(),
             provider.GetRequiredService<ZLinkLocationOptions>(),

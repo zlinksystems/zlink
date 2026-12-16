@@ -8,6 +8,7 @@ internal sealed class ZLinkLocationRegistration
     private readonly Func<TimeProvider>? _timeProvider;
     private readonly Lazy<Task> _closeStores;
     private readonly object _storeGate = new();
+    private int _explicitStoresTransferred;
     private readonly Dictionary<object, ZLinkStoreLifetime> _lifetimes = new(
         ReferenceEqualityComparer.Instance
     );
@@ -66,7 +67,27 @@ internal sealed class ZLinkLocationRegistration
 
     public IZLinkRelocationStore? RelocationStoreInstance { get; set; }
 
-    public ZLinkLocationOptions Options { get; } = new();
+    public ZLinkLocationOptions Options { get; private init; } = new();
+
+    internal ZLinkLocationRegistration CreateHostRegistration(Func<TimeProvider> timeProvider)
+    {
+        if (
+            (StoreInstance is not null || RelocationStoreInstance is not null)
+            && Interlocked.Exchange(ref _explicitStoresTransferred, 1) != 0
+        )
+            throw new ZLinkConfigurationException(
+                "This registration has already transferred its Store instances to a host."
+            );
+
+        return new ZLinkLocationRegistration(timeProvider)
+        {
+            Options = Options,
+            UseInMemoryStores = UseInMemoryStores,
+            StoreInstance = StoreInstance,
+            RelocationStoreInstance = RelocationStoreInstance,
+            _sessionRelocationSealTimeoutAtStartup = _sessionRelocationSealTimeoutAtStartup,
+        };
+    }
 
     internal TimeSpan SessionRelocationSealTimeoutAtStartup =>
         _sessionRelocationSealTimeoutAtStartup ?? Options.SessionRelocationSealTimeout;

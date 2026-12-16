@@ -1970,6 +1970,46 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     }
 
     [Fact]
+    public async Task Independent_Service_Providers_Have_Independent_Shutdown_Deadlines()
+    {
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(_ => { });
+        await using var first = services.BuildServiceProvider();
+        await using var second = services.BuildServiceProvider();
+
+        var firstDeadline = first
+            .GetRequiredService<ZLinkFrameworkRegistration>()
+            .Locations.ShutdownDeadline;
+        var secondDeadline = second
+            .GetRequiredService<ZLinkFrameworkRegistration>()
+            .Locations.ShutdownDeadline;
+        firstDeadline.Cancel();
+        Assert.False(secondDeadline.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task Explicit_Store_Registration_Cannot_Transfer_Ownership_To_Two_Hosts()
+    {
+        var services = new ServiceCollection();
+        var store = new UnresponsiveCleanupProvider();
+        services.AddZLinkFramework(options => options.AddLocationStore(store));
+        await using var first = services.BuildServiceProvider();
+        await using var second = services.BuildServiceProvider();
+        var registration = first.GetRequiredService<ZLinkFrameworkRegistration>();
+        try
+        {
+            Assert.Throws<ZLinkConfigurationException>(() =>
+                second.GetRequiredService<ZLinkFrameworkRegistration>()
+            );
+        }
+        finally
+        {
+            await registration.Locations.CloseStoresAsync();
+        }
+        Assert.Equal(1, store.Disposals);
+    }
+
+    [Fact]
     public async Task Host_Disposal_Closes_Registered_Provider_Once()
     {
         var provider = new UnresponsiveCleanupProvider();

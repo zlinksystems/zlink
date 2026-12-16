@@ -40,7 +40,14 @@ internal sealed class ZLinkFrameworkRegistration
 
     public List<Type> Filters { get; } = [];
 
-    public ZLinkLocationRegistration Locations { get; }
+    public ZLinkLocationRegistration Locations { get; private set; }
+
+    internal ZLinkFrameworkRegistration CreateHostRegistration()
+    {
+        var host = (ZLinkFrameworkRegistration)MemberwiseClone();
+        host.Locations = Locations.CreateHostRegistration(() => host.TimeProvider);
+        return host;
+    }
 
     public HashSet<Assembly> HandlerAssemblies { get; } = [];
 
