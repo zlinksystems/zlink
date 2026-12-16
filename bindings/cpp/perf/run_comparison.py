@@ -1628,6 +1628,8 @@ def run_sizes_test_stream_shared(
         "1",
         "--duration",
         str(duration_seconds),
+        "--completion-wait-ms",
+        "500",
         "--ccu",
         str(clients_int),
         "--io-threads",
