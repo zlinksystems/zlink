@@ -26,10 +26,12 @@ struct poller_item_t
     std::shared_ptr<detail::completion_owner_t> completion_owner;
 };
 
+struct poller_completion_t;
+
 struct poller_registration_t
 {
     std::shared_ptr<poller_item_t> source;
-    std::shared_ptr<detail::completion_owner_t> completion;
+    std::shared_ptr<poller_completion_t> completion;
 };
 
 struct poller_snapshot_t

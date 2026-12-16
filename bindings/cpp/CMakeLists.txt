@@ -609,6 +609,7 @@ if(ZLINK_CPP_BUILD_TESTS)
     add_cpp_contract_test(test_cpp_contract_poller_core_results
       "tests/contract/test_cpp_contract_poller_core_results.cpp")
     target_link_options(test_cpp_contract_poller_core_results PRIVATE
+      "LINKER:--wrap=zlink_poller_remove"
       "LINKER:--wrap=zlink_poller_add_fd"
       "LINKER:--wrap=zlink_poller_destroy"
       "LINKER:--wrap=zlink_poller_wait"

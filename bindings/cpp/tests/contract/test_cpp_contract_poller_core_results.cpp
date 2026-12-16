@@ -21,8 +21,17 @@ extern "C" zlink_close_result_t __real_zlink_poller_destroy (void **);
 static std::atomic_int paused_fd{-1}, destroys{};
 static std::latch added (1), publish (1), converted (1), resume_wait (1);
 static std::atomic_bool pause_wait{};
-static std::function<void ()> before_add, before_destroy, before_wait;
+static std::function<void ()> before_add, after_add, before_destroy, before_wait, after_remove;
 static bool skip_receive = false;
+
+extern "C" zlink_config_result_t __real_zlink_poller_remove (void *, void *);
+extern "C" zlink_config_result_t __wrap_zlink_poller_remove (void *poller, void *socket)
+{
+    const auto rc = __real_zlink_poller_remove (poller, socket);
+    if (after_remove)
+        after_remove ();
+    return rc;
+}
 
 extern "C" zlink_config_result_t __wrap_zlink_poller_add_fd (
   void *poller, zlink_fd_t fd, void *data, short events)
@@ -30,6 +39,8 @@ extern "C" zlink_config_result_t __wrap_zlink_poller_add_fd (
     if (before_add)
         before_add ();
     const auto rc = __real_zlink_poller_add_fd (poller, fd, data, events);
+    if (after_add)
+        after_add ();
     if (fd == paused_fd) {
         added.count_down ();
         publish.wait ();
@@ -120,6 +131,76 @@ void test_double_close ()
     poller.close ();
     before_destroy = {};
     CHECK (!poller.valid () && destroys == before + 1);
+}
+
+void test_replaced_registration ()
+{
+    zlink::context_t context;
+    zlink::dealer_socket_t socket (context);
+    zlink::poller_t poller;
+    const auto flags = zlink::poll_event_flag_t::pollconnect
+                       | zlink::poll_event_flag_t::pollcompletion;
+    poller.add (socket, flags, 1);
+    after_remove = [&] { poller.add (socket, flags, 2); };
+    CHECK (poller.remove (socket));
+    after_remove = {};
+    CHECK (has_config_result ([&] { poller.add (socket, flags, 3); },
+                              zlink::config_result_t::conflict));
+    socket.connect (zlink_cpp_contract::unique_inproc ("replacement"));
+    zlink::poll_event_t event;
+    CHECK (poller.wait (&event, 1, std::chrono::seconds (1)) == 1 && event.slot == 2);
+    zlink::poller_t other;
+    CHECK (has_config_result ([&] { other.add (socket, flags, 4); },
+                              zlink::config_result_t::invalid_state));
+    CHECK (poller.remove (socket));
+    other.add (socket, flags, 4);
+    CHECK (other.remove (socket));
+}
+
+void test_add_visibility (bool wait_first)
+{
+    zlink::poller_t poller;
+    int fds[2];
+    CHECK (pipe (fds) == 0 && write (fds[1], "a", 1) == 1);
+    auto add = [&] { poller.add_fd (fds[0], zlink::poll_event_flag_t::pollin, 9); };
+    zlink::poll_event_t event;
+    if (wait_first) {
+        before_wait = add;
+        CHECK (poller.wait (&event, 1, std::chrono::milliseconds (0)) == 1);
+        before_wait = {};
+    } else {
+        std::latch entered (1), finish (1);
+        after_add = [&] { entered.count_down (); finish.wait (); };
+        std::thread adding (add);
+        entered.wait ();
+        CHECK (poller.wait (&event, 1, std::chrono::milliseconds (0)) == 1);
+        finish.count_down ();
+        adding.join ();
+        after_add = {};
+    }
+    CHECK (event.slot == 9);
+    CHECK (poller.remove_fd (fds[0]));
+    close (fds[0]);
+    close (fds[1]);
+}
+
+void test_transfer_while_snapshot_pinned (bool modify)
+{
+    zlink::context_t context;
+    zlink::dealer_socket_t socket (context);
+    zlink::poller_t poller, other;
+    poller.add (socket, zlink::poll_event_flag_t::pollcompletion, 1);
+    before_wait = [&] {
+        if (modify)
+            poller.modify (socket, zlink::poll_event_flag_t::pollin);
+        else
+            CHECK (poller.remove (socket));
+        other.add (socket, zlink::poll_event_flag_t::pollcompletion, 2);
+        CHECK (other.size () == 1);
+    };
+    zlink::poll_event_t event;
+    CHECK (poller.wait (&event, 1, std::chrono::milliseconds (0)) == 0);
+    before_wait = {};
 }
 
 void test_unread_completion ()
@@ -701,6 +782,16 @@ int main (int argc_, char **argv_)
         test_close_before_native_call (true);
     if (argc_ == 1 || std::strcmp (argv_[1], "close") == 0)
         test_double_close ();
+    if (argc_ == 1 || std::strcmp (argv_[1], "replace") == 0)
+        test_replaced_registration ();
+    if (argc_ == 1 || std::strcmp (argv_[1], "publish") == 0)
+        test_add_visibility (false);
+    if (argc_ == 1 || std::strcmp (argv_[1], "refresh") == 0)
+        test_add_visibility (true);
+    if (argc_ == 1 || std::strcmp (argv_[1], "remove") == 0)
+        test_transfer_while_snapshot_pinned (false);
+    if (argc_ == 1 || std::strcmp (argv_[1], "modify") == 0)
+        test_transfer_while_snapshot_pinned (true);
     if (argc_ == 1 || std::strcmp (argv_[1], "level") == 0)
         test_unread_completion ();
     if (argc_ == 1 || std::strcmp (argv_[1], "snapshot") == 0) {

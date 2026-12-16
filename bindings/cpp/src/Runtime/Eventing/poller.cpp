@@ -15,12 +15,25 @@
 #include <atomic>
 #include <cerrno>
 #include <climits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace zlink
 {
+
+// A snapshot retains the address used for ownership comparisons, but
+// removal releases the public drain role independently of snapshot lifetime.
+struct poller_completion_t
+{
+    explicit poller_completion_t (std::shared_ptr<detail::completion_owner_t> owner_) :
+        owner (std::move (owner_))
+    {
+        owner->transfer_to_public (this);
+    }
+    ~poller_completion_t () { release (); }
+    void release () const noexcept { owner->release_public (this); }
+    const std::shared_ptr<detail::completion_owner_t> owner;
+};
 
 struct poller_t::impl
 {
@@ -51,8 +64,10 @@ struct poller_t::impl
     ~impl ()
     {
         void *handle = poller;
-        if (valid ())
+        if (valid ()) {
             (void) zlink_poller_destroy (&handle);
+            release_all ();
+        }
     }
 
     void close ()
@@ -79,6 +94,15 @@ struct poller_t::impl
             calls.fetch_and (~closing);
             detail::throw_if_failed<close_error_t> (result);
         }
+        release_all ();
+    }
+
+    void release_all () noexcept
+    {
+        poller_item_registry_t::reader_t reader (registry);
+        for (const auto &[key, entry] : reader.snapshot->entries)
+            if (entry.completion)
+                entry.completion->release ();
         registry.close ();
     }
 
@@ -92,39 +116,73 @@ struct poller_t::impl
         return result;
     }
 
-    // All generations retaining one registration share its release action.
-    struct registration_t
+    static std::shared_ptr<poller_completion_t>
+    claim (const poller_item_t &item_, const poller_registration_t *prior_)
     {
-        std::shared_ptr<detail::completion_owner_t> owner;
-        explicit registration_t (const std::shared_ptr<detail::completion_owner_t> &owner_) :
-            owner (owner_)
-        {
-            owner->transfer_to_public (this);
-        }
-        ~registration_t () { owner->release_public (this); }
-    };
-
-    static std::shared_ptr<detail::completion_owner_t>
-    claim (const std::shared_ptr<detail::completion_owner_t> &owner_)
-    {
-        if (!owner_)
+        if (!item_.completion_owner)
             return {};
-        return {std::make_shared<registration_t> (owner_), owner_.get ()};
+        if (prior_ && prior_->completion)
+            return prior_->completion;
+        return std::make_shared<poller_completion_t> (item_.completion_owner);
     }
 
-    void add (const std::shared_ptr<poller_item_t> &item_, zlink_config_result_t result_,
-              const std::shared_ptr<detail::completion_owner_t> &completion_ = {})
+    // Publish user_data before Core can return it. A failed registration
+    // removes only its own entry, preserving an existing socket index.
+    template <typename Add>
+    void add (const std::shared_ptr<poller_item_t> &item_, Add native_add_,
+              bool completion_ = false)
     {
-        detail::throw_if_failed<config_error_t> (static_cast<config_result_t> (result_));
+        bool replacing = false;
         registry.update ([&] (poller_snapshot_t &next) {
-            if (item_->source_kind == poll_source_kind_t::socket)
-                next.sockets[item_->socket_handle] = item_.get ();
-            next.entries.emplace (item_.get (), poller_registration_t{item_, completion_});
+            poller_registration_t entry{item_, {}};
+            if (item_->source_kind == poll_source_kind_t::socket) {
+                const auto *prior = next.socket (item_->socket_handle);
+                if (completion_)
+                    entry.completion = claim (*item_, prior);
+                replacing = prior != nullptr;
+                if (!replacing)
+                    next.sockets.emplace (item_->socket_handle, item_.get ());
+            }
+            next.entries.emplace (item_.get (), std::move (entry));
         });
+        const auto result = native_add_ ();
+        if (result != ZLINK_CONFIG_OK) {
+            const int error = detail::current_errno ();
+            erase (item_.get ());
+            throw config_error_t (static_cast<config_result_t> (result), error);
+        }
+        if (replacing) {
+            registry.update ([&] (poller_snapshot_t &next) {
+                if (next.entries.contains (item_.get ()))
+                    next.sockets[item_->socket_handle] = item_.get ();
+            });
+        }
+    }
+
+    void erase (const poller_item_t *item_)
+    {
+        std::shared_ptr<poller_completion_t> removed;
+        registry.update ([&] (poller_snapshot_t &next) {
+            removed.reset ();
+            const auto entry = next.entries.find (item_);
+            if (entry == next.entries.end ())
+                return;
+            removed = entry->second.completion;
+            next.entries.erase (entry);
+            const auto it = next.sockets.find (item_->socket_handle);
+            if (it != next.sockets.end () && it->second == item_)
+                next.sockets.erase (it);
+            if (removed && std::any_of (next.entries.begin (), next.entries.end (),
+                                        [&] (const auto &other) {
+                                            return other.second.completion == removed;
+                                        }))
+                removed.reset ();
+        });
+        if (removed)
+            removed->release ();
     }
 
     void add_socket (void *socket_handle_, poll_event_flag_t events_, std::uintptr_t slot_,
-                     bool native_poller_only_,
                      std::shared_ptr<detail::completion_owner_t> completion_owner_ = {})
     {
         call_t call (*this);
@@ -133,13 +191,9 @@ struct poller_t::impl
         item->source_kind = poll_source_kind_t::socket;
         item->slot = slot_;
         item->completion_owner = std::move (completion_owner_);
-        poller_item_registry_t::reader_t reader (registry);
-        const auto *prior = reader.snapshot ? reader.snapshot->socket (socket_handle_) : nullptr;
-        std::shared_ptr<detail::completion_owner_t> completion;
-        if (native_poller_only_)
-            completion = prior && prior->completion ? prior->completion : claim (item->completion_owner);
-        add (item, zlink_poller_add (poller, socket_handle_, item.get (),
-                                     static_cast<short> (events_)), completion);
+        add (item, [&] {
+            return zlink_poller_add (poller, socket_handle_, item.get (), static_cast<short> (events_));
+        }, (static_cast<short> (events_) & ZLINK_POLLCOMPLETION) != 0);
     }
 
     void add_fd (int fd_, poll_event_flag_t events_, std::uintptr_t slot_)
@@ -149,7 +203,9 @@ struct poller_t::impl
         item->fd = fd_;
         item->source_kind = poll_source_kind_t::fd;
         item->slot = slot_;
-        add (item, zlink_poller_add_fd (poller, fd_, item.get (), static_cast<short> (events_)));
+        add (item, [&] {
+            return zlink_poller_add_fd (poller, fd_, item.get (), static_cast<short> (events_));
+        });
     }
 
     void add_timer (timer_t &timer_, std::uintptr_t slot_)
@@ -159,24 +215,28 @@ struct poller_t::impl
         item->timer_handle = detail::native_handle (timer_);
         item->source_kind = poll_source_kind_t::timer;
         item->slot = slot_;
-        add (item, zlink_poller_add_timer (poller, item->timer_handle, item.get ()));
+        add (item, [&] { return zlink_poller_add_timer (poller, item->timer_handle, item.get ()); });
     }
 
     void modify_socket (void *socket_handle_, poll_event_flag_t events_)
     {
         call_t call (*this);
         poller_item_registry_t::reader_t reader (registry);
-        const auto *prior = reader.snapshot ? reader.snapshot->socket (socket_handle_) : nullptr;
-        std::shared_ptr<detail::completion_owner_t> completion;
+        const auto *prior = reader.snapshot->socket (socket_handle_);
+        std::shared_ptr<poller_completion_t> completion;
         if (prior && (static_cast<short> (events_) & ZLINK_POLLCOMPLETION))
-            completion = prior->completion ? prior->completion : claim (prior->source->completion_owner);
+            completion = claim (*prior->source, prior);
         detail::throw_if_failed<config_error_t> (static_cast<config_result_t> (
           zlink_poller_modify (poller, socket_handle_, static_cast<short> (events_))));
+        std::shared_ptr<poller_completion_t> removed;
         registry.update ([&] (poller_snapshot_t &next) {
-            const auto it = next.sockets.find (socket_handle_);
-            if (it != next.sockets.end ())
-                next.entries.at (it->second).completion = completion;
+            removed.reset ();
+            const auto *current = next.socket (socket_handle_);
+            if (prior && current && current->source == prior->source)
+                removed = std::exchange (next.entries.at (prior->source.get ()).completion, completion);
         });
+        if (removed && removed != completion)
+            removed->release ();
     }
 
     void modify_fd (int fd_, poll_event_flag_t events_)
@@ -186,48 +246,46 @@ struct poller_t::impl
           zlink_poller_modify_fd (poller, fd_, static_cast<short> (events_))));
     }
 
+    template <typename Matches, typename Remove>
+    bool remove (Matches matches_, Remove native_remove_)
+    {
+        call_t call (*this);
+        poller_item_registry_t::reader_t reader (registry);
+        const auto &entries = reader.snapshot->entries;
+        const auto prior = std::find_if (entries.begin (), entries.end (), [&] (const auto &entry) {
+            return matches_ (*entry.second.source);
+        });
+        detail::throw_if_failed<config_error_t> (static_cast<config_result_t> (native_remove_ ()));
+        if (prior != entries.end ())
+            erase (prior->second.source.get ());
+        return true;
+    }
+
     bool remove_socket (void *socket_handle_)
     {
         call_t call (*this);
+        poller_item_registry_t::reader_t reader (registry);
+        const auto *prior = reader.snapshot->socket (socket_handle_);
         detail::throw_if_failed<config_error_t> (static_cast<config_result_t> (
           zlink_poller_remove (poller, socket_handle_)));
-        registry.update ([&] (poller_snapshot_t &next) {
-            const auto it = next.sockets.find (socket_handle_);
-            if (it != next.sockets.end ()) {
-                next.entries.erase (it->second);
-                next.sockets.erase (it);
-            }
-        });
+        if (prior)
+            erase (prior->source.get ());
         return true;
     }
 
     bool remove_timer (timer_t &timer_)
     {
-        call_t call (*this);
         void *handle = detail::native_handle (timer_);
-        detail::throw_if_failed<config_error_t> (static_cast<config_result_t> (
-          zlink_poller_remove_timer (poller, handle)));
-        registry.update ([&] (poller_snapshot_t &next) {
-            std::erase_if (next.entries, [handle] (const auto &item) {
-                return item.second.source->source_kind == poll_source_kind_t::timer
-                       && item.second.source->timer_handle == handle;
-            });
-        });
-        return true;
+        return remove ([&] (const poller_item_t &item) {
+            return item.source_kind == poll_source_kind_t::timer && item.timer_handle == handle;
+        }, [&] { return zlink_poller_remove_timer (poller, handle); });
     }
 
     bool remove_fd (int fd_)
     {
-        call_t call (*this);
-        detail::throw_if_failed<config_error_t> (static_cast<config_result_t> (
-          zlink_poller_remove_fd (poller, fd_)));
-        registry.update ([&] (poller_snapshot_t &next) {
-            std::erase_if (next.entries, [fd_] (const auto &item) {
-                return item.second.source->source_kind == poll_source_kind_t::fd
-                       && item.second.source->fd == fd_;
-            });
-        });
-        return true;
+        return remove ([&] (const poller_item_t &item) {
+            return item.source_kind == poll_source_kind_t::fd && item.fd == fd_;
+        }, [&] { return zlink_poller_remove_fd (poller, fd_); });
     }
 
     void settle_terminated_completion_owners (const poller_snapshot_t &snapshot_)
@@ -236,7 +294,7 @@ struct poller_t::impl
             const auto &item = entry.second;
             if (!item.completion)
                 continue;
-            const auto &owner = item.completion;
+            const auto &owner = item.completion->owner;
             try {
                 (void) owner->drain ();
             }
@@ -279,10 +337,10 @@ struct poller_t::impl
         size_t out = 0;
         for (int i = 0; i < rc; ++i) {
             const zlink_poller_event_t &native = native_events[static_cast<size_t> (i)];
-            const auto found = snapshot->entries.find (native.user_data);
-            if (found == snapshot->entries.end ())
+            const auto *source = reader.find (native.user_data);
+            if (!source)
                 continue;
-            const auto &item = *found->second.source;
+            const auto &item = *source;
             poll_event_t event;
             event.source_kind = item.source_kind;
             event.slot = item.slot;
@@ -290,7 +348,7 @@ struct poller_t::impl
             event.revents = static_cast<poll_event_flag_t> (native.events);
             const auto completion_owner =
               (native.events & static_cast<short> (poll_event_flag_t::pollcompletion))
-                ? found->second.completion
+                ? item.completion_owner
                 : std::shared_ptr<detail::completion_owner_t>{};
             if (completion_owner) {
                 size_t processed = 0;
@@ -331,8 +389,7 @@ poller_t &poller_t::operator= (poller_t &&other_) noexcept = default;
 
 bool poller_t::valid () const noexcept
 {
-    return _impl
-      && _impl->valid ();
+    return _impl && _impl->valid ();
 }
 
 int poller_t::size () const
@@ -354,19 +411,16 @@ void poller_t::add (timer_t &timer_, std::uintptr_t slot_)
 
 void poller_t::add (socket_monitor_t &monitor_, poll_event_flag_t events_, std::uintptr_t slot_)
 {
-    _impl->add_socket (zlink::detail::native_handle (monitor_), events_, slot_, true);
+    _impl->add_socket (zlink::detail::native_handle (monitor_), events_, slot_);
 }
 
 void poller_t::add (socket_t &socket_, poll_event_flag_t events_, std::uintptr_t slot_)
 {
-    const bool native_only =
-      (static_cast<short> (events_) & static_cast<short> (poll_event_flag_t::pollcompletion)) != 0;
     std::shared_ptr<detail::completion_owner_t> owner;
     const auto runtime = zlink::detail::runtime_state (socket_);
     if (runtime)
         owner = runtime->completion;
-    _impl->add_socket (zlink::detail::native_handle (socket_), events_, slot_, native_only,
-                       std::move (owner));
+    _impl->add_socket (zlink::detail::native_handle (socket_), events_, slot_, std::move (owner));
 }
 
 void poller_t::modify_fd (int fd_, poll_event_flag_t events_)

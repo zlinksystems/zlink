@@ -30,6 +30,22 @@ class poller_item_registry_t
             if (registry._readers.fetch_sub (1) == 1)
                 registry.collect ();
         }
+        // Core can accept a new source between the first snapshot and
+        // native wait. The same reader pins both generations through conversion.
+        const poller_item_t *find (const void *key_) const noexcept
+        {
+            if (snapshot) {
+                const auto it = snapshot->entries.find (key_);
+                if (it != snapshot->entries.end ())
+                    return it->second.source.get ();
+            }
+            const auto *latest = registry._current.load ();
+            if (!latest || latest == snapshot)
+                return nullptr;
+            const auto it = latest->entries.find (key_);
+            return it == latest->entries.end () ? nullptr : it->second.source.get ();
+        }
+
         reader_t (const reader_t &) = delete;
         poller_item_registry_t &registry;
         const bool first;
