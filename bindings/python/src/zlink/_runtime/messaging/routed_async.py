@@ -6,9 +6,11 @@ import asyncio
 import ctypes
 import errno
 import threading
+import time
 from itertools import count
 from weakref import WeakKeyDictionary, ref
 
+from ..._native.atomic import AtomicWord, Snapshot
 from ..._native.ffi import (
     ZLINK_COMPLETION_REQUEST,
     ZLINK_COMPLETION_SEND,
@@ -155,7 +157,12 @@ def _request_errno(result):
     }.get(result, errno.EIO)
 
 
-class _CompletionEntry:
+# Attempt and record writers are exclusive. Shutdown sets STOP and leaves
+# cleanup to the writer if it has already claimed the entry.
+_ATTEMPT, _RECORD, _STOP = 1, 2, 4
+
+
+class _CompletionEntry(AtomicWord):
     """Join native submit publication with one captured completion."""
 
     __slots__ = (
@@ -163,7 +170,6 @@ class _CompletionEntry:
         "loop",
         "future",
         "admitted",
-        "condition",
         "_settled_event",
         "context",
         "_published",
@@ -184,7 +190,7 @@ class _CompletionEntry:
         entry.context = next(_completion_contexts)
         return entry
 
-    def __init__(self, kind, loop=None, *, condition=None):
+    def __init__(self, kind, loop=None):
         self.kind = kind
         self.loop = loop
         self.admitted = loop.create_future() if loop is not None else None
@@ -193,7 +199,6 @@ class _CompletionEntry:
             if kind == ZLINK_COMPLETION_SEND
             else loop.create_future() if loop is not None else None
         )
-        self.condition = threading.RLock() if condition is None else condition
         self._settled_event = threading.Event() if loop is None else None
         self._published = False
         self._captured = False
@@ -210,26 +215,23 @@ class _CompletionEntry:
     # Their Python bodies also support extension-free ctypes installations.
     def publish(self, completion_id):
         discarded = None
-        with self.condition:
-            if self._settled:
-                return False
-            self.completion_id = int(completion_id)
-            self._published = True
-            self._native_wait = self.completion_id != 0
-            if self.kind == ZLINK_COMPLETION_REQUEST and self._captured:
-                token_matches = self._captured_completion_id == self.completion_id
-                if (
-                    not token_matches or self._captured_context != self.context
-                ):
-                    self._error = RequestError(
-                        RequestResult.INTERNAL_ERROR,
-                        errno.EPROTO,
-                    )
-                    discarded = self._value
-                    self._value = None
-                if token_matches:
-                    self._native_wait = False
-            deliver = self._settle_if_joined_locked()
+        if self._settled:
+            return False
+        self.completion_id = int(completion_id)
+        self._published = True
+        self._native_wait = self.completion_id != 0
+        if self.kind == ZLINK_COMPLETION_REQUEST and self._captured:
+            token_matches = self._captured_completion_id == self.completion_id
+            if not token_matches or self._captured_context != self.context:
+                self._error = RequestError(
+                    RequestResult.INTERNAL_ERROR,
+                    errno.EPROTO,
+                )
+                discarded = self._value
+                self._value = None
+            if token_matches:
+                self._native_wait = False
+        deliver = self._settle_if_joined()
         _close_messages(discarded)
         self._deliver(deliver)
         return True
@@ -239,28 +241,26 @@ class _CompletionEntry:
         return self.publish(completion_id)
 
     def fail_submit(self):
-        with self.condition:
-            if self._settled:
-                return
-            self._published = True
-            self._captured = True
-            self._settled = True
-            self._native_wait = False
-            if self.loop is None:
-                self._settled_event.set()
-            if self.future is not None and not self.future.done():
-                self.future.cancel()
-            if self.admitted is not None and not self.admitted.done():
-                self.admitted.cancel()
+        if self._settled:
+            return
+        self._published = True
+        self._captured = True
+        self._settled = True
+        self._native_wait = False
+        if self.loop is None:
+            self._settled_event.set()
+        if self.future is not None and not self.future.done():
+            self.future.cancel()
+        if self.admitted is not None and not self.admitted.done():
+            self.admitted.cancel()
 
     def succeed_send(self):
-        with self.condition:
-            if self._settled:
-                return
-            self._published = True
-            self._captured = True
-            self._native_wait = False
-            deliver = self._settle_if_joined_locked()
+        if self._settled:
+            return
+        self._published = True
+        self._captured = True
+        self._native_wait = False
+        deliver = self._settle_if_joined()
         self._deliver(deliver)
 
     def succeed_admission(self):
@@ -284,55 +284,47 @@ class _CompletionEntry:
         self.fail(error)
 
     def fail(self, error):
-        with self.condition:
-            if self._settled:
-                return
-            self._published = True
-            self._captured = True
-            self._error = error
-            deliver = self._settle_if_joined_locked()
+        if self._settled:
+            return
+        self._published = True
+        self._captured = True
+        self._error = error
+        deliver = self._settle_if_joined()
         self._deliver(deliver)
 
     def await_writable(self, completion_id):
-        with self.condition:
-            if self._settled:
-                return False
-            self.completion_id = int(completion_id)
-            self._published = True
-            self._captured = False
-            self._native_wait = True
-            return True
+        if self._settled:
+            return False
+        self.completion_id = int(completion_id)
+        self._published = True
+        self._captured = False
+        self._native_wait = True
+        return True
 
     def consume_writable(self, completion_id):
-        with self.condition:
-            if (
-                not self._published
-                or self.completion_id != int(completion_id)
-            ):
-                return False
-            self.completion_id = 0
-            self._published = False
-            self._native_wait = False
-            return True
+        if not self._published or self.completion_id != int(completion_id):
+            return False
+        self.completion_id = 0
+        self._published = False
+        self._native_wait = False
+        return True
 
     def retire_native(self, completion_id):
-        with self.condition:
-            if not self._native_wait or self.completion_id != int(completion_id):
-                return False
-            self.completion_id = 0
-            self._native_wait = False
-            return True
+        if not self._native_wait or self.completion_id != int(completion_id):
+            return False
+        self.completion_id = 0
+        self._native_wait = False
+        return True
 
     def capture(self, completion):
         value = None
         failure = None
         completion_id = int(completion.completion_id)
         context = int(completion.user_context or 0)
-        with self.condition:
-            already_captured = self._captured
-            correlation_invalid = self._published and (
-                completion_id != self.completion_id or context != self.context
-            )
+        already_captured = self._captured
+        correlation_invalid = self._published and (
+            completion_id != self.completion_id or context != self.context
+        )
         try:
             if already_captured:
                 pass
@@ -365,31 +357,30 @@ class _CompletionEntry:
         finally:
             lib().zlink_completion_close(ctypes.byref(completion))
 
-        with self.condition:
-            if self._captured:
-                _close_messages(value)
-                return
-            self._value = value
-            self._captured_completion_id = completion_id
-            self._captured_context = context
-            if self._published:
-                token_matches = completion_id == self.completion_id
-                if not token_matches or context != self.context:
-                    failure = RequestError(
-                        RequestResult.INTERNAL_ERROR,
-                        errno.EPROTO,
-                    )
-                    discarded = self._value
-                    self._value = None
-                else:
-                    discarded = None
-                if token_matches:
-                    self._native_wait = False
+        if self._captured or self.load() & _STOP:
+            _close_messages(value)
+            return
+        self._value = value
+        self._captured_completion_id = completion_id
+        self._captured_context = context
+        if self._published:
+            token_matches = completion_id == self.completion_id
+            if not token_matches or context != self.context:
+                failure = RequestError(
+                    RequestResult.INTERNAL_ERROR,
+                    errno.EPROTO,
+                )
+                discarded = self._value
+                self._value = None
             else:
                 discarded = None
-            self._error = failure
-            self._captured = True
-            deliver = self._settle_if_joined_locked()
+            if token_matches:
+                self._native_wait = False
+        else:
+            discarded = None
+        self._error = failure
+        self._captured = True
+        deliver = self._settle_if_joined()
         _close_messages(discarded)
         self._deliver(deliver)
 
@@ -400,17 +391,16 @@ class _CompletionEntry:
             if self.kind == ZLINK_COMPLETION_SEND
             else RequestError(RequestResult.TERMINATED, internal_errno)
         )
-        with self.condition:
-            if self._settled:
-                return
-            self._published = True
-            self._captured = True
-            self._native_wait = False
-            self._error = error
-            deliver = self._settle_if_joined_locked()
+        if self._settled:
+            return
+        self._published = True
+        self._captured = True
+        self._native_wait = False
+        self._error = error
+        deliver = self._settle_if_joined()
         self._deliver(deliver)
 
-    def _settle_if_joined_locked(self):
+    def _settle_if_joined(self):
         if not self._published or not self._captured or self._settled:
             return None
         self._settled = True
@@ -427,8 +417,7 @@ class _CompletionEntry:
             return
 
         def finish():
-            with self.condition:
-                detached_now = self._detached
+            detached_now = self._detached
             if detached_now:
                 _close_messages(value)
                 return
@@ -458,14 +447,13 @@ class _CompletionEntry:
 
     def detach(self):
         value = None
-        with self.condition:
-            self._detached = True
-            if self.future is not None and self.future.done() and not self.future.cancelled():
-                try:
-                    if self.future.exception() is None:
-                        value = self.future.result()
-                except BaseException:
-                    pass
+        self._detached = True
+        if self.future is not None and self.future.done() and not self.future.cancelled():
+            try:
+                if self.future.exception() is None:
+                    value = self.future.result()
+            except BaseException:
+                pass
         _close_messages(value)
         for future in (self.admitted, self.future):
             if future is not None and future.done() and not future.cancelled():
@@ -475,13 +463,12 @@ class _CompletionEntry:
                     pass
 
     async def wait_async(self):
-        with self.condition:
-            if self.future is None:
-                if self._settled:
-                    if self._error is not None:
-                        raise self._error
-                    return self._value
-                self.future = self.loop.create_future()
+        if self.future is None:
+            if self._settled:
+                if self._error is not None:
+                    raise self._error
+                return self._value
+            self.future = self.loop.create_future()
         try:
             return await asyncio.shield(self.future)
         except asyncio.CancelledError:
@@ -489,13 +476,13 @@ class _CompletionEntry:
             raise
 
     def wait_request(self):
-        self._settled_event.wait()
-        with self.condition:
-            if self._error is not None:
-                raise self._error
-            value = self._value
-            self._value = None
-            return value
+        if not self._settled:
+            self._settled_event.wait()
+        if self._error is not None:
+            raise self._error
+        value = self._value
+        self._value = None
+        return value
 
     @property
     def abandoned(self):
@@ -514,33 +501,29 @@ class _CompletionEntry:
         """
 
         self._release_payload()
-        with self.condition:
-            if self._settled:
-                return
-            self._published = True
-            self._captured = True
-            self._detached = True
-            self._settled = True
-            if self.loop is None:
-                self._settled_event.set()
+        if self._settled:
+            return
+        self._published = True
+        self._captured = True
+        self._detached = True
+        self._settled = True
+        if self.loop is None:
+            self._settled_event.set()
         for future in (self.admitted, self.future):
             if future is not None and not future.done():
                 future.cancel()
 
     @property
     def settled(self):
-        with self.condition:
-            return self._settled
+        return self._settled
 
     @property
     def waiting_native(self):
-        with self.condition:
-            return self._native_wait
+        return self._native_wait
 
     @property
     def releasable(self):
-        with self.condition:
-            return self._settled and not self._native_wait
+        return self._settled and not self._native_wait
 
 
 class _SendEntry(_CompletionEntry):
@@ -548,33 +531,31 @@ class _SendEntry(_CompletionEntry):
 
     __slots__ = ("target", "payload")
 
-    def __init__(self, loop, target, native_parts, *, condition=None):
-        super().__init__(ZLINK_COMPLETION_SEND, loop, condition=condition)
+    def __init__(self, loop, target, native_parts):
+        super().__init__(ZLINK_COMPLETION_SEND, loop)
         self.target = None if target is None else bytes(target)
         self.payload = native_parts
 
     def clone_payload(self):
         """Clone the retained zlink_msg values for one consuming submit call."""
 
-        with self.condition:
-            if self.payload is None:
-                return None
-            clones = (ZlinkMsg * len(self.payload))()
-            initialized = 0
-            try:
-                for native in self.payload:
-                    clones[initialized] = _clone_native_msg(native)
-                    initialized += 1
-            except BaseException:
-                _close_multipart(clones, initialized)
-                raise
+        if self.payload is None:
+            return None
+        clones = (ZlinkMsg * len(self.payload))()
+        initialized = 0
+        try:
+            for native in self.payload:
+                clones[initialized] = _clone_native_msg(native)
+                initialized += 1
+        except BaseException:
+            _close_multipart(clones, initialized)
+            raise
         return clones
 
     def _release_payload(self):
-        with self.condition:
-            native_parts = self.payload
-            self.payload = None
-            self.target = None
+        native_parts = self.payload
+        self.payload = None
+        self.target = None
         # Native staging releases its slots when the last reference is dropped.
         if isinstance(native_parts, (ctypes.Array, list)):
             for native in native_parts:
@@ -598,8 +579,8 @@ class _RequestEntry(_CompletionEntry):
 
     __slots__ = ("target", "payload", "timeout_ms")
 
-    def __init__(self, loop, timeout_ms, target=None, payload=None, *, condition=None):
-        super().__init__(ZLINK_COMPLETION_REQUEST, loop, condition=condition)
+    def __init__(self, loop, timeout_ms, target=None, payload=None):
+        super().__init__(ZLINK_COMPLETION_REQUEST, loop)
         self.target = None if target is None else bytes(target)
         self.timeout_ms = int(timeout_ms)
         self.payload = None if payload is None else _materialize_native_parts(payload)
@@ -610,8 +591,7 @@ class _RequestEntry(_CompletionEntry):
 
     @property
     def waiting_admission(self):
-        with self.condition:
-            return self.payload is not None
+        return self.payload is not None
 
     def publish_request(self, completion_id):
         self._release_payload()
@@ -652,113 +632,161 @@ class CompletionOwner:
 
     def __init__(self, socket):
         self._socket = socket
-        self._lock = threading.RLock()
-        self._drain_lock = threading.Lock()
-        self._inline_drain_lock = threading.Lock()
+        self._consumer = AtomicWord()
+        self._waiters = {}
         self._entries = {}
         self._entries_by_id = {}
-        # Pending first SEND contexts start with an empty slot. The drain
-        # fills it in place, so retirement can detach it with a dict pop.
         self._early_writable = {}
+        self._early_records = {}
         self._completed_sends = WeakKeyDictionary()
-        self._public_owner = None
-        self._closing_entries = []
+        self._public = Snapshot((None, 0))
         self._shutdown = False
 
+    @property
+    def _public_owner(self):
+        return self._public.read()[0]
+
+    def _stop_entry(self, entry):
+        self._unregister(entry)
+        entry.shutdown()
+
+    def _release_writer(self, entry, phase):
+        try:
+            if phase == _ATTEMPT and self._early_records:
+                self._finish_early(entry)
+        finally:
+            if not entry.cas(phase, 0):
+                self._stop_entry(entry)
+
+    def _finish_early(self, entry):
+        # The submitter already runs on the event loop. A record offered
+        # before publication can finish there without waking another thread.
+        if not entry.waiting_native or entry.load() & _STOP:
+            return
+        completion = self._early_records.pop(entry.context, None)
+        if completion is not None and self._consume_record(entry, completion):
+            try:
+                entry.loop.call_soon(self._retry_attempt(entry), entry)
+            except RuntimeError as error:
+                entry.fail(error)
+                self._unregister(entry)
+
+    def _join_record(self, context):
+        # A first SEND reserves only the context. Its final pop publishes
+        # either a fully staged entry or the absence of a live token.
+        while True:
+            if context not in self._early_writable:
+                entry = self._entries.get(context)
+                if entry is None or entry.cas(0, _RECORD):
+                    return entry
+                if entry.load() == _STOP:
+                    return None
+            time.sleep(0)  # Join an early record with its submit result.
+
     def _register(self, entry):
-        with self._lock:
-            if self._shutdown:
-                raise SubmitError(
-                    SubmitResult.INVALID_STATE,
-                    getattr(errno, "ESHUTDOWN", errno.ECANCELED),
-                )
-            self._entries[entry.context] = entry
+        if self._shutdown:
+            raise SubmitError(
+                SubmitResult.INVALID_STATE,
+                getattr(errno, "ESHUTDOWN", errno.ECANCELED),
+            )
+        self._entries[entry.context] = entry
+        if self._shutdown:
+            self._unregister(entry)
+            raise SubmitError(SubmitResult.INVALID_STATE, 0)
 
     def _unregister(self, entry):
-        with self._lock:
-            self._entries.pop(entry.context, None)
-            self._early_writable.pop(entry.context, None)
-            completion_id = int(entry.completion_id)
-            if self._entries_by_id.get(completion_id) is entry:
-                self._entries_by_id.pop(completion_id, None)
+        self._entries.pop(entry.context, None)
+        self._early_writable.pop(entry.context, None)
+        completion_id = int(entry.completion_id)
+        if self._entries_by_id.get(completion_id) is entry:
+            self._entries_by_id.pop(completion_id, None)
 
-    def _track_native_wait_locked(self, entry):
+    def _track_native_wait(self, entry):
         completion_id = int(entry.completion_id)
         if completion_id == 0:
             return False
-        previous = self._entries_by_id.get(completion_id)
-        if previous is not None and previous is not entry:
+        previous = self._entries_by_id.setdefault(completion_id, entry)
+        if previous is not entry:
             entry.fail(SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO))
             return False
-        self._entries_by_id[completion_id] = entry
         return True
 
-    def _release_native_wait_locked(self, entry, completion_id):
+    def _release_native_wait(self, entry, completion_id):
         completion_id = int(completion_id)
         if self._entries_by_id.get(completion_id) is entry:
             self._entries_by_id.pop(completion_id, None)
 
     def _fail_drain_wait(self, internal_errno):
-        with self._lock:
-            entries = list(self._entries.values())
-        for entry in entries:
-            if entry.kind == ZLINK_COMPLETION_SEND or (
-                isinstance(entry, _RequestEntry) and entry.waiting_admission
-            ):
-                entry.fail(
-                    SubmitError(
-                        SubmitResult.INTERNAL_ERROR,
-                        int(internal_errno) or errno.EIO,
-                    )
+        for entry in self._entries.copy().values():
+            if not entry.cas(0, _RECORD):
+                continue
+            try:
+                self._fail_waiter(entry, internal_errno)
+            finally:
+                self._release_writer(entry, _RECORD)
+
+    def _fail_waiter(self, entry, internal_errno):
+        if entry.kind == ZLINK_COMPLETION_SEND or (
+            isinstance(entry, _RequestEntry) and entry.waiting_admission
+        ):
+            entry.fail(
+                SubmitError(
+                    SubmitResult.INTERNAL_ERROR,
+                    int(internal_errno) or errno.EIO,
                 )
-            else:
-                entry.fail(
-                    RequestError(
-                        RequestResult.INTERNAL_ERROR,
-                        int(internal_errno) or errno.EIO,
-                    )
+            )
+        else:
+            entry.fail(
+                RequestError(
+                    RequestResult.INTERNAL_ERROR,
+                    int(internal_errno) or errno.EIO,
                 )
-            if entry.releasable:
-                self._unregister(entry)
+            )
+        if entry.releasable:
+            self._unregister(entry)
 
     def transfer_to_public(self, poller_owner):
-        with self._inline_drain_lock:
-            with self._lock:
+        while True:
+            current = self._public.read()
+            owner, count = current
+            if self._shutdown:
+                raise ConfigError(
+                    ConfigResult.INVALID_STATE, getattr(errno, "ESHUTDOWN", errno.ECANCELED)
+                )
+            if owner is not None and owner is not poller_owner:
+                raise ConfigError(ConfigResult.INVALID_STATE, errno.EBUSY)
+            if self._public.replace(current, (poller_owner, count + 1)):
                 if self._shutdown:
-                    raise ConfigError(
-                        ConfigResult.INVALID_STATE,
-                        getattr(errno, "ESHUTDOWN", errno.ECANCELED),
-                    )
-                if (
-                    self._public_owner is not None
-                    and self._public_owner is not poller_owner
-                ):
-                    raise ConfigError(ConfigResult.INVALID_STATE, errno.EBUSY)
-                if self._public_owner is poller_owner:
-                    return
-                self._public_owner = poller_owner
+                    self.release_public(poller_owner)
+                    raise ConfigError(ConfigResult.INVALID_STATE, 0)
+                return
 
     def release_public(self, poller_owner):
-        with self._lock:
-            if self._public_owner is not poller_owner:
+        while True:
+            current = self._public.read()
+            owner, count = current
+            if owner is not poller_owner:
                 return
-            self._public_owner = None
+            if self._public.replace(current, (owner if count > 1 else None, count - 1)):
+                if count == 1:
+                    self._wake_waiter()
+                return
 
-    def _require_public_owner_locked(self):
+    def _require_public_owner(self):
         if self._public_owner is None:
             raise SubmitError(SubmitResult.INVALID_STATE, 0)
 
-    def _finish_rejected_submit_locked(self, entry, result, internal_errno, completion_id):
+    def _finish_rejected_submit(self, entry, result, internal_errno, completion_id):
         if completion_id != 0:
             if result == SubmitResult.BACKPRESSURED and internal_errno != errno.EAGAIN:
                 result, internal_errno = SubmitResult.INTERNAL_ERROR, errno.EPROTO
             else:
-                resubmit = self._publish_writable_locked(entry, completion_id)
+                self._publish_writable(entry, completion_id)
                 if result == SubmitResult.BACKPRESSURED:
-                    return result, resubmit
+                    return result
         error = _submit_error(result, internal_errno)
         entry._submit_failed(error)
-        return error, False
+        return error
 
     def _abort_rejected_submit(self, entry):
         self._unregister(entry)
@@ -777,12 +805,6 @@ class CompletionOwner:
     def _capture_writable(self, entry, completion):
         record = self._writable_record(completion)
         lib().zlink_completion_close(ctypes.byref(completion))
-        with self._lock:
-            if entry.completion_id == 0 and not entry.settled:
-                # The submit call has not published its token yet. Publication
-                # joins this record (async-execution-model §5).
-                self._early_writable[entry.context] = [record]
-                return False
         return self._apply_writable(entry, *record)
 
     def _apply_writable(
@@ -790,8 +812,7 @@ class CompletionOwner:
     ):
         token_matches = completion_id == entry.completion_id
         if token_matches:
-            with self._lock:
-                self._release_native_wait_locked(entry, completion_id)
+            self._release_native_wait(entry, completion_id)
         token_consumed = token_matches and entry.consume_writable(completion_id)
         if not token_consumed:
             entry.fail(SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO))
@@ -811,17 +832,9 @@ class CompletionOwner:
             return False
         return True
 
-    def _publish_writable_locked(self, entry, completion_id):
-        """Publish a WRITABLE token and join the record that raced the submit.
-
-        Returns True when the joined record admits a resubmission.
-        """
-
-        if not entry.await_writable(completion_id):
-            return False
-        self._track_native_wait_locked(entry)
-        slot = self._early_writable.pop(entry.context, ())
-        return bool(slot) and self._apply_writable(entry, *slot[0])
+    def _publish_writable(self, entry, completion_id):
+        if entry.await_writable(completion_id):
+            self._track_native_wait(entry)
 
     def _abandon(self, entry):
         entry.abandon()
@@ -852,53 +865,74 @@ class CompletionOwner:
         try:
             entry.loop.call_soon_threadsafe(self._retry_attempt(entry), entry)
         except RuntimeError as error:
-            entry.fail(error)
-            self._unregister(entry)
+            if entry.cas(0, _RECORD):
+                try:
+                    entry.fail(error)
+                    self._unregister(entry)
+                finally:
+                    self._release_writer(entry, _RECORD)
 
     def drain(self, caller=None):
-        with self._drain_lock:
+        if self._shutdown or not self._consumer.cas(0, 1):
+            return _DrainResult()
+        try:
             return self._drain(caller)
+        except RecvError as error:
+            if (
+                caller is not None
+                and self._shutdown
+                and error.result in (RecvResult.INVALID_HANDLE, RecvResult.TERMINATED)
+            ):
+                return _DrainResult()
+            raise
+        finally:
+            self._release_consumer()
 
     def _process_completion(self, completion, retry_entries):
-        completion_kind = int(completion.kind)
-        completion_id = int(completion.completion_id)
         context = int(completion.user_context or 0)
-        with self._lock:
-            entry = self._entries.get(context)
-            if entry is None and completion_kind == ZLINK_COMPLETION_WRITABLE:
-                slot = self._early_writable.get(context)
-                if slot is not None:
-                    slot[:] = (self._writable_record(completion),)
+        entry = self._entries.get(context)
+        if entry is None or not entry.cas(0, _RECORD):
+            # Only the consumer offers a record. The submitter can take it
+            # until it releases its phase. The consumer owns any remainder.
+            self._early_records[context] = completion
+            entry = self._join_record(context)
+            completion = self._early_records.pop(context, None)
         if entry is None:
-            lib().zlink_completion_close(ctypes.byref(completion))
-        elif entry.settled and entry.waiting_native:
+            if completion is not None:
+                lib().zlink_completion_close(ctypes.byref(completion))
+            return
+        try:
+            if completion is not None and self._consume_record(entry, completion):
+                retry_entries.append(entry)
+        finally:
+            self._release_writer(entry, _RECORD)
+
+    def _consume_record(self, entry, completion):
+        completion_id = int(completion.completion_id)
+        retry = False
+        if entry.settled and entry.waiting_native:
             lib().zlink_completion_close(ctypes.byref(completion))
             if entry.retire_native(completion_id):
-                with self._lock:
-                    self._release_native_wait_locked(entry, completion_id)
-                self._unregister(entry)
-        elif completion_kind == ZLINK_COMPLETION_WRITABLE and isinstance(
+                self._release_native_wait(entry, completion_id)
+        elif int(completion.kind) == ZLINK_COMPLETION_WRITABLE and isinstance(
             entry, (_SendEntry, _RequestEntry)
         ):
-            if self._capture_writable(entry, completion):
-                retry_entries.append(entry)
-            if entry.releasable:
-                self._unregister(entry)
+            retry = self._capture_writable(entry, completion)
         else:
-            with self._lock:
-                if completion_id == entry.completion_id:
-                    self._release_native_wait_locked(entry, completion_id)
+            if completion_id == entry.completion_id:
+                self._release_native_wait(entry, completion_id)
             entry.capture(completion)
-            if entry.releasable:
-                self._unregister(entry)
+        if entry.releasable:
+            self._unregister(entry)
+        return retry
 
     def _drain(self, caller=None):
         processed = 0
         retry_entries = []
         while True:
-            with self._lock:
-                if self._public_owner is not None and self._public_owner is not caller:
-                    break
+            public = self._public_owner
+            if self._shutdown or (public is not None and public is not caller):
+                break
             completion = ZlinkCompletion()
             completion.struct_size = ctypes.sizeof(ZlinkCompletion)
             rc = lib().zlink_completion_recv(
@@ -989,20 +1023,26 @@ class CompletionOwner:
         return int(rc), internal_errno, int(completion_id.value)
 
     def _attempt_send(self, entry):
-        with self._lock:
-            if self._shutdown or entry.settled:
-                entry._release_payload()
-                return None
-            abandoned = entry.abandoned
+        if not entry.cas(0, _ATTEMPT):
+            return None
+        try:
+            return self._submit_send_attempt(entry)
+        finally:
+            self._release_writer(entry, _ATTEMPT)
+
+    def _submit_send_attempt(self, entry):
+        if self._shutdown or entry.settled:
+            entry._release_payload()
+            return None
+        abandoned = entry.abandoned
         if abandoned:
             self._abandon(entry)
             return None
         try:
             native_parts = entry.clone_payload()
         except Exception as error:
-            with self._lock:
-                if self._shutdown or entry.settled:
-                    return None
+            if self._shutdown or entry.settled:
+                return None
             entry.fail(error)
             self._unregister(entry)
             return None
@@ -1016,55 +1056,54 @@ class CompletionOwner:
             entry.fail(error)
             self._unregister(entry)
             return None
-        resubmit = False
-        with self._lock:
-            # A successful retry retires its existing SEND entry.
-            if rc == int(SubmitResult.OK):
-                outcome = rc
-                if completion_id != 0:
-                    self._publish_writable_locked(entry, completion_id)
-                    entry.fail(SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO))
-                else:
-                    entry.succeed_send()
+        # A successful retry retires its existing SEND entry.
+        if rc == int(SubmitResult.OK):
+            outcome = rc
+            if completion_id != 0:
+                self._publish_writable(entry, completion_id)
+                entry.fail(SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO))
             else:
-                try:
-                    outcome, resubmit = self._finish_rejected_submit_locked(
-                        entry, rc, internal_errno, completion_id
-                    )
-                except BaseException:
-                    self._abort_rejected_submit(entry)
-                    raise
+                entry.succeed_send()
+        else:
+            try:
+                outcome = self._finish_rejected_submit(entry, rc, internal_errno, completion_id)
+            except BaseException:
+                self._abort_rejected_submit(entry)
+                raise
 
-            if entry.releasable:
-                if self._entries.get(entry.context) is entry:
-                    self._unregister(entry)
-        if resubmit:
-            self._defer_retry(entry)
+        if entry.releasable:
+            if self._entries.get(entry.context) is entry:
+                self._unregister(entry)
         return outcome
 
     def _attempt_request(self, entry):
-        with self._lock:
-            if self._shutdown or entry.settled:
-                return
-            abandoned = entry.abandoned
+        if not entry.cas(0, _ATTEMPT):
+            return None
+        try:
+            return self._submit_request_attempt(entry)
+        finally:
+            self._release_writer(entry, _ATTEMPT)
+
+    def _submit_request_attempt(self, entry):
+        if self._shutdown or entry.settled:
+            return
+        abandoned = entry.abandoned
         if abandoned:
             self._abandon(entry)
             return
         try:
             native_parts = entry.clone_payload()
         except BaseException as error:
-            with self._lock:
-                if self._shutdown or entry.settled:
-                    return
+            if self._shutdown or entry.settled:
+                return
             entry._submit_failed(error)
             self._unregister(entry)
             return
         if native_parts is None:
             return
-        with self._lock:
-            if self._shutdown or entry.settled:
-                self._close_unsubmitted(native_parts)
-                return
+        if self._shutdown or entry.settled:
+            self._close_unsubmitted(native_parts)
+            return
         try:
             rc, internal_errno, completion_id = self._submit_parts(
                 entry.target,
@@ -1077,28 +1116,22 @@ class CompletionOwner:
             entry._submit_failed(error)
             self._unregister(entry)
             return
-        resubmit = False
-        with self._lock:
-            if rc == int(SubmitResult.OK):
-                if completion_id == 0:
-                    outcome = SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO)
-                    entry._submit_failed(outcome)
-                else:
-                    self._finish_request_submit(entry, completion_id)
-                    outcome = rc
+        if rc == int(SubmitResult.OK):
+            if completion_id == 0:
+                outcome = SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO)
+                entry._submit_failed(outcome)
             else:
-                try:
-                    outcome, resubmit = self._finish_rejected_submit_locked(
-                        entry, rc, internal_errno, completion_id
-                    )
-                except BaseException:
-                    self._abort_rejected_submit(entry)
-                    raise
+                self._finish_request_submit(entry, completion_id)
+                outcome = rc
+        else:
+            try:
+                outcome = self._finish_rejected_submit(entry, rc, internal_errno, completion_id)
+            except BaseException:
+                self._abort_rejected_submit(entry)
+                raise
 
-            if entry.releasable:
-                self._unregister(entry)
-        if resubmit:
-            self._defer_retry(entry)
+        if entry.releasable:
+            self._unregister(entry)
         return outcome
 
     @staticmethod
@@ -1115,15 +1148,14 @@ class CompletionOwner:
         return SubmitResult(outcome)
 
     def _begin_send(self):
-        with self._lock:
-            if self._shutdown:
-                raise SubmitError(
-                    SubmitResult.INVALID_STATE,
-                    getattr(errno, "ESHUTDOWN", errno.ECANCELED),
-                )
-            context = next(_completion_contexts)
-            self._early_writable[context] = []
-            return context
+        if self._shutdown:
+            raise SubmitError(
+                SubmitResult.INVALID_STATE,
+                getattr(errno, "ESHUTDOWN", errno.ECANCELED),
+            )
+        context = next(_completion_contexts)
+        self._early_writable[context] = None
+        return context
 
     def _finish_initial_send(
         self, target, payload, parts, snapshots, loop, context, submitted
@@ -1158,36 +1190,36 @@ class CompletionOwner:
         )
         staged = materialize(parts)
         try:
-            entry = _SendEntry(loop, target, staged, condition=self._lock)
+            entry = _SendEntry(loop, target, staged)
         except BaseException:
             if _native_extension is None:
                 self._close_unsubmitted(staged)
             raise
         del staged
         entry.context = context
+        entry.cas(0, _ATTEMPT)
         try:
-            with self._lock:
-                if self._shutdown:
-                    # Close discarded the Core token and ended the public owner.
-                    raise SubmitError(SubmitResult.INVALID_STATE, 0)
-                self._entries[context] = entry
-                resubmit = self._publish_writable_locked(entry, completion_id)
-                has_owner = self._public_owner is not None
-                if not has_owner:
-                    error = SubmitError(SubmitResult.INVALID_STATE, 0)
-                    entry._submit_failed(error)
-                    entry.detach()
-                if entry.releasable:
-                    self._unregister(entry)
+            if self._shutdown:
+                # Close discarded the Core token and ended the public owner.
+                raise SubmitError(SubmitResult.INVALID_STATE, 0)
+            self._register(entry)
+            self._publish_writable(entry, completion_id)
+            has_owner = self._public_owner is not None
+            if not has_owner:
+                error = SubmitError(SubmitResult.INVALID_STATE, 0)
+                entry._submit_failed(error)
+                entry.detach()
+            if entry.releasable:
+                self._unregister(entry)
             if has_owner and snapshots:
                 _consume_submitted_messages(payload, result, retry_retained=True)
         except BaseException:
             self._abort_rejected_submit(entry)
             raise
+        finally:
+            self._release_writer(entry, _ATTEMPT)
         if not has_owner:
             raise error
-        if resubmit:
-            self._defer_retry(entry)
         return SubmitResult.BACKPRESSURED, entry.admitted
 
     def submit_send(self, target, payload):
@@ -1206,11 +1238,6 @@ class CompletionOwner:
                     target, payload, parts, snapshots, loop, context, submitted
                 )
             finally:
-                # Outside the owner lock: the outcome is already decided, and the
-                # drain only fills this slot under the lock, so retiring it cannot
-                # drop a record. Relies on dict.pop being atomic, which holds on
-                # GIL builds and on free-threaded CPython (per-object locking,
-                # PEP 703); this package ships and tests GIL builds only.
                 self._early_writable.pop(context, None)
         finally:
             if snapshots:
@@ -1234,26 +1261,22 @@ class CompletionOwner:
     def _finish_request_submit(self, entry, completion_id):
         if not entry.publish_request(completion_id):
             return
-        with self._lock:
-            if self._shutdown or self._entries.get(entry.context) is not entry:
-                return
-            if entry.releasable:
-                self._unregister(entry)
-                return
-            self._track_native_wait_locked(entry)
+        if self._shutdown or self._entries.get(entry.context) is not entry:
+            return
+        if entry.releasable:
+            self._unregister(entry)
+            return
+        self._track_native_wait(entry)
 
     def submit_request(self, target, payload, timeout_ms):
         loop = asyncio.get_running_loop()
-        with self._lock:
-            if self._shutdown:
-                raise SubmitError(
-                    SubmitResult.INVALID_STATE,
-                    getattr(errno, "ESHUTDOWN", errno.ECANCELED),
-                )
-            self._require_public_owner_locked()
-        entry = _RequestEntry(
-            loop, timeout_ms, target, payload, condition=self._lock
-        )
+        if self._shutdown:
+            raise SubmitError(
+                SubmitResult.INVALID_STATE,
+                getattr(errno, "ESHUTDOWN", errno.ECANCELED),
+            )
+        self._require_public_owner()
+        entry = _RequestEntry(loop, timeout_ms, target, payload)
         try:
             self._register(entry)
         except BaseException:
@@ -1275,9 +1298,21 @@ class CompletionOwner:
 
     def submit_request_sync(self, target, payload, timeout_ms):
         entry = _CompletionEntry(ZLINK_COMPLETION_REQUEST)
-        self._register(entry)
+        native_parts = _materialize_native_parts(payload)
+        entry.cas(0, _ATTEMPT)
         try:
-            native_parts = _materialize_native_parts(payload)
+            self._register(entry)
+        except BaseException:
+            self._close_unsubmitted(native_parts)
+            raise
+        try:
+            self._submit_blocking(entry, target, native_parts, timeout_ms, payload)
+        finally:
+            self._release_writer(entry, _ATTEMPT)
+        return self._wait_request(entry)
+
+    def _submit_blocking(self, entry, target, native_parts, timeout_ms, payload):
+        try:
             rc, internal_errno, completion_id = self._submit_parts(
                 target, native_parts, 0, entry, int(timeout_ms)
             )
@@ -1295,14 +1330,37 @@ class CompletionOwner:
             self._unregister(entry)
             raise SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO)
         self._finish_request_submit(entry, completion_id)
-        return self._wait_request(entry)
+
+    def _wake_waiter(self):
+        if not self._waiters or self._public_owner is not None:
+            return
+        while self._waiters:
+            try:
+                _, waiter = self._waiters.popitem()
+            except KeyError:
+                return
+            if not waiter.settled:
+                waiter._settled_event.set()
+                return
+
+    def _release_consumer(self):
+        self._consumer.cas(1, 0)
+        self._wake_waiter()
 
     def _wait_request(self, entry):
-        with self._inline_drain_lock:
-            with self._lock:
-                public_owner = self._public_owner is not None
-            if not public_owner:
-                while not entry.settled:
+        while not entry.settled:
+            entry._settled_event.clear()
+            self._waiters[entry.context] = entry
+            try:
+                if entry.settled:
+                    break
+                if self._public_owner is not None or not self._consumer.cas(0, 1):
+                    entry._settled_event.wait()
+                    continue
+            finally:
+                self._waiters.pop(entry.context, None)
+            try:
+                while not entry.settled and self._public_owner is None:
                     completion = ZlinkCompletion()
                     completion.struct_size = ctypes.sizeof(ZlinkCompletion)
                     rc = lib().zlink_completion_recv(
@@ -1315,36 +1373,31 @@ class CompletionOwner:
                     if rc != int(RecvResult.OK):
                         internal_errno = lib().zlink_errno()
                         self._fail_drain_wait(internal_errno)
-                        _raise_result_error(
-                            RecvError, RecvResult, rc, internal_errno
-                        )
+                        _raise_result_error(RecvError, RecvResult, rc, internal_errno)
                     retry_entries = []
-                    with self._drain_lock:
-                        self._process_completion(completion, retry_entries)
-                        self._drain()
+                    self._process_completion(completion, retry_entries)
+                    self._drain()
                     for retry in retry_entries:
                         self._dispatch_retry(retry)
+            finally:
+                self._release_consumer()
         return entry.wait_request()
 
     def shutdown(self):
-        with self._lock:
-            if self._shutdown:
-                return
-            self._shutdown = True
-            self._public_owner = None
-            entries = list(self._entries.values())
-            self._closing_entries = entries
-            self._entries.clear()
-            self._entries_by_id.clear()
-            self._early_writable.clear()
-        for entry in entries:
-            entry.shutdown()
-
-    def finish_shutdown(self):
-        """Release native user-context roots after the socket is discarded."""
-
-        with self._lock:
-            self._closing_entries.clear()
+        self._shutdown = True
+        while True:
+            current = self._public.read()
+            if current[0] is None or self._public.replace(current, (None, 0)):
+                break
+        for entry in self._entries.copy().values():
+            while True:
+                phase = entry.load()
+                if phase & _STOP:
+                    break
+                if entry.cas(phase, phase | _STOP):
+                    if not phase:
+                        self._stop_entry(entry)
+                    break
 
 
 __all__ = ["CompletionOwner"]

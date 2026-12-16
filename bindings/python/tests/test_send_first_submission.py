@@ -212,14 +212,22 @@ def test_drain_during_core_call_joins_writable_once(send_owner, monkeypatch):
     attempts = []
     _install_drain(monkeypatch, records)
 
+    started = Event()
+    join = owner._join_record
+    workers = []
+
+    def observe(context):
+        started.set()
+        return join(context)
+
+    monkeypatch.setattr(owner, "_join_record", observe)
     with ThreadPoolExecutor(max_workers=1) as drain_thread:
         def submit_initial(_target, _parts, _flags, context):
             attempts.append(context)
             records.append(_writable(71, attempts[0]))
-            # Hold the first Core return until the other thread finishes
-            # draining, before the submitter can publish the wait token.
-            drained = drain_thread.submit(owner.drain, public_owner)
-            assert drained.result(timeout=2).total_count == 1
+            workers.append(drain_thread.submit(owner.drain, public_owner))
+            assert started.wait(5)
+            assert not workers[0].done()
             assert len(attempts) == 1
             return *BACKPRESSURED, 71
 
@@ -233,6 +241,7 @@ def test_drain_during_core_call_joins_writable_once(send_owner, monkeypatch):
             monkeypatch.setattr(owner, "_submit_parts", submit)
             result, admission = owner.submit_send(None, b"payload")
             assert result is zlink.SubmitResult.BACKPRESSURED
+            assert workers[0].result(5).total_count == 1
             assert await asyncio.wait_for(admission, 2) is None
             assert attempts == [attempts[0], attempts[0]]
             assert not owner._entries
@@ -249,12 +258,12 @@ def test_rejected_send_retires_slot_while_early_writable_is_being_read(
     record_started = Event()
     release_record = Event()
     _install_drain(monkeypatch, records)
-    writable_record = owner._writable_record
+    join_record = owner._join_record
 
     def pause_record(completion):
         record_started.set()
         assert release_record.wait(5)
-        return writable_record(completion)
+        return join_record(completion)
 
     async def reject():
         with pytest.raises(zlink.SubmitError) as raised:
@@ -271,7 +280,7 @@ def test_rejected_send_retires_slot_while_early_writable_is_being_read(
             return int(zlink.SubmitResult.BACKPRESSURED), errno.EINVAL, 71
 
         drains = []
-        monkeypatch.setattr(owner, "_writable_record", pause_record)
+        monkeypatch.setattr(owner, "_join_record", pause_record)
         monkeypatch.setattr(owner, "_submit_initial_send", submit_initial)
         submit = threads.submit(lambda: asyncio.run(reject()))
         try:
@@ -438,7 +447,7 @@ def test_backpressured_send_without_public_owner_releases_stage(send_owner, monk
         before = message.ref_count()
 
         def submit_initial(_target, _parts, _flags, _context):
-            owner._public_owner = None
+            owner.release_public(owner._public_owner)
             return *BACKPRESSURED, 71
 
         async def exercise():

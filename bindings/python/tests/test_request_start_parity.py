@@ -47,6 +47,11 @@ def test_completion_arriving_during_submit_is_joined(
     completion_runtime, reply_token  # noqa: F811
 ):
     owner, public_owner = _owner(completion_runtime)
+    import threading
+    from test_completion_concurrency import run
+
+    popped = threading.Event()
+    workers = []
     seen = []
 
     def submit(target, native_parts, flags, entry, timeout_ms=None):
@@ -59,19 +64,25 @@ def test_completion_arriving_during_submit_is_joined(
             if len(receives) > 1:
                 return int(zlink.RecvResult.NO_DATA)
             ctypes.memmove(output, ctypes.byref(completion), ctypes.sizeof(completion))
+            popped.set()
             return int(zlink.RecvResult.OK)
 
-        with patch.object(lib(), "zlink_completion_recv", side_effect=receive):
-            assert owner.drain(public_owner).total_count == 1
+        def drain():
+            with patch.object(lib(), "zlink_completion_recv", side_effect=receive):
+                return owner.drain(public_owner)
+
+        workers.append(run(drain))
+        assert popped.wait(5)
         seen.append(entry)
         return OK[0], 0, 91
 
     async def exercise():
         with patch.object(owner, "_submit_parts", side_effect=submit):
             result, admitted, reply = owner.submit_request(None, b"payload", 1000)
-            await admitted
+            assert workers[0].result(5).total_count == 1
+            await asyncio.wait_for(admitted, 5)
             try:
-                outcome = ("ok", await reply)
+                outcome = ("ok", await asyncio.wait_for(reply, 5))
             except zlink.RequestError as error:
                 outcome = ("error", error.code, error.internal_errno)
             return result, outcome
@@ -142,6 +153,8 @@ def test_backpressure_wait_ending_releases_the_payload_once(
         assert submission[1].cancelled()
     else:
         assert submission[1].done()
+        assert isinstance(submission[1].exception(), zlink.SubmitError)
+        assert submission[2].exception() is submission[1].exception()
 
 
 def test_admission_from_another_thread_resolves_on_the_loop(

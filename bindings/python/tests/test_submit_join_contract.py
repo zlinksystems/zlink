@@ -1,8 +1,8 @@
-"""Async submit runs outside the owner lock and joins early completions.
+"""Async submit permits concurrent registration and joins early completions.
 
 Core allows concurrent submits on one socket (core socket README §2), so the
 binding keeps no lock around the Core call. A WRITABLE record that a drain
-reads before the submit call returns is kept and joined when the token is
+reads before the submit call returns is joined when the token is
 published (async-execution-model §5). A caller that abandons an operation
 never has its staged message resubmitted (async-execution-model §6).
 """
@@ -62,18 +62,19 @@ async def _turn():
     await ready
 
 
-def _lock_is_free_for_another_thread(owner):
-    acquired = []
+def _can_register_from_another_thread(owner):
+    entry = SimpleNamespace(context=-1, completion_id=0)
+    completed = []
 
     def probe():
-        if owner._lock.acquire(timeout=2):
-            acquired.append(True)
-            owner._lock.release()
+        owner._register(entry)
+        owner._unregister(entry)
+        completed.append(True)
 
-    thread = threading.Thread(target=probe)
+    thread = threading.Thread(target=probe, daemon=True)
     thread.start()
-    thread.join()
-    return bool(acquired)
+    thread.join(5)
+    return completed == [True]
 
 
 @pytest.mark.parametrize("operation", ("send", "request"))
@@ -82,11 +83,11 @@ def test_submit_call_holds_no_owner_lock(completion_runtime, operation):  # noqa
     seen = []
 
     def submit_initial(_target, _parts, _flags, _context):
-        seen.append(_lock_is_free_for_another_thread(owner))
+        seen.append(_can_register_from_another_thread(owner))
         return OK[0], 0, 0
 
     def submit(target, native_parts, flags, entry, timeout_ms=None):
-        seen.append(_lock_is_free_for_another_thread(owner))
+        seen.append(_can_register_from_another_thread(owner))
         owner._close_unsubmitted(native_parts)
         return OK[0], 0, 41
 
@@ -106,8 +107,25 @@ def test_writable_read_during_the_submit_call_is_joined(
     completion_runtime, operation  # noqa: F811
 ):
     owner, _ = _owner(completion_runtime)
+    from test_completion_concurrency import run
+
+    workers = []
+    started = threading.Event()
+    join = owner._join_record
+
+    def observe(context):
+        started.set()
+        return join(context)
+
+    def drain(context):
+        retries = []
+        owner._process_completion(_writable(71, context), retries)
+        for entry in retries:
+            owner._dispatch_retry(entry)
+
+    owner._join_record = observe
     joined = []
-    publish = owner._publish_writable_locked
+    publish = owner._publish_writable
 
     def publish_writable(entry, completion_id):
         joined.append(entry)
@@ -118,9 +136,8 @@ def test_writable_read_during_the_submit_call_is_joined(
         assert flags == ZLINK_DONTWAIT
         submissions.append(context)
         assert context not in owner._entries
-        retries = []
-        owner._process_completion(_writable(71, context), retries)
-        assert not retries
+        workers.append(run(drain, context))
+        assert started.wait(5)
         return BACKPRESSURED[0], BACKPRESSURED[1], 71
 
     def submit(target, native_parts, flags, entry, timeout_ms=None):
@@ -132,7 +149,8 @@ def test_writable_read_during_the_submit_call_is_joined(
             # submit call returns, i.e. before the token is published.
             assert entry.completion_id == 0
             assert owner._entries[entry.context] is entry
-            assert not owner._capture_writable(entry, _writable(71, entry.context))
+            workers.append(run(drain, entry.context))
+            assert started.wait(5)
             return BACKPRESSURED[0], BACKPRESSURED[1], 71
         return OK[0], 0, 0 if operation == "send" else 72
 
@@ -140,10 +158,11 @@ def test_writable_read_during_the_submit_call_is_joined(
         with (
             patch.object(owner, "_submit_initial_send", side_effect=submit_initial),
             patch.object(owner, "_submit_parts", side_effect=submit),
-            patch.object(owner, "_publish_writable_locked", side_effect=publish_writable),
+            patch.object(owner, "_publish_writable", side_effect=publish_writable),
         ):
             submission = _submit(owner, operation)
             assert submission[0] == zlink.SubmitResult.BACKPRESSURED
+            workers[0].result(5)
             admitted = submission[1]
             await asyncio.wait_for(admitted, 5)
             return submission

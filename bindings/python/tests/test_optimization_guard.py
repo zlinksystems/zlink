@@ -92,7 +92,7 @@ def test_async_completion_has_no_runtime_owner_or_timer_polling():
     ):
         assert forbidden not in completion_text, forbidden
     assert "_schedule_runtime_owner_locked" not in hotpath_text
-    assert "self._require_public_owner_locked()" in completion_text
+    assert "self._require_public_owner()" in completion_text
     assert "ctypes.byref(completion),\n                        0," in completion_text
 
 
