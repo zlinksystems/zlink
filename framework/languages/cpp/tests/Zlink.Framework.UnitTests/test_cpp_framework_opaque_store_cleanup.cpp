@@ -245,6 +245,31 @@ class pending_owner_cleanup_store_t final : public location_store_t
     in_memory_location_store_t _inner;
 };
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+TEST (ZLinkFrameworkOpaqueStoreProviders, LookupDoesNotWaitForRegistryTurn)
+{
+    service_collection_t services;
+    services.add_singleton<int> (std::make_unique<int> (42));
+    auto provider = services.build_provider ();
+    std::promise<void> entered, release;
+    auto started = entered.get_future ();
+    auto resume = release.get_future ();
+    auto holding = std::async (std::launch::async, [&] {
+        detail::service_scope_access_t::with_registry_turn (provider, [&] {
+            entered.set_value ();
+            resume.wait ();
+        });
+    });
+    started.wait ();
+    auto lookup = std::async (std::launch::async, [&] { return provider.get_required<int> (); });
+    const auto status = lookup.wait_for (1s);
+    release.set_value ();
+    holding.get ();
+    EXPECT_EQ (status, std::future_status::ready);
+    EXPECT_EQ (lookup.get (), 42);
+}
+#endif
+
 TEST (ZLinkFrameworkOpaqueStoreProviders, StoreReleasePreservesAnInProgressResolution)
 {
     service_collection_t services;

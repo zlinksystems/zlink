@@ -145,7 +145,12 @@ class service_registry_t
               service_collection_t::service_factory_t factory)
     {
         auto descriptor = std::make_shared<service_descriptor_t> (lifetime, std::move (factory));
-        registry_lane.run_sync_result ([&] { insert (type, descriptor); });
+        registry_lane.run_sync_result ([&] {
+            auto snapshot = snapshot_for_update ();
+            snapshot->try_emplace (type, descriptor);
+            insert (type, descriptor);
+            publish_snapshot (std::move (snapshot));
+        });
     }
 
     void add_singleton_instance (std::type_index type, std::shared_ptr<void> instance)
@@ -153,6 +158,8 @@ class service_registry_t
         auto descriptor = std::make_shared<service_descriptor_t> (
           service_lifetime_t::singleton, service_collection_t::service_factory_t{});
         registry_lane.run_sync_result ([&] {
+            auto snapshot = snapshot_for_update ();
+            snapshot->try_emplace (type, descriptor);
             insert (type, descriptor);
             try {
                 publish (*descriptor, true, std::move (instance));
@@ -161,26 +168,52 @@ class service_registry_t
                 descriptors.erase (type);
                 throw;
             }
+            publish_snapshot (std::move (snapshot));
         });
     }
 
     std::shared_ptr<service_descriptor_t> find (std::type_index type) const
     {
-        return registry_lane.run_sync_result ([&] {
-            const auto found = descriptors.find (type);
-            return found == descriptors.end () ? nullptr : found->second;
-        });
+        // A reader pins the published index, then keeps only the selected descriptor alive.
+        // The lane may reclaim older indexes only after publication and an empty reader count.
+        snapshot_readers.fetch_add (1);
+        const auto *snapshot = published_snapshot.load ();
+        std::shared_ptr<service_descriptor_t> descriptor;
+        if (snapshot) {
+            const auto found = snapshot->find (type);
+            if (found != snapshot->end ())
+                descriptor = found->second.lock ();
+        }
+        snapshot_readers.fetch_sub (1);
+        return descriptor;
     }
 
     bool contains (std::type_index type) const { return static_cast<bool> (find (type)); }
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    void with_registry_turn (const std::function<void ()> &action)
+    {
+        registry_lane.run_sync_result ([&] {
+            action ();
+            return true;
+        });
+    }
+#endif
 
     // Called after the host has stopped every consumer of a registered Store.
     // Drop both the published instance and any input retained by its factory.
     void release_stores ()
     {
         registry_lane.run_sync_result ([&] {
-            return std::array{release_singleton (std::type_index (typeid (location_store_t))),
-                              release_singleton (std::type_index (typeid (relocation_store_t)))};
+            const auto location = std::type_index (typeid (location_store_t));
+            const auto relocation = std::type_index (typeid (relocation_store_t));
+            auto snapshot = snapshot_for_update ();
+            snapshot->erase (location);
+            snapshot->erase (relocation);
+            auto released =
+              std::array{release_singleton (location), release_singleton (relocation)};
+            publish_snapshot (std::move (snapshot));
+            return released;
         });
     }
 
@@ -206,6 +239,24 @@ class service_registry_t
     }
 
   private:
+    using snapshot_t = std::unordered_map<std::type_index, std::weak_ptr<service_descriptor_t>>;
+
+    std::unique_ptr<snapshot_t> snapshot_for_update ()
+    {
+        snapshots.reserve (snapshots.size () + 1);
+        const auto *current = published_snapshot.load ();
+        return current ? std::make_unique<snapshot_t> (*current) : std::make_unique<snapshot_t> ();
+    }
+
+    void publish_snapshot (std::unique_ptr<const snapshot_t> snapshot)
+    {
+        const auto *current = snapshot.get ();
+        snapshots.push_back (std::move (snapshot));
+        published_snapshot.store (current);
+        if (snapshot_readers.load () == 0)
+            snapshots.erase (snapshots.begin (), snapshots.end () - 1);
+    }
+
     void insert (std::type_index type, const std::shared_ptr<service_descriptor_t> &descriptor)
     {
         if (!descriptors.try_emplace (type, descriptor).second) {
@@ -242,7 +293,12 @@ class service_registry_t
         descriptor.published.store (true, std::memory_order_release);
     }
 
-    mutable runtime::state_lane_t registry_lane;
+    runtime::state_lane_t registry_lane;
+    static_assert (std::atomic<const snapshot_t *>::is_always_lock_free);
+    static_assert (std::atomic<std::size_t>::is_always_lock_free);
+    std::atomic<const snapshot_t *> published_snapshot{nullptr};
+    mutable std::atomic<std::size_t> snapshot_readers{0};
+    std::vector<std::unique_ptr<const snapshot_t>> snapshots;
     std::unordered_map<std::type_index, std::shared_ptr<service_descriptor_t>> descriptors;
     std::vector<service_descriptor_t *> owned_singletons;
 };
@@ -294,6 +350,14 @@ detail::service_scope_t detail::service_scope_t::create (service_provider_t &pro
     }
     return service_scope_t (service_scope_access_t::create_child (provider, kind));
 }
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+void detail::service_scope_access_t::with_registry_turn (service_provider_t &provider,
+                                                         const std::function<void ()> &action)
+{
+    provider._registry->with_registry_turn (action);
+}
+#endif
 
 void detail::service_scope_access_t::release_store_instances (service_provider_t &provider)
 {
