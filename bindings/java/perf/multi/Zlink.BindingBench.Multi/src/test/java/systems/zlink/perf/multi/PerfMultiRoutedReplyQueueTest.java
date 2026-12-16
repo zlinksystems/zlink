@@ -5,7 +5,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.SendSubmission;
+import systems.zlink.perf.PerfErrno;
 import systems.zlink.contracts.sockets.SubmitResult;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -15,11 +18,39 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PerfMultiRoutedReplyQueueTest {
+    private static final RoutingId ROUTE = RoutingId.from("first");
+
     private static PerfMultiRoutedReplyQueue<Integer> queue(
             PerfMultiRoutedReplyQueue.Submitter<Integer> submitter,
             List<Integer> released) {
         return new PerfMultiRoutedReplyQueue<>(submitter, released::add,
             cause -> false);
+    }
+
+    @Test
+    void onlyARejectionWithoutAdmissionStopsNewReads() {
+        var first = new CompletableFuture<Void>();
+        var attempts = new ArrayList<Integer>();
+        var replies = queue(reply -> {
+            attempts.add(reply);
+            if (reply == 1) {
+                return backpressured(first);
+            }
+            if (attempts.size() == 2) {
+                throw new ZlinkSubmitException(SubmitResult.BACKPRESSURED, PerfErrno.EAGAIN);
+            }
+            return ok();
+        }, new ArrayList<>());
+        replies.enqueue(ROUTE, 1);
+        assertFalse(replies.reservationFull());
+        replies.enqueue(RoutingId.from("second"), 2);
+        assertTrue(replies.reservationFull());
+        assertEquals(List.of(1, 2), attempts);
+        assertFalse(replies.hasFailure());
+        first.complete(null);
+        replies.resume();
+        assertTrue(replies.drain(Duration.ofSeconds(1), ignored -> { }));
+        assertEquals(List.of(1, 2, 2), attempts);
     }
 
     @Test
@@ -33,18 +64,21 @@ class PerfMultiRoutedReplyQueueTest {
             return backpressured(stage);
         }, new ArrayList<>());
 
-        replies.enqueue(1);
-        replies.enqueue(2);
-        replies.enqueue(3);
+        replies.enqueue(ROUTE, 1);
+        replies.enqueue(ROUTE, 2);
+        replies.enqueue(ROUTE, 3);
         assertEquals(List.of(1), submitted,
             "the sender must await the preceding admission");
         assertEquals(2, replies.pendingCount());
         assertTrue(replies.sending());
 
         stages.get(0).complete(null);
+        replies.resume();
         assertEquals(List.of(1, 2), submitted);
         stages.get(1).complete(null);
+        replies.resume();
         stages.get(2).complete(null);
+        replies.resume();
         assertEquals(List.of(1, 2, 3), submitted,
             "the FIFO preserves the received order");
         assertEquals(0, replies.pendingCount());
@@ -63,7 +97,7 @@ class PerfMultiRoutedReplyQueueTest {
         }, new ArrayList<>());
 
         for (int index = 0; index < depth; index++) {
-            replies.enqueue(index);
+            replies.enqueue(ROUTE, index);
         }
         assertEquals(List.of(0), submitted,
             "the FIFO waits behind the first unadmitted reply");
@@ -71,6 +105,7 @@ class PerfMultiRoutedReplyQueueTest {
         // Core settles an immediate admission inline on the releasing thread.
         // The whole backlog must unwind on one stack frame, not one per reply.
         first.complete(null);
+        replies.resume();
         assertEquals(depth, submitted.size());
         assertEquals(0, replies.pendingCount());
         assertFalse(replies.sending());
@@ -90,13 +125,14 @@ class PerfMultiRoutedReplyQueueTest {
             return backpressured(stage);
         }, new ArrayList<>());
 
-        replies.enqueue(1);
-        replies.enqueue(2);
+        replies.enqueue(ROUTE, 1);
+        replies.enqueue(ROUTE, 2);
         assertFalse(replies.hasFailure());
         assertFalse(replies.drain(Duration.ofMillis(20), ignored -> { }),
             "an unadmitted reply must not be reported as drained");
 
         stages.get(0).complete(null);
+        replies.resume();
         assertNull(replies.failure(),
             "backpressure resolved by the retry stage is not a failure");
     }
@@ -114,8 +150,8 @@ class PerfMultiRoutedReplyQueueTest {
             return ok();
         }, released::add, cause -> cause == stale);
 
-        replies.enqueue(1);
-        replies.enqueue(2);
+        replies.enqueue(ROUTE, 1);
+        replies.enqueue(ROUTE, 2);
         assertEquals(List.of(1, 2), submitted,
             "a dropped reply must not pin the FIFO head");
         assertEquals(List.of(1), released,
@@ -136,12 +172,13 @@ class PerfMultiRoutedReplyQueueTest {
             return backpressured(stage);
         }, released::add, cause -> false);
 
-        replies.enqueue(1);
-        replies.enqueue(2);
+        replies.enqueue(ROUTE, 1);
+        replies.enqueue(ROUTE, 2);
         assertEquals(List.of(1), submitted,
             "a failed sender must not submit the rest of the FIFO");
         assertSame(terminal, replies.failure());
         assertFalse(replies.drain(Duration.ofMillis(20), ignored -> { }));
+        replies.close();
         assertEquals(List.of(2), released);
     }
 
@@ -149,7 +186,7 @@ class PerfMultiRoutedReplyQueueTest {
     void drainRunsCompletionPollerUntilBackpressureSettles() {
         CompletableFuture<Void> stage = new CompletableFuture<>();
         var replies = queue(reply -> backpressured(stage), new ArrayList<>());
-        replies.enqueue(1);
+        replies.enqueue(ROUTE, 1);
         int[] pollTurns = {0};
 
         assertTrue(replies.drain(Duration.ofSeconds(1), timeoutMillis -> {

@@ -19,7 +19,6 @@ import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.perf.PerfErrno;
 import systems.zlink.perf.PerfSocketPollSet;
-import systems.zlink.perf.PerfUtil;
 
 /** Common asynchronous routed echo relay used by SENDSEND multi benchmarks. */
 final class PerfMultiRoutedRelay {
@@ -31,36 +30,43 @@ final class PerfMultiRoutedRelay {
 
     static void run(RouterSocket server,
                     AtomicBoolean stopRequested) {
-        // Reply admission is asynchronous. A blocking submit is a `NONE FINAL`
-        // send that only waits out its SNDTIMEO snapshot and then reports
-        // BACKPRESSURED/EAGAIN (core socket spec, part send and pending
-        // admission), which turns ordinary echo backpressure into a relay
-        // failure. The public async submit lets Core pace admission and owns
-        // the WRITABLE retry, exactly like the C relay's retry snapshot.
-        PerfMultiRoutedReplyQueue<Received> replies =
-            new PerfMultiRoutedReplyQueue<>(
-                reply -> submitReply(
-                    server, reply.getRoutingId().orElseThrow(), reply.parts()),
-                Received::close,
-                cause -> isStaleRoute(cause) || stopRequested.get());
-        try (Received received = new Received();
-             PerfSocketPollSet pollSet = PerfSocketPollSet.fromSockets(List.of(server), PollEventFlags.POLLIN,
-                 PollEventFlags.POLLCOMPLETION)) {
+        var replies = new PerfMultiRoutedReplyQueue<Received>(reply -> {
+            var submission = submitReply(server, reply.getRoutingId().orElseThrow(), reply.parts());
+            reply.close();
+            return submission;
+        }, Received::close, cause -> isStaleRoute(cause) || stopRequested.get());
+        Received received = new Received();
+        try (replies;
+             PerfSocketPollSet pollSet = PerfSocketPollSet.fromSockets(List.of(server),
+                 PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION)) {
             while (!stopRequested.get() && !replies.hasFailure()) {
-                int readyCount = pollSet.poll(50);
-                if (readyCount <= 0
-                    || !pollSet.readyHasEventAt(0, PollEventFlags.POLLIN)) {
+                if (replies.reservationFull()) {
+                    pollSet.setEvents(0, PollEventFlags.POLLCOMPLETION);
+                } else {
+                    pollSet.setEvents(0, PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
+                }
+                int readyCount = pollSet.poll(100);
+                replies.resume();
+                if (readyCount == 0 || !pollSet.readyHasEventAt(0, PollEventFlags.POLLIN)) {
                     continue;
                 }
-                drainRequests(server, received, stopRequested, replies);
+                while (!stopRequested.get() && !replies.hasFailure() && !replies.reservationFull()
+                        && receive(server, received)) {
+                    if (received.replyToken().isPresent() || received.parts().isEmpty()) {
+                        throw new IllegalStateException("invalid relay request");
+                    }
+                    if (replies.enqueue(received.getRoutingId().orElseThrow(), received)) {
+                        received = new Received();
+                    }
+                }
             }
-            if (!replies.drain(
-                    PerfMultiRoutedSendCoordinator.sendDrainTimeout(),
-                    pollSet::poll)
+            pollSet.setEvents(0, PollEventFlags.POLLCOMPLETION);
+            if (!replies.drain(PerfMultiRoutedSendCoordinator.sendDrainTimeout(), pollSet::poll)
                 && !replies.hasFailure()) {
-                throw new IllegalStateException("relay drain timed out, pending="
-                    + replies.pendingCount() + ",sending=" + replies.sending());
+                throw new IllegalStateException("relay drain timed out, pending=" + replies.pendingCount());
             }
+        } finally {
+            received.close();
         }
 
         Throwable error = replies.failure();
@@ -75,50 +81,25 @@ final class PerfMultiRoutedRelay {
         }
     }
 
-    private static void drainRequests(
-            RouterSocket server,
-            Received received,
-            AtomicBoolean stopRequested,
-            PerfMultiRoutedReplyQueue<Received> replies) {
-        while (!stopRequested.get() && !replies.hasFailure()) {
-            // Public submit exposes admission, but no reservation-full signal.
-            // Keep the envelope until submit has consumed its parts.
-            if (replies.sending()) {
-                return;
+    private static boolean receive(RouterSocket server, Received received) {
+        try {
+            return server.recv(received, RecvFlags.DONT_WAIT);
+        } catch (ZlinkRecvException error) {
+            if (error.getResult() == RecvResult.NO_DATA || error.getResult() == RecvResult.BUSY) {
+                return false;
             }
-            boolean ok;
-            try {
-                ok = server.recv(received, RecvFlags.DONT_WAIT);
-            } catch (ZlinkRecvException error) {
-                if (error.getResult() == RecvResult.NO_DATA
-                    || error.getResult() == RecvResult.BUSY) {
-                    return;
-                }
-                throw error;
-            }
-            if (!ok) {
-                return;
-            }
-
-            if (PerfUtil.measurementPartsValid(received.parts())) {
-                replies.enqueue(received);
-            }
-            received.close();
+            throw error;
         }
     }
 
     static SendSubmission submitReply(RouterSocket server,
                                       RoutingId routingId,
                                       List<Message> parts) {
-        if (parts.size() == 2) {
-            return server.send(routingId)
-                .message(parts.get(0))
-                .message(parts.get(1))
-                .submit();
+        var send = server.send(routingId).message(parts.getFirst());
+        for (int i = 1; i < parts.size(); i++) {
+            send.message(parts.get(i));
         }
-        return server.send(routingId)
-            .message(parts.get(0))
-            .submit();
+        return send.submit();
     }
 
     /** Renders a submit failure so the FAIL reason names result and errno. */
