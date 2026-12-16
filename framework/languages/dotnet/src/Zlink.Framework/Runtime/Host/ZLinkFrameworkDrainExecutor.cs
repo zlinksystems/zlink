@@ -569,7 +569,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
                 .ConfigureAwait(false);
         await CaptureAsync(
                 "force_runtime",
-                () => _operations.ForceStopRuntime(ShutdownDeadline, cancellationToken),
+                () => _operations.ForceStopRuntime(cancellationToken),
                 failures
             )
             .ConfigureAwait(false);
@@ -706,7 +706,7 @@ internal sealed record ZLinkDrainExecutionOperations(
     Func<CancellationToken, ValueTask> CleanupOwner,
     Func<ZLinkDrainRemainderCounts> GetRemainderCounts,
     Func<DateTimeOffset, TimeSpan, CancellationToken, ValueTask> StopRuntime,
-    Func<DateTimeOffset?, CancellationToken, ValueTask> ForceStopRuntime,
+    Func<CancellationToken, ValueTask> ForceStopRuntime,
     Func<CancellationToken, ValueTask> StopAutoConnect,
     Func<CancellationToken, ValueTask> StopLocation,
     Func<ZLinkRelocationAdmissionFence?>? CaptureRelocationFence = null,
@@ -750,13 +750,14 @@ internal sealed record ZLinkDrainExecutionOperations(
                 : locationRuntime.CleanupOwnerForDrainAsync,
             runtime.GetDrainRemainderCounts,
             (wallTime, monotonicTime, token) =>
-                runtime.StopAsync(wallTime, monotonicTime, token, deferTelemetryRetirement: true),
-            (deadline, token) =>
-                runtime.ForceStopAsync(
+                runtime.StopAsync(
+                    wallTime,
+                    monotonicTime,
                     token,
                     deferTelemetryRetirement: true,
-                    shutdownDeadline: deadline
+                    spotCloseSignal: runtime.ShutdownDeadlineToken
                 ),
+            token => runtime.ForceStopAsync(token, deferTelemetryRetirement: true),
             autoConnect is null
                 ? static _ => ValueTask.CompletedTask
                 : runtime

@@ -1416,15 +1416,18 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     internal CancellationToken ForceStopToken =>
         _state?.ForceStopTokenSource.Token ?? new CancellationToken(canceled: true);
 
-    private CancellationToken _shutdownDeadlineToken;
+    private CancellationToken? _shutdownDeadlineToken;
 
-    internal CancellationToken ShutdownDeadlineToken => _shutdownDeadlineToken;
+    internal CancellationToken? ShutdownDeadlineToken => _shutdownDeadlineToken;
 
     internal void BindShutdownDeadline(CancellationToken deadline) =>
         _shutdownDeadlineToken = deadline;
 
     internal CancellationTokenSource CreateSourceStopDeadline() =>
-        CancellationTokenSource.CreateLinkedTokenSource(_shutdownDeadlineToken, ForceStopToken);
+        CancellationTokenSource.CreateLinkedTokenSource(
+            _shutdownDeadlineToken ?? default,
+            ForceStopToken
+        );
 
     internal void RunDetached(string name, Func<CancellationToken, ValueTask> callback)
     {
@@ -1549,7 +1552,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         DateTimeOffset deadline,
         TimeSpan monotonicDeadline,
         CancellationToken cancellationToken,
-        bool deferTelemetryRetirement = false
+        bool deferTelemetryRetirement = false,
+        CancellationToken? spotCloseSignal = null
     )
     {
         ThrowIfStopRequestedFromOwnedWork();
@@ -1577,7 +1581,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 var failures = await CleanupRuntimeGenerationAsync(
                         stateToDispose,
                         deadline,
-                        monotonicDeadline
+                        monotonicDeadline,
+                        spotCloseSignal: spotCloseSignal
                     )
                     .ConfigureAwait(false);
                 ThrowCleanupFailures(failures);
@@ -1605,8 +1610,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     /// </summary>
     internal async ValueTask ForceStopAsync(
         CancellationToken cancellationToken,
-        bool deferTelemetryRetirement = false,
-        DateTimeOffset? shutdownDeadline = null
+        bool deferTelemetryRetirement = false
     )
     {
         ThrowIfStopRequestedFromOwnedWork();
@@ -1646,9 +1650,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 // The drain deadline has already expired: listeners close without linger.
                 var failures = await CleanupRuntimeGenerationAsync(
                         stateToDispose,
-                        shutdownDeadline
-                            ?? Registration.TimeProvider.GetUtcNow()
-                                + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
+                        Registration.TimeProvider.GetUtcNow(),
                         MonotonicNow,
                         forceStop.Token
                     )
@@ -1717,7 +1719,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         ZLinkFrameworkComponentState? state,
         DateTimeOffset deadline,
         TimeSpan monotonicDeadline,
-        CancellationToken forceStopToken = default
+        CancellationToken forceStopToken = default,
+        CancellationToken? spotCloseSignal = null
     )
     {
         var failures = new List<Exception>();
@@ -1771,8 +1774,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         if (state is not null)
             await CaptureAsync(
                     forceStopToken.CanBeCanceled
-                        ? () => state.ForceStopAsync(forceStopToken, monotonicDeadline, deadline)
-                        : () => state.DisposeAsync(deadline, monotonicDeadline)
+                        ? () => state.ForceStopAsync(forceStopToken, monotonicDeadline)
+                        : () => state.DisposeAsync(deadline, monotonicDeadline, spotCloseSignal)
                 )
                 .ConfigureAwait(false);
         if (forceStopToken.CanBeCanceled)

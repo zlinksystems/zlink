@@ -44,8 +44,7 @@ public sealed class FrameworkRuntimeForceStopDrainTests
         stateToken = state.ForceStopTokenSource.Token;
         var dispose = state.ForceStopAsync(
             deadline.Token,
-            System.Diagnostics.Stopwatch.GetElapsedTime(0) + TimeSpan.FromSeconds(5),
-            DateTimeOffset.UtcNow.AddSeconds(5)
+            System.Diagnostics.Stopwatch.GetElapsedTime(0) + TimeSpan.FromSeconds(5)
         );
         try
         {
@@ -94,8 +93,7 @@ public sealed class FrameworkRuntimeForceStopDrainTests
         var internalToken = state.ForceStopTokenSource.Token;
         var dispose = state.ForceStopAsync(
             deadline.Token,
-            System.Diagnostics.Stopwatch.GetElapsedTime(0) + TimeSpan.FromSeconds(5),
-            DateTimeOffset.UtcNow.AddSeconds(5)
+            System.Diagnostics.Stopwatch.GetElapsedTime(0) + TimeSpan.FromSeconds(5)
         );
         try
         {

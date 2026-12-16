@@ -20,6 +20,36 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class DrainCoordinatorTests : RegistrationValidationSupport
 {
+    [Fact]
+    public async Task Expired_host_deadline_does_not_start_the_spot_closing_callback()
+    {
+        var clock = new ControllableTimeProvider();
+        var budget = TimeSpan.FromSeconds(5);
+        var wallDeadline = clock.GetUtcNow() + budget;
+        using var deadline = new ZLinkDeadlineDelay.Cancellation(budget, clock);
+        clock.AdjustUtc(-budget);
+        clock.AdvanceMonotonic(budget);
+        var called = false;
+
+        var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ZLinkSpotClosingInvocation
+                .InvokeAsync(
+                    (_, _) =>
+                    {
+                        called = true;
+                        return ValueTask.CompletedTask;
+                    },
+                    ZLinkSpotCloseReason.HostShutdown,
+                    wallDeadline,
+                    deadline.Token
+                )
+                .AsTask()
+        );
+
+        Assert.True(ZLinkSpotClosingInvocation.IsDeadlineExceeded(failure));
+        Assert.False(called);
+    }
+
     [Theory]
     [InlineData("ZLink host lifecycle changed. state=Draining", false)]
     [InlineData("ZLink host lifecycle changed. state=Drained", false)]
@@ -149,7 +179,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                     observed.Add(token);
                     return ValueTask.CompletedTask;
                 },
-                ForceStopRuntime = (_, token) =>
+                ForceStopRuntime = token =>
                 {
                     observed.Add(token);
                     return ValueTask.CompletedTask;
@@ -189,7 +219,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                     bound.Cancel();
                     return ValueTask.FromException(first);
                 },
-                ForceStopRuntime = (_, _) => ValueTask.FromException(second),
+                ForceStopRuntime = _ => ValueTask.FromException(second),
             },
             new ZLinkLocationOptions()
         );
@@ -3013,7 +3043,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                     Events.Add("stop-runtime");
                     return ValueTask.CompletedTask;
                 },
-                ForceStopRuntime: (_, _) =>
+                ForceStopRuntime: _ =>
                 {
                     Events.Add("stop-runtime");
                     return ValueTask.CompletedTask;

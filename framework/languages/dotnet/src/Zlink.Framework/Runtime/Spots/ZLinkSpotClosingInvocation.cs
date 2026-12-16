@@ -22,44 +22,23 @@ internal static class ZLinkSpotClosingInvocation
         Func<ZLinkSpotClosingContext, CancellationToken, ValueTask> callback,
         ZLinkSpotCloseReason reason,
         DateTimeOffset deadline,
-        TimeProvider timeProvider,
-        CancellationToken shutdownDeadline = default
+        CancellationToken deadlineSignal
     )
     {
         ArgumentNullException.ThrowIfNull(callback);
-        using var cleanupSource = new CancellationTokenSource();
-        var localDeadline = TimeSpan.Zero;
-        IDisposable? timer = null;
-        if (!shutdownDeadline.CanBeCanceled)
-        {
-            var now = timeProvider.GetElapsedTime(0, timeProvider.GetTimestamp());
-            localDeadline = now + (deadline - timeProvider.GetUtcNow());
-            if (localDeadline <= now)
-                throw new DeadlineExceededException(
-                    "The SPOT closing deadline elapsed before the lifecycle callback started."
-                );
-            timer = ZLinkDeadlineDelay.ScheduleCancellation(
-                localDeadline,
-                timeProvider,
-                cleanupSource
+        if (deadlineSignal.IsCancellationRequested)
+            throw new DeadlineExceededException(
+                "The SPOT closing deadline elapsed before the lifecycle callback started."
             );
-        }
 
-        using var localTimer = timer;
         try
         {
-            var closing = callback(
-                new ZLinkSpotClosingContext(reason, deadline),
-                cleanupSource.Token
-            );
-            // The closing turn starts with a fresh token even after host expiry. Registering
-            // with an expired host token cancels this token before awaiting the turn.
-            using var registration = shutdownDeadline.Register(cleanupSource.Cancel);
-            await closing.ConfigureAwait(false);
+            await callback(new ZLinkSpotClosingContext(reason, deadline), deadlineSignal)
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException cancellation)
-            when (cleanupSource.IsCancellationRequested
-                && cancellation.CancellationToken == cleanupSource.Token
+            when (deadlineSignal.IsCancellationRequested
+                && cancellation.CancellationToken == deadlineSignal
             )
         {
             throw new DeadlineExceededException(
@@ -75,16 +54,7 @@ internal static class ZLinkSpotClosingInvocation
             throw new InvalidOperationException("The SPOT closing callback failed.", exception);
         }
 
-        if (
-            reason == ZLinkSpotCloseReason.HostShutdown
-            && (
-                cleanupSource.IsCancellationRequested
-                || (
-                    !shutdownDeadline.CanBeCanceled
-                    && localDeadline <= timeProvider.GetElapsedTime(0, timeProvider.GetTimestamp())
-                )
-            )
-        )
+        if (reason == ZLinkSpotCloseReason.HostShutdown && deadlineSignal.IsCancellationRequested)
             throw new DeadlineExceededException(
                 "The SPOT closing deadline elapsed during the lifecycle callback."
             );

@@ -309,7 +309,7 @@ public sealed partial class EntrySpotActorDispatchTests
             if (closeReason is { } reason)
                 await activation.CloseAsync(
                     reason,
-                    DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5),
+                    ZLinkSpotClosingDeadline.After(TimeSpan.FromSeconds(5), TimeProvider.System),
                     timeout.Token
                 );
         }

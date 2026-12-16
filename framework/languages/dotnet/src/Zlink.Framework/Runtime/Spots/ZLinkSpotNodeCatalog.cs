@@ -167,7 +167,10 @@ internal sealed class ZLinkSpotNodeCatalog(
                     hostShutdown
                         ? ZLinkSpotCloseReason.HostShutdown
                         : ZLinkSpotCloseReason.ExplicitClose,
-                    cancellationToken
+                    cancellationToken,
+                    closingDeadline: hostShutdown && runtime.ShutdownDeadlineToken is { } signal
+                        ? new ZLinkSpotClosingDeadline(deadline, default, signal)
+                        : null
                 )
                 .ConfigureAwait(false);
             if (!closed)
@@ -441,7 +444,7 @@ internal sealed class ZLinkSpotNodeCatalog(
 
     internal Func<ZLinkSpotActivation, ValueTask>? BeforeShutdownCloseForTest { get; set; }
 
-    internal async ValueTask CloseLifecycleAsync(DateTimeOffset deadline)
+    internal async ValueTask CloseLifecycleAsync(ZLinkSpotClosingDeadline deadline)
     {
         await StopIdleEvictionAsync().ConfigureAwait(false);
         var activations = await SnapshotActivationsAsync().ConfigureAwait(false);
@@ -466,8 +469,9 @@ internal sealed class ZLinkSpotNodeCatalog(
                                 owner.Activation,
                                 owner.Transaction,
                                 ZLinkSpotCloseReason.HostShutdown,
-                                deadline,
-                                requireNoActors: false
+                                deadline: null,
+                                requireNoActors: false,
+                                closingDeadline: deadline
                             )
                             .ConfigureAwait(false);
                     }
@@ -505,11 +509,13 @@ internal sealed class ZLinkSpotNodeCatalog(
 
     public ValueTask DisposeAsync() =>
         DisposeAsync(
-            frameworkRegistration.TimeProvider.GetUtcNow()
-                + ZLinkFrameworkMaintenanceRuntime.DefaultDeadline
+            ZLinkSpotClosingDeadline.After(
+                ZLinkFrameworkMaintenanceRuntime.DefaultDeadline,
+                frameworkRegistration.TimeProvider
+            )
         );
 
-    internal ValueTask DisposeAsync(DateTimeOffset deadline)
+    internal ValueTask DisposeAsync(ZLinkSpotClosingDeadline deadline)
     {
         return new ValueTask(
             AwaitStateLane(
@@ -537,7 +543,7 @@ internal sealed class ZLinkSpotNodeCatalog(
         );
     }
 
-    private async Task DisposeCoreAsync(Task creationsDrained, DateTimeOffset deadline)
+    private async Task DisposeCoreAsync(Task creationsDrained, ZLinkSpotClosingDeadline deadline)
     {
         List<Exception>? failures = null;
         await CaptureAsync(StopIdleEvictionAsync).ConfigureAwait(false);
@@ -1769,7 +1775,8 @@ internal sealed class ZLinkSpotNodeCatalog(
         ZLinkSpotCloseReason reason,
         CancellationToken cancellationToken,
         ulong? objectGeneration = null,
-        UserSpotCloseFence? fence = null
+        UserSpotCloseFence? fence = null,
+        ZLinkSpotClosingDeadline? closingDeadline = null
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1814,7 +1821,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                     reason,
                     deadline,
                     releaseLocation,
-                    requireNoActors
+                    requireNoActors,
+                    closingDeadline
                 )
                 .ConfigureAwait(false);
 
@@ -1914,7 +1922,8 @@ internal sealed class ZLinkSpotNodeCatalog(
         ZLinkSpotCloseReason reason,
         DateTimeOffset? deadline,
         bool releaseLocation = true,
-        bool requireNoActors = true
+        bool requireNoActors = true,
+        ZLinkSpotClosingDeadline? closingDeadline = null
     )
     {
         try
@@ -1925,9 +1934,18 @@ internal sealed class ZLinkSpotNodeCatalog(
                 closed = await activation
                     .TryCloseIfNoActorsAsync(
                         reason,
-                        deadline
-                            ?? frameworkRegistration.TimeProvider.GetUtcNow()
-                                + activation.DefaultRequestTimeout,
+                        closingDeadline
+                            ?? (
+                                deadline is { } wallTime
+                                    ? ZLinkSpotClosingDeadline.FromWallTime(
+                                        wallTime,
+                                        frameworkRegistration.TimeProvider
+                                    )
+                                    : ZLinkSpotClosingDeadline.After(
+                                        activation.DefaultRequestTimeout,
+                                        frameworkRegistration.TimeProvider
+                                    )
+                            ),
                         requireNoActors,
                         CancellationToken.None
                     )
@@ -2066,9 +2084,15 @@ internal sealed class ZLinkSpotNodeCatalog(
             await activation.AwaitStartedCloseCallsAsync(cancellationToken).ConfigureAwait(false);
             await activation
                 .InvokeExplicitClosingAsync(
-                    deadline
-                        ?? frameworkRegistration.TimeProvider.GetUtcNow()
-                            + activation.DefaultRequestTimeout
+                    deadline is { } wallTime
+                        ? ZLinkSpotClosingDeadline.FromWallTime(
+                            wallTime,
+                            frameworkRegistration.TimeProvider
+                        )
+                        : ZLinkSpotClosingDeadline.After(
+                            activation.DefaultRequestTimeout,
+                            frameworkRegistration.TimeProvider
+                        )
                 )
                 .ConfigureAwait(false);
             var releaseFailure = await turn.YieldFrameworkCallAsync(
@@ -2657,7 +2681,7 @@ internal sealed class ZLinkSpotNodeCatalog(
 
     private async ValueTask ForceCloseForShutdownAsync(
         ZLinkSpotActivation activation,
-        DateTimeOffset deadline
+        ZLinkSpotClosingDeadline deadline
     )
     {
         var failures = new ZLinkFailureCollector();

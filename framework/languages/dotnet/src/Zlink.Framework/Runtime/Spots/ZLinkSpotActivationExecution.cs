@@ -1276,7 +1276,7 @@ internal abstract partial class ZLinkSpotActivation
     {
         await CloseAsync(
                 ZLinkSpotCloseReason.ExplicitClose,
-                RuntimeTimeProvider.GetUtcNow() + DefaultRequestTimeout,
+                ZLinkSpotClosingDeadline.After(DefaultRequestTimeout, RuntimeTimeProvider),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -1284,7 +1284,7 @@ internal abstract partial class ZLinkSpotActivation
 
     internal async ValueTask CloseAsync(
         ZLinkSpotCloseReason reason,
-        DateTimeOffset deadline,
+        ZLinkSpotClosingDeadline deadline,
         CancellationToken cancellationToken
     )
     {
@@ -1294,7 +1294,7 @@ internal abstract partial class ZLinkSpotActivation
             .ExecuteQuiescentLifecycleAsync(
                 async (activation, ct) =>
                 {
-                    await activation.InvokeClosingAsync(reason, deadline).ConfigureAwait(false);
+                    await activation.RunClosingAsync(reason, deadline).ConfigureAwait(false);
                     return true;
                 },
                 cancellationToken,
@@ -1344,7 +1344,10 @@ internal abstract partial class ZLinkSpotActivation
         var succeeded = false;
         try
         {
-            await InvokeClosingAsync(ZLinkSpotCloseReason.RelocationOut, deadline)
+            await RunClosingAsync(
+                    ZLinkSpotCloseReason.RelocationOut,
+                    ZLinkSpotClosingDeadline.FromWallTime(deadline, RuntimeTimeProvider)
+                )
                 .ConfigureAwait(false);
             succeeded = true;
         }
@@ -1389,7 +1392,7 @@ internal abstract partial class ZLinkSpotActivation
 
     internal async ValueTask<bool> TryCloseIfNoActorsAsync(
         ZLinkSpotCloseReason reason,
-        DateTimeOffset deadline,
+        ZLinkSpotClosingDeadline deadline,
         bool requireNoActors,
         CancellationToken cancellationToken
     )
@@ -1417,7 +1420,7 @@ internal abstract partial class ZLinkSpotActivation
                         return false;
 
                     if (activation.TryBeginClosing())
-                        await activation.InvokeClosingAsync(reason, deadline).ConfigureAwait(false);
+                        await activation.RunClosingAsync(reason, deadline).ConfigureAwait(false);
                     return true;
                 },
                 cancellationToken,
@@ -1429,13 +1432,13 @@ internal abstract partial class ZLinkSpotActivation
     internal ValueTask BeginCloseBoundaryAsync(CancellationToken cancellationToken) =>
         _serial.BeginCloseBoundaryAsync(cancellationToken);
 
-    internal async ValueTask InvokeExplicitClosingAsync(DateTimeOffset deadline)
+    internal async ValueTask InvokeExplicitClosingAsync(ZLinkSpotClosingDeadline deadline)
     {
         if (!TryBeginClosing())
             return;
         try
         {
-            await InvokeClosingAsync(ZLinkSpotCloseReason.ExplicitClose, deadline)
+            await RunClosingAsync(ZLinkSpotCloseReason.ExplicitClose, deadline)
                 .ConfigureAwait(false);
         }
         catch (Exception exception)
@@ -1470,9 +1473,19 @@ internal abstract partial class ZLinkSpotActivation
 
     internal long LastApplicationWorkCompletedAt => _serial.LastApplicationWorkCompletedAt;
 
+    private ValueTask RunClosingAsync(
+        ZLinkSpotCloseReason reason,
+        ZLinkSpotClosingDeadline deadline
+    ) =>
+        deadline.RunAsync(
+            RuntimeTimeProvider,
+            signal => InvokeClosingAsync(reason, deadline.WallTime, signal)
+        );
+
     protected abstract ValueTask InvokeClosingAsync(
         ZLinkSpotCloseReason reason,
-        DateTimeOffset deadline
+        DateTimeOffset deadline,
+        CancellationToken deadlineSignal
     );
 
     private async ValueTask ExecuteSerializedAsync(

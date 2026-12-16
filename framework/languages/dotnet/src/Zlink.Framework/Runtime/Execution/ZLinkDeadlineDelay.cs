@@ -61,6 +61,28 @@ internal static class ZLinkDeadlineDelay
             }
         );
 
+    internal sealed class Cancellation : IDisposable
+    {
+        private readonly CancellationTokenSource _source = new();
+        private readonly IDisposable? _timer;
+
+        internal Cancellation(TimeSpan deadline, TimeProvider clock)
+        {
+            if (deadline <= clock.GetElapsedTime(0, clock.GetTimestamp()))
+                _source.Cancel();
+            else
+                _timer = ScheduleCancellation(deadline, clock, _source);
+        }
+
+        internal CancellationToken Token => _source.Token;
+
+        public void Dispose()
+        {
+            _timer?.Dispose();
+            _source.Dispose();
+        }
+    }
+
     private sealed class DeadlineTimer : IDisposable
     {
         private readonly object _gate = new();
