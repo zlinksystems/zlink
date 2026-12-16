@@ -149,16 +149,10 @@ internal static class PerfMultiDealerRouterClient
         // The same poller turn services every client socket and POLLIN.
         _ = PollSocketEvents(pollManager, sockets, eventMasks, 0);
 
-        long benchDeadlineTicks = schedule?.EndTicks(latencySeconds)
-            ?? Stopwatch.GetTimestamp() + durationSeconds * Stopwatch.Frequency;
+        long benchDeadlineTicks = Stopwatch.GetTimestamp()
+            + (schedule == null ? durationSeconds * Stopwatch.Frequency
+                : latencySeconds * Stopwatch.Frequency + Stopwatch.Frequency / 2);
         ulong benchDeadlineNs = EpochNsFromTimestamp(benchDeadlineTicks);
-        // C model (perf_multi_client_helpers.hpp drain_timeout_ms): the
-        // teardown window is max(PERF_MULTI_SEND_DRAIN_TIMEOUT_MS, 3 s per
-        // active second) because small-message runs can fill every per-client
-        // Core queue; the backlog is not a workload cap.
-        long drainDeadlineTicks = PerfMultiEchoReplyDrain.DeadlineAfter(
-            benchDeadlineTicks,
-            Math.Max(sendDrainTimeoutMs, Math.Max(1, durationSeconds) * 3000));
         var rotation = new MultiSenderRotation(slots.Length);
         var replies = new PerfMultiEchoReplyDrain();
         void RecordAccepted()
@@ -237,6 +231,13 @@ internal static class PerfMultiDealerRouterClient
 
         // Keep receiving every admitted echo inside the configured drain
         // deadline while the binding runtime completes async admissions.
+        // C model (perf_multi_client_helpers.hpp drain_timeout_ms): the
+        // teardown window is max(PERF_MULTI_SEND_DRAIN_TIMEOUT_MS, 3 s per
+        // active second) because small-message runs can fill every per-client
+        // Core queue; the backlog is not a workload cap.
+        long drainDeadlineTicks = PerfMultiEchoReplyDrain.DeadlineAfter(
+            Stopwatch.GetTimestamp(),
+            Math.Max(sendDrainTimeoutMs, Math.Max(1, durationSeconds) * 3000));
         await replies.WaitAsync(drainDeadlineTicks,
             () => HasPendingAdmissions(slots),
             timeoutMs => PollSocketEvents(pollManager, sockets,
