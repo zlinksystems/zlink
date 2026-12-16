@@ -9,6 +9,29 @@ import java.util.*;
 import java.util.concurrent.*;
 
 final class ZLinkLocationOperationMetricTest {
+    @org.junit.jupiter.api.Test
+    void callerCancellationDoesNotCountAsARelocationStoreFailure() throws Exception {
+        var storeType = systems.zlink.framework.locationprovider.ZLinkRelocationStore.class;
+        var store = storeType.cast(
+                java.lang.reflect.Proxy.newProxyInstance(
+                        storeType.getClassLoader(),
+                        new Class<?>[] {storeType},
+                        (proxy, method, args) ->
+                                CompletableFuture.failedFuture(new CancellationException("timeout"))));
+        var repository = new ZLinkProviderRelocationRepository(store);
+        try (var metrics = ZLinkRuntimeMetricProbe.install()) {
+            assertThrows(
+                    CompletionException.class,
+                    () -> repository.get("cancelled", () -> true).toCompletableFuture().join());
+            assertEquals(0, metrics.count("zlink.location.store.errors"));
+            assertThrows(
+                    CompletionException.class,
+                    () -> repository.get("timeout", () -> false).toCompletableFuture().join());
+            assertEquals("relocation_get",
+                    metrics.only("zlink.location.store.errors").tags().get("operation"));
+        }
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({
         "renew,lease_renew",

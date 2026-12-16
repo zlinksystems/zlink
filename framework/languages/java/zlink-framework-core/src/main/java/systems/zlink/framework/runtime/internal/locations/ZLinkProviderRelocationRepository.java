@@ -13,7 +13,9 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.zip.CRC32C;
 
@@ -68,9 +70,7 @@ public final class ZLinkProviderRelocationRepository implements ZLinkRelocationS
                 .<CompletionStage<ZLinkRelocationStored>>handle(
                         (result, failure) -> {
                             if (failure != null) {
-                                if (failure instanceof ZLinkStoreLifetime.Handoff
-                                        || failure.getCause()
-                                                instanceof ZLinkStoreLifetime.Handoff) {
+                                if (isCallCancellation(failure, cancellation)) {
                                     return CompletableFuture.failedFuture(failure);
                                 }
                                 return reconcile(
@@ -190,19 +190,28 @@ public final class ZLinkProviderRelocationRepository implements ZLinkRelocationS
         try {
             result = lifetime.submit(cancellation::isCancellationRequested, call);
         } catch (RuntimeException failure) {
-            recordFailure(operation, failure);
+            recordFailure(operation, failure, cancellation);
             throw failure;
         }
         return result.whenComplete(
                 (ignored, failure) -> {
-                    if (failure != null) recordFailure(operation, failure);
+                    if (failure != null) recordFailure(operation, failure, cancellation);
                 });
     }
 
-    private static void recordFailure(LocationOperation operation, Throwable failure) {
-        while (failure instanceof java.util.concurrent.CompletionException
-                && failure.getCause() != null) failure = failure.getCause();
-        if (!(failure instanceof ZLinkStoreLifetime.Handoff)) operation.failure();
+    private static void recordFailure(
+            LocationOperation operation, Throwable failure, ZLinkStoreCancellation cancellation) {
+        if (!isCallCancellation(failure, cancellation)) operation.failure();
+    }
+
+    private static boolean isCallCancellation(
+            Throwable failure, ZLinkStoreCancellation cancellation) {
+        while (failure instanceof CompletionException && failure.getCause() != null) {
+            failure = failure.getCause();
+        }
+        return failure instanceof ZLinkStoreLifetime.Handoff
+                || (failure instanceof CancellationException
+                        && cancellation.isCancellationRequested());
     }
 
     private static ZLinkRelocationStored stored(
