@@ -25,30 +25,68 @@ namespace zlink
 struct poller_t::impl
 {
     poller_item_registry_t registry;
-    std::atomic<void *> poller{zlink_poller_new ()};
+    void *const poller = zlink_poller_new ();
+    static constexpr unsigned closing = 1u << (sizeof (unsigned) * CHAR_BIT - 1);
+    std::atomic<unsigned> calls{poller ? 0u : closing};
+
+    // Pin before exposing the handle. A closed poller has the same result
+    // as a null handle in Core, even if its address has since been reused.
+    struct call_t
+    {
+        explicit call_t (impl &owner_) : owner (owner_)
+        {
+            auto state = owner.calls.load ();
+            do {
+                if (state & closing)
+                    throw config_error_t (config_result_t::invalid_handle, EFAULT);
+            } while (!owner.calls.compare_exchange_weak (state, state + 1));
+        }
+        call_t (const call_t &) = delete;
+        ~call_t () { --owner.calls; }
+        impl &owner;
+    };
+
+    bool valid () const noexcept { return !(calls.load () & closing); }
 
     ~impl ()
     {
-        void *handle = poller.load ();
-        if (handle)
+        void *handle = poller;
+        if (valid ())
             (void) zlink_poller_destroy (&handle);
     }
 
     void close ()
     {
-        void *handle = poller.load ();
-        if (!handle)
+        const unsigned active = calls.fetch_or (closing);
+        if (active & closing)
             return;
+        if (active) {
+            // With exactly one pin, BUSY from size proves that the call
+            // already entered Core's wait. Only then can destroy race it
+            // safely and report Core's own close result. No new call can
+            // enter between this observation and destroy.
+            zlink_config_result_t error = ZLINK_CONFIG_OK;
+            if (active == 1)
+                (void) zlink_poller_size (poller, &error);
+            if (error != ZLINK_CONFIG_BUSY) {
+                calls.fetch_and (~closing);
+                throw close_error_t (close_result_t::busy, EBUSY);
+            }
+        }
+        void *handle = poller;
         const auto result = static_cast<close_result_t> (zlink_poller_destroy (&handle));
-        detail::throw_if_failed<close_error_t> (result);
-        poller.store (nullptr);
+        if (result != close_result_t::ok) {
+            calls.fetch_and (~closing);
+            detail::throw_if_failed<close_error_t> (result);
+        }
         registry.close ();
     }
 
-    int size () const
+    int size ()
     {
+        call_t call (*this);
         zlink_config_result_t error = ZLINK_CONFIG_OK;
-        const int result = zlink_poller_size (poller.load (), &error);
+        const int result = zlink_poller_size (poller, &error);
         if (result < 0)
             throw config_error_t (static_cast<config_result_t> (error), detail::current_errno ());
         return result;
@@ -89,6 +127,7 @@ struct poller_t::impl
                      bool native_poller_only_,
                      std::shared_ptr<detail::completion_owner_t> completion_owner_ = {})
     {
+        call_t call (*this);
         auto item = std::make_shared<poller_item_t> ();
         item->socket_handle = socket_handle_;
         item->source_kind = poll_source_kind_t::socket;
@@ -99,37 +138,40 @@ struct poller_t::impl
         std::shared_ptr<detail::completion_owner_t> completion;
         if (native_poller_only_)
             completion = prior && prior->completion ? prior->completion : claim (item->completion_owner);
-        add (item, zlink_poller_add (poller.load (), socket_handle_, item.get (),
+        add (item, zlink_poller_add (poller, socket_handle_, item.get (),
                                      static_cast<short> (events_)), completion);
     }
 
     void add_fd (int fd_, poll_event_flag_t events_, std::uintptr_t slot_)
     {
+        call_t call (*this);
         auto item = std::make_shared<poller_item_t> ();
         item->fd = fd_;
         item->source_kind = poll_source_kind_t::fd;
         item->slot = slot_;
-        add (item, zlink_poller_add_fd (poller.load (), fd_, item.get (), static_cast<short> (events_)));
+        add (item, zlink_poller_add_fd (poller, fd_, item.get (), static_cast<short> (events_)));
     }
 
     void add_timer (timer_t &timer_, std::uintptr_t slot_)
     {
+        call_t call (*this);
         auto item = std::make_shared<poller_item_t> ();
         item->timer_handle = detail::native_handle (timer_);
         item->source_kind = poll_source_kind_t::timer;
         item->slot = slot_;
-        add (item, zlink_poller_add_timer (poller.load (), item->timer_handle, item.get ()));
+        add (item, zlink_poller_add_timer (poller, item->timer_handle, item.get ()));
     }
 
     void modify_socket (void *socket_handle_, poll_event_flag_t events_)
     {
+        call_t call (*this);
         poller_item_registry_t::reader_t reader (registry);
         const auto *prior = reader.snapshot ? reader.snapshot->socket (socket_handle_) : nullptr;
         std::shared_ptr<detail::completion_owner_t> completion;
         if (prior && (static_cast<short> (events_) & ZLINK_POLLCOMPLETION))
             completion = prior->completion ? prior->completion : claim (prior->source->completion_owner);
         detail::throw_if_failed<config_error_t> (static_cast<config_result_t> (
-          zlink_poller_modify (poller.load (), socket_handle_, static_cast<short> (events_))));
+          zlink_poller_modify (poller, socket_handle_, static_cast<short> (events_))));
         registry.update ([&] (poller_snapshot_t &next) {
             const auto it = next.sockets.find (socket_handle_);
             if (it != next.sockets.end ())
@@ -139,14 +181,16 @@ struct poller_t::impl
 
     void modify_fd (int fd_, poll_event_flag_t events_)
     {
+        call_t call (*this);
         detail::throw_if_failed<config_error_t> (static_cast<config_result_t> (
-          zlink_poller_modify_fd (poller.load (), fd_, static_cast<short> (events_))));
+          zlink_poller_modify_fd (poller, fd_, static_cast<short> (events_))));
     }
 
     bool remove_socket (void *socket_handle_)
     {
+        call_t call (*this);
         detail::throw_if_failed<config_error_t> (static_cast<config_result_t> (
-          zlink_poller_remove (poller.load (), socket_handle_)));
+          zlink_poller_remove (poller, socket_handle_)));
         registry.update ([&] (poller_snapshot_t &next) {
             const auto it = next.sockets.find (socket_handle_);
             if (it != next.sockets.end ()) {
@@ -159,9 +203,10 @@ struct poller_t::impl
 
     bool remove_timer (timer_t &timer_)
     {
+        call_t call (*this);
         void *handle = detail::native_handle (timer_);
         detail::throw_if_failed<config_error_t> (static_cast<config_result_t> (
-          zlink_poller_remove_timer (poller.load (), handle)));
+          zlink_poller_remove_timer (poller, handle)));
         registry.update ([&] (poller_snapshot_t &next) {
             std::erase_if (next.entries, [handle] (const auto &item) {
                 return item.second.source->source_kind == poll_source_kind_t::timer
@@ -173,8 +218,9 @@ struct poller_t::impl
 
     bool remove_fd (int fd_)
     {
+        call_t call (*this);
         detail::throw_if_failed<config_error_t> (static_cast<config_result_t> (
-          zlink_poller_remove_fd (poller.load (), fd_)));
+          zlink_poller_remove_fd (poller, fd_)));
         registry.update ([&] (poller_snapshot_t &next) {
             std::erase_if (next.entries, [fd_] (const auto &item) {
                 return item.second.source->source_kind == poll_source_kind_t::fd
@@ -215,9 +261,12 @@ struct poller_t::impl
         const size_t bounded_capacity = std::min (capacity_, static_cast<size_t> (INT_MAX));
         const int native_capacity = static_cast<int> (std::min (bounded_capacity, native_events.size ()));
         zlink_config_result_t error = ZLINK_CONFIG_OK;
-        const int rc = zlink_poller_wait (poller.load (std::memory_order_acquire),
-                                          events_ ? native_events.data () : nullptr,
-                                          native_capacity, timeout_, &error);
+        int rc;
+        {
+            call_t call (*this);
+            rc = zlink_poller_wait (poller, events_ ? native_events.data () : nullptr,
+                                    native_capacity, timeout_, &error);
+        }
         if (rc <= 0) {
             if (rc == 0)
                 return 0;
@@ -283,7 +332,7 @@ poller_t &poller_t::operator= (poller_t &&other_) noexcept = default;
 bool poller_t::valid () const noexcept
 {
     return _impl
-      && _impl->poller.load (std::memory_order_acquire) != nullptr;
+      && _impl->valid ();
 }
 
 int poller_t::size () const
