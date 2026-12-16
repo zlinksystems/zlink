@@ -436,15 +436,7 @@ public final class ZLinkProviderDescriptorRepository {
                                                                                 throw new ZLinkFrameworkException(
                                                                                         ZLinkFrameworkErrorKind
                                                                                                 .UNAVAILABLE,
-                                                                                        "Fixed RID"
-                                                                                                + " claim"
-                                                                                                + " is waiting"
-                                                                                                + " for the"
-                                                                                                + " previous"
-                                                                                                + " owner"
-                                                                                                + " lease"
-                                                                                                + " release"
-                                                                                                + " delay.");
+                                                                                        "Fixed RID claim is waiting for the previous owner lease release delay.");
                                                                             return writeDescriptor(
                                                                                             rowKey,
                                                                                             ownerId,

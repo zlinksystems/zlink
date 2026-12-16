@@ -1681,8 +1681,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                         : CompletableFuture.failedFuture(
                                                 new RelocationBlockedException(
                                                         toPublicRelocationReason(reason),
-                                                        "Host relocation target preflight"
-                                                                + " failed")));
+                                                        "Host relocation target preflight failed")));
     }
 
     private CompletionStage<Void> validateRelocationTargetPopulation(
