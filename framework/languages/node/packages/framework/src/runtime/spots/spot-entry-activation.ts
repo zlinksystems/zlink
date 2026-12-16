@@ -61,7 +61,11 @@ import {
 import { createFreshProviderInstance } from './spot-provider';
 import { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
 import { ZLinkSpotSerialExecutor } from './spot-serial-executor';
-import { invokeSpotClosing, type SpotClosingDeadline } from './spot-closing';
+import {
+  invokeSpotClosing,
+  withLocalSpotClosingDeadline,
+  type SpotClosingDeadline
+} from './spot-closing';
 import { addEntrySpotTimerRegistrations, ZLinkSpotTimerRegistry } from './spot-timer';
 import { createEntrySpotContext } from './spot-context';
 import { ZLinkRoutedSpotPacketDispatch } from './spot-routed-spot-packet-dispatch';
@@ -335,13 +339,15 @@ export class ZLinkEntrySpotActivation {
     };
     if (this.initialized) {
       await cleanup(() =>
-        this.serial.executeLifecycleOperation(() =>
-          invokeSpotClosing(
-            this.entrySpot.onClosing?.bind(this.entrySpot),
-            ZLinkSpotCloseReason.HostShutdown,
-            deadline
-          )
-        )
+        this.serial.executeLifecycleOperation(() => {
+          const close = (closingDeadline: SpotClosingDeadline) =>
+            invokeSpotClosing(
+              this.entrySpot.onClosing?.bind(this.entrySpot),
+              ZLinkSpotCloseReason.HostShutdown,
+              closingDeadline
+            );
+          return deadline === undefined ? withLocalSpotClosingDeadline(close) : close(deadline);
+        })
       );
     }
     await cleanup(() => this.actorDispatch?.dispose());

@@ -299,7 +299,11 @@ export class ZLinkFrameworkRuntimeHost
   private runtimeStatus?: ZLinkFrameworkRuntimeStatus;
   private readonly runtimeObservationSource = Symbol('zlink.framework-runtime');
   private runtimeDeadline?: Date;
-  private shutdownDeadline?: { readonly controller: AbortController; readonly at: number };
+  private shutdownDeadline?: {
+    readonly controller: AbortController;
+    readonly at: number;
+    readonly timer: ReturnType<typeof scheduleDeadlineAt>;
+  };
   private runtimeRelocationResult?: ZLinkFrameworkRelocationResult;
   private runtimeTerminationResult?: ZLinkFrameworkTerminationResult;
   private relocationOperation?: Promise<ZLinkFrameworkRelocationResult>;
@@ -1262,7 +1266,7 @@ export class ZLinkFrameworkRuntimeHost
     deadlineMs: number,
     teardown?: Promise<void>
   ): Promise<ZLinkFrameworkTerminationResult> {
-    return await this.runWithShutdownDeadline(deadlineMs, async (deadlineAtMs) => {
+    const operation = async (deadlineAtMs: number) => {
       const deadline = this.runtimeDeadline!;
       const shutdownSignal = this.shutdownDeadline!.controller.signal;
       this.shutdownRequested.abort(new Error('Shutdown requested.'));
@@ -1345,29 +1349,44 @@ export class ZLinkFrameworkRuntimeHost
           reason
         });
       });
-    });
+    };
+    return await this.runWithShutdownDeadline(
+      deadlineMs,
+      operation,
+      this.shutdownOperationStartedAt
+    );
   }
 
   private async runWithShutdownDeadline<T>(
     deadlineMs: number,
-    operation: (deadlineAtMs: number) => Promise<T>
+    operation: (deadlineAtMs: number) => Promise<T>,
+    shutdownStartedAt?: number
   ): Promise<T> {
-    if (this.shutdownDeadline !== undefined) return await operation(this.shutdownDeadline.at);
-    const deadline = new AbortController();
-    const at = (this.shutdownOperationStartedAt ?? performance.now()) + deadlineMs;
-    this.shutdownDeadline = { controller: deadline, at };
+    const current = this.shutdownDeadline;
+    if (current !== undefined && shutdownStartedAt === undefined) {
+      return await operation(current.at);
+    }
+    // An explicit shutdown can join teardown already started by stop(). Keep its
+    // signal for the work in flight, and give the shutdown admission the timer.
+    const deadline = current?.controller ?? new AbortController();
+    current?.timer.cancel();
+    const at = (shutdownStartedAt ?? performance.now()) + deadlineMs;
     const ownsRuntimeDeadline = this.runtimeDeadline === undefined;
     this.runtimeDeadline ??= new Date(Date.now() + deadlineMs);
     const timer = scheduleDeadlineAt(
       () => deadline.abort(createDeadlineExceededError('Shutdown deadline exceeded.')),
       at
     );
+    const owned = { controller: deadline, at, timer };
+    this.shutdownDeadline = owned;
     try {
       return await operation(at);
     } finally {
       timer.cancel();
-      this.shutdownDeadline = undefined;
-      if (ownsRuntimeDeadline) this.runtimeDeadline = undefined;
+      if (this.shutdownDeadline === owned) {
+        this.shutdownDeadline = undefined;
+        if (ownsRuntimeDeadline) this.runtimeDeadline = undefined;
+      }
     }
   }
 
@@ -1884,7 +1903,10 @@ export class ZLinkFrameworkRuntimeHost
     await stopRuntimeParts({
       state,
       locationSnapshot,
-      cleanupDeadline: this.runtimeDeadline,
+      cleanupDeadline: {
+        wallTime: this.runtimeDeadline!,
+        signal: this.shutdownDeadline!.controller.signal
+      },
       shutdownSignal: this.shutdownDeadline!.controller.signal,
       streamRuntime,
       spotNodeRuntime,
@@ -2223,7 +2245,11 @@ export class ZLinkFrameworkRuntimeHost
     }
     await traceShutdownStep(
       'owner_cleanup.spots',
-      () => this.spotManager?.drainForShutdown(meshName, signal, this.runtimeDeadline),
+      () =>
+        this.spotManager?.drainForShutdown(meshName, signal, {
+          wallTime: this.runtimeDeadline!,
+          signal: this.shutdownDeadline!.controller.signal
+        }),
       meshName
     );
     await traceShutdownStep(

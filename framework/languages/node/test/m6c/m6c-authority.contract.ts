@@ -71,7 +71,10 @@ import {
 } from '../../packages/framework/src/runtime/execution';
 import { ZLinkPublicSpotManager } from '../../packages/framework/src/runtime/spots/spot-manager-public';
 import { ZLinkSpotSerialTurnExecutor } from '../../packages/framework/src/runtime/spots/spot-serial-turn-executor';
-import { invokeSpotClosing } from '../../packages/framework/src/runtime/spots/spot-closing';
+import {
+  invokeSpotClosing,
+  withLocalSpotClosingDeadline
+} from '../../packages/framework/src/runtime/spots/spot-closing';
 import { encodeServiceUserSpotAuthorityPayload } from '../../packages/framework/src/runtime/foundation/service-authority-payload-codec';
 import {
   ZLinkLiveRowFilter,
@@ -3802,15 +3805,17 @@ test('User Spot close fences the exact generation and deletes authority only aft
 
 test('Spot closing callback receives exact reason, absolute deadline, and cleanup signal', async () => {
   let observed = false;
+  const deadline = new Date(Date.now() + 100);
+  const signal = new AbortController().signal;
   await invokeSpotClosing(
     async (context, cleanupSignal) => {
       observed = true;
       assert.equal(context.reason, ZLinkSpotCloseReason.HostShutdown);
-      assert.ok(context.deadline.getTime() > Date.now());
+      assert.equal(context.deadline.getTime(), deadline.getTime());
       assert.equal(cleanupSignal.aborted, false);
     },
     ZLinkSpotCloseReason.HostShutdown,
-    100
+    { wallTime: deadline, signal }
   );
   assert.equal(observed, true);
 });
@@ -3864,18 +3869,22 @@ test('Instance Spot host shutdown keeps a fenced Delete conflict and completes c
 test('Spot closing deadline aborts cleanup and stops waiting for a stuck callback', async () => {
   const started = Date.now();
   let aborted = false;
-  await invokeSpotClosing(
-    async (_context, cleanupSignal) => {
-      cleanupSignal.addEventListener(
-        'abort',
-        () => {
-          aborted = true;
+  await withLocalSpotClosingDeadline(
+    (deadline) =>
+      invokeSpotClosing(
+        async (_context, cleanupSignal) => {
+          cleanupSignal.addEventListener(
+            'abort',
+            () => {
+              aborted = true;
+            },
+            { once: true }
+          );
+          await new Promise<void>(() => undefined);
         },
-        { once: true }
-      );
-      await new Promise<void>(() => undefined);
-    },
-    ZLinkSpotCloseReason.ExplicitClose,
+        ZLinkSpotCloseReason.ExplicitClose,
+        deadline
+      ),
     5
   );
   assert.equal(aborted, true);

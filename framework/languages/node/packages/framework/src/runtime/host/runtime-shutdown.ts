@@ -1,4 +1,5 @@
 import { traceShutdownStep } from '../diagnostics';
+import type { SpotClosingDeadline } from '../spots/spot-closing';
 import type { ZLinkBackendContext } from '../backend';
 import type { ZLinkChannelRuntimeManager } from '../channels';
 import type { ZLinkFrameworkExecutionState } from '../execution';
@@ -25,7 +26,7 @@ export interface ZLinkRuntimeStartRollbackParts {
 
 export interface ZLinkRuntimeStopParts {
   readonly state: ZLinkFrameworkExecutionState;
-  readonly cleanupDeadline?: Date;
+  readonly cleanupDeadline?: SpotClosingDeadline;
   readonly shutdownSignal?: AbortSignal;
   readonly locationSnapshot: ZLinkLocationRuntimeStopSnapshot;
   readonly streamRuntime?: ZLinkStreamRuntimeManager;

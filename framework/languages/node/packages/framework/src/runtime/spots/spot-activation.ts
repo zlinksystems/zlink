@@ -91,7 +91,11 @@ import type {
   ZLinkSpotBoundSessionRuntime
 } from './spot-runtime-ports';
 import type { ZLinkLocalSpotCreateResult } from './spot-manager-internal-contracts';
-import { invokeSpotClosing, type SpotClosingDeadline } from './spot-closing';
+import {
+  invokeSpotClosing,
+  withLocalSpotClosingDeadline,
+  type SpotClosingDeadline
+} from './spot-closing';
 
 export interface ZLinkSpotActivationLifecycleOptions {
   readonly timerClock?: ZLinkTimerClock;
@@ -543,9 +547,12 @@ export class ZLinkSpotActivationLifecycle {
     }
     try {
       await activation.serial.execute(() =>
-        invokeSpotClosing(
-          activation.spot.onClosing?.bind(activation.spot),
-          ZLinkSpotCloseReason.ExplicitClose
+        withLocalSpotClosingDeadline((deadline) =>
+          invokeSpotClosing(
+            activation.spot.onClosing?.bind(activation.spot),
+            ZLinkSpotCloseReason.ExplicitClose,
+            deadline
+          )
         )
       );
     } catch (error) {
@@ -1188,9 +1195,15 @@ export class ZLinkSpotActivationLifecycle {
       try {
         // OnClosing is user code: it runs as a Framework turn through the
         // execution gate while the Close lifecycle item keeps its FIFO slot.
-        await activation.serial.postBarrierTurn(() =>
-          invokeSpotClosing(activation.spot.onClosing?.bind(activation.spot), reason, deadline)
-        );
+        await activation.serial.postBarrierTurn(() => {
+          const close = (closingDeadline: SpotClosingDeadline) =>
+            invokeSpotClosing(
+              activation.spot.onClosing?.bind(activation.spot),
+              reason,
+              closingDeadline
+            );
+          return deadline === undefined ? withLocalSpotClosingDeadline(close) : close(deadline);
+        });
       } catch (error) {
         // An OnClosing failure is diagnostic and cleanup continues. It is
         // returned so host shutdown can classify its teardown outcome.
