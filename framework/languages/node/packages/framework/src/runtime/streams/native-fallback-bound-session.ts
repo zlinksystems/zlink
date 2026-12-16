@@ -134,7 +134,14 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         (remoteTarget.sessionNodeRid !== undefined &&
           actorRef?.nodeRid !== undefined &&
           routingIdsEqual(remoteTarget.sessionNodeRid, actorRef.nodeRid)));
-    if (sameNodeBinding && this.unreliableChannel !== undefined) {
+    if (this.unreliableChannel !== undefined) {
+      if (!sameNodeBinding && remoteTarget !== undefined) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.InvalidOperation,
+          `Unreliable bound session send for actor '${this.options.actorId}' has no native route.`,
+          true
+        );
+      }
       const result = await this.options.runtime.sendBoundSession(
         this.options.actorId,
         this.message,
@@ -151,9 +158,7 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         this.options.actorId,
         this.message,
         packetName,
-        this.selectedMetadata,
-        undefined,
-        remoteTarget === undefined ? this.unreliableChannel : undefined
+        this.selectedMetadata
       );
       if (localResult.status !== ZLinkSubmitStatus.TargetNotFound) {
         this.traceSubmitted(localResult, packetName);
