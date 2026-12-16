@@ -83,22 +83,6 @@ final class PerfMetricHeader {
         return headerPhase(message, expectedSize);
     }
 
-    static int recordOneWayLatency(PerfUtil.Metrics metrics, Message message,
-                                   int expectedSize, long activeEnd) {
-        if (!hasValidHeader(message, expectedSize)) {
-            return PerfUtil.PHASE_UNKNOWN;
-        }
-        int phase = message.readByte(PHASE_OFFSET) & 0xFF;
-        if (phase == PerfUtil.PHASE_ACTIVE) {
-            long receivedAt = PerfUtil.nowNs();
-            if (receivedAt < activeEnd) {
-                long sentTsNs = message.readLongLe(SENT_TIMESTAMP_OFFSET);
-                metrics.recordNanos(Math.max(0L, receivedAt - sentTsNs));
-            }
-        }
-        return phase;
-    }
-
     private static int headerPhase(Message message, int expectedSize) {
         if (!hasValidHeader(message, expectedSize)) {
             return PerfUtil.PHASE_UNKNOWN;

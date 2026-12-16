@@ -237,12 +237,6 @@ public final class PerfUtil {
         return PerfMetricHeader.phase(message, expectedSize);
     }
 
-    public static int recordOneWayLatency(Metrics metrics, Message message,
-                                          int expectedSize, long activeEnd) {
-        return PerfMetricHeader.recordOneWayLatency(metrics, message,
-            expectedSize, activeEnd);
-    }
-
     public static String endpoint(String transport, String token) {
         return PerfMeasurement.endpoint(transport, token);
     }
