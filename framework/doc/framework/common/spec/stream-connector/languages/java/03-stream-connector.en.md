@@ -310,6 +310,7 @@ public interface ZLinkStreamSendCall {
     ZLinkStreamSendCall metadata(String key, String value);
     ZLinkStreamSendCall metadata(Map<String, String> metadata);
     ZLinkStreamSendCall compress();
+    ZLinkStreamSendCall unreliable(int channel);   // unreliable send (paragraph below)
     CompletionStage<Void> submit();
 }
 
@@ -328,6 +329,7 @@ public interface ZLinkTypedStreamSendCall {
     ZLinkTypedStreamSendCall metadata(String key, String value);
     ZLinkTypedStreamSendCall metadata(Map<String, String> metadata);
     ZLinkTypedStreamSendCall compress();
+    ZLinkTypedStreamSendCall unreliable(int channel);   // unreliable send (paragraph below)
     CompletionStage<Void> submit();
 }
 
@@ -356,6 +358,8 @@ public interface ZLinkStreamWaitCall {
 Pending cleanup on request timeout follows
 [Common Spec §5.2](../../32-stream-connector.en.md#52-request-correlation).
 Java delivers the result through `CompletionStage`.
+
+**Unreliable send.** `unreliable(int channel)` sends this one-way message as the unreliable send of [Common Spec §5.1](../../32-stream-connector.en.md#51-message-kind). The channel is 0-255 and only the most recent message per channel remains. A value outside 0-255 makes the `unreliable(...)` call throw a `ZLinkStreamException` carrying `ValidationFailed`. The typed send `unreliable(int)` is the same. Send modifier methods change the same call object and return it. A call that also sets `compress()` fails at submit with `ValidationFailed` (unreliable packets are not compressed). Every connection the Java connector opens (TCP, TLS, WS, WSS, §5) uses the `Unreliable` packet path. Received messages and headers do not expose the channel or the binding generation; both are connector-internal values.
 
 
 ### 7.1 Request Hooks

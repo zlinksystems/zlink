@@ -272,6 +272,7 @@ public interface ZLinkStreamSendCall {
     ZLinkStreamSendCall metadata(String key, String value);
     ZLinkStreamSendCall metadata(Map<String, String> metadata);
     ZLinkStreamSendCall compress();
+    ZLinkStreamSendCall unreliable(int channel);   // 비신뢰 송신(아래 문단)
     CompletionStage<Void> submit();
 }
 
@@ -290,6 +291,7 @@ public interface ZLinkTypedStreamSendCall {
     ZLinkTypedStreamSendCall metadata(String key, String value);
     ZLinkTypedStreamSendCall metadata(Map<String, String> metadata);
     ZLinkTypedStreamSendCall compress();
+    ZLinkTypedStreamSendCall unreliable(int channel);   // 비신뢰 송신(아래 문단)
     CompletionStage<Void> submit();
 }
 
@@ -317,6 +319,8 @@ public interface ZLinkStreamWaitCall {
 
 request timeout의 pending 정리는 [공통 스펙 §5.2](../../32-stream-connector.ko.md#52-request-correlation)가 정한다.
 Java는 결과를 `CompletionStage`로 전달한다.
+
+**비신뢰 송신.** `unreliable(int channel)`은 이 one-way 송신을 [공통 스펙 §5.1](../../32-stream-connector.ko.md#51-message-kind)의 비신뢰 송신으로 보낸다. 채널은 0-255이고 채널마다 가장 최근 1건만 남는다. 0-255 밖의 값이면 `unreliable(...)` 호출이 `ValidationFailed`를 담은 `ZLinkStreamException`을 던진다. typed 송신의 `unreliable(int)`도 같다. 송신 수식 메서드는 같은 호출 객체를 바꾸고 그 객체를 반환한다. `compress()`를 함께 설정한 호출은 제출 때 `ValidationFailed`로 실패한다(비신뢰 packet은 압축하지 않는다). Java connector가 여는 연결(TCP·TLS·WS·WSS, §5)은 모두 `Unreliable` packet 경로를 쓴다. 수신한 message와 header에 채널·binding 세대를 드러내지 않는다 — 둘은 connector 내부 값이다.
 
 
 ### 7.1 Request hook
