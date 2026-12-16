@@ -324,9 +324,7 @@ public final class ZLinkProviderDescriptorRepository {
                                                                 new ZLinkLocationOwnerToken(
                                                                         ownerId, leaseGeneration),
                                                                 true)) {
-                                                    throw new ZLinkFrameworkException(
-                                                            ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                                            "MeshNode fixed RID claim is within its release wait");
+                                                    throw new ZLinkReleaseWaitPendingException();
                                                 }
                                                 long generation = 1;
                                                 ZLinkStoreCondition rowCondition;

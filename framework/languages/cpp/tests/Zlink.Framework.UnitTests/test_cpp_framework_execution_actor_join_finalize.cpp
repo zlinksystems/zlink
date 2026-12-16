@@ -31,6 +31,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <source_location>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -441,6 +442,12 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
 }
 bool verify_actor_join_finalize_replies_after_target_activation ()
 {
+    const auto report_check_failure = [] (std::source_location location =
+                                            std::source_location::current ()) {
+        std::cerr << location.file_name () << ':' << location.line ()
+                  << ": Actor cutover check failed\n";
+        return false;
+    };
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
     namespace runtime = zlink::framework::runtime;
@@ -604,7 +611,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
           co_await joined_bound_delivery->task ();
       });
     if (!bound) {
-        return false;
+        return report_check_failure ();
     }
     std::atomic_int replayed{0};
     std::atomic_bool successor_join_reserved{false};
@@ -663,12 +670,12 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
                               zlink::message_t::from (std::string ("prepare")), 11, 13, 19, 1, 29)
                             .result ();
     if (!admitted || !admitted.value ().accepted) {
-        return false;
+        return report_check_failure ();
     }
     const auto prepared = owner.prepare_remote_actor_to_spot (
       transfer_id, actor, target->spot_id, zlink::message_t{}, gateway.actor_context (actor), true);
     if (!prepared) {
-        return false;
+        return report_check_failure ();
     }
 
     const auto admission_deadline =
@@ -715,7 +722,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
       runtime::messaging::envelope_codec_t{}.encode_parts (header, cutover, serializers);
     spot_route_internal_dispatcher_t dispatcher (owner, gateway, route_client_t{}, serializers);
     if (!dispatcher.can_handle_send (spot_actor_commit_route_request_t::packet_name)) {
-        return false;
+        return report_check_failure ();
     }
     const auto submitted =
       dispatcher
@@ -767,14 +774,14 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
     const auto bound_push_admission = pending_bound_push.result_for (std::chrono::seconds (1));
     if (!completion_waited_for_joined_bound_delivery || bound_push_admitted_early
         || !bound_push_admission || !*bound_push_admission)
-        return false;
+        return report_check_failure ();
     const auto replay_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (1);
     while (!first_replay_entered.load (std::memory_order_acquire)
            && std::chrono::steady_clock::now () < replay_deadline) {
         std::this_thread::yield ();
     }
     if (!first_replay_entered.load (std::memory_order_acquire))
-        return false;
+        return report_check_failure ();
     // The commit record expires at the admission deadline even while the
     // accepted Actor turn still owns replay. Completion is the FIFO terminal,
     // independent of that replay cache's retention.
@@ -836,7 +843,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
                                  });
       });
     if (!submit_cause || leave_submit_unavailable_events->load (std::memory_order_acquire) != 1)
-        return false;
+        return report_check_failure ();
     {
         std::lock_guard lock (authority->mutex);
         if (authority->last_expected_store_version != "source-version") {
@@ -853,7 +860,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
     if (duplicate || node->actor_transfer_coordinator->blocks_dispatch (key)
         || replayed.load () != 3 || join_completion_calls.load (std::memory_order_acquire) != 1
         || actor_joined_calls.load (std::memory_order_acquire) != 1) {
-        return false;
+        return report_check_failure ();
     }
 
     // The combined internal commit path must defer OnActorJoined into the same
@@ -892,7 +899,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         co_return;
     };
     if (!combined_admitted || !combined_admitted.value ().accepted || !combined_bound)
-        return false;
+        return report_check_failure ();
     auto combined = std::async (std::launch::async, [&] {
         return owner
           .commit_remote_actor_to_spot (combined_transfer_id, combined_actor, target->spot_id,
@@ -906,12 +913,14 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
            && std::chrono::steady_clock::now () < combined_delivery_deadline) {
         std::this_thread::yield ();
     }
+    // The writer enters inside async(), before OnActorJoined publishes the task.
+    std::optional<task_t<void>> pending_combined_push;
+    if (combined_bound_submission.wait_until (combined_delivery_deadline)
+        == std::future_status::ready)
+        pending_combined_push.emplace (combined_bound_submission.get ());
     const auto combined_waited_for_delivery =
       combined_bound_delivery_started.load (std::memory_order_acquire)
       && combined.wait_for (std::chrono::milliseconds (100)) != std::future_status::ready;
-    std::optional<task_t<void>> pending_combined_push;
-    if (combined_bound_submission.wait_for (std::chrono::seconds (0)) == std::future_status::ready)
-        pending_combined_push.emplace (combined_bound_submission.get ());
     const bool combined_push_pending =
       pending_combined_push && !pending_combined_push->await_ready ();
     combined_bound_delivery->complete (result_t<void>::success ());
@@ -931,8 +940,14 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         co_return;
     };
     if (!combined_waited_for_delivery || !combined_result || !combined_push_pending
-        || !combined_admission || !*combined_admission)
+        || !combined_admission || !*combined_admission) {
+        std::cerr << "combined Actor cutover waited=" << combined_waited_for_delivery
+                  << " submitted=" << pending_combined_push.has_value ()
+                  << " pending=" << combined_push_pending
+                  << " admitted=" << (combined_admission && *combined_admission)
+                  << " completed=" << bool (combined_result) << '\n';
         return false;
+    }
 
     // If the deadline wins while the replay owner is still queued, no Join
     // completion, location publication or completed admission may escape.
@@ -951,7 +966,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
       queued_transfer_id, queued_actor, target->spot_id, zlink::message_t{},
       actor_gateway_runtime_t{}.actor_context (queued_actor), true);
     if (!queued_admitted || !queued_admitted.value ().accepted || !queued_prepared) {
-        return false;
+        return report_check_failure ();
     }
 
     runtime::serial_execution_queue_options_t queued_options;
@@ -973,7 +988,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
             }
             queued_changed.notify_all ();
         })) {
-        return false;
+        return report_check_failure ();
     }
     // Releases the predecessor, waits for the finalize callback and drains before the locals
     // above are destroyed.
@@ -998,7 +1013,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         if (!queued_changed.wait_for (lock, std::chrono::seconds (1),
                                       [&] { return release_predecessor.has_value (); })) {
             queued_actor_queue->cancel_pending ();
-            return false;
+            return report_check_failure ();
         }
     }
     const auto completion_calls_before_cancel = join_completion_calls.load ();
@@ -1017,7 +1032,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         std::unique_lock lock (cancelled_mutex);
         if (!cancelled_changed.wait_for (lock, std::chrono::seconds (1),
                                          [&] { return cancelled.has_value (); })) {
-            return false;
+            return report_check_failure ();
         }
     }
     runtime::serial_execution_queue_t::async_completion_t finish_predecessor;
@@ -1032,7 +1047,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
              != std::make_optional (actor_move_phase_t::reconcile)
         || owner.completed_remote_actor_commit (queued_transfer_id, queued_actor, target->spot_id)
         || join_completion_calls.load () != completion_calls_before_cancel) {
-        return false;
+        return report_check_failure ();
     }
     target->spot_serial_executor->erase_actor_queue (queued_key);
     queued_actor_queue.reset ();
@@ -1054,7 +1069,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
     {
         std::unique_lock lock (probe_mutex);
         if (!probe_changed.wait_for (lock, std::chrono::seconds (1), [&] { return probe_fired; })) {
-            return false;
+            return report_check_failure ();
         }
     }
     probe_timer.close ();
@@ -1076,7 +1091,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
       lifecycle_transfer_id, lifecycle_actor, target->spot_id, zlink::message_t{},
       gateway.actor_context (lifecycle_actor), true);
     if (!lifecycle_admitted || !lifecycle_admitted.value ().accepted || !lifecycle_prepared) {
-        return false;
+        return report_check_failure ();
     }
     std::mutex lifecycle_gate;
     std::condition_variable lifecycle_gate_changed;
@@ -1097,7 +1112,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
           },
           runtime::serial_work_options_t{.lane = runtime::serial_work_lane_t::lifecycle,
                                          .holds_application_while_waiting = true})) {
-        return false;
+        return report_check_failure ();
     }
     // Releases the predecessor, waits for the finalize callback and drains before the locals
     // above are destroyed.
@@ -1122,7 +1137,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         if (!lifecycle_gate_changed.wait_for (lock, std::chrono::seconds (1), [&] {
                 return release_lifecycle_predecessor.has_value ();
             })) {
-            return false;
+            return report_check_failure ();
         }
     }
     const auto joined_calls_before_lifecycle_cancel =
@@ -1142,7 +1157,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         std::unique_lock lock (lifecycle_cancel_mutex);
         if (!lifecycle_cancel_changed.wait_for (lock, std::chrono::seconds (1),
                                                 [&] { return lifecycle_cancelled.has_value (); })) {
-            return false;
+            return report_check_failure ();
         }
     }
     runtime::serial_execution_queue_t::async_completion_t finish_lifecycle_predecessor;
@@ -1160,7 +1175,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
              != std::make_optional (actor_move_phase_t::reconcile)
         || owner.completed_remote_actor_commit (lifecycle_transfer_id, lifecycle_actor,
                                                 target->spot_id)) {
-        return false;
+        return report_check_failure ();
     }
 
     // An active OnJoined callback keeps the committed Join behind the
@@ -1216,7 +1231,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
       gateway.actor_context (active_lifecycle_actor), true);
     if (!active_lifecycle_admitted || !active_lifecycle_admitted.value ().accepted
         || !active_lifecycle_prepared) {
-        return false;
+        return report_check_failure ();
     }
     active_lifecycle_finalize_started = true;
     owner.finalize_remote_actor_to_spot_async (
@@ -1236,25 +1251,25 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         std::this_thread::yield ();
     }
     if (!active_lifecycle_entered.load (std::memory_order_acquire))
-        return false;
+        return report_check_failure ();
     {
         std::unique_lock lock (active_lifecycle_mutex);
         if (active_lifecycle_changed.wait_for (lock, std::chrono::milliseconds (80), [&] {
                 return active_lifecycle_result.has_value ();
             })) {
-            return false;
+            return report_check_failure ();
         }
     }
     if (active_lifecycle_completion_calls.load (std::memory_order_acquire) != 0
         || !node->actor_transfer_coordinator->blocks_dispatch (active_lifecycle_key))
-        return false;
+        return report_check_failure ();
     active_lifecycle->complete (result_t<void>::success ());
     {
         std::unique_lock lock (active_lifecycle_mutex);
         if (!active_lifecycle_changed.wait_for (lock, std::chrono::seconds (1), [&] {
                 return active_lifecycle_result.has_value ();
             })) {
-            return false;
+            return report_check_failure ();
         }
     }
     if (!*active_lifecycle_result
@@ -1262,7 +1277,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         || node->actor_transfer_coordinator->phase (active_lifecycle_key)
         || !owner.completed_remote_actor_commit (active_lifecycle_transfer_id,
                                                  active_lifecycle_actor, target->spot_id)) {
-        return false;
+        return report_check_failure ();
     }
 
     // Host shutdown ends the registered source waiter once with ShuttingDown.
@@ -1328,7 +1343,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
       gateway.actor_context (shutdown_lifecycle_actor), true);
     if (!shutdown_lifecycle_admitted || !shutdown_lifecycle_admitted.value ().accepted
         || !shutdown_lifecycle_prepared) {
-        return false;
+        return report_check_failure ();
     }
     auto shutdown_source_task = shutdown_lifecycle->task ();
     shutdown_lifecycle_finalize_started = true;
@@ -1350,14 +1365,14 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         std::this_thread::yield ();
     }
     if (!shutdown_lifecycle_entered.load (std::memory_order_acquire))
-        return false;
+        return report_check_failure ();
     target->serial_queue->cancel_pending ();
     {
         std::unique_lock lock (shutdown_lifecycle_mutex);
         if (!shutdown_lifecycle_changed.wait_for (lock, std::chrono::seconds (1), [&] {
                 return shutdown_lifecycle_result.has_value ();
             })) {
-            return false;
+            return report_check_failure ();
         }
     }
     if (shutdown_source_task.result_for (std::chrono::milliseconds (0))
@@ -1366,7 +1381,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         || shutdown_lifecycle->complete (result_t<void>::success ())
         || !shutdown_source_task.result_for (std::chrono::milliseconds (0))
         || shutdown_lifecycle_terminals.load () != 1) {
-        return false;
+        return report_check_failure ();
     }
     test::acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (1));
     const auto shutdown_reports = shutdown_errors->snapshot ();
@@ -1406,7 +1421,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
     std::atomic_bool failed_join_location_observed{false};
     const auto gateway_state = gateway.weak_state ().lock ();
     if (!gateway_state)
-        return false;
+        return report_check_failure ();
     const auto read_failed_registry_ref = [gateway_state] () -> std::optional<actor_ref_t> {
         return gateway_state->sync ([&] () -> std::optional<actor_ref_t> {
             const auto found = gateway_state->actors_by_id.find ("actor-c5");
@@ -1499,7 +1514,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
       failed_transfer_id, failed_actor, target->spot_id, zlink::message_t{},
       gateway.actor_context (failed_actor), true);
     if (!failed_admitted || !failed_admitted.value ().accepted || !failed_prepared) {
-        return false;
+        return report_check_failure ();
     }
     authority->on_publish = {};
     const auto published =
@@ -1509,7 +1524,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
           "actor-finalize-mesh", 1, location_owner_token_t{"target-owner", 23}, "actor-cutover-v1")
         .result ();
     if (!published || !published.value ())
-        return false;
+        return report_check_failure ();
 
     std::mutex failed_mutex;
     std::condition_variable failed_changed;
@@ -1536,7 +1551,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
         std::unique_lock lock (failed_mutex);
         if (!failed_changed.wait_for (lock, std::chrono::seconds (1),
                                       [&] { return failed_result.has_value (); })) {
-            return false;
+            return report_check_failure ();
         }
     }
     test::acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (1));
@@ -1609,7 +1624,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
           gateway.actor_context (leave_order_actor), true);
         if (!leave_order_admitted || !leave_order_admitted.value ().accepted
             || !leave_order_prepared) {
-            return false;
+            return report_check_failure ();
         }
         std::mutex leave_order_mutex;
         std::condition_variable leave_order_changed;
@@ -1650,12 +1665,12 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
             || target_joined_order.load (std::memory_order_acquire) != 1
             || source_leave_submit_order.load (std::memory_order_acquire) != 2
             || target_accepted_order.load (std::memory_order_acquire) != 0) {
-            return false;
+            return report_check_failure ();
         }
         {
             std::lock_guard lock (leave_order_mutex);
             if (leave_order_result)
-                return false;
+                return report_check_failure ();
         }
         if (!observe_deadline)
             leave_submit_terminal.complete (
@@ -1693,7 +1708,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
           zlink::message_t::from (std::string ("prepare")), 91, 93, 101, 1, 29, true, 1, 1)
         .result ();
     if (!held_admitted || !held_admitted.value ().accepted)
-        return false;
+        return report_check_failure ();
     std::mutex held_gate;
     std::condition_variable held_changed;
     bool application_progressed = false;
@@ -1723,7 +1738,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
     if (!progressed_before_cancel || !application_progressed || !later_lifecycle_ran.load ()
         || target->serial_queue->pending_count (runtime::serial_work_lane_t::lifecycle)
              != lifecycle_before)
-        return false;
+        return report_check_failure ();
 
     target->serial_queue->close ();
     target->serial_queue->drain ();

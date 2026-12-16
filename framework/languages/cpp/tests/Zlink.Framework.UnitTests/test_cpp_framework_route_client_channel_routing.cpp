@@ -845,6 +845,52 @@ TEST (CppFrameworkRouteClientChannelRouting, SpotSenderLookupDoesNotEnterStateLa
               << " target_admission_turns=" << target_admissions << '\n';
 }
 
+TEST (CppFrameworkRouteClientChannelRouting, ChannelTransportLookupDoesNotEnterStateLane)
+{
+    using namespace zlink::framework;
+    using namespace std::chrono_literals;
+    serializer_registry_t serializers;
+    add_int_serializer<route_event_t> (serializers, "application/x-route-event");
+    add_int_serializer<route_request_t> (serializers, "application/x-route-request");
+    add_int_serializer<route_reply_t> (serializers, "application/x-route-reply");
+    auto builder = test::runtime_failure_builder ();
+    auto channel = detail::channel_runtime_t::from (builder.message_bus ());
+    channel.bind_serializers (serializers);
+    unsigned send_lane_copies = 0, request_lane_copies = 0, sends = 0, requests = 0;
+    channel.bind_client_server_transport (
+      "lookup-channel",
+      [observer = spot_lookup_copy_observer_t (send_lane_copies),
+       &sends] (std::string, std::string, zlink::message_t,
+                std::map<std::string, std::string>) -> task_t<void> {
+          ++sends;
+          co_return;
+      },
+      [observer = spot_lookup_copy_observer_t (request_lane_copies),
+       &requests] (std::string, std::string, zlink::message_t, std::chrono::milliseconds,
+                   std::map<std::string, std::string>) -> request_task_t<zlink::message_t> {
+          ++requests;
+          co_await detail::request_admitted_t{};
+          co_return zlink::message_t::from (std::string ("2"));
+      });
+    auto client = builder.route_client (serializers);
+    send_lane_copies = request_lane_copies = 0;
+    constexpr unsigned submits = 1000;
+    for (unsigned i = 0; i < submits; ++i) {
+        ASSERT_TRUE (
+          client.send_to_channel ("lookup-channel", route_event_t{7}).async ().result ());
+        ASSERT_TRUE (client.request_to_channel ("lookup-channel", route_request_t{1})
+                       .timeout (1s)
+                       .async<route_reply_t> ()
+                       .result ());
+    }
+    EXPECT_EQ (sends, submits);
+    EXPECT_EQ (requests, submits);
+    // Concurrent submits share no lock between calls (server spec 01-submit-and-completion §2):
+    // the transport is read from the published index, not copied out on the state lane.
+    EXPECT_EQ (send_lane_copies, 0u);
+    EXPECT_EQ (request_lane_copies, 0u);
+}
+
 TEST (CppFrameworkRouteClientChannelRouting, PendingSpotSendRetainsTransportThroughRebindAndClose)
 {
     using namespace zlink::framework;

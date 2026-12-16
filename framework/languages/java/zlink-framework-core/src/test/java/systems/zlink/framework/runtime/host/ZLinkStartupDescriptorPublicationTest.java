@@ -61,6 +61,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 /**
  * Location runtime §5 and §10: a host stays Preparing until its descriptor publication is
@@ -680,6 +684,43 @@ final class ZLinkStartupDescriptorPublicationTest {
         }
     }
 
+    /**
+     * Issue #401: the MeshNode §3.3 release wait of a fixed RID first start is the designed
+     * Preparing state and logs INFO only; a publication the Store does not confirm after the wait
+     * is one WARNING.
+     */
+    @Test
+    void fixedRidReleaseWaitLogsInfoAndOnlyAnUnconfirmedPublicationAfterItWarns() throws Exception {
+        Duration margin = Duration.ofMillis(10);
+        var monotonicNanos = new AtomicLong();
+        var store = new FixedRidWaitStore(new ZLinkInMemoryProviderLocationStore());
+        var repository = new ZLinkProviderLocationRepository(store, monotonicNanos::get, margin);
+        var options = options(store, "fixed-rid-log-level", Duration.ofSeconds(2));
+        options.configureLocations().setOwnerLeaseFencingMargin(margin);
+        options.configureLocations().setPollingInterval(Duration.ofHours(1));
+
+        try (var log = StartupPublicationLog.capture();
+                var runtime =
+                        start(options, ZLinkRegisteredLocationStores.fromUnified(repository))) {
+            ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
+                    .toCompletableFuture()
+                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
+            monotonicNanos.set(margin.multipliedBy(3).toNanos() - 1);
+            assertTrue(renew(runtime));
+            assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
+            assertEquals(0, log.count(Level.WARNING), log.toString());
+            assertEquals(2, log.count(Level.INFO), log.toString());
+
+            store.failDescriptorWrites.set(true);
+            monotonicNanos.incrementAndGet();
+            assertTrue(renew(runtime));
+            assertEquals(ZLinkFrameworkRuntimeState.PREPARING, runtime.state());
+            assertEquals(1, log.count(Level.WARNING), log.toString());
+            assertEquals(2, log.count(Level.INFO), log.toString());
+        }
+    }
+
     @RepeatedTest(100)
     void automaticRidHostPublishesImmediatelyWhenDescriptorIsMissing() throws Exception {
         Duration margin = Duration.ofMillis(10);
@@ -1027,6 +1068,7 @@ final class ZLinkStartupDescriptorPublicationTest {
         private final AtomicInteger descriptorWrites = new AtomicInteger();
         private final AtomicInteger descriptorDeletes = new AtomicInteger();
         private final AtomicInteger appliedDescriptorDeletes = new AtomicInteger();
+        private final AtomicBoolean failDescriptorWrites = new AtomicBoolean();
 
         FixedRidWaitStore(ZLinkInMemoryProviderLocationStore inner) {
             this.inner = inner;
@@ -1055,8 +1097,12 @@ final class ZLinkStartupDescriptorPublicationTest {
                             mutation ->
                                     mutation instanceof ZLinkStorePut put
                                             && new String(put.bytes(), StandardCharsets.UTF_8)
-                                                    .contains("\"meshName\":\"game\"")))
+                                                    .contains("\"meshName\":\"game\""))) {
                 descriptorWrites.incrementAndGet();
+                if (failDescriptorWrites.get())
+                    return CompletableFuture.failedFuture(
+                            new IllegalStateException("location store transport unavailable"));
+            }
             return inner.write(request, cancellation)
                     .thenApply(
                             result -> {
@@ -1070,6 +1116,44 @@ final class ZLinkStartupDescriptorPublicationTest {
         public CompletionStage<ZLinkStoreScanResult> scan(
                 ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
             return inner.scan(request, cancellation);
+        }
+    }
+
+    /** Startup descriptor publication records of the runtime logger, by level. */
+    private static final class StartupPublicationLog extends Handler implements AutoCloseable {
+        private final Logger logger = Logger.getLogger(ZLinkFrameworkRuntime.class.getName());
+        private final List<LogRecord> records = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        static StartupPublicationLog capture() {
+            var log = new StartupPublicationLog();
+            log.logger.addHandler(log);
+            return log;
+        }
+
+        long count(Level level) {
+            return records.stream().filter(record -> record.getLevel().equals(level)).count();
+        }
+
+        @Override
+        public void publish(LogRecord record) {
+            if (record.getMessage().startsWith("Startup descriptor publication"))
+                records.add(record);
+        }
+
+        @Override
+        public void flush() {}
+
+        @Override
+        public void close() {
+            logger.removeHandler(this);
+        }
+
+        @Override
+        public String toString() {
+            return records.stream()
+                    .map(record -> record.getLevel() + " " + record.getMessage())
+                    .toList()
+                    .toString();
         }
     }
 

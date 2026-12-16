@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 
-"""Async request submit runs as one native call, like start_send (#5748)."""
+"""Async request submit runs as one native call, like submit_send (#5748)."""
 
 import asyncio
 import os

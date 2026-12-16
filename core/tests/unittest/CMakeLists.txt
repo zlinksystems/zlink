@@ -69,6 +69,7 @@ set(unittests
     unittest_connect_io_thread_choice
     unittest_socket_runtime
     unittest_close_pin_admission
+    unittest_refused_submit_single_turn
     unittest_recv_monitor_close_admission
     unittest_typed_option
     unittest_public_contract_headers
@@ -215,6 +216,8 @@ foreach(test ${unittests})
   if(test STREQUAL "unittest_request_writable_registration")
     set_property(TARGET ${test} APPEND_STRING PROPERTY LINK_FLAGS
       " -Wl,--wrap=_ZNK5zlink6pipe_t33request_correlation_release_epochEv")
+    set_property(TARGET ${test} APPEND_STRING PROPERTY LINK_FLAGS
+      " -Wl,--wrap=_ZN5zlink17socket_completion24publish_writable_waitersEPNS0_13queue_state_tEPK18zlink_routing_id_t28zlink_send_complete_result_tibm")
   endif()
   set_property(TARGET ${test} PROPERTY INTERPROCEDURAL_OPTIMIZATION OFF)
 

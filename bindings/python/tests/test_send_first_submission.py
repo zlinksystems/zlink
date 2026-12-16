@@ -501,3 +501,162 @@ def test_ok_with_nonzero_completion_token_is_protocol_error(send_owner, monkeypa
         )
 
     asyncio.run(exercise())
+
+
+# The cases below run the first SEND end to end on both owners: the native
+# submit_send the extension installs (hotpath.h owner_submit_send) and the
+# Python body. Their snapshot, shutdown and rejection outcomes must match.
+
+
+def test_native_owner_installs_the_send_start(completion_runtime):  # noqa: F811
+    owner_type = completion_runtime.CompletionOwner
+    installed = [
+        hasattr(getattr(owner_type, name), "__code__")
+        for name in ("submit_send", "_begin_send", "_submit_initial_send")
+    ]
+    native = completion_runtime._native_extension is not None
+    assert installed == [not native] * 3
+
+
+def _bytes_like_payloads():
+    """name -> (payload, caller bytearrays behind it, parts the peer receives)."""
+    frozen, strided, wide = bytearray(b"frozen"), bytearray(b"fXrXoXzXeXn"), bytearray(b"frozen")
+    body, tail, head = bytearray(b"body"), bytearray(b"tail"), bytearray(b"head")
+    return {
+        "bytes": (b"frozen", [], [b"frozen"]),
+        "bytearray": (frozen, [frozen], [b"frozen"]),
+        "memoryview": (memoryview(frozen), [frozen], [b"frozen"]),
+        "strided-memoryview": (memoryview(strided)[::2], [strided], [b"frozen"]),
+        "wide-memoryview": (memoryview(wide).cast("H"), [wide], [b"frozen"]),
+        "list": ([b"head", body, memoryview(tail)], [body, tail], [b"head", b"body", b"tail"]),
+        "tuple": ((head, b"tail"), [head], [b"head", b"tail"]),
+    }
+
+
+@pytest.mark.parametrize("kind", list(_bytes_like_payloads()))
+def test_success_sends_the_snapshot_and_leaves_the_caller_buffer(send_owner, pair, kind):
+    _, owner, _ = send_owner
+    sender, receiver, received = pair
+    owner._socket = sender
+    payload, buffers, expected = _bytes_like_payloads()[kind]
+
+    async def exercise():
+        result, admission = owner.submit_send(None, payload)
+        assert result is zlink.SubmitResult.OK
+        assert admission.done()
+        assert not owner._early_writable
+        assert not owner._entries
+        for buffer in buffers:
+            buffer[:] = b"X" * len(buffer)
+        assert receiver.recv_into(received)
+        assert received.to_bytes_list() == expected
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("kind", ("bytearray", "memoryview", "list"))
+def test_backpressured_retry_sends_the_snapshot_not_the_later_buffer(
+    send_owner, monkeypatch, pair, kind
+):
+    _, owner, public_owner = send_owner
+    records = deque()
+    sender, receiver, received = pair
+    owner._socket = sender
+    _install_drain(monkeypatch, records)
+    source = bytearray(b"before")
+    payload = {"bytearray": source, "memoryview": memoryview(source),
+               "list": [b"head", source]}[kind]
+    expected = [b"before"] if kind != "list" else [b"head", b"before"]
+    contexts = []
+
+    def submit_initial(_target, parts, _flags, context):
+        contexts.append(context)
+        # Core was handed the snapshot, never the caller's buffer.
+        snapshot = parts if isinstance(parts, list) else [parts]
+        assert all(type(part) is bytes for part in snapshot)
+        assert snapshot == expected
+        return *BACKPRESSURED, 71
+
+    async def exercise():
+        monkeypatch.setattr(owner, "_submit_initial_send", submit_initial)
+        result, admission = owner.submit_send(None, payload)
+        assert result is zlink.SubmitResult.BACKPRESSURED
+        source[:] = b"after!"
+        records.append(_writable(71, contexts[0]))
+        assert owner.drain(public_owner).total_count == 1
+        assert admission.result() is None
+        assert receiver.recv_into(received, flags=zlink.RecvFlags.DONT_WAIT)
+        assert received.to_bytes_list() == expected
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("result", ("not-connected", "protocol"))
+def test_rejected_send_keeps_the_caller_payload(send_owner, monkeypatch, result):
+    _, owner, _ = send_owner
+    source = bytearray(b"caller buffer")
+    rejected = {
+        "not-connected": (int(zlink.SubmitResult.NOT_CONNECTED), errno.ENOTCONN, 0),
+        # OK with a completion token is a Core protocol error.
+        "protocol": (*OK, 71),
+    }[result]
+
+    def submit_initial(_target, _parts, _flags, _context):
+        return rejected
+
+    async def exercise():
+        monkeypatch.setattr(owner, "_submit_initial_send", submit_initial)
+        with zlink.Message.from_(b"caller message") as message:
+            with pytest.raises(zlink.SubmitError) as raised:
+                owner.submit_send(None, [source, message])
+            assert raised.value.result is (
+                zlink.SubmitResult.NOT_CONNECTED if result == "not-connected"
+                else zlink.SubmitResult.INTERNAL_ERROR
+            )
+            # Core accepted the protocol-error SEND, so it took the Message.
+            assert message.to_bytes() == (
+                b"caller message" if result == "not-connected" else b""
+            )
+            with pytest.raises(zlink.SubmitError):
+                owner.submit_send(None, source)
+        assert source == bytearray(b"caller buffer")
+        source.extend(b"!")  # no buffer export outlives the rejection
+        assert not owner._early_writable
+        assert not owner._entries
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("payload_kind", ("bytes", "message"))
+def test_shutdown_after_snapshot_rejects_before_core(send_owner, monkeypatch, payload_kind):
+    _, owner, _ = send_owner
+    shutdown_errno = getattr(errno, "ESHUTDOWN", errno.ECANCELED)
+    begin_send = owner._begin_send
+    submitted = []
+
+    def shutdown_then_begin():
+        owner.shutdown()
+        return begin_send()
+
+    def submit_initial(*args):
+        submitted.append(args)
+        return *OK, 0
+
+    async def exercise():
+        monkeypatch.setattr(owner, "_begin_send", shutdown_then_begin)
+        monkeypatch.setattr(owner, "_submit_initial_send", submit_initial)
+        with zlink.Message.from_(b"caller message") as message:
+            initial_refs = message.ref_count()
+            payload = [bytearray(b"caller buffer"), message if payload_kind == "message" else b"x"]
+            with pytest.raises(zlink.SubmitError) as raised:
+                owner.submit_send(None, payload)
+            assert (raised.value.result, raised.value.internal_errno) == (
+                zlink.SubmitResult.INVALID_STATE, shutdown_errno,
+            )
+            assert message.to_bytes() == b"caller message"
+            assert message.ref_count() == initial_refs
+        assert payload[0] == bytearray(b"caller buffer")
+        assert not submitted
+        assert not owner._early_writable
+
+    asyncio.run(exercise())

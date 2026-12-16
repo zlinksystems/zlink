@@ -330,10 +330,11 @@ public final class ZLinkObjectServerDescriptorPublisher {
                                                         == ZLinkFrameworkErrorKind.UNAVAILABLE)) {
                                     return CompletableFuture.failedFuture(failure);
                                 }
-                                // A Store failure gives the caller the cause of an unconfirmed
-                                // write.
+                                // The most telling cause wins: a Store failure over a timeout, and
+                                // either over a release wait, so one MeshNode still in its release
+                                // wait does not hide another one's real failure.
                                 if (unavailable == null
-                                        || unavailable instanceof TimeoutException) {
+                                        || causeRank(failure) > causeRank(unavailable)) {
                                     unavailable = failure;
                                 }
                             }
@@ -345,6 +346,13 @@ public final class ZLinkObjectServerDescriptorPublisher {
                                                     : new UnconfirmedPublicationException(
                                                             unavailable));
                         });
+    }
+
+    private static int causeRank(Throwable failure) {
+        if (failure instanceof ZLinkReleaseWaitPendingException
+                || failure instanceof UnconfirmedPublicationException unconfirmed
+                        && unconfirmed.releaseWaitPending()) return 0;
+        return failure instanceof TimeoutException ? 1 : 2;
     }
 
     private static CompletionStage<Void> all(List<? extends CompletionStage<?>> stages) {
@@ -367,6 +375,14 @@ public final class ZLinkObjectServerDescriptorPublisher {
             implements ZLinkLocationStoreFailure {
         UnconfirmedPublicationException(Throwable cause) {
             super("MeshNode descriptor publication is not confirmed: " + cause.getMessage(), cause);
+        }
+
+        /**
+         * MeshNode §3.3: every unconfirmed write is a fixed RID claim still inside its normal
+         * release wait, so the host is Preparing as designed rather than because the Store failed.
+         */
+        public boolean releaseWaitPending() {
+            return getCause() instanceof ZLinkReleaseWaitPendingException;
         }
     }
 }

@@ -1452,6 +1452,78 @@ test('a Fixed RID host stays Preparing while its previous owner release delay is
   }
 });
 
+// Issue #401: the MeshNode §3.3 release wait of a Fixed RID first start is the
+// designed Preparing state, not a runtime task failure; a publication the Store
+// does not confirm after the wait is reported once.
+test('a Fixed RID release wait is not a startup task failure until publication is unconfirmed after it', async t => {
+  let monotonicMs = 0;
+  t.mock.method(performance, 'now', () => monotonicMs);
+  const inner = new framework.ZLinkInMemoryProviderLocationStore();
+  let failMeshNodeWrites = false;
+  const provider = {
+    read: inner.read.bind(inner),
+    scan: inner.scan.bind(inner),
+    write(request, signal) {
+      if (
+        failMeshNodeWrites &&
+        request.mutations.some(mutation => mutation.key.value.startsWith('mesh-node\0'))
+      ) {
+        return Promise.reject(new Error('location store transport unavailable'));
+      }
+      return inner.write(request, signal);
+    }
+  };
+  const runtime = new framework.ZLinkFrameworkRuntimeHost({
+    registration: framework.createFrameworkRegistration({
+      locations: {
+        storeInstance: provider,
+        options: {
+          ownerLeaseRenewIntervalMs: 20_000,
+          ownerLeaseTtlMs: 60_000,
+          ownerLeaseFencingMarginMs: 5,
+          ownerLeaseRenewTimeoutMs: 3_000,
+          pollingIntervalMs: 60_000
+        }
+      },
+      spotNodes: {
+        play: { router: { bind: 'tcp://local-play', routingId: 'fixed-wait-node' } }
+      }
+    })
+  }, {
+    backendAdapterFactory: fakeBackendAdapterFactory([], rid('fixed-wait-node'))
+  });
+  // Startup reports before the host exposes its sink, so observe every sink.
+  const reports = [];
+  const report = ZLinkRuntimeTaskErrorSink.prototype.reportRuntimeTaskException;
+  t.mock.method(
+    ZLinkRuntimeTaskErrorSink.prototype,
+    'reportRuntimeTaskException',
+    function (taskName, error) {
+      if (taskName === 'startup descriptor publication') reports.push(error);
+      return report.call(this, taskName, error);
+    }
+  );
+  try {
+    await runtime.start();
+    assert.equal(runtime.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
+    monotonicMs = 14;
+    assert.equal(await runtime.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
+    assert.equal(runtime.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
+    assert.deepEqual(reports, []);
+
+    failMeshNodeWrites = true;
+    monotonicMs = 15;
+    assert.equal(await runtime.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
+    for (let attempt = 0; attempt < 200 && reports.length === 0; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.equal(runtime.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
+    assert.equal(reports.length, 1);
+  } finally {
+    await runtime.stop();
+  }
+});
+
 test('a Serving Fixed RID host republishes its descriptor after its own lease generation changes', async t => {
   let storeNow = Date.UTC(2026, 6, 3, 0, 0, 0);
   const clock = fixedRidHostClock(t);

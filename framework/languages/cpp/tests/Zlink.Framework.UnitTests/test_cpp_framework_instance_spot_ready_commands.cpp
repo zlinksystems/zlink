@@ -165,7 +165,8 @@ void InstanceSpotHostRelocation::check_ready_command_during_restore (bool commit
             call.metadata ("relay", "request");
         return call.instance_spot (stable_type).timeout (wait_budget).async<reply_t> ();
     };
-    ASSERT_TRUE (send (1));
+    const auto first = send (1);
+    ASSERT_TRUE (first) << (first.error () ? first.error ()->what () : "");
     const auto seed = read ().result ();
     ASSERT_TRUE (seed) << (seed.error () ? seed.error ()->what () : "");
     ASSERT_EQ (seed.value ().value, 1);

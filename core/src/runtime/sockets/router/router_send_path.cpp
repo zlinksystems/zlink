@@ -566,11 +566,11 @@ bool zlink::router_t::xhas_out ()
     return has_writable_weighted_out_pipes ();
 }
 
-bool zlink::router_t::xsend_writable_target_ready (
+uint64_t zlink::router_t::xsend_writable_target_room (
   const zlink_routing_id_t *target_rid_or_null_)
 {
     if (!valid_routing_id (target_rid_or_null_))
-        return false;
+        return 0;
 
     const blob_t routing_id (
       const_cast<unsigned char *> (target_rid_or_null_->data),
@@ -578,19 +578,18 @@ bool zlink::router_t::xsend_writable_target_ready (
     const out_pipe_t *const out_pipe = lookup_out_pipe (routing_id);
     if (!out_pipe || !out_pipe->pipe || !out_pipe->active
         || out_pipe->weight == 0 || !out_pipe->pipe->is_lifecycle_active ())
-        return false;
+        return 0;
 
     const uint64_t pair_id = out_pipe->pipe->get_transport_pair_id ();
     if (pair_id != 0
         && (out_pipe->pipe->get_transport_pair_generation () == 0
             || !transport_pair_application_ready (out_pipe->pipe)))
-        return false;
+        return 0;
     if (pair_id == 0
         && out_pipe->pipe->get_transport_connection_id () == 0)
-        return false;
+        return 0;
 
-    return out_pipe->pipe->check_write_admission ()
-           == pipe_message_admission_ready;
+    return out_pipe->pipe->check_write_room ();
 }
 
 bool zlink::router_t::xsend_writable_target_known (

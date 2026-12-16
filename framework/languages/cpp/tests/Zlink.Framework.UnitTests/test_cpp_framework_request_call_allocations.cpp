@@ -532,32 +532,6 @@ allocation_sample_t node_receiver_allocations (fw::serializer_registry_t &regist
     });
 }
 
-allocation_sample_t channel_selection_allocations (
-  const fw::detail::channel_runtime_state_t::mesh_channel_request_t &requester)
-{
-    fw::runtime::offload_executor_t executor (1, "request-allocation-reference");
-    fw::runtime::state_lane_t lane (executor);
-    const std::string channel_name = "c";
-    const std::map<std::string, fw::detail::channel_runtime_state_t::client_server_request_t>
-      client_server_transports;
-    const std::map<std::string, fw::detail::channel_runtime_state_t::mesh_channel_request_t>
-      route_mesh_transports{{channel_name, requester}};
-    return sample_allocations ([&] {
-        (void) lane
-          .run_checked ([&] () -> std::optional<channel_transport_t> {
-              const auto client_server_transport = client_server_transports.find (channel_name);
-              if (client_server_transport != client_server_transports.end ())
-                  return channel_transport_t (std::in_place_index<0>,
-                                              client_server_transport->second);
-              const auto route_mesh_transport = route_mesh_transports.find (channel_name);
-              if (route_mesh_transport != route_mesh_transports.end ())
-                  return channel_transport_t (std::in_place_index<1>, route_mesh_transport->second);
-              return std::nullopt;
-          })
-          .get ();
-    });
-}
-
 parts_t reply_parts (int value)
 {
     fw::runtime::messaging::client_call_codec_t codec;
@@ -818,16 +792,13 @@ TEST (RequestCallAllocations, ChannelRequestAddsOneReplyPerReplyTypeAboveTheTran
     auto client = builder.route_client (serializers);
     (void) encode_allocations (serializers, "c");
     const auto encode = encode_allocations (serializers, "c");
-    const auto selection = channel_selection_allocations (requester);
     const auto internal_projection =
       channel_projection_allocations (channel_transport_t (std::in_place_index<1>, requester));
     const auto public_projection = public_projection_allocations (serializers);
     print_allocation_sizes ("channel encode reference", encode);
-    print_allocation_sizes ("channel selection reference", selection);
     print_allocation_sizes ("channel internal projection reference", internal_projection);
     print_allocation_sizes ("channel public projection reference", public_projection);
     SCOPED_TRACE ("channel encode reference\n" + encode.diagnostics);
-    SCOPED_TRACE ("channel selection reference\n" + selection.diagnostics);
     SCOPED_TRACE ("channel internal projection reference\n" + internal_projection.diagnostics);
     SCOPED_TRACE ("channel public projection reference\n" + public_projection.diagnostics);
     prepared.emplace (physical.task (), admitted);
@@ -836,8 +807,9 @@ TEST (RequestCallAllocations, ChannelRequestAddsOneReplyPerReplyTypeAboveTheTran
     const auto actual = sample_allocations ([&] { pending.emplace (call.async<payload_t> ()); });
     print_allocation_sizes ("channel request above transport", actual);
     SCOPED_TRACE ("channel request above transport\n" + actual.diagnostics);
-    EXPECT_EQ (actual.total, encode.total + selection.total + internal_projection.total
-                               + public_projection.total);
+    // Channel selection reads the published transport snapshot without a state-lane turn, so it
+    // adds no allocation: the request owns only its encoded envelope and the two projections.
+    EXPECT_EQ (actual.total, encode.total + internal_projection.total + public_projection.total);
 
     ASSERT_TRUE (pending.has_value ());
     EXPECT_EQ (fw::detail::request_task_access_t::admission_source (*pending), admitted);
