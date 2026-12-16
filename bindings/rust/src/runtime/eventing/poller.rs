@@ -89,15 +89,18 @@ impl PollerStorage {
         };
         let owner = self as *const Self as usize;
         let key = handle as usize;
-        if events & POLLCOMPLETION != 0 {
+        let previous = if events & POLLCOMPLETION != 0 {
             completion.acquire_public_with(owner, apply)?;
-            Arc::make_mut(&mut self.sockets.borrow_mut()).insert(key, completion);
+            Arc::make_mut(&mut self.sockets.borrow_mut()).insert(key, completion)
         } else if self.sockets.borrow().contains_key(&key) {
             completion.release_public_with(owner, apply)?;
-            Arc::make_mut(&mut self.sockets.borrow_mut()).remove(&key);
+            Arc::make_mut(&mut self.sockets.borrow_mut()).remove(&key)
         } else {
             apply()?;
-        }
+            None
+        };
+        // Release the RefCell borrow before dropping the previous owner.
+        drop(previous);
         Ok(())
     }
 
