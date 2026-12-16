@@ -269,7 +269,7 @@ def run_one_way(pattern, args, submit, recv_into, storage, recv_options, *, send
                 raise RuntimeError("invalid one-way ROUTER receive metadata")
             if topic is not None and (storage.routing_id is not None or storage.topic != topic):
                 raise RuntimeError("invalid PUBSUB receive metadata")
-            if phase:
-                record_sample(measurement, storage.parts, part_count, now_ns(), deadline_ns)
+            if phase and (completed_ns := now_ns()) < deadline_ns:
+                record_sample(measurement, storage.parts, part_count, completed_ns, deadline_ns)
 
     measurement.run(pattern, batch)
