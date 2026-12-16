@@ -32,6 +32,7 @@ final class PerfSingleBatch {
     private final byte[] payloadBuffer;
     private final long finishTimeoutNanos;
     private byte phase;
+    private long start;
     private long deadline;
     private long sequence;
 
@@ -119,7 +120,8 @@ final class PerfSingleBatch {
 
     private void runPhase(Consumer<PerfSingleBatch> batch, int nextPhase, long nanos) {
         phase = (byte) nextPhase;
-        deadline = PerfUtil.nowNs() + nanos;
+        start = PerfUtil.nowNs();
+        deadline = start + nanos;
         while (PerfUtil.nowNs() < deadline) {
             batch.accept(this);
         }
@@ -135,7 +137,7 @@ final class PerfSingleBatch {
             return;
         }
         PerfUtil.recordActiveLatency(metrics, PerfUtil.measurementPayload(parts),
-            config.size(), false, receivedAt);
+            config.size(), start, receivedAt);
     }
 
     @FunctionalInterface

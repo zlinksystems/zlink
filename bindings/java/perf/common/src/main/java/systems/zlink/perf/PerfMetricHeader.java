@@ -64,27 +64,18 @@ final class PerfMetricHeader {
         return new PerfUtil.Header((byte) phase, latencyNanos, sentTsNs);
     }
 
-    static boolean recordActiveLatency(PerfUtil.Metrics metrics,
-                                       Message message,
-                                       int expectedSize,
-                                       boolean halfRoundTrip) {
-        return recordActiveLatency(metrics, message, expectedSize,
-            halfRoundTrip, PerfUtil.nowNs());
-    }
-
-    static boolean recordActiveLatency(PerfUtil.Metrics metrics,
-                                       Message message,
-                                       int expectedSize,
-                                       boolean halfRoundTrip,
-                                       long receivedNanoTime) {
+    static boolean recordActiveLatency(PerfUtil.Metrics metrics, Message message,
+                                       int expectedSize, long start, long receivedAt) {
         if (!hasValidHeader(message, expectedSize)
             || (message.readByte(PHASE_OFFSET) & 0xFF)
             != PerfUtil.PHASE_ACTIVE) {
             return false;
         }
-        long sentTsNs = message.readLongLe(SENT_TIMESTAMP_OFFSET);
-        long latencyNanos = Math.max(0L, receivedNanoTime - sentTsNs);
-        metrics.recordNanos(halfRoundTrip ? latencyNanos / 2L : latencyNanos);
+        long sentAt = message.readLongLe(SENT_TIMESTAMP_OFFSET);
+        if (sentAt <= 0 || sentAt < start || sentAt > receivedAt) {
+            return false;
+        }
+        metrics.recordNanos(receivedAt - sentAt);
         return true;
     }
 
