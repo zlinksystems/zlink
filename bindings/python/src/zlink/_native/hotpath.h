@@ -13,7 +13,8 @@
     X (_data_view_cache)                                                                           \
     X (_captured_context)                                                                          \
     X (_captured_completion_id)                                                                    \
-    X (_stop_entry)                                                                                \
+    X (_claim_attempt)                                                                             \
+    X (_release_contended)                                                                         \
     X (_early_records)                                                                             \
     X (_finish_early)                                                                              \
     X (waiting_native)                                                                             \
@@ -1306,6 +1307,18 @@ static int claim_writer (PyObject *entry, int phase)
            && phase_cas (&((atomic_word_t *) entry)->phase, 0, phase);
 }
 
+static int claim_attempt (PyObject *entry)
+{
+    if (claim_writer (entry, ENTRY_SUBMIT))
+        return 1;
+    PyObject *claimed = PyObject_CallMethodNoArgs (entry, hp__claim_attempt);
+    if (!claimed)
+        return -1;
+    int result = PyObject_IsTrue (claimed);
+    Py_DECREF (claimed);
+    return result;
+}
+
 static int release_writer (PyObject *owner, PyObject *entry, int phase)
 {
     int rc = 0;
@@ -1322,7 +1335,7 @@ static int release_writer (PyObject *owner, PyObject *entry, int phase)
         return rc;
     PyObject *type, *value, *tb;
     PyErr_Fetch (&type, &value, &tb);
-    PyObject *result = PyObject_CallMethodOneArg (owner, hp__stop_entry, entry);
+    PyObject *result = PyObject_CallMethodOneArg (owner, hp__release_contended, entry);
     Py_XDECREF (result);
     if (type)
         PyErr_Restore (type, value, tb);
@@ -1664,11 +1677,6 @@ static PyObject *entry_publish_request (PyObject *entry, PyObject *id)
     return entry_publish (entry, id);
 }
 
-static PyObject *entry_fail_submit (PyObject *entry, PyObject *Py_UNUSED (unused))
-{
-    return request_entry_transition (entry, REQUEST_SUBMIT_FAILED, NULL, NULL);
-}
-
 static PyObject *entry_submit_failed (PyObject *entry, PyObject *error)
 {
     return request_entry_transition (entry, REQUEST_SUBMIT_FAILED, error, NULL);
@@ -1699,7 +1707,6 @@ static PyMethodDef entry_release_def = {"_release_payload", entry_release_payloa
 static PyMethodDef entry_publish_def = {"publish", entry_publish, METH_O, NULL};
 static PyMethodDef entry_publish_request_def = {"publish_request", entry_publish_request, METH_O, NULL};
 static PyMethodDef request_publish_def = {"publish_request", request_entry_publish, METH_O, NULL};
-static PyMethodDef entry_fail_submit_def = {"fail_submit", entry_fail_submit, METH_NOARGS, NULL};
 static PyMethodDef entry_submit_failed_def = {"_submit_failed", entry_submit_failed, METH_O, NULL};
 static PyMethodDef entry_fail_def = {"fail", entry_fail, METH_O, NULL};
 static PyMethodDef entry_abandon_def = {"abandon", entry_abandon, METH_NOARGS, NULL};
@@ -1898,7 +1905,6 @@ static PyObject *py_install_entry_methods (PyObject *self, PyObject *args)
     if (install_entry_method (base, &entry_init_def) < 0
         || install_entry_method (base, &entry_publish_def) < 0
         || install_entry_method (base, &entry_publish_request_def) < 0
-        || install_entry_method (base, &entry_fail_submit_def) < 0
         || install_entry_method (base, &entry_submit_failed_def) < 0
         || install_entry_method (base, &entry_fail_def) < 0
         || install_entry_method (base, &entry_abandon_def) < 0
@@ -2845,7 +2851,7 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
         claimed = entry != Py_None && claim_writer (entry, ENTRY_RECORD);
         if (claimed && !(id = PyLong_FromUnsignedLongLong (record.completion_id)))
             goto done;
-        if (!claimed && (entry != Py_None || record.kind == ZLINK_COMPLETION_WRITABLE)) {
+        if (!claimed) {
             if (!completion && !(completion = completion_object_from_record (module, &record)))
                 goto done;
             live = 0;
@@ -2854,12 +2860,6 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
             if (!processed)
                 goto done;
             Py_DECREF (processed);
-        } else if (entry == Py_None) {
-            live = 0;
-            PyObject *closed = drain_close (direct, close, pointer, &record);
-            if (!closed)
-                goto done;
-            Py_DECREF (closed);
         } else if (entry_truth (entry, hp_settled) && entry_truth (entry, hp_waiting_native)) {
             live = 0;
             PyObject *closed = drain_close (direct, close, pointer, &record);
@@ -2997,8 +2997,9 @@ static int owner_stopped (PyObject *owner, PyObject *entry)
 
 static PyObject *owner_attempt_send (PyObject *owner, PyObject *entry)
 {
-    if (!claim_writer (entry, ENTRY_SUBMIT))
-        Py_RETURN_NONE;
+    int claimed = claim_attempt (entry);
+    if (claimed <= 0)
+        return claimed == 0 ? Py_NewRef (Py_None) : NULL;
     PyObject *parts = NULL, *submitted = NULL, *outcome = NULL, *result = NULL;
     PyObject *target = NULL;
     int abandoned = 0;
@@ -3192,8 +3193,9 @@ static PyMethodDef owner_finish_request_def = {"_finish_request_submit", owner_f
 /* One REQUEST admission attempt; mirrors the Python `_attempt_request` step for step. */
 static PyObject *owner_attempt_request (PyObject *owner, PyObject *entry)
 {
-    if (!claim_writer (entry, ENTRY_SUBMIT))
-        Py_RETURN_NONE;
+    int claimed = claim_attempt (entry);
+    if (claimed <= 0)
+        return claimed == 0 ? Py_NewRef (Py_None) : NULL;
     PyObject *parts = NULL, *submitted = NULL, *outcome = NULL, *result = NULL;
     PyObject *target = NULL, *timeout = NULL;
     int abandoned = 0;
@@ -4809,9 +4811,8 @@ static PyObject *request_entry_transition (PyObject *entry, request_entry_event_
     int cancel = 0, deliver = 0, accepted = 0, submit_close = 0;
     int published, captured, settled, matches = 0, context_matches = 0;
 
-    if (event == REQUEST_CLOSE || event == REQUEST_TERMINAL_FAILED
-        || event == REQUEST_ABANDON || (event == REQUEST_SUBMIT_FAILED && arg)
-        || (event == REQUEST_PUBLISH && !arg)) {
+    if (event == REQUEST_CLOSE || event == REQUEST_TERMINAL_FAILED || event == REQUEST_ABANDON
+        || event == REQUEST_SUBMIT_FAILED || (event == REQUEST_PUBLISH && !arg)) {
         /* Request staging is optional on synchronous entries. Close uses
          * presence of the staged payload even before the token is posted. */
 
@@ -4982,22 +4983,13 @@ commit:
             goto bad_correlation;
         break;
 
-    case REQUEST_SUBMIT_FAILED:
-        if (!arg) {
-            cancel = 1;
-            if (PyObject_SetAttr (entry, hp__native_wait, Py_False) < 0)
-                goto done;
-        } else {
-            error = Py_NewRef (arg);
-        }
-        break;
-
     case REQUEST_ABANDON:
         cancel = 1;
         if (PyObject_SetAttr (entry, hp__detached, Py_True) < 0)
             goto done;
         break;
 
+    case REQUEST_SUBMIT_FAILED:
     case REQUEST_TERMINAL_FAILED:
         error = Py_NewRef (arg);
         break;

@@ -19,7 +19,8 @@ class _ReceiveState(AtomicWord):
         while not self.cas(0, 1):
             if not blocking:
                 return False
-            yield_during_close()
+            # A blocking receive may have no deadline. Sleep between checks.
+            yield_during_close(0.001)
         return True
 
     def release(self):

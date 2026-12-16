@@ -159,7 +159,7 @@ def _request_errno(result):
 
 # Attempt and record writers are exclusive. Shutdown sets STOP and leaves
 # cleanup to the writer if it has already claimed the entry.
-_ATTEMPT, _RECORD, _STOP = 1, 2, 4
+_ATTEMPT, _RECORD, _STOP, _RETRY = 1, 2, 4, 8
 
 
 class _CompletionEntry(AtomicWord):
@@ -211,6 +211,16 @@ class _CompletionEntry(AtomicWord):
         self._captured_context = 0
         self.completion_id = 0
 
+    def _claim_attempt(self):
+        # Either take the released entry or leave one retry for its reader.
+        while not self.cas(0, _ATTEMPT):
+            phase = self.load()
+            if not phase:
+                continue
+            if phase != _RECORD or self.cas(_RECORD, _RECORD | _RETRY):
+                return False
+        return True
+
     # Native installations replace the lifetime handlers with descriptors.
     # Their Python bodies also support extension-free ctypes installations.
     def publish(self, completion_id):
@@ -239,20 +249,6 @@ class _CompletionEntry(AtomicWord):
     def publish_request(self, completion_id):
         self.succeed_admission()
         return self.publish(completion_id)
-
-    def fail_submit(self):
-        if self._settled:
-            return
-        self._published = True
-        self._captured = True
-        self._settled = True
-        self._native_wait = False
-        if self.loop is None:
-            self._settled_event.set()
-        if self.future is not None and not self.future.done():
-            self.future.cancel()
-        if self.admitted is not None and not self.admitted.done():
-            self.admitted.cancel()
 
     def succeed_send(self):
         if self._settled:
@@ -650,17 +646,24 @@ class CompletionOwner:
         self._unregister(entry)
         entry.shutdown()
 
+    def _release_contended(self, entry):
+        if entry.cas(_RECORD | _RETRY, 0):
+            if not entry.settled:
+                self._defer_retry(entry)
+        else:
+            self._stop_entry(entry)
+
     def _release_writer(self, entry, phase):
         try:
             if phase == _ATTEMPT and self._early_records:
                 self._finish_early(entry)
         finally:
             if not entry.cas(phase, 0):
-                self._stop_entry(entry)
+                self._release_contended(entry)
 
     def _finish_early(self, entry):
-        # The submitter already runs on the event loop. A record offered
-        # before publication can finish there without waking another thread.
+        # Settle an offered record on the submitter. Only async submissions
+        # can produce a WRITABLE retry, on their own event loop.
         if not entry.waiting_native or entry.load() & _STOP:
             return
         completion = self._early_records.pop(entry.context, None)
@@ -672,8 +675,8 @@ class CompletionOwner:
                 self._unregister(entry)
 
     def _join_record(self, context):
-        # A first SEND reserves only the context. Its final pop publishes
-        # either a fully staged entry or the absence of a live token.
+        # First SEND and blocking REQUEST reserve only the context. Core
+        # cannot emit a blocking REQUEST record before admission.
         while True:
             if context not in self._early_writable:
                 entry = self._entries.get(context)
@@ -1023,7 +1026,7 @@ class CompletionOwner:
         return int(rc), internal_errno, int(completion_id.value)
 
     def _attempt_send(self, entry):
-        if not entry.cas(0, _ATTEMPT):
+        if not entry._claim_attempt():
             return None
         try:
             return self._submit_send_attempt(entry)
@@ -1077,7 +1080,7 @@ class CompletionOwner:
         return outcome
 
     def _attempt_request(self, entry):
-        if not entry.cas(0, _ATTEMPT):
+        if not entry._claim_attempt():
             return None
         try:
             return self._submit_request_attempt(entry)
@@ -1297,39 +1300,38 @@ class CompletionOwner:
         return result, entry.admitted, entry.future
 
     def submit_request_sync(self, target, payload, timeout_ms):
+        if self._shutdown:
+            raise SubmitError(
+                SubmitResult.INVALID_STATE, getattr(errno, "ESHUTDOWN", errno.ECANCELED)
+            )
         entry = _CompletionEntry(ZLINK_COMPLETION_REQUEST)
         native_parts = _materialize_native_parts(payload)
-        entry.cas(0, _ATTEMPT)
-        try:
-            self._register(entry)
-        except BaseException:
-            self._close_unsubmitted(native_parts)
-            raise
-        try:
-            self._submit_blocking(entry, target, native_parts, timeout_ms, payload)
-        finally:
-            self._release_writer(entry, _ATTEMPT)
-        return self._wait_request(entry)
-
-    def _submit_blocking(self, entry, target, native_parts, timeout_ms, payload):
+        self._early_writable[entry.context] = None
         try:
             rc, internal_errno, completion_id = self._submit_parts(
                 target, native_parts, 0, entry, int(timeout_ms)
             )
-        except BaseException:
-            entry.fail_submit()
-            self._unregister(entry)
-            raise
+            if rc != int(SubmitResult.OK):
+                _raise_result_error(SubmitError, SubmitResult, rc, internal_errno)
+            if not completion_id:
+                _consume_submitted_messages(payload, rc)
+                raise SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO)
+
+            # Only the context was visible during admission. Publish the
+            # admitted entry and token together, preserving a concurrent close.
+            entry.cas(0, _ATTEMPT)
+            try:
+                self._register(entry)
+            except SubmitError:
+                entry.shutdown()
+            else:
+                self._finish_request_submit(entry, completion_id)
+            finally:
+                self._release_writer(entry, _ATTEMPT)
+        finally:
+            self._early_writable.pop(entry.context, None)
         _consume_submitted_messages(payload, rc)
-        if rc != int(SubmitResult.OK):
-            entry.fail_submit()
-            self._unregister(entry)
-            _raise_result_error(SubmitError, SubmitResult, rc, internal_errno)
-        if completion_id == 0:
-            entry.fail_submit()
-            self._unregister(entry)
-            raise SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO)
-        self._finish_request_submit(entry, completion_id)
+        return self._wait_request(entry)
 
     def _wake_waiter(self):
         if not self._waiters or self._public_owner is not None:

@@ -11,6 +11,7 @@ import asyncio
 import ctypes
 import errno
 import threading
+from concurrent.futures import wait
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -138,6 +139,8 @@ def test_writable_read_during_the_submit_call_is_joined(
         assert context not in owner._entries
         workers.append(run(drain, context))
         assert started.wait(5)
+        wait(workers, timeout=0.05)
+        assert not workers[0].done()
         return BACKPRESSURED[0], BACKPRESSURED[1], 71
 
     def submit(target, native_parts, flags, entry, timeout_ms=None):
@@ -151,6 +154,8 @@ def test_writable_read_during_the_submit_call_is_joined(
             assert owner._entries[entry.context] is entry
             workers.append(run(drain, entry.context))
             assert started.wait(5)
+            wait(workers, timeout=0.05)
+            assert not workers[0].done()
             return BACKPRESSURED[0], BACKPRESSURED[1], 71
         return OK[0], 0, 0 if operation == "send" else 72
 

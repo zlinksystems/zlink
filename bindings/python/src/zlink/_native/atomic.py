@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """Atomic publication for the two supported x86-64 platforms."""
 
-import ctypes
-import sys
 import time
 
 from .ffi import _native_extension
@@ -10,54 +8,42 @@ from .ffi import _native_extension
 if _native_extension is not None:
     AtomicWord = _native_extension.AtomicWord
 else:
-    # Extension-free installations use the platform's 64-bit CAS.
-    _u64 = ctypes.c_uint64
-    if sys.platform == "win32":
-        _compare = ctypes.windll.kernel32.InterlockedCompareExchange64
-        _compare.argtypes = [ctypes.POINTER(_u64), _u64, _u64]
-        _compare.restype = _u64
-
-        def _load(word):
-            return _compare(word, 0, 0)
-
-        def _cas(word, old, new):
-            return _compare(word, new, old) == old
-
-    else:
-        _atomic = ctypes.CDLL("libatomic.so.1")
-        _compare = _atomic.__atomic_compare_exchange_8
-        _compare.argtypes = [
-            ctypes.POINTER(_u64),
-            ctypes.POINTER(_u64),
-            _u64,
-            ctypes.c_bool,
-            ctypes.c_int,
-            ctypes.c_int,
-        ]
-        _compare.restype = ctypes.c_bool
-        _read = _atomic.__atomic_load_8
-        _read.argtypes = [ctypes.POINTER(_u64), ctypes.c_int]
-        _read.restype = _u64
-
-        def _load(word):
-            return _read(word, 5)  # __ATOMIC_SEQ_CST
-
-        def _cas(word, old, new):
-            return _compare(word, _u64(old), new, False, 5, 5)
 
     class AtomicWord:
+        """Each value has one successor, chosen by CPython dict.setdefault.
+
+        The cached pointer is only a hint. Even if a slower thread moves it
+        back, following the links always reaches the latest published value.
+        Fresh nodes distinguish repeated values without a generation counter.
+        """
+
         __slots__ = ("_word",)
 
         def __new__(cls, *args, **kwargs):
             instance = super().__new__(cls)
-            instance._word = _u64()
+            instance._word = (0, {})
             return instance
 
+        def _current(self):
+            node = self._word
+            while (successor := node[1].get(0)) is not None:
+                node = successor
+            return node
+
         def load(self):
-            return _load(self._word)
+            return self._current()[0]
 
         def cas(self, old, new):
-            return _cas(self._word, old, new)
+            while True:
+                value, link = self._current()
+                if value != old:
+                    return False
+                if old == new:
+                    return True
+                candidate = (new, {})
+                self._word = winner = link.setdefault(0, candidate)
+                if winner is candidate:
+                    return True
 
 
 class Snapshot:
@@ -89,5 +75,5 @@ class Snapshot:
         return changed
 
 
-def yield_during_close():
-    time.sleep(0)
+def yield_during_close(delay=0):
+    time.sleep(delay)

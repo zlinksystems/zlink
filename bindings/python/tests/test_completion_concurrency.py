@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Force races at native call boundaries. Every rendezvous has a deadline."""
 
+import ast
 import asyncio
 import ctypes
 import errno
@@ -38,23 +39,47 @@ def test_completion_sources():
         r"\b(?:RLock|Lock|Condition|Semaphore|BoundedSemaphore|PyThread_acquire_lock"
         r"|pthread_mutex\w*|mutex|atomic_wait|WaitOne|ResetEvent|Monitor\.Wait|awaitTurn"
         r"|AwaitStateLane|LockSupport\.park|ConcurrentBag|Thread\.Sleep)\b"
+        r"|\byield_during_close\s*\("
         r"|PyThread_allocate_lock|std::(?:mutex|condition_variable)|atomic_flag|GetAwaiter\(\).GetResult|\.Result\b|Lazy<|\.(?:wait|join|sleep)\("
     )
+    routed = "_runtime/messaging/routed_async.py"
+    poller = "_runtime/eventing/poller.py"
+    packet = "contracts/messaging/stream_packet.py"
     allowed = {
-        "routed_async.py": {
-            "self._settled_event.wait()",
-            "entry._settled_event.wait()",
-            "time.sleep(0)  # Join an early record with its submit result.",
-        },
-        "atomic.py": {"time.sleep(0)"},
+        (routed, "wait_request", "self._settled_event.wait()"): 1,
+        (routed, "_wait_request", "entry._settled_event.wait()"): 1,
+        (routed, "_join_record", "time.sleep(0)"): 1,
+        ("_native/atomic.py", "yield_during_close", "time.sleep(delay)"): 1,
+        (poller, "_enter", "yield_during_close()"): 1,
+        (poller, "_destroy", "yield_during_close()"): 2,
+        (poller, "close", "yield_during_close()"): 1,
+        (packet, "acquire", "yield_during_close(0.001)"): 1,
     }
     violations = []
     for path in sorted(root.rglob("*")):
         if path.suffix not in (".py", ".h", ".c"):
             continue
-        for line, source in enumerate(path.read_text(encoding="utf8").splitlines(), 1):
-            if banned.search(source) and source.strip() not in allowed.get(path.name, ()):
-                violations.append(f"{path.relative_to(root)}:{line} {source.strip()}")
+        text = path.read_text(encoding="utf8")
+        if not banned.search(text):
+            continue
+        relative = path.relative_to(root).as_posix()
+        functions = {}
+        if path.suffix == ".py":
+            for node in ast.walk(ast.parse(text)):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for number in range(node.lineno, node.end_lineno + 1):
+                        functions[number] = node.name
+        for line, source in enumerate(text.splitlines(), 1):
+            if not banned.search(source):
+                continue
+            code = source.partition("#")[0].strip() if path.suffix == ".py" else source.strip()
+            if relative == "_native/atomic.py" and code == "def yield_during_close(delay=0):":
+                continue
+            key = (relative, functions.get(line), code)
+            if allowed.get(key, 0):
+                allowed[key] -= 1
+            else:
+                violations.append(f"{relative}:{line} {source.strip()}")
     assert not violations, "\n" + "\n".join(violations)
 
 
@@ -133,6 +158,8 @@ def test_public_wait_joins_early_reply(monkeypatch):
 
 
 def test_close_before_publication_keeps_native_rejection(monkeypatch):
+    # bindings/doc/spec/async-execution-model.ko.md:173-174,214-215
+    # A tokenless rejection returns the submit error. Close ends live waiters.
     owner = runtime.CompletionOwner(SimpleNamespace(_handle=1))
     owner.transfer_to_public(object())
 
@@ -246,8 +273,12 @@ def test_native_busy_close_and_successful_destroy(monkeypatch):
                 break
         else:
             pytest.fail("Core wait did not enter")
+        sizes_before_close = calls.count("size")
+        assert sizes_before_close > 0
         close = run(poller.close)
         assert entered.wait(5)
+        sizes_before_query = calls.count("size")
+        assert sizes_before_query > sizes_before_close
         duplicate = run(poller.close)
         query = run(poller.size)
         add = run(poller.add_fd, writer, zlink.PollEventFlag.POLLOUT, 2)
@@ -264,6 +295,7 @@ def test_native_busy_close_and_successful_destroy(monkeypatch):
                 result.result(5)
             assert raised.value.result == zlink.ConfigResult.BUSY
         assert calls.count("destroy") == 1
+        assert calls.count("size") == sizes_before_query + 1
         os.write(writer, b"x")
         assert waiting.result(5) == 1
         poller.close()
