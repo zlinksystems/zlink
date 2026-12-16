@@ -134,6 +134,17 @@ internal sealed class SingleBatch
         });
     }
 
+    internal static readonly RoutingId SenderId = RoutingId.From("SENDER"u8);
+    internal static readonly RoutingId ReceiverId = RoutingId.From("RECEIVER"u8);
+
+    internal static IReadOnlyList<Message> CheckEnvelope(Received received,
+        RoutingId? peer = null, bool request = false)
+    {
+        if (!Nullable.Equals(received.RoutingId, peer) || (received.ReplyToken != null) != request)
+            throw new InvalidOperationException("Unexpected peer or reply token.");
+        return received.Parts;
+    }
+
     internal delegate int SendBatchPart(ReadOnlySpan<byte> payload);
     internal delegate IReadOnlyList<Message>? ReceivePart(RecvFlags flags);
 

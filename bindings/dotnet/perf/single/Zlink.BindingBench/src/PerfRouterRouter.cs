@@ -7,9 +7,9 @@ internal static class PerfRouterRouter
         using var context = SingleSockets.CreateContext(options);
         using var receiver = context.CreateRouterSocket();
         using var sender = context.CreateRouterSocket();
-        RoutingId receiverId = RoutingId.From("ROUTER1"u8);
+        RoutingId receiverId = SingleBatch.ReceiverId;
         receiver.SetRoutingId(receiverId);
-        sender.SetRoutingId(RoutingId.From("ROUTER2"u8));
+        sender.SetRoutingId(SingleBatch.SenderId);
         sender.Options.Mandatory = true;
         SingleSockets.Connect(options, receiver, sender);
 

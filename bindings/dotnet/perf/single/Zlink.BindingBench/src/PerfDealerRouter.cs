@@ -7,7 +7,7 @@ internal static class PerfDealerRouter
         using var context = SingleSockets.CreateContext(options);
         using var receiver = context.CreateRouterSocket();
         using var sender = context.CreateDealerSocket();
-        sender.SetRoutingId(RoutingId.From("CLIENT"u8));
+        sender.SetRoutingId(SingleBatch.SenderId);
         SingleSockets.Connect(options, receiver, sender);
 
         using var received = Received.Create();

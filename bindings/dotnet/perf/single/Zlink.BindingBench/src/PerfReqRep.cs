@@ -20,7 +20,7 @@ internal static class PerfReqRep
         using var context = SingleSockets.CreateContext(options);
         using var replier = context.CreateRouterSocket();
         using var requester = context.CreateDealerSocket();
-        requester.SetRoutingId(RoutingId.From("CLIENT"u8));
+        requester.SetRoutingId(SingleBatch.SenderId);
         SingleSockets.Connect(options, replier, requester);
         return Run(options, requester, replier);
     }
@@ -30,9 +30,9 @@ internal static class PerfReqRep
         using var context = SingleSockets.CreateContext(options);
         using var replier = context.CreateRouterSocket();
         using var requester = context.CreateRouterSocket();
-        RoutingId target = RoutingId.From("SERVER"u8);
+        RoutingId target = SingleBatch.ReceiverId;
         replier.SetRoutingId(target);
-        requester.SetRoutingId(RoutingId.From("CLIENT"u8));
+        requester.SetRoutingId(SingleBatch.SenderId);
         requester.Options.Mandatory = true;
         SingleSockets.Connect(options, replier, requester);
         return Run(options, requester, replier, target);
@@ -52,7 +52,8 @@ internal static class PerfReqRep
         var pending = new Task<IReadOnlyList<Message>>?[batch.Count];
         using var requestEnvelope = Received.Create();
         SingleBatch.ReceivePart receive = flags =>
-            replier.Recv(requestEnvelope, flags) ? requestEnvelope.Parts : null;
+            replier.Recv(requestEnvelope, flags)
+                ? SingleBatch.CheckEnvelope(requestEnvelope, SingleBatch.SenderId, request: true) : null;
         using var receivePoller = Zlink.CreatePoller();
         receivePoller.Add(replier, PollEventFlags.PollIn, 0);
         using var poller = Zlink.CreatePoller();
