@@ -3,7 +3,7 @@
 'use strict';
 
 import type {
-  BaseSocket, Context, Message, Received, RecvFlags as ReceiveFlags, TopicMessage
+  BaseSocket, Context, Message, Received, RoutingId, RecvFlags as ReceiveFlags, TopicMessage
 } from '../../src';
 
 const zlink: typeof import('../../src') = require('@zlink-systems/zlink');
@@ -262,11 +262,23 @@ function runOneWay(
   envelope: Received | TopicMessage,
   send: (payload: Buffer) => void,
   receive: (flags: ReceiveFlags) => boolean,
-  pubsub = false
+  pubsub = false,
+  expectedSender?: RoutingId
 ) {
   const size = resolveBatchSize(msgSize);
   emitSocketOptions(sender, receiver, size);
-  return withBatchReceiver(receiver, receive, (receiveFirst, receiveRemainder) =>
+  const receiveChecked = (flags: ReceiveFlags) => {
+    if (!receive(flags)) return false;
+    if (expectedSender) {
+      if (!envelope.routingId?.equals(expectedSender) || ('replyToken' in envelope && envelope.replyToken)) {
+        throw new Error('invalid one-way ROUTER source or reply token');
+      }
+    } else if (envelope.routingId) {
+      throw new Error('unexpected raw receive routing identity');
+    }
+    return true;
+  };
+  return withBatchReceiver(receiver, receiveChecked, (receiveFirst, receiveRemainder) =>
     runBatchPhases(msgSize, options, size, (batch, activeDeadline) => {
       for (let i = 0; i < batch.size; i += 1) send(batch.nextPayload());
       receiveFirst(activeDeadline);

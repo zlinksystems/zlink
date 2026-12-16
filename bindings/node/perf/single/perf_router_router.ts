@@ -8,9 +8,9 @@ const zlink: typeof import('../../src') = require('@zlink-systems/zlink');
 
 export function runRouterRouterBenchmark(msgSize: number, options: SingleOptions) {
   return withSockets(zlink.createRouterSocket, zlink.createRouterSocket, async (sender, receiver) => {
-    const receiverId = zlink.RoutingId.from('ROUTER1');
-    sender.setRoutingId(zlink.RoutingId.from('ROUTER2'));
-    sender.options.setConnectRoutingId(receiverId);
+    const receiverId = zlink.RoutingId.from('RECEIVER');
+    const senderId = zlink.RoutingId.from('SENDER');
+    sender.setRoutingId(senderId);
     sender.options.mandatory = true;
     receiver.setRoutingId(receiverId);
     await connectSockets(receiver, sender, options.transport, 'router-router', [sender, receiver]);
@@ -18,7 +18,7 @@ export function runRouterRouterBenchmark(msgSize: number, options: SingleOptions
     try {
       return await runOneWay(msgSize, options, sender, receiver, message,
         payload => appendMeasurement(sender.send(receiverId), payload).submit_sync(),
-        flags => receiver.recv(message, flags));
+        flags => receiver.recv(message, flags), false, senderId);
     } finally {
       message.close();
     }
