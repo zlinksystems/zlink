@@ -3744,7 +3744,7 @@ public sealed partial class LocationRuntimeTests
         var time = new ManualTimeProvider();
         var store = new ZLinkInMemoryLocationStore(time);
         var flaky = new FlakyOwnerLeaseStore(store);
-        var runtime = NewRuntime(flaky, time);
+        await using var runtime = NewRuntime(flaky, time);
 
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
         Assert.True(runtime.GetHealthSnapshot().Healthy);
@@ -3773,7 +3773,7 @@ public sealed partial class LocationRuntimeTests
             OwnerLeaseTtl = TimeSpan.FromSeconds(15),
             OwnerLeaseFencingMargin = TimeSpan.FromSeconds(5),
         };
-        var runtime = new ZLinkLocationRuntime(options, store, time);
+        await using var runtime = new ZLinkLocationRuntime(options, store, time);
 
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
         Assert.True(runtime.IsOwnerAdmissionOpen);
@@ -3889,8 +3889,8 @@ public sealed partial class LocationRuntimeTests
     {
         var time = new ManualTimeProvider();
         var store = new ZLinkInMemoryLocationStore(time);
-        var runtimeA = NewRuntime(store, time);
-        var runtimeB = NewRuntime(store, time);
+        await using var runtimeA = NewRuntime(store, time);
+        await using var runtimeB = NewRuntime(store, time);
         await runtimeA.RenewOwnerLeaseOnceAsync();
         await runtimeB.RenewOwnerLeaseOnceAsync();
 
@@ -3928,7 +3928,7 @@ public sealed partial class LocationRuntimeTests
     {
         var time = new ManualTimeProvider();
         var store = new ZLinkInMemoryLocationStore(time);
-        var runtime = NewRuntime(store, time);
+        await using var runtime = NewRuntime(store, time);
         await runtime.RenewOwnerLeaseOnceAsync();
         await RegisterObjectNodeAsync(runtime);
         var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
@@ -3976,7 +3976,7 @@ public sealed partial class LocationRuntimeTests
     {
         var time = new ManualTimeProvider();
         var store = new ZLinkInMemoryLocationStore(time);
-        var runtime = NewRuntime(store, time);
+        await using var runtime = NewRuntime(store, time);
         await runtime.StartAsync(RoutingId.From("node-1"));
         await RegisterObjectNodeAsync(runtime);
         await CommitAuthorityAsync(
@@ -4198,7 +4198,7 @@ public sealed partial class LocationRuntimeTests
     {
         var time = new ManualTimeProvider();
         var store = new ZLinkInMemoryLocationStore(time);
-        var runtime = NewRuntime(store, time);
+        await using var runtime = NewRuntime(store, time);
 
         await runtime.StartAsync(RoutingId.From("stable-node"));
         var firstOwner = runtime.OwnerId;

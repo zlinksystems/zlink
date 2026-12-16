@@ -105,7 +105,7 @@ public sealed partial class EntrySpotActorDispatchTests
             );
     }
 
-    private static async Task AssertInvalidRegistrationAsync<TSpot>(params string[] messages)
+    private async Task AssertInvalidRegistrationAsync<TSpot>(params string[] messages)
         where TSpot : class, IZLinkSpot
     {
         var (runtime, _) = await CreateStartedRuntimeAsync(

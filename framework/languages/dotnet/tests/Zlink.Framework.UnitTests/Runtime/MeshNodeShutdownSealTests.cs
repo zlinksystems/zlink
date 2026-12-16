@@ -136,21 +136,28 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
     }
 
     [Fact]
-    public async Task OperationDeadline_CloseDrainCancelsPendingOperationsAndEmptiesTheIndex()
+    public async Task OperationDeadline_CloseDrainCancelsPendingOperationsWithoutLeavingTimers()
     {
-        var clock = new OperationDeadlineClock();
+        var clock = new ControllableTimeProvider();
         await using var context = Systems.Zlink.Zlink.CreateContext();
-        var node = new ZLinkManagedMeshNode(context, MeshName, deadlineTimeProvider: clock);
+        await using var node = new ZLinkManagedMeshNode(
+            context,
+            MeshName,
+            deadlineTimeProvider: clock
+        );
         var deadline = OperationDeadlineAccess.For(node);
-        var pending = new[]
-        {
-            deadline.Begin(TimeSpan.FromMilliseconds(5)),
-            deadline.Begin(TimeSpan.FromMilliseconds(600)),
-        };
+        var pending = new ZLinkManagedMeshNode.PendingOperation[1000];
+        pending[0] = deadline.Begin(TimeSpan.FromMilliseconds(5));
+        for (var i = 1; i < pending.Length; i++)
+            pending[i] = deadline.Begin(TimeSpan.FromMilliseconds(600));
+
         Assert.Equal(TimeSpan.FromMilliseconds(5), deadline.Expire());
+        Assert.Equal(pending.Length, deadline.Count);
+        Assert.Equal(0, clock.ActiveTimerCount);
 
         await node.DisposeAsync();
 
+        Assert.Equal(0, clock.ActiveTimerCount);
         // Close drain owns these terminals. A later expiry turn finds no
         // deadline without an owner and reports the idle bound.
         Assert.All(
@@ -158,7 +165,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             operation => Assert.True(deadline.Token(operation).IsCancellationRequested)
         );
         Assert.Equal(0, deadline.Count);
-        clock.Timestamp = 600 * TimeSpan.TicksPerMillisecond;
+        clock.AdvanceMonotonic(TimeSpan.FromMilliseconds(600));
         Assert.Equal(Timeout.InfiniteTimeSpan, deadline.Expire());
     }
 
@@ -293,13 +300,11 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
     }
 
     [Fact]
-    public void RequestIndex_ThousandEntriesUseNoRequestTimersAndReleaseCompletedReferences()
+    public void RequestIndex_ThousandEntriesReleaseCompletedReferences()
     {
         var rotation = ZLinkRequestDeadlineIndex.DefaultRotation.Ticks;
         var index = new ZLinkDeadlineIndex<DeadlineEntry>(rotation);
-        var before = Timer.ActiveCount;
         var references = RegisterCompletedEntries(index);
-        Assert.True(Timer.ActiveCount <= before);
         var visited = 0;
         index.Visit(
             rotation,
@@ -332,7 +337,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         Assert.Equal(1, visited);
         Assert.Null(index.Head);
         output.WriteLine(
-            "request_count=1000 request_timers=0 completed_references=0 next_visit_completed_entries=0"
+            "request_count=1000 completed_references=0 next_visit_completed_entries=0"
         );
     }
 

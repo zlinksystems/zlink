@@ -32,12 +32,23 @@ using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
-public sealed partial class EntrySpotActorDispatchTests
+public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
 {
     private readonly Xunit.Abstractions.ITestOutputHelper _output;
+    private readonly Stack<IAsyncDisposable> _locationResources = new();
 
     public EntrySpotActorDispatchTests(Xunit.Abstractions.ITestOutputHelper output) =>
         _output = output;
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        var failures = new ZLinkFailureCollector();
+        while (_locationResources.TryPop(out var resource))
+            await failures.CaptureAsync(resource.DisposeAsync);
+        failures.ThrowIfAny();
+    }
 
     [Theory]
     [InlineData(false, ZLinkDiagnosticsLevel.Off, false, false)]
@@ -3212,7 +3223,7 @@ public sealed partial class EntrySpotActorDispatchTests
             )
         );
 
-    private static async Task<(
+    private async Task<(
         ZLinkFrameworkRuntime Runtime,
         CapturingSpotNode Node,
         ZLinkBackendActorRef ActorRef,
@@ -13809,7 +13820,7 @@ public sealed partial class EntrySpotActorDispatchTests
     private static ILoggerFactory CreateFlowTestLoggerFactory() =>
         LoggerFactory.Create(builder => builder.AddProvider(NullLoggerProvider.Instance));
 
-    private static async Task<(
+    private async Task<(
         ZLinkFrameworkRuntime Runtime,
         ZLinkBackendActorRef ActorRef
     )> CreateStartedRuntimeAsync(
@@ -13891,9 +13902,11 @@ public sealed partial class EntrySpotActorDispatchTests
             runtimeLocationStore,
             locationTime
         );
+        _locationResources.Push(locationRuntime);
         locationRuntimeCapture?.Invoke(locationRuntime);
         Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
         var locationLifecycle = new ZLinkLocationLifecycle(locationRuntime, locationResolvers);
+        _locationResources.Push(locationLifecycle);
         var actorRef =
             node.ActorLookupResult
             ?? new ZLinkBackendActorRef(
