@@ -54,6 +54,9 @@ public sealed class InstanceSpotCreatingFollowTests
         var releaseRead = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        var releaseScan = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         try
         {
             await initializing.Task.WaitAsync(watchdog.Token);
@@ -67,18 +70,24 @@ public sealed class InstanceSpotCreatingFollowTests
                 descriptor.MeshName,
                 descriptor.Rid
             );
+            var hidePendingTarget = new AsyncLocal<bool>();
+            var expiringRequest = new AsyncLocal<bool>();
             var creatingScans = 0;
-            store.FilterScanPage = page =>
+            store.FilterScanPage = async page =>
             {
-                if (!page.Items.Any(item => item.Key == targetKey))
+                if (!hidePendingTarget.Value || !page.Items.Any(item => item.Key == targetKey))
                     return page;
 
                 // Keep the initializing owner hidden from the caller's Creating lookup.
                 // The owner's own lease and authority remain available for its Ready commit.
                 if (Interlocked.Increment(ref creatingScans) == 1)
                     time.Advance(timeout + TimeSpan.FromMilliseconds(1));
-                else
+                else if (!expiringRequest.Value)
+                {
                     polledAfterDeadline.TrySetResult();
+                    if (forceStop is null)
+                        await releaseScan.Task;
+                }
 
                 return page with
                 {
@@ -93,7 +102,9 @@ public sealed class InstanceSpotCreatingFollowTests
             if (selectMesh)
                 send.InMesh(SpotCloseHost.MeshName);
 
+            hidePendingTarget.Value = true;
             var pending = send.Async().AsTask();
+            hidePendingTarget.Value = false;
             var first = await Task.WhenAny(pending, polledAfterDeadline.Task)
                 .WaitAsync(watchdog.Token);
             if (first == pending)
@@ -113,7 +124,7 @@ public sealed class InstanceSpotCreatingFollowTests
                     );
                     store.BeforeRead = key =>
                     {
-                        if (key != authorityKey)
+                        if (!hidePendingTarget.Value || key != authorityKey)
                             return Task.CompletedTask;
                         readEntered.TrySetResult();
                         return releaseRead.Task;
@@ -134,7 +145,25 @@ public sealed class InstanceSpotCreatingFollowTests
                 return;
             }
 
+            var expiringAuthority = ZLinkProviderLocationRepository.AuthorityMetaKey(
+                ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId)
+            );
+            var expiredRequest = 0;
+            store.BeforeRead = key =>
+            {
+                if (
+                    expiringRequest.Value
+                    && key == expiringAuthority
+                    && Interlocked.Exchange(ref expiredRequest, 1) == 0
+                )
+                    time.Advance(timeout + TimeSpan.FromMilliseconds(1));
+                return Task.CompletedTask;
+            };
+            hidePendingTarget.Value = true;
+            expiringRequest.Value = true;
             var request = host.RequestInstanceAsync(spotId, "request-deadline", timeout);
+            expiringRequest.Value = false;
+            hidePendingTarget.Value = false;
             var expired = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 request.WaitAsync(watchdog.Token)
             );
@@ -142,7 +171,9 @@ public sealed class InstanceSpotCreatingFollowTests
             Assert.Equal("Creating", await host.AuthorityAsync(spotId));
             Assert.False(pending.IsCompleted);
 
+            store.BeforeRead = null;
             store.FilterScanPage = null;
+            releaseScan.TrySetResult();
             releaseInitialization.SetResult();
             var original = await originalAttempt.WaitAsync(watchdog.Token);
             Assert.Equal("Ready", await host.AuthorityAsync(spotId));
@@ -154,6 +185,7 @@ public sealed class InstanceSpotCreatingFollowTests
         finally
         {
             releaseRead.TrySetResult();
+            releaseScan.TrySetResult();
             releaseInitialization.TrySetResult();
             if (stop is not null)
             {

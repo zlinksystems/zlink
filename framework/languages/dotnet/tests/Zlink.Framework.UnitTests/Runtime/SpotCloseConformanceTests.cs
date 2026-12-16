@@ -3743,7 +3743,7 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
     internal int MissingPlacementCalls => Volatile.Read(ref _missingPlacementCalls);
 
     internal Func<ZLinkStoreKey, Task>? BeforeRead { get; set; }
-    internal Func<ZLinkStoreScanPage, ZLinkStoreScanPage>? FilterScanPage { get; set; }
+    internal Func<ZLinkStoreScanPage, ValueTask<ZLinkStoreScanPage>>? FilterScanPage { get; set; }
 
     public async ValueTask<ZLinkStoreReadResult> ReadAsync(
         ZLinkStoreKey key,
@@ -3964,7 +3964,7 @@ internal sealed class SpotCloseFaultStore(IZLinkLocationStore inner) : IZLinkLoc
     {
         var result = await inner.ScanAsync(request, cancellationToken);
         return result is ZLinkStoreScanResult.Page page && FilterScanPage is { } filter
-            ? new ZLinkStoreScanResult.Page(filter(page.Value))
+            ? new ZLinkStoreScanResult.Page(await filter(page.Value))
             : result;
     }
 }
