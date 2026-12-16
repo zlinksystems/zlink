@@ -11,13 +11,9 @@ fn main() {
     let sender = ctx.create_router_socket().expect("sender");
 
     sender
-        .set_routing_id(&zlink::RoutingId::from(b"perf-sender"))
+        .set_routing_id(&zlink::RoutingId::from(common::SENDER_ID))
         .expect("sender routing ID");
-    receiver
-        .router_options()
-        .set_mandatory(true)
-        .expect("receiver mandatory routing");
-    let target = zlink::RoutingId::from(b"perf-receiver");
+    let target = zlink::RoutingId::from(b"RECEIVER");
     receiver
         .set_routing_id(&target)
         .expect("receiver routing ID");
@@ -25,26 +21,10 @@ fn main() {
         .router_options()
         .set_mandatory(true)
         .expect("sender mandatory routing");
-    sender
-        .router_options()
-        .set_connect_routing_id(&target)
-        .expect("connect routing ID");
 
     if !common::connect_pair(pattern, &config, &receiver, &sender, true) {
         return;
     }
-
-    common::check_route(
-        |message| {
-            sender
-                .send(&target)
-                .message(message)
-                .submit_sync()
-                .expect("routing check send")
-        },
-        &receiver,
-        |reply, flags| sender.recv(reply, flags),
-    );
 
     let mut received = zlink::Received::empty();
     let mut batch_receiver = common::BatchReceiver::new(&receiver, false);

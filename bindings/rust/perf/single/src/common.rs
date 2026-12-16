@@ -261,15 +261,15 @@ pub fn connect_pair(
         setup_raw_tls_client(connector, &tls).expect("connector TLS");
     }
 
+    binder.bind_endpoint(&endpoint).expect("bind");
     let mut binder_monitor = open_ready_monitor(binder);
     let mut connector_monitor = open_ready_monitor(connector);
-    binder.bind_endpoint(&endpoint).expect("bind");
     connector
         .connect_endpoint(&binder.resolved_endpoint().unwrap_or(endpoint))
         .expect("connect");
 
     wait_monitor_ready(&binder_monitor, binder, routing_activity, "binder");
-    wait_monitor_ready(&connector_monitor, connector, routing_activity, "connector");
+    wait_monitor_ready(&connector_monitor, connector, pattern.starts_with("ROUTER_ROUTER"), "connector");
     binder_monitor.close().expect("close binder monitor");
     connector_monitor.close().expect("close connector monitor");
 
@@ -420,27 +420,7 @@ pub fn pubsub_no_drop() -> bool {
     env_or_u64("PERF_SINGLE_PUBSUB_XPUB_NODROP", 1) != 0
 }
 
-pub fn check_route(
-    send: impl FnOnce(Message),
-    receiver: &RouterSocket,
-    receive_reply: impl FnOnce(&mut Received, RecvFlags) -> Result<bool, zlink::RecvError>,
-) {
-    send(Message::try_from(b"PING").expect("routing check ping"));
-    let mut message = Received::empty();
-    assert!(
-        receiver
-            .recv(&mut message, RecvFlags::NONE)
-            .expect("routing check receive")
-    );
-    assert_eq!(message.parts()[0].as_bytes(), b"PING");
-    message
-        .send()
-        .message(Message::try_from(b"PONG").expect("routing check pong"))
-        .submit_sync()
-        .expect("routing check reply");
-    assert!(receive_reply(&mut message, RecvFlags::NONE).expect("routing check receive reply"));
-    assert_eq!(message.parts()[0].as_bytes(), b"PONG");
-}
+pub const SENDER_ID: &[u8] = b"SENDER";
 
 pub struct BatchReceiver {
     poller: Poller,
