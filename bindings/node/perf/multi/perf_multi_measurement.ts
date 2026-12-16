@@ -99,7 +99,6 @@ class SenderRotation {
   private schedule: SharedSchedule | null;
   acceptedCount = 0;
   private stopNs: bigint;
-  private sampleStartNs: bigint;
   private pending: Set<number>;
   private senderCount: number;
   private nextSender = 0;
@@ -110,7 +109,6 @@ class SenderRotation {
   constructor(schedule, stopNs, senderCount, nowNs = currentEpochNs) {
     this.schedule = schedule;
     this.stopNs = stopNs;
-    this.sampleStartNs = schedule ? schedule.epochNs + SETTLE_NS : 0n;
     this.senderCount = senderCount;
     this.pending = new Set();
     this.nowNs = nowNs;
@@ -159,8 +157,7 @@ class SenderRotation {
         continue;
       }
 
-      const phase = !this.schedule ? PHASE_ACTIVE
-        : now < this.sampleStartNs ? PHASE_WARMUP : PHASE_LATENCY;
+      const phase = this.schedule ? PHASE_LATENCY : PHASE_ACTIVE;
       const submission = submit(index, phase, now);
       if (submission.result === SubmitResult.Ok) {
         this.accepted();
@@ -184,7 +181,7 @@ class SenderRotation {
         this.advanceSender();
         visited += 1;
       } else {
-        throw new Error(`paced send rejected: ${submission.result}`);
+        throw new Error(`send rejected: ${submission.result}`);
       }
     }
     return submitted;

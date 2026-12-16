@@ -360,6 +360,8 @@ async function checkReqRepTurns(transport, msgSize, turnLimit) {
         activeSends.push(index);
         return { result: zlink.SubmitResult.Ok, reply: Promise.resolve(reply()) };
       }
+      assert.equal(header.phase, PHASE_LATENCY, 'echo headers use latency phase throughout settling');
+      if (pacedSends.length < options.clients) assert.equal(header.seq, 1n);
       pacedSends.push([index, header.sentTsNs]);
       if (pacedSends.length <= options.clients) {
         let admit;

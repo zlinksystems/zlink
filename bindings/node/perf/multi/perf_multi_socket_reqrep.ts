@@ -30,6 +30,7 @@ const {
   MAX_PACED_WAIT_MS,
   SenderRotation,
   PHASE_ACTIVE,
+  PHASE_LATENCY,
   SETTLE_NS,
   SharedSchedule,
   latencySampleNs,
@@ -95,7 +96,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     });
     const requestTimeoutMs = Math.max(1,
       Number(process.env.PERF_MULTI_REQREP_TIMEOUT_MS ?? 200));
-    let seq = 1n;
+    const sequence = sockets.map(() => 1n);
 
     const drainNs = BigInt(Math.max(sendDrainTimeoutMs(), requestTimeoutMs * 4)) * 1_000_000n;
     const payloadTemplates = sockets.map(() => createPayload(options.msgSize));
@@ -117,19 +118,21 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       try {
         parts = await reply;
         const replyPayload = measurementPayload(parts);
-        const observedNs = currentEpochNs();
         const data = replyPayload?.data?.() ?? null;
         const header = data && decodeMetricHeader(data);
-        if (header?.runId === runId && header.msgSize === options.msgSize) {
+        if (header?.runId === runId && header.msgSize === options.msgSize
+            && header.phase === (sampleStartNs ? PHASE_LATENCY : PHASE_ACTIVE)) {
+          const observedNs = currentEpochNs();
+          if (header.sentTsNs <= 0n || header.sentTsNs > observedNs) return;
           if (header.phase === PHASE_ACTIVE && observedNs < activeStopNs) {
             activeReceived += 1;
           } else if (sampleStartNs > 0n) {
+            if (observedNs >= sampleStartNs && observedNs < sampleStopNs) pacedReceived += 1;
             const sampleNs = latencySampleNs(
               header, observedNs, sampleStartNs, sampleStopNs
             );
             if (sampleNs !== null) {
               latencyCollector.recordLatencyNs(Number(sampleNs));
-              pacedReceived += 1;
             }
           }
         }
@@ -148,8 +151,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     const submitRequest = (index, phase, sentTsNs = undefined) => {
       // submit copies Buffer input. A blocked slot stays unavailable until admitted.
       const payload = payloadTemplates[index];
-      stampPayload(payload, { phase, runId, msgSize: options.msgSize, seq, sentTsNs });
-      seq += 1n;
+      stampPayload(payload, { phase, runId, msgSize: options.msgSize, seq: sequence[index]++, sentTsNs });
       const operation = routerClient
         ? sockets[index].request(serverRoutingId)
         : sockets[index].request();
@@ -214,9 +216,10 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       );
     }
 
-    if (activeReceived <= 0) {
+    if (activeReceived <= 0 || !activeSends) {
       throw new Error(`request/reply received no active replies (request_timeouts=${requestTimeouts})`);
     }
+    sequence.fill(1n);
     const latencySeconds = pacedLatencySeconds(options.duration);
     const schedule = new SharedSchedule(
       currentEpochNs(), targetRate(activeReceived, options.duration)
@@ -251,7 +254,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       pattern, options, activeSends, activeReceived, schedule, pacedReceived, latencySeconds,
       requestTimeouts
     });
-    if (drained && pacedReceived === 0) throw new Error('request/reply received no paced latency replies');
+    if (drained && !latencyResult.accepted) throw new Error('request/reply received no paced latency replies');
     for (const line of summarizePacedMetrics(pattern, options, latencyResult, activeReceived, drained)) {
       console.log(line);
     }

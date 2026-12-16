@@ -31,6 +31,7 @@ const {
   pollTimeoutUntil,
   MAX_PACED_WAIT_MS,
   SenderRotation,
+  PHASE_WARMUP,
   SETTLE_NS,
   SharedSchedule,
   pacedLatencySeconds,
@@ -175,14 +176,16 @@ async function main() {
     if (!(rate > 0)) throw new Error('DEALER_DEALER active receiver count is zero');
     const latencySeconds = pacedLatencySeconds(options.duration);
     const schedule = new SharedSchedule(currentEpochNs(), rate);
-    const pacedStopNs = schedule.epochNs + SETTLE_NS
+    const sampleStartNs = schedule.epochNs + SETTLE_NS;
+    const pacedStopNs = sampleStartNs
       + BigInt(Math.floor(latencySeconds * 1_000_000_000));
     const senders = new SenderRotation(schedule, pacedStopNs, dealers.length, currentEpochNs);
     const records = payloads.map((payload) => measurementParts(payload));
     let pacedSeq = activeSendResult.sent + 1n;
     const submitPaced = (index, phase, sentTsNs) => {
       stampPayload(payloads[index], {
-        phase, runId, msgSize: options.msgSize, seq: pacedSeq, sentTsNs
+        phase: sentTsNs < sampleStartNs ? PHASE_WARMUP : phase,
+        runId, msgSize: options.msgSize, seq: pacedSeq, sentTsNs
       });
       pacedSeq += 1n;
       return sendRouted(dealers[index], records[index]);
