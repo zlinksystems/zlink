@@ -38,6 +38,12 @@ Inject the `ZLinkLocationStore` bean into a configurer and register it exactly o
 `addLocationStore`. The Spring starter does not register a Location Store from its bean alone.
 Keep a single Store registration call even when the application has several configurers.
 
+The framework owns closing a registered Store. When the Store is a singleton bean in the same
+application context, the starter turns off Spring's inferred or explicit `close()` destroy
+callback for it, and the framework closes the Store once after the components that use it and any
+calls handed off at shutdown have finished. If context refresh fails after the framework has
+prepared its runtime, the lifecycle bean's destruction closes the Store the same single time.
+
 **Options.** This call carries the following modifiers.
 
 | Modifier | Default | Meaning |
