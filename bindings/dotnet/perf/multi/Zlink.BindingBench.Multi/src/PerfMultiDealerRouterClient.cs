@@ -52,8 +52,7 @@ internal static class PerfMultiDealerRouterClient
             DisposeAllQuietly(monitors);
             monitors.Clear();
 
-            for (int i = 0; i < clients.Count; i++)
-                RecalculateAutoHwm(ctx);
+            RecalculateAutoHwm(ctx);
             if (clients.Count > 0)
                 PrintAutoHwmSnapshot(clients[0], "endpoint",
                     options.Transport, size);
@@ -221,6 +220,7 @@ internal static class PerfMultiDealerRouterClient
             if (readyCount <= 0)
                 continue;
 
+            replyTurn?.BeginTurn();
             for (int i = 0; i < readyCount; i++)
                 HandleClientEvent(pollManager, slots,
                     ReadySocketIndexAt(pollManager, i),

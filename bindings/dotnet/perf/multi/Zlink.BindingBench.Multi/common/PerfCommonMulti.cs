@@ -38,6 +38,8 @@ internal static partial class PerfRunner
     {
         private int _received;
 
+        internal void BeginTurn() => _received = 0;
+
         internal void Received()
         {
             if (++_received == MaxBurstPerSender)
@@ -234,16 +236,7 @@ internal static partial class PerfRunner
             PerfEnv.ReadUInt64("PERF_MONITOR_HWM_BYTES", 4_096_000UL));
     }
 
-    // PERF_MULTI_TEST_POLICY § 1.3.1: signal-driven receive/relay loops use
-    // -1. Echo requester loops own the active clock and bound each wait by
-    // their remaining interval at the call site.
-    internal const int MultiClientPollTimeoutMs = -1;
-
-    internal static int ResolveMultiClientPollTimeoutMs(PerfOptions options)
-    {
-        _ = options;
-        return MultiClientPollTimeoutMs;
-    }
+    internal const int AuxiliaryPollMs = 100;
 
     internal static string MultiEndpointFor(string transport, string name,
         PerfOptions options)

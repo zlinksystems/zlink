@@ -9,7 +9,6 @@ internal static class PerfMultiRouterRouterServer
     {
         int size = Math.Max(1, options.Size);
         int rcvTimeoutMs = ResolveMultiRcvTimeoutMs(options);
-        int pollTimeoutMs = ResolveMultiClientPollTimeoutMs(options);
         string endpoint = MultiEndpointFor(options.Transport,
             "multi-router-router", options);
 
@@ -32,6 +31,6 @@ internal static class PerfMultiRouterRouterServer
         PrintAutoHwmSnapshot(server, "server", options.Transport, size);
         WriteStdoutLine($"READY,{endpoint}");
 
-        return Task.FromResult(PerfMultiRoutedRelayServer.Run(server, pollManager, size, pollTimeoutMs));
+        return Task.FromResult(PerfMultiRoutedRelayServer.Run(server, pollManager, size));
     }
 }

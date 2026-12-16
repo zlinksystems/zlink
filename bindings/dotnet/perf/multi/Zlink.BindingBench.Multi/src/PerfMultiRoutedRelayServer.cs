@@ -6,8 +6,7 @@ using static PerfRunner;
 
 internal static class PerfMultiRoutedRelayServer
 {
-    internal static int Run(IRouterSocket server, PollManager pollManager, int size,
-        int pollTimeoutMs)
+    internal static int Run(IRouterSocket server, PollManager pollManager, int size)
     {
         using var control = new RunnerControlState(size);
         using var received = Received.Create();
@@ -19,7 +18,7 @@ internal static class PerfMultiRoutedRelayServer
 
         while (true)
         {
-            int waitMs = pollTimeoutMs < 0 ? 200 : pollTimeoutMs;
+            int waitMs = AuxiliaryPollMs;
             if (control.StopRequested)
             {
                 if (!reservationFull && pending.Count == 0)

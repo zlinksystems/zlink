@@ -72,7 +72,7 @@ internal static class PerfMultiSocketReqRep
         {
             while (!control.StopRequested || pending.Count > 0)
             {
-                int waitMs = 200;
+                int waitMs = AuxiliaryPollMs;
                 var desired = PollEventFlags.PollIn;
                 if (pending.Count > 0)
                     desired |= PollEventFlags.PollOut;
@@ -205,7 +205,6 @@ internal static class PerfMultiSocketReqRep
             DisposeAllQuietly(monitors);
             monitors.Clear();
 
-            for (int i = 0; i < clients.Count; i++)
             RecalculateAutoHwm(ctx);
             if (clients.Count > 0)
                 PrintAutoHwmSnapshot((ISocket)clients[0], "endpoint",

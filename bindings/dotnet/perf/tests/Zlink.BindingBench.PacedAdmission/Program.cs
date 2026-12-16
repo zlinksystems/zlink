@@ -143,7 +143,13 @@ static void CheckReplyTurn()
         turn.Received();
         Require(submissions == reply / 64, "paced submission did not run at the reply boundary");
     }
-    Console.WriteLine("PASS 4 paced submission on replies 64 and 128");
+    turn.BeginTurn();
+    for (int i = 0; i < 63; i++)
+        turn.Received();
+    Require(submissions == 2, "a partial reply burst crossed a poll turn");
+    turn.Received();
+    Require(submissions == 3, "new poll turn did not submit after 64 replies");
+    Console.WriteLine("PASS 4 paced submission on replies 64 and 128 and poll turn reset");
 }
 
 static void CheckCatchUp()

@@ -21,7 +21,6 @@ internal static class PerfMultiDealerDealerServer
             "multi-dealer-dealer", options);
 
         using var ctx = Zlink.CreateContext();
-        using var pollManager = new PollManager();
         using var controlState = new RunnerControlState(size);
         ApplyMultiServerContextOptions(ctx, options);
         using var server = ctx.CreateDealerSocket();
