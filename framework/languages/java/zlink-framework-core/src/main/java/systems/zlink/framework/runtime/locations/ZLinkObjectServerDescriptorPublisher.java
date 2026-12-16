@@ -213,9 +213,7 @@ public final class ZLinkObjectServerDescriptorPublisher {
         return remove(() -> false);
     }
 
-    public CompletionStage<Void> remove(
-            systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation
-                    cancellation) {
+    public CompletionStage<Void> remove(ZLinkStoreCancellation cancellation) {
         var admitted = runtime.admittedOwnerToken();
         if (admitted.isEmpty()) {
             return CompletableFuture.completedFuture(null);

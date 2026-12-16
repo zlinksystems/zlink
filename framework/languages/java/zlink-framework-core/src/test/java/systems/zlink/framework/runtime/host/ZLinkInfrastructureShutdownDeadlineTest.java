@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 
 import java.lang.reflect.InvocationTargetException;
@@ -164,7 +165,7 @@ final class ZLinkInfrastructureShutdownDeadlineTest {
             assertFalse(shutdown.isDone());
             if (!executorDeadline) {
                 runtime.terminationDeadline.set(
-                        new ZLinkFrameworkRuntime.DrainDeadline(Instant.EPOCH, System.nanoTime()));
+                        new ZLinkDrainDeadline(Instant.EPOCH, System.nanoTime(), System::nanoTime));
             }
         } finally {
             release.countDown();

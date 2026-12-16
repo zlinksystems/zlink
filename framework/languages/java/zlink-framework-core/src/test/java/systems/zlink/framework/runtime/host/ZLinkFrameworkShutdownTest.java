@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
+
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -22,7 +24,7 @@ final class ZLinkFrameworkShutdownTest {
         for (boolean async : List.of(false, true)) {
             var shutdown =
                     new ZLinkFrameworkShutdown(
-                            ZLinkFrameworkRuntime.DrainDeadline.after(
+                            ZLinkDrainDeadline.after(
                                             ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE)
                                     ::expired);
             var failure =
@@ -130,8 +132,7 @@ final class ZLinkFrameworkShutdownTest {
     void liveHostDeadlineSubmitsAndObservesTheStoreCompletion() {
         var shutdown =
                 new ZLinkFrameworkShutdown(
-                        ZLinkFrameworkRuntime.DrainDeadline.after(
-                                        ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE)
+                        ZLinkDrainDeadline.after(ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE)
                                 ::expired);
         var calls = new ArrayList<String>();
         var provider = new CompletableFuture<Void>();
@@ -153,8 +154,7 @@ final class ZLinkFrameworkShutdownTest {
     void liveHostDeadlineObservesAsyncResourceCompletion() {
         var shutdown =
                 new ZLinkFrameworkShutdown(
-                        ZLinkFrameworkRuntime.DrainDeadline.after(
-                                        ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE)
+                        ZLinkDrainDeadline.after(ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE)
                                 ::expired);
         var provider = new CompletableFuture<Void>();
         var calls = new ArrayList<String>();
@@ -176,8 +176,7 @@ final class ZLinkFrameworkShutdownTest {
     void cleanupPreservesTheFirstOwningStageAndContinuesAfterFailure() {
         var shutdown =
                 new ZLinkFrameworkShutdown(
-                        ZLinkFrameworkRuntime.DrainDeadline.after(
-                                        ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE)
+                        ZLinkDrainDeadline.after(ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE)
                                 ::expired);
         var calls = new ArrayList<String>();
         var contextFailure = new IllegalStateException("context failed");

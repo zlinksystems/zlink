@@ -45,6 +45,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLaneTestAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -55,6 +56,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
@@ -106,8 +108,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
     private static final RoutingId TARGET_RID = RoutingId.from("join-target");
     private static final RoutingId SESSION_RID = RoutingId.from("session-a");
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
-    private static final systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation
-            OPEN = () -> false;
+    private static final ZLinkStoreCancellation OPEN = () -> false;
 
     private static Scenario currentScenario;
     private static final AtomicReference<CompletableFuture<ZLinkActorJoinCompletion>> COMPLETION =
@@ -1224,11 +1225,13 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                     assertEquals(
                                             ZLinkFrameworkErrorKind.UNAVAILABLE,
                                             lateResult,
-                                            "a PREPARE received after expiry must fail at admission"),
+                                            "a PREPARE received after expiry must fail at"
+                                                    + " admission"),
                             () ->
                                     assertTrue(
                                             targetJoin.findPrewarm(relocationId).isPresent(),
-                                            "a rejected attempt must preserve the first preparation"));
+                                            "a rejected attempt must preserve the first"
+                                                    + " preparation"));
                 }
                 assertTrue(targetJoin.findPrewarm(relocationId).isPresent());
                 assertFalse(EVENTS.contains("target.stage.enter"));
@@ -1319,7 +1322,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     duplicateNotice = link.submitMissingNotice(notice, senderGeneration);
                 }
                 if (notice == MissingNotice.STOP) {
-                    sourceMachine.stopAt(() -> 0);
+                    sourceMachine.stopAt(ZLinkDrainDeadline.after(Duration.ZERO));
                 }
                 if (missingDeadline != null) {
                     missingDeadline.expire(sourceCleanup);

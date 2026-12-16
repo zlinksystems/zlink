@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
+
 import java.time.Duration;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -39,7 +41,7 @@ final class ZLinkForceStop2646Test {
         var localClosed = new AtomicBoolean();
         var shutdown =
                 new ZLinkFrameworkShutdown(
-                        ZLinkFrameworkRuntime.DrainDeadline.after(Duration.ofMillis(20))::expired);
+                        ZLinkDrainDeadline.after(Duration.ofMillis(20))::expired);
         shutdown.deferCloseStage(
                 "local",
                 () -> {
