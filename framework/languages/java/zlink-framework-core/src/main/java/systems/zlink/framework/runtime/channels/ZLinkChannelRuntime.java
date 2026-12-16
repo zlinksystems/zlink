@@ -702,6 +702,20 @@ public final class ZLinkChannelRuntime
                                 Collectors.toUnmodifiableMap(
                                         ChannelRegistration::name,
                                         ChannelRegistration::fanoutApplicationTopics));
+        try {
+            startChannels(registration);
+        } catch (RuntimeException | Error failure) {
+            // Until construction returns, the host cannot close the channel runtime.
+            try {
+                close();
+            } catch (RuntimeException | Error closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
+    }
+
+    private void startChannels(ZLinkFrameworkRegistration registration) {
         ZLinkScannedHandlerCatalog handlerCatalog =
                 ZLinkHandlerScanner.scan(registration.handlerPackageMarkers());
         ZLinkChannelHandlerCatalog channelHandlers =
@@ -711,8 +725,8 @@ public final class ZLinkChannelRuntime
                         channelHandlerInvoker::prepare);
         ZLinkChannelRuntimeConfigurator configurator =
                 new ZLinkChannelRuntimeConfigurator(
-                        backend,
-                        this.context,
+                        channelBackend,
+                        context,
                         sockets,
                         dispatchRegistry,
                         channelHandlers,

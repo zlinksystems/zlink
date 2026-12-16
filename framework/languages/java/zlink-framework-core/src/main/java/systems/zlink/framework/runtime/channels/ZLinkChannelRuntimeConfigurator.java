@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.channels;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkBindException;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
@@ -12,6 +13,9 @@ import systems.zlink.framework.runtime.internal.transport.ZLinkListenerIdentity;
 
 import java.util.UUID;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 final class ZLinkChannelRuntimeConfigurator {
     private final ZLinkChannelBackendAdapter backend;
@@ -76,7 +80,7 @@ final class ZLinkChannelRuntimeConfigurator {
         // bound and therefore visible to ClientServer peers.
         sockets.registerServer(channel.name(), serverRoutingId, router);
         for (String endpoint : channel.serverBinds()) {
-            router.bind(endpoint);
+            bindListener(channel.name(), endpoint, router::bind);
         }
         sockets.recordListener(
                 ZLinkListenerKind.CLIENT_SERVER,
@@ -99,10 +103,10 @@ final class ZLinkChannelRuntimeConfigurator {
                             : channel.routingId();
             publisher.setRoutingId(publisherRoutingId);
             applyFanoutPublisherSocketOptions(channel, publisher);
-            for (String endpoint : channel.publisherBinds()) {
-                publisher.bind(endpoint);
-            }
             sockets.registerPublisher(channel.name(), publisherRoutingId, publisher);
+            for (String endpoint : channel.publisherBinds()) {
+                bindListener(channel.name(), endpoint, publisher::bind);
+            }
             if (!channel.publisherBinds().isEmpty()) {
                 sockets.recordListener(
                         ZLinkListenerKind.FANOUT,
@@ -134,14 +138,39 @@ final class ZLinkChannelRuntimeConfigurator {
         // PAUSED host never exposes a newly created RouteMesh ROUTER as RUNNING.
         sockets.registerRouteRouter(channel.name(), router);
         channel.routeConnections().attach(router);
+        String channelName = channel.name();
         for (String endpoint : channel.routeBinds()) {
-            sockets.bindRouteRouter(channel.name(), endpoint);
+            bindListener(
+                    channelName,
+                    endpoint,
+                    address -> sockets.bindRouteRouter(channelName, address));
         }
         dispatchRegistry.registerRoute(
                 channel.name(),
                 handlers.routeSendHandlers(channel),
                 handlers.routeRequestHandlers(channel));
         startRouteLoop.accept(channel.name(), router);
+    }
+
+    private static void bindListener(String channelName, String endpoint, Consumer<String> bind) {
+        try {
+            bind.accept(endpoint);
+        } catch (ZlinkBindException failure) {
+            Logger.getLogger(ZLinkChannelRuntimeConfigurator.class.getName())
+                    .log(
+                            Level.SEVERE,
+                            "Channel "
+                                    + channelName
+                                    + " could not bind "
+                                    + endpoint
+                                    + " ("
+                                    + failure.getResult()
+                                    + ", native errno="
+                                    + failure.getNativeErrno()
+                                    + ")",
+                            failure);
+            throw failure;
+        }
     }
 
     private static void applyFanoutPublisherSocketOptions(
