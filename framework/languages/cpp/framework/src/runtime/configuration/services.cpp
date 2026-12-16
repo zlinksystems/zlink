@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "service_scope.hpp"
+#include "runtime/execution/state_lane.hpp"
 #include <zlink/framework/contracts/locations/stores.hpp>
 
+#include <array>
 #include <atomic>
 #include <mutex>
 #include <unordered_map>
@@ -138,59 +140,52 @@ class service_registry_t
         }
     }
 
-    service_descriptor_t &add (std::type_index type,
-                               service_lifetime_t lifetime,
-                               service_collection_t::service_factory_t factory)
+    void add (std::type_index type,
+              service_lifetime_t lifetime,
+              service_collection_t::service_factory_t factory)
     {
-        const auto [found, inserted] =
-          descriptors.try_emplace (type, lifetime, std::move (factory));
-        if (!inserted) {
-            throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                         "duplicate service registration");
-        }
-        return found->second;
+        auto descriptor = std::make_shared<service_descriptor_t> (lifetime, std::move (factory));
+        registry_lane.run_sync_result ([&] { insert (type, descriptor); });
     }
 
     void add_singleton_instance (std::type_index type, std::shared_ptr<void> instance)
     {
-        auto &descriptor = add (type, service_lifetime_t::singleton, {});
-        try {
-            own_singleton (descriptor, std::move (instance));
-        }
-        catch (...) {
-            descriptors.erase (type);
-            throw;
-        }
+        auto descriptor = std::make_shared<service_descriptor_t> (
+          service_lifetime_t::singleton, service_collection_t::service_factory_t{});
+        registry_lane.run_sync_result ([&] {
+            insert (type, descriptor);
+            try {
+                publish (*descriptor, true, std::move (instance));
+            }
+            catch (...) {
+                descriptors.erase (type);
+                throw;
+            }
+        });
     }
 
-    service_descriptor_t &required (std::type_index type)
+    std::shared_ptr<service_descriptor_t> find (std::type_index type) const
     {
-        const auto found = descriptors.find (type);
-        if (found == descriptors.end ()) {
-            throw framework_exception_t (framework_error_kind_t::not_found,
-                                         std::string ("service is not registered: ")
-                                           + type.name ());
-        }
-        return found->second;
+        return registry_lane.run_sync_result ([&] {
+            const auto found = descriptors.find (type);
+            return found == descriptors.end () ? nullptr : found->second;
+        });
     }
 
-    bool contains (std::type_index type) const
-    {
-        return descriptors.find (type) != descriptors.end ();
-    }
+    bool contains (std::type_index type) const { return static_cast<bool> (find (type)); }
 
     // Called after the host has stopped every consumer of a registered Store.
     // Drop both the published instance and any input retained by its factory.
-    void release_singleton (std::type_index type) noexcept
+    void release_stores ()
     {
-        const auto found = descriptors.find (type);
-        if (found == descriptors.end ())
-            return;
-        std::erase (owned_singletons, &found->second);
-        descriptors.erase (found);
+        registry_lane.run_sync_result ([&] {
+            return std::array{release_singleton (std::type_index (typeid (location_store_t))),
+                              release_singleton (std::type_index (typeid (relocation_store_t)))};
+        });
     }
 
-    std::shared_ptr<void> singleton (service_descriptor_t &descriptor, service_provider_t &provider)
+    std::shared_ptr<void>
+    singleton (std::type_index type, service_descriptor_t &descriptor, service_provider_t &provider)
     {
         if (descriptor.published.load (std::memory_order_acquire)) {
             // Publication makes the owning handle safe to read without a store lock.
@@ -205,23 +200,50 @@ class service_registry_t
         }
         std::call_once (descriptor.initialization, [&] {
             singleton_resolution_t resolution (descriptor);
-            own_singleton (descriptor, descriptor.factory (provider));
+            own_singleton (type, descriptor, descriptor.factory (provider));
         });
         return descriptor.instance;
     }
 
   private:
-    void own_singleton (service_descriptor_t &descriptor, std::shared_ptr<void> instance)
+    void insert (std::type_index type, const std::shared_ptr<service_descriptor_t> &descriptor)
     {
-        // Ownership order is shared; factories run outside this critical section.
-        std::lock_guard<std::mutex> guard (ownership_mutex);
-        owned_singletons.push_back (&descriptor);
+        if (!descriptors.try_emplace (type, descriptor).second) {
+            throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                         "duplicate service registration");
+        }
+    }
+
+    std::shared_ptr<service_descriptor_t> release_singleton (std::type_index type)
+    {
+        auto found = descriptors.extract (type);
+        if (found.empty ())
+            return nullptr;
+        std::erase (owned_singletons, found.mapped ().get ());
+        return std::move (found.mapped ());
+    }
+
+    void own_singleton (std::type_index type,
+                        service_descriptor_t &descriptor,
+                        std::shared_ptr<void> instance)
+    {
+        registry_lane.run_sync_result ([&] {
+            const auto found = descriptors.find (type);
+            publish (descriptor, found != descriptors.end () && found->second.get () == &descriptor,
+                     std::move (instance));
+        });
+    }
+
+    void publish (service_descriptor_t &descriptor, bool registered, std::shared_ptr<void> instance)
+    {
+        if (registered)
+            owned_singletons.push_back (&descriptor);
         descriptor.instance = std::move (instance);
         descriptor.published.store (true, std::memory_order_release);
     }
 
-    std::unordered_map<std::type_index, service_descriptor_t> descriptors;
-    std::mutex ownership_mutex;
+    mutable runtime::state_lane_t registry_lane;
+    std::unordered_map<std::type_index, std::shared_ptr<service_descriptor_t>> descriptors;
     std::vector<service_descriptor_t *> owned_singletons;
 };
 
@@ -273,10 +295,9 @@ detail::service_scope_t detail::service_scope_t::create (service_provider_t &pro
     return service_scope_t (service_scope_access_t::create_child (provider, kind));
 }
 
-void detail::service_scope_access_t::release_store_instances (service_provider_t &provider) noexcept
+void detail::service_scope_access_t::release_store_instances (service_provider_t &provider)
 {
-    provider._registry->release_singleton (std::type_index (typeid (location_store_t)));
-    provider._registry->release_singleton (std::type_index (typeid (relocation_store_t)));
+    provider._registry->release_stores ();
 }
 
 service_provider_t detail::service_scope_access_t::create_child (service_provider_t &provider,
@@ -307,15 +328,33 @@ bool service_provider_t::is_closed () const noexcept
 
 std::shared_ptr<void> service_provider_t::resolve (std::type_index type)
 {
+    return resolve (type, true);
+}
+
+std::shared_ptr<void> service_provider_t::try_resolve (std::type_index type)
+{
+    return resolve (type, false);
+}
+
+std::shared_ptr<void> service_provider_t::resolve (std::type_index type, bool required)
+{
     if (is_closed ()) {
         throw detail::make_boundary_exception (detail::boundary_error_t::shutdown,
                                                "service provider is closed");
     }
 
-    auto &descriptor = _registry->required (type);
-    switch (descriptor.lifetime) {
+    const auto descriptor = _registry->find (type);
+    if (!descriptor) {
+        if (required) {
+            throw framework_exception_t (framework_error_kind_t::not_found,
+                                         std::string ("service is not registered: ")
+                                           + type.name ());
+        }
+        return nullptr;
+    }
+    switch (descriptor->lifetime) {
         case service_lifetime_t::singleton:
-            return _registry->singleton (descriptor, *this);
+            return _registry->singleton (type, *descriptor, *this);
         case service_lifetime_t::scoped: {
             if (!_scope->scoped_context) {
                 throw framework_exception_t (framework_error_kind_t::protocol_error,
@@ -324,10 +363,10 @@ std::shared_ptr<void> service_provider_t::resolve (std::type_index type)
             if (auto instance = _scope->instances.find (type)) {
                 return instance;
             }
-            return _scope->instances.cache (type, descriptor.factory (*this));
+            return _scope->instances.cache (type, descriptor->factory (*this));
         }
         case service_lifetime_t::transient: {
-            return _scope->instances.track (descriptor.factory (*this));
+            return _scope->instances.track (descriptor->factory (*this));
         }
     }
 
@@ -342,18 +381,6 @@ std::shared_ptr<void> service_provider_t::own_dispatch_instance (std::shared_ptr
                                                "service provider is closed");
     }
     return _scope->instances.track (std::move (instance));
-}
-
-std::shared_ptr<void> service_provider_t::try_resolve (std::type_index type)
-{
-    if (is_closed ()) {
-        throw detail::make_boundary_exception (detail::boundary_error_t::shutdown,
-                                               "service provider is closed");
-    }
-    if (!_registry->contains (type)) {
-        return nullptr;
-    }
-    return resolve (type);
 }
 
 std::shared_ptr<void> service_provider_t::cached_framework_dependency (std::type_index type)

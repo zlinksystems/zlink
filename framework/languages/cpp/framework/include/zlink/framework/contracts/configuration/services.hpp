@@ -82,6 +82,7 @@ class service_provider_t
                         std::shared_ptr<detail::service_scope_state_t> scope);
 
     std::shared_ptr<void> resolve (std::type_index type);
+    std::shared_ptr<void> resolve (std::type_index type, bool required);
     std::shared_ptr<void> try_resolve (std::type_index type);
     std::shared_ptr<void> own_dispatch_instance (std::shared_ptr<void> instance);
     std::shared_ptr<void> cached_framework_dependency (std::type_index type);

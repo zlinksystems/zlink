@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/opaque_store_descriptor_fixture.hpp"
+#include "runtime/configuration/service_scope.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
@@ -243,6 +244,35 @@ class pending_owner_cleanup_store_t final : public location_store_t
     std::shared_ptr<owner_cleanup_probe_t> _probe;
     in_memory_location_store_t _inner;
 };
+
+TEST (ZLinkFrameworkOpaqueStoreProviders, StoreReleasePreservesAnInProgressResolution)
+{
+    service_collection_t services;
+    std::promise<void> entered, release;
+    auto started = entered.get_future ();
+    auto resume = release.get_future ();
+    services.add_factory<relocation_store_t> (
+      [&] (service_provider_t &) -> std::shared_ptr<relocation_store_t> {
+          entered.set_value ();
+          resume.wait ();
+          return std::make_shared<in_memory_relocation_store_t> ();
+      },
+      service_lifetime_t::singleton);
+    auto consumer = services.build_provider ();
+    auto owner = services.build_provider ();
+    auto resolving = std::async (std::launch::async, [&] {
+        return detail::service_scope_access_t::get_required_shared<relocation_store_t> (consumer);
+    });
+    started.wait ();
+    detail::service_scope_access_t::release_store_instances (owner);
+    release.set_value ();
+    auto store = resolving.get ();
+    std::weak_ptr<relocation_store_t> observed = store;
+    EXPECT_TRUE (store);
+    EXPECT_FALSE (owner.get<relocation_store_t> ());
+    store.reset ();
+    EXPECT_TRUE (observed.expired ());
+}
 
 TEST (ZLinkFrameworkOpaqueStoreProviders, ShutdownHandsOffUnresponsiveOwnerCleanup)
 {
