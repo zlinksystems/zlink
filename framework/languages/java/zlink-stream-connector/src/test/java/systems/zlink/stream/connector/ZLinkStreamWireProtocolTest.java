@@ -108,7 +108,7 @@ final class ZLinkStreamWireProtocolTest {
                         ZLinkStreamWireProtocol.decodeHeader(
                                 hex(
                                         "f2 05 00 20 12 24 7a 6c 69 6e 6b 2e 61 63 74 6f 72 2e 62"
-                                            + " 6f 75 6e 64 00 01")));
+                                                + " 6f 75 6e 64 00 01")));
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
