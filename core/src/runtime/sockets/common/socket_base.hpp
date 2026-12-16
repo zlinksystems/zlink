@@ -325,8 +325,13 @@ class socket_base_t : public own_t,
     int term_endpoint (const char *endpoint_uri_, endpoint_type_t endpoint_filter_);
     int term_peer_rid (const zlink_routing_id_t *peer_rid_);
     int send (zlink::msg_t *msg_, int flags_);
-    int send_complete_record (zlink::msg_t *msg_, int flags_,
-                      bool manage_public_send_recovery_ = true);
+    // A non-null hold_scope_ receives the complete-send scope instead of a
+    // local one, so a refused DONTWAIT submit registers its wait token in the
+    // same socket turn (see register_send_writable_wait_after_failure).
+    int send_complete_record (
+      zlink::msg_t *msg_, int flags_,
+      bool manage_public_send_recovery_ = true,
+      std::optional<socket_public_send_scope_t> *hold_scope_ = NULL);
     // Internal helper for logical multipart wrappers that already hold the
     // public send scope for the whole transaction.
     int send_scoped (zlink::msg_t *msg_,
@@ -343,7 +348,9 @@ class socket_base_t : public own_t,
     int send_routed_complete_record (const zlink_routing_id_t *target_rid_,
                                      zlink::msg_t *msg_,
                                      int flags_,
-                                     bool manage_public_send_recovery_ = true);
+                                     bool manage_public_send_recovery_ = true,
+                                     std::optional<socket_public_send_scope_t>
+                                       *hold_scope_ = NULL);
     // Rule owned by this frame: a routed public entry must carry a routing id.
     // Everything else is the shared direct-send policy below.
     int send_routed_scoped (const zlink_routing_id_t *target_rid_,
@@ -568,11 +575,17 @@ class socket_base_t : public own_t,
       socket_public_send_scope_t &send_scope_);
     // Register a payload-free DONTWAIT SEND/REQUEST wait token after one
     // physical admission attempt reports backpressure or an unready target.
+    // send_scope_ is the refused submit's scope when the caller still holds
+    // it: registration then runs in that socket turn and takes the public-API
+    // sync at most once more (only if the attempt released it). An empty
+    // send_scope_ (refused before admission) receives a fresh socket turn.
+    // The caller releases send_scope_ afterwards.
     int register_send_writable_wait_after_failure (
       int failure_errno_,
       const zlink_routing_id_t *target_rid_or_null_,
       void *user_context_,
       zlink_completion_id_t *completion_id_out_,
+      std::optional<socket_public_send_scope_t> &send_scope_,
       socket_completion::request_writable_wait_t *request_wait_ = NULL,
       uint64_t record_bytes_ = 0);
     bool has_send_writable_wait () const;
@@ -587,8 +600,9 @@ class socket_base_t : public own_t,
       const zlink_routing_id_t *target_rid_or_null_);
     // Both request submits start under the caller's complete-send scope.
     // Admission releases it before consuming caller parts; a failed attempt
-    // leaves it held for the caller's cleanup, and a blocking request
-    // releases it before its first wait.
+    // leaves it held, with its socket turn, for the caller's cleanup and
+    // wait registration, and a blocking request releases it before its first
+    // wait.
     int request_admission_submit (
       zlink_msg_t *parts_, size_t part_count_,
       const zlink_routing_id_t *target_rid_or_null_,

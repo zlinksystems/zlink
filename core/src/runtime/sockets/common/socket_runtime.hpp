@@ -799,6 +799,11 @@ class socket_lifecycle_coordinator_t
     std::atomic<bool> deferred_peer_controls_pending;
     mutex_t async_done_mu;
     condition_variable_t async_done_cv;
+#ifdef ZLINK_BUILD_TESTS
+    // Public-API sync acquisitions by the calling thread, over every
+    // coordinator. Contract tests count the socket turns one call takes.
+    static uint64_t test_current_thread_sync_acquisitions ();
+#endif
 
   private:
     void mark_public_api_sync_owned ();

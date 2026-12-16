@@ -918,7 +918,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
      * Location runtime §5: the one place that decides how owner-bound startup ends. A confirmed
      * publication enters Serving. An unconfirmed one leaves admission open and startup finishes as
      * Preparing; each renewal retries it. Any other failure, including another owner's definite
-     * rejection, is a startup error.
+     * rejection, is a startup error. A fixed RID claim inside its MeshNode §3.3 release wait is the
+     * normal first start and restart, so it is logged at INFO; only a publication the Store did not
+     * confirm is a WARNING.
      */
     private CompletionStage<Void> endOwnerBoundStartup(CompletionStage<Void> ownerBoundStartup) {
         return ownerBoundStartup
@@ -929,13 +931,21 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                             if (cause
                                     instanceof
                                     systems.zlink.framework.runtime.internal.locations
-                                            .ZLinkObjectServerDescriptorPublisher
-                                            .UnconfirmedPublicationException) {
-                                Logger.getLogger(ZLinkFrameworkRuntime.class.getName())
-                                        .log(
-                                                java.util.logging.Level.WARNING,
-                                                "Startup descriptor publication unconfirmed",
-                                                cause);
+                                                    .ZLinkObjectServerDescriptorPublisher
+                                                    .UnconfirmedPublicationException
+                                            unconfirmed) {
+                                Logger logger =
+                                        Logger.getLogger(ZLinkFrameworkRuntime.class.getName());
+                                if (unconfirmed.releaseWaitPending()) {
+                                    logger.info(
+                                            "Startup descriptor publication waits for the fixed"
+                                                    + " RID release wait");
+                                } else {
+                                    logger.log(
+                                            java.util.logging.Level.WARNING,
+                                            "Startup descriptor publication unconfirmed",
+                                            cause);
+                                }
                                 return CompletableFuture.completedFuture(null);
                             }
                             failStartup(cause);
