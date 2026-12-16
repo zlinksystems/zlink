@@ -27,3 +27,6 @@ extracted source root with `patch -p1`.
 3. [0003-use-winsock-without-xdp.patch](patches/0003-use-winsock-without-xdp.patch)
    uses the Windows Winsock datapath with raw stubs.
    SHA-256 `d25a78256e7416015174281bf7d1056d8c7d18415077be09f3f1aaf7d0ce73f0`.
+4. [0004-use-partition-heaps-for-windows-receive.patch](patches/0004-use-partition-heaps-for-windows-receive.patch)
+   allocates Windows receive pool buffers from a private heap per datapath partition.
+   SHA-256 `4b2f051f4262fb94001c28d42a29c0f718bb1e12c7ed03aa1ce73998eca618e6`.

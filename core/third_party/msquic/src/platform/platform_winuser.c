@@ -445,13 +445,14 @@ _Ret_maybenull_
 _Post_writable_byte_size_(ByteCount)
 DECLSPEC_ALLOCATOR
 void*
-CxPlatAlloc(
+CxPlatHeapAlloc(
+    _In_ HANDLE Heap,
     _In_ size_t ByteCount,
     _In_ uint32_t Tag
     )
 {
 #ifdef DEBUG
-    CXPLAT_DBG_ASSERT(CxPlatform.Heap);
+    CXPLAT_DBG_ASSERT(Heap);
     CXPLAT_DBG_ASSERT(ByteCount != 0);
     uint32_t Rand;
     if ((CxPlatform.AllocFailDenominator > 0 && (CxPlatRandom(sizeof(Rand), &Rand), Rand % CxPlatform.AllocFailDenominator) == 1) ||
@@ -459,7 +460,7 @@ CxPlatAlloc(
         return NULL;
     }
 
-    void* Alloc = HeapAlloc(CxPlatform.Heap, HEAP_ZERO_MEMORY, ByteCount + AllocOffset);
+    void* Alloc = HeapAlloc(Heap, HEAP_ZERO_MEMORY, ByteCount + AllocOffset);
     if (Alloc == NULL) {
         return NULL;
     }
@@ -467,8 +468,19 @@ CxPlatAlloc(
     return (void*)((uint8_t*)Alloc + AllocOffset);
 #else
     UNREFERENCED_PARAMETER(Tag);
-    return HeapAlloc(CxPlatform.Heap, HEAP_ZERO_MEMORY, ByteCount);
+    return HeapAlloc(Heap, HEAP_ZERO_MEMORY, ByteCount);
 #endif
+}
+
+_Post_writable_byte_size_(ByteCount)
+DECLSPEC_ALLOCATOR
+void*
+CxPlatAlloc(
+    _In_ size_t ByteCount,
+    _In_ uint32_t Tag
+    )
+{
+    return CxPlatHeapAlloc(CxPlatform.Heap, ByteCount, Tag);
 }
 
 void*
@@ -499,7 +511,8 @@ CxPlatAllocUninitialized(
 }
 
 void
-CxPlatFree(
+CxPlatHeapFree(
+    _In_ HANDLE Heap,
     __drv_freesMem(Mem) _Frees_ptr_ void* Mem,
     _In_ uint32_t Tag
     )
@@ -512,11 +525,20 @@ CxPlatFree(
     } else {
         ActualAlloc = NULL;
     }
-    (void)HeapFree(CxPlatform.Heap, 0, ActualAlloc);
+    (void)HeapFree(Heap, 0, ActualAlloc);
 #else
     UNREFERENCED_PARAMETER(Tag);
-    (void)HeapFree(CxPlatform.Heap, 0, Mem);
+    (void)HeapFree(Heap, 0, Mem);
 #endif
+}
+
+void
+CxPlatFree(
+    __drv_freesMem(Mem) _Frees_ptr_ void* Mem,
+    _In_ uint32_t Tag
+    )
+{
+    CxPlatHeapFree(CxPlatform.Heap, Mem, Tag);
 }
 
 _IRQL_requires_max_(PASSIVE_LEVEL)
