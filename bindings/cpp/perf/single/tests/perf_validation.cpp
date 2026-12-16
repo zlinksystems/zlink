@@ -101,8 +101,6 @@ void check_batch_receive_timeout (std::chrono::milliseconds first_delay)
     zlink::pair_socket_t sender (context);
     zlink::pair_socket_t receiver (context);
     setup_connected_pair (receiver, sender, "inproc", "perf-batch-receive");
-    zlink::poller_t poller;
-    poller.add (receiver, zlink::poll_event_flag_t::pollin, 0);
     zlink::received_t message;
     auto receive = [&receiver] (zlink::received_t &received, zlink::recv_flags_t flags) {
         return receiver.recv (received, flags);
@@ -126,13 +124,13 @@ void check_batch_receive_timeout (std::chrono::milliseconds first_delay)
             active_started = std::chrono::steady_clock::now ();
             std::this_thread::sleep_until (active_started + first_delay);
             sender.send ().message (zlink::message_t::from ("first")).submit ();
-            receive_batch_message (message, receive, measurement, poller, finish_timeout, true);
+            receive_batch_message (message, receive, measurement, receiver, finish_timeout, true);
             require (message.parts ().size () == 1
                        && message.parts ().front ().to_string () == "first",
                      "missing first batch part");
             received_first = true;
             message.close ();
-            receive_batch_message (message, receive, measurement, poller, finish_timeout, false);
+            receive_batch_message (message, receive, measurement, receiver, finish_timeout, false);
         });
     }
     catch (const zlink::recv_error_t &error) {

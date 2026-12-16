@@ -271,23 +271,13 @@ void measurement_t::record (const std::vector<zlink::message_t> &parts, int64_t 
     latency.add (static_cast<double> (received_at - header.sent_ts_ns));
 }
 
-std::chrono::milliseconds measurement_t::active_wait_timeout () const
+std::chrono::milliseconds measurement_t::remaining_wait (std::chrono::milliseconds timeout) const
 {
     if (current_phase != metric::phase_active)
         return -1ms;
-
-    // Bound the poll by the phase transition, then apply the batch finish budget.
-    const auto remaining = std::chrono::nanoseconds (deadline - metric::now_ns ());
-    return std::chrono::ceil<std::chrono::milliseconds> (std::max (remaining, 0ns));
-}
-
-bool measurement_t::wait_for_batch_finish_input (
-  zlink::poller_t &poller, std::chrono::milliseconds timeout) const
-{
-    const auto remaining = std::chrono::ceil<std::chrono::milliseconds> (
-      timeout + std::chrono::nanoseconds (deadline - metric::now_ns ()));
-    zlink::poll_event_t event;
-    return remaining > 0ms && poller.wait (&event, 1, remaining) != 0;
+    // A blocking call started in active may still be waiting at the boundary.
+    const auto remaining = timeout + std::chrono::nanoseconds (deadline - metric::now_ns ());
+    return std::chrono::duration_cast<std::chrono::milliseconds> (std::max (remaining, 0ns));
 }
 
 void measurement_t::report_socket (const char *role, zlink::socket_t &socket) const
