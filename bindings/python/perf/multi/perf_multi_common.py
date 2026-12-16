@@ -1,3 +1,4 @@
+import errno
 import argparse
 import asyncio
 import os
@@ -363,14 +364,7 @@ def resolve_multi_reqrep_timeout_ms():
 
 
 def resolve_multi_reqrep_drain_timeout_ms():
-    request_timeout_ms = resolve_multi_reqrep_timeout_ms()
-    return _env_int(
-        "PERF_MULTI_REQREP_DRAIN_TIMEOUT_MS",
-        max(1000, request_timeout_ms * 4),
-    )
-
-
-
+    return max(resolve_multi_send_drain_timeout_ms(), 4 * resolve_multi_reqrep_timeout_ms())
 
 
 def resolve_multi_send_drain_timeout_ms():
@@ -552,10 +546,10 @@ class MultiSendTurnCoordinator:
         self._schedule = None
         self.accepted = 0
 
-    def _record_admission(self, due):
+    def _record_admission(self):
         now = time.monotonic()
         if self._schedule is not None:
-            self._schedule.admit(due, now)
+            self._schedule.admit(now)
         elif now < self._deadline:
             self.accepted += 1
 
@@ -576,27 +570,23 @@ class MultiSendTurnCoordinator:
                 self._burst = 0
                 visited += 1
                 continue
-            due = self._schedule.reserve() if self._schedule is not None else None
             submission = submit(index)
-            self._burst += 1
             submitted += 1
             if submission.result == zlink_mod.SubmitResult.OK:
-                self._record_admission(due)
+                self._burst += 1
+                self._record_admission()
             elif submission.result == zlink_mod.SubmitResult.BACKPRESSURED:
-                self._pending[index] = submission.admitted, due
+                self._pending[index] = submission.admitted
             else:
                 raise RuntimeError(f"multi send returned submit result {submission.result}")
         return submitted
 
     def _resume_ready(self):
-        for index, pending in enumerate(self._pending):
-            if pending is None:
-                continue
-            admission, due = pending
-            if admission.done():
+        for index, admission in enumerate(self._pending):
+            if admission is not None and admission.done():
                 admission.result()
                 self._pending[index] = None
-                self._record_admission(due)
+                self._record_admission()
 
     def poll_once(self, dispatch=None, timeout=0):
         ready_count = safe_poll(self._completion_poller, self._completion_events, timeout)
@@ -609,13 +599,16 @@ class MultiSendTurnCoordinator:
         return any(admission is not None for admission in self._pending)
 
     async def run(
-        self, active_deadline, submit, *, dispatch=None, drain_timeout_ms, schedule=None
+        self, active_deadline, submit, *, dispatch=None, drain_timeout_ms, schedule=None, outstanding=None
     ):
         """Drive shared sends and public completion polling for one phase."""
         self._schedule = schedule
+        counter = schedule if schedule is not None else self
 
         while time.monotonic() < active_deadline:
-            progressed = self._submit_round(active_deadline, submit)
+            before = counter.accepted
+            self._submit_round(active_deadline, submit)
+            progressed = counter.accepted != before
             now = time.monotonic()
             until = active_deadline
             if schedule is not None and not schedule.due(now):
@@ -623,11 +616,11 @@ class MultiSendTurnCoordinator:
             self.poll_once(dispatch, 0 if progressed else wait_ms(now, until))
             await asyncio.sleep(0)
 
-        drain_deadline = active_deadline + drain_timeout_ms / 1000
-        while self.has_pending():
+        drain_deadline = time.monotonic() + drain_timeout_ms / 1000
+        while self.has_pending() or (outstanding and outstanding()):
             now = time.monotonic()
             if now >= drain_deadline:
-                raise TimeoutError("multi send admission drain timed out")
+                raise TimeoutError("multi send or echo drain timed out")
             self.poll_once(dispatch, wait_ms(now, drain_deadline))
             await asyncio.sleep(0)
         self.poll_once(dispatch)
@@ -635,83 +628,70 @@ class MultiSendTurnCoordinator:
 
 
 class RoutedReplySender:
-    """Submit received routed parts in FIFO admission order."""
-
-    __slots__ = (
-        "_available",
-        "_completion_events",
-        "_completion_poller",
-        "_ignored_results",
-        "_pending",
-        "_task",
-    )
+    """Submit each route immediately. The binding retains backpressured parts."""
 
     def __init__(self, completion_poller, completion_events):
-        zlink_mod = _require_zlink()
         self._completion_poller = completion_poller
         self._completion_events = completion_events
-        self._ignored_results = {
-            zlink_mod.SubmitResult.NOT_CONNECTED,
-            zlink_mod.SubmitResult.NOT_FOUND,
-        }
         self._available = deque()
-        self._pending = deque()
-        self._task = None
+        self._pending = set()
+        self._errors = []
+        self._done = make_relay_send_done_callback(self._pending, self._errors)
 
     def enqueue(self, received):
-        self.raise_if_failed()
-        self._pending.append(received)
-        if self._task is None:
-            self._task = asyncio.create_task(self._send_pending())
-
-    def acquire_storage(self):
-        self.raise_if_failed()
-        if self._available:
-            return self._available.popleft()
-        return _require_zlink().create_received()
-
-    def raise_if_failed(self):
-        if self._task is None or not self._task.done():
-            return
-        task = self._task
-        self._task = None
-        task.result()
-
-    async def drain(self):
-        task = self._task
-        if task is not None:
-            try:
-                await asyncio.sleep(0)
-                while not task.done():
-                    safe_poll(
-                        self._completion_poller,
-                        self._completion_events,
-                        0,
-                    )
-                    await asyncio.sleep(0)
-                await task
-            finally:
-                self._task = None
-
-    async def _send_pending(self):
         zlink_mod = _require_zlink()
         try:
-            while self._pending:
-                received = self._pending.popleft()
-                try:
-                    try:
-                        submission = received.send().messages(*received.parts).submit()
-                        if submission.result == zlink_mod.SubmitResult.BACKPRESSURED:
-                            await submission.admitted
-                    except zlink_mod.SubmitError as exc:
-                        if exc.result not in self._ignored_results:
-                            raise
-                finally:
-                    received.close()
-                self._available.append(received)
+            submission = received.send().messages(*received.parts).submit()
+            if submission.result == zlink_mod.SubmitResult.BACKPRESSURED:
+                track_relay_send_task(submission.admitted, self._pending, self._done)
+        except zlink_mod.SubmitError as exc:
+            if exc.result not in (zlink_mod.SubmitResult.NOT_CONNECTED, zlink_mod.SubmitResult.NOT_FOUND):
+                raise
+        received.close()
+        self._available.append(received)
+
+    def acquire_storage(self):
+        return self._available.popleft()
+
+    def raise_if_failed(self):
+        if self._errors:
+            raise self._errors[0]
+
+    async def drain(self):
+        deadline = time.monotonic() + resolve_multi_send_drain_timeout_ms() / 1000
+        while self._pending:
+            now = time.monotonic()
+            if now >= deadline:
+                raise TimeoutError("relay reply admission drain timed out")
+            safe_poll(self._completion_poller, self._completion_events, wait_ms(now, deadline))
+            await asyncio.sleep(0)
+            self.raise_if_failed()
+        self.raise_if_failed()
+
+
+async def relay_until_stop(router, stop):
+    zlink_mod = _require_zlink()
+    flags = zlink_mod.PollEventFlag
+    with zlink_mod.create_poller() as poller:
+        poller.add_socket(router, flags.POLLIN | flags.POLLCOMPLETION, 0)
+        events = zlink_mod.create_poll_events(1)
+        replies = RoutedReplySender(poller, events)
+        storage = zlink_mod.create_received()
+        try:
+            while not stop.is_set():
+                ready = safe_poll(poller, events, PERF_MULTI_AUX_POLL_WAIT_MS)
+                if ready and events.has_event(0, flags.POLLIN):
+                    while not stop.is_set():
+                        received = recv_nonblocking(router, storage=storage)
+                        if received is None:
+                            break
+                        storage = enqueue_received_reply(replies, received)
+                await asyncio.sleep(0)
+                replies.raise_if_failed()
+            poller.modify_socket(router, flags.POLLCOMPLETION)
+            await replies.drain()
         finally:
-            while self._pending:
-                self._pending.popleft().close()
+            storage.close()
 
 
 def enqueue_received_reply(sender, received):
@@ -732,17 +712,21 @@ def enqueue_received_reply(sender, received):
 
 
 
-def publish_sync(sock, topic, payload, *, measurement=True):
-    op = sock.publish(topic)
-    if measurement and not isinstance(payload, (list, tuple)):
-        op.messages(*measurement_parts(payload))
-    elif isinstance(payload, (list, tuple)):
-        op.messages(*payload)
-    else:
-        op.message(payload)
-    op.submit()
-
-
+def send_phase_stop(sock, topic=None):
+    """Use the C one-way STOP budget for the blocking control message."""
+    zlink_mod = _require_zlink()
+    sock.options.send_timeout_ms = 2000
+    for _ in range(5):
+        try:
+            if topic is None:
+                sock.send().message(STOP_TOKEN).submit_sync()
+            else:
+                sock.publish(topic).message(STOP_TOKEN).submit()
+            return
+        except zlink_mod.SubmitError as exc:
+            if exc.internal_errno not in (errno.EINTR, errno.EAGAIN, errno.EWOULDBLOCK, errno.ETIMEDOUT):
+                raise
+    raise TimeoutError("phase stop submission timed out")
 
 
 def benchmark_endpoint(transport, prefix):

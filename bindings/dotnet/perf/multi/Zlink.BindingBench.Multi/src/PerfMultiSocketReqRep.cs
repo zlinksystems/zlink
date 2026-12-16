@@ -9,8 +9,6 @@ internal static class PerfMultiSocketReqRep
 {
     private static readonly RoutingId ServerRoutingId = RoutingId.From("SERVER"u8);
     private const uint RunId = 1;
-    private static int s_debugServerRecvLogs;
-    private static int s_debugServerReplyLogs;
     private static int s_debugClientSubmitLogs;
     private static int s_debugClientReplyLogs;
     private static readonly bool s_debugEnabled =
@@ -61,41 +59,78 @@ internal static class PerfMultiSocketReqRep
         RecalculateAutoHwm(ctx);
         PrintAutoHwmSnapshot(server, "server", options.Transport, size);
         WriteStdoutLine($"READY,{endpoint}");
-        using var stop = new CancellationTokenSource();
-        Thread stdinThread = new(() =>
+        using var control = new RunnerControlState(size);
+        using var poller = Zlink.CreatePoller();
+        var events = new PollEvent[1];
+        var pending = new Queue<Received>();
+        var routes = new Dictionary<RoutingId, int>();
+        var received = Received.Create();
+        PollEventFlags mask = PollEventFlags.PollIn;
+        poller.Add(server, mask, 0);
+        long drainDeadline = 0;
+        try
         {
-            string? line;
-            while ((line = Console.In.ReadLine()) != null)
+            while (!control.StopRequested || pending.Count > 0)
             {
-                if (line == "STOP" || line == "QUIT")
+                int waitMs = AuxiliaryPollMs;
+                var desired = PollEventFlags.PollIn;
+                if (pending.Count > 0)
+                    desired |= PollEventFlags.PollOut;
+                if (control.StopRequested)
                 {
-                    stop.Cancel();
-                    break;
+                    if (drainDeadline == 0)
+                        drainDeadline = DeadlineTicksFromMilliseconds(ResolveReplierDrainTimeoutMs());
+                    waitMs = RemainingPollTimeoutMs(drainDeadline);
+                    if (waitMs == 0)
+                        throw new TimeoutException("Request replies did not drain.");
+                    desired = PollEventFlags.PollOut;
+                }
+                if (mask != desired)
+                {
+                    poller.Modify(server, desired);
+                    mask = desired;
+                }
+                if (poller.Wait(events, TimeSpan.FromMilliseconds(waitMs)) == 0)
+                    continue;
+                if ((events[0].Revents & PollEventFlags.PollIn) != 0)
+                {
+                    while (!control.StopRequested && TryReceiveNoWait(server, received))
+                    {
+                        if (received.RoutingId is not RoutingId route || received.ReplyToken == null
+                            || !PerfSocketIo.TryMeasurementPayload(received.Parts, out _))
+                            throw new InvalidOperationException("Invalid request envelope.");
+                        if (!routes.TryGetValue(route, out int queued)
+                            && ReplyReceived(received, control))
+                            continue;
+                        routes[route] = queued + 1;
+                        pending.Enqueue(received);
+                        received = Received.Create();
+                    }
+                }
+                if ((events[0].Revents & PollEventFlags.PollOut) != 0 && pending.Count > 0)
+                {
+                    Received reply = pending.Peek();
+                    RoutingId route = reply.RoutingId!.Value;
+                    bool sent = ReplyReceived(reply, control);
+                    pending.Dequeue();
+                    if (!sent)
+                        pending.Enqueue(reply);
+                    else
+                    {
+                        if (--routes[route] == 0)
+                            routes.Remove(route);
+                        reply.Dispose();
+                    }
                 }
             }
-        })
-        {
-            IsBackground = true,
-            Name = "multi socket reqrep server control"
-        };
-        stdinThread.Start();
-
-        using var received = Received.Create();
-        while (!stop.IsCancellationRequested)
-        {
-            if (!TryReceiveBlocking(server, received))
-                continue;
-            if (!ReplyReceived(received))
-                return 2;
-            while (!stop.IsCancellationRequested
-                   && TryReceiveNoWait(server, received))
-            {
-                if (!ReplyReceived(received))
-                    return 2;
-            }
+            return 0;
         }
-
-        return 0;
+        finally
+        {
+            received.Dispose();
+            foreach (Received reply in pending)
+                reply.Dispose();
+        }
     }
 
     private static async Task<int> RunClientAsync(PerfOptions options,
@@ -170,7 +205,6 @@ internal static class PerfMultiSocketReqRep
             DisposeAllQuietly(monitors);
             monitors.Clear();
 
-            for (int i = 0; i < clients.Count; i++)
             RecalculateAutoHwm(ctx);
             if (clients.Count > 0)
                 PrintAutoHwmSnapshot((ISocket)clients[0], "endpoint",
@@ -178,7 +212,7 @@ internal static class PerfMultiSocketReqRep
 
             for (int i = 0; i < clients.Count; i++)
             {
-                var slot = new ClientSlot(clients[i]);
+                var slot = new ClientSlot(clients[i], size);
                 slots.Add(slot);
             }
 
@@ -231,7 +265,6 @@ internal static class PerfMultiSocketReqRep
         int msgSize, int durationSeconds, int latencySeconds, int latencyCap,
         PerfPhase phase, MultiPacedSchedule? schedule)
     {
-        int payloadSize = Math.Max(msgSize, PerfMetricHeaderSize);
         var samples = new List<double>(Math.Max(0, latencyCap));
         object gate = new();
         Exception? completionError = null;
@@ -243,28 +276,25 @@ internal static class PerfMultiSocketReqRep
         long sampleSeen = 0;
         double sampleSum = 0.0;
         uint rng = LatencyReservoirSeed;
-        long deadlineTicks = schedule?.EndTicks(latencySeconds)
-            ?? Stopwatch.GetTimestamp() + durationSeconds * Stopwatch.Frequency;
-        ulong deadlineNs = EpochNsFromTimestamp(deadlineTicks);
+        long windowTicks = schedule == null ? durationSeconds * Stopwatch.Frequency
+            : latencySeconds * Stopwatch.Frequency + Stopwatch.Frequency / 2;
+        long metricDeadline = Stopwatch.GetTimestamp() + windowTicks;
         TimeSpan requestTimeout = ResolveReqRepTimeout();
         using var completionPoller = Zlink.CreatePoller();
         var completionEvents = new PollEvent[Math.Max(1, slots.Count)];
         for (int i = 0; i < slots.Count; i++)
         {
+            slots[i].NextSeq = 1;
             completionPoller.Add(slots[i].Socket,
                 PollEventFlags.PollCompletion, (nuint)i);
         }
         bool HasCompletionError() => Volatile.Read(ref hasCompletionError) != 0;
 
-        void RecordAdmission(ulong dueNs)
+        void RecordAdmission()
         {
             long nowTicks = Stopwatch.GetTimestamp();
-            if (schedule != null)
-            {
-                lock (schedule)
-                    schedule.Accepted(EpochNsFromTimestamp(nowTicks), dueNs);
-            }
-            if (nowTicks < deadlineTicks)
+            schedule?.Accepted(EpochNsFromTimestamp(nowTicks));
+            if (nowTicks < metricDeadline)
                 Interlocked.Increment(ref accepted);
         }
 
@@ -279,11 +309,11 @@ internal static class PerfMultiSocketReqRep
 
         RequestSubmission Submit(ClientSlot slot)
         {
-            using Message message = Message.Allocate(payloadSize);
             long sentTicks = Stopwatch.GetTimestamp();
             ulong seq = slot.NextSeq;
-            StampMetricHeader(message.AsSpan(), RunId, phase,
+            StampMetricHeader(slot.Payload, RunId, phase,
                 msgSize, seq, EpochNsFromTimestamp(sentTicks));
+            using Message message = Message.From(slot.Payload);
             using Message? tail = PerfSocketIo.MeasurementPartCount == 2
                 ? Message.Allocate(0) : null;
             RequestSubmission submission;
@@ -311,7 +341,7 @@ internal static class PerfMultiSocketReqRep
         }
 
         async Task ObserveRequestAsync(ClientSlot slot,
-            RequestSubmission submission, ulong dueNs)
+            RequestSubmission submission)
         {
             // Retire the request after both stages have been observed.
             if (submission.Result == SubmitResult.Backpressured)
@@ -319,7 +349,7 @@ internal static class PerfMultiSocketReqRep
                 try
                 {
                     await submission.Admitted.ConfigureAwait(false);
-                    RecordAdmission(dueNs);
+                    RecordAdmission();
                 }
                 catch (Exception ex)
                 {
@@ -354,9 +384,9 @@ internal static class PerfMultiSocketReqRep
                     if (schedule != null && MultiLatencySample(nowNs,
                             schedule.EpochNs, latencySeconds))
                         Interlocked.Increment(ref pacedReceived);
-                    if (nowNs >= header.SentTsNs
+                    if (header.SentTsNs > 0 && nowNs >= header.SentTsNs
                         && (schedule == null
-                            ? completionTicks < deadlineTicks
+                            ? completionTicks < metricDeadline
                             : MultiLatencySample(header.SentTsNs,
                                 schedule.EpochNs, latencySeconds)))
                     {
@@ -376,11 +406,13 @@ internal static class PerfMultiSocketReqRep
                 }
             }
             catch (ZlinkRequestException ex)
-                when (ex.Result == ZlinkRequestException.ErrorCode.TimedOut)
+                when (ex.Result == ZlinkRequestException.ErrorCode.TimedOut
+                    || (ex.Result == ZlinkRequestException.ErrorCode.Terminated
+                        && Stopwatch.GetTimestamp() >= metricDeadline))
             {
                 if (s_debugEnabled)
                     DebugLogLimited(ref s_debugClientReplyLogs,
-                        "socket_reqrep_client: completion timed out");
+                        $"socket_reqrep_client: completion excluded: {ex.Result}");
             }
             catch (Exception ex)
             {
@@ -398,6 +430,8 @@ internal static class PerfMultiSocketReqRep
         // admission and reply completions. This preserves continuous load
         // without letting one socket starve the completion owner.
         var rotation = new MultiSenderRotation(slots.Count);
+        long deadlineTicks = Stopwatch.GetTimestamp() + windowTicks;
+        ulong deadlineNs = EpochNsFromTimestamp(deadlineTicks);
         while (Stopwatch.GetTimestamp() < deadlineTicks && !HasCompletionError())
         {
             bool submittedAny = false;
@@ -417,14 +451,13 @@ internal static class PerfMultiSocketReqRep
                 try
                 {
                     RequestSubmission submission = Submit(slot);
-                    ulong dueNs = schedule?.Submitted() ?? 0;
                     if (submission.Result == SubmitResult.Ok)
-                        RecordAdmission(dueNs);
+                        RecordAdmission();
                     else if (submission.Result == SubmitResult.Backpressured)
                         slot.BeginAdmission();
                     Interlocked.Increment(ref pendingRequests);
-                    _ = ObserveRequestAsync(slot, submission, dueNs);
-                    submittedAny = true;
+                    _ = ObserveRequestAsync(slot, submission);
+                    submittedAny |= submission.Result == SubmitResult.Ok;
                 }
                 catch (Exception ex)
                 {
@@ -445,8 +478,8 @@ internal static class PerfMultiSocketReqRep
         }
 
         long drainDeadline = Stopwatch.GetTimestamp()
-            + (long)(ResolveReqRepDrainTimeout().TotalSeconds
-                * Stopwatch.Frequency);
+            + (long)(Math.Max(ResolveMultiSendDrainTimeoutMs(), requestTimeout.TotalMilliseconds * 4)
+                * Stopwatch.Frequency / 1000);
         while (Volatile.Read(ref pendingRequests) > 0)
         {
             int waitMs = RemainingPollTimeoutMs(drainDeadline);
@@ -473,7 +506,7 @@ internal static class PerfMultiSocketReqRep
         if (remainingTicks <= 0)
             return 0;
         double remainingMs = remainingTicks * 1000.0 / Stopwatch.Frequency;
-        return Math.Min(50, Math.Max(1, (int)Math.Ceiling(remainingMs)));
+        return Math.Min(50, Math.Max(1, (int)remainingMs));
     }
 
     /// <summary>
@@ -491,81 +524,25 @@ internal static class PerfMultiSocketReqRep
         return false;
     }
 
-    private static bool ReplyReceived(Received received)
-    {
-        if (!PerfSocketIo.TryMeasurementPayload(received.Parts,
-                out Message payloadPart))
-            return true;
-        if (received.ReplyToken == null)
-            return true;
-
-        int payloadSize = payloadPart.Size;
-        if (s_debugEnabled)
-        {
-            DebugLogLimited(ref s_debugServerRecvLogs,
-                $"socket_reqrep_server: recv size={payloadSize}");
-        }
-        try
-        {
-            if (PerfSocketIo.MeasurementPartCount == 2)
-            {
-                using Message tail = Message.Allocate(0);
-                // ReplyCore takes a native ref-counted clone before submit.
-                // Forward the received Message directly so the benchmark does
-                // not add a managed payload allocation and byte copy that are
-                // absent from the public request/reply path itself.
-                received.Reply().Message(payloadPart).Message(tail).Submit();
-            }
-            else
-            {
-                received.Reply().Message(payloadPart).Submit();
-            }
-        }
-        catch (ZlinkSubmitException ex) when (IsStaleRoute(ex))
-        {
-            // The client owns benchmark completion and may close immediately
-            // after printing its result. A request already received by this
-            // server can therefore lose its route during graceful teardown.
-            return true;
-        }
-        catch (ZlinkSubmitException ex)
-        {
-            if (s_debugEnabled)
-            {
-                Console.Error.WriteLine(
-                    $"socket_reqrep_server: reply failed result={ex.Result} errno={ex.NativeErrno}: {ex.Message}");
-            }
-            return false;
-        }
-        if (s_debugEnabled)
-        {
-            DebugLogLimited(ref s_debugServerReplyLogs,
-                $"socket_reqrep_server: replied size={payloadSize}");
-        }
-        return true;
-    }
-
-    private static bool IsStaleRoute(ZlinkSubmitException error)
-    {
-        return error.Result == ZlinkSubmitException.ErrorCode.NotConnected
-            || error.Result == ZlinkSubmitException.ErrorCode.NotFound;
-    }
-
-    private static bool TryReceiveBlocking(IRouterSocket receiver, Received result)
+    private static bool ReplyReceived(Received received, RunnerControlState control)
     {
         try
         {
-            return receiver.Recv(result);
+            var reply = received.Reply().Message(received.FirstPart());
+            if (received.Parts.Count == 2)
+                reply.Message(received.Parts[1]);
+            reply.Submit();
+            return true;
         }
-        catch (ZlinkRecvException ex) when (PerfShared.IsInterrupted(ex.NativeErrno)
-                                            || PerfShared.IsWouldBlock(ex.NativeErrno))
+        catch (ZlinkSubmitException ex) when (ex.Result == ZlinkSubmitException.ErrorCode.Backpressured
+            && IsWouldBlock(ex.NativeErrno))
         {
             return false;
         }
-        catch (ZlinkException ex) when (PerfShared.IsInterrupted(ex.NativeErrno)
-                                        || PerfShared.IsWouldBlock(ex.NativeErrno))
+        catch (ZlinkSubmitException ex) when (control.StopRequested
+            && ex.Result == ZlinkSubmitException.ErrorCode.NotConnected)
         {
-            return false;
+            return true;
         }
     }
 
@@ -587,42 +564,22 @@ internal static class PerfMultiSocketReqRep
         }
     }
 
-    private static bool TryGetPayloadPart(Received received,
-        out Message payloadPart)
-    {
-        if (received.IsSinglePart)
-        {
-            payloadPart = received.FirstPart();
-            return true;
-        }
-        if (received.Parts.Count > 0)
-        {
-            payloadPart = received.Parts[received.Parts.Count - 1];
-            return true;
-        }
-        payloadPart = default!;
-        return false;
-    }
-
     private static TimeSpan ResolveReqRepTimeout()
     {
         int ms = PerfEnv.ReadPositive("PERF_MULTI_REQREP_TIMEOUT_MS", 200);
         return TimeSpan.FromMilliseconds(ms);
     }
 
-    private static TimeSpan ResolveReqRepDrainTimeout()
-    {
-        int ms = PerfEnv.ReadPositive("PERF_MULTI_REQREP_DRAIN_TIMEOUT_MS", 5000);
-        return TimeSpan.FromMilliseconds(ms);
-    }
-
     private sealed class ClientSlot
     {
-        internal ClientSlot(IZlinkSocket socket)
+        internal ClientSlot(IZlinkSocket socket, int size)
         {
             Socket = socket;
+            Payload = new byte[Math.Max(size, PerfMetricHeaderSize)];
+            Array.Fill(Payload, (byte)'c');
         }
 
+        internal byte[] Payload { get; }
         internal IZlinkSocket Socket { get; }
         internal ulong NextSeq { get; set; } = 1;
         private int _admissionPending;

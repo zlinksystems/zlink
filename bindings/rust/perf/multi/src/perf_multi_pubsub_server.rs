@@ -3,9 +3,7 @@ mod common;
 
 use std::io::{self, BufRead};
 use std::time::Duration;
-use zlink::Message;
-
-const TOPIC: &str = "bench";
+use zlink::{Message, SendFlags, SubmitResult};
 
 fn main() {
     let args = common::MultiArgs::parse();
@@ -14,6 +12,15 @@ fn main() {
     let ctx = common::perf_server_context();
     let pub_sock = ctx.create_pub_socket().expect("pub");
     common::apply_multi_hwm(&pub_sock, &settings);
+    let nodrop = match std::env::var("PERF_MULTI_PUBSUB_XPUB_NODROP").as_deref() {
+        Ok("1") => true,
+        Ok("0") | Err(_) => false,
+        _ => panic!("NODROP must be 0 or 1"),
+    };
+    pub_sock
+        .pub_options()
+        .set_no_drop(nodrop)
+        .expect("publisher NODROP");
     pub_sock
         .common_options()
         .set_send_timeout(common::timeout_ms(settings.send_timeout_ms))
@@ -46,28 +53,35 @@ fn main() {
     let payload_size = msg_size.max(common::HEADER_SIZE);
     let mut payload = vec![0u8; payload_size];
     let mut seq = 0u64;
-    let publish = |msg| {
-        if common::measurement_part_count() == 2 {
-            pub_sock
-                .publish(TOPIC)
-                .message(msg)
-                .message(Message::try_from(&[] as &[u8]).expect("empty measurement tail"))
-                .submit()
+    let publish = |data: &[u8], flags| {
+        let operation = pub_sock
+            .publish(common::PUBSUB_TOPIC)
+            .message(Message::try_from(data).expect("publish body"));
+        let operation = if common::measurement_part_count() == 2 {
+            operation.message(Message::try_from(&[] as &[u8]).expect("empty measurement tail"))
         } else {
-            pub_sock.publish(TOPIC).message(msg).submit()
-        }
-        .expect("publish");
+            operation
+        };
+        operation.flags(flags).submit()
     };
     let mut send = |phase| {
         seq += 1;
         common::encode_header(&mut payload, phase, msg_size as u32, seq);
-        let msg = Message::try_from(payload.as_slice()).expect("message");
-        publish(msg);
+        match publish(&payload, SendFlags::DONT_WAIT) {
+            Ok(()) => {}
+            Err(error) if error.code() == SubmitResult::Backpressured => {
+                // Blocking publish waits for admission without a second poller.
+                publish(&payload, SendFlags::NONE).expect("publish admission");
+            }
+            Err(error) => panic!("publish failed: {error}"),
+        }
     };
     let stop = |phase| {
-        let mut marker = Message::with_size(common::HEADER_SIZE).expect("marker");
-        common::encode_header_at(marker.data_mut(), phase, msg_size as u32, 0, 0);
-        publish(marker);
+        pub_sock
+            .common_options()
+            .set_send_timeout(Some(common::STOP_TIMEOUT))
+            .expect("stop timeout");
+        publish(common::STOP_TOKEN, SendFlags::NONE).expect("publish stop");
         println!("PHASE_DONE,{msg_size},{phase}");
     };
     let deadline = common::now_ns() + active_seconds * common::SECOND_NS;
@@ -116,17 +130,18 @@ fn main() {
             break;
         }
         if schedule.due(now) {
-            let due = schedule.reserve();
             send(if catch_up.is_some() {
                 common::PHASE_LATENCY
             } else {
                 common::PHASE_WARMUP
             });
-            schedule.admit(due, common::now_ns());
+            schedule.admit(common::now_ns());
         } else {
             let ms = common::wait_ms(now, end.min(schedule.next()));
             if ms > 0 {
-                std::thread::sleep(Duration::from_millis(ms as u64));
+                if let Err(error) = zlink::poll(&mut [], ms) {
+                    assert_eq!(error.internal_errno(), libc::EINTR, "paced wait: {error}");
+                }
             }
         }
     }

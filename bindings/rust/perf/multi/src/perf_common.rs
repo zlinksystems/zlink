@@ -8,19 +8,15 @@ mod send_phase;
 pub use measurement::*;
 pub use send_phase::*;
 
-use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
-use std::marker::PhantomData;
 use std::path::Path;
 use std::pin::Pin;
-use std::rc::Rc;
 use std::sync::{
-    Arc, Mutex, OnceLock,
+    OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use std::task::{Context as TaskContext, Poll, Wake, Waker};
-use std::thread::{self, Thread};
+use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
 use zlink::{
     AutoHwmProfile, Context, DealerSocket, Message, Monitorable, POLLCOMPLETION, POLLIN,
@@ -38,6 +34,10 @@ pub fn timeout_ms(ms: i32) -> Option<std::time::Duration> {
 }
 
 pub const STOP_TOKEN: &[u8] = b"__zlink_perf_stop__";
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub const PUBSUB_TOPIC: &str = "bench";
+
 pub const HEADER_SIZE: usize = 29;
 pub const PHASE_WARMUP: u8 = 0;
 pub const PHASE_ACTIVE: u8 = 1;
@@ -48,215 +48,9 @@ pub const BENCHMARK_RUN_ID: u32 = 1;
 const DEFAULT_MULTI_MONITOR_HWM_BYTES: u64 = 4_096_000;
 const DEFAULT_MULTI_CONNECT_READY_TIMEOUT_MS: usize = 10_000;
 
-#[derive(Clone, Copy)]
-struct ReadyTask {
-    slot: usize,
-    generation: u64,
-}
-
-struct ConcurrentReadyState {
-    queue: Mutex<VecDeque<ReadyTask>>,
-    owner: Thread,
-}
-
-struct ConcurrentTaskWake {
-    ready: Arc<ConcurrentReadyState>,
-    slot: usize,
-    generation: u64,
-    queued: AtomicBool,
-}
-
-impl ConcurrentTaskWake {
-    fn schedule(&self) {
-        if self.queued.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        self.ready
-            .queue
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push_back(ReadyTask {
-                slot: self.slot,
-                generation: self.generation,
-            });
-        self.ready.owner.unpark();
-    }
-}
-
-impl Wake for ConcurrentTaskWake {
-    fn wake(self: Arc<Self>) {
-        self.schedule();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.schedule();
-    }
-}
-
-struct ConcurrentTask<F: Future> {
-    future: Pin<Box<F>>,
-    wake: Arc<ConcurrentTaskWake>,
-}
-
-struct ConcurrentTaskSlot<F: Future> {
-    task: Option<ConcurrentTask<F>>,
-    generation: u64,
-    free_position: Option<usize>,
-}
-
-pub struct ConcurrentTasks<F: Future> {
-    slots: Vec<ConcurrentTaskSlot<F>>,
-    free_slots: Vec<usize>,
-    ready: Arc<ConcurrentReadyState>,
-    local_ready: VecDeque<ReadyTask>,
-    pending: usize,
-    // Futures are polled and slot ownership is mutated only by the creating
-    // application thread. Wakers may enqueue ready indexes from Core threads.
-    _single_thread: PhantomData<Rc<()>>,
-}
-
-impl<F: Future> ConcurrentTasks<F> {
-    pub fn new(slots: usize) -> Self {
-        let mut task_slots: Vec<_> = (0..slots)
-            .map(|_| ConcurrentTaskSlot {
-                task: None,
-                generation: 0,
-                free_position: None,
-            })
-            .collect();
-        let mut free_slots = Vec::with_capacity(slots);
-        for slot in (0..slots).rev() {
-            task_slots[slot].free_position = Some(free_slots.len());
-            free_slots.push(slot);
-        }
-        Self {
-            slots: task_slots,
-            free_slots,
-            ready: Arc::new(ConcurrentReadyState {
-                queue: Mutex::new(VecDeque::new()),
-                owner: thread::current(),
-            }),
-            local_ready: VecDeque::new(),
-            pending: 0,
-            _single_thread: PhantomData,
-        }
-    }
-
-    pub fn insert(&mut self, slot: usize, future: F) {
-        assert!(slot < self.slots.len(), "task slot is out of range");
-        assert!(
-            self.slots[slot].task.is_none(),
-            "task slot is already occupied"
-        );
-        self.remove_free_slot(slot);
-        self.install(slot, future);
-    }
-
-    pub fn push(&mut self, future: F) -> usize {
-        let slot = if let Some(slot) = self.free_slots.pop() {
-            self.slots[slot].free_position = None;
-            slot
-        } else {
-            self.slots.push(ConcurrentTaskSlot {
-                task: None,
-                generation: 0,
-                free_position: None,
-            });
-            self.slots.len() - 1
-        };
-        self.install(slot, future);
-        slot
-    }
-
-    pub fn poll_ready(&mut self) -> Vec<(usize, F::Output)> {
-        let mut completed = Vec::new();
-        self.poll_ready_with(|slot, output| completed.push((slot, output)));
-        completed
-    }
-
-    pub fn poll_ready_with(&mut self, mut complete: impl FnMut(usize, F::Output)) -> usize {
-        // Poll only the indexes that were newly inserted or explicitly woken
-        // before this turn. A self-wake during poll remains queued for the next
-        // turn, preventing one always-ready Future from monopolizing the loop.
-        let mut scheduled = std::mem::take(&mut self.local_ready);
-        {
-            let mut ready_queue = self
-                .ready
-                .queue
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            scheduled.append(&mut ready_queue);
-        }
-        let mut completed = 0;
-        while let Some(ready_task) = scheduled.pop_front() {
-            if ready_task.slot >= self.slots.len()
-                || self.slots[ready_task.slot].generation != ready_task.generation
-            {
-                continue;
-            }
-            let Some(task) = self.slots[ready_task.slot].task.as_mut() else {
-                continue;
-            };
-
-            task.wake.queued.store(false, Ordering::Release);
-            let waker = Waker::from(Arc::clone(&task.wake));
-            let mut context = TaskContext::from_waker(&waker);
-            if let Poll::Ready(output) = task.future.as_mut().poll(&mut context) {
-                self.slots[ready_task.slot].task = None;
-                self.release_slot(ready_task.slot);
-                completed += 1;
-                complete(ready_task.slot, output);
-            }
-        }
-        completed
-    }
-
-    pub fn is_pending(&self, slot: usize) -> bool {
-        self.slots[slot].task.is_some()
-    }
-
-    pub fn any_pending(&self) -> bool {
-        self.pending != 0
-    }
-
-    fn install(&mut self, slot: usize, future: F) {
-        let generation = self.slots[slot].generation.wrapping_add(1);
-        self.slots[slot].generation = generation;
-        let wake = Arc::new(ConcurrentTaskWake {
-            ready: Arc::clone(&self.ready),
-            slot,
-            generation,
-            queued: AtomicBool::new(true),
-        });
-        self.slots[slot].task = Some(ConcurrentTask {
-            future: Box::pin(future),
-            wake: Arc::clone(&wake),
-        });
-        self.pending += 1;
-        self.local_ready.push_back(ReadyTask { slot, generation });
-    }
-
-    fn remove_free_slot(&mut self, slot: usize) {
-        let position = self.slots[slot]
-            .free_position
-            .take()
-            .expect("free task slot is missing from the free list");
-        let removed = self.free_slots.swap_remove(position);
-        debug_assert_eq!(removed, slot);
-        if position < self.free_slots.len() {
-            let moved = self.free_slots[position];
-            self.slots[moved].free_position = Some(position);
-        }
-    }
-
-    fn release_slot(&mut self, slot: usize) {
-        debug_assert!(self.slots[slot].task.is_none());
-        debug_assert!(self.slots[slot].free_position.is_none());
-        self.slots[slot].free_position = Some(self.free_slots.len());
-        self.free_slots.push(slot);
-        self.pending -= 1;
-    }
-}
+#[path = "../../concurrent_tasks.rs"]
+mod concurrent_tasks;
+pub use concurrent_tasks::ConcurrentTasks;
 
 pub fn encode_header(buf: &mut [u8], phase: u8, msg_size: u32, seq: u64) {
     encode_header_at(buf, phase, msg_size, seq, now_ns());
@@ -465,13 +259,7 @@ impl RoutedReplySender {
     }
 }
 
-pub fn run_routed_relay(
-    router: &RouterSocket,
-    ctx: &Context,
-    args: &MultiArgs,
-    stop: &AtomicBool,
-    send_timeout_ms: i32,
-) {
+pub fn run_routed_relay(router: &RouterSocket, ctx: &Context, args: &MultiArgs, stop: &AtomicBool) {
     let poller = Poller::new().expect("poller");
     let mut replies = RoutedReplySender::new();
     let mut registered = replies.poll_interest();
@@ -515,11 +303,13 @@ pub fn run_routed_relay(
                             );
                             auto_hwm_printed = true;
                         }
-                        if received.routing_id().is_some()
-                            && !message_payload(received.parts()).is_empty()
-                        {
-                            return Some(std::mem::take(&mut received));
-                        }
+                        assert!(
+                            received.routing_id().is_some()
+                                && received.reply_token().is_none()
+                                && !received.parts().is_empty(),
+                            "invalid relay envelope"
+                        );
+                        return Some(std::mem::take(&mut received));
                     }
                     Ok(false) => return None,
                     Err(error) if error.code() == RecvResult::NoData => return None,
@@ -536,7 +326,7 @@ pub fn run_routed_relay(
             .modify_socket(router, POLLCOMPLETION)
             .expect("poller modify for drain");
     }
-    let deadline = Instant::now() + Duration::from_millis(send_timeout_ms.max(1) as u64);
+    let deadline = Instant::now() + resolve_multi_send_drain_timeout();
     while replies.any_pending() {
         replies.process_poll(revents & POLLCOMPLETION, || None);
         if !replies.any_pending() || Instant::now() >= deadline {
@@ -545,9 +335,10 @@ pub fn run_routed_relay(
         let wait_ms = deadline
             .saturating_duration_since(Instant::now())
             .as_millis()
-            .clamp(1, i64::MAX as u128) as i64;
+            .clamp(1, 50) as i64;
         revents = wait(wait_ms);
     }
+    assert!(!replies.any_pending(), "relay admission drain timed out");
 }
 
 pub fn now_ns() -> u64 {
@@ -731,49 +522,71 @@ pub fn is_stop_message(parts: &[Message]) -> bool {
     matches!(parts, [part] if is_stop_token(part.as_bytes()))
 }
 
-pub fn is_phase_marker(data: &[u8], size: usize, phase: u8) -> bool {
-    data.len() == HEADER_SIZE
-        && decode_magic(data) == MAGIC
-        && decode_run_id(data) == BENCHMARK_RUN_ID
-        && decode_msg_size(data) as usize == size
-        && decode_phase(data) == phase
-        && data[13..HEADER_SIZE].iter().all(|byte| *byte == 0)
-}
-
 pub fn is_valid_message(data: &[u8], expected_size: usize) -> bool {
-    data.len() == expected_size.max(HEADER_SIZE)
+    data.len() >= HEADER_SIZE
         && decode_magic(data) == MAGIC
         && decode_run_id(data) == BENCHMARK_RUN_ID
         && decode_msg_size(data) as usize == expected_size
 }
 
+pub enum ReceivePath {
+    // The one-way receiver checks the window before recv. Its peer tags
+    // latency samples using the sender's own epoch.
+    OneWay { before: u64 },
+    Echo,
+    Request,
+}
+
+// None rejects a record. A valid echo also settles its outstanding send
+// during drain, independently of whether it contributes a paced diagnostic.
 pub fn record_measurement_receive(
     data: &[u8],
     size: usize,
     now: u64,
     end: u64,
     sample_start: Option<u64>,
-    divisor: f64,
+    path: ReceivePath,
     stats: &mut LatencyStats,
-) -> bool {
+) -> Option<bool> {
     if !is_valid_message(data, size) {
-        return false;
+        return None;
     }
     let phase = decode_phase(data);
-    if let Some(start) = sample_start {
-        if phase == PHASE_LATENCY {
+    let received = match path {
+        ReceivePath::OneWay { before } => before,
+        _ => now,
+    };
+    let Some(start) = sample_start else {
+        if phase != PHASE_ACTIVE {
+            return None;
+        }
+        if matches!(path, ReceivePath::Request) {
             let sent = decode_sent_ts_ns(data);
-            if sent > 0 && now >= sent as u64 {
-                stats.record_ns((now - sent as u64) as f64 / divisor);
+            if sent <= 0 || sent as u64 > now {
+                return None;
             }
         }
-        matches!(phase, PHASE_WARMUP | PHASE_LATENCY) && now >= start && now < end
-    } else {
-        if phase == PHASE_ACTIVE && active_receive(now, end) {
+        if active_receive(received, end) {
             stats.record_received();
         }
-        false
+        return Some(false);
+    };
+
+    let in_window = now >= start && received < end;
+    if phase != PHASE_LATENCY {
+        return (phase == PHASE_WARMUP && matches!(path, ReceivePath::OneWay { .. }))
+            .then_some(in_window);
     }
+    let sent = decode_sent_ts_ns(data);
+    if sent > 0 && sent as u64 <= now {
+        let elapsed = (now - sent as u64) as f64;
+        match path {
+            ReceivePath::OneWay { .. } => stats.record_ns(elapsed),
+            _ if (start..end).contains(&(sent as u64)) => stats.record_ns(elapsed * 0.5),
+            _ => {}
+        }
+    }
+    Some(in_window)
 }
 
 // -- Latency stats -----------------------------------------------------------
@@ -1120,47 +933,34 @@ pub fn print_multi_auto_hwm_detail_from_monitor(
     );
 }
 
-pub fn wait_monitor_ready(mon: &mut SocketMonitor, timeout: Duration, name: &str) {
-    // The perf clients open the monitor before connect and wait after all
-    // sockets have been connected. Consume the monitor queue directly and
-    // also consult the public status snapshot for an event observed before the
-    // first non-blocking receive.
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        match mon.recv_with_flags(RecvFlags::DONT_WAIT) {
-            Ok(Some(event)) if event.is_connection_ready() => return,
-            Ok(Some(_)) | Ok(None) => {}
-            Err(error) => panic!("{name} monitor receive failed: {error}"),
+pub fn wait_monitors_ready(monitors: &mut [SocketMonitor], per_monitor: usize, name: &str) {
+    let deadline = Instant::now() + resolve_multi_connect_ready_timeout();
+    let poller = Poller::new().expect("ready poller");
+    let mut events = [PollEvent::default()];
+    for monitor in monitors {
+        poller
+            .add_monitor(monitor, POLLIN, 0)
+            .expect("monitor registration");
+        for _ in 0..per_monitor {
+            let wait = poll_timeout_until(deadline);
+            assert!(
+                wait > 0 && poller.wait(&mut events, wait).expect("monitor poll") > 0,
+                "{name} connection-ready timeout"
+            );
+            let event = monitor
+                .recv_with_flags(RecvFlags::DONT_WAIT)
+                .expect("monitor receive")
+                .expect("missing connection event");
+            assert!(
+                event.is_connection_ready(),
+                "{name} unexpected monitor event"
+            );
         }
-        if let Ok(status) = mon.status() {
-            if status.is_ready() {
-                return;
-            }
-        }
-        thread::yield_now();
+        poller
+            .remove_monitor(monitor)
+            .expect("remove ready monitor");
+        monitor.close().expect("close ready monitor");
     }
-    panic!("{name} connection-ready wait timed out after {:?}", timeout);
-}
-
-pub fn wait_monitor_ready_count(
-    mon: &mut SocketMonitor,
-    expected: usize,
-    timeout: Duration,
-    name: &str,
-) {
-    let deadline = Instant::now() + timeout;
-    let mut ready = 0usize;
-    while ready < expected && Instant::now() < deadline {
-        match mon.recv_with_flags(RecvFlags::DONT_WAIT) {
-            Ok(Some(event)) if event.is_connection_ready() => ready += 1,
-            Ok(Some(_)) | Ok(None) => thread::yield_now(),
-            Err(error) => panic!("{name} monitor receive failed: {error}"),
-        }
-    }
-    assert!(
-        ready >= expected,
-        "{name} connection-ready count {ready}/{expected} timed out after {timeout:?}"
-    );
 }
 
 fn perf_context_with_env(primary_env: &str) -> Context {
@@ -1382,14 +1182,7 @@ pub fn resolve_multi_reqrep_timeout() -> Duration {
 }
 
 pub fn resolve_multi_reqrep_drain_timeout(request_timeout: Duration) -> Duration {
-    let fallback_ms = request_timeout.as_millis().saturating_mul(4).max(1_000);
-    Duration::from_millis(
-        env_or_u64(
-            "PERF_MULTI_REQREP_DRAIN_TIMEOUT_MS",
-            fallback_ms.min(u64::MAX as u128) as u64,
-        )
-        .max(1),
-    )
+    resolve_multi_send_drain_timeout().max(request_timeout * 4)
 }
 
 pub fn resolve_multi_send_drain_timeout() -> Duration {
@@ -1536,8 +1329,10 @@ pub fn wait_for_stop_stdin() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Barrier;
     use std::sync::atomic::AtomicUsize;
+    use std::sync::{Arc, Barrier, Mutex};
+    use std::task::Waker;
+    use std::thread;
 
     #[test]
     fn stream_start_command_requires_exact_size() {
@@ -1813,7 +1608,7 @@ mod tests {
             let mut payload = vec![0; 64];
             encode_header_at(&mut payload, PHASE_ACTIVE, 64, 1, sent);
             let mut stats = LatencyStats::with_sample_cap(8);
-            record_measurement_receive(&payload, 64, 100, 101, None, 2.0, &mut stats);
+            record_measurement_receive(&payload, 64, 100, 101, None, ReceivePath::Echo, &mut stats);
             let result = stats.finish();
             assert_eq!(result.count, 1);
             assert_eq!(result.latency_count, 0);
@@ -1826,20 +1621,45 @@ mod tests {
         let mut payload = vec![0; 64];
         encode_header_at(&mut payload, PHASE_LATENCY, 64, 1, 100);
         let mut stats = LatencyStats::with_sample_cap(8);
-        assert!(record_measurement_receive(
-            &payload,
-            64,
-            120,
-            200,
-            Some(100),
-            2.0,
-            &mut stats,
-        ));
+        assert!(
+            record_measurement_receive(
+                &payload,
+                64,
+                120,
+                200,
+                Some(100),
+                ReceivePath::Echo,
+                &mut stats,
+            )
+            .unwrap()
+        );
         let result = stats.finish();
         assert_eq!(result.count, 1);
         assert_eq!(result.latency_count, 1);
         assert_eq!(result.mean_ns, 10.0);
         assert!(result.is_valid());
+    }
+
+    #[test]
+    fn paced_echo_samples_use_send_time_even_during_drain() {
+        let mut stats = LatencyStats::with_sample_cap(4);
+        let mut data = [0; 64];
+        for sent in [99, 100, 199, 200] {
+            encode_header_at(&mut data, PHASE_LATENCY, 64, 1, sent);
+            assert_eq!(
+                record_measurement_receive(
+                    &data,
+                    64,
+                    210,
+                    200,
+                    Some(100),
+                    ReceivePath::Echo,
+                    &mut stats
+                ),
+                Some(false)
+            );
+        }
+        assert_eq!(stats.finish().latency_count, 2);
     }
 
     #[test]

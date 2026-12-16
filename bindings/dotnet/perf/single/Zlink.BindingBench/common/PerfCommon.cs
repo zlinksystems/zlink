@@ -18,6 +18,7 @@ internal sealed class SingleBatch
     private uint _rng = LatencyReservoirSeed;
     private ulong _sequence;
     private uint _phase;
+    private ulong _startNs;
     private long _deadline;
     private long _finishDeadline;
     private long _received;
@@ -60,7 +61,9 @@ internal sealed class SingleBatch
             return;
 
         ulong receivedNs = EpochNsFromTimestamp(receivedAt);
-        double latency = receivedNs >= header.SentTsNs ? receivedNs - header.SentTsNs : 0;
+        if (header.SentTsNs == 0 || header.SentTsNs < _startNs || header.SentTsNs > receivedNs)
+            return;
+        double latency = receivedNs - header.SentTsNs;
         _received++;
         _latencySum += latency;
 
@@ -93,7 +96,9 @@ internal sealed class SingleBatch
             runBatch();
 
         _phase = ActivePhase;
-        _deadline = DeadlineTicksFromSeconds(_options.DurationSeconds);
+        long start = Stopwatch.GetTimestamp();
+        _startNs = EpochNsFromTimestamp(start);
+        _deadline = start + _options.DurationSeconds * Stopwatch.Frequency;
         _finishDeadline = _deadline + (long)_options.RcvTimeoutMs * Stopwatch.Frequency / 1000;
         while (Stopwatch.GetTimestamp() < _deadline)
             runBatch();
@@ -127,6 +132,17 @@ internal sealed class SingleBatch
                 Record(parts, Stopwatch.GetTimestamp());
             }
         });
+    }
+
+    internal static readonly RoutingId SenderId = RoutingId.From("SENDER"u8);
+    internal static readonly RoutingId ReceiverId = RoutingId.From("RECEIVER"u8);
+
+    internal static IReadOnlyList<Message> CheckEnvelope(Received received,
+        RoutingId? peer = null, bool request = false)
+    {
+        if (!Nullable.Equals(received.RoutingId, peer) || (received.ReplyToken != null) != request)
+            throw new InvalidOperationException("Unexpected peer or reply token.");
+        return received.Parts;
     }
 
     internal delegate int SendBatchPart(ReadOnlySpan<byte> payload);
@@ -176,7 +192,10 @@ internal sealed class SingleBatch
         long now = Stopwatch.GetTimestamp();
         if (now < _deadline)
             return Timeout.InfiniteTimeSpan;
-        return now < _finishDeadline ? Stopwatch.GetElapsedTime(now, _finishDeadline) : TimeSpan.Zero;
+        if (now >= _finishDeadline)
+            return TimeSpan.Zero;
+        return TimeSpan.FromMilliseconds(Math.Floor(
+            Stopwatch.GetElapsedTime(now, _finishDeadline).TotalMilliseconds));
     }
 }
 

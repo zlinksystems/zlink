@@ -111,6 +111,7 @@ async function runPubsubClient(scenario) {
         if (polls === 1) time = activeDeadline + 1n;
         return false;
       }
+      message.topic = 'bench';
       message.parts = frames.shift();
       const { seq } = decodeMetricHeader(message.parts[0].data());
       if (polls === 2 && (scenario === 'timeout' || (scenario === 'active-boundary' && seq === 0n))) {
@@ -155,7 +156,7 @@ async function runPubsubClient(scenario) {
     pollEvents: () => 1,
     pollEventHas: () => true,
     measurementPayload: ([part]) => part,
-    waitForConnectionReady: async () => {}
+    connectClients: async () => {}
   };
   const fakeProcess = {
     argv: ['node', clientPath, '--msg-size', '64', '--duration', '1'],
@@ -181,6 +182,7 @@ async function runPubsubClient(scenario) {
   await runInNewContext(
     readFileSync(clientPath, 'utf8'),
     {
+      Buffer,
       exports: {},
       require: (name) => overrides[name] ?? clientRequire(name),
       process: fakeProcess,
@@ -311,6 +313,7 @@ test('PUBSUB server bounds each drain reply and waits for PHASE_PACED before sen
         applySocketPolicy() {},
         emitMultiSocketHwmDetail() {},
         measurementParts: (data) => data,
+        sendStopTokenOnce(_socket, submit) { assert.equal(submit(), true); },
         trySocketPublish(_socket, _topic, data) {
           const { phase, seq } = decodeMetricHeader(data);
           published.push({ phase, seq, at: now });

@@ -19,7 +19,6 @@ from perf_multi_common import (
     received_has_stop_token,
     received_metric_payload,
     safe_poll,
-    resolve_multi_send_drain_timeout_ms,
 )
 
 from perf_multi_measurement import (
@@ -78,7 +77,6 @@ def main(argv=None):
                         return
                     ctx.recalculate_auto_hwm()
                     recv_storage = zlink.create_received()
-                    drain_seconds = resolve_multi_send_drain_timeout_ms() / 1000
                     sampler = LatencySampler()
 
                     def receive(seconds, paced=False):
@@ -86,6 +84,10 @@ def main(argv=None):
                         end = start + seconds
                         deadline = int(end * NS_PER_SECOND)
                         sample_start = int((start + SETTLE_SECONDS) * NS_PER_SECOND) if paced else None
+                        drain_seconds = (
+                            max(10.0, seconds * 2) if args.msg_size >= 65536
+                            else max(2.0, seconds)
+                        )
                         drain_end = end + drain_seconds
                         remaining = args.clients
                         count = 0
@@ -95,11 +97,12 @@ def main(argv=None):
                                 raise TimeoutError("multi dealer-dealer receive drain timed out")
                             poll_ms = (
                                 dealer_dealer_active_poll_timeout_ms(remaining != args.clients, end, now=now)
-                                if now < end and not paced else wait_ms(now, drain_end)
+                                if now < end else wait_ms(now, drain_end)
                             )
                             if not safe_poll(poller, poll_events, poll_ms):
                                 continue
                             while remaining and time.monotonic() < drain_end:
+                                window_time = time.monotonic_ns()
                                 if not dealer.recv_into(recv_storage, flags=zlink.RecvFlags.DONT_WAIT):
                                     break
                                 observed = time.monotonic_ns()
@@ -112,6 +115,7 @@ def main(argv=None):
                                         count += record_receive(
                                             data, args.msg_size, run_id, observed, deadline,
                                             sampler if paced else None, sample_start=sample_start,
+                                            window_time=window_time,
                                         )
                         return count
 

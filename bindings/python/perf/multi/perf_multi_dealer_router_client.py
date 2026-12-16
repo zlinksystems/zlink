@@ -1,6 +1,5 @@
 import asyncio
 import sys
-import time
 from contextlib import ExitStack
 
 import zlink
@@ -51,8 +50,7 @@ async def main(argv=None):
                 stack.close()
                 ctx.recalculate_auto_hwm()
 
-                active_deadline = time.monotonic() + args.duration
-                metrics = await run_echo(args, "DEALER_ROUTER_SENDSEND", sockets, run_id, active_deadline)
+                metrics = await run_echo(args, "DEALER_ROUTER_SENDSEND", sockets, run_id)
                 if sockets:
                     print_multi_auto_hwm_detail(
                         sockets[0], "endpoint", args.transport, args.msg_size, "dealer"

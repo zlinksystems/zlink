@@ -81,7 +81,7 @@ DEFAULT_MULTI_MSG_SIZES="64,256,1024,4096,16384,65536"
 DEFAULT_MULTI_STREAM_MSG_SIZES="64,256,1024,65536"
 MSG_SIZES="${PERF_MSG_SIZES:-}"
 STREAM_MSG_SIZES="${PERF_MULTI_STREAM_MSG_SIZES:-${PERF_STREAM_MSG_SIZES:-${DEFAULT_MULTI_STREAM_MSG_SIZES}}}"
-CLIENTS="${PERF_MULTI_CLIENTS:-}"
+CLIENTS="${PERF_MULTI_CLIENTS:-${PERF_CLIENTS:-}}"
 EFFECTIVE_DEFAULT_CLIENTS="${PERF_MULTI_DEFAULT_CLIENTS:-${PERF_DEFAULT_CLIENTS:-100}}"
 EFFECTIVE_DEFAULT_STREAM_CLIENTS="${PERF_MULTI_DEFAULT_STREAM_CLIENTS:-${PERF_STREAM_DEFAULT_CLIENTS:-100}}"
 STREAM_NON_TCP_CLIENTS_MAX="${PERF_STREAM_NON_TCP_CLIENTS_MAX:-${PERF_MULTI_STREAM_NON_TCP_CLIENTS_MAX:-10000}}"
@@ -312,7 +312,7 @@ ensure_stream_client() {
 
   cmake -S "${REPO_DIR}/bindings/c" -B "${STREAM_BUILD_DIR}" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DENABLE_LTO=OFF >/dev/null
+    -DENABLE_LTO=OFF -DZLINK_C_BUILD_BENCHMARKS=ON >/dev/null
   cmake --build "${STREAM_BUILD_DIR}" --target perf_stream_client >/dev/null
 }
 
@@ -1477,20 +1477,20 @@ if [[ ! "${TRANSPORTS}" =~ ^[a-z]+(,[a-z]+)*$ ]]; then
 fi
 
 PATTERN="$(normalize_multi_pattern_csv "${PATTERN}")"
-if [[ ",${PATTERN}," == *,STREAM,* ]]; then
-  STREAM_DRAIN_TIMEOUT_MS="$(<"${SCRIPT_DIR}/stream_drain_timeout_ms.txt")"
-  stream_drain_decimal="^0*([0-9]{1,${#STREAM_DRAIN_TIMEOUT_MS}})$"
-  if [[ "${SERVER_SHUTDOWN_TIMEOUT_OVERRIDE}" =~ ${stream_drain_decimal} ]]; then
-    stream_drain_override=$((10#${BASH_REMATCH[1]}))
-    if (( stream_drain_override < STREAM_DRAIN_TIMEOUT_MS )); then
-      STREAM_DRAIN_TIMEOUT_MS="${stream_drain_override}"
+if [[ ",${PATTERN}," == *,STREAM,* || ",${PATTERN}," == *_REQREP,* ]]; then
+  REPLIER_DRAIN_TIMEOUT_MS="$(<"${SCRIPT_DIR}/stream_drain_timeout_ms.txt")"
+  replier_drain_decimal="^0*([0-9]{1,${#REPLIER_DRAIN_TIMEOUT_MS}})$"
+  if [[ "${SERVER_SHUTDOWN_TIMEOUT_OVERRIDE}" =~ ${replier_drain_decimal} ]]; then
+    replier_drain_override=$((10#${BASH_REMATCH[1]}))
+    if (( replier_drain_override < REPLIER_DRAIN_TIMEOUT_MS )); then
+      REPLIER_DRAIN_TIMEOUT_MS="${replier_drain_override}"
     fi
   fi
   # Allow for the SECONDS tick boundary and for STOP observation and exit.
-  STREAM_SERVER_GRACE_SECONDS=$(( $(shutdown_timeout_seconds "${STREAM_DRAIN_TIMEOUT_MS}") + 2 ))
+  REPLIER_SERVER_GRACE_SECONDS=$(( $(shutdown_timeout_seconds "${REPLIER_DRAIN_TIMEOUT_MS}") + 2 ))
   server_shutdown_seconds="$(shutdown_timeout_seconds)"
-  if (( server_shutdown_seconds > STREAM_SERVER_GRACE_SECONDS )); then
-    STREAM_SERVER_GRACE_SECONDS="${server_shutdown_seconds}"
+  if (( server_shutdown_seconds > REPLIER_SERVER_GRACE_SECONDS )); then
+    REPLIER_SERVER_GRACE_SECONDS="${server_shutdown_seconds}"
   fi
 fi
 validate_reuse_outputs
@@ -1596,7 +1596,10 @@ run_multi_process() {
   local effective_ready_timeout="${READY_TIMEOUT_MS}"
   local server_shutdown_timeout_ms="${SERVER_SHUTDOWN_TIMEOUT_MS}"
   if [[ "${pattern}" == "STREAM" && "${role}" == "server" ]]; then
-    server_shutdown_timeout_ms="${STREAM_DRAIN_TIMEOUT_MS}"
+    role_io_threads="${SERVER_IO_THREADS:-${PERF_MULTI_STREAM_SERVER_IO_THREADS:-${PERF_STREAM_SERVER_IO_THREADS:-${role_io_threads}}}}"
+  fi
+  if [[ "${role}" == "server" && ( "${pattern}" == "STREAM" || "${pattern}" == *_REQREP ) ]]; then
+    server_shutdown_timeout_ms="${REPLIER_DRAIN_TIMEOUT_MS}"
   fi
   local env_prefix=(
     "PERF_PATTERN=${pattern}"
@@ -1684,7 +1687,7 @@ run_external_stream_client() {
   local endpoint="$1"
   local control_fifo="$2"
   local stream_clients="${pattern_clients}"
-  local stream_completion_wait_ms="${PERF_MULTI_STREAM_COMPLETION_WAIT_MS:-${PERF_STREAM_COMPLETION_WAIT_MS:-${SERVER_SHUTDOWN_TIMEOUT_MS}}}"
+  local stream_completion_wait_ms="${PERF_MULTI_STREAM_COMPLETION_WAIT_MS:-${PERF_STREAM_COMPLETION_WAIT_MS:-500}}"
   local cmd=(
     "${STREAM_CLIENT}" --transport "${transport}" --pattern STREAM
     --sizes "${size}" --runs 1 --duration "${DURATION}"
@@ -1692,7 +1695,7 @@ run_external_stream_client() {
     --ccu "${stream_clients}" --send-stop-token 0 --endpoint "${endpoint}"
     --completion-wait-ms "${stream_completion_wait_ms}"
     --start-gate 1
-    --io-threads "${CLIENT_IO_THREADS:-${COMMON_IO_THREADS:-${EFFECTIVE_DEFAULT_IO_THREADS:-4}}}"
+    --io-threads "${CLIENT_IO_THREADS:-${PERF_MULTI_STREAM_CLIENT_IO_THREADS:-${PERF_STREAM_CLIENT_IO_THREADS:-${COMMON_IO_THREADS:-${EFFECTIVE_DEFAULT_IO_THREADS:-4}}}}}"
   )
   if [[ "${PIN_CPU}" -eq 1 && "$(uname -s)" == Linux* ]] \
     && command -v taskset >/dev/null 2>&1; then
@@ -1792,7 +1795,7 @@ print_effective_options() {
   print_line "- server_ready_timeout_ms: ${SERVER_READY_TIMEOUT_MS}"
   print_line "- server_shutdown_timeout_ms: ${SERVER_SHUTDOWN_TIMEOUT_MS}"
   if [[ ",${PATTERN}," == *,STREAM,* ]]; then
-    print_line "- stream_drain_timeout_ms: ${STREAM_DRAIN_TIMEOUT_MS}"
+    print_line "- stream_drain_timeout_ms: ${REPLIER_DRAIN_TIMEOUT_MS}"
   fi
   print_line "- server_bind_port: ${SERVER_BIND_PORT}"
   print_line "- transport_transition_ms: ${TRANSPORT_TRANSITION_MS}"
@@ -1994,7 +1997,7 @@ for (( run_index=1; run_index<=RUNS; run_index++ )); do
           exec {client_control_fd}>&-
           write_control_line "${server_control_fd}" 'STOP\n'
           server_rc=0
-          wait_for_pid_exit_zero "${server_pid}" "${STREAM_SERVER_GRACE_SECONDS}" \
+          wait_for_pid_exit_zero "${server_pid}" "${REPLIER_SERVER_GRACE_SECONDS}" \
             "${pattern} server" || server_rc=$?
           exec {server_control_fd}>&-
 
@@ -2059,7 +2062,7 @@ for (( run_index=1; run_index<=RUNS; run_index++ )); do
 
           process_shutdown_ok=1
           write_control_line "${server_control_fd}" 'STOP\n'
-          if ! wait_for_pid_exit_zero "${server_pid}" "$(shutdown_timeout_seconds)" \
+          if ! wait_for_pid_exit_zero "${server_pid}" "${REPLIER_SERVER_GRACE_SECONDS}" \
               "${pattern} server"; then
             process_shutdown_ok=0
           fi

@@ -55,6 +55,22 @@ class PerfPayloadCopyContractTest {
     }
 
     @Test
+    void singleRejectsInvalidAndPreWindowSendStamps() {
+        var config = PerfUtil.parseSingleArgs(new String[] {"DEALER_ROUTER_REQREP", "tcp", "64"});
+        var metrics = new PerfUtil.Metrics(config);
+        try (var payload = PerfUtil.payloadTemplate(MESSAGE_SIZE)) {
+            for (long stamp : new long[]{0, 9, 21}) {
+                PerfUtil.writePayload(payload, MESSAGE_SIZE, PHASE, stamp);
+                assertFalse(PerfUtil.recordActiveLatency(metrics, payload, MESSAGE_SIZE, 10L, 20L));
+            }
+            assertEquals(0, metrics.eventCount());
+            PerfUtil.writePayload(payload, MESSAGE_SIZE, PHASE, 10L);
+            assertTrue(PerfUtil.recordActiveLatency(metrics, payload, MESSAGE_SIZE, 10L, 20L));
+            assertEquals(1, metrics.eventCount());
+        }
+    }
+
+    @Test
     void malformedMeasurementFramesAreExcludedAndValidFramesAreCounted() {
         var config = PerfUtil.parseSingleArgs(new String[] {"PAIR", "inproc", "64", "--duration", "1"});
         var metrics = new PerfUtil.Metrics(config);
@@ -87,7 +103,7 @@ class PerfPayloadCopyContractTest {
 
     private static boolean recordMeasurement(PerfUtil.Metrics metrics, List<Message> parts) {
         return PerfUtil.recordActiveLatency(metrics, PerfUtil.measurementPayload(parts),
-            MESSAGE_SIZE, false, 20L);
+            MESSAGE_SIZE, 10L, 20L);
     }
 
     private static void assertHeader(Message frame, long sequence,

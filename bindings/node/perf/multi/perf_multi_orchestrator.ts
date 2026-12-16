@@ -11,7 +11,7 @@ const path = require('node:path');
 const {
   benchmarkEndpoint,
   resolveMultiMonitorHwm,
-  resolveMultiStreamClientCount
+  resolveMultiIoThreads
 } = require('./perf_multi_common');
 const { monotonicMs } = require('../common/perf_metrics');
 const {
@@ -592,7 +592,8 @@ function resolveSharedStreamClientBinary() {
   }
   let cursor = __dirname;
   for (let i = 0; i < 8; i += 1) {
-    const candidate = path.join(cursor, 'bindings', 'c', 'build', 'perf', 'perf_stream_client');
+    const binary = process.platform === 'win32' ? 'perf_stream_client.exe' : 'perf_stream_client';
+    const candidate = path.join(cursor, 'bindings', 'c', 'build', 'perf', binary);
     if (require('node:fs').existsSync(candidate)) {
       return candidate;
     }
@@ -609,19 +610,16 @@ function buildClientSpawn(clientPath, clientArgs, args) {
   if (args.pattern !== 'STREAM') {
     return buildPinnedSpawn(process.execPath, [clientPath, ...clientArgs], args);
   }
-  const streamClients = resolveMultiStreamClientCount(args.clients, args.transport);
-  const streamCompletionWaitMs = process.env.PERF_MULTI_STREAM_COMPLETION_WAIT_MS
-    || process.env.PERF_STREAM_COMPLETION_WAIT_MS
-    || (Number.isFinite(args.serverShutdownTimeoutMs)
-      ? String(Math.max(0, Math.trunc(args.serverShutdownTimeoutMs)))
-      : process.env.PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS
-        || process.env.PERF_SERVER_SHUTDOWN_TIMEOUT_MS
-        || '5000');
+  const env = childEnv(args, 'client');
+  const streamCompletionWaitMs = env.PERF_MULTI_STREAM_COMPLETION_WAIT_MS
+    || env.PERF_STREAM_COMPLETION_WAIT_MS || '500';
   const streamClientArgs = [
     '--endpoint', clientArgs[1],
     '--transport', args.transport,
     '--pattern', 'STREAM',
-    '--ccu', String(streamClients),
+    '--ccu', String(args.clients),
+    '--io-threads', String(resolveMultiIoThreads('client', args.pattern, env)),
+    '--print-perf-result', '1',
     '--sizes', String(args.msgSize),
     '--runs', '1',
     '--duration', String(args.duration),
@@ -629,12 +627,6 @@ function buildClientSpawn(clientPath, clientArgs, args) {
     '--send-stop-token', '0',
     '--start-gate', '1'
   ];
-  const ioThreads = Number.isFinite(args.clientIoThreads)
-    ? args.clientIoThreads
-    : args.ioThreads;
-  if (Number.isFinite(ioThreads) && ioThreads > 0) {
-    streamClientArgs.push('--io-threads', String(ioThreads));
-  }
   return buildPinnedSpawn(resolveSharedStreamClientBinary(), streamClientArgs, args);
 }
 

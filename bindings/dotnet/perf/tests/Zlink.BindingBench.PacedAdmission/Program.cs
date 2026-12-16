@@ -79,17 +79,28 @@ Task receiver = Task.Factory.StartNew(() =>
 ready.Wait();
 var schedule = new MultiPacedSchedule(20_000);
 long seq = 0;
+long? acceptedAfterBlockedAttempt = null;
 try
 {
     PerfMultiDealerDealerClient.RunSendWindow(poller, senders,
-        Size, 1, schedule, schedule.EpochNs + 250_000_000, () => false, ref seq);
+        Size, 1, schedule, schedule.EpochNs + 250_000_000,
+        () =>
+        {
+            // The first sender stays blocked until the healthy sender receives four messages.
+            if (seq == 1)
+                acceptedAfterBlockedAttempt ??= schedule.AcceptedCount;
+            return false;
+        }, ref seq);
 }
 finally
 {
     stopped.Cancel();
     receiver.GetAwaiter().GetResult();
 }
-Console.WriteLine($"backpressured={backpressured} healthy_while_blocked={healthyWhileBlocked} "
+Require(acceptedAfterBlockedAttempt == 0,
+    "The first blocked submission must leave the schedule at zero until admission.");
+Console.WriteLine($"backpressured={backpressured} accepted_after_blocked_attempt={acceptedAfterBlockedAttempt} "
+    + $"healthy_while_blocked={healthyWhileBlocked} "
     + $"resumed={resumed} accepted={schedule.AcceptedCount}");
 return healthyWhileBlocked == ExpectedHealthy && resumed == 1
     && schedule.AcceptedCount >= ExpectedHealthy + 1 ? 0 : 1;
@@ -143,7 +154,13 @@ static void CheckReplyTurn()
         turn.Received();
         Require(submissions == reply / 64, "paced submission did not run at the reply boundary");
     }
-    Console.WriteLine("PASS 4 paced submission on replies 64 and 128");
+    turn.BeginTurn();
+    for (int i = 0; i < 63; i++)
+        turn.Received();
+    Require(submissions == 2, "a partial reply burst crossed a poll turn");
+    turn.Received();
+    Require(submissions == 3, "new poll turn did not submit after 64 replies");
+    Console.WriteLine("PASS 4 paced submission on replies 64 and 128 and poll turn reset");
 }
 
 static void CheckCatchUp()
@@ -171,14 +188,20 @@ static void CheckSchedule()
 {
     var schedule = new MultiPacedSchedule(100);
     ulong epoch = schedule.EpochNs;
-    Require(schedule.Due(epoch) && schedule.Submitted() == epoch, "initial send missed the epoch");
+    Require(schedule.Due(epoch) && schedule.AcceptedCount == 0, "initial send missed the epoch");
+    Require(schedule.Due(epoch), "an unaccepted attempt consumed the shared slot");
+    schedule.Accepted(epoch);
+    Require(schedule.AcceptedCount == 1, "admission did not advance the shared schedule");
     ulong next = epoch + 10_000_000;
     Require(!schedule.Due(next - 1) && schedule.Due(next), "shared interval drifted");
     Require(schedule.WaitMilliseconds(epoch + 8_000_001, next) == 1, "wait was not floored");
     Require(schedule.WaitMilliseconds(epoch + 9_000_001, next) == 0, "sub-ms wait did not recheck");
     Require(MultiPacedSchedule.MillisecondsUntil(epoch, epoch + 51_000_000) == 50,
         "wait exceeded 50 ms");
-    Console.WriteLine("PASS 2/3 shared epoch and wait rounding");
+    Parallel.For(0, 256, _ => schedule.Accepted(epoch));
+    Require(schedule.AcceptedCount == 257 && !schedule.Due(epoch + 2_569_999_999)
+        && schedule.Due(epoch + 2_570_000_000), "concurrent admissions lost a shared slot");
+    Console.WriteLine("PASS 2/3 shared epoch, concurrent admissions and wait rounding");
 }
 
 static void Require(bool condition, string message)

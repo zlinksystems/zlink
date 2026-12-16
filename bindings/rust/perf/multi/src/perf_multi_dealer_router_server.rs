@@ -56,5 +56,5 @@ fn main() {
             }
         }
     });
-    common::run_routed_relay(&router, &ctx, &args, &stop, settings.send_timeout_ms);
+    common::run_routed_relay(&router, &ctx, &args, &stop);
 }

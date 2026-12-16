@@ -57,25 +57,21 @@ test('routed echo samples latency only from the paced phase', () => {
     sampleStartNs, sampleStopNs), null);
 });
 
-test('paced drain timeout preserves throughput and bandwidth and invalidates latency', () => {
-  const pattern = 'DEALER_ROUTER_REQREP';
+test('only PUBSUB preserves active metrics after a paced drain timeout', () => {
   const options = { transport: 'tcp', msgSize: 64, duration: 2 };
   const result = { latenciesNs: [1_000_000, 2_000_000], latencyMeanNs: 1_500_000 };
-  const activeReceived = 800;
-  const completed = summarizePacedMetrics(pattern, options, result, activeReceived, true);
-  const timedOut = summarizePacedMetrics(pattern, options, result, activeReceived, false);
-  const prefix = `RESULT,current,${pattern},tcp,64`;
-
-  assert.deepEqual(completed.slice(0, 2), [
-    `${prefix},throughput,400.000`,
-    `${prefix},bandwidth,0.051`
-  ]);
-  assert.deepEqual(timedOut, [
-    ...completed.slice(0, 2),
-    `${prefix},latency,invalid:paced_drain_timeout`,
-    `${prefix},latency_p95,invalid:paced_drain_timeout`,
-    `${prefix},latency_p99,invalid:paced_drain_timeout`
-  ]);
+  for (const pattern of ['DEALER_DEALER', 'DEALER_ROUTER_REQREP', 'ROUTER_ROUTER_REQREP',
+    'DEALER_ROUTER_SENDSEND', 'ROUTER_ROUTER_SENDSEND']) {
+    const completed = summarizePacedMetrics(pattern, options, result, 800, true);
+    assert.equal(completed[0], `RESULT,current,${pattern},tcp,64,throughput,400.000`);
+    assert.throws(() => summarizePacedMetrics(pattern, options, result, 800, false),
+      /paced drain timed out/);
+  }
+  const completed = summarizePacedMetrics('PUBSUB', options, result, 800, true);
+  const timedOut = summarizePacedMetrics('PUBSUB', options, result, 800, false);
+  assert.deepEqual(timedOut.slice(0, 2), completed.slice(0, 2));
+  assert.equal(timedOut.length, 5);
+  assert.ok(timedOut.slice(2).every(line => line.endsWith(',invalid:paced_drain_timeout')));
 });
 
 test('DEALER_DEALER keeps its sender open through PHASE_COMPLETE', { timeout: 2_000 }, async () => {
@@ -95,7 +91,20 @@ test('DEALER_DEALER keeps its sender open through PHASE_COMPLETE', { timeout: 2_
     '@zlink-systems/zlink': {
       SubmitResult: { Ok: 0, Backpressured: 1 },
       createContext: () => ({ recalculateAutoHwm() {}, close() {} }),
-      createDealerSocket: () => ({ close: () => events.push('close') }),
+      createDealerSocket: () => ({
+        options: {},
+        send() {
+          return {
+            message(bytes) { assert.deepEqual(bytes, STOP_TOKEN_BYTES); return this; },
+            submit_sync() {
+              events.push(['stop', lastPhase]);
+              if (++stopCount === 1) forwardMultiPhase('PHASE_DRAINED,64,800', 'server', args, null, client);
+              else afterPacedStop();
+            }
+          };
+        },
+        close: () => events.push('close')
+      }),
       createPoller: () => ({ add() {}, close() {} }),
       createPollEvents: () => ({ close() {} })
     },
@@ -116,19 +125,9 @@ test('DEALER_DEALER keeps its sender open through PHASE_COMPLETE', { timeout: 2_
       emitMultiSocketHwmDetail() {},
       measurementParts: (payload) => [payload],
       pollEvents() {},
-      sendRouted(_socket, [record]) {
-        if (record.equals(STOP_TOKEN_BYTES)) {
-          events.push(['stop', lastPhase]);
-          stopCount += 1;
-          if (stopCount === 1) {
-            forwardMultiPhase('PHASE_DRAINED,64,800', 'server', args, null, client);
-          } else {
-            afterPacedStop();
-          }
-        }
-        return ok;
-      },
-      waitForConnectionReady: async () => {},
+      sendRouted() { return ok; },
+      sendStopTokenOnce: require('../../../dist-tools/perf/multi/perf_multi_runtime').sendStopTokenOnce,
+      connectClients: async () => {},
       waitPollerOne() {}
     }
   };
@@ -302,7 +301,7 @@ test('SENDSEND submits due sends in the receive turn after 64 paced replies', as
       measurementPayload: (parts) => parts[0],
       pollEvents() {},
       pollEventHas: () => true,
-      waitForConnectionReady: async () => {},
+      connectClients: async () => {},
       sendRouted(_socket, [payload]) {
         if (pacedReplies > 0) sendsAtBoundary.push(pacedReplies);
         replies.push(Buffer.from(payload));
@@ -361,6 +360,8 @@ async function checkReqRepTurns(transport, msgSize, turnLimit) {
         activeSends.push(index);
         return { result: zlink.SubmitResult.Ok, reply: Promise.resolve(reply()) };
       }
+      assert.equal(header.phase, PHASE_LATENCY, 'echo headers use latency phase throughout settling');
+      if (pacedSends.length < options.clients) assert.equal(header.seq, 1n);
       pacedSends.push([index, header.sentTsNs]);
       if (pacedSends.length <= options.clients) {
         let admit;
@@ -420,7 +421,7 @@ async function checkReqRepTurns(transport, msgSize, turnLimit) {
         applySocketPolicy() {},
         emitMultiSocketHwmDetail() {},
         pollEvents() {},
-        waitForConnectionReady: async () => {},
+        connectClients: async () => {},
         waitPollerOne(_poller, _events, waitMs) {
           if (activeSendsPerPoll.length * turnLimit < options.clients) {
             activeSendsPerPoll.push(activeSends);
@@ -488,7 +489,7 @@ async function checkReqRepTurns(transport, msgSize, turnLimit) {
 test('DEALER_DEALER shares its receive window across phases and samples only paced frames',
   { timeout: 2_000 }, () => checkDealerDealerReceiveWindow(false));
 
-test('DEALER_DEALER marks latency invalid when the paced drain times out',
+test('DEALER_DEALER fails the case when the paced drain times out',
   { timeout: 2_000 }, () => checkDealerDealerReceiveWindow(true));
 
 async function checkDealerDealerReceiveWindow(drainTimeout) {
@@ -518,6 +519,7 @@ async function checkDealerDealerReceiveWindow(drainTimeout) {
       '@zlink-systems/zlink': {
         RecvFlags: { DontWait: 1 },
         Received: class { close() {} },
+        createTimer: () => ({ start() {}, stop() {}, close() {} }),
         createContext: () => ({ recalculateAutoHwm() {}, close }),
         createDealerSocket: () => ({
           bind() {},
@@ -555,16 +557,16 @@ async function checkDealerDealerReceiveWindow(drainTimeout) {
         emitMultiSocketHwmDetail() {},
         measurementPayload: (parts) => parts[0],
         pollEvents() {},
-        waitForConnectionReadyCount: async () => {},
         waitPollerOne(_poller, _events, waitMs) {
           assert.ok(drainTimeout && phase === PHASE_LATENCY, 'unexpected receive poll');
+          assert.equal(waitMs, -1);
           pacedDrainPolls += 1;
-          now += BigInt(waitMs) * 1_000_000n;
+          now += 3_500_000_000n;
         }
       }
     };
     phase = PHASE_ACTIVE;
-    loadRunner('../../../dist-tools/perf/multi/perf_multi_dealer_dealer_server', mock, 'undefined', {
+    const task = loadRunner('../../../dist-tools/perf/multi/perf_multi_dealer_dealer_server', mock, 'main()', {
       error(error) { throw error; },
       log(line) {
         output.push(line);
@@ -577,21 +579,16 @@ async function checkDealerDealerReceiveWindow(drainTimeout) {
         }
       }
     });
+    if (drainTimeout) await assert.rejects(task, /paced drain timed out/);
+    else await task;
     await closed;
     assert.ok(output.includes('PHASE_DRAINED,64,2'));
     assert.deepEqual(samples, [9, 500_000_000], 'sample the paced phase even with sequence zero');
-    assert.ok(output.includes('PHASE_COMPLETE,64,2'));
     if (drainTimeout) {
       assert.ok(pacedDrainPolls > 0);
-      const prefix = 'RESULT,current,DEALER_DEALER,tcp,64';
-      assert.deepEqual(output.filter((line) => line.startsWith(`${prefix},`)), [
-        `${prefix},throughput,2.000`,
-        `${prefix},bandwidth,0.000`,
-        `${prefix},latency,invalid:paced_drain_timeout`,
-        `${prefix},latency_p95,invalid:paced_drain_timeout`,
-        `${prefix},latency_p99,invalid:paced_drain_timeout`
-      ]);
+      assert.ok(!output.some(line => /^(RESULT|PHASE_COMPLETE),/.test(line)));
     } else {
+      assert.ok(output.includes('PHASE_COMPLETE,64,0'));
       assert.equal(frames.length, 1, 'both sender stop tokens end the window');
     }
     for (const windowPhase of [PHASE_ACTIVE, PHASE_LATENCY]) {
@@ -600,3 +597,104 @@ async function checkDealerDealerReceiveWindow(drainTimeout) {
       assert.ok(headers.every((header) => header === headers[0]), 'reuse one header per window');
     }
 }
+
+test('REQREP retains a rejected reply until POLLOUT and rotates it on repeated pressure', async () => {
+  const binding = require('@zlink-systems/zlink');
+  const control = new EventEmitter();
+  control.close = () => {};
+  const requests = [1, 2, 3];
+  const attempts = [];
+  const interests = [];
+  const router = {
+    bind() {}, close() {},
+    recv(message) {
+      if (!requests.length) return false;
+      message.id = requests.shift();
+      message.routingId = binding.RoutingId.from(Buffer.from([message.id === 3 ? 2 : 1]));
+      message.parts = [{}, { data: () => Buffer.alloc(0) }];
+      message.replyToken = {};
+      return true;
+    }
+  };
+  let poll = 0;
+  const mock = {
+    'node:readline': { createInterface: () => control },
+    '@zlink-systems/zlink': {
+      ...binding,
+      Received: class {
+        close() { this.parts = null; }
+        reply() {
+          const id = this.id;
+          assert.ok(this.parts);
+          return {
+            message() { return this; },
+            submit() {
+              attempts.push(id);
+              if (id === 1 && attempts.length <= 3) {
+                throw new binding.SubmitError(binding.SubmitResult.Backpressured);
+              }
+            }
+          };
+        }
+      },
+      createContext: () => ({ recalculateAutoHwm() {}, close() {} }),
+      createRouterSocket: () => router,
+      createPoller: () => ({
+        add() {}, close() {},
+        modify(_router, flags) { interests.push(flags); }
+      }),
+      createPollEvents: () => ({ close() {} })
+    },
+    '../common/perf_tls': { configureTlsServer() {} },
+    './perf_multi_runtime': {
+      POLLIN: 1, pollEvents: () => [1],
+      applyContextPolicy() {}, applySocketPolicy() {}, emitMultiSocketHwmDetail() {},
+      waitPollerOne() {
+        if (++poll === 5) control.emit('line', 'STOP');
+        assert.ok(poll <= 5);
+        return { revents: poll === 1 ? 1 : 2 };
+      }
+    }
+  };
+  await loadRunner('../../../dist-tools/perf/multi/perf_multi_socket_reqrep', mock,
+    "runSocketReqRepServer({msgSize:64}, 'DEALER_ROUTER_REQREP', false)", { log() {} });
+  assert.deepEqual(attempts, [1, 3, 1, 2, 1]);
+  assert.deepEqual(interests, [[1, 2], [1]]);
+});
+
+test('STREAM uses the raw completion budget and resolves role before stream and shared IO', () => {
+  const { buildClientSpawn } = require('../../../dist-tools/perf/multi/perf_multi_orchestrator');
+  const previous = process.env.PERF_STREAM_CLIENT_BINARY;
+  process.env.PERF_STREAM_CLIENT_BINARY = 'perf_stream_client';
+  try {
+    const args = { pattern: 'STREAM', transport: 'tcp', clients: 4, msgSize: 64, duration: 1,
+      serverShutdownTimeoutMs: 9000, ioThreads: 2,
+      extraEnv: { PERF_MULTI_STREAM_CLIENT_IO_THREADS: '3', PERF_MULTI_CLIENT_IO_THREADS: '5',
+        PERF_MULTI_STREAM_COMPLETION_WAIT_MS: '', PERF_STREAM_COMPLETION_WAIT_MS: '' } };
+    const option = key => {
+      const argv = buildClientSpawn(null, ['--endpoint', 'tcp://test'], args).args;
+      assert.ok(argv.includes(key));
+      return argv[argv.indexOf(key) + 1];
+    };
+    assert.equal(option('--completion-wait-ms'), '500');
+    assert.equal(option('--io-threads'), '5');
+    args.extraEnv.PERF_MULTI_CLIENT_IO_THREADS = '';
+    args.extraEnv.PERF_CLIENT_IO_THREADS = '';
+    assert.equal(option('--io-threads'), '3');
+    args.extraEnv.PERF_MULTI_STREAM_COMPLETION_WAIT_MS = '123';
+    assert.equal(option('--completion-wait-ms'), '123');
+  } finally {
+    if (previous === undefined) delete process.env.PERF_STREAM_CLIENT_BINARY;
+    else process.env.PERF_STREAM_CLIENT_BINARY = previous;
+  }
+});
+
+test('blocking stop submission is bounded per socket and propagates terminal failure', () => {
+  const { sendStopTokenOnce } = require('../../../dist-tools/perf/multi/perf_multi_runtime');
+  const socket = { options: {} };
+  let attempts = 0;
+  assert.throws(() => sendStopTokenOnce(socket, () => { attempts++; return false; }), /timed out/);
+  assert.equal(attempts, 5);
+  assert.equal(socket.options.sendTimeout, 2000);
+  assert.throws(() => sendStopTokenOnce(socket, () => { throw new Error('terminal'); }), /terminal/);
+});

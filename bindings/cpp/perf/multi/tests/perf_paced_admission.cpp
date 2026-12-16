@@ -66,16 +66,18 @@ perf::async_task_t<bool> send_until_blocked (perf::application_ready_queue_t &qu
             continue;
         }
         auto message = zlink::message_t::from (std::string ("blocked payload"));
+        const auto due = schedule_.next_ns ();
         auto submission = sender_.send ().message (message).async ();
-        const auto due = schedule_.submitted ();
         if (submission.result == ZLINK_SUBMIT_BACKPRESSURED) {
+            if (schedule_.next_ns () != due || !schedule_.due (now_ns ()))
+                co_return false;
             ++counts_.blocked;
             co_await std::move (submission.admitted);
             ++counts_.resumed;
         } else if (submission.result != ZLINK_SUBMIT_OK) {
             co_return false;
         }
-        schedule_.accepted (now_ns (), due);
+        schedule_.accepted (now_ns ());
         if (counts_.resumed != 0)
             co_return true;
     }
@@ -99,7 +101,7 @@ perf::async_task_t<bool> send_on_healthy_socket (perf::application_ready_queue_t
         auto submission = sender_.send ().message (message).async ();
         if (submission.result != ZLINK_SUBMIT_OK)
             co_return false;
-        schedule_.accepted (now_ns (), schedule_.submitted ());
+        schedule_.accepted (now_ns ());
         if (counts_.blocked != 0 && counts_.resumed == 0 && ++counts_.while_blocked == 4) {
             // Release the blocked pipe only after the other sender has progressed.
             co_return drain (blocked_receiver_) != 0;
@@ -131,7 +133,10 @@ bool check_sender_turns ()
 bool check_reply_turns ()
 {
     using namespace perf_multi_measurement;
-    perf::multi::echo_reply_drain_t replies;
+    perf::multi::echo_reply_drain_t replies (2);
+    replies.submitted (0);
+    if (replies.finished (1) || replies.empty () || !replies.finished (0) || !replies.empty ())
+        return false;
     schedule_t schedule (1000, 0);
     const auto submit_due = [&] {
         if (schedule.due (1000000))
@@ -178,7 +183,7 @@ int main ()
     senders.emplace_back (send_on_healthy_socket (coordinator.ready_queue (), schedule, healthy,
                                                   blocked_receiver, end, counts));
     const bool drained = coordinator.run_until_senders_drained (
-      end, end + seconds (1), senders, [] (const zlink::poll_event_t *, size_t) { return true; },
+      end, seconds (1), senders, [] (const zlink::poll_event_t *, size_t) { return true; },
       &schedule);
     const size_t received = drain (healthy_receiver);
     std::cout << "blocked=" << counts.blocked << " healthy_while_blocked=" << counts.while_blocked

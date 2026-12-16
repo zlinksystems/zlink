@@ -9,7 +9,6 @@ const {
   createPayload,
   createRunId,
   decodeMetricHeader,
-  HEADER_SIZE,
   currentEpochNs,
   sleepImmediate,
   stampPayload
@@ -19,10 +18,10 @@ const {
   MAX_BURST_PER_SENDER,
   PHASE_ACTIVE,
   PHASE_LATENCY,
-  PHASE_WARMUP,
-  MULTI_DRAIN_LIMIT_NS,
+  sendDrainTimeoutMs,
+  pollTimeoutUntil,
   MAX_PACED_WAIT_MS,
-  PacedSenders,
+  SenderRotation,
   SETTLE_NS,
   SharedSchedule,
   targetRate,
@@ -44,8 +43,7 @@ const {
   pollEventHas,
   recvNoWaitInto,
   sendRouted,
-  waitForConnectionReady,
-  waitForConnectionReadyCount,
+  connectClients,
   waitPollerOne
 } = require('./perf_multi_runtime');
 
@@ -56,51 +54,27 @@ const MEASUREMENT_PART_COUNT = process.env.PERF_PART_COUNT === '1' ? 1 : 2;
 
 const SERVER_ROUTING_ID = zlink.RoutingId.from(Buffer.from('SERVER', 'ascii'));
 const ASYNC_PROGRESS_BATCH = MAX_BURST_PER_SENDER;
-const RELAY_TEARDOWN_RESERVE_MS = 2000;
-
-function positiveEnvMs(names, fallback) {
-  for (const name of names) {
-    const parsed = Number(process.env[name]);
-    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
-  }
-  return fallback;
-}
-
-function relayShutdownDrainMs() {
-  const sendDrainMs = positiveEnvMs(['PERF_MULTI_SEND_DRAIN_TIMEOUT_MS'], 5000);
-  const shutdownMs = positiveEnvMs([
-    'PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS',
-    'PERF_SERVER_SHUTDOWN_TIMEOUT_MS'
-  ], 5000);
-  return Math.max(250, Math.min(sendDrainMs, shutdownMs - RELAY_TEARDOWN_RESERVE_MS));
-}
-
 // Echo clients keep their sockets open until every admitted record has been
 // received. This count is observed only during teardown; it never gates sends
 // in the active window.
 class EchoReplyDrain {
-  pending: number;
+  pending = 0;
+  private replies: number[];
 
-  constructor() {
-    this.pending = 0;
+  constructor(count) {
+    this.replies = new Array(count).fill(0);
   }
 
   // Count before awaiting admission because receive dispatch can precede the
   // Promise continuation even though Core has already admitted the record.
-  submitted() {
+  submitted(index) {
+    this.replies[index] += 1;
     this.pending += 1;
   }
 
-  admissionRejected() {
-    this.finishOne('echo admission rejection without a matching submission');
-  }
-
-  received() {
-    this.finishOne('echo reply without a matching submission');
-  }
-
-  finishOne(errorMessage) {
-    if (this.pending === 0) throw new Error(errorMessage);
+  received(index) {
+    if (!this.replies[index]) throw new Error('echo reply without a matching submission');
+    this.replies[index] -= 1;
     this.pending -= 1;
   }
 }
@@ -159,116 +133,38 @@ async function runRoutedSendSendRounds({
   msgSize,
   runId,
   activeStopNs,
-  sendDrainStopNs,
+  sendDrainStopNs = null,
+  sendDrainNs = 0n,
   replyDrain = null,
   submit = sendPayload,
-  drainReplies = async (_timeoutMs = 0) => {},
+  drainReplies = async (_timeoutMs = 0, _submitDue = null, _deadlineNs = null) => {},
   yieldTurn = sleepImmediate,
   nowNs = currentEpochNs
 }) {
   let seq = 1n;
-  let nextSocket = 0;
-  let failure = null;
-  let okSinceProgress = 0;
-  const available = sockets.map(() => true);
-  const blocked = new Map();
-
-  const submitOne = (index) => {
-    available[index] = false;
-    replyDrain?.submitted();
-    let submission;
-    try {
-      submission = submit(
-        sockets[index], routerClient, measurementRecords[index]
-      );
-    } catch (error) {
-      available[index] = true;
-      try {
-        replyDrain?.admissionRejected();
-      } catch (drainError) {
-        failure ??= drainError;
-        return;
-      }
-      failure ??= error;
-      return;
-    }
-
-    if (submission.result === zlink.SubmitResult.Ok) {
-      available[index] = true;
-      return true;
-    }
-    const admission = submission.admitted.then(
-      () => { available[index] = true; },
-      (error) => {
-        try {
-          replyDrain?.admissionRejected();
-        } catch (drainError) {
-          failure ??= drainError;
-          return;
-        }
-        failure ??= error;
-      }
-    ).finally(() => blocked.delete(index));
-    blocked.set(index, admission);
-    return false;
+  const senders = new SenderRotation(null, activeStopNs, sockets.length, nowNs);
+  const send = (index, phase) => {
+    stampPayload(payloads[index], { phase, runId, msgSize, seq: seq++ });
+    const submission = submit(sockets[index], routerClient, measurementRecords[index]);
+    replyDrain?.submitted(index);
+    return submission;
   };
-
-  while (!failure && nowNs() < activeStopNs) {
-    const sendStart = nextSocket;
-    for (let offset = 0; offset < sockets.length; offset += 1) {
-      if (nowNs() >= activeStopNs || failure) break;
-      const index = (sendStart + offset) % sockets.length;
-      if (!available[index]) continue;
-
-      const currentSeq = seq;
-      seq += 1n;
-      stampPayload(payloads[index], {
-        phase: PHASE_ACTIVE, runId, msgSize, seq: currentSeq
-      });
-      // OK keeps the socket runnable without a Promise turn. BACKPRESSURED
-      // removes only this socket until its admitted stage resolves.
-      if (submitOne(index)) {
-        okSinceProgress += 1;
-        if (okSinceProgress === ASYNC_PROGRESS_BATCH) {
-          okSinceProgress = 0;
-          // The public poller owns completion draining. Match C's bounded
-          // zero-time poll and then let Promise/socket-watch callbacks run.
-          await drainReplies();
-          await yieldTurn();
-        }
-      }
-    }
-    if (sockets.length > 0) {
-      nextSocket = (sendStart + 1) % sockets.length;
-    }
-
-    if (blocked.size === sockets.length) {
-      await drainReplies();
-      await yieldTurn();
-    }
-  }
-
-  // The active deadline stops new records. Keep receive/retry progress alive
-  // inside the existing teardown deadline. Once admissions have settled, the
-  // poller can wait for echoes without delaying a Promise continuation.
-  while (blocked.size > 0 || (replyDrain?.pending ?? 0) > 0) {
-    const remainingNs = BigInt(sendDrainStopNs) - BigInt(nowNs());
-    if (remainingNs <= 0n) break;
-    const remainingMs = Math.max(1, Number(remainingNs / 1_000_000n));
-    const waitMs = blocked.size === 0 ? remainingMs : Math.min(MAX_PACED_WAIT_MS, remainingMs);
-    await drainReplies(waitMs);
+  while (nowNs() < activeStopNs) {
+    const submitted = senders.submitDue(send);
+    if (nowNs() >= activeStopNs) break;
+    await drainReplies(senders.waitMs(submitted));
     await yieldTurn();
   }
-
-  if (failure) throw failure;
-  if (blocked.size > 0 || (replyDrain?.pending ?? 0) > 0) {
-    throw new Error(
-      'multi routed send admission or echo drain timed out '
-      + `(echoes=${replyDrain?.pending ?? 0}, admissions=${blocked.size})`
-    );
+  const deadline = sendDrainStopNs ?? (nowNs() + sendDrainNs);
+  while (senders.blockedCount || replyDrain?.pending) {
+    senders.checkFailure();
+    const waitMs = pollTimeoutUntil(deadline, MAX_PACED_WAIT_MS, nowNs());
+    if (!waitMs) throw new Error('multi routed send admission or echo drain timed out');
+    await drainReplies(waitMs, null, deadline);
+    await yieldTurn();
   }
-
-  return { sent: seq - 1n };
+  senders.checkFailure();
+  return { sent: seq - 1n, accepted: senders.acceptedCount };
 }
 
 async function runRoutedPacedRounds({
@@ -280,13 +176,13 @@ async function runRoutedPacedRounds({
   runId,
   schedule,
   latencyDurationNs,
+  sendDrainNs = BigInt(sendDrainTimeoutMs()) * 1_000_000n,
   replyDrain,
   drainReplies,
   nowNs = currentEpochNs
 }) {
   const phaseStopNs = schedule.epochNs + SETTLE_NS + latencyDurationNs;
-  const drainStopNs = phaseStopNs + MULTI_DRAIN_LIMIT_NS;
-  const senders = new PacedSenders(schedule, phaseStopNs, sockets.length, nowNs);
+  const senders = new SenderRotation(schedule, phaseStopNs, sockets.length, nowNs);
   let seq = 1n;
   const submit = (index, phase, sentTsNs) => {
     stampPayload(payloads[index], { phase, runId, msgSize, seq, sentTsNs });
@@ -294,7 +190,7 @@ async function runRoutedPacedRounds({
     const submission = sendPayload(sockets[index], routerClient, measurementRecords[index]);
     if (submission.result === zlink.SubmitResult.Ok
         || submission.result === zlink.SubmitResult.Backpressured) {
-      replyDrain.submitted();
+      replyDrain.submitted(index);
     }
     return submission;
   };
@@ -303,13 +199,14 @@ async function runRoutedPacedRounds({
   while (nowNs() < phaseStopNs) {
     const submitted = submitDue();
     const waitMs = senders.waitMs(submitted);
-    await drainReplies(waitMs, submitDue, drainStopNs);
+    await drainReplies(waitMs, submitDue, phaseStopNs);
     if (senders.blockedCount > 0) await sleepImmediate();
   }
 
+  const drainStopNs = nowNs() + sendDrainNs;
   while ((replyDrain.pending > 0 || senders.blockedCount > 0) && nowNs() < drainStopNs) {
     senders.checkFailure();
-    await drainReplies(MAX_PACED_WAIT_MS, null, drainStopNs);
+    await drainReplies(pollTimeoutUntil(drainStopNs, MAX_PACED_WAIT_MS, nowNs()), null, drainStopNs);
     await sleepImmediate();
   }
   senders.checkFailure();
@@ -331,7 +228,6 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
   const replies = [];
   const poller = zlink.createPoller();
   const pollBuffer = zlink.createPollEvents(Math.max(1, options.clients));
-  let rl = null;
 
   try {
     for (let i = 0; i < options.clients; i += 1) {
@@ -353,8 +249,8 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
       replies.push(new zlink.Received());
     }
 
+    await connectClients(sockets, options.endpoint);
     for (let i = 0; i < sockets.length; i += 1) {
-      await waitForConnectionReady(sockets[i], () => sockets[i].connect(options.endpoint));
       poller.add(sockets[i], pollEvents(POLLIN | POLLCOMPLETION), i);
     }
     ctx.recalculateAutoHwm();
@@ -368,23 +264,18 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
     // CONNECTION_READY gate above is the whole ready condition.
 
     const runId = createRunId(1);
-    const activeStartNs = currentEpochNs();
-    const activeStopNs = activeStartNs
-      + BigInt(Math.floor(options.duration * 1_000_000_000));
     const collector = createMetricCollector({
       suite: 'multi',
       runId,
       msgSize: options.msgSize,
-      activeStartNs,
-      activeStopNs,
       roundTrip: true
     });
-    const replyDrain = new EchoReplyDrain();
+    const replyDrain = new EchoReplyDrain(sockets.length);
     let activeReceived = 0;
-    let latencyReceived = 0;
+    let pacedReceived = 0;
     let sampleStartNs = 0n;
     let sampleStopNs = 0n;
-    let repliesSinceYield = 0;
+    let repliesSinceSubmit = 0;
     const drainReadyReplies = async (timeoutMs = 0, submitDue = null, deadlineNs = null) => {
       const readyCount = poller.wait(pollBuffer, timeoutMs);
       for (let offset = 0; offset < readyCount; offset += 1) {
@@ -400,28 +291,24 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
           const header = decodeMetricHeader(data);
           if (header && data.length === options.msgSize && header.runId === runId
               && header.msgSize === options.msgSize
-              && (header.phase === PHASE_ACTIVE || header.phase === PHASE_WARMUP
-                || header.phase === PHASE_LATENCY)) {
-            replyDrain.received();
+              && header.phase === (sampleStartNs ? PHASE_LATENCY : PHASE_ACTIVE)) {
+            replyDrain.received(index);
+            const now = currentEpochNs();
             if (header.phase === PHASE_ACTIVE) {
-              if (currentEpochNs() < activeStopNs) activeReceived += 1;
-            } else if (header.phase === PHASE_LATENCY) {
-              const sampleNs = latencySampleNs(
-                header, currentEpochNs(), sampleStartNs, sampleStopNs
-              );
+              if (now < activeStopNs) activeReceived += 1;
+            } else {
+              if (now >= sampleStartNs && now < sampleStopNs) pacedReceived += 1;
+              const sampleNs = latencySampleNs(header, now, sampleStartNs, sampleStopNs);
               if (sampleNs !== null) {
                 collector.recordLatencyNs(Number(sampleNs));
-                latencyReceived += 1;
               }
             }
           }
 
-          if (++repliesSinceYield === ASYNC_PROGRESS_BATCH) {
-            repliesSinceYield = 0;
+          if (++repliesSinceSubmit === ASYNC_PROGRESS_BATCH) {
+            repliesSinceSubmit = 0;
             if (deadlineNs !== null && currentEpochNs() >= deadlineNs) return;
             submitDue?.();
-            // Refill closes the old parts. Yield once per bounded batch.
-            await sleepImmediate();
           }
         }
       }
@@ -429,11 +316,9 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
     // C echo client (perf_multi_client_helpers.hpp): the teardown window is
     // max(PERF_MULTI_SEND_DRAIN_TIMEOUT_MS, 3 s per active second) because
     // small messages can fill every per-client Core queue.
-    const sendDrainMs = Math.max(
-      Math.max(1, Number(process.env.PERF_MULTI_SEND_DRAIN_TIMEOUT_MS ?? 5000)),
-      Math.max(1, Math.floor(options.duration)) * 3000);
-    const sendDrainStopNs = activeStopNs + BigInt(Math.floor(sendDrainMs * 1_000_000));
-
+    const sendDrainNs = BigInt(Math.max(sendDrainTimeoutMs(),
+      Math.max(1, Math.floor(options.duration)) * 3000)) * 1_000_000n;
+    const activeStopNs = currentEpochNs() + BigInt(Math.floor(options.duration * 1e9));
     const active = await runRoutedSendSendRounds({
       sockets,
       payloads,
@@ -442,15 +327,16 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
       msgSize: options.msgSize,
       runId,
       activeStopNs,
-      sendDrainStopNs,
+      sendDrainNs,
       replyDrain,
       drainReplies: drainReadyReplies
     });
 
-    if (activeReceived <= 0) throw new Error('routed echo received no active replies');
+    if (activeReceived <= 0 || !active.accepted) throw new Error('routed echo received no active replies');
     const latencySeconds = pacedLatencySeconds(options.duration);
     const schedule = new SharedSchedule(currentEpochNs(), targetRate(activeReceived, options.duration));
     const latencyDurationNs = BigInt(Math.floor(latencySeconds * 1_000_000_000));
+    repliesSinceSubmit = 0;
     sampleStartNs = schedule.epochNs + SETTLE_NS;
     sampleStopNs = sampleStartNs + latencyDurationNs;
     const drained = await runRoutedPacedRounds({
@@ -462,15 +348,16 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
       runId,
       schedule,
       latencyDurationNs,
+      sendDrainNs,
       replyDrain,
       drainReplies: drainReadyReplies
     });
 
     const result = await collector.finish();
-    if (drained && latencyReceived === 0) throw new Error('routed echo received no paced latency replies');
+    if (drained && !result.accepted) throw new Error('routed echo received no paced latency replies');
     printDiagnostic({
-      pattern, options, activeSends: Number(active.sent), activeReceived, schedule,
-      pacedReceived: latencyReceived, latencySeconds
+      pattern, options, activeSends: active.accepted, activeReceived, schedule,
+      pacedReceived, latencySeconds
     });
     for (const metricLine of summarizePacedMetrics(pattern, options, result, activeReceived, drained)) {
       console.log(metricLine);
@@ -478,7 +365,6 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
     // No CLIENT_DONE here: the C send/send echo client emits none
     // (PERF_POLICY.md:469-471, D-2). The runner observes client exit.
   } finally {
-    rl?.close();
     pollBuffer.close();
     poller.close();
     for (const reply of replies) {
@@ -514,7 +400,6 @@ async function runRoutedSendSendServer({ options, pattern, family }) {
     emitMultiSocketHwmDetail(router, 'endpoint', options.transport, options.msgSize);
     poller.add(router, pollEvents(POLLIN | POLLCOMPLETION), 0);
     pollBuffer = zlink.createPollEvents(1);
-    const readyBarrier = waitForConnectionReadyCount(router, options.clients);
     console.log(`READY,${options.endpoint}`);
 
     // PERF_POLICY.md:469-471 - the C send/send echo relay server has only a
@@ -528,14 +413,10 @@ async function runRoutedSendSendServer({ options, pattern, family }) {
       }
     });
 
-    await readyBarrier;
     while (!stopController.signal.aborted) {
-      // Pending public admission stages and stdin both run on this event loop.
-      // A zero-time readiness probe followed by setImmediate keeps those
-      // signal-driven continuations runnable without a timer pump.
-      const ready = waitPollerOne(poller, pollBuffer, 0);
+      const ready = waitPollerOne(poller, pollBuffer, 100);
       if (ready && pollEventHas(ready, POLLIN)) {
-        while (router.recv(received, zlink.RecvFlags.DontWait)) {
+        while (!stopController.signal.aborted && router.recv(received, zlink.RecvFlags.DontWait)) {
           if (!received.routingId) {
             throw new Error('routed echo received without routing id');
           }
@@ -547,9 +428,6 @@ async function runRoutedSendSendServer({ options, pattern, family }) {
               `invalid multipart echo request: expected=${expectedParts}, sizes=${partSizes}`
             );
           }
-          // OK replies keep draining this receive burst. On backpressure, C
-          // returns to its completion poller before receiving another record;
-          // drive the same public admission stage without retrying here.
           const submission = submitServerReply(received);
           if (submission?.result === zlink.SubmitResult.Backpressured) {
             const task = submission.admitted.then(() => true);
@@ -558,11 +436,6 @@ async function runRoutedSendSendServer({ options, pattern, family }) {
               task,
               (error) => { sendFailure ??= error; }
             );
-            while (pendingTasks.has(task)) {
-              waitPollerOne(poller, pollBuffer, 50);
-              await sleepImmediate();
-              if (sendFailure) throw sendFailure;
-            }
           }
           replyBatchCount += 1;
           if (replyBatchCount === ASYNC_PROGRESS_BATCH) {
@@ -577,25 +450,16 @@ async function runRoutedSendSendServer({ options, pattern, family }) {
       await sleepImmediate();
       if (sendFailure) throw sendFailure;
     }
-    // Only backpressured sends contribute a pending admission task. Give the
-    // already-owned reply the same bounded post-STOP
-    // drain as the C relay, while reserving time for socket/context teardown.
-    const drainMs = relayShutdownDrainMs();
+    const drainMs = sendDrainTimeoutMs();
+    poller.modify(router, pollEvents(POLLCOMPLETION));
     const drainDeadlineNs = currentEpochNs() + BigInt(drainMs) * 1_000_000n;
     while (pendingTasks.size > 0 && currentEpochNs() < drainDeadlineNs) {
-      waitPollerOne(poller, pollBuffer, 0);
+      waitPollerOne(poller, pollBuffer, pollTimeoutUntil(drainDeadlineNs, MAX_PACED_WAIT_MS));
       await sleepImmediate();
       if (sendFailure) throw sendFailure;
     }
     if (pendingTasks.size > 0) {
-      console.error(
-        '[perf-multi-relay] shutdown drain expired '
-        + `window_ms=${drainMs} pending_replies=${pendingTasks.size}`
-      );
-      console.error(
-        '[perf-multi-relay] reply abandoned after shutdown drain; '
-        + 'socket close will terminate its admission stage'
-      );
+      throw new Error(`relay shutdown drain expired after ${drainMs}ms, pending=${pendingTasks.size}`);
     }
   } finally {
     rl?.close();
@@ -613,7 +477,7 @@ module.exports = {
   runRoutedPacedRounds,
   runRoutedSendSendClient,
   runRoutedSendSendServer,
-  relayShutdownDrainMs,
+  relayShutdownDrainMs: sendDrainTimeoutMs,
   sendServerReply,
   trackPendingReplyTask
 };

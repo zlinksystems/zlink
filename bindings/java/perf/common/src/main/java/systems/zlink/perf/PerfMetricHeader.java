@@ -64,48 +64,23 @@ final class PerfMetricHeader {
         return new PerfUtil.Header((byte) phase, latencyNanos, sentTsNs);
     }
 
-    static boolean recordActiveLatency(PerfUtil.Metrics metrics,
-                                       Message message,
-                                       int expectedSize,
-                                       boolean halfRoundTrip) {
-        return recordActiveLatency(metrics, message, expectedSize,
-            halfRoundTrip, PerfUtil.nowNs());
-    }
-
-    static boolean recordActiveLatency(PerfUtil.Metrics metrics,
-                                       Message message,
-                                       int expectedSize,
-                                       boolean halfRoundTrip,
-                                       long receivedNanoTime) {
+    static boolean recordActiveLatency(PerfUtil.Metrics metrics, Message message,
+                                       int expectedSize, long start, long receivedAt) {
         if (!hasValidHeader(message, expectedSize)
             || (message.readByte(PHASE_OFFSET) & 0xFF)
             != PerfUtil.PHASE_ACTIVE) {
             return false;
         }
-        long sentTsNs = message.readLongLe(SENT_TIMESTAMP_OFFSET);
-        long latencyNanos = Math.max(0L, receivedNanoTime - sentTsNs);
-        metrics.recordNanos(halfRoundTrip ? latencyNanos / 2L : latencyNanos);
+        long sentAt = message.readLongLe(SENT_TIMESTAMP_OFFSET);
+        if (sentAt <= 0 || sentAt < start || sentAt > receivedAt) {
+            return false;
+        }
+        metrics.recordNanos(receivedAt - sentAt);
         return true;
     }
 
     static int phase(Message message, int expectedSize) {
         return headerPhase(message, expectedSize);
-    }
-
-    static int recordOneWayLatency(PerfUtil.Metrics metrics, Message message,
-                                   int expectedSize, long activeEnd) {
-        if (!hasValidHeader(message, expectedSize)) {
-            return PerfUtil.PHASE_UNKNOWN;
-        }
-        int phase = message.readByte(PHASE_OFFSET) & 0xFF;
-        if (phase == PerfUtil.PHASE_ACTIVE) {
-            long receivedAt = PerfUtil.nowNs();
-            if (receivedAt < activeEnd) {
-                long sentTsNs = message.readLongLe(SENT_TIMESTAMP_OFFSET);
-                metrics.recordNanos(Math.max(0L, receivedAt - sentTsNs));
-            }
-        }
-        return phase;
     }
 
     private static int headerPhase(Message message, int expectedSize) {
@@ -120,9 +95,18 @@ final class PerfMetricHeader {
         // These primitive reads avoid allocating a ByteBuffer view for every
         // received frame while retaining the public range checks and wire
         // header validation.
-        if (message == null
-            || message.size() != Math.max(expectedSize, HEADER_SIZE)
-            || message.readIntLe(MAGIC_OFFSET) != MAGIC
+        return message != null && message.size() == Math.max(expectedSize, HEADER_SIZE)
+            && matchesHeader(message, expectedSize);
+    }
+
+    static boolean isPubSubMarker(Message message, int size, int phase) {
+        return message.size() == HEADER_SIZE && matchesHeader(message, size)
+            && message.readByte(PHASE_OFFSET) == phase
+            && message.readLongLe(SENT_TIMESTAMP_OFFSET) == 0;
+    }
+
+    private static boolean matchesHeader(Message message, int expectedSize) {
+        if (message.readIntLe(MAGIC_OFFSET) != MAGIC
             || message.readIntLe(RUN_ID_OFFSET) != PerfMeasurement.runId()
             || message.readIntLe(MESSAGE_SIZE_OFFSET) != expectedSize) {
             return false;

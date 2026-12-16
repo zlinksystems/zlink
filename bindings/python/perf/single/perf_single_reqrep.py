@@ -10,44 +10,37 @@ from perf_common import (
     measurement_parts,
     parse_single_args,
     perf_context,
+    record_sample,
     recv_batch_finish,
     remaining_batch_finish_ms,
 )
 
-from perf_metrics import HEADER_MAGIC, _HEADER_UNPACK_FROM, stamp_single_payload
+from perf_metrics import stamp_single_payload
 
 
-_PROBE_PAYLOAD = b"__zlink_perf_reqrep_probe__"
-
-
-def _exchange(
+async def _exchange(
     request, recv, recv_options, storage, poller, events, *, finish_timeout_ms,
-    measurement=None, phase=0, first_sequence=0, deadline_ns=0,
+    measurement, phase=0, first_sequence=0, deadline_ns=0,
 ):
-    if measurement is None:
-        outgoing = measurement_parts(_PROBE_PAYLOAD)
-        batch_size = 1
-    else:
-        payload = measurement.payload
-        outgoing = measurement_parts(payload)
-        batch_size = measurement.args.batch
-        run_id = measurement.run_id
-        msg_size = measurement.args.msg_size
-        sample = measurement.sampler.add
+    payload = measurement.payload
+    outgoing = measurement_parts(payload)
+    batch_size = measurement.args.batch
+    run_id = measurement.run_id
+    msg_size = measurement.args.msg_size
     stamp = stamp_single_payload
     block = int(zlink.RecvFlags.NONE)
     drain = int(zlink.RecvFlags.DONT_WAIT)
     submit_ok = zlink.SubmitResult.OK
     now_ns = time.monotonic_ns
-    unpack_header = _HEADER_UNPACK_FROM
     part_count = len(outgoing)
-    pending = deque()
+    pending = set()
+    ready = deque()
     try:
         for sequence in range(first_sequence, first_sequence + batch_size):
-            if measurement is not None:
-                stamp(payload, phase, run_id, sequence, msg_size)
+            stamp(payload, phase, run_id, sequence, msg_size)
             submission = request().messages(*outgoing).submit()
-            pending.append(submission.reply)
+            pending.add(submission.reply)
+            submission.reply.add_done_callback(ready.append)
             if submission.result != submit_ok:
                 raise RuntimeError(f"request submission failed: {submission.result.name}")
 
@@ -60,36 +53,29 @@ def _exchange(
                     )
                 else:
                     recv(storage, flags=block)
+            if storage.routing_id != b"SENDER" or storage.reply_token is None:
+                raise RuntimeError("invalid ROUTER request")
             storage.reply().messages(*storage.parts).submit()
 
         while pending:
-            reply = pending[0]
-            while not reply.done():
+            if not ready:
                 timeout_ms = -1
                 if phase and now_ns() >= deadline_ns:
                     poller.wait(events, 0)
-                    if reply.done():
-                        break
+                    await asyncio.sleep(0)
+                    if ready:
+                        continue
                     timeout_ms = remaining_batch_finish_ms(finish_timeout_ms, deadline_ns, now_ns())
                 poller.wait(events, timeout_ms)
-            parts = pending.popleft().result()
+                # The owning event loop dispatches Future callbacks in completion order.
+                await asyncio.sleep(0)
+                continue
+            reply = ready.popleft()
+            pending.remove(reply)
+            parts = reply.result()
             try:
-                if not phase:
-                    continue
-                completed_ns = now_ns()
-                if completed_ns >= deadline_ns or len(parts) != part_count:
-                    continue
-                if part_count == 2 and not parts[1].is_empty():
-                    continue
-                payload = parts[0].data
-                if len(payload) != msg_size:
-                    continue
-                magic, actual_run, actual_phase, actual_size, _, sent_ns = unpack_header(payload, 0)
-                if (
-                    magic == HEADER_MAGIC and actual_run == run_id
-                    and actual_phase == phase and actual_size == msg_size
-                ):
-                    sample(completed_ns - sent_ns if 0 < sent_ns <= completed_ns else 0)
+                if phase:
+                    record_sample(measurement, parts, part_count, now_ns(), deadline_ns)
             finally:
                 for part in parts:
                     part.close()
@@ -112,17 +98,14 @@ async def _run_reqrep_pattern(args, pattern, routed_request):
         zlink.create_router_socket(ctx) as replier,
         requester_factory(ctx) as requester,
     ):
-        replier.set_routing_id(b"SERVER")
+        requester.set_routing_id(b"SENDER")
         if routed_request:
-            requester.set_routing_id(b"CLIENT")
-            requester.router_options.connect_routing_id = b"SERVER"
+            replier.set_routing_id(b"RECEIVER")
             requester.router_options.mandatory = True
-            replier.router_options.mandatory = True
 
             def request():
-                return requester.request(b"SERVER")
+                return requester.request(b"RECEIVER")
         else:
-            requester.set_routing_id(b"DEALER-REQ")
             request = requester.request
 
         connect_pair(replier, requester, args, pattern.lower())
@@ -134,20 +117,15 @@ async def _run_reqrep_pattern(args, pattern, routed_request):
             poller.add_socket(requester, zlink.PollEventFlag.POLLCOMPLETION, 0)
             recv = replier.recv_into
             recv_options = replier.options
-            _exchange(
-                request, recv, recv_options, storage, poller, events,
-                finish_timeout_ms=finish_timeout_ms,
-            )
-
-            def batch(phase, first_sequence, deadline_ns):
-                _exchange(
+            for phase, first_sequence, deadline_ns in measurement.batches():
+                await _exchange(
                     request, recv, recv_options, storage, poller, events,
                     measurement=measurement, phase=phase,
                     first_sequence=first_sequence, deadline_ns=deadline_ns,
                     finish_timeout_ms=finish_timeout_ms,
                 )
 
-            measurement.run(pattern, batch)
+            measurement.finish(pattern)
 
 
 def run_reqrep_pattern(argv, *, pattern, routed_request):

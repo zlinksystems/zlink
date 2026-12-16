@@ -1,10 +1,11 @@
+import errno
 import queue
 import sys
 import time
 
 import zlink
 from perf_multi_common import (
-    HEADER_SIZE,
+    PERF_MULTI_AUX_POLL_WAIT_MS,
     TOPIC,
     apply_multi_socket_options,
     benchmark_endpoint,
@@ -14,9 +15,12 @@ from perf_multi_common import (
     parse_server_args,
     perf_server_context,
     print_multi_auto_hwm_detail,
-    publish_sync,
+    measurement_parts,
+    safe_poll,
+    send_phase_stop,
     stamp_payload,
 )
+from perf_metrics import env_int, idle_wait_ms
 from perf_multi_measurement import (
     PHASE_ACTIVE,
     PHASE_LATENCY,
@@ -38,24 +42,34 @@ def main(argv=None):
     duration = latency_duration(args.duration)
 
     with perf_server_context() as ctx:
-        with zlink.create_pub_socket(ctx) as publisher:
+        with zlink.create_pub_socket(ctx) as publisher, zlink.create_poller() as poller:
             configure_multi_tls_server(publisher, args.transport)
             apply_multi_socket_options(publisher)
+            publisher.pub_options.no_drop = bool(env_int("PERF_MULTI_PUBSUB_XPUB_NODROP", 0))
             publisher.bind(endpoint)
+            events = zlink.create_poll_events(1)
+            poller.add_socket(publisher, zlink.PollEventFlag.POLLOUT, 0)
             print(f"READY,{endpoint}", flush=True)
             if sys.stdin.readline().strip() != f"START,{args.msg_size}":
                 return
             ctx.recalculate_auto_hwm()
 
             def publish(phase):
-                publish_sync(publisher, TOPIC, stamp_payload(payload, phase=phase, run_id=run_id))
+                stamp_payload(payload, phase=phase, run_id=run_id)
+                while True:
+                    try:
+                        publisher.publish(TOPIC).messages(*measurement_parts(payload)).flags(
+                            zlink.SendFlags.DONT_WAIT
+                        ).submit()
+                        return
+                    except zlink.SubmitError as exc:
+                        if exc.internal_errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                            raise
+                    while not safe_poll(poller, events, PERF_MULTI_AUX_POLL_WAIT_MS):
+                        continue
 
             def done(phase):
-                marker = stamp_payload(
-                    new_payload(HEADER_SIZE), phase, run_id=run_id,
-                    msg_size=args.msg_size, seq=0, sent_ts_ns=0,
-                )
-                publish_sync(publisher, TOPIC, marker)
+                send_phase_stop(publisher, TOPIC)
                 print(f"PHASE_DONE,{args.msg_size},{phase}", flush=True)
 
             end = time.monotonic() + args.duration
@@ -68,6 +82,8 @@ def main(argv=None):
             received = read_phase_count("PHASE_PACED", args.msg_size)
             commands = phase_commands()
             schedule = Schedule(time.monotonic(), received, args.duration)
+            if schedule.rate <= 0:
+                raise RuntimeError("missing active subscriber rate")
             catchup_deadline = schedule.epoch + duration
             end = catchup_deadline + duration
             caught_up = None
@@ -85,11 +101,10 @@ def main(argv=None):
                 if now >= end:
                     break
                 if schedule.due(now):
-                    due = schedule.reserve()
                     publish(PHASE_WARMUP if caught_up is None else PHASE_LATENCY)
-                    schedule.admit(due, time.monotonic())
+                    schedule.admit(time.monotonic())
                 elif (timeout := wait_ms(now, min(end, schedule.next()))) > 0:
-                    time.sleep(timeout / 1000)
+                    idle_wait_ms(timeout)
 
             done(PHASE_LATENCY)
             prefix = f"PHASE_COMPLETE,{args.msg_size},"

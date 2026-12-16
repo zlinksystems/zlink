@@ -1,3 +1,5 @@
+import errno
+from collections import Counter, deque
 import sys
 import threading
 
@@ -17,19 +19,15 @@ from perf_multi_common import (
 
 
 def submit_reqrep_reply(request, parts):
-    """Submit one HWM-free raw reply, draining only a vanished route.
-
-    Core owns multipart staging and rollback. Its raw reply terminal cannot
-    report admission backpressure or an admission timeout, so retrying a
-    public builder here would invent a readiness/retry contract that raw reply
-    does not have. A peer disappearing before commit is an expected terminal
-    drain; every other result is a benchmark failure.
-    """
-
+    """Return None only when the same request must wait for POLLOUT."""
     try:
         request.reply().messages(*parts).submit()
         return True
     except zlink.SubmitError as exc:
+        if exc.result == zlink.SubmitResult.BACKPRESSURED and exc.internal_errno in (
+            errno.EAGAIN, errno.EWOULDBLOCK
+        ):
+            return None
         if exc.result in {
             zlink.SubmitResult.NOT_CONNECTED,
             zlink.SubmitResult.NOT_FOUND,
@@ -64,45 +62,63 @@ def run_reqrep_server(argv, *, endpoint_token, routed_server):
             with zlink.create_poller() as poller:
                 poller.add_socket(router, zlink.PollEventFlag.POLLIN, 0)
                 poll_events = zlink.create_poll_events(1)
-                received = zlink.create_received()
+                _serve_replies(router, poller, poll_events, stop)
+
+
+def _serve_replies(router, poller, events, stop):
+    flags = zlink.PollEventFlag
+    pending = deque()
+    by_route = Counter()
+    storage = zlink.create_received()
+    mask = flags.POLLIN
+
+    def submit(request):
+        result = submit_reqrep_reply(request, request.parts)
+        if result is False and not stop.is_set():
+            raise RuntimeError("request route disappeared before STOP")
+        return result is not None
+
+    try:
+        while not stop.is_set():
+            wanted = flags.POLLIN | flags.POLLOUT if pending else flags.POLLIN
+            if wanted != mask:
+                poller.modify_socket(router, wanted)
+                mask = wanted
+            if not safe_poll(poller, events, PERF_MULTI_AUX_POLL_WAIT_MS) or stop.is_set():
+                continue
+            if events.has_event(0, flags.POLLIN):
                 while not stop.is_set():
-                    ready_count = safe_poll(
-                        poller, poll_events, PERF_MULTI_AUX_POLL_WAIT_MS
-                    )
-                    for offset in range(ready_count):
-                        if poll_events.slot(offset) != 0 or not (
-                            poll_events.revents(offset)
-                            & int(zlink.PollEventFlag.POLLIN)
-                        ):
-                            continue
-                        while not stop.is_set():
-                            request = recv_nonblocking(router, storage=received)
-                            if request is None:
-                                break
-                            with request:
-                                # The binding materializer clones native-backed
-                                # ReceivedMessage parts by zlink_msg reference;
-                                # raw reply submission is synchronous, so the
-                                # envelope remains valid until ownership has
-                                # transferred and no payload snapshot is needed.
-                                parts = request.parts
-                                if len(parts) != measurement_part_count():
-                                    raise RuntimeError(
-                                        "invalid measured multipart request"
-                                    )
-                                if len(parts) == 2 and len(parts[1]) != 0:
-                                    raise RuntimeError(
-                                        "invalid measured multipart trailing frame: "
-                                        f"sizes={[len(part) for part in parts]}"
-                                    )
-                                if (
-                                    request.routing_id is None
-                                    or request.reply_token is None
-                                ):
-                                    raise RuntimeError(
-                                        "request is missing routing correlation metadata"
-                                    )
-                                submit_reqrep_reply(request, parts)
+                    request = recv_nonblocking(router, storage=storage)
+                    if request is None:
+                        break
+                    parts = request.parts
+                    if len(parts) != measurement_part_count() or (
+                        len(parts) == 2 and len(parts[1]) != 0
+                    ):
+                        raise RuntimeError("invalid measured multipart request")
+                    route = request.routing_id
+                    if route is None or request.reply_token is None:
+                        raise RuntimeError("request is missing routing correlation metadata")
+                    if route in by_route or not submit(request):
+                        pending.append(request)
+                        by_route[route] += 1
+                        storage = zlink.create_received()
+                    else:
+                        request.close()
+            if pending and events.has_event(0, flags.POLLOUT):
+                request = pending[0]
+                if submit(request):
+                    route = request.routing_id
+                    by_route[route] -= 1
+                    if not by_route[route]:
+                        del by_route[route]
+                    pending.popleft().close()
+                else:
+                    pending.rotate(-1)
+    finally:
+        storage.close()
+        for request in pending:
+            request.close()
 
 
 __all__ = ["run_reqrep_server"]

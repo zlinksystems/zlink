@@ -51,6 +51,13 @@ final class PerfMultiPacing {
         }
     }
 
+    // A phase or drain wait blocks for at least 1 ms. Only a paced tick
+    // uses zero for a positive sub-millisecond remainder.
+    static int pollWaitMillis(long deadline, int limit) {
+        long remaining = deadline - System.nanoTime();
+        return remaining <= 0 ? 0 : (int) Math.min(limit, Math.max(1L, remaining / NS_PER_MS));
+    }
+
     static int waitMillis(long now, long deadline) {
         return (int) Math.min(MAX_WAIT_MS, Math.max(0, (deadline - now) / NS_PER_MS));
     }

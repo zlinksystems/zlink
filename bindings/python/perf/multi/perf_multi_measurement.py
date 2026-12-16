@@ -45,22 +45,17 @@ class Schedule:
     def __init__(self, epoch, received, duration):
         self.epoch = epoch
         self.rate = received / duration * 0.8
-        self.reserved = 0
         self.accepted = 0
         self.late = 0
 
     def next(self):
-        return self.epoch + self.reserved / self.rate
+        return self.epoch + (self.accepted / self.rate if self.rate else 0)
 
     def due(self, now):
         return self.rate > 0 and now >= self.next()
 
-    def reserve(self):
+    def admit(self, now):
         due = self.next()
-        self.reserved += 1
-        return due
-
-    def admit(self, due, now):
         self.accepted += 1
         if now - due > 0.001:
             self.late += 1
@@ -111,8 +106,8 @@ class CatchUp:
         return False
 
 
-def metric_header(data, size, run_id, *, marker=False):
-    if len(data) != (HEADER_SIZE if marker else max(size, HEADER_SIZE)):
+def metric_header(data, size, run_id):
+    if len(data) != max(size, HEADER_SIZE):
         return None
     fields = _decode_header_fields(data)
     if fields is None:
@@ -123,17 +118,22 @@ def metric_header(data, size, run_id, *, marker=False):
     return phase, seq, sent_ts_ns
 
 
-def record_receive(data, size, run_id, observed, deadline, sampler, divisor=1, *, sample_start=None):
-    header = metric_header(data, size, run_id)
+def record_receive(data, size, run_id, observed, deadline, sampler, divisor=1, *, sample_start=None, window_time=None, header=None):
+    if header is None:
+        header = metric_header(data, size, run_id)
     if header is None:
         return False
     phase, _seq, sent_ts_ns = header
+    in_window = active_receive(observed if window_time is None else window_time, deadline)
     if sampler is None:
-        return phase == PHASE_ACTIVE and active_receive(observed, deadline)
-    if phase == PHASE_LATENCY and 0 < sent_ts_ns <= observed:
+        return phase == PHASE_ACTIVE and in_window and (divisor == 1 or 0 < sent_ts_ns <= observed)
+    if (
+        phase == PHASE_LATENCY and 0 < sent_ts_ns <= observed
+        and (divisor == 1 or sample_start <= sent_ts_ns < deadline)
+    ):
         sampler.add((observed - sent_ts_ns) / divisor)
     return (
-        phase in (PHASE_WARMUP, PHASE_LATENCY) and sample_start <= observed < deadline
+        phase in (PHASE_WARMUP, PHASE_LATENCY) and sample_start <= observed and in_window
     )
 
 

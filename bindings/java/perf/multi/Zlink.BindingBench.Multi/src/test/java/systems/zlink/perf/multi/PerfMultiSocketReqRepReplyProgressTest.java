@@ -3,9 +3,12 @@
 package systems.zlink.perf.multi;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -23,7 +26,7 @@ import systems.zlink.perf.PerfUtil;
 
 class PerfMultiSocketReqRepReplyProgressTest {
     @Test
-    void backpressuredReplyDoesNotStopAnotherRoute() throws Exception {
+    void backpressuredReplyDoesNotStopAnotherRouteButFailsDrainWhenStillBlocked() throws Exception {
         String endpoint = "inproc://reqrep-reply-progress";
         RoutingId blockedRoute = RoutingId.from("blocked");
         try (var context = Zlink.createContext();
@@ -60,7 +63,12 @@ class PerfMultiSocketReqRepReplyProgressTest {
                     } finally {
                         stop.set(true);
                     }
-                    serverLoop.get(5, TimeUnit.SECONDS);
+                    // The first peer never reads. STOP must not discard its queued reply.
+                    long start = System.nanoTime();
+                    var failure = assertThrows(ExecutionException.class,
+                        () -> serverLoop.get(15, TimeUnit.SECONDS));
+                    assertEquals("reqrep_server_drain_timeout", failure.getCause().getMessage());
+                    assertTrue(System.nanoTime() - start >= TimeUnit.SECONDS.toNanos(9));
                 }
             }
         }

@@ -306,10 +306,12 @@ public sealed class test_optimization_guard
                 "Array.Fill(eventMasks, SocketPollIn | PollEventFlags.PollCompletion);",
                 "PollSocketEvents(pollManager, sockets, eventMasks, 0);",
                 "new MultiSenderRotation(slots.Length)",
+                "void RecordAccepted() { long nowTicks = Stopwatch.GetTimestamp();",
+                "schedule?.Accepted(EpochNsFromTimestamp(nowTicks));",
                 "for (; visited < slots.Length;)",
                 "slots[rotation.Index]",
                 "if (slot.AdmissionPending) { rotation.Advance(); visited++; continue; }",
-                "StartAdmission(slot, replies, schedule, RecordAccepted)",
+                "StartAdmission(slot, replies, RecordAccepted)",
                 "rotation.Accepted()",
                 "while (Stopwatch.GetTimestamp() < benchDeadlineTicks)",
                 "var (submitted, visitedAll) = SubmitDue();",
@@ -319,8 +321,17 @@ public sealed class test_optimization_guard
                 "await replies.WaitAsync(",
                 "timeoutMs => PollSocketEvents(pollManager, sockets, eventMasks, timeoutMs)",
                 "for (int i = 0; i < readyCount; i++) HandleClientEvent(pollManager, slots,");
-            Assert.Contains("submission.Result == SubmitResult.Ok", source,
-                StringComparison.Ordinal);
+            // Both immediate and deferred admission advance the same schedule.
+            AssertSourceOrder(source, client,
+                "private static bool StartAdmission(",
+                "if (submission.Result == SubmitResult.Ok) { onAccepted();",
+                "slot.BeginAdmission();",
+                "submission.Admitted, message, replies, slot, onAccepted);",
+                "await admission.ConfigureAwait(false); onAccepted();");
+            Assert.Single(Regex.Matches(source, @"\bschedule\??\.Accepted\("));
+            Assert.Single(Regex.Matches(source, @"\bRecordAccepted\("));
+            Assert.Equal(2, Regex.Matches(source, @"\bonAccepted\(").Count);
+            Assert.DoesNotMatch(@"\bschedule\??\.Submitted\(", source);
             Assert.DoesNotContain("admissionSignal.", source,
                 StringComparison.Ordinal);
             Assert.DoesNotContain("Math.Min(50, remainingMs)", source,
@@ -387,15 +398,32 @@ public sealed class test_optimization_guard
             "pollManager.PollSockets(sockets, PollEventFlags.PollCompletion, waitMs);",
             "admission.GetAwaiter().GetResult();",
             "SendSubmission submission = PerfSocketIo.SendMeasurementAsync(",
-            "if (pending > 0) ProgressAdmissions(waitMs);",
-            "while (pending > 0) ProgressAdmissions(");
+            "ProgressAdmissions(waitMs); nowNs = EpochNs(); }",
+            "while (pending > 0) {",
+            "ProgressAdmissions(MultiPacedSchedule.MillisecondsUntil(nowNs, drainEndNs), measureWait: false);");
 
-        string relay = File.ReadAllText(Path.Combine(sourceRoot,
-            "PerfMultiRoutedRelayServer.cs"));
-        Assert.Contains("SocketPollIn | PollEventFlags.PollCompletion", relay,
-            StringComparison.Ordinal);
-        Assert.Contains("while (!replySender.Completion.IsCompleted)", relay,
-            StringComparison.Ordinal);
+        const string relayFile = "PerfMultiRoutedRelayServer.cs";
+        string relay = ReadSourceForOrderedChecks(Path.Combine(sourceRoot, relayFile));
+        // Keep completion polling enabled while the relay holds a received envelope.
+        AssertSourceOrder(relay, relayFile,
+            "if (!reservationFull && pending.Count == 0) return 0;",
+            "masks[0] = PollEventFlags.PollCompletion;",
+            "if (!reservationFull && drainDeadline == 0) masks[0] |= SocketPollIn;",
+            "PollSocketEvents(pollManager, sockets, masks, waitMs);",
+            "for (int i = pending.Count - 1; i >= 0; --i)",
+            "if (!pending[i].IsCompleted) continue;",
+            "pending[i].GetAwaiter().GetResult();",
+            "pending.RemoveAt(pending.Count - 1);",
+            "if (reservationFull && (released || (ready & PollEventFlags.PollCompletion) != 0))",
+            "reservationFull = !SubmitEcho(received, pending);",
+            "while (!reservationFull && !control.StopRequested && server.Recv(received, RecvFlags.DontWait))",
+            "reservationFull = !SubmitEcho(received, pending);",
+            "private static bool SubmitEcho(",
+            "received.FirstPart().Copy();",
+            "received.Parts[1].Copy()",
+            "SendSubmission submission = send.Async();",
+            "if (submission.Result == SubmitResult.Backpressured) pending.Add(submission.Admitted); return true;",
+            "ex.Result == ZlinkSubmitException.ErrorCode.Backpressured && IsWouldBlock(ex.NativeErrno)) { return false;");
 
         const string streamFile = "PerfMultiStreamServer.cs";
         string stream = ReadSourceForOrderedChecks(Path.Combine(sourceRoot,
@@ -422,15 +450,21 @@ public sealed class test_optimization_guard
             "RequestSubmission submitted = operation.Async();",
             "if (submitted.Result != SubmitResult.Ok)",
             "pending[i] = submitted.Reply;",
-            "while (!completion.IsCompleted && batch.IsBeforeActiveDeadline)",
-            "poller.Wait(events, Timeout.InfiniteTimeSpan);",
-            "if (!completion.IsCompleted)",
-            "poller.Wait(events, TimeSpan.Zero);",
-            "while (!completion.IsCompleted)",
+            "int remaining = batch.Count;",
+            "while (remaining > 0)",
             "TimeSpan timeout = batch.BatchWaitTimeout();",
-            "if (timeout == TimeSpan.Zero)",
             "poller.Wait(events, timeout);",
-            "completion.GetAwaiter().GetResult();");
+            "int before = remaining;",
+            "for (int i = 0; i < remaining;)",
+            "var completion = pending[i]!;",
+            "if (!completion.IsCompleted) { i++; continue; }",
+            "long completedAt = Stopwatch.GetTimestamp();",
+            "var parts = completion.GetAwaiter().GetResult();",
+            "pending[i] = pending[--remaining]; pending[remaining] = null;",
+            "batch.Record(parts, completedAt);",
+            "finally { DisposeParts(parts); }",
+            "if (remaining == before && timeout == TimeSpan.Zero) throw new TimeoutException(");
+        Assert.Single(Regex.Matches(source, @"\bpoller\.Wait\("));
         // Every non-OK submission, including BACKPRESSURED, fails at the call site.
         Assert.Matches(
             @"if \(submitted\.Result != SubmitResult\.Ok\) (?:\{ )?throw new InvalidOperationException\(",

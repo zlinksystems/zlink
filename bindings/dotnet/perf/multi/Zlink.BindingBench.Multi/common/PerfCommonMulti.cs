@@ -38,6 +38,8 @@ internal static partial class PerfRunner
     {
         private int _received;
 
+        internal void BeginTurn() => _received = 0;
+
         internal void Received()
         {
             if (++_received == MaxBurstPerSender)
@@ -101,11 +103,11 @@ internal static partial class PerfRunner
         internal readonly double Rate;
         internal readonly ulong EpochNs;
         private readonly long _epochTicks;
-        private long _submittedCount;
+        private long _acceptedCount;
         private long _late1To2, _late2To5, _late5To15, _lateOver15;
-        private WaitStats _sleepWaits, _pollWaits;
+        private WaitStats _pollWaits;
 
-        internal long AcceptedCount { get; private set; }
+        internal long AcceptedCount => Volatile.Read(ref _acceptedCount);
         internal long LateCount => _late1To2 + _late2To5 + _late5To15 + _lateOver15;
 
         internal MultiPacedSchedule(double rate)
@@ -115,8 +117,10 @@ internal static partial class PerfRunner
             EpochNs = PerfShared.EpochNsFromTimestamp(_epochTicks);
         }
 
-        private ulong NextNs => EpochNs + (Rate > 0.0
-            ? (ulong)(_submittedCount * 1_000_000_000.0 / Rate) : 0);
+        private ulong NextNs => DueNs(AcceptedCount);
+
+        private ulong DueNs(long index) => EpochNs + (Rate > 0.0
+            ? (ulong)(index * 1_000_000_000.0 / Rate) : 0);
 
         internal bool Due(ulong nowNs) => Rate > 0.0 && nowNs >= NextNs;
 
@@ -145,36 +149,21 @@ internal static partial class PerfRunner
             return (int)Math.Min(ms, MaxWaitMs);
         }
 
-        // The submit loop owns the sequence. Completion order can differ
-        // from submission order, so each admission keeps its own due time.
-        internal ulong Submitted()
+        internal void Accepted(ulong nowNs)
         {
-            ulong dueNs = NextNs;
-            _submittedCount++;
-            return dueNs;
-        }
-
-        internal void Accepted(ulong nowNs, ulong dueNs)
-        {
-            AcceptedCount++;
+            // Immediate and deferred admissions share the same sequence.
+            ulong dueNs = DueNs(Interlocked.Increment(ref _acceptedCount) - 1);
             if (nowNs <= dueNs)
                 return;
             ulong lateNs = nowNs - dueNs;
             if (lateNs > 15 * NsPerMs)
-                _lateOver15++;
+                Interlocked.Increment(ref _lateOver15);
             else if (lateNs > 5 * NsPerMs)
-                _late5To15++;
+                Interlocked.Increment(ref _late5To15);
             else if (lateNs > 2 * NsPerMs)
-                _late2To5++;
+                Interlocked.Increment(ref _late2To5);
             else if (lateNs > NsPerMs)
-                _late1To2++;
-        }
-
-        internal void Sleep(int requestedMs)
-        {
-            long start = Stopwatch.GetTimestamp();
-            Thread.Sleep(requestedMs);
-            _sleepWaits.Record(requestedMs, Stopwatch.GetTimestamp() - start);
+                Interlocked.Increment(ref _late1To2);
         }
 
         internal void RecordPollWait(int requestedMs, long startTicks)
@@ -183,7 +172,6 @@ internal static partial class PerfRunner
         internal void PrintTimingDiag(string pattern, int msgSize)
         {
             WriteStdoutLine(FormattableString.Invariant($"PACED_DIAG,{pattern},{msgSize},late_1_to_2ms,{_late1To2},late_2_to_5ms,{_late2To5},late_5_to_15ms,{_late5To15},late_gt_15ms,{_lateOver15}"));
-            _sleepWaits.Print(pattern, msgSize, "sleep");
             _pollWaits.Print(pattern, msgSize, "poll");
         }
 
@@ -242,16 +230,16 @@ internal static partial class PerfRunner
             PerfEnv.ReadUInt64("PERF_MONITOR_HWM_BYTES", 4_096_000UL));
     }
 
-    // PERF_MULTI_TEST_POLICY § 1.3.1: signal-driven receive/relay loops use
-    // -1. Echo requester loops own the active clock and bound each wait by
-    // their remaining interval at the call site.
-    internal const int MultiClientPollTimeoutMs = -1;
-
-    internal static int ResolveMultiClientPollTimeoutMs(PerfOptions options)
+    internal static int ResolveReplierDrainTimeoutMs()
     {
-        _ = options;
-        return MultiClientPollTimeoutMs;
+        using var reader = new StreamReader(typeof(PerfRunner).Assembly
+            .GetManifestResourceStream("stream_drain_timeout_ms.txt")!);
+        int limit = int.Parse(reader.ReadToEnd(), System.Globalization.CultureInfo.InvariantCulture);
+        return Math.Min(limit, PerfEnv.ReadNonNegative(
+            "PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS", limit));
     }
+
+    internal const int AuxiliaryPollMs = 100;
 
     internal static string MultiEndpointFor(string transport, string name,
         PerfOptions options)

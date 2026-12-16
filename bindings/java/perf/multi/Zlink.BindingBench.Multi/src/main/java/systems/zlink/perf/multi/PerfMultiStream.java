@@ -3,7 +3,6 @@
 package systems.zlink.perf.multi;
 
 import java.time.Duration;
-import java.util.ArrayDeque;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -11,10 +10,8 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Function;
 import java.util.function.Supplier;
 import systems.zlink.contracts.core.Context;
-import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRecvException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.eventing.MonitorEventType;
@@ -69,7 +66,7 @@ final class PerfMultiStream {
 
             AtomicBoolean stopRequested =
                 PerfControl.watchStopSignal("multi stream server");
-            runPullEcho(server, stopRequested, config.clients());
+            runPullEcho(server, stopRequested);
             return PerfUtil.Result.silent(config);
         }
     }
@@ -80,22 +77,20 @@ final class PerfMultiStream {
     }
 
     private static void runPullEcho(StreamSocket server,
-                                    AtomicBoolean stopRequested,
-                                    int targetConnections) {
+                                    AtomicBoolean stopRequested) {
         try (PerfSocketPollSet poller = PerfSocketPollSet.fromSockets(List.of(server),
                  PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
              StreamPacket packet = new StreamPacket();
-             EchoDispatcher dispatcher = new EchoDispatcher(targetConnections,
-                 stopRequested, () -> readEcho(server, packet, stopRequested),
-                 echo -> server.send(echo.routingId()).message(echo.frame()).submit());
              var executor = Executors.newSingleThreadExecutor(
                  Thread.ofPlatform().daemon().name("stream-echo").factory())) {
+            var dispatcher = new EchoDispatcher(stopRequested,
+                () -> echoNext(server, packet, stopRequested));
             new EchoTurn(executor, poller, dispatcher, stopRequested, PerfStreamTimeout.drainTimeoutMs())
                 .start().join();
         }
     }
 
-    private static PendingEcho readEcho(StreamSocket server, StreamPacket packet,
+    private static SendSubmission echoNext(StreamSocket server, StreamPacket packet,
                                         AtomicBoolean stopRequested) {
         if (!recvPacket(server, packet)) {
             return null;
@@ -104,8 +99,9 @@ final class PerfMultiStream {
             stopRequested.set(true);
             return null;
         }
-        return new PendingEcho(packet.routingId().orElseThrow(),
-            buildPacketFrame(packet.header(), packet.body()));
+        try (Message frame = buildPacketFrame(packet.header(), packet.body())) {
+            return server.send(packet.routingId().orElseThrow()).message(frame).submit();
+        }
     }
 
     /**
@@ -161,7 +157,7 @@ final class PerfMultiStream {
                 poller.setEvents(0, PollEventFlags.POLLCOMPLETION);
             }
             int ready = poller.poll(50);
-            dispatcher.submitQueued();
+            dispatcher.finishAdmission();
             if (ready > 0 && poller.readyHasEventAt(0, PollEventFlags.POLLIN)) {
                 dispatcher.drainReady();
             }
@@ -171,10 +167,10 @@ final class PerfMultiStream {
             long drainDeadlineNanos =
                 System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(drainTimeoutMs);
             poller.setEvents(0, PollEventFlags.POLLCOMPLETION);
-            while (dispatcher.hasPendingEchoes()) {
+            while (!dispatcher.hasRoom()) {
                 // Reconcile a completed admission even at the deadline.
-                dispatcher.submitQueued(drainDeadlineNanos);
-                if (!dispatcher.hasPendingEchoes()) {
+                dispatcher.finishAdmission();
+                if (dispatcher.hasRoom()) {
                     return;
                 }
                 long remainingNanos = drainDeadlineNanos - System.nanoTime();
@@ -188,85 +184,51 @@ final class PerfMultiStream {
         }
     }
 
-    record PendingEcho(RoutingId routingId, Message frame) {}
-
-    static final class EchoDispatcher implements AutoCloseable {
-        private final int capacity;
+    static final class EchoDispatcher {
         private final AtomicBoolean stopRequested;
-        private final Supplier<PendingEcho> receive;
-        private final Function<PendingEcho, SendSubmission> submit;
-        private final ArrayDeque<PendingEcho> fifo = new ArrayDeque<>();
+        private final Supplier<SendSubmission> echoNext;
         private CompletableFuture<Void> admission;
 
-        EchoDispatcher(int capacity, AtomicBoolean stopRequested,
-                       Supplier<PendingEcho> receive,
-                       Function<PendingEcho, SendSubmission> submit) {
-            this.capacity = capacity;
+        EchoDispatcher(AtomicBoolean stopRequested, Supplier<SendSubmission> echoNext) {
             this.stopRequested = stopRequested;
-            this.receive = receive;
-            this.submit = submit;
+            this.echoNext = echoNext;
         }
 
         boolean hasRoom() {
-            return fifo.size() < capacity;
+            return admission == null;
         }
 
         void drainReady() {
             while (!stopRequested.get() && hasRoom()) {
-                PendingEcho echo = receive.get();
-                if (echo == null) {
-                    return;
-                }
-                fifo.addLast(echo);
-                submitQueued();
-            }
-        }
-
-        boolean hasPendingEchoes() {
-            return !fifo.isEmpty();
-        }
-
-        void submitQueued() {
-            submitQueued(null);
-        }
-
-        private void submitQueued(Long drainDeadlineNanos) {
-            while (hasPendingEchoes()) {
                 try {
-                    if (admission == null) {
-                        boolean maySubmit = drainDeadlineNanos == null
-                            ? !stopRequested.get() : System.nanoTime() - drainDeadlineNanos < 0;
-                        if (!maySubmit) {
-                            return;
-                        }
-                        SendSubmission submission = submit.apply(fifo.getFirst());
-                        if (PerfMultiAsyncSendLoop.isBackpressured(submission)) {
-                            // The binding owns the frame and its WRITABLE retry.
-                            // The echo turn observes admission and releases the FIFO slot.
-                            admission = submission.admitted().toCompletableFuture();
-                            return;
-                        }
-                    } else {
-                        if (!admission.isDone()) {
-                            return;
-                        }
-                        admission.getNow(null);
+                    var submission = echoNext.get();
+                    if (submission == null) {
+                        return;
                     }
-                } catch (ZlinkSubmitException | CompletionException failure) {
-                    if (!isStaleRoute(PerfMultiAsyncSendLoop.completionCause(failure))) {
+                    if (PerfMultiAsyncSendLoop.isBackpressured(submission)) {
+                        // The binding retains this packet until WRITABLE.
+                        admission = submission.admitted().toCompletableFuture();
+                    }
+                } catch (ZlinkSubmitException failure) {
+                    if (!isStaleRoute(failure)) {
                         throw failure;
                     }
                 }
-                admission = null;
-                fifo.removeFirst().frame().close();
             }
         }
 
-        @Override
-        public void close() {
-            while (!fifo.isEmpty()) {
-                fifo.removeFirst().frame().close();
+        void finishAdmission() {
+            if (admission == null || !admission.isDone()) {
+                return;
             }
+            try {
+                admission.join();
+            } catch (CompletionException failure) {
+                if (!isStaleRoute(PerfMultiAsyncSendLoop.completionCause(failure))) {
+                    throw failure;
+                }
+            }
+            admission = null;
         }
     }
 

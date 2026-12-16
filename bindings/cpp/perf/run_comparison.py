@@ -1629,7 +1629,7 @@ def run_sizes_test_stream_shared(
         "--duration",
         str(duration_seconds),
         "--completion-wait-ms",
-        str(max(1000, shutdown_timeout_ms)),
+        "500",
         "--ccu",
         str(clients_int),
         "--io-threads",

@@ -52,8 +52,7 @@ internal static class PerfMultiDealerRouterClient
             DisposeAllQuietly(monitors);
             monitors.Clear();
 
-            for (int i = 0; i < clients.Count; i++)
-                RecalculateAutoHwm(ctx);
+            RecalculateAutoHwm(ctx);
             if (clients.Count > 0)
                 PrintAutoHwmSnapshot(clients[0], "endpoint",
                     options.Transport, size);
@@ -149,26 +148,16 @@ internal static class PerfMultiDealerRouterClient
         // The same poller turn services every client socket and POLLIN.
         _ = PollSocketEvents(pollManager, sockets, eventMasks, 0);
 
-        long benchDeadlineTicks = schedule?.EndTicks(latencySeconds)
-            ?? Stopwatch.GetTimestamp() + durationSeconds * Stopwatch.Frequency;
+        long benchDeadlineTicks = Stopwatch.GetTimestamp()
+            + (schedule == null ? durationSeconds * Stopwatch.Frequency
+                : latencySeconds * Stopwatch.Frequency + Stopwatch.Frequency / 2);
         ulong benchDeadlineNs = EpochNsFromTimestamp(benchDeadlineTicks);
-        // C model (perf_multi_client_helpers.hpp drain_timeout_ms): the
-        // teardown window is max(PERF_MULTI_SEND_DRAIN_TIMEOUT_MS, 3 s per
-        // active second) because small-message runs can fill every per-client
-        // Core queue; the backlog is not a workload cap.
-        long drainDeadlineTicks = PerfMultiEchoReplyDrain.DeadlineAfter(
-            benchDeadlineTicks,
-            Math.Max(sendDrainTimeoutMs, Math.Max(1, durationSeconds) * 3000));
         var rotation = new MultiSenderRotation(slots.Length);
         var replies = new PerfMultiEchoReplyDrain();
-        void RecordAccepted(ulong dueNs)
+        void RecordAccepted()
         {
             long nowTicks = Stopwatch.GetTimestamp();
-            if (schedule != null)
-            {
-                lock (schedule)
-                    schedule.Accepted(EpochNsFromTimestamp(nowTicks), dueNs);
-            }
+            schedule?.Accepted(EpochNsFromTimestamp(nowTicks));
             if (nowTicks < benchDeadlineTicks)
                 Interlocked.Increment(ref accepted);
         }
@@ -194,7 +183,7 @@ internal static class PerfMultiDealerRouterClient
                 ulong currentSeq = unchecked((ulong)++seq);
                 StampMetricHeader(slot.Payload.AsSpan(), runId,
                     phase, msgSize, currentSeq, nowNs);
-                if (StartAdmission(slot, replies, schedule, RecordAccepted))
+                if (StartAdmission(slot, replies, RecordAccepted))
                 {
                     submitted = true;
                     if (rotation.Accepted())
@@ -227,6 +216,7 @@ internal static class PerfMultiDealerRouterClient
             if (readyCount <= 0)
                 continue;
 
+            replyTurn?.BeginTurn();
             for (int i = 0; i < readyCount; i++)
                 HandleClientEvent(pollManager, slots,
                     ReadySocketIndexAt(pollManager, i),
@@ -237,6 +227,13 @@ internal static class PerfMultiDealerRouterClient
 
         // Keep receiving every admitted echo inside the configured drain
         // deadline while the binding runtime completes async admissions.
+        // C model (perf_multi_client_helpers.hpp drain_timeout_ms): the
+        // teardown window is max(PERF_MULTI_SEND_DRAIN_TIMEOUT_MS, 3 s per
+        // active second) because small-message runs can fill every per-client
+        // Core queue; the backlog is not a workload cap.
+        long drainDeadlineTicks = PerfMultiEchoReplyDrain.DeadlineAfter(
+            Stopwatch.GetTimestamp(),
+            Math.Max(sendDrainTimeoutMs, Math.Max(1, durationSeconds) * 3000));
         await replies.WaitAsync(drainDeadlineTicks,
             () => HasPendingAdmissions(slots),
             timeoutMs => PollSocketEvents(pollManager, sockets,
@@ -257,8 +254,7 @@ internal static class PerfMultiDealerRouterClient
     }
 
     private static bool StartAdmission(DealerRouterClientSlot slot,
-        PerfMultiEchoReplyDrain replies, MultiPacedSchedule? schedule,
-        Action<ulong> onAccepted)
+        PerfMultiEchoReplyDrain replies, Action onAccepted)
     {
         Message message = Message.Allocate(slot.Payload.Length);
         slot.Payload.AsSpan().CopyTo(message.AsSpan());
@@ -267,17 +263,16 @@ internal static class PerfMultiDealerRouterClient
         {
             SendSubmission submission = PerfSocketIo.SendMeasurementAsync(
                 (IDealerSocket)slot.Socket, message, SendFlags.None);
-            ulong dueNs = schedule?.Submitted() ?? 0;
             if (submission.Result == SubmitResult.Ok)
             {
-                onAccepted(dueNs);
+                onAccepted();
                 message.Dispose();
                 return true;
             }
 
             slot.BeginAdmission();
             _ = AwaitAdmissionAndDisposeAsync(submission.Admitted,
-                message, replies, slot, onAccepted, dueNs);
+                message, replies, slot, onAccepted);
             return false;
         }
         catch
@@ -298,13 +293,13 @@ internal static class PerfMultiDealerRouterClient
 
     private static async Task AwaitAdmissionAndDisposeAsync(Task admission,
         Message message, PerfMultiEchoReplyDrain replies,
-        DealerRouterClientSlot slot, Action<ulong> onAccepted, ulong dueNs)
+        DealerRouterClientSlot slot, Action onAccepted)
     {
         Exception? failure = null;
         try
         {
             await admission.ConfigureAwait(false);
-            onAccepted(dueNs);
+            onAccepted();
         }
         catch (Exception exception)
         {

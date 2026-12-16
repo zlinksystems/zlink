@@ -1105,28 +1105,6 @@ else
   exit 1
 fi
 
-if [[ -z "${CLIENTS}" ]]; then
-  memory_max_clients="$(resolve_memory_max_clients)"
-  if is_uint "${memory_max_clients}"; then
-    default_clients_before="${EFFECTIVE_DEFAULT_CLIENTS}"
-    default_stream_clients_before="${EFFECTIVE_DEFAULT_STREAM_CLIENTS}"
-    if is_uint "${EFFECTIVE_DEFAULT_CLIENTS}" && (( EFFECTIVE_DEFAULT_CLIENTS > memory_max_clients )); then
-      EFFECTIVE_DEFAULT_CLIENTS="${memory_max_clients}"
-    fi
-    if is_uint "${EFFECTIVE_DEFAULT_STREAM_CLIENTS}" && (( EFFECTIVE_DEFAULT_STREAM_CLIENTS > memory_max_clients )); then
-      EFFECTIVE_DEFAULT_STREAM_CLIENTS="${memory_max_clients}"
-    fi
-    if [[ "${EFFECTIVE_DEFAULT_CLIENTS}" != "${default_clients_before}" || "${EFFECTIVE_DEFAULT_STREAM_CLIENTS}" != "${default_stream_clients_before}" ]]; then
-      mem_kb_now="$(memory_available_kb)"
-      mem_mb_now=""
-      if is_uint "${mem_kb_now}"; then
-        mem_mb_now="$(( mem_kb_now / 1024 ))"
-      fi
-      echo "Info: memory guard capped default clients (general ${default_clients_before}->${EFFECTIVE_DEFAULT_CLIENTS}, stream ${default_stream_clients_before}->${EFFECTIVE_DEFAULT_STREAM_CLIENTS}, mem_available_mb=${mem_mb_now:-unknown})."
-    fi
-  fi
-fi
-
 PATTERNS=("${PATTERN_LIST[@]}")
 if [[ "${#EXPLICIT_PATTERNS[@]}" -gt 0 ]]; then
   PATTERNS=("${EXPLICIT_PATTERNS[@]}")

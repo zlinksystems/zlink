@@ -10,7 +10,7 @@ fn main() {
     let settings = common::MultiSettings::from_env();
 
     let ctx = common::perf_client_context();
-    let server_rid = RoutingId::from(b"perf-rr-server");
+    let server_rid = RoutingId::from(b"SERVER");
     let mut sockets: Vec<RouterSocket> = Vec::with_capacity(settings.clients);
     let mut monitors: Vec<SocketMonitor> = Vec::with_capacity(settings.clients);
 
@@ -18,9 +18,9 @@ fn main() {
         let sock = ctx.create_router_socket().expect("router");
         common::apply_multi_hwm(&sock, &settings);
         sock.common_options()
-            .set_receive_timeout(common::timeout_ms(1))
+            .set_receive_timeout(common::timeout_ms(settings.receive_timeout_ms))
             .expect("recv timeout");
-        let rid = RoutingId::from(format!("CLIENT-{index}").as_bytes());
+        let rid = RoutingId::from(format!("client_{index}").as_bytes());
         sock.set_routing_id(&rid).expect("set rid");
         sock.router_options()
             .set_connect_routing_id(&server_rid)
@@ -35,10 +35,7 @@ fn main() {
         monitors.push(mon);
     }
 
-    let ready_timeout = common::resolve_multi_connect_ready_timeout();
-    for mon in &mut monitors {
-        common::wait_monitor_ready(mon, ready_timeout, "multi router-router client");
-    }
+    common::wait_monitors_ready(&mut monitors, 1, "multi router-router client");
     ctx.recalculate_auto_hwm().expect("recalculate auto hwm");
 
     let poller = Poller::new().expect("poller");
@@ -53,7 +50,11 @@ fn main() {
     let receive = |slot: usize, received: &mut zlink::Received| match sockets[slot]
         .recv(received, RecvFlags::DONT_WAIT)
     {
-        Ok(received) => received,
+        Ok(true) => {
+            assert!(received.reply_token().is_none(), "unexpected echo metadata");
+            true
+        }
+        Ok(false) => false,
         Err(err) if err.code() == RecvResult::NoData => false,
         Err(err) => panic!("recv failed: {err}"),
     };
