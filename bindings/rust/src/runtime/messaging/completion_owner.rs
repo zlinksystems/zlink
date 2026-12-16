@@ -1259,3 +1259,6 @@ thread_local! {
     static BEFORE_ENTRY_NOTIFY: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
 }
+
+#[cfg(test)]
+mod races;

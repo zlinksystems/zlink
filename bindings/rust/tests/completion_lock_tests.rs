@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: MPL-2.0
+
+#[test]
+fn completion_path_has_no_exclusion_or_turn_waits() {
+    macro_rules! sources {
+        ($($path:literal),*) => { [$(($path, include_str!(concat!("../src/", $path)))),*] };
+    }
+    let mut violations = Vec::new();
+    for (path, source) in sources!(
+        "internal/completion_state.rs",
+        "internal/handle_storage.rs",
+        "internal/routed_handle.rs",
+        "contracts/eventing/poller.rs",
+        "contracts/messaging/operations.rs",
+        "contracts/messaging/received.rs",
+        "runtime/eventing/poller.rs",
+        "runtime/sockets/socket/socket_inner_runtime.rs",
+        "runtime/messaging/operations/send_ops.rs",
+        "runtime/messaging/operations/routed_async.rs",
+        "runtime/messaging/completion_owner.rs"
+    ) {
+        for (index, line) in source.lines().enumerate() {
+            if line == "mod tests {" || line == "mod writable_wait_tests {" {
+                break;
+            }
+            let code = line.split("//").next().unwrap().trim();
+            if path == "internal/handle_storage.rs"
+                && matches!(
+                    code,
+                    "use std::sync::{Arc, Mutex};"
+                        | "pub(crate) thread_name_prefix: Mutex<String>,"
+                )
+            {
+                continue;
+            }
+            for token in [
+                "Mutex",
+                "RwLock",
+                "Condvar",
+                "parking_lot",
+                "mpsc",
+                ".lock(",
+                "Barrier",
+                "thread::park",
+                ".join(",
+                "spin_loop",
+                "yield_now",
+                "thread::sleep",
+                ".recv_timeout(",
+                ".wait_while(",
+            ] {
+                if code.contains(token) {
+                    violations.push(format!("{path}:{} {token}", index + 1));
+                }
+            }
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
