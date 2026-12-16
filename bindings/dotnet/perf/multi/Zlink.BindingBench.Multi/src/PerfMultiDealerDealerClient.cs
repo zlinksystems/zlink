@@ -51,7 +51,6 @@ internal static class PerfMultiDealerDealerClient
             DisposeAllQuietly(monitors);
             monitors.Clear();
 
-            for (int i = 0; i < clients.Count; i++)
             RecalculateAutoHwm(ctx);
             if (clients.Count > 0)
                 PrintAutoHwmSnapshot(clients[0], "endpoint",
@@ -137,7 +136,7 @@ internal static class PerfMultiDealerDealerClient
         ref long seq)
     {
         const uint runId = 1;
-        int payloadSize = Math.Max(msgSize, PerfMetricHeaderSize);
+        var payload = new byte[Math.Max(msgSize, PerfMetricHeaderSize)];
         var admissions = new Task?[sockets.Count];
         int pending = 0;
         long accepted = 0;
@@ -159,6 +158,8 @@ internal static class PerfMultiDealerDealerClient
             if (waitStart != 0)
                 schedule!.RecordPollWait(waitMs, waitStart);
 
+            if (pending == 0)
+                return;
             for (int i = 0; i < admissions.Length; i++)
             {
                 var admission = admissions[i];
@@ -187,13 +188,13 @@ internal static class PerfMultiDealerDealerClient
                     continue;
                 }
 
-                using Message message = Message.Allocate(payloadSize);
-                StampMetricHeader(message.AsSpan(), runId,
+                StampMetricHeader(payload, runId,
                     schedule == null ? PerfPhase.Active
                         : MultiLatencySample(nowNs, schedule.EpochNs,
                             latencyDurationSeconds)
                             ? PerfPhase.Latency : PerfPhase.Warmup,
                     msgSize, unchecked((ulong)++seq), nowNs);
+                using Message message = Message.From(payload);
                 SendSubmission submission = PerfSocketIo.SendMeasurementAsync(
                     (IDealerSocket)sockets[index], message, SendFlags.None);
                 nowNs = EpochNs();
@@ -212,18 +213,22 @@ internal static class PerfMultiDealerDealerClient
                     visited++;
             }
 
-            int waitMs = schedule?.PollWaitMilliseconds(nowNs, endNs, pending == sockets.Count)
+            int waitMs = schedule?.WaitMilliseconds(nowNs, endNs)
                 ?? (submitted ? 0 : MultiPacedSchedule.MillisecondsUntil(nowNs, endNs));
-            if (pending > 0)
-                ProgressAdmissions(waitMs);
-            else if (waitMs > 0)
-                schedule!.Sleep(waitMs);
+            ProgressAdmissions(waitMs);
 
             nowNs = EpochNs();
         }
 
+        ulong drainEndNs = EpochNs() + 5_000_000_000UL;
         while (pending > 0)
-            ProgressAdmissions(50, measureWait: false);
+        {
+            nowNs = EpochNs();
+            if (nowNs >= drainEndNs || stopRequested())
+                throw new TimeoutException("DEALER_DEALER admissions did not drain.");
+            ProgressAdmissions(MultiPacedSchedule.MillisecondsUntil(nowNs, drainEndNs),
+                measureWait: false);
+        }
         return accepted;
     }
 

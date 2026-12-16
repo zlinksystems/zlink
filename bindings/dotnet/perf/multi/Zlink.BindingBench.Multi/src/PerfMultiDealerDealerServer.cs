@@ -8,16 +8,6 @@ using static PerfRunner;
 
 internal static class PerfMultiDealerDealerServer
 {
-    private const int ServerSocketTag = 0;
-    private const int ActiveDeadlineTag = int.MaxValue;
-
-    private enum ReceiveStatus
-    {
-        NoData,
-        Message,
-        StopToken,
-    }
-
     internal static int Run(PerfOptions options)
     {
         int size = Math.Max(1, options.Size);
@@ -114,153 +104,37 @@ internal static class PerfMultiDealerDealerServer
         double durationSeconds, int expectedStopCount,
         RunnerControlState controlState)
     {
-        using var activeTimer = Zlink.CreateTimer();
         using var poller = Zlink.CreatePoller();
-        var events = new PollEvent[2];
-        long activeDeadlineTicks = Stopwatch.GetTimestamp()
-            + (long)(Math.Max(0.5, durationSeconds) * Stopwatch.Frequency);
-        if (expectedPhase == PerfPhase.Latency)
-            latSamples.PacedSampleStartNs = EpochNs() + MultiSettleNs;
-        poller.Add(server, PollEventFlags.PollIn, ServerSocketTag);
-        poller.Add(activeTimer, ActiveDeadlineTag);
-        activeTimer.Start(TimeSpan.FromSeconds(Math.Max(0.5, durationSeconds)),
-            1);
-
-        int stopTokenCount = 0;
-        while (!controlState.StopRequested)
-        {
-            int written = poller.Wait(events, TimeSpan.FromMilliseconds(-1));
-            if (written == 0)
-            {
-                if (Stopwatch.GetTimestamp() >= activeDeadlineTicks)
-                    break;
-                continue;
-            }
-
-            for (int i = 0; i < written; i++)
-            {
-                if (events[i].Slot == (nuint)ActiveDeadlineTag)
-                {
-                    _ = activeTimer.Recv();
-                    goto active_window_complete;
-                }
-
-                if (events[i].Slot != (nuint)ServerSocketTag
-                    || (events[i].Revents & PollEventFlags.PollIn) == 0)
-                    continue;
-
-                ReceiveStatus receiveStatus = ReceiveOneAvailable(server,
-                    received, msgSize, expectedRunId, expectedPhase,
-                    latSamples, ref messageCount,
-                    collectMetrics: true);
-                if (receiveStatus == ReceiveStatus.NoData)
-                    continue;
-
-                if (receiveStatus == ReceiveStatus.StopToken)
-                    stopTokenCount++;
-                if (stopTokenCount >= expectedStopCount)
-                    goto active_window_complete;
-
-                // C receives one message after readiness, then checks the
-                // active boundary before a DONT_WAIT drain. Counting a
-                // queued tail after this point would include post-window
-                // traffic in the next result.
-                if (Stopwatch.GetTimestamp() >= activeDeadlineTicks)
-                    goto active_window_complete;
-
-                DrainAvailable(server, received, msgSize, expectedRunId,
-                    expectedPhase, latSamples, ref messageCount,
-                    ref stopTokenCount, collectMetrics: true);
-                if (stopTokenCount >= expectedStopCount)
-                    goto active_window_complete;
-
-                if (Stopwatch.GetTimestamp() >= activeDeadlineTicks)
-                    goto active_window_complete;
-            }
-        }
-
-    active_window_complete:
-        if (controlState.StopRequested)
-            return true;
-        poller.Remove(activeTimer);
-
-        double drainWaitSeconds = msgSize >= 65536
+        poller.Add(server, PollEventFlags.PollIn, 0);
+        var events = new PollEvent[1];
+        long start = Stopwatch.GetTimestamp();
+        long deadline = start + (long)(durationSeconds * Stopwatch.Frequency);
+        double drainSeconds = msgSize >= 65536
             ? Math.Max(10.0, durationSeconds * 2.0)
             : Math.Max(2.0, durationSeconds);
-        bool drainComplete = DrainPhaseUntilStops(poller, events, server,
-            received, msgSize, expectedRunId, expectedPhase, latSamples,
-            ref messageCount,
-            ref stopTokenCount, expectedStopCount, controlState,
-            drainWaitSeconds);
-        return drainComplete;
-    }
-
-    private static ReceiveStatus ReceiveOneAvailable(IDealerSocket server,
-        Received received, int msgSize, uint expectedRunId,
-        PerfPhase expectedPhase, LatencySampleBuffer latSamples,
-        ref long messageCount, bool collectMetrics)
-    {
-        if (!server.Recv(received, RecvFlags.DontWait))
-            return ReceiveStatus.NoData;
-
-        bool stopToken = ProcessReceived(server, received, msgSize,
-            expectedRunId, expectedPhase, latSamples, ref messageCount,
-            collectMetrics);
-        return stopToken ? ReceiveStatus.StopToken : ReceiveStatus.Message;
-    }
-
-    private static void DrainAvailable(IDealerSocket server, Received received,
-        int msgSize, uint expectedRunId, PerfPhase expectedPhase,
-        LatencySampleBuffer latSamples, ref long messageCount,
-        ref int stopTokenCount, bool collectMetrics)
-    {
-        while (true)
+        long drainDeadline = deadline + (long)(drainSeconds * Stopwatch.Frequency);
+        latSamples.PacedSampleStartNs = EpochNsFromTimestamp(start) + MultiSettleNs;
+        int stops = 0;
+        while (!controlState.StopRequested)
         {
-            ReceiveStatus receiveStatus = ReceiveOneAvailable(server,
-                received, msgSize, expectedRunId, expectedPhase,
-                latSamples, ref messageCount,
-                collectMetrics);
-            if (receiveStatus == ReceiveStatus.NoData)
-                return;
-            if (receiveStatus == ReceiveStatus.StopToken)
-                stopTokenCount++;
-        }
-    }
-
-    private static bool DrainPhaseUntilStops(IPoller poller, PollEvent[] events,
-        IDealerSocket server, Received received, int msgSize,
-        uint expectedRunId, PerfPhase expectedPhase,
-        LatencySampleBuffer latSamples, ref long messageCount,
-        ref int stopTokenCount, int expectedStopCount,
-        RunnerControlState controlState, double maxWaitSeconds)
-    {
-        long drainDeadlineTicks = Stopwatch.GetTimestamp()
-            + (long)Math.Max(1.0, maxWaitSeconds) * Stopwatch.Frequency;
-
-        while (!controlState.StopRequested
-               && Stopwatch.GetTimestamp() < drainDeadlineTicks)
-        {
-            if (stopTokenCount >= expectedStopCount)
-                return true;
-            ReceiveStatus receiveStatus = ReceiveOneAvailable(server,
-                received, msgSize, expectedRunId, expectedPhase,
-                latSamples,
-                ref messageCount, collectMetrics: false);
-            if (receiveStatus == ReceiveStatus.NoData)
+            long now = Stopwatch.GetTimestamp();
+            if (now >= drainDeadline)
+                break;
+            if (!server.Recv(received, RecvFlags.DontWait))
             {
-                _ = poller.Wait(events, TimeSpan.FromMilliseconds(10));
+                poller.Wait(events, TimeSpan.FromMilliseconds(10));
                 continue;
             }
 
-            if (receiveStatus == ReceiveStatus.StopToken)
-                stopTokenCount++;
+            if (ProcessReceived(received, msgSize, expectedRunId, expectedPhase,
+                    latSamples, ref messageCount, now < deadline)
+                && ++stops == expectedStopCount)
+                return true;
         }
-
-        return stopTokenCount >= expectedStopCount;
+        return false;
     }
 
-    private static bool ProcessReceived(IDealerSocket server,
-        Received received, int msgSize, uint expectedRunId,
+    private static bool ProcessReceived(Received received, int msgSize, uint expectedRunId,
         PerfPhase expectedPhase, LatencySampleBuffer latSamples,
         ref long messageCount, bool collectMetrics)
     {
@@ -270,7 +144,7 @@ internal static class PerfMultiDealerDealerServer
 
         if (!PerfSocketIo.TryMeasurementPayload(received.Parts,
                 out Message payloadPart))
-            return false;
+            throw new InvalidOperationException("Invalid DEALER_DEALER multipart message.");
         ReadOnlySpan<byte> body = payloadPart.AsReadOnlySpan();
 
         bool matched = TryDecodeActiveHeader(body, msgSize,
