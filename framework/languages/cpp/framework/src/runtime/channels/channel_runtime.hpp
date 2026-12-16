@@ -254,10 +254,30 @@ class channel_runtime_state_t
                 return;
         }
     }
-    std::map<std::string, mesh_channel_send_t> mesh_channel_senders;
-    std::map<std::string, mesh_channel_request_t> mesh_channel_requesters;
-    std::map<std::string, client_server_send_t> client_server_senders;
-    std::map<std::string, client_server_request_t> client_server_requesters;
+    // Which transport carries each route channel. Every route send and request reads it, so
+    // it is published as an immutable snapshot that readers load without the state lane;
+    // the bind and unbind calls change it on the lane, one copy per change.
+    struct channel_transport_index_t
+    {
+        std::map<std::string, mesh_channel_send_t> mesh_channel_senders;
+        std::map<std::string, mesh_channel_request_t> mesh_channel_requesters;
+        std::map<std::string, client_server_send_t> client_server_senders;
+        std::map<std::string, client_server_request_t> client_server_requesters;
+    };
+    std::shared_ptr<const channel_transport_index_t> channel_transports =
+      std::make_shared<const channel_transport_index_t> ();
+    // Runs on the state lane, so changes never race each other; `change` may throw to
+    // leave the published index as it was.
+    void
+    publish_channel_transports (const std::function<void (channel_transport_index_t &)> &change)
+    {
+        auto next = std::make_shared<channel_transport_index_t> (
+          *std::atomic_load_explicit (&channel_transports, std::memory_order_acquire));
+        change (*next);
+        std::atomic_store_explicit (
+          &channel_transports, std::shared_ptr<const channel_transport_index_t> (std::move (next)),
+          std::memory_order_release);
+    }
     std::map<std::string, fanout_publish_t> fanout_publishers;
     std::map<std::string, spot_mesh_request_t> spot_mesh_requesters;
     instance_spot_send_t instance_spot_sender;
