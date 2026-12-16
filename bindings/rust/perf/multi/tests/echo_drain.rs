@@ -34,3 +34,19 @@ fn an_idle_socket_does_not_settle_a_missing_echo() {
         &mut stats,
     );
 }
+
+#[test]
+fn deferred_admissions_remain_ready_for_the_next_deadline() {
+    let mut tasks = common::ConcurrentTasks::new(2);
+    tasks.insert(0, std::future::ready(1));
+    tasks.insert(1, std::future::ready(2));
+    let mut accepted = Vec::new();
+    let completed = tasks.poll_ready_while(|slot, value| {
+        accepted.push((slot, value));
+        false
+    });
+    assert_eq!(completed, 1);
+    assert_eq!(accepted, [(0, 1)]);
+    assert_eq!(tasks.poll_ready(), [(1, 2)]);
+    assert!(!tasks.any_pending());
+}
