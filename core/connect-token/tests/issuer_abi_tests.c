@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "zlink_udp_issuer.h"
-#include "netcode.h"
+#include "netcode_token.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -201,7 +201,7 @@ static void test_open(void)
     OPEN_FAILURE("invalid token version", protocol, token, token_len, key, 32, INVALID_TOKEN);
 
     const char *addresses[] = {spot_addresses[0], spot_addresses[1]};
-    check(netcode_generate_connect_token(2, addresses, addresses, (int)lifetime, 10,
+    check(zlink_token_generate_connect_token(2, addresses, addresses, (int)lifetime, 10,
                                          client, protocol, key, data, token) == NETCODE_OK,
           "two addresses", "netcode generated token");
     OPEN_FAILURE("two addresses", protocol, token, token_len, key, 32, INVALID_TOKEN);

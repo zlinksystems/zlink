@@ -10,7 +10,8 @@ def copy_mutation_source(source, target_root):
     shutil.rmtree(target_root, ignore_errors=True)
     target_root.mkdir(parents=True)
 
-    mutated_source = target_root / "source"
+    mutated_source = target_root / "udp"
+    shutil.copytree(source.parent / "connect-token", target_root / "connect-token")
     ignored_paths = shutil.ignore_patterns(
         "build", "build-*", "cross", "CMakeFiles", "CMakeCache.txt"
     )

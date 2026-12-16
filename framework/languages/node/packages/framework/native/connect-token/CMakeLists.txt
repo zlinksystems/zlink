@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(zlink_connect_token_node LANGUAGES C)
 
 find_path(NODE_INCLUDE_DIR node_api.h PATH_SUFFIXES node REQUIRED)
+# The standalone core/connect-token project supplies the issuer header and library.
 find_path(ZLINK_UDP_ISSUER_INCLUDE_DIR zlink_udp_issuer.h REQUIRED)
 find_library(ZLINK_UDP_ISSUER_LIBRARY zlink_udp_issuer REQUIRED)
 option(ZLINK_BUILD_CONNECT_TOKEN_TEST_ISSUER "Build the Node contract test token issuer" OFF)

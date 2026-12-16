@@ -16,7 +16,7 @@ namespace zlink::framework::test::stream_connect_tokens
 
 void validation ()
 {
-    // Core issuer accepts 1–60 seconds (core/udp/issuer/include/zlink_udp_issuer.h:30,45–48;
+    // Core issuer accepts 1–60 seconds (core/connect-token/include/zlink_udp_issuer.h:30,45–48;
     // core/doc/spec/core/socket/08-stream.ko.md:142–145 identifies the owning UDP spec).
     constexpr auto max_lifetime = ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS;
     const std::uint8_t issuer_key[ZLINK_UDP_TOKEN_KEY_BYTES]{1};

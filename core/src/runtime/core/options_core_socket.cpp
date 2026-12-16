@@ -3,7 +3,7 @@
 #include "utils/precompiled.hpp"
 #ifdef ZLINK_HAVE_UDP
 #include "transports/udp/udp_stream_peer.hpp"
-#include "issuer/secure_zero.h"
+#include "secure_zero.h"
 #endif
 #if defined ZLINK_HAVE_UDP || defined ZLINK_WITH_QUIC_SERVER
 #include "sockets/stream/unreliable_channel_queue.hpp"

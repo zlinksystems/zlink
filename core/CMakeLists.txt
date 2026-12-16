@@ -1138,7 +1138,9 @@ file(REMOVE ${CMAKE_CURRENT_SOURCE_DIR}/src/platform.hpp)
 
 if(WITH_UDP)
   list(APPEND sources src/runtime/transports/udp/asio_udp_listener.cpp)
-  include_directories(${UDP_YOJIMBO_INCLUDE_DIRS} "${CMAKE_CURRENT_SOURCE_DIR}/udp")
+  include_directories(${UDP_YOJIMBO_INCLUDE_DIRS} "${CMAKE_CURRENT_SOURCE_DIR}/udp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/connect-token/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/connect-token/src")
 endif()
 if(ZLINK_WITH_QUIC_SERVER)
   list(APPEND sources src/runtime/transports/udp/quic_listener.cpp)

@@ -579,7 +579,7 @@ target_compile_definitions(zlink_framework PRIVATE
   ZLINK_FRAMEWORK_HTTP_WITH_OPENSSL)
 target_link_libraries(zlink_framework PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 
-# The UDP issuer (core/udp) is neither part of Core's packages nor of zlink_cpp:
+# The UDP issuer (core/connect-token) is neither part of Core's packages nor of zlink_cpp:
 # it is a separate shared library with its own package config, found as the
 # zlink::udp_issuer imported target. The Core prefix is searched first, so a
 # Core package that starts shipping it takes precedence.
@@ -610,8 +610,8 @@ if(TARGET zlink::udp_issuer)
 else()
   string(CONCAT _zlink_udp_issuer_missing
     "STREAM connect token verification is unavailable: find_package(zlink_udp_issuer CONFIG) "
-    "found no ${_zlink_udp_issuer_file} package (lib/cmake/zlink_udp_issuer). Build core/udp with "
-    "-DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl, install it, and pass "
+    "found no ${_zlink_udp_issuer_file} package (lib/cmake/zlink_udp_issuer). Build core/connect-token with "
+    "-DBUILD_SHARED_LIBS=ON, install it, and pass "
     "-DZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX=<install prefix>.")
   if(ZLINK_FRAMEWORK_CPP_REQUIRE_UDP_ISSUER)
     message(FATAL_ERROR "${_zlink_udp_issuer_missing}")
@@ -1013,6 +1013,8 @@ if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK
     endif()
     install(FILES "$<TARGET_FILE:zlink::udp_issuer>"
       DESTINATION "${_zlink_issuer_destination}" COMPONENT Framework)
+    install(FILES "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/connect-token/NOTICE"
+      DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/zlink_udp_issuer" COMPONENT Framework)
   endif()
 endif()
 if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
