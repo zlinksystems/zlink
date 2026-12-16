@@ -26,10 +26,10 @@ const {
 } = require('./perf_multi_runtime');
 const { STOP_TOKEN_BYTES } = require('../perf_stop_token');
 const {
-  MULTI_DRAIN_LIMIT_NS,
+  MAX_BURST_PER_SENDER,
+  pollTimeoutUntil,
   MAX_PACED_WAIT_MS,
-  PacedSenders,
-  PHASE_ACTIVE,
+  SenderRotation,
   SETTLE_NS,
   SharedSchedule,
   pacedLatencySeconds,
@@ -37,28 +37,28 @@ const {
   targetRate
 } = require('./perf_multi_measurement');
 
-// DEALER_DEALER client == SENDER (one DEALER socket per client).
-//
-// C parity: bindings/c/perf/multi/src/perf_multi_dealer_dealer_client.cpp
-// is the SENDER. It creates one DEALER socket per client (connect),
-// prints CLIENT_READY,<size>, waits START,<size> from stdin, runs the
-// per-socket bounded send window (run_send_window ~142-265). This binding
-// awaits the event-loop-managed WRITABLE retry terminal instead of exposing a
-// DONTWAIT loop to the benchmark,
-// then sends exactly ONE wire stop token per socket
-// (run_single_size_case ~290-293 / send_stop_token ~114-140). The
-// matching RECEIVER/MEASURER is perf_multi_dealer_dealer_server.cpp.
-// Cross-checked against the already-fixed cpp
-// bindings/cpp/perf/multi/src/perf_dealer_dealer_client.cpp.
-// Handshake (PERF_MULTI § 1.5 / line 201): server READY,<endpoint> then
-// client spawn; client prints CLIENT_READY,<size>; runner sends
-// START,<size> to BOTH; sender runs the send window after START.
+const RETAINED_DRAIN_NS = 5_000_000_000n;
+const STOP_DRAIN_NS = 10_000_000_000n;
+
+async function drainAdmissions(senders, poll, yieldTurn) {
+  const deadline = currentEpochNs() + RETAINED_DRAIN_NS;
+  while (senders.blockedCount > 0) {
+    senders.checkFailure();
+    const waitMs = pollTimeoutUntil(deadline, MAX_PACED_WAIT_MS, currentEpochNs());
+    if (!waitMs) throw new Error('DEALER_DEALER admission drain timed out');
+    poll?.(waitMs);
+    await yieldTurn();
+  }
+  senders.checkFailure();
+}
+
 async function runDealerDealerSendRounds({
   dealers,
   payloads,
   msgSize,
   activeStopNs,
   runId = createRunId(),
+  burst = 1,
   maxTurns = Number.POSITIVE_INFINITY,
   submit = sendRouted,
   drainCompletions = null,
@@ -66,80 +66,21 @@ async function runDealerDealerSendRounds({
 }) {
   let seq = 1n;
   let turns = 0;
-  let nextSocket = 0;
-  let failure = null;
-  const available = dealers.map(() => true);
-  const blocked = new Map();
-  // Each socket owns one stable JS measurement record. The first Buffer is
-  // stamped only while that socket has no admission in flight; the empty
-  // second part is the process-wide immutable-length tail.
-  const records = payloads.map((payload) => measurementParts(payload));
-
-  const submitOne = (index) => {
-    available[index] = false;
-    let submission;
-    try {
-      submission = submit(dealers[index], records[index]);
-    } catch (error) {
-      failure = error;
-      return;
-    }
-    if (submission.result === zlink.SubmitResult.Ok) {
-      available[index] = true;
-      return;
-    }
-    const admission = submission.admitted.then(
-      () => { available[index] = true; },
-      (error) => { failure = error; }
-    ).finally(() => blocked.delete(index));
-    blocked.set(index, admission);
+  const records = payloads.map(measurementParts);
+  const senders = new SenderRotation(null, activeStopNs, dealers.length, currentEpochNs);
+  const send = (index, phase) => {
+    stampPayload(payloads[index], { phase, runId, msgSize, seq: seq++ });
+    return submit(dealers[index], records[index]);
   };
 
   while (turns < maxTurns && currentEpochNs() < activeStopNs) {
-    for (let offset = 0; offset < dealers.length; offset += 1) {
-      if (currentEpochNs() >= activeStopNs) break;
-      const index = (nextSocket + offset) % dealers.length;
-      if (!available[index]) continue;
-      const currentSeq = seq;
-      seq += 1n;
-      stampPayload(payloads[index], {
-        phase: PHASE_ACTIVE, runId, msgSize, seq: currentSeq
-      });
-      // Immediate admission keeps this socket runnable. Only a backpressured
-      // socket leaves the round-robin set until its admission stage resolves.
-      submitOne(index);
-      if (failure) throw failure;
-    }
-    nextSocket = (nextSocket + 1) % dealers.length;
+    const submitted = senders.submitDue(send, burst);
     turns += 1;
-    if (blocked.size === dealers.length) {
-      if (drainCompletions) {
-        drainCompletions(50);
-        await yieldTurn();
-      } else {
-        await Promise.race(blocked.values());
-      }
-    } else if (maxTurns !== Number.POSITIVE_INFINITY) {
-      await yieldTurn();
-    } else {
-      drainCompletions?.(0);
-    }
-    if (failure) throw failure;
+    drainCompletions?.(senders.waitMs(submitted));
+    if (!drainCompletions || senders.blockedCount) await yieldTurn();
   }
-
-  // The active deadline stops new payloads. Finish managed admissions that the
-  // binding may still be retrying before emitting each wire-level stop token.
-  while (blocked.size > 0) {
-    if (drainCompletions) {
-      drainCompletions(50);
-      await yieldTurn();
-    } else {
-      await Promise.race(blocked.values());
-    }
-    if (failure) throw failure;
-  }
-
-  return { turns, sent: seq - 1n };
+  await drainAdmissions(senders, drainCompletions, yieldTurn);
+  return { turns, sent: seq - 1n, accepted: senders.acceptedCount };
 }
 
 async function main() {
@@ -199,6 +140,7 @@ async function main() {
 
     const runId = createRunId();
     const payloads = dealers.map(() => createPayload(options.msgSize));
+    const poll = (timeoutMs) => waitPollerOne(poller, pollEventsBuffer, timeoutMs);
     const activeStopNs = currentEpochNs() + BigInt(Math.floor(options.duration * 1_000_000_000));
     const activeSendResult = await runDealerDealerSendRounds({
       dealers,
@@ -206,29 +148,28 @@ async function main() {
       msgSize: options.msgSize,
       activeStopNs,
       runId,
-      drainCompletions: (timeoutMs) => waitPollerOne(poller, pollEventsBuffer, timeoutMs)
+      burst: MAX_BURST_PER_SENDER,
+      drainCompletions: poll
     });
-    const sendStops = async (deadlineNs = null) => {
-      let pendingStops = 0;
-      let stopFailure = null;
+    const sendStops = async () => {
       for (const dealer of dealers) {
         const submission = sendRouted(dealer, [STOP_TOKEN_BYTES]);
         if (submission.result === zlink.SubmitResult.Ok) continue;
         if (submission.result !== zlink.SubmitResult.Backpressured) {
           throw new Error(`DEALER_DEALER stop send rejected: ${submission.result}`);
         }
-        pendingStops += 1;
-        submission.admitted.then(
-          () => { pendingStops -= 1; },
-          (error) => { stopFailure ??= error; pendingStops -= 1; }
-        );
+        let done = false;
+        let failure;
+        submission.admitted.then(() => { done = true; }, error => { failure = error; });
+        const deadline = currentEpochNs() + STOP_DRAIN_NS;
+        while (!done && !failure) {
+          const waitMs = pollTimeoutUntil(deadline, MAX_PACED_WAIT_MS);
+          if (!waitMs) throw new Error('DEALER_DEALER stop send timed out');
+          poll(waitMs);
+          await sleepImmediate();
+        }
+        if (failure) throw failure;
       }
-      while (pendingStops > 0 && !stopFailure
-             && (deadlineNs === null || currentEpochNs() < deadlineNs)) {
-        waitPollerOne(poller, pollEventsBuffer, MAX_PACED_WAIT_MS);
-        await sleepImmediate();
-      }
-      if (stopFailure) throw stopFailure;
     };
     const readPhaseCount = async (token) => {
       const line = await nextCommand();
@@ -248,8 +189,7 @@ async function main() {
     const schedule = new SharedSchedule(currentEpochNs(), rate);
     const pacedStopNs = schedule.epochNs + SETTLE_NS
       + BigInt(Math.floor(latencySeconds * 1_000_000_000));
-    const drainStopNs = pacedStopNs + MULTI_DRAIN_LIMIT_NS;
-    const senders = new PacedSenders(schedule, pacedStopNs, dealers.length, currentEpochNs);
+    const senders = new SenderRotation(schedule, pacedStopNs, dealers.length, currentEpochNs);
     const records = payloads.map((payload) => measurementParts(payload));
     let pacedSeq = activeSendResult.sent + 1n;
     const submitPaced = (index, phase, sentTsNs) => {
@@ -260,22 +200,16 @@ async function main() {
       return sendRouted(dealers[index], records[index]);
     };
     while (currentEpochNs() < pacedStopNs) {
-      const submitted = senders.submitDue(submitPaced);
-      const waitMs = senders.waitMs(submitted);
-      waitPollerOne(poller, pollEventsBuffer, waitMs);
-      await sleepImmediate();
+      senders.submitDue(submitPaced);
+      poll(schedule.waitMs(currentEpochNs(), pacedStopNs));
+      if (senders.blockedCount) await sleepImmediate();
     }
-    while (senders.blockedCount > 0 && currentEpochNs() < drainStopNs) {
-      senders.checkFailure();
-      waitPollerOne(poller, pollEventsBuffer, MAX_PACED_WAIT_MS);
-      await sleepImmediate();
-    }
-    senders.checkFailure();
-    if (senders.blockedCount === 0) await sendStops(drainStopNs);
+    await drainAdmissions(senders, poll, sleepImmediate);
+    await sendStops();
 
     const pacedReceived = await readPhaseCount('PHASE_COMPLETE');
     printDiagnostic({
-      pattern: 'DEALER_DEALER', options, activeSends: Number(activeSendResult.sent),
+      pattern: 'DEALER_DEALER', options, activeSends: activeSendResult.accepted,
       activeReceived, schedule, pacedReceived, latencySeconds
     });
     console.log(`CLIENT_DONE,${options.msgSize}`);

@@ -7,8 +7,6 @@ const { currentEpochNs, summarizeMetrics } = require('../common/perf_metrics');
 
 const NS_PER_MS = 1_000_000n;
 const MAX_PACED_WAIT_MS = 50;
-// Poller wake-up on Windows has not been verified for a full receive deadline.
-const RECEIVE_POLL_LIMIT_MS = process.platform === 'win32' ? 50 : Infinity;
 const CATCH_UP_WINDOW_NS = 500_000_000n;
 // PERF_MULTI_TEST_POLICY.md §5.1: multi receive drain watchdog and burst size.
 const MULTI_DRAIN_LIMIT_NS = 60_000_000_000n;
@@ -97,8 +95,9 @@ class SharedSchedule {
 // The binding owns the retained record and its WRITABLE retry. Keep that
 // sender's buffer unavailable until admission settles, and let the other
 // senders use the shared schedule in the meantime.
-class PacedSenders {
-  private schedule: SharedSchedule;
+class SenderRotation {
+  private schedule: SharedSchedule | null;
+  acceptedCount = 0;
   private stopNs: bigint;
   private sampleStartNs: bigint;
   private pending: Set<number>;
@@ -111,7 +110,7 @@ class PacedSenders {
   constructor(schedule, stopNs, senderCount, nowNs = currentEpochNs) {
     this.schedule = schedule;
     this.stopNs = stopNs;
-    this.sampleStartNs = schedule.epochNs + SETTLE_NS;
+    this.sampleStartNs = schedule ? schedule.epochNs + SETTLE_NS : 0n;
     this.senderCount = senderCount;
     this.pending = new Set();
     this.nowNs = nowNs;
@@ -129,11 +128,17 @@ class PacedSenders {
     // Service completions and replies immediately after making send progress.
     if (submitted) return 0;
     const now = this.nowNs();
-    if (this.blockedCount === this.senderCount) {
+    if (!this.schedule || (this.blockedCount === this.senderCount && this.schedule.due(now))) {
       // A due send cannot make progress until the poller reports completion.
       return pollTimeoutUntil(this.stopNs, MAX_PACED_WAIT_MS, now);
     }
     return this.schedule.waitMs(now, this.stopNs);
+  }
+
+  private accepted() {
+    const now = this.nowNs();
+    if (now < this.stopNs) this.acceptedCount += 1;
+    this.schedule?.accepted(now);
   }
 
   private advanceSender() {
@@ -146,7 +151,7 @@ class PacedSenders {
     let submitted = false;
     for (let visited = 0; visited < maxSendersPerTurn;) {
       const now = this.nowNs();
-      if (now >= this.stopNs || !this.schedule.due(now)) break;
+      if (now >= this.stopNs || (this.schedule && !this.schedule.due(now))) break;
       const index = this.nextSender;
       if (this.pending.has(index)) {
         this.advanceSender();
@@ -154,10 +159,11 @@ class PacedSenders {
         continue;
       }
 
-      const phase = now < this.sampleStartNs ? PHASE_WARMUP : PHASE_LATENCY;
+      const phase = !this.schedule ? PHASE_ACTIVE
+        : now < this.sampleStartNs ? PHASE_WARMUP : PHASE_LATENCY;
       const submission = submit(index, phase, now);
       if (submission.result === SubmitResult.Ok) {
-        this.schedule.accepted(now);
+        this.accepted();
         submitted = true;
         if (++this.burst === maxBurstPerSender) {
           this.advanceSender();
@@ -167,7 +173,7 @@ class PacedSenders {
         this.pending.add(index);
         submission.admitted.then(
           () => {
-            this.schedule.accepted(this.nowNs());
+            this.accepted();
             this.pending.delete(index);
           },
           (error) => {
@@ -242,14 +248,13 @@ module.exports = {
   CatchUpTracker,
   MAX_BURST_PER_SENDER,
   MAX_PACED_WAIT_MS,
-  PacedSenders,
+  SenderRotation,
   PHASE_ACTIVE,
   PHASE_LATENCY,
   PHASE_WARMUP,
   MULTI_DRAIN_LIMIT_NS,
   SETTLE_NS,
   SharedSchedule,
-  RECEIVE_POLL_LIMIT_MS,
   latencySampleNs,
   pacedLatencySeconds,
   pollTimeoutUntil,

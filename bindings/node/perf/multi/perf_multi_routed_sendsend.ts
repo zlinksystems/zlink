@@ -22,7 +22,7 @@ const {
   PHASE_WARMUP,
   MULTI_DRAIN_LIMIT_NS,
   MAX_PACED_WAIT_MS,
-  PacedSenders,
+  SenderRotation,
   SETTLE_NS,
   SharedSchedule,
   targetRate,
@@ -285,7 +285,7 @@ async function runRoutedPacedRounds({
 }) {
   const phaseStopNs = schedule.epochNs + SETTLE_NS + latencyDurationNs;
   const drainStopNs = phaseStopNs + MULTI_DRAIN_LIMIT_NS;
-  const senders = new PacedSenders(schedule, phaseStopNs, sockets.length, nowNs);
+  const senders = new SenderRotation(schedule, phaseStopNs, sockets.length, nowNs);
   let seq = 1n;
   const submit = (index, phase, sentTsNs) => {
     stampPayload(payloads[index], { phase, runId, msgSize, seq, sentTsNs });

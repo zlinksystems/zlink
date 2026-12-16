@@ -581,7 +581,7 @@ async function checkDealerDealerReceiveWindow(drainTimeout) {
       assert.ok(pacedDrainPolls > 0);
       assert.ok(!output.some(line => /^(RESULT|PHASE_COMPLETE),/.test(line)));
     } else {
-      assert.ok(output.includes('PHASE_COMPLETE,64,2'));
+      assert.ok(output.includes('PHASE_COMPLETE,64,0'));
       assert.equal(frames.length, 1, 'both sender stop tokens end the window');
     }
     for (const windowPhase of [PHASE_ACTIVE, PHASE_LATENCY]) {

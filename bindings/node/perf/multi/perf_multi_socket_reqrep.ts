@@ -28,7 +28,7 @@ const {
 const {
   MULTI_DRAIN_LIMIT_NS,
   MAX_PACED_WAIT_MS,
-  PacedSenders,
+  SenderRotation,
   PHASE_ACTIVE,
   SETTLE_NS,
   SharedSchedule,
@@ -226,7 +226,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     sampleStartNs = schedule.epochNs + SETTLE_NS;
     const pacedStopNs = sampleStartNs + BigInt(Math.floor(latencySeconds * 1_000_000_000));
     sampleStopNs = pacedStopNs;
-    const senders = new PacedSenders(schedule, pacedStopNs, sockets.length);
+    const senders = new SenderRotation(schedule, pacedStopNs, sockets.length);
     const pacedDrainStopNs = pacedStopNs + MULTI_DRAIN_LIMIT_NS;
     while (currentEpochNs() < pacedStopNs && !requestFailure) {
       // Use the same turn budget as in the active sweep, with one request per sender.

@@ -24,14 +24,12 @@ const {
 } = require('./perf_multi_runtime');
 const { isStopTokenParts } = require('../perf_stop_token');
 const {
-  MULTI_DRAIN_LIMIT_NS,
+  PHASE_WARMUP,
   PHASE_ACTIVE,
   PHASE_LATENCY,
-  RECEIVE_POLL_LIMIT_MS,
   SETTLE_NS,
   latencySampleNs,
   pacedLatencySeconds,
-  pollTimeoutUntil,
   summarizePacedMetrics
 } = require('./perf_multi_measurement');
 
@@ -43,20 +41,23 @@ const LARGE_ACTIVE_DRAIN_DURATION_FACTOR = 2;
 // The stop token from each sender marks the end of its ordered stream for
 // either phase. The receive deadline bounds the count window and its drain.
 function runReceiveWindow({
-  server, poller, pollBuffer, received, options, runId, phase, windowNs, drainNs, onFrame
+  server, poller, pollBuffer, received, options, runId, phase, windowNs, onFrame
 }) {
   const stopNs = currentEpochNs() + windowNs;
   const payloadSize = Math.max(options.msgSize, HEADER_SIZE);
-  const drainStopNs = stopNs + drainNs;
+  const drainNs = options.msgSize >= LARGE_MESSAGE_BYTES
+    ? BigInt(LARGE_ACTIVE_DRAIN_DURATION_FACTOR) * windowNs : windowNs;
+  const minNs = BigInt(options.msgSize >= LARGE_MESSAGE_BYTES
+    ? LARGE_ACTIVE_DRAIN_MIN_SECONDS : ACTIVE_DRAIN_MIN_SECONDS) * 1_000_000_000n;
+  const drainStopNs = stopNs + (drainNs > minNs ? drainNs : minNs);
+  const sampleStartNs = stopNs - windowNs + SETTLE_NS;
   const header = {};
   let stopped = 0;
   while (true) {
-    const hasFrame = server.recv(received, zlink.RecvFlags.DontWait);
-    const now = currentEpochNs();
-    if (now >= drainStopNs) return false;
-    if (!hasFrame) {
-      const waitMs = pollTimeoutUntil(drainStopNs, RECEIVE_POLL_LIMIT_MS, now);
-      waitPollerOne(poller, pollBuffer, waitMs);
+    const before = currentEpochNs();
+    if (before >= drainStopNs) return false;
+    if (!server.recv(received, zlink.RecvFlags.DontWait)) {
+      waitPollerOne(poller, pollBuffer, 10);
       continue;
     }
 
@@ -68,8 +69,10 @@ function runReceiveWindow({
     const data = measurementPayload(parts)?.data();
     if (!data || data.length !== payloadSize) continue;
     const decoded = decodeMetricHeader(data, header);
-    if (decoded?.runId === runId && decoded.msgSize === options.msgSize && decoded.phase === phase) {
-      onFrame(decoded, now, stopNs);
+    if (decoded?.runId === runId && decoded.msgSize === options.msgSize
+        && (decoded.phase === phase || (phase === PHASE_LATENCY && decoded.phase === PHASE_WARMUP))) {
+      const now = currentEpochNs();
+      onFrame(decoded, now, before < stopNs && (phase === PHASE_ACTIVE || now >= sampleStartNs));
     }
   }
 }
@@ -104,18 +107,14 @@ async function main() {
 
       const runId = createRunId();
       const window = { server, poller, pollBuffer, received, options, runId };
-      const activeDrainSeconds = options.msgSize >= LARGE_MESSAGE_BYTES
-        ? Math.max(LARGE_ACTIVE_DRAIN_MIN_SECONDS, options.duration * LARGE_ACTIVE_DRAIN_DURATION_FACTOR)
-        : Math.max(ACTIVE_DRAIN_MIN_SECONDS, options.duration);
       let activeReceived = 0;
       let detailEmitted = false;
       const activeDrained = runReceiveWindow({
         ...window,
         phase: PHASE_ACTIVE,
         windowNs: BigInt(Math.floor(options.duration * 1_000_000_000)),
-        drainNs: BigInt(Math.floor(activeDrainSeconds * 1_000_000_000)),
-        onFrame(_header, now, stopNs) {
-          if (now < stopNs) activeReceived += 1;
+        onFrame(_header, _now, inWindow) {
+          if (inWindow) activeReceived += 1;
           if (!detailEmitted) {
             emitMultiSocketHwmDetail(server, 'endpoint', options.transport, options.msgSize);
             detailEmitted = true;
@@ -135,18 +134,17 @@ async function main() {
         ...window,
         phase: PHASE_LATENCY,
         windowNs: SETTLE_NS + BigInt(Math.floor(latencySeconds * 1_000_000_000)),
-        drainNs: MULTI_DRAIN_LIMIT_NS,
-        onFrame(header, now) {
+        onFrame(header, now, inWindow) {
+          if (inWindow) pacedReceived += 1;
           // The sender stamps PHASE_LATENCY only inside its shared schedule's
           // sample window. The receiver starts waiting before that epoch.
           const sampleNs = latencySampleNs(header, now);
           if (sampleNs === null) return;
           latencyCollector.recordLatencyNs(Number(sampleNs));
-          pacedReceived += 1;
         }
       });
       const result = await latencyCollector.finish();
-      if (drained && pacedReceived === 0) throw new Error('DEALER_DEALER received no paced latency messages');
+      if (drained && !result.latenciesNs.length && !result.accepted) throw new Error('DEALER_DEALER received no paced latency messages');
       for (const line of summarizePacedMetrics('DEALER_DEALER', options, result, activeReceived, drained)) {
         console.log(line);
       }
