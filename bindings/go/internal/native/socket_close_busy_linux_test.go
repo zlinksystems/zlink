@@ -44,9 +44,9 @@ func TestBusySocketCloseKeepsCompletionEntryAlive(t *testing.T) {
 	if err := socket.Close(); !errors.As(err, &closeErr) || closeErr.Result != CloseBusy || !errors.Is(err, syscall.EBUSY) {
 		t.Fatalf("Close() = %v, want Core CloseBusy/EBUSY", err)
 	}
-	core.completion.mu.Lock()
-	kept := !core.completion.shutdown && core.completion.entries[entry.handleKey] == entry
-	core.completion.mu.Unlock()
+
+	kept := !core.completion.shutdown.Load() && core.completion.pending()[entry.handleKey] == entry
+
 	if !kept || core.isClosed() {
 		t.Fatal("busy close removed the live socket or its completion entry")
 	}
@@ -55,7 +55,7 @@ func TestBusySocketCloseKeepsCompletionEntryAlive(t *testing.T) {
 		t.Fatal("busy close terminated the in-flight entry")
 	default:
 	}
-	if drained, err := core.completion.drain(true); err != nil || drained.processed != 1 {
+	if drained, err := core.completion.drain(); err != nil || drained.processed != 1 {
 		t.Fatalf("drain after busy close = (%+v, %v)", drained, err)
 	}
 	parts, err := submission.Reply(context.Background())

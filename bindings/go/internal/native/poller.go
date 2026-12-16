@@ -39,7 +39,8 @@ static inline zlink_config_result_t zlink_go_poller_add_timer_slot(
 import "C"
 
 import (
-	"sync"
+	"slices"
+	"sync/atomic"
 	"time"
 	"unsafe"
 	"zlink.systems/zlink/contracts"
@@ -64,86 +65,182 @@ type PollEvent struct {
 	Revents    PollEventFlag
 }
 
-type pollerEntryKind int
-
-const (
-	pollerEntrySocket pollerEntryKind = iota + 1
-	pollerEntryFD
-	pollerEntryTimer
-)
-
+// The registration identity survives interest changes. A delayed remove
+// retires only this item, even when the same handle has been added again.
 type pollerEntry struct {
-	kind           pollerEntryKind
-	socket         SocketTarget
-	raw            unsafe.Pointer
-	fd             int
-	timer          *Timer
-	slot           uintptr
-	events         PollEventFlag
-	owner          *completionOwner
-	ownsCompletion bool
+	socket  SocketTarget
+	raw     unsafe.Pointer
+	timer   *Timer
+	owner   *completionOwner
+	slot    uintptr
+	removed atomic.Bool
 }
 
-type completionOwnerTarget interface {
-	completionDrainOwner() *completionOwner
+func (e *pollerEntry) interest(enabled bool) {
+	if e == nil || e.owner == nil {
+		return
+	}
+	if !enabled {
+		e.owner.publicOwner.CompareAndSwap(e, nil)
+		return
+	}
+	if !e.removed.Load() {
+		e.owner.publicOwner.Store(e)
+		if e.removed.Load() {
+			e.owner.publicOwner.CompareAndSwap(e, nil)
+		}
+	}
 }
+
+type completionOwnerTarget interface{ completionDrainOwner() *completionOwner }
 
 func completionOwnerOf(socket SocketTarget) *completionOwner {
-	target, ok := socket.(completionOwnerTarget)
-	if !ok {
-		return nil
+	if target, ok := socket.(completionOwnerTarget); ok {
+		return target.completionDrainOwner()
 	}
-	return target.completionDrainOwner()
+	return nil
 }
 
-// pollerWaitSlot is one ready event's caller slot and, for a socket completion
-// wake, the entry resolved under the single p.mu hold of that Wait.
-type pollerWaitSlot struct {
-	slot  uintptr
-	entry *pollerEntry
+type pollerSnapshot []*pollerEntry
+
+func (s pollerSnapshot) find(raw unsafe.Pointer, timer bool) *pollerEntry {
+	for _, e := range s {
+		if e.raw == raw && (e.timer != nil) == timer {
+			return e
+		}
+	}
+	return nil
+}
+
+type pollerScratch struct {
+	events []C.zlink_poller_event_t
+	slots  []uintptr
 }
 
 type Poller struct {
-	handle       unsafe.Pointer
-	mu           sync.Mutex
-	waitBufferMu sync.Mutex
-	waitEvents   []C.zlink_poller_event_t
-	waitSlots    []pollerWaitSlot
-	sockets      map[uintptr]*pollerEntry
-	fds          map[int]*pollerEntry
-	timers       map[uintptr]*pollerEntry
-	closed       bool
+	handle  unsafe.Pointer
+	users   atomic.Uint64
+	entries atomic.Pointer[pollerSnapshot]
+	scratch atomic.Pointer[pollerScratch]
 }
+
+const closingPoller uint64 = 1 << 63
+const destroyedPoller uint64 = 1 << 62
 
 func NewPoller() (*Poller, error) {
-	handle, cerr := C.zlink_poller_new()
-	if handle == nil {
+	h, cerr := C.zlink_poller_new()
+	if h == nil {
 		return nil, configErrorFromErrno(cgoErrno(cerr))
 	}
-	return &Poller{
-		handle:  handle,
-		sockets: make(map[uintptr]*pollerEntry),
-		fds:     make(map[int]*pollerEntry),
-		timers:  make(map[uintptr]*pollerEntry),
-	}, nil
+	p := &Poller{handle: h}
+	p.entries.Store(&pollerSnapshot{})
+	return p, nil
 }
 
-func (p *Poller) raw() unsafe.Pointer {
-	if p == nil {
+func (p *Poller) enter() error {
+	if p != nil && p.handle != nil {
+		for {
+			n := p.users.Load()
+			if n&closingPoller != 0 {
+				break
+			}
+			if p.users.CompareAndSwap(n, n+1) {
+				return nil
+			}
+		}
+	}
+	return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
+}
+
+func (p *Poller) leave() {
+	if p.users.Add(^uint64(0)) == closingPoller {
+		p.destroy()
+	}
+}
+
+func (p *Poller) destroy() error {
+	h := p.handle
+	rc, cerr := C.zlink_poller_destroy(&h)
+	if err := closeErrorFromCall(rc, cerr); err != nil {
+		p.users.And(^closingPoller)
+		return err
+	}
+	p.users.Or(destroyedPoller)
+	for _, e := range *p.entries.Swap(&pollerSnapshot{}) {
+		e.removed.Store(true)
+		e.interest(false)
+	}
+	return nil
+}
+
+func (p *Poller) Close() error {
+	if p == nil || p.handle == nil {
 		return nil
 	}
-	return p.handle
+	// Hold a reference during the Core probe so the last caller cannot
+	// destroy the handle concurrently with Close.
+	for {
+		n := p.users.Load()
+		if n&closingPoller != 0 {
+			return nil
+		}
+		if p.users.CompareAndSwap(n, closingPoller+n+1) {
+			break
+		}
+	}
+	if refs := p.users.Load(); refs != closingPoller+1 {
+		var result C.zlink_config_result_t
+		C.zlink_poller_size(p.handle, &result)
+		if result == C.ZLINK_CONFIG_BUSY {
+			// A single remaining borrow is already inside Core wait. Its handle
+			// is protected by Core's API reference until it returns.
+			if refs == closingPoller+2 {
+				err := p.destroy()
+				p.users.Add(^uint64(0))
+				return err
+			}
+			p.users.And(^closingPoller)
+			p.leave()
+			return newCloseError(CloseBusy, int(C.EBUSY))
+		}
+	}
+	if p.users.Add(^uint64(0)) == closingPoller {
+		return p.destroy()
+	}
+	return nil
+}
+
+func (p *Poller) update(e *pollerEntry, add bool) {
+	if e == nil {
+		return
+	}
+	if !add {
+		e.removed.Store(true)
+		e.interest(false)
+	}
+	for {
+		old := p.entries.Load()
+		var next pollerSnapshot
+		if add {
+			next = append(slices.Clip(*old), e)
+		} else {
+			i := slices.Index(*old, e)
+			if i < 0 {
+				return
+			}
+			next = slices.Delete(slices.Clone(*old), i, i+1)
+		}
+		if p.entries.CompareAndSwap(old, &next) {
+			return
+		}
+	}
 }
 
 func (p *Poller) Size() (int, error) {
-	if p == nil {
-		return 0, newConfigError(ConfigInvalidHandle, int(C.EFAULT))
+	if err := p.enter(); err != nil {
+		return 0, err
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || p.handle == nil {
-		return 0, newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
+	defer p.leave()
 	var result C.zlink_config_result_t
 	size, cerr := C.zlink_poller_size(p.handle, &result)
 	if size < 0 {
@@ -172,339 +269,171 @@ func (p *Poller) RemoveMonitor(monitor *SocketMonitor) error {
 
 // AddSocket registers a socket or *SocketMonitor.
 func (p *Poller) AddSocket(socket SocketTarget, events PollEventFlag, slot uintptr) error {
-	if p == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || p.handle == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
 	raw, err := socketHandle(socket)
 	if err != nil {
 		return err
 	}
-	_, monitor := socket.(*SocketMonitor)
-	entry := p.makeEntry(pollerEntrySocket, socket, raw, 0, nil, slot, events)
-	entry.owner = completionOwnerOf(socket)
-	entry.ownsCompletion = !monitor && events&PollCompletion != 0
-	if entry.ownsCompletion {
-		if entry.owner == nil {
-			return newConfigError(ConfigInvalidArgument, int(C.EINVAL))
-		}
-		if err := entry.owner.transferToPublic(p); err != nil {
-			return err
-		}
-	}
-	nativeResult3, nativeErr3 := C.zlink_go_poller_add_slot(p.handle, raw, C.uintptr_t(entry.slot), C.short(events))
-	if err := configErrorFromCall(nativeResult3, nativeErr3); err != nil {
-		if entry.ownsCompletion {
-			entry.owner.releasePublic(p)
-		}
+	if err = p.enter(); err != nil {
 		return err
 	}
-	p.sockets[uintptr(raw)] = entry
+	defer p.leave()
+	e := &pollerEntry{raw: raw, socket: socket, slot: slot, owner: completionOwnerOf(socket)}
+	p.update(e, true)
+	rc, cerr := C.zlink_go_poller_add_slot(p.handle, raw, C.uintptr_t(slot), C.short(events))
+	if err = configErrorFromCall(rc, cerr); err != nil {
+		p.update(e, false)
+		return err
+	}
+	e.interest(events&PollCompletion != 0)
 	return nil
 }
 
-// ModifySocket changes the interest of a socket or monitor.
 func (p *Poller) ModifySocket(socket SocketTarget, events PollEventFlag) error {
-	if p == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || p.handle == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
 	raw, err := socketHandle(socket)
 	if err != nil {
 		return err
 	}
-	_, monitor := socket.(*SocketMonitor)
-	entry := p.sockets[uintptr(raw)]
-	hadCompletion := entry != nil && entry.ownsCompletion
-	wantsCompletion := entry != nil && !monitor && events&PollCompletion != 0
-	if !hadCompletion && wantsCompletion {
-		if entry.owner == nil {
-			return newConfigError(ConfigInvalidArgument, int(C.EINVAL))
-		}
-		if err := entry.owner.transferToPublic(p); err != nil {
-			return err
-		}
-	}
-	nativeResult4, nativeErr4 := C.zlink_poller_modify(p.handle, raw, C.short(events))
-	if err := configErrorFromCall(nativeResult4, nativeErr4); err != nil {
-		if !hadCompletion && wantsCompletion {
-			entry.owner.releasePublic(p)
-		}
+	if err = p.enter(); err != nil {
 		return err
 	}
-	if entry != nil {
-		entry.events = events
-		entry.ownsCompletion = wantsCompletion
-		if hadCompletion && !wantsCompletion {
-			entry.owner.releasePublic(p)
-		}
+	defer p.leave()
+	e := p.entries.Load().find(raw, false)
+	rc, cerr := C.zlink_poller_modify(p.handle, raw, C.short(events))
+	if err = configErrorFromCall(rc, cerr); err != nil {
+		return err
 	}
+	e.interest(events&PollCompletion != 0)
 	return nil
 }
 
-// RemoveSocket unregisters a socket or monitor.
 func (p *Poller) RemoveSocket(socket SocketTarget) error {
-	if p == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || p.handle == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
 	raw, err := socketHandle(socket)
 	if err != nil {
 		return err
 	}
-	entry := p.sockets[uintptr(raw)]
-	nativeResult5, nativeErr5 := C.zlink_poller_remove(p.handle, raw)
-	if err := configErrorFromCall(nativeResult5, nativeErr5); err != nil {
+	if err = p.enter(); err != nil {
 		return err
 	}
-	delete(p.sockets, uintptr(raw))
-	if entry != nil && entry.ownsCompletion {
-		entry.owner.releasePublic(p)
+	defer p.leave()
+	e := p.entries.Load().find(raw, false)
+	rc, cerr := C.zlink_poller_remove(p.handle, raw)
+	if err = configErrorFromCall(rc, cerr); err != nil {
+		return err
 	}
+	p.update(e, false)
 	return nil
 }
 
 func (p *Poller) AddFd(fd int, events PollEventFlag, slot uintptr) error {
-	if p == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || p.handle == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
-	entry := p.makeEntry(pollerEntryFD, nil, nil, fd, nil, slot, events)
-	nativeResult6, nativeErr6 := C.zlink_go_poller_add_fd_slot(p.handle, C.zlink_fd_t(fd), C.uintptr_t(entry.slot), C.short(events))
-	if err := configErrorFromCall(nativeResult6, nativeErr6); err != nil {
+	if err := p.enter(); err != nil {
 		return err
 	}
-	p.fds[fd] = entry
-	return nil
+	defer p.leave()
+	rc, cerr := C.zlink_go_poller_add_fd_slot(p.handle, C.zlink_fd_t(fd), C.uintptr_t(slot), C.short(events))
+	return configErrorFromCall(rc, cerr)
 }
-
 func (p *Poller) ModifyFd(fd int, events PollEventFlag) error {
-	if p == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || p.handle == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
-	nativeResult7, nativeErr7 := C.zlink_poller_modify_fd(p.handle, C.zlink_fd_t(fd), C.short(events))
-	return configErrorFromCall(nativeResult7, nativeErr7)
-}
-
-func (p *Poller) RemoveFd(fd int) error {
-	if p == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || p.handle == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
-	nativeResult8, nativeErr8 := C.zlink_poller_remove_fd(p.handle, C.zlink_fd_t(fd))
-	if err := configErrorFromCall(nativeResult8, nativeErr8); err != nil {
+	if err := p.enter(); err != nil {
 		return err
 	}
-	delete(p.fds, fd)
-	return nil
+	defer p.leave()
+	rc, cerr := C.zlink_poller_modify_fd(p.handle, C.zlink_fd_t(fd), C.short(events))
+	return configErrorFromCall(rc, cerr)
+}
+func (p *Poller) RemoveFd(fd int) error {
+	if err := p.enter(); err != nil {
+		return err
+	}
+	defer p.leave()
+	rc, cerr := C.zlink_poller_remove_fd(p.handle, C.zlink_fd_t(fd))
+	return configErrorFromCall(rc, cerr)
 }
 
 func (p *Poller) AddTimer(timer *Timer, slot uintptr) error {
-	if p == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
+	if err := p.enter(); err != nil {
+		return err
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || p.handle == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
+	defer p.leave()
 	if timer == nil || timer.closed || timer.handle == nil {
 		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
 	}
-	entry := p.makeEntry(pollerEntryTimer, nil, nil, 0, timer, slot, PollIn)
-	nativeResult9, nativeErr9 := C.zlink_go_poller_add_timer_slot(p.handle, timer.handle, C.uintptr_t(entry.slot))
-	if err := configErrorFromCall(nativeResult9, nativeErr9); err != nil {
+	e := &pollerEntry{timer: timer, raw: timer.handle}
+	p.update(e, true)
+	rc, cerr := C.zlink_go_poller_add_timer_slot(p.handle, timer.handle, C.uintptr_t(slot))
+	if err := configErrorFromCall(rc, cerr); err != nil {
+		p.update(e, false)
 		return err
 	}
-	p.timers[uintptr(timer.handle)] = entry
 	return nil
 }
-
 func (p *Poller) RemoveTimer(timer *Timer) error {
-	if p == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || p.handle == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
-	if timer == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
-	if timer.handle == nil {
-		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
-	nativeResult10, nativeErr10 := C.zlink_poller_remove_timer(p.handle, timer.handle)
-	if err := configErrorFromCall(nativeResult10, nativeErr10); err != nil {
+	if err := p.enter(); err != nil {
 		return err
 	}
-	delete(p.timers, uintptr(timer.handle))
+	defer p.leave()
+	if timer == nil || timer.handle == nil {
+		return newConfigError(ConfigInvalidHandle, int(C.EFAULT))
+	}
+	e := p.entries.Load().find(timer.handle, true)
+	rc, cerr := C.zlink_poller_remove_timer(p.handle, timer.handle)
+	if err := configErrorFromCall(rc, cerr); err != nil {
+		return err
+	}
+	p.update(e, false)
 	return nil
 }
 
 func (p *Poller) Wait(events []PollEvent, timeout time.Duration) (int, error) {
-	if p == nil {
-		return 0, newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
-	p.mu.Lock()
-	if p.closed || p.handle == nil {
-		p.mu.Unlock()
-		return 0, newConfigError(ConfigInvalidHandle, int(C.EFAULT))
-	}
-	handle := p.handle
-	p.mu.Unlock()
 	ms, err := durationToMillis(timeout)
 	if err != nil {
 		return 0, err
 	}
-	// The lock owns only the reusable buffers. An overlapping caller uses local
-	// buffers so that Core still decides whether its Wait returns Busy.
-	sharedBuffer := p.waitBufferMu.TryLock()
-	if sharedBuffer {
-		defer p.waitBufferMu.Unlock()
+	if err = p.enter(); err != nil {
+		return 0, err
 	}
-	var nativeEvents []C.zlink_poller_event_t
-	if sharedBuffer {
-		if cap(p.waitEvents) < len(events) {
-			p.waitEvents = make([]C.zlink_poller_event_t, len(events))
-		}
-		nativeEvents = p.waitEvents[:len(events)]
-	} else {
-		nativeEvents = make([]C.zlink_poller_event_t, len(events))
+	scratch := p.scratch.Swap(nil)
+	if scratch == nil || cap(scratch.events) < len(events) {
+		scratch = &pollerScratch{events: make([]C.zlink_poller_event_t, len(events)), slots: make([]uintptr, len(events))}
 	}
-	var nativeBuffer *C.zlink_poller_event_t
-	if len(nativeEvents) != 0 {
-		nativeBuffer = &nativeEvents[0]
-	}
-	count, errCode, nativeErrno := nativePollerWait(
-		handle, nativeBuffer, len(events), int64(ms))
+	defer p.scratch.CompareAndSwap(nil, scratch)
+	snapshot := p.entries.Load()
+	nativeEvents := scratch.events[:len(events)]
+	count, code, errno := nativePollerWait(p.handle, unsafe.SliceData(nativeEvents), len(events), int64(ms))
+	p.leave()
 	if count < 0 {
-		return 0, newConfigError(errCode, nativeErrno)
+		return 0, newConfigError(code, errno)
 	}
-	readyCount := int(count)
-	var slots []pollerWaitSlot
-	if sharedBuffer {
-		if cap(p.waitSlots) < readyCount {
-			p.waitSlots = make([]pollerWaitSlot, readyCount)
-		}
-		slots = p.waitSlots[:readyCount]
-	} else {
-		slots = make([]pollerWaitSlot, readyCount)
-	}
-	locked := false
-	for i := 0; i < readyCount; i++ {
-		// Slots are opaque integers encoded in native user_data. Remove the
-		// integer-shaped pointer from Go-scanned storage before a completion drain
-		// can grow this goroutine's stack.
-		slots[i] = pollerWaitSlot{slot: uintptr(nativeEvents[i].user_data)}
+	for i := 0; i < count; i++ {
+		scratch.slots[i] = uintptr(nativeEvents[i].user_data)
 		nativeEvents[i].user_data = nil
-		if PollSourceKind(nativeEvents[i].source_kind) == PollSourceSocket &&
-			PollEventFlag(nativeEvents[i].events)&(PollOut|PollCompletion) != 0 {
-			if !locked {
-				p.mu.Lock()
-				locked = true
-			}
-			slots[i].entry = p.sockets[uintptr(nativeEvents[i].socket)]
-		}
-	}
-	if locked {
-		p.mu.Unlock()
 	}
 	out := 0
-	for i := 0; i < readyCount; i++ {
+	for i := 0; i < count; i++ {
 		event := nativeEvents[i]
 		revents := PollEventFlag(event.events)
-		if entry := slots[i].entry; entry != nil {
-			slots[i].entry = nil
-			if entry.ownsCompletion && entry.owner != nil {
-				drained, drainErr := entry.owner.drain(true)
-				if drainErr != nil {
-					return 0, drainErr
+		if PollSourceKind(event.source_kind) == PollSourceSocket && revents&PollCompletion != 0 {
+			revents &^= PollCompletion
+			e := snapshot.find(event.socket, false)
+			if e == nil {
+				e = p.entries.Load().find(event.socket, false)
+			}
+			if e != nil && e.owner != nil {
+				drained, err := e.owner.drain()
+				if err != nil {
+					return 0, err
 				}
-				// The binding async execution model (§4) defines PollCompletion as
-				// progress when the owner dequeues at least one native record.
 				if drained.processed > 0 {
 					revents |= PollCompletion
-				} else {
-					revents &^= PollCompletion
 				}
 			}
 		}
 		if revents == 0 {
 			continue
 		}
-		events[out] = PollEvent{
-			SourceKind: PollSourceKind(event.source_kind),
-			Fd:         int(event.fd),
-			Slot:       slots[i].slot,
-			Revents:    revents,
-		}
+		events[out] = PollEvent{SourceKind: PollSourceKind(event.source_kind), Fd: int(event.fd), Slot: scratch.slots[i], Revents: revents}
 		out++
 	}
 	return out, nil
-}
-
-func (p *Poller) Close() error {
-	if p == nil {
-		return nil
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || p.handle == nil {
-		return nil
-	}
-	handle := p.handle
-	rc, cerr := C.zlink_poller_destroy(&handle)
-	if err := closeErrorFromCall(rc, cerr); err != nil {
-		return err
-	}
-	for _, entry := range p.sockets {
-		if entry.ownsCompletion && entry.owner != nil {
-			entry.owner.releasePublic(p)
-		}
-	}
-	for k := range p.sockets {
-		delete(p.sockets, k)
-	}
-	for k := range p.fds {
-		delete(p.fds, k)
-	}
-	for k := range p.timers {
-		delete(p.timers, k)
-	}
-	p.handle = nil
-	p.closed = true
-	return nil
-}
-
-func (p *Poller) makeEntry(kind pollerEntryKind, socket SocketTarget, raw unsafe.Pointer, fd int, timer *Timer, slot uintptr, events PollEventFlag) *pollerEntry {
-	return &pollerEntry{kind: kind, socket: socket, raw: raw, fd: fd, timer: timer, slot: slot, events: events}
 }
 
 func Poll(items []PollItem, timeout time.Duration) (int, error) {

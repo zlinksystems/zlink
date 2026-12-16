@@ -3,8 +3,10 @@ package native
 import (
 	"context"
 	"errors"
+	"runtime"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestSendCompletionErrorPreservesResult(t *testing.T) {
@@ -35,9 +37,27 @@ func TestSendCompletionErrorPreservesResult(t *testing.T) {
 	}
 }
 
+func startEarlyReply(t *testing.T, entry *completionEntry, parts []*Message) {
+	t.Helper()
+	owner := newCompletionOwner(nil)
+	entry.owner = owner
+	entry.slot = owner.reserve(entry.handleKey)
+	go func() {
+		e := owner.lookup(entry.handleKey)
+		e.finish(e.state.Load(), parts, nil, 0)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for entry.slot.waiter.Load() == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("record did not reach publication join")
+		}
+		runtime.Gosched()
+	}
+}
+
 func TestRequestCompletionEntryJoinsCaptureBeforePublish(t *testing.T) {
 	entry := newCompletionEntry(completionRequest)
-	entry.capture(nil, nil)
+	startEarlyReply(t, entry, nil)
 	select {
 	case <-entry.done:
 		t.Fatal("request capture must not settle before submit publishes its completion id")
@@ -47,7 +67,7 @@ func TestRequestCompletionEntryJoinsCaptureBeforePublish(t *testing.T) {
 	if parts, err := entry.waitRequest(context.Background()); err != nil || len(parts) != 0 {
 		t.Fatalf("waitRequest() = (%v, %v), want (empty, nil)", parts, err)
 	}
-	entry.waitSettled()
+	awaitCompletion(t, entry)
 }
 
 func TestCompletionEntryPreservesLateRequestAfterWaitCancellation(t *testing.T) {
@@ -61,9 +81,9 @@ func TestCompletionEntryPreservesLateRequestAfterWaitCancellation(t *testing.T) 
 	if err != nil {
 		t.Fatalf("NewMessage() error = %v", err)
 	}
-	entry.capture([]*Message{part}, nil)
+	startEarlyReply(t, entry, []*Message{part})
 	entry.publish(43)
-	entry.waitSettled()
+	awaitCompletion(t, entry)
 	parts, err := entry.waitRequest(context.Background())
 	if err != nil || len(parts) != 1 || string(parts[0].Data()) != "late" {
 		t.Fatalf("late request result = (%v, %v)", parts, err)
@@ -148,7 +168,25 @@ func TestSinglePartPairSendAllocationBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := make([]byte, 64)
+	parts := []sendBuilderPart{{bytes: true, data: data}}
+	var result sendSubmission
+	sends := 0
+	allocationsSend := testing.AllocsPerRun(100, func() {
+		sends++
+		if err := submitManagedSend(context.Background(), sender.socketCore, nil, parts, &result); err != nil || result.result != SubmitOK || result.entry != nil {
+			t.Fatalf("immediate SEND = %+v %v", result, err)
+		}
+	})
+	if allocationsSend != 0 {
+		t.Fatalf("immediate SEND allocated %g objects", allocationsSend)
+	}
+	t.Logf("immediate SEND: %g allocations", allocationsSend)
 	var received Received
+	for range sends {
+		if ok, err := receiver.Recv(&received, RecvFlagsNone); err != nil || !ok {
+			t.Fatalf("immediate SEND receive = %v %v", ok, err)
+		}
+	}
 	defer received.Close()
 	exchange := func() {
 		submission, sendErr := sender.Send().Bytes(data).Submit(context.Background())
@@ -182,4 +220,43 @@ func submitNativeSend(ctx context.Context, op SendSubmitOp) error {
 		return err
 	}
 	return submission.Admitted(ctx)
+}
+
+func (e *completionEntry) isSettled() bool {
+	select {
+	case <-e.done:
+		return true
+	default:
+		return false
+	}
+}
+func awaitCompletion(t *testing.T, e *completionEntry) {
+	t.Helper()
+	select {
+	case <-e.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("completion did not settle")
+	}
+}
+func (o *completionOwner) pending() map[uintptr]*completionEntry {
+	entries := make(map[uintptr]*completionEntry)
+	for i := range o.slots {
+		for s := &o.slots[i]; s != nil; s = s.next.Load() {
+			if e := s.entry.Load(); e != nil {
+				entries[e.handleKey] = e
+			}
+		}
+	}
+	return entries
+}
+func (o *completionOwner) unpublished() map[uintptr]*earlyJoin {
+	entries := make(map[uintptr]*earlyJoin)
+	for i := range o.slots {
+		for s := &o.slots[i]; s != nil; s = s.next.Load() {
+			if key := s.key.Load(); key != 0 && s.entry.Load() == nil {
+				entries[key] = s.waiter.Load()
+			}
+		}
+	}
+	return entries
 }

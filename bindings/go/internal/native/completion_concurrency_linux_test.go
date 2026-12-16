@@ -15,12 +15,17 @@ import (
 )
 
 func TestLockFreeSources(t *testing.T) {
-	for _, name := range []string{"completion_owner.go", "dealer_router_request.go", "operations.go", "send_retry.go", "socket_multipart.go", "poller.go", "socket_core.go", "context.go"} {
+	for _, name := range []string{"completion_owner.go", "dealer_router_request.go", "operations.go", "send_retry.go", "socket_multipart.go", "poller.go", "socket_core.go", "context.go",
+		"socket_pair.go", "socket_dealer.go", "socket_routed.go", "socket_stream.go", "received.go", "message.go", "error.go", "utility.go"} {
 		data, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for i, line := range strings.Split(string(data), "\n") {
+		source := string(data)
+		if name == "utility.go" {
+			source, _, _ = strings.Cut(source, "type Thread struct")
+		}
+		for i, line := range strings.Split(source, "\n") {
 			for _, word := range []string{"sync.Mutex", "sync.RWMutex", "sync.Cond", ".Lock(", ".RLock(", ".TryLock(", "sync.Map", "sync.Once", "runtime.Gosched(", "time.Sleep(", "<-"} {
 				if !strings.Contains(line, word) {
 					continue
@@ -77,9 +82,19 @@ func TestLockFreeRetryCancellation(t *testing.T) {
 		t.Run(completionTestName(kind), func(t *testing.T) {
 			o, e := newWritableFixture(t, kind)
 			completiontest.Writable(41, e.handleKey, "submit-target")
-			done := pausedCall(t, completiontest.AfterSubmit, func() error { _, err := o.drain(true); return err })
-			defer func() { completiontest.Release(); checkCall(t, done) }()
-			checkCall(t, concurrentCall(func() error { e.cancel(context.Canceled); return nil }))
+			done := pausedCall(t, completiontest.AfterSubmit, func() error { _, err := o.drain(); return err })
+			defer func() {
+				completiontest.Release()
+				checkCall(t, done)
+				awaitCompletion(t, e)
+				if !errors.Is(e.err, context.Canceled) {
+					t.Fatalf("retry result: %v", e.err)
+				}
+				if _, err := o.drain(); err != nil || len(o.pending()) != 0 {
+					t.Fatalf("late cleanup: %v, pending %d", err, len(o.pending()))
+				}
+			}()
+			checkCall(t, concurrentCall(func() error { e.stop(context.Canceled, false); return nil }))
 			select {
 			case <-e.done:
 				t.Fatal("cancellation settled before native result")
@@ -249,5 +264,52 @@ func TestLockFreeDrainHandover(t *testing.T) {
 	}
 	if _, err = sub.Reply(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLockFreeEarlyRequestSingleConsumer(t *testing.T) {
+	s := newBackpressureTestSocket(t)
+	o := s.completion
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var sub RequestSubmission
+	submit := pausedCall(t, completiontest.AfterSubmit, func() error {
+		var err error
+		sub, err = s.Request(NewRoutingIDString("target")).Bytes([]byte("one")).Submit(ctx)
+		return err
+	})
+	drain := concurrentCall(func() error { _, err := o.drain(); return err })
+	waitUntilEarlyJoin(t, func() bool {
+		for _, w := range o.unpublished() {
+			if w != nil {
+				return true
+			}
+		}
+		return false
+	})
+	checkCall(t, concurrentCall(func() error {
+		d, err := o.drain()
+		if d.processed != 0 {
+			return errors.New("second consumer drained during join")
+		}
+		return err
+	}))
+	checkCall(t, concurrentCall(func() error {
+		_, err := s.SendTo(NewRoutingIDString("target")).Bytes([]byte("two")).Submit(ctx)
+		return err
+	}))
+	select {
+	case <-drain:
+		t.Fatal("progress before submit publication")
+	default:
+	}
+	completiontest.Release()
+	checkCall(t, submit)
+	checkCall(t, drain)
+	if _, err := sub.Reply(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(o.pending()) != 0 {
+		t.Fatal("entry retained after reply")
 	}
 }

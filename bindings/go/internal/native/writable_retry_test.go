@@ -131,11 +131,11 @@ func TestManagedSendRetriesExactPacketAfterWritable(t *testing.T) {
 	if events[0].Revents&PollCompletion == 0 {
 		t.Fatalf("WRITABLE-only drain did not report PollCompletion: %+v", events[0])
 	}
-	entry.waitSettled()
-	entry.mu.Lock()
+	awaitCompletion(t, entry)
+
 	settledErr := entry.err
-	settledToken := entry.completion
-	entry.mu.Unlock()
+	settledToken := entry.state.Load().id
+
 	if settledErr != nil || settledToken != 0 {
 		t.Fatalf("retry settlement = (token %d, error %v), want (0, nil); initial token was %d", settledToken, settledErr, waitToken)
 	}
@@ -163,26 +163,25 @@ func waitForManagedSendToken(t testing.TB, owner *completionOwner) (*completionE
 	t.Helper()
 	for attempt := 0; attempt < 100_000; attempt++ {
 		var waiting *completionEntry
-		owner.mu.Lock()
-		for _, entry := range owner.entries {
-			if entry.kind == completionSendRetry && entry.writableWaiting {
+
+		for _, entry := range owner.pending() {
+			if entry.kind == completionSendRetry && entry.state.Load().phase == waitingWritable {
 				waiting = entry
 				break
 			}
 		}
 		if waiting != nil {
-			waiting.mu.Lock()
-			published := waiting.published
-			token := waiting.completion
-			waiting.mu.Unlock()
-			owner.mu.Unlock()
+
+			published := waiting.state.Load().phase == waitingWritable
+			token := waiting.state.Load().id
+
 			if published && token != 0 {
 				return waiting, token
 			}
 			runtime.Gosched()
 			continue
 		}
-		owner.mu.Unlock()
+
 		runtime.Gosched()
 	}
 	t.Fatal("managed send did not reach a backpressured WRITABLE wait")

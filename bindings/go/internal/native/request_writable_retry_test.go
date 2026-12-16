@@ -158,9 +158,9 @@ func testPublicRequestRetriesExactPacketAfterWritable(t *testing.T, run int) {
 	if entry == nil {
 		t.Fatal("request HWM did not produce backpressure within 32 submissions")
 	}
-	entry.mu.Lock()
-	waitToken := entry.completion
-	entry.mu.Unlock()
+
+	waitToken := entry.state.Load().id
+
 	if waitToken == 0 || entry.request == nil || entry.request.payload == nil {
 		t.Fatalf("backpressured request state = (token %d, retry %v)", waitToken, entry.request)
 	}
@@ -263,9 +263,9 @@ func TestPublicRequestCloseCleansWritableToken(t *testing.T) {
 		if !errors.Is(admittedErr, syscall.ESHUTDOWN) || !errors.Is(replyErr, syscall.ESHUTDOWN) {
 			t.Fatalf("closed request errors = (%v, %v), want ESHUTDOWN", admittedErr, replyErr)
 		}
-		dealer.socketCore.completion.mu.Lock()
-		remaining := len(dealer.socketCore.completion.entries)
-		dealer.socketCore.completion.mu.Unlock()
+
+		remaining := len(dealer.socketCore.completion.pending())
+
 		if remaining != 0 {
 			t.Fatalf("completion entries after close = %d, want 0", remaining)
 		}
@@ -364,26 +364,25 @@ func waitForManagedRequestToken(t testing.TB, owner *completionOwner) (*completi
 	t.Helper()
 	for attempt := 0; attempt < 100_000; attempt++ {
 		var waiting *completionEntry
-		owner.mu.Lock()
-		for _, entry := range owner.entries {
-			if entry.kind == completionRequest && entry.writableWaiting && entry.request != nil {
+
+		for _, entry := range owner.pending() {
+			if entry.kind == completionRequest && entry.state.Load().phase == waitingWritable && entry.request != nil {
 				waiting = entry
 				break
 			}
 		}
 		if waiting != nil {
-			waiting.mu.Lock()
-			published := waiting.published
-			token := waiting.completion
-			waiting.mu.Unlock()
-			owner.mu.Unlock()
+
+			published := waiting.state.Load().phase == waitingWritable
+			token := waiting.state.Load().id
+
 			if published && token != 0 {
 				return waiting, token
 			}
 			runtime.Gosched()
 			continue
 		}
-		owner.mu.Unlock()
+
 		runtime.Gosched()
 	}
 	t.Fatal("managed request did not reach a backpressured WRITABLE wait")

@@ -9,6 +9,7 @@ package native
 import "C"
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -28,9 +29,8 @@ func RuntimeVersion() Version {
 type Context struct {
 	handle           atomic.Pointer[byte]
 	closed           atomic.Bool
-	closeMu          sync.Mutex
-	socketsMu        sync.Mutex
-	sockets          map[*socketCore]struct{}
+	closing          atomic.Bool
+	sockets          atomic.Pointer[[]*socketCore]
 	optionsMu        sync.RWMutex
 	options          *ContextOptions
 	threadNamePrefix string
@@ -49,7 +49,7 @@ func NewContext() (*Context, error) {
 	if handle == nil {
 		return nil, configErrorFromErrno(cgoErrno(cerr))
 	}
-	ctx := &Context{sockets: make(map[*socketCore]struct{})}
+	ctx := &Context{}
 	ctx.handle.Store((*byte)(handle))
 	ctx.options = &ContextOptions{ctx: ctx}
 	return ctx, nil
@@ -66,8 +66,10 @@ func (c *Context) Close() error {
 	if c == nil {
 		return nil
 	}
-	c.closeMu.Lock()
-	defer c.closeMu.Unlock()
+	if !c.closing.CompareAndSwap(false, true) {
+		return nil
+	}
+	defer c.closing.Store(false)
 	if c.closed.Load() || c.raw() == nil {
 		return nil
 	}
@@ -95,36 +97,31 @@ func (c *Context) Shutdown() error {
 	return closeErrorFromCall(rc, cerr)
 }
 
-func (c *Context) registerSocket(socket *socketCore) {
-	if c == nil || socket == nil {
-		return
+func (c *Context) registerSocket(socket *socketCore)   { c.updateSockets(socket, true) }
+func (c *Context) unregisterSocket(socket *socketCore) { c.updateSockets(socket, false) }
+func (c *Context) updateSockets(socket *socketCore, add bool) {
+	for {
+		old := c.sockets.Load()
+		var next []*socketCore
+		if old != nil {
+			next = slices.Clone(*old)
+		}
+		if add {
+			next = append(next, socket)
+		} else if i := slices.Index(next, socket); i >= 0 {
+			next = slices.Delete(next, i, i+1)
+		}
+		if c.sockets.CompareAndSwap(old, &next) {
+			return
+		}
 	}
-	c.socketsMu.Lock()
-	c.sockets[socket] = struct{}{}
-	c.socketsMu.Unlock()
-}
-
-func (c *Context) unregisterSocket(socket *socketCore) {
-	if c == nil || socket == nil {
-		return
-	}
-	c.socketsMu.Lock()
-	delete(c.sockets, socket)
-	c.socketsMu.Unlock()
 }
 
 func (c *Context) shutdownSocketCompletions() {
-	if c == nil {
-		return
-	}
-	c.socketsMu.Lock()
-	sockets := make([]*socketCore, 0, len(c.sockets))
-	for socket := range c.sockets {
-		sockets = append(sockets, socket)
-	}
-	c.socketsMu.Unlock()
-	for _, socket := range sockets {
-		socket.completion.shutdownOwner()
+	if sockets := c.sockets.Load(); sockets != nil {
+		for _, socket := range *sockets {
+			socket.completion.shutdownOwner()
+		}
 	}
 }
 
