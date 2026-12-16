@@ -13,3 +13,8 @@ def test_clients_and_stream_threads(monkeypatch):
     args = SimpleNamespace(server_io_threads=None, client_io_threads=None, io_threads=None)
     assert runner._effective_role_io_threads(args, "server", "STREAM").split()[0] == "3"
     assert runner._effective_role_io_threads(args, "server", "PUBSUB").split()[0] == "2"
+
+
+def test_raw_completion_is_independent_of_shutdown():
+    assert runner._stream_completion_wait_ms({}) == "500"
+    assert runner._stream_completion_wait_ms({"PERF_MULTI_STREAM_COMPLETION_WAIT_MS": "81"}) == "81"

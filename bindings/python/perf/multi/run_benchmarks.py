@@ -576,9 +576,9 @@ def _env_pair_value(primary_env, fallback_env, default, env_map=None):
     return source.get(primary_env) or source.get(fallback_env, default)
 
 
-def _stream_completion_wait_ms(env, shutdown_timeout_ms):
+def _stream_completion_wait_ms(env):
     return env.get("PERF_MULTI_STREAM_COMPLETION_WAIT_MS") or env.get(
-        "PERF_STREAM_COMPLETION_WAIT_MS", str(shutdown_timeout_ms)
+        "PERF_STREAM_COMPLETION_WAIT_MS", "500"
     )
 
 
@@ -977,7 +977,7 @@ def _run_pattern(args, env, pattern, transport, msg_size, clients):
                 "--io-threads",
                 client_env["PERF_MULTI_CLIENT_IO_THREADS"],
                 "--completion-wait-ms",
-                _stream_completion_wait_ms(env, shutdown_timeout_ms),
+                _stream_completion_wait_ms(env),
                 "--send-stop-token",
                 "0",
                 "--start-gate",
@@ -1021,14 +1021,9 @@ def _run_pattern(args, env, pattern, transport, msg_size, clients):
                     stderr=client_stderr,
                 )
             _write_control_line(server, "STOP")
-            try:
-                server.wait(timeout=shutdown_grace_s)
-            except subprocess.TimeoutExpired:
-                _drain_stdout_queue(server, stdout_chunks)
+            server.wait(timeout=shutdown_grace_s)
             _drain_stdout_queue(server, stdout_chunks)
-            return "\n".join(chunk for chunk in stdout_chunks if chunk)
-        one_way_pattern = pattern in {"DEALER_DEALER", "PUBSUB"}
-        if one_way_pattern:
+        elif pattern in {"DEALER_DEALER", "PUBSUB"}:
             client = subprocess.Popen(
                 [
                     sys.executable,
@@ -1182,11 +1177,16 @@ def _run_pattern(args, env, pattern, transport, msg_size, clients):
                 stdout_chunks.append(client_run.stdout.strip())
             if client_run.stderr:
                 stderr_chunks.append(client_run.stderr.strip())
+            _write_control_line(server, "STOP")
+            server.wait(timeout=shutdown_grace_s)
+        if server.returncode:
+            raise subprocess.CalledProcessError(server.returncode, server.args)
     except subprocess.CalledProcessError as exc:
         if exc.stdout:
             stdout_chunks.append(_coerce_text(exc.stdout).strip())
         if exc.stderr:
             stderr_chunks.append(_coerce_text(exc.stderr).strip())
+        stderr_chunks.append(str(exc))
         output = "\n".join(chunk for chunk in stdout_chunks + stderr_chunks if chunk)
         if _is_unsupported_output(output):
             return f"UNSUPPORTED,current,{_result_pattern(pattern)},{transport}"
