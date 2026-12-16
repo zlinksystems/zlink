@@ -90,7 +90,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Fetch the verified Windows x64 Core release
+      - name: Fetch verified Windows x64 Core release
         shell: pwsh
         run: |
           $corePrefix = (& .\scripts\local-package\core\fetch-release.ps1 `
@@ -102,11 +102,12 @@ jobs:
             throw "Core release prefix was not created: $corePrefix"
           }
 
-          # zlink.dll needs the OpenSSL and MSVC runtime DLLs the Core archive ships
-          # beside it; the package carries all of bin/*.dll (as the Node prebuild does).
+          # The package carries zlinkquic.dll and the other dependencies alongside zlink.dll.
           $coreBin = Join-Path $corePrefix "bin"
-          if (-not (Test-Path -LiteralPath (Join-Path $coreBin "zlink.dll") -PathType Leaf)) {
-            throw "Core release is missing bin\zlink.dll under $corePrefix"
+          foreach ($dll in 'zlink.dll', 'zlinkquic.dll') {
+            if (-not (Test-Path -LiteralPath (Join-Path $coreBin $dll) -PathType Leaf)) {
+              throw "Core release is missing bin/$dll under $corePrefix"
+            }
           }
           $nativeRoot = Join-Path $env:RUNNER_TEMP "dotnet-win-x64-native"
           New-Item -ItemType Directory -Force -Path $nativeRoot | Out-Null
@@ -275,22 +276,15 @@ jobs:
             -p:ZLinkWindowsX64NativeRoot="${{ runner.temp }}/dotnet-win-x64-native" \
             -p:ZLinkLinuxX64UdpIssuerRoot="${RUNNER_TEMP}/udp-issuer-build" \
             -p:ZLinkWindowsX64UdpIssuerRoot="${{ runner.temp }}/dotnet-win-x64-udp-issuer" \
-            -p:ZLinkLinuxX64UdpClientRoot="${{ steps.dotnet-core.outputs.prefix }}/lib" \
-            -p:ZLinkWindowsX64UdpClientRoot="${{ runner.temp }}/dotnet-win-x64-native" \
             -p:ZLinkCoreVersion="${{ needs.resolve-dotnet-binding.outputs.core_version }}" \
             -p:ZLinkCoreProvenancePath="${{ steps.dotnet-core.outputs.prefix }}/share/zlink/core-package-provenance.json"
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/win-x64/native/zlink.dll'
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/win-x64/native/libcrypto-3-x64.dll'
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/linux-x64/native/libzlink_udp_issuer.so'
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/win-x64/native/zlink_udp_issuer.dll'
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/linux-x64/native/libzlink_udp_client.so'
-          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
-            | grep -F 'runtimes/win-x64/native/zlink_udp_client.dll'
+          package="dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg"
+          bash scripts/ci/verify-dotnet-binding-native.sh "${package}" \
+            runtimes/win-x64/native/zlink.dll \
+            runtimes/win-x64/native/zlinkquic.dll \
+            runtimes/win-x64/native/libcrypto-3-x64.dll \
+            runtimes/linux-x64/native/libzlink_udp_issuer.so \
+            runtimes/win-x64/native/zlink_udp_issuer.dll
 
       - uses: actions/upload-artifact@v6
         with:

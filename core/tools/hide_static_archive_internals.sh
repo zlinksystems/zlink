@@ -3,7 +3,7 @@
 # archives, which pass their own version script) so only the public surface
 # the shared library exports stays visible to a consumer's link.
 #
-# Usage: hide_static_archive_internals.sh <archive> <version-script>
+# Usage: hide_static_archive_internals.sh <archive> <version-script> [dependency-archive ...]
 # Environment: AR, RANLIB, LD, NM, OBJCOPY (each defaults to the bare tool name)
 #
 # Why the archive needs this at all: the shared library hides Core's vendored
@@ -23,6 +23,7 @@ set -euo pipefail
 
 archive=${1:?usage: hide_static_archive_internals.sh <archive> <version-script>}
 version_script=${2:?usage: hide_static_archive_internals.sh <archive> <version-script>}
+shift 2
 ar_tool=${AR:-ar}
 ranlib_tool=${RANLIB:-ranlib}
 ld_tool=${LD:-ld}
@@ -95,7 +96,9 @@ Darwin)
     # linker discards Core's copy in favour of its own identically named
     # group, and the link fails on Core's now-local symbols pointing into a
     # discarded section.
-    "$ld_tool" -r --force-group-allocation -o "$work/$merged_name" "${objects[@]}"
+    # Allocate COMMON symbols, including OpenSSL's assembly CPU capabilities,
+    # before objcopy changes their binding.
+    "$ld_tool" -r -d --force-group-allocation -o "$work/$merged_name" "${objects[@]}" "$@"
 
     "$here/static_archive_public_symbols.sh" "$version_script" "" "$archive" > "$work/keep"
 

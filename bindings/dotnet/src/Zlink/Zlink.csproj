@@ -29,10 +29,10 @@
             <CopyToOutputDirectory>Never</CopyToOutputDirectory>
         </None>
     </ItemGroup>
-    <!-- zlink.dll links OpenSSL (libcrypto/libssl) and the MSVC runtime, which the Core
-         Windows archive ships next to it in bin/. LoadLibrary resolves those from the loaded
-         DLL's own directory, so every bin/*.dll travels with zlink.dll — the same set the
-         Node prebuild carries under prebuilds/win32-x64. -->
+    <!-- The Core Windows archive ships zlinkquic.dll, OpenSSL (libcrypto/libssl),
+         and the MSVC runtime alongside zlink.dll in bin/. LoadLibrary resolves those from the loaded
+         DLL's own directory, so the runtime DLLs travel with zlink.dll. The exclusion
+         also covers input Core archives that still contain the 0.36.0 UDP client. -->
     <ItemGroup Condition="'$(ZLinkWindowsX64NativeRoot)' != ''">
         <None Include="$(ZLinkWindowsX64NativeRoot)\*.dll"
               Exclude="$(ZLinkWindowsX64NativeRoot)\zlink_udp_client.dll">
@@ -63,23 +63,6 @@
     <ItemGroup Condition="'$(ZLinkLinuxX64UdpIssuerRoot)' != '' Or '$(ZLinkWindowsX64UdpIssuerRoot)' != ''">
         <None Include="../../../../core/connect-token/NOTICE"
               Pack="true" PackagePath="licenses/zlink_udp_issuer/" />
-    </ItemGroup>
-    <!-- The UDP client (core/udp, Core 1.30.0 asset) ships the same way as the issuer. -->
-    <ItemGroup Condition="'$(ZLinkLinuxX64UdpClientRoot)' != ''">
-        <None Include="$(ZLinkLinuxX64UdpClientRoot)\libzlink_udp_client.so">
-            <Pack>true</Pack>
-            <PackagePath>runtimes\linux-x64\native\%(Filename)%(Extension)</PackagePath>
-            <Link>runtimes\linux-x64\native\%(Filename)%(Extension)</Link>
-            <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-        </None>
-    </ItemGroup>
-    <ItemGroup Condition="'$(ZLinkWindowsX64UdpClientRoot)' != ''">
-        <None Include="$(ZLinkWindowsX64UdpClientRoot)\zlink_udp_client.dll">
-            <Pack>true</Pack>
-            <PackagePath>runtimes\win-x64\native\%(Filename)%(Extension)</PackagePath>
-            <Link>runtimes\win-x64\native\%(Filename)%(Extension)</Link>
-            <CopyToOutputDirectory>Never</CopyToOutputDirectory>
-        </None>
     </ItemGroup>
     <ItemGroup Condition="'$(ZLinkCoreProvenancePath)' != ''">
         <None Include="$(ZLinkCoreProvenancePath)">

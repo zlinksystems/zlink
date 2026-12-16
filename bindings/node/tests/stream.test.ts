@@ -158,7 +158,7 @@ test('STREAM packet target can be captured for managed send', async () => {
   }
 });
 
-test('STREAM packet socket with UDP configured accepts unreliable TCP submissions', async () => {
+test('STREAM packet socket accepts unreliable TCP submissions and rejects a disconnected route', async () => {
   const ctx = zlink.createContext();
   const stream = zlink.createStreamSocket(ctx);
   const packet = new zlink.StreamPacket();
@@ -166,17 +166,6 @@ test('STREAM packet socket with UDP configured accepts unreliable TCP submission
   try {
     const tcpPort = await reserveTcpPort();
     stream.options.recvMode = zlink.StreamRecvMode.Packet;
-    const invalidConfiguration = (error: unknown) =>
-      error instanceof Error && error instanceof zlink.ConfigError && 'result' in error && error.result === zlink.ConfigResult.InvalidArgument;
-    assert.throws(() => stream.configureUdp(Buffer.alloc(31), undefined, 23n), invalidConfiguration);
-    for (const length of [0, 31]) {
-      assert.throws(
-        () => stream.configureUdp(Buffer.alloc(32, 5), Buffer.alloc(length), 23n),
-        invalidConfiguration
-      );
-    }
-    stream.configureUdp(Buffer.alloc(32, 5), undefined, 23n);
-    stream.bind('udp://127.0.0.1:0');
     stream.bind(`tcp://127.0.0.1:${tcpPort}`);
 
     client = net.createConnection({ host: '127.0.0.1', port: tcpPort });

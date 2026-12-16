@@ -185,8 +185,9 @@ class ZlinkConan(ConanFile):
         # The CMake package that ships in the archive is not installed:
         # CMakeDeps writes the config Conan consumers use, and package_info()
         # below owns its contents.
-        copy(self, "zlink.dll", src=os.path.join(prefix, "bin"),
-             dst=os.path.join(self.package_folder, "bin"))
+        for runtime in ("zlink.dll", "zlinkquic.dll"):
+            copy(self, runtime, src=os.path.join(prefix, "bin"),
+                 dst=os.path.join(self.package_folder, "bin"))
         found = []
         for pattern in ("libzlink.so*", "libzlink*.dylib", "zlink.lib"):
             found += copy(self, pattern, src=os.path.join(prefix, "lib"),

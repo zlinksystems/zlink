@@ -9,12 +9,16 @@ on:
       - "core/builds/cmake/msquic.cmake"
       - "core/third_party/msquic/**"
       - "core/quic-client/**"
+      - "core/connect-token/**"
       - "framework/languages/cpp/connector/**"
       - "framework/languages/cpp/cmake/**"
-      - "framework/languages/cpp/tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_quic*.cpp"
+      - "framework/languages/cpp/tests/**"
+      - "framework/languages/cpp/CMakeLists.txt"
+      - "framework/languages/cpp/framework/src/runtime/streams/**"
       - "core/tests/integration/stream_quic_listener_fixture.hpp"
       - "core/tests/certs/gen/**"
       - ".github/actions/msvc-env/**"
+      - ".github/actions/quic-openssl-linux/**"
       - "core/tests/integration/test_stream_quic_*.cpp"
       - "core/tests/testutil.*"
       - "core/tests/test_platform.hpp.in"
@@ -45,18 +49,11 @@ concurrency:
   group: udp-linux-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  QUIC_OPENSSL_WINDOWS_FLAGS: "VC-WIN64A no-shared no-tests no-asm -MD --libdir=lib"
-
 jobs:
   udp-ctest:
-    name: Core CTest (QUIC ${{ matrix.quic }})
+    name: Core CTest (QUIC)
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.quic == 'ON' && 60 || 20 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        quic: ["OFF", "ON"]
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - name: Install dependencies
@@ -64,52 +61,23 @@ jobs:
           bash scripts/ci/apt-drop-microsoft-source.sh
           sudo apt-get update
           sudo apt-get install -y libssl-dev ninja-build
-      - name: Read pinned OpenSSL inputs
-        if: matrix.quic == 'ON'
-        shell: bash
-        run: bash core/quic-client/build-openssl-linux.sh --print-inputs >> "${GITHUB_ENV}"
-      - name: Resolve the static OpenSSL prefix for msquic
-        if: matrix.quic == 'ON'
-        shell: bash
-        run: |
-          echo "QUIC_OPENSSL_PREFIX=${RUNNER_TOOL_CACHE}/udp-linux-quic-openssl-${QUIC_OPENSSL_VERSION}-${QUIC_OPENSSL_SHA256:0:12}" >> "${GITHUB_ENV}"
-      - name: Cache static OpenSSL for msquic
-        if: matrix.quic == 'ON'
-        id: quic-openssl
-        uses: actions/cache@v5
-        with:
-          path: ${{ env.QUIC_OPENSSL_PREFIX }}
-          key: udp-linux-quic-openssl-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}
-      - name: Build static OpenSSL for msquic
-        if: matrix.quic == 'ON' && steps.quic-openssl.outputs.cache-hit != 'true'
-        shell: bash
-        run: bash core/quic-client/build-openssl-linux.sh
-      - name: Configure and build UDP tests
-        if: matrix.quic == 'OFF'
-        run: |
-          cmake -S core/udp -B build-udp -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-udp --parallel 4
-      - name: Run UDP tests
-        if: matrix.quic == 'OFF'
-        run: ctest --test-dir build-udp --output-on-failure
+      - name: Prepare pinned static OpenSSL
+        uses: ./.github/actions/quic-openssl-linux
       - name: Build and test the standalone connect-token issuer
-        if: matrix.quic == 'OFF'
         run: |
           cmake -S core/connect-token -B build-connect-token -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build-connect-token --parallel 4
           ctest --test-dir build-connect-token --no-tests=error --output-on-failure
       - name: Configure and build Core tests with QUIC
-        if: matrix.quic == 'ON'
         shell: bash
         run: |
           set -euo pipefail
           cmake -S core -B build-quic -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DENABLE_LTO=OFF -DZLINK_BUILD_TESTS=ON -DBUILD_TESTS=ON \
-            -DBUILD_BENCHMARKS=OFF -DWITH_DOCS=OFF -DWITH_UDP=OFF \
+            -DBUILD_BENCHMARKS=OFF -DWITH_DOCS=OFF \
             -DZLINK_WITH_QUIC_SERVER=ON -DZLINK_QUIC_OPENSSL_ROOT="${QUIC_OPENSSL_PREFIX}"
           cmake --build build-quic --parallel 4
       - name: Run Core CTest with QUIC
-        if: matrix.quic == 'ON'
         shell: bash
         run: |
           set -euo pipefail
@@ -122,30 +90,17 @@ jobs:
   quic-client:
     name: Standalone QUIC client
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.framework_quic && 120 || 30 }}
+    timeout-minutes: ${{ (github.event_name != 'workflow_dispatch' || inputs.framework_quic) && 120 || 30 }}
+    env:
+      RUN_FRAMEWORK_CPP_QUIC: ${{ (github.event_name != 'workflow_dispatch' || inputs.framework_quic) }}
     steps:
       - uses: actions/checkout@v5
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y liblz4-dev libssl-dev ninja-build nlohmann-json3-dev
-      - name: Read pinned OpenSSL inputs
-        shell: bash
-        run: bash core/quic-client/build-openssl-linux.sh --print-inputs >> "${GITHUB_ENV}"
-      - name: Resolve the static OpenSSL prefix
-        shell: bash
-        run: |
-          echo "QUIC_OPENSSL_PREFIX=${RUNNER_TOOL_CACHE}/udp-linux-quic-openssl-${QUIC_OPENSSL_VERSION}-${QUIC_OPENSSL_SHA256:0:12}" >> "${GITHUB_ENV}"
-      - name: Cache static OpenSSL
-        id: quic-openssl
-        uses: actions/cache@v5
-        with:
-          path: ${{ env.QUIC_OPENSSL_PREFIX }}
-          key: udp-linux-quic-openssl-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}
-      - name: Build static OpenSSL
-        if: steps.quic-openssl.outputs.cache-hit != 'true'
-        shell: bash
-        run: bash core/quic-client/build-openssl-linux.sh
+      - name: Prepare pinned static OpenSSL
+        uses: ./.github/actions/quic-openssl-linux
       - name: Configure and build standalone client
         run: |
           cmake -S core/quic-client -B build-quic-client -G Ninja -DCMAKE_BUILD_TYPE=Release -DZLINK_CLIENT_OPENSSL_ROOT="${QUIC_OPENSSL_PREFIX}"
@@ -160,7 +115,7 @@ jobs:
         run: |
           cmake -S core -B build-quic-interop -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DENABLE_LTO=OFF -DZLINK_BUILD_TESTS=ON -DBUILD_TESTS=ON \
-            -DBUILD_BENCHMARKS=OFF -DWITH_DOCS=OFF -DWITH_UDP=OFF \
+            -DBUILD_BENCHMARKS=OFF -DWITH_DOCS=OFF \
             -DZLINK_WITH_QUIC_SERVER=ON -DZLINK_QUIC_OPENSSL_ROOT="${QUIC_OPENSSL_PREFIX}" \
             -DZLINK_QUIC_TEST_CLIENT_LIBRARY="${PWD}/build-quic-client/libzlink_quic_client.so" \
             -DZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY="${PWD}/build-quic-client/libzlink_quic_client_interop_seams.so"
@@ -205,11 +160,11 @@ jobs:
           distribution: temurin
           java-version: '25'
       - name: Resolve C++ Framework dependencies
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        if: env.RUN_FRAMEWORK_CPP_QUIC == 'true'
         id: framework-vcpkg
         run: bash scripts/ci/framework-cpp-vcpkg.sh resolve
       - name: Cache C++ Framework dependencies
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        if: env.RUN_FRAMEWORK_CPP_QUIC == 'true'
         id: framework-vcpkg-cache
         uses: actions/cache@v5
         with:
@@ -219,10 +174,10 @@ jobs:
           key: ${{ steps.framework-vcpkg.outputs.cache-key }}
           restore-keys: ${{ steps.framework-vcpkg.outputs.restore-key }}
       - name: Install C++ Framework dependencies
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic && steps.framework-vcpkg-cache.outputs.cache-hit != 'true'
+        if: env.RUN_FRAMEWORK_CPP_QUIC == 'true' && steps.framework-vcpkg-cache.outputs.cache-hit != 'true'
         run: bash scripts/ci/framework-cpp-vcpkg.sh install
       - name: Prepare native libraries for Framework QUIC tests
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+        if: env.RUN_FRAMEWORK_CPP_QUIC == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -232,9 +187,12 @@ jobs:
           native_dir="${RUNNER_TEMP}/framework-quic-native"
           cmake --build "${QUIC_INTEROP_BUILD:-build-quic-interop}" --parallel 5 --target libzlink-static
           cmake --install "${QUIC_INTEROP_BUILD:-build-quic-interop}" --prefix "${core_prefix}"
-          bash scripts/ci/framework-node-udp-native.sh "${issuer_build}" "${native_dir}"
-          cmake --build "${issuer_build}/udp-issuer" --parallel 5 --target zlink_udp_test_reader
-          cp "${issuer_build}/udp-issuer/libzlink_udp_test_reader.so" "${native_dir}/"
+          mkdir -p "${native_dir}"
+          cmake -S core/connect-token -B "${issuer_build}/udp-issuer" -G Ninja \
+            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build "${issuer_build}/udp-issuer" --parallel 5 --target zlink_udp_issuer zlink_udp_test_reader
+          cp "${issuer_build}/udp-issuer/libzlink_udp_issuer.so" \
+            "${issuer_build}/udp-issuer/libzlink_udp_test_reader.so" "${native_dir}/"
           cmake --install "${issuer_build}/udp-issuer" --prefix "${issuer_build}/install"
           client_library="$(realpath "${QUIC_CLIENT_BUILD:-build-quic-client}/libzlink_quic_client.so")"
           {
@@ -250,8 +208,8 @@ jobs:
             echo "QUIC_CLIENT_LIBRARY=${client_library}"
             echo "QUIC_FRAMEWORK_CPP_BUILD=${RUNNER_TEMP}/framework-quic-cpp"
           } >> "${GITHUB_ENV}"
-      - name: Run Framework C++ QUIC shared-record test
-        if: github.event_name == 'workflow_dispatch' && inputs.framework_quic
+      - name: Run Framework C++ QUIC connect-token contracts
+        if: env.RUN_FRAMEWORK_CPP_QUIC == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -268,9 +226,9 @@ jobs:
             -DZLINK_STREAM_CONNECTOR_QUIC_LIBRARY="${QUIC_CLIENT_LIBRARY}"
           cmake --build "${QUIC_FRAMEWORK_CPP_BUILD}" --parallel 5 --target test_cpp_framework_stream_connect_tokens
           ctest --test-dir "${QUIC_FRAMEWORK_CPP_BUILD}" --no-tests=error --output-on-failure \
-            -R '^test_cpp_framework_stream_connect_tokens_quic_shared_record$' | tee "${RUNNER_TEMP}/framework-quic-cpp.log"
-          grep -Eq 'test_cpp_framework_stream_connect_tokens_quic_shared_record +\.+ +Passed' \
-            "${RUNNER_TEMP}/framework-quic-cpp.log"
+            -R '^test_cpp_framework_stream_connect_tokens_quic_' | tee "${RUNNER_TEMP}/framework-quic-cpp.log"
+          passed="$(grep -Ec '^.*test_cpp_framework_stream_connect_tokens_quic_[a-z0-9_]+ +[.]+ +Passed' "${RUNNER_TEMP}/framework-quic-cpp.log")"
+          test "${passed}" -eq 13
           echo "ZLINK_STREAM_QUIC_TEST_CLIENT=${QUIC_FRAMEWORK_CPP_BUILD}/test_cpp_framework_stream_connect_tokens" >> "${GITHUB_ENV}"
         env:
           CMAKE_PREFIX_PATH: ${{ env.VCPKG_INSTALLED_DIR }}/${{ env.ZLINK_VCPKG_TRIPLET }}
@@ -330,6 +288,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          bash scripts/ci/framework-node-udp-native.sh "${RUNNER_TEMP}/framework-quic-issuer" "${ZLINK_UDP_NATIVE_DIR}"
           mkdir -p .artifacts/wsl/npm
           (
             cd bindings/node
@@ -392,7 +351,7 @@ jobs:
         name: Resolve Windows OpenSSL cache inputs
         id: openssl-inputs
         run: |
-          "QUIC_OPENSSL_PREFIX=$env:RUNNER_TOOL_CACHE/quic-v2-openssl-$env:QUIC_OPENSSL_VERSION" >> $env:GITHUB_ENV
+          "QUIC_OPENSSL_PREFIX=$env:RUNNER_TOOL_CACHE/quic-v3-openssl-$env:QUIC_OPENSSL_VERSION" >> $env:GITHUB_ENV
           "image=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT
       - &windows-openssl-cache
         name: Cache Windows static OpenSSL
@@ -400,7 +359,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ env.QUIC_OPENSSL_PREFIX }}
-          key: quic-client-windows-${{ runner.arch }}-${{ steps.openssl-inputs.outputs.image }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}-${{ env.QUIC_OPENSSL_WINDOWS_FLAGS }}
+          key: quic-client-windows-v2-${{ runner.arch }}-${{ steps.openssl-inputs.outputs.image }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}-${{ env.QUIC_OPENSSL_WINDOWS_FLAGS }}-${{ env.QUIC_OPENSSL_WINDOWS_DIR }}-${{ env.QUIC_OPENSSL_WINDOWS_MODULES_DIR }}-${{ env.QUIC_OPENSSL_WINDOWS_ENGINES_DIR }}
       - name: Record Windows OpenSSL cache restore time
         run: |
           $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -444,7 +403,7 @@ jobs:
           $prefix = "$env:RUNNER_TEMP/quic-core-prefix"
           cmake -S core -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
             -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DENABLE_LTO=OFF -DBUILD_TESTS=ON -DZLINK_BUILD_TESTS=ON `
-            -DWITH_DOCS=OFF -DWITH_UDP=OFF -DZLINK_WITH_QUIC_SERVER=ON `
+            -DWITH_DOCS=OFF -DZLINK_WITH_QUIC_SERVER=ON `
             "-DZLINK_QUIC_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX" `
             "-DOPENSSL_ROOT_DIR=$env:QUIC_OPENSSL_PREFIX" -DOPENSSL_USE_STATIC_LIBS=TRUE
           cmake --build $build --parallel 4 --target libzlink libzlink-static
@@ -625,7 +584,7 @@ jobs:
           $build = "$env:RUNNER_TEMP/quic-bench"
           cmake -S core -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
             -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DENABLE_LTO=OFF -DBUILD_TESTS=ON -DZLINK_BUILD_TESTS=ON `
-            -DWITH_DOCS=OFF -DWITH_UDP=OFF -DZLINK_WITH_QUIC_SERVER=ON `
+            -DWITH_DOCS=OFF -DZLINK_WITH_QUIC_SERVER=ON `
             "-DZLINK_QUIC_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX" `
             "-DOPENSSL_ROOT_DIR=$env:QUIC_OPENSSL_PREFIX" -DOPENSSL_USE_STATIC_LIBS=TRUE
           cmake --build $build --parallel 4 --target stream_quic_bench

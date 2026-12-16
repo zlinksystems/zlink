@@ -10,8 +10,6 @@
 #include "transports/tcp/asio_tcp_listener.hpp"
 #ifdef ZLINK_WITH_QUIC_SERVER
 #include "transports/udp/quic_listener.hpp"
-#elif defined ZLINK_HAVE_UDP
-#include "transports/udp/asio_udp_listener.hpp"
 #endif
 #if defined ZLINK_HAVE_IPC
 #include "transports/ipc/asio_ipc_listener.hpp"
@@ -43,19 +41,14 @@ int zlink::socket_base_t::bind_transport_listener (const std::string &protocol_,
                                                    const std::string &address_,
                                                    io_thread_t *io_thread_)
 {
-#if defined ZLINK_HAVE_UDP || defined ZLINK_WITH_QUIC_SERVER
+#ifdef ZLINK_WITH_QUIC_SERVER
     if (protocol_ == protocol_name::udp) {
         if (options.stream_recv_mode == ZLINK_STREAM_RECV_MODE_RAW) {
             errno = ENOTSUP;
             return -1;
         }
-#ifdef ZLINK_WITH_QUIC_SERVER
-        using udp_listener_t = quic_listener_t;
-#else
-        using udp_listener_t = asio_udp_listener_t;
-#endif
-        udp_listener_t *listener =
-          new (std::nothrow) udp_listener_t (io_thread_, this, options);
+        quic_listener_t *listener =
+          new (std::nothrow) quic_listener_t (io_thread_, this, options);
         alloc_assert (listener);
         if (listener->set_local_address (address_.c_str ()) != 0) {
             const int error = errno;

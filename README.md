@@ -41,6 +41,9 @@ DEALER/ROUTER, and STREAM sockets over `tcp`, `ipc`, `inproc`, `tls`, `ws`, and
 `wss`, with routing IDs, socket monitoring, and backpressure. Start here when you
 want to compose sockets and transports directly.
 
+A Core build with `ZLINK_WITH_QUIC_SERVER=ON` also accepts STREAM connections on
+`udp://` using QUIC.
+
 **Framework** builds on top of a Binding and connects the messaging layer to an
 application host's lifecycle and dependency injection. In the same way that
 Spring MVC adds a web layer to Spring, ZLink Framework adds a real-time

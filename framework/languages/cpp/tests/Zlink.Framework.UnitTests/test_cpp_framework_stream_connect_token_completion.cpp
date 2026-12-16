@@ -26,7 +26,8 @@ void test_release (fixture_t &fixture, terminal_t terminal, std::string_view des
     auto admission_lease = terminal == terminal_t::rejected ? std::make_shared<int> (1) : nullptr;
     const std::weak_ptr<int> admission = admission_lease;
     session_t session;
-    session.handle = [&] (stream_t &active, const message_t &) -> task_t<void> {
+    session.handle = [&] (stream_t &active, const session_message_context_t &,
+                          const message_t &) -> task_t<void> {
         require (active.connect_tokens ().try_verify (token, client_id).has_value (),
                  "first session reserved token");
         if (terminal == terminal_t::bind_failure) {
@@ -54,7 +55,8 @@ void test_release (fixture_t &fixture, terminal_t terminal, std::string_view des
 
     session_t next;
     bool accepted = false;
-    next.handle = [&] (stream_t &active, const message_t &) -> task_t<void> {
+    next.handle = [&] (stream_t &active, const session_message_context_t &,
+                       const message_t &) -> task_t<void> {
         accepted = active.connect_tokens ().try_verify (token, client_id).has_value ();
         co_return;
     };
@@ -104,7 +106,8 @@ void completion ()
     auto stream = fixture.open ();
     auto retry = fixture.open ();
     session_t session;
-    session.handle = [&] (stream_t &active, const message_t &) -> task_t<void> {
+    session.handle = [&] (stream_t &active, const session_message_context_t &,
+                          const message_t &) -> task_t<void> {
         for (const auto reuse : {false, true}) {
             try {
                 auto bind =
@@ -126,7 +129,8 @@ void completion ()
     };
 
     fixture.dispatch (stream, session).result ().value ();
-    session.handle = [&] (stream_t &active, const message_t &) -> task_t<void> {
+    session.handle = [&] (stream_t &active, const session_message_context_t &,
+                          const message_t &) -> task_t<void> {
         require (!active.connect_tokens ().try_verify (token, client_id),
                  "reused token rejected after handler and bind success");
         co_return;

@@ -18,10 +18,6 @@ export interface StreamSocket extends Socket {
    * and admission stage for the routing id captured by this builder.
    */
   send(routingId: RoutingId): SendOperation;
-  /** Configure UDP token verification before binding a packet-mode STREAM socket. */
-  configureUdp(
-    key: Uint8Array, previousKey: Uint8Array | undefined, protocolId: bigint, publicAddress?: string
-  ): void;
   /**
    * Submit header bytes followed by payload bytes to Core's per-connection
    * unreliable queue. UDP adds the unreliable prefix. TCP, TLS, WS, WSS, and IPC

@@ -23,7 +23,6 @@ if [[ -e "$framework" ]]; then
   exit 1
 fi
 jobs=$(sysctl -n hw.logicalcpu)
-# Match the Unity UDP client's iOS minimum version (core/udp/unity/native/build_ios.sh:11).
 ios_minimum=13.0
 # Clang's first supported arm64 simulator target is iOS 14.0.
 arm_simulator_minimum=14.0

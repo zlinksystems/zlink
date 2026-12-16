@@ -175,6 +175,7 @@ try {
     switch ($Step) {
         OpenSSL {
             $flags = $env:QUIC_OPENSSL_WINDOWS_FLAGS -split ' '
+            if (!$env:QUIC_OPENSSL_WINDOWS_DIR) { throw 'Set OpenSSL inputs using --print-inputs' }
             $strawberry = Join-Path $env:SystemDrive 'Strawberry/perl/bin'
             if (Test-Path "$strawberry/perl.exe") { $env:Path = "$strawberry;$env:Path" }
             if ((& perl -e 'print $^O') -ne 'MSWin32') { throw 'OpenSSL needs native Windows Perl' }
@@ -187,9 +188,27 @@ try {
                 & $bash $builder --download $archive
                 tar.exe -xzf $archive --strip-components=1
                 $prefix = $WindowsOpenSSL.Replace('\', '/')
-                perl Configure @flags "--prefix=$prefix" "--openssldir=$prefix/ssl"
-                nmake.exe /nologo
-                nmake.exe /nologo install_sw
+                perl Configure @flags "--prefix=$prefix" "--openssldir=$env:QUIC_OPENSSL_WINDOWS_DIR"
+                $makefilePath = (Get-Item -LiteralPath 'Makefile').FullName
+                $makefile = Get-Content -LiteralPath $makefilePath -Raw
+                # LIB_CPPFLAGS embeds C string literals with doubled backslashes.
+                $makePrefix = [IO.Path]::GetFullPath($prefix).Replace('\', '\\')
+                $runtimePaths = @{
+                    MODULESDIR = @('ossl-modules', $env:QUIC_OPENSSL_WINDOWS_MODULES_DIR)
+                    ENGINESDIR = @('engines-3', $env:QUIC_OPENSSL_WINDOWS_ENGINES_DIR)
+                }
+                foreach ($name in $runtimePaths.Keys) {
+                    $directory, $runtimePath = $runtimePaths[$name]
+                    $definition = '-D"{0}=\"{1}\""'
+                    $original = $definition -f $name, "$makePrefix\\lib\\$directory"
+                    if (!$makefile.Contains($original)) {
+                        throw "OpenSSL Makefile does not contain the expected $name compiler definition"
+                    }
+                    $makefile = $makefile.Replace($original, ($definition -f $name, $runtimePath))
+                }
+                [IO.File]::WriteAllText($makefilePath, $makefile, [Text.Encoding]::ASCII)
+                nmake.exe /nologo "MODULESDIR=$env:QUIC_OPENSSL_WINDOWS_MODULES_DIR" "ENGINESDIR=$env:QUIC_OPENSSL_WINDOWS_ENGINES_DIR"
+                nmake.exe /nologo install_dev "MODULESDIR=$env:QUIC_OPENSSL_WINDOWS_MODULES_DIR" "ENGINESDIR=$env:QUIC_OPENSSL_WINDOWS_ENGINES_DIR"
             } finally {
                 Pop-Location
                 if ($source.Parent.FullName -eq (Get-Item -LiteralPath $env:RUNNER_TEMP).FullName) {

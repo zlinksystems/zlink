@@ -164,7 +164,7 @@ jobs:
           cmake --build core/build --parallel 2
 
       # 릴리스 archive와 같은 설정(LTO 켬)으로 libzlink-static만 빌드해 공개 표면 검사를 돈다.
-      # 위 빌드는 LTO를 꺼서 이 회귀(#6772 yojimbo 노출)를 잡지 못한다.
+      # 위 빌드는 LTO를 꺼서 LTO archive의 symbol 노출을 검사하지 못한다.
       - name: Verify static archive exports only the public C ABI
         run: |
           cmake -S core -B core/build-static-check \

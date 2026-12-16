@@ -17,6 +17,3 @@ cmake --install build-connect-token --config Release --prefix /path/to/prefix
 `BUILD_SHARED_LIBS=OFF`를 설정한다. macOS 공유 라이브러리는 정적 OpenSSL
 Crypto를 사용한다. 배포 빌드에서 시험 대상을 제외하려면
 `ZLINK_CONNECT_TOKEN_BUILD_TESTS=OFF`를 설정한다.
-
-레거시 UDP 트리의 `udp_issuer_layout` 시험은 netcode 원본과 토큰 구조체의
-크기 및 필드 오프셋을 대조한다.

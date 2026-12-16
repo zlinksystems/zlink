@@ -231,12 +231,7 @@ jobs:
             -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_C_FLAGS_DEBUG='-O0 -g0'
           cmake --build "$ZLINK_UDP_NATIVE_DIR/issuer" --parallel 2 --target zlink_udp_issuer zlink_udp_test_reader
-          cmake -S core/udp -B "$ZLINK_UDP_NATIVE_DIR/build" \
-            -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
-            -DZLINK_UDP_CRYPTO=openssl
-          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_server udp_auth_probe
           cp "$ZLINK_UDP_NATIVE_DIR/issuer/"{libzlink_udp_issuer.so,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
-          cp "$ZLINK_UDP_NATIVE_DIR/build/"{zlink_udp_server,udp_auth_probe} "$ZLINK_UDP_NATIVE_DIR/"
 
       - name: Install OpenSSL for the native UDP issuer (macOS)
         if: ${{ matrix.target.name == 'osx-arm64' }}
@@ -278,7 +273,7 @@ jobs:
 
       - name: Run native UDP issuer tests (Windows/macOS, Debug, net8.0)
         if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true&native-server!=true'
+        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true'
 
       - name: Run native UDP issuer tests (Debug, net8.0)
         if: ${{ matrix.target.name == 'linux-x64' }}

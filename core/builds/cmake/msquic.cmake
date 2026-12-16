@@ -96,6 +96,8 @@ function(zlink_add_msquic)
   endforeach()
   set(QUIC_BUILD_EMBEDDED ON)
   set(QUIC_BUILD_SHARED OFF)
+  # A defined empty value skips the vendor find_library even with libnuma installed.
+  set(NUMA "")
   add_subdirectory(third_party/msquic EXCLUDE_FROM_ALL)
   # Embedded msquic selects its OpenSSL interface before the external path
   # options. Point that interface at the archives used by the embedding link.
@@ -127,6 +129,11 @@ function(zlink_add_msquic)
   get_target_property(platform_libraries msquic::base_link INTERFACE_LINK_LIBRARIES)
   # Core already links the system thread library.
   list(REMOVE_ITEM platform_libraries Threads::Threads)
+  # An install export must resolve system libraries on the consumer's machine.
+  if(ATOMIC)
+    list(REMOVE_ITEM platform_libraries "${ATOMIC}")
+    list(APPEND platform_libraries atomic)
+  endif()
   set(ZLINK_MSQUIC_PLATFORM_LIBRARIES "${platform_libraries}" PARENT_SCOPE)
   set(ZLINK_MSQUIC_OBJECT "${msquic_object}" PARENT_SCOPE)
 endfunction()

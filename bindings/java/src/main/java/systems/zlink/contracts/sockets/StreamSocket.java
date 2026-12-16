@@ -20,8 +20,6 @@ public interface StreamSocket extends Socket {
     SendOperation send(RoutingId rid);
     boolean recv(Received result, RecvFlags flags);
     boolean recvPacket(StreamPacket result, RecvFlags flags);
-    /** Sets the PACKET-mode UDP options before binding. */
-    void configureUdp(byte[] key, byte[] previousKey, long protocolId, String publicAddress);
 
     /**
      * Submits an unreliable message on a logical channel into Core's per-connection

@@ -41,7 +41,6 @@ mkdir -p -- "$1" "$2"
 build=$(realpath "$1")
 package=$(realpath "$2")
 
-# Match the Unity UDP client's Android API floor (core/udp/unity/native/build_android.sh:12).
 api=26
 export ANDROID_NDK_ROOT="$ndk"
 openssl_builder="$source_dir/build-openssl-linux.sh"
@@ -54,9 +53,11 @@ for abi in arm64-v8a x86_64; do
   abi_build="$build/$abi"
   export QUIC_OPENSSL_PREFIX="$build/openssl-$abi-$api-$QUIC_OPENSSL_VERSION-$QUIC_OPENSSL_SHA256"
   start=$SECONDS
-  if [[ ! -f "$QUIC_OPENSSL_PREFIX/.complete" ]]; then
+  openssldir="$QUIC_OPENSSL_PREFIX/ssl"
+  if [[ ! -f "$QUIC_OPENSSL_PREFIX/.complete" ]] ||
+     [[ $(< "$QUIC_OPENSSL_PREFIX/.complete") != "$openssldir" ]]; then
     bash "$openssl_builder" "$ssl_target" "$api"
-    touch "$QUIC_OPENSSL_PREFIX/.complete"
+    printf '%s\n' "$openssldir" > "$QUIC_OPENSSL_PREFIX/.complete"
   fi
   echo "$abi OpenSSL: $((SECONDS - start)) s"
 

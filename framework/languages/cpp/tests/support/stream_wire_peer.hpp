@@ -34,6 +34,20 @@ struct wire_frame_t
     std::string payload;
 };
 
+template <typename ReadExact>
+wire_frame_t read_byte_stream_frame (const detail::stream_runtime_t &runtime, ReadExact read_exact)
+{
+    const auto prefix = read_exact (detail::stream_runtime_t::frame_prefix_size);
+    const auto header_size = detail::stream_runtime_t::frame_header_length (prefix);
+    std::size_t payload_size = 0;
+    for (const auto byte : std::span (prefix).subspan (2))
+        payload_size = (payload_size << 8) | byte;
+    require (payload_size <= 64 * 1024, "oversized test response");
+    auto header = runtime.decode_header (read_exact (header_size)).value ();
+    auto payload = read_exact (payload_size);
+    return {std::move (header), {payload.begin (), payload.end ()}};
+}
+
 enum class wire_read_deadline_t
 {
     response,
@@ -86,15 +100,7 @@ class wire_peer_t
             auto header = runtime.decode_header ({response.begin () + 6, header_end}).value ();
             return {std::move (header), {header_end, response.end ()}};
         }
-        const auto prefix = read_exact (6);
-        const auto header_size = parse_header_size (prefix);
-        std::size_t payload_size = 0;
-        for (std::size_t index = 2; index != prefix.size (); ++index)
-            payload_size = (payload_size << 8) | prefix[index];
-        require (payload_size <= 64 * 1024, "oversized test response");
-        auto header = runtime.decode_header (read_exact (header_size)).value ();
-        auto payload = read_exact (payload_size);
-        return {std::move (header), {payload.begin (), payload.end ()}};
+        return read_byte_stream_frame (runtime, [this] (auto size) { return read_exact (size); });
     }
 
     void close () noexcept

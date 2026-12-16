@@ -1,13 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "stream_connect_token_fixture.hpp"
 
-#include "loopback_tcp_endpoint.hpp"
 #include "metric_test_reader.hpp"
 #include "runtime_failure_fixture.hpp"
-#include "runtime/diagnostics/listener_status_registry.hpp"
-#include "runtime/streams/stream_host_service.hpp"
 #include <zlink/framework.hpp>
-#include <zlink/stream_connector.hpp>
 
 #include <future>
 #include <iostream>
@@ -17,103 +13,6 @@ namespace zlink::framework::test::stream_connect_tokens
 {
 namespace
 {
-
-namespace connector = zlink::stream_connector;
-constexpr char websocket_node_name[] = "connect-token-websocket";
-constexpr char websocket_session_name[] = "token-session-websocket";
-
-class host_fixture_t
-{
-  public:
-    // With websocket_peer, a second node binds WSS alongside the first
-    // node with the same verification settings.
-    explicit host_fixture_t (connect_token_verification_options_t verification,
-                             bool authentication_name = true,
-                             bool tls = false,
-                             std::string bind_endpoint = {},
-                             std::string fallback_endpoint = {},
-                             bool websocket_peer = false) :
-        runtime (make_runtime (std::move (verification),
-                               authentication_name,
-                               tls,
-                               std::move (bind_endpoint),
-                               std::move (fallback_endpoint),
-                               websocket_peer)),
-        host (std::make_shared<runtime::runtime_failure_collector_t> (),
-              runtime,
-              runtime.snapshots (),
-              {{"token-session",
-                [this] (service_provider_t &) -> packet_stream_session_t & { return session; }},
-               {websocket_session_name,
-                [this] (service_provider_t &) -> packet_stream_session_t & {
-                    return websocket_session;
-                }}},
-              1s,
-              nullptr,
-              {},
-              listeners)
-    {
-        _services.add_singleton<detail::actor_gateway_runtime_t> ();
-        _services.add_factory<session_actor_manager_t> (
-          [] (service_provider_t &provider) {
-              return std::make_unique<session_actor_manager_t> (
-                provider.get_required<detail::actor_gateway_runtime_t> ().manager ());
-          },
-          service_lifetime_t::scoped);
-        _provider = _services.build_provider ();
-        _provider.get_required<detail::actor_gateway_runtime_t> ().bind_serializers (_serializers);
-    }
-
-    void start () { host.start (_provider).result ().value (); }
-
-  private:
-    detail::stream_runtime_t make_runtime (connect_token_verification_options_t verification,
-                                           bool authentication_name,
-                                           bool tls,
-                                           std::string bind_endpoint,
-                                           std::string fallback_endpoint,
-                                           bool websocket_peer)
-    {
-        auto builder = runtime_failure_builder ();
-        handler_registry_t handlers;
-        zlink_framework_options_t framework (_services, handlers, _serializers, builder);
-        if (websocket_peer)
-            framework.add_stream_node (websocket_node_name)
-              .bind ("wss://127.0.0.1:0")
-              .set_tls_server (ZLINK_FRAMEWORK_STREAM_TEST_CERT, ZLINK_FRAMEWORK_STREAM_TEST_KEY,
-                               false)
-              .set_connect_token_verification (verification)
-              .set_authentication_packet_name (auth_packet)
-              .register_session (websocket_session_name);
-        auto node = framework.add_stream_node (node_name);
-        if (bind_endpoint.empty ())
-            bind_endpoint = tls ? "tls://127.0.0.1:0" : "ws://127.0.0.1:0";
-        node.bind (std::move (bind_endpoint))
-          .set_fallback_endpoint (std::move (fallback_endpoint))
-          .set_connect_token_verification (std::move (verification))
-          .register_session ("token-session");
-        if (authentication_name)
-            node.set_authentication_packet_name (auth_packet);
-        if (tls)
-            node.set_tls_server (ZLINK_FRAMEWORK_STREAM_TEST_CERT, ZLINK_FRAMEWORK_STREAM_TEST_KEY,
-                                 false);
-        framework.apply ();
-        detail::bind_stream_serializers (builder, _serializers);
-        return detail::stream_runtime_t::from (builder);
-    }
-
-    service_collection_t _services;
-    service_provider_t _provider;
-    serializer_registry_t _serializers;
-
-  public:
-    session_t session;
-    session_t websocket_session;
-    detail::stream_runtime_t runtime;
-    std::shared_ptr<runtime::listener_status_registry_t> listeners =
-      std::make_shared<runtime::listener_status_registry_t> ();
-    runtime::stream_host_service_t host;
-};
 
 void reject (connect_token_verification_options_t verification,
              std::string_view description,
@@ -130,46 +29,8 @@ void reject (connect_token_verification_options_t verification,
     require (false, description);
 }
 
-connector::connector_t connect (std::string endpoint, bool secure, const char *ca = nullptr)
-{
-    connector::connector_options_t client_options;
-    client_options.endpoint = std::move (endpoint);
-    if (ca) {
-        client_options.ca_certificate_path = ca;
-        client_options.server_name = "localhost";
-        client_options.heartbeat.enabled = false;
-    }
-    client_options.reconnect.enabled = false;
-    client_options.skip_server_certificate_validation = secure;
-    auto client = connector::connector_factory_t::create (client_options);
-    const auto result = client.connect ();
-    if (!result)
-        throw std::runtime_error ("Connect to " + client_options.endpoint + ": "
-                                  + result.error ()->message);
-    return client;
-}
-
-connector::connector_t connect (host_fixture_t &fixture, const char *node, bool secure)
-{
-    return connect (tests::listener_endpoint (*fixture.listeners, listener_kind_t::stream, node),
-                    secure);
-}
-
-auto request_json (connector::connector_t &client, const char *name, std::string_view json)
-{
-    connector::packet_t packet;
-    packet.name = name;
-    packet.codec = connector::codec_t::json;
-    packet.payload.assign (json.begin (), json.end ());
-    return client.request (std::move (packet)).timeout (3s).submit<std::string> ();
-}
-
-auto authenticate (connector::connector_t &client, const char *name, const token_t &token)
-{
-    return request_json (client, name, nlohmann::json (token).dump ());
-}
-
-task_t<void> verify_token (stream_t &active, const message_t &message)
+task_t<void>
+verify_token (stream_t &active, const session_message_context_t &, const message_t &message)
 {
     const auto token = message.decode<std::vector<std::uint8_t>> ();
     if (!active.connect_tokens ().try_verify (token, client_id))
@@ -177,12 +38,6 @@ task_t<void> verify_token (stream_t &active, const message_t &message)
                                      "Authentication failed.");
     co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
 }
-
-struct dispatch_executor_t
-{
-    dispatch_executor_t () { detail::configure_stream_dispatch_executor (); }
-    ~dispatch_executor_t () { detail::shutdown_stream_dispatch_executor (); }
-};
 
 } // namespace
 
@@ -217,7 +72,8 @@ void shared_record ()
     task_completion_source_t<void> reserved;
     task_completion_source_t<void> release;
     host_fixture_t fixture (options (), true, true, {}, {}, true);
-    fixture.session.handle = [&] (stream_t &active, const message_t &message) -> task_t<void> {
+    fixture.session.handle = [&] (stream_t &active, const session_message_context_t &,
+                                  const message_t &message) -> task_t<void> {
         const auto presented = message.decode<std::vector<std::uint8_t>> ();
         if (!active.connect_tokens ().try_verify (presented, client_id))
             throw framework_exception_t (framework_error_kind_t::invalid_operation,
@@ -260,17 +116,13 @@ void shared_record_committed (bool quic)
                             quic ? "tls://127.0.0.1:0" : "", true);
     fixture.host.bind_monitoring (runtime_failure_monitoring ());
     const auto login = [] (const char *actor_id) {
-        return [actor_id] (stream_t &active, const message_t &message) -> task_t<void> {
+        return [actor_id] (stream_t &active, const session_message_context_t &,
+                           const message_t &message) -> task_t<void> {
             const auto token = message.decode<std::vector<std::uint8_t>> ();
-            if (!token.empty ()) {
-                if (!active.connect_tokens ().try_verify (token, client_id))
-                    throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                                 "Authentication failed.");
-                const auto actor = detail::actor_ref_access_t::make (
-                  node_rid_t::from_string ("token-actor-owner"), "PlayerActor", actor_id, 1);
-                co_await active.actors ().bind (actor).async ();
-            }
-            co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
+            if (!token.empty ())
+                co_await authenticate_and_bind (active, token, actor_id);
+            else
+                co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
         };
     };
     fixture.session.handle = login ("tls-player");
@@ -278,8 +130,7 @@ void shared_record_committed (bool quic)
     fixture.start ();
 
     const auto token = issue ();
-    const auto endpoint =
-      tests::listener_endpoint (*fixture.listeners, listener_kind_t::stream, node_name);
+    const auto endpoint = fixture.endpoint ();
     if (quic)
         require (endpoint.starts_with ("udp://"), "Framework started the UDP listener");
     auto first = connect (endpoint, !quic, quic ? ZLINK_FRAMEWORK_STREAM_TEST_CERT : nullptr);
@@ -303,8 +154,7 @@ void shared_record_committed (bool quic)
         client.close ();
     };
     if (quic)
-        reject_replay (connect (
-          runtime::stream_host_service_test_access_t::fallback_endpoint (fixture.host), true));
+        reject_replay (connect (fixture.fallback_endpoint (), true));
     reject_replay (connect (fixture, websocket_node_name, true));
 
     std::map<std::string, int> counts;

@@ -53,10 +53,6 @@ export interface SocketNativeBinding {
   ) => NativeHandle;
   socketReadableWatchStop: (watch: NativeHandle) => void;
   socketReply: (socket: NativeHandle, sourceRid: Buffer, replyToken: bigint, parts: unknown) => void;
-  socketStreamConfigureUdp: (
-    socket: NativeHandle, key: Buffer, previousKey: Buffer | undefined,
-    protocolId: bigint, publicAddress?: string
-  ) => void;
   socketStreamSendUnreliable: (
     socket: NativeHandle, routingId: Buffer, channel: number,
     bindingGeneration: number, headerLength: number, body: Buffer

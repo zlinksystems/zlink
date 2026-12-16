@@ -86,15 +86,6 @@ export class StreamSocket extends SocketBase {
     }
   }
 
-  configureUdp(
-    key: Uint8Array, previousKey: Uint8Array | undefined, protocolId: bigint, publicAddress?: string
-  ): void {
-    const view = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    configCall('STREAM UDP configuration failed', () =>
-      native.socketStreamConfigureUdp(getNativeHandle(this), view(key),
-        previousKey === undefined ? undefined : view(previousKey), protocolId, publicAddress));
-  }
-
   /** Returns false when Core reports NotSupported for an unreliable submission. */
   sendUnreliable(
     routingId: RoutingId, channel: number, bindingGeneration: number,
