@@ -86,12 +86,59 @@ class completion_entry_t
     std::atomic<result_t> _result{pending};
 };
 
+template <typename KeyUint> struct slot_key_codec_t
+{
+    static constexpr unsigned seg_bits = sizeof (KeyUint) >= 8 ? 5 : 4;
+    static constexpr unsigned first_segment_bits = 6;
+    static constexpr uint32_t first_segment = uint32_t{1} << first_segment_bits;
+    static constexpr unsigned segment_count = sizeof (KeyUint) >= 8 ? 19 : 10;
+
+    static constexpr uint32_t slot_limit (unsigned segments_) noexcept
+    {
+        return (first_segment << segments_) - first_segment;
+    }
+
+    static constexpr unsigned gen_shift (unsigned seg_) noexcept
+    {
+        return seg_bits + first_segment_bits + seg_;
+    }
+
+    static constexpr KeyUint gen_mask (unsigned seg_) noexcept
+    {
+        return ~KeyUint{} >> gen_shift (seg_);
+    }
+
+    static constexpr KeyUint next_generation (KeyUint current_, unsigned seg_) noexcept
+    {
+        const KeyUint next = (current_ + 1) & gen_mask (seg_);
+        return next ? next : 1;
+    }
+
+    static constexpr KeyUint encode (KeyUint gen_, unsigned seg_, uint32_t offset_) noexcept
+    {
+        return (gen_ << gen_shift (seg_)) | (KeyUint{offset_} << seg_bits) | KeyUint{seg_};
+    }
+
+    static constexpr bool
+    decode (KeyUint key_, unsigned segment_limit_, unsigned &seg_, uint32_t &offset_) noexcept
+    {
+        seg_ = static_cast<unsigned> (key_ & ((KeyUint{1} << seg_bits) - 1));
+        if (seg_ >= segment_limit_ || !(key_ >> gen_shift (seg_)))
+            return false;
+        offset_ = static_cast<uint32_t> ((key_ >> seg_bits) & ((first_segment << seg_) - 1));
+        return true;
+    }
+};
+
 class completion_owner_t
 {
     struct slot_t;
+    struct segment_t;
+    using key_codec_t = slot_key_codec_t<uintptr_t>;
 
   public:
-    explicit completion_owner_t (std::shared_ptr<socket_handle_t> socket_);
+    explicit completion_owner_t (std::shared_ptr<socket_handle_t> socket_,
+                                 unsigned max_segments_ = key_codec_t::segment_count);
     ~completion_owner_t ();
 
     // A provisional slot precedes native submission, including immediate SEND.
@@ -121,22 +168,12 @@ class completion_owner_t
     const std::shared_ptr<socket_handle_t> &socket_handle () const noexcept { return _socket; }
 
   private:
-    // A context is the slot index in the low bits and that slot's reuse
-    // generation above them, so a completion reaches its slot without a
-    // search. A context from an earlier use of the slot does not match until
-    // the generation wraps (2^40 uses on 64-bit), and capture still compares
-    // the completion id.
-    static constexpr unsigned index_bits = sizeof (uintptr_t) >= 8 ? 24 : 20;
-    static constexpr uintptr_t generation_mask =
-      (~uintptr_t{} >> index_bits); // generation bits, shifted down
-    static constexpr uint32_t slot_limit = uint32_t{1} << index_bits;
-    // Segment s holds first_segment << s slots and is never moved or freed
-    // before the owner, so a slot address stays valid for every reader.
-    static constexpr uint32_t first_segment = 64;
-    static constexpr unsigned segment_count = index_bits - 5;
-
     slot_t *reserve ();
-    slot_t *slot_at (uint32_t index_) const noexcept;
+    slot_t *try_claim_in_segment (segment_t &seg_) noexcept;
+    slot_t *try_claim_leaf_scan (segment_t &seg_) noexcept;
+    void mark_free (segment_t &seg_, uint32_t offset_) noexcept;
+    void propagate_up (segment_t &seg_, unsigned from_level_, uint32_t child_word_) noexcept;
+    void clear_summary_if_empty (segment_t &seg_, unsigned level_, uint32_t child_word_) noexcept;
     void release (slot_t *slot_) noexcept;
     void retire (slot_t *slot_) noexcept;
     template <typename Visit> void for_each_live (Visit visit_) noexcept;
@@ -144,10 +181,15 @@ class completion_owner_t
     void release_consumer () noexcept;
 
     const std::shared_ptr<socket_handle_t> _socket;
-    std::array<std::atomic<slot_t *>, segment_count> _segments{};
-    std::atomic<uint32_t> _allocated{};
-    // Free slot stack: (change count << 32) | (index + 1); index + 1 == 0 is empty.
-    std::atomic<uint64_t> _free{};
+    const unsigned _segment_count;
+    const uint32_t _slot_limit;
+    // Segment s holds first_segment << s slots and a hierarchical free bitmap.
+    // Segments are never moved or freed before the owner.
+    std::array<std::atomic<segment_t *>, key_codec_t::segment_count> _segments{};
+    // Bit s is set while segment s may contain a free slot.
+    std::atomic<uint32_t> _free_segments{};
+    // Live + in-flight slot reservations; authoritative capacity gate.
+    std::atomic<uint32_t> _in_use{};
     std::atomic<int> _shutdown{};
     std::atomic<const void *> _public_owner{};
     std::atomic<bool> _draining{};

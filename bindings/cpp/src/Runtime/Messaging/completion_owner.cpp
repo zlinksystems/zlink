@@ -307,16 +307,12 @@ std::vector<message_t> completion_entry_t::take_request ()
 
 // A slot never leaves its segment. A published slot has one registry
 // reference and one reference for each reader. Removing the registry reference
-// prevents new readers. The last reader returns the slot to the free stack.
+// prevents new readers. The last reader returns the slot's free bit to its
+// segment bitmap.
 struct completion_owner_t::slot_t
 {
     static constexpr unsigned live = 1u << 31;
     std::atomic<unsigned> refs{};
-    std::atomic<uint32_t> next_free{};
-    uint32_t index = 0;
-    uintptr_t generation = 0;
-    void *key = nullptr;
-    std::shared_ptr<completion_entry_t> entry;
     enum phase_t
     {
         submitting,
@@ -324,6 +320,11 @@ struct completion_owner_t::slot_t
         published
     };
     std::atomic<phase_t> _phase{submitting};
+    uint32_t offset = 0;
+    uint8_t segment = 0;
+    uintptr_t generation = 0;
+    void *key = nullptr;
+    std::shared_ptr<completion_entry_t> entry;
 
     bool pin () noexcept
     {
@@ -352,18 +353,65 @@ struct completion_owner_t::slot_t
     }
 };
 
-namespace
+struct completion_owner_t::segment_t
 {
-// Segment s starts at index (first << s) - first, so index + first has its
-// highest bit at position log2(first) + s.
-template <uint32_t First> unsigned segment_of (uint64_t position_) noexcept
-{
-    return static_cast<unsigned> (std::bit_width (position_) - std::bit_width (uint64_t{First}));
-}
-} // namespace
+    static constexpr unsigned max_levels = 4;
 
-completion_owner_t::completion_owner_t (std::shared_ptr<socket_handle_t> socket_) :
-    _socket (std::move (socket_))
+    explicit segment_t (unsigned index_) :
+        index (index_), slots (std::make_unique<slot_t[]> (key_codec_t::first_segment << index_))
+    {
+        const uint32_t size = key_codec_t::first_segment << index_;
+        for (uint32_t i = 0; i < size; ++i) {
+            slots[i].segment = static_cast<uint8_t> (index_);
+            slots[i].offset = i;
+        }
+        std::array<uint32_t, max_levels> counts{};
+        uint32_t words = uint32_t{1} << index_;
+        uint32_t total = 0;
+        depth = 0;
+        while (true) {
+            counts[depth] = words;
+            total += words;
+            ++depth;
+            if (words == 1)
+                break;
+            words = (words + 63) >> 6;
+        }
+        bitmap = std::make_unique<std::atomic<uint64_t>[]> (total);
+        uint32_t cursor = 0;
+        for (unsigned lv = 0; lv < depth; ++lv) {
+            levels[lv] = bitmap.get () + cursor;
+            const uint32_t count = counts[lv];
+            if (lv == 0) {
+                for (uint32_t w = 0; w < count; ++w)
+                    levels[lv][w].store (~uint64_t{0}, std::memory_order_relaxed);
+            } else {
+                const uint32_t children = counts[lv - 1];
+                for (uint32_t w = 0; w < count; ++w) {
+                    const uint32_t rem = children - (w << 6);
+                    const uint64_t mask = rem >= 64 ? ~uint64_t{0} : (uint64_t{1} << rem) - 1;
+                    levels[lv][w].store (mask, std::memory_order_relaxed);
+                }
+            }
+            cursor += count;
+        }
+    }
+
+    unsigned index = 0;
+    unsigned depth = 0;
+    std::unique_ptr<slot_t[]> slots;
+    std::unique_ptr<std::atomic<uint64_t>[]> bitmap;
+    std::array<std::atomic<uint64_t> *, max_levels> levels{};
+};
+
+completion_owner_t::completion_owner_t (std::shared_ptr<socket_handle_t> socket_,
+                                        unsigned max_segments_) :
+    _socket (std::move (socket_)),
+    _segment_count (max_segments_ == 0
+                      ? 1
+                      : (max_segments_ < key_codec_t::segment_count ? max_segments_
+                                                                    : key_codec_t::segment_count)),
+    _slot_limit (key_codec_t::slot_limit (_segment_count))
 {
 }
 
@@ -371,29 +419,112 @@ completion_owner_t::~completion_owner_t ()
 {
     shutdown ();
     for (auto &segment : _segments)
-        delete[] segment.load ();
+        delete segment.load ();
 }
 
-completion_owner_t::slot_t *completion_owner_t::slot_at (uint32_t index_) const noexcept
+void completion_owner_t::propagate_up (segment_t &seg_,
+                                       unsigned from_level_,
+                                       uint32_t child_word_) noexcept
 {
-    const uint64_t position = uint64_t{index_} + first_segment;
-    const unsigned segment = segment_of<first_segment> (position);
-    if (segment >= segment_count)
-        return nullptr;
-    auto *base = _segments[segment].load ();
-    return base ? base + (position - (uint64_t{first_segment} << segment)) : nullptr;
+    uint32_t idx = child_word_;
+    for (unsigned lv = from_level_; lv < seg_.depth; ++lv) {
+        const uint32_t word = idx >> 6;
+        const uint64_t bit = uint64_t{1} << (idx & 63);
+        if (!(seg_.levels[lv][word].load (std::memory_order_seq_cst) & bit))
+            seg_.levels[lv][word].fetch_or (bit, std::memory_order_seq_cst);
+        idx = word;
+    }
+    const uint32_t seg_bit = uint32_t{1} << seg_.index;
+    if (!(_free_segments.load (std::memory_order_seq_cst) & seg_bit))
+        _free_segments.fetch_or (seg_bit, std::memory_order_seq_cst);
+}
+
+void completion_owner_t::clear_summary_if_empty (segment_t &seg_,
+                                                 unsigned level_,
+                                                 uint32_t child_word_) noexcept
+{
+    if (level_ < seg_.depth) {
+        const uint32_t word = child_word_ >> 6;
+        const uint64_t bit = uint64_t{1} << (child_word_ & 63);
+        const uint64_t prev = seg_.levels[level_][word].fetch_and (~bit, std::memory_order_seq_cst);
+        if (seg_.levels[level_ - 1][child_word_].load (std::memory_order_seq_cst) != 0) {
+            propagate_up (seg_, level_, child_word_);
+            return;
+        }
+        if ((prev & ~bit) == 0)
+            clear_summary_if_empty (seg_, level_ + 1, word);
+    } else {
+        const uint32_t seg_bit = uint32_t{1} << seg_.index;
+        _free_segments.fetch_and (~seg_bit, std::memory_order_seq_cst);
+        if (seg_.levels[seg_.depth - 1][0].load (std::memory_order_seq_cst) != 0) {
+            if (!(_free_segments.load (std::memory_order_seq_cst) & seg_bit))
+                _free_segments.fetch_or (seg_bit, std::memory_order_seq_cst);
+        }
+    }
+}
+
+void completion_owner_t::mark_free (segment_t &seg_, uint32_t offset_) noexcept
+{
+    const uint32_t leaf_word = offset_ >> 6;
+    const uint64_t leaf_bit = uint64_t{1} << (offset_ & 63);
+    seg_.levels[0][leaf_word].fetch_or (leaf_bit, std::memory_order_seq_cst);
+    propagate_up (seg_, 1, leaf_word);
+}
+
+completion_owner_t::slot_t *completion_owner_t::try_claim_in_segment (segment_t &seg_) noexcept
+{
+    uint32_t word = 0;
+    for (unsigned lv = seg_.depth - 1; lv > 0; --lv) {
+        const uint64_t mask = seg_.levels[lv][word].load (std::memory_order_acquire);
+        if (!mask) {
+            clear_summary_if_empty (seg_, lv + 1, word);
+            return nullptr;
+        }
+        word = (word << 6) | static_cast<uint32_t> (std::countr_zero (mask));
+    }
+    auto &leaf = seg_.levels[0][word];
+    uint64_t mask = leaf.load (std::memory_order_acquire);
+    while (mask) {
+        const unsigned bit = static_cast<unsigned> (std::countr_zero (mask));
+        const uint64_t next = mask & ~(uint64_t{1} << bit);
+        if (leaf.compare_exchange_weak (mask, next, std::memory_order_acq_rel,
+                                        std::memory_order_acquire)) {
+            if (!next)
+                clear_summary_if_empty (seg_, 1, word);
+            return &seg_.slots[(word << 6) | bit];
+        }
+    }
+    clear_summary_if_empty (seg_, 1, word);
+    return nullptr;
+}
+
+completion_owner_t::slot_t *completion_owner_t::try_claim_leaf_scan (segment_t &seg_) noexcept
+{
+    const uint32_t words = uint32_t{1} << seg_.index;
+    for (uint32_t w = 0; w < words; ++w) {
+        auto &leaf = seg_.levels[0][w];
+        uint64_t mask = leaf.load (std::memory_order_acquire);
+        while (mask) {
+            const unsigned bit = static_cast<unsigned> (std::countr_zero (mask));
+            const uint64_t next = mask & ~(uint64_t{1} << bit);
+            if (leaf.compare_exchange_weak (mask, next, std::memory_order_acq_rel,
+                                            std::memory_order_acquire)) {
+                if (!next)
+                    clear_summary_if_empty (seg_, 1, w);
+                return &seg_.slots[(w << 6) | bit];
+            }
+        }
+    }
+    return nullptr;
 }
 
 void completion_owner_t::release (slot_t *slot_) noexcept
 {
     if (!slot_->unpin ())
         return;
-    auto head = _free.load ();
-    uint64_t top = 0;
-    do {
-        slot_->next_free.store (static_cast<uint32_t> (head), std::memory_order_relaxed);
-        top = (((head >> 32) + 1) << 32) | (uint64_t{slot_->index} + 1);
-    } while (!_free.compare_exchange_weak (head, top));
+    auto *seg = _segments[slot_->segment].load (std::memory_order_acquire);
+    mark_free (*seg, slot_->offset);
+    _in_use.fetch_sub (1, std::memory_order_release);
 }
 
 void completion_owner_t::retire (slot_t *slot_) noexcept
@@ -405,40 +536,58 @@ void completion_owner_t::retire (slot_t *slot_) noexcept
 completion_owner_t::slot_t *completion_owner_t::reserve ()
 {
     require_submit_open (!_shutdown.load ());
+    auto used = _in_use.load (std::memory_order_acquire);
+    do {
+        if (used >= _slot_limit)
+            throw submit_error_t (submit_result_t::out_of_memory, ENOMEM);
+    } while (!_in_use.compare_exchange_weak (used, used + 1, std::memory_order_acq_rel,
+                                             std::memory_order_acquire));
+
     slot_t *slot = nullptr;
-    auto head = _free.load ();
-    while (static_cast<uint32_t> (head)) {
-        auto *top = slot_at (static_cast<uint32_t> (head) - 1);
-        const uint64_t rest =
-          (((head >> 32) + 1) << 32) | top->next_free.load (std::memory_order_relaxed);
-        if (_free.compare_exchange_weak (head, rest)) {
-            slot = top;
-            break;
+    try {
+        while (!slot) {
+            uint32_t free_mask = _free_segments.load (std::memory_order_acquire);
+            while (free_mask) {
+                const unsigned seg_idx = static_cast<unsigned> (std::countr_zero (free_mask));
+                auto *seg = _segments[seg_idx].load (std::memory_order_acquire);
+                if (seg) {
+                    slot = try_claim_in_segment (*seg);
+                    if (slot)
+                        break;
+                }
+                free_mask &= ~(uint32_t{1} << seg_idx);
+            }
+            if (slot)
+                break;
+
+            for (unsigned seg_idx = 0; seg_idx < _segment_count && !slot; ++seg_idx) {
+                auto *seg = _segments[seg_idx].load (std::memory_order_acquire);
+                if (seg)
+                    slot = try_claim_leaf_scan (*seg);
+            }
+            if (slot)
+                break;
+
+            for (unsigned seg_idx = 0; seg_idx < _segment_count; ++seg_idx) {
+                if (_segments[seg_idx].load (std::memory_order_acquire))
+                    continue;
+                auto fresh = std::make_unique<segment_t> (seg_idx);
+                segment_t *expected = nullptr;
+                if (_segments[seg_idx].compare_exchange_strong (expected, fresh.get ()))
+                    fresh.release ();
+                _free_segments.fetch_or (uint32_t{1} << seg_idx, std::memory_order_seq_cst);
+                break;
+            }
         }
     }
-    if (!slot) {
-        auto index = _allocated.load ();
-        do {
-            if (index >= slot_limit)
-                throw submit_error_t (submit_result_t::out_of_memory, ENOMEM);
-        } while (!_allocated.compare_exchange_weak (index, index + 1));
-        const uint64_t position = uint64_t{index} + first_segment;
-        auto &segment = _segments[segment_of<first_segment> (position)];
-        if (!segment.load ()) {
-            const uint64_t size = uint64_t{first_segment} << segment_of<first_segment> (position);
-            auto *fresh = new slot_t[static_cast<size_t> (size)];
-            for (uint64_t i = 0; i < size; ++i)
-                fresh[i].index = static_cast<uint32_t> (size - first_segment + i);
-            slot_t *expected = nullptr;
-            if (!segment.compare_exchange_strong (expected, fresh))
-                delete[] fresh;
-        }
-        slot = slot_at (index);
+    catch (...) {
+        _in_use.fetch_sub (1, std::memory_order_release);
+        throw;
     }
-    slot->generation = (slot->generation + 1) & generation_mask;
-    if (!slot->generation)
-        slot->generation = 1;
-    slot->key = reinterpret_cast<void *> ((slot->generation << index_bits) | slot->index);
+
+    slot->generation = key_codec_t::next_generation (slot->generation, slot->segment);
+    slot->key = reinterpret_cast<void *> (
+      key_codec_t::encode (slot->generation, slot->segment, slot->offset));
     slot->_phase.store (slot_t::submitting);
     // One sentinel protects final cleanup, plus registry and publisher.
     slot->refs.store (slot_t::live | 3);
@@ -483,10 +632,16 @@ void completion_owner_t::registration_t::publish (
 
 std::shared_ptr<completion_entry_t> completion_owner_t::find (void *context_, bool retire_) noexcept
 {
-    const auto key = reinterpret_cast<uintptr_t> (context_);
-    auto *slot =
-      key >> index_bits ? slot_at (static_cast<uint32_t> (key & (slot_limit - 1))) : nullptr;
-    if (!slot || !slot->pin ())
+    unsigned seg_idx = 0;
+    uint32_t offset = 0;
+    if (!key_codec_t::decode (reinterpret_cast<uintptr_t> (context_), _segment_count, seg_idx,
+                              offset))
+        return {};
+    auto *seg = _segments[seg_idx].load (std::memory_order_acquire);
+    if (!seg)
+        return {};
+    auto *slot = &seg->slots[offset];
+    if (!slot->pin ())
         return {};
     std::shared_ptr<completion_entry_t> entry;
     if (slot->key == context_) {
@@ -501,13 +656,18 @@ std::shared_ptr<completion_entry_t> completion_owner_t::find (void *context_, bo
 
 template <typename Visit> void completion_owner_t::for_each_live (Visit visit_) noexcept
 {
-    const auto allocated = _allocated.load ();
-    for (uint32_t index = 0; index < allocated; ++index) {
-        auto *slot = slot_at (index);
-        if (!slot || !slot->pin ())
+    for (unsigned seg_idx = 0; seg_idx < _segment_count; ++seg_idx) {
+        auto *seg = _segments[seg_idx].load ();
+        if (!seg)
             continue;
-        visit_ (slot);
-        release (slot);
+        const uint32_t size = key_codec_t::first_segment << seg_idx;
+        for (uint32_t i = 0; i < size; ++i) {
+            auto *slot = &seg->slots[i];
+            if (!slot->pin ())
+                continue;
+            visit_ (slot);
+            release (slot);
+        }
     }
 }
 
