@@ -2,6 +2,9 @@
 #ifndef ZLINK_CPP_RUNTIME_MESSAGING_COMPLETION_OWNER_HPP_INCLUDED
 #define ZLINK_CPP_RUNTIME_MESSAGING_COMPLETION_OWNER_HPP_INCLUDED
 
+static_assert (sizeof (void *) == 8,
+               "zlink C++ binding requires a 64-bit platform (doc/building/platforms.ko.md)");
+
 #include "async_operation_state.hpp"
 
 #include <zlink/Contracts/Messaging/message.hpp>
@@ -11,6 +14,7 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -86,59 +90,72 @@ class completion_entry_t
     std::atomic<result_t> _result{pending};
 };
 
-template <typename KeyUint> struct slot_key_codec_t
+static_assert (sizeof (uintptr_t) == 8,
+               "zlink C++ binding requires a 64-bit platform (doc/building/platforms.ko.md)");
+static_assert (std::atomic<uint64_t>::is_always_lock_free,
+               "64-bit lock-free atomics are required for the completion slot table");
+
+#ifdef ZLINK_CPP_COMPLETION_TEST_HOOKS
+namespace completion_test_hooks
 {
-    static constexpr unsigned seg_bits = sizeof (KeyUint) >= 8 ? 5 : 4;
-    static constexpr unsigned first_segment_bits = 6;
-    static constexpr uint32_t first_segment = uint32_t{1} << first_segment_bits;
-    static constexpr unsigned segment_count = sizeof (KeyUint) >= 8 ? 19 : 10;
-
-    static constexpr uint32_t slot_limit (unsigned segments_) noexcept
-    {
-        return (first_segment << segments_) - first_segment;
-    }
-
-    static constexpr unsigned gen_shift (unsigned seg_) noexcept
-    {
-        return seg_bits + first_segment_bits + seg_;
-    }
-
-    static constexpr KeyUint gen_mask (unsigned seg_) noexcept
-    {
-        return ~KeyUint{} >> gen_shift (seg_);
-    }
-
-    static constexpr KeyUint next_generation (KeyUint current_, unsigned seg_) noexcept
-    {
-        const KeyUint next = (current_ + 1) & gen_mask (seg_);
-        return next ? next : 1;
-    }
-
-    static constexpr KeyUint encode (KeyUint gen_, unsigned seg_, uint32_t offset_) noexcept
-    {
-        return (gen_ << gen_shift (seg_)) | (KeyUint{offset_} << seg_bits) | KeyUint{seg_};
-    }
-
-    static constexpr bool
-    decode (KeyUint key_, unsigned segment_limit_, unsigned &seg_, uint32_t &offset_) noexcept
-    {
-        seg_ = static_cast<unsigned> (key_ & ((KeyUint{1} << seg_bits) - 1));
-        if (seg_ >= segment_limit_ || !(key_ >> gen_shift (seg_)))
-            return false;
-        offset_ = static_cast<uint32_t> ((key_ >> seg_bits) & ((first_segment << seg_) - 1));
-        return true;
-    }
-};
+extern void (*before_pop_free_cas) ();
+extern void (*after_pop_free_empty) ();
+} // namespace completion_test_hooks
+#endif
 
 class completion_owner_t
 {
     struct slot_t;
-    struct segment_t;
-    using key_codec_t = slot_key_codec_t<uintptr_t>;
 
   public:
+    // Supported platforms are 64-bit only (doc/building/platforms.ko.md).
+    // - Context key: (generation << 24) | index  (generation in [1, 2^40 - 1], never 0)
+    // - Free head:   (tag << 24) | (index + 1)   (low 24 bits == 0 means empty)
+    // Segments 0..17 hold 64 << s slots each, totaling (64 << 18) - 64 = 16,777,152
+    // slots, so every valid (index + 1) fits in 24 bits with 0 reserved for empty.
+    static constexpr unsigned index_bits = 24;
+    static constexpr unsigned generation_bits = 64 - index_bits;
+    static constexpr unsigned tag_bits = 64 - index_bits;
+    static constexpr uint64_t index_mask = (uint64_t{1} << index_bits) - 1;
+    static constexpr uint64_t generation_mask = (uint64_t{1} << generation_bits) - 1;
+    static constexpr uint64_t tag_step = uint64_t{1} << index_bits;
+    static constexpr uint32_t first_segment = 64;
+    static constexpr unsigned max_segment_count = 18;
+
+    static constexpr uint32_t slot_limit_for (unsigned segments_) noexcept
+    {
+        return (first_segment << segments_) - first_segment;
+    }
+
+    static constexpr unsigned segment_of_index (uint32_t index_) noexcept
+    {
+        const uint64_t position = uint64_t{index_} + first_segment;
+        return static_cast<unsigned> (std::bit_width (position)
+                                      - std::bit_width (uint64_t{first_segment}));
+    }
+
+    static constexpr uint64_t next_generation (uint64_t current_) noexcept
+    {
+        const uint64_t next = (current_ + 1) & generation_mask;
+        return next ? next : 1;
+    }
+
+    static constexpr uintptr_t encode_key (uint64_t generation_, uint32_t index_) noexcept
+    {
+        return static_cast<uintptr_t> ((generation_ << index_bits) | uint64_t{index_});
+    }
+
+    static constexpr bool
+    decode_key (uintptr_t key_, uint32_t slot_limit_, uint32_t &index_) noexcept
+    {
+        if (!(key_ >> index_bits))
+            return false;
+        index_ = static_cast<uint32_t> (key_ & index_mask);
+        return index_ < slot_limit_;
+    }
+
     explicit completion_owner_t (std::shared_ptr<socket_handle_t> socket_,
-                                 unsigned max_segments_ = key_codec_t::segment_count);
+                                 unsigned max_segments_ = max_segment_count);
     ~completion_owner_t ();
 
     // A provisional slot precedes native submission, including immediate SEND.
@@ -166,14 +183,16 @@ class completion_owner_t
     void release_public (const void *poller_owner_) noexcept;
     void shutdown (int terminal_errno_ = ESHUTDOWN) noexcept;
     const std::shared_ptr<socket_handle_t> &socket_handle () const noexcept { return _socket; }
+#ifdef ZLINK_CPP_COMPLETION_TEST_HOOKS
+    void advance_free_tag_for_test (uint64_t delta_) noexcept;
+#endif
 
   private:
     slot_t *reserve ();
-    slot_t *try_claim_in_segment (segment_t &seg_) noexcept;
-    slot_t *try_claim_leaf_scan (segment_t &seg_) noexcept;
-    void mark_free (segment_t &seg_, uint32_t offset_) noexcept;
-    void propagate_up (segment_t &seg_, unsigned from_level_, uint32_t child_word_) noexcept;
-    void clear_summary_if_empty (segment_t &seg_, unsigned level_, uint32_t child_word_) noexcept;
+    slot_t *slot_at (uint32_t index_) const noexcept;
+    void ensure_segment (unsigned seg_);
+    slot_t *try_pop_free () noexcept;
+    void push_free (slot_t *slot_) noexcept;
     void release (slot_t *slot_) noexcept;
     void retire (slot_t *slot_) noexcept;
     template <typename Visit> void for_each_live (Visit visit_) noexcept;
@@ -183,18 +202,22 @@ class completion_owner_t
     const std::shared_ptr<socket_handle_t> _socket;
     const unsigned _segment_count;
     const uint32_t _slot_limit;
-    // Segment s holds first_segment << s slots and a hierarchical free bitmap.
-    // Segments are never moved or freed before the owner.
-    std::array<std::atomic<segment_t *>, key_codec_t::segment_count> _segments{};
-    // Bit s is set while segment s may contain a free slot.
-    std::atomic<uint32_t> _free_segments{};
-    // Live + in-flight slot reservations; authoritative capacity gate.
-    std::atomic<uint32_t> _in_use{};
+    // Segment s holds first_segment << s slots and is never moved or freed
+    // before the owner, so a slot address stays valid for every reader.
+    std::array<std::atomic<slot_t *>, max_segment_count> _segments{};
+    // Monotonic bump counter for never-used slots in [0, _slot_limit].
+    std::atomic<uint32_t> _allocated{};
+    // Lock-free free stack: (40-bit tag << 24) | (index + 1); low 24 bits == 0 is empty.
+    std::atomic<uint64_t> _free{};
     std::atomic<int> _shutdown{};
     std::atomic<const void *> _public_owner{};
     std::atomic<bool> _draining{};
     std::atomic<unsigned> _blocking{};
 };
+
+static_assert (completion_owner_t::slot_limit_for (completion_owner_t::max_segment_count)
+                 <= completion_owner_t::index_mask,
+               "all slot indices + 1 must fit in index_bits with 0 reserved for empty");
 
 } // namespace zlink::detail
 

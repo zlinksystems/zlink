@@ -598,6 +598,10 @@ if(ZLINK_CPP_BUILD_TESTS)
         "LINKER:--wrap=zlink_request"
         "LINKER:--wrap=zlink_completion_recv")
     endforeach()
+    target_sources(test_cpp_contract_completion_lookup PRIVATE
+      src/Runtime/Messaging/completion_owner.cpp)
+    target_compile_definitions(test_cpp_contract_completion_lookup PRIVATE
+      ZLINK_CPP_COMPLETION_TEST_HOOKS)
     target_link_options(test_cpp_contract_concurrent_close PRIVATE
       "LINKER:--wrap=zlink_ctx_term"
       "LINKER:--wrap=zlink_timer_destroy"
