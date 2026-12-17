@@ -544,6 +544,38 @@ void verify_client_server_admits_before_monitor_drain ()
 
 void verify_client_server_weighted_selection ()
 {
+    // A shared plan spends each ticket exactly once across callers. There
+    // are 64 complete cycles of the 1:3 schedule in these 256 selections.
+    const std::vector<client_server::weighted_candidate_t> first{{"a", 1}, {"b", 3}};
+    client_server::smooth_weighted_selector_t published;
+    published.set_candidates (first);
+    std::vector<std::future<std::size_t>> callers;
+    for (int caller = 0; caller < 4; ++caller) {
+        callers.push_back (std::async (std::launch::async, [&published] {
+            std::size_t count_a = 0;
+            for (int i = 0; i < 64; ++i) {
+                const auto index = published.next_precomputed ();
+                assert (index && *index < 2);
+                count_a += index.value () == 0;
+            }
+            return count_a;
+        }));
+    }
+    std::size_t count_a = 0;
+    for (auto &caller : callers)
+        count_a += caller.get ();
+    assert (count_a == 64);
+
+    // After b, residual credit is (+1, -1). Adding c gives a tie between
+    // a and b on the next pick, so a wins. A fresh plan would pick b.
+    const auto first_pick = published.next_precomputed ();
+    assert (first_pick == 1);
+    client_server::smooth_weighted_selector_t replacement (published);
+    const std::vector<client_server::weighted_candidate_t> expanded{{"a", 1}, {"b", 3}, {"c", 1}};
+    replacement.set_candidates (expanded);
+    assert (replacement.next_precomputed () == 0);
+    assert (published.next_precomputed () == 0);
+
     client_server::smooth_weighted_selector_t selector;
     const std::vector<client_server::weighted_candidate_t> weighted{
       {"api-a", 300}, {"api-b", 100}, {"disabled", 0}};
