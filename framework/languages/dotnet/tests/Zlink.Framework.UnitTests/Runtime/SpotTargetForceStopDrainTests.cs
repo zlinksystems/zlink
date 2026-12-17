@@ -47,6 +47,9 @@ namespace Zlink.Framework.UnitTests.Runtime
             var store = new ZLinkInMemoryProviderLocationStore();
             var roots = new SynchronizedRelocationStore();
             var spotId = $"force-stop-spot-{Guid.NewGuid():N}";
+            // The target runs on a controllable clock so the Shutdown deadline expires at an
+            // instant the test picks, not when a wall-clock timer happens to fire.
+            var targetClock = new ControllableTimeProvider();
             var source = await StartHostAsync("source");
             RelocationBehaviorHost? target = null;
             SpotForceStopRepository? repository = null;
@@ -63,7 +66,7 @@ namespace Zlink.Framework.UnitTests.Runtime
                     .Request(ZLinkMessage.Empty)
                     .Timeout(TimeSpan.FromSeconds(10))
                     .Async();
-                target = await StartHostAsync("target");
+                target = await StartHostAsync("target", targetClock);
                 await RelocationBehaviorConformanceTests.WaitForRelocationPeerPairAsync(
                     source,
                     target
@@ -112,14 +115,36 @@ namespace Zlink.Framework.UnitTests.Runtime
                 Assert.Equal(1, repository.ActiveCallbacks);
 
                 var elapsed = Stopwatch.StartNew();
+                var shutdownTimeout = TimeSpan.FromMilliseconds(100);
+                var deadlineArmed = targetClock.WaitForNextTimerAsync(shutdownTimeout);
                 var termination = target
                     .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-                    .ShutdownAsync(TimeSpan.FromMilliseconds(100))
+                    .ShutdownAsync(shutdownTimeout)
                     .AsTask();
                 shutdown = termination;
+                await deadlineArmed.WaitAsync(ObservationLimit);
+                // Spec 05 §14 hands a Store call that is still pending at expiry to its lifetime
+                // owner and ends as TeardownFailed. This test checks the cooperative path, so it
+                // expires the deadline at an instant with no pending Store call.
+                await ExpireShutdownDeadlineWhenStoreIsIdleAsync(
+                    targetClock,
+                    target.Runtime.Registration.Locations,
+                    shutdownTimeout
+                );
                 ZLinkFrameworkTerminationResult stopped;
                 try
                 {
+                    // Only the uncooperative handler needs the bounded teardown to elapse.
+                    var bounded = Stopwatch.StartNew();
+                    while (
+                        hold == SpotStopHold.UncooperativeReplay
+                        && !termination.IsCompleted
+                        && bounded.Elapsed < ObservationLimit
+                    )
+                    {
+                        await Task.WhenAny(termination, Task.Delay(10));
+                        targetClock.AdvanceMonotonic(shutdownTimeout);
+                    }
                     stopped = await termination.WaitAsync(ObservationLimit);
                 }
                 catch (TimeoutException)
@@ -192,12 +217,16 @@ namespace Zlink.Framework.UnitTests.Runtime
                     ExceptionDispatchInfo.Throw(cleanupFailure);
             }
 
-            Task<RelocationBehaviorHost> StartHostAsync(string node) =>
+            Task<RelocationBehaviorHost> StartHostAsync(
+                string node,
+                TimeProvider? timeProvider = null
+            ) =>
                 RelocationBehaviorHost.StartAsync(
                     node,
                     trace,
                     store,
                     roots,
+                    timeProvider: timeProvider,
                     registerTargetSpot: true,
                     canonicalTransportProbe: probe,
                     relocateSpots: true,
@@ -216,6 +245,60 @@ namespace Zlink.Framework.UnitTests.Runtime
                     output.WriteLine($"Spot relocation cleanup failed: {error}");
                 }
             }
+        }
+
+        private static async Task ExpireShutdownDeadlineWhenStoreIsIdleAsync(
+            ControllableTimeProvider clock,
+            ZLinkLocationRegistration registration,
+            TimeSpan timeout
+        )
+        {
+            const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+            var registrationType = typeof(ZLinkLocationRegistration);
+            var storeGate = registrationType
+                .GetField("_storeGate", Private)!
+                .GetValue(registration)!;
+            var lifetimes = (System.Collections.IDictionary)
+                registrationType.GetField("_lifetimes", Private)!.GetValue(registration)!;
+            var watch = Stopwatch.StartNew();
+            while (watch.Elapsed < ObservationLimit)
+            {
+                Task? expired = null;
+                // Holding every lifetime gate makes the idle check and the expiry one step: a Store
+                // call submitted meanwhile waits and is refused after the expiry.
+                lock (storeGate)
+                {
+                    var gates = new List<object>();
+                    var idle = true;
+                    foreach (var lifetime in lifetimes.Values)
+                    {
+                        var type = lifetime.GetType();
+                        var gate = type.GetField("_gate", Private)!.GetValue(lifetime)!;
+                        Monitor.Enter(gate);
+                        gates.Add(gate);
+                        var pending = type.GetField("_pending", Private)!.GetValue(lifetime)!;
+                        idle &=
+                            (int)pending.GetType().GetProperty("Count")!.GetValue(pending)! == 0;
+                    }
+                    try
+                    {
+                        if (idle)
+                            expired = clock.AdvanceMonotonicAndFireTimerAsync(timeout, timeout);
+                    }
+                    finally
+                    {
+                        foreach (var gate in gates)
+                            Monitor.Exit(gate);
+                    }
+                }
+                if (expired is not null)
+                {
+                    await expired.WaitAsync(ObservationLimit);
+                    return;
+                }
+                await Task.Delay(1);
+            }
+            throw new TimeoutException("The Store calls did not become idle before the expiry.");
         }
 
         private static ZLinkServiceWireCodec.FrozenRecord CreateAcceptedFrozenRecord(
