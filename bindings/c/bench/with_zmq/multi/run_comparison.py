@@ -1119,6 +1119,7 @@ def comparison_conditions():
         "duration": os.environ.get("PERF_MULTI_DURATION_SECONDS", "5"),
         "latency_duration": os.environ.get("PERF_MULTI_LATENCY_DURATION_SECONDS",
                                            os.environ.get("PERF_MULTI_DURATION_SECONDS", "5")),
+        "libzmq_version": read_layout()[0],
         "layout": list(read_layout()[1:]),
         "part_count": os.environ.get("PERF_PART_COUNT", "2"),
     }

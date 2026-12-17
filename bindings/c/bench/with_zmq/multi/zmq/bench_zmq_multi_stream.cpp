@@ -31,37 +31,11 @@ inline void install_signal_handlers ()
 #endif
 }
 
-inline bool parse_queue_probe_command (const std::string &line, size_t *msg_size_out)
-{
-    if (!msg_size_out)
-        return false;
-
-    static const char k_prefix[] = "QUEUE,";
-    if (line.compare (0, sizeof (k_prefix) - 1, k_prefix) != 0)
-        return false;
-
-    const char *value = line.c_str () + (sizeof (k_prefix) - 1);
-    if (!value || *value == '\0')
-        return false;
-
-    errno = 0;
-    char *end = NULL;
-    const unsigned long parsed = std::strtoul (value, &end, 10);
-    if (errno != 0 || end == value || !end || *end != '\0' || parsed == 0)
-        return false;
-
-    *msg_size_out = static_cast<size_t> (parsed);
-    return true;
-}
-
 inline void start_control_stdin_watcher ()
 {
     std::thread stdin_watcher ([] () {
         std::string line;
         while (std::getline (std::cin, line)) {
-            size_t queue_size = 0;
-            if (parse_queue_probe_command (line, &queue_size))
-                continue;
             if (line == "STOP" || line == "QUIT") {
                 perf_stop_requested ().store (true, std::memory_order_release);
                 return;
