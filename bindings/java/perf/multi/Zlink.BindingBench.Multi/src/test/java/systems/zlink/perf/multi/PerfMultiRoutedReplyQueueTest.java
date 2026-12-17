@@ -110,6 +110,9 @@ class PerfMultiRoutedReplyQueueTest {
         CompletableFuture<Void> stage = new CompletableFuture<>();
         var replies = queue(reply -> backpressured(stage), new ArrayList<>());
         replies.submit(1);
+        assertFalse(replies.drain(Duration.ofMillis(20), ignored -> { }),
+            "an unadmitted reply must not be reported as drained");
+        assertFalse(replies.hasFailure());
         int[] pollTurns = {0};
 
         assertTrue(replies.drain(Duration.ofSeconds(1), timeoutMillis -> {
