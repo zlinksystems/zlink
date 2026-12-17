@@ -194,6 +194,65 @@ TEST (ReceiveRoleHandoff, T01ExclusiveIdleAssignmentAndLocalQueueHead)
     executor.drain ();
 }
 
+TEST (ReceiveRoleHandoff, TransportCompletionRotationWithAndWithoutIdleWorker)
+{
+    struct transport_t final : rt::offload_executor_t::role_t
+    {
+        std::latch started{1};
+        std::latch release{1};
+        std::promise<void> settled;
+        std::thread::id receiver;
+        std::thread::id successor;
+        std::array<std::thread::id, 64> callers{};
+        rt::offload_executor_t::turns_t turns;
+        std::size_t fallback_count = 0;
+
+        bool run () override
+        {
+            started.wait ();
+            if (receiver != std::thread::id{}) {
+                successor = std::this_thread::get_id ();
+                release.wait ();
+                return false;
+            }
+            receiver = std::this_thread::get_id ();
+            for (std::size_t index = 0; index != callers.size (); ++index)
+                turns.emplace_back ([this, index] {
+                    callers[index] = std::this_thread::get_id ();
+                    if (index + 1 == callers.size ())
+                        settled.set_value ();
+                });
+            return true;
+        }
+
+        rt::offload_executor_t::turns_t *completions () override { return &turns; }
+        void dispatch_remaining () override
+        {
+            fallback_count = turns.size ();
+            settled.set_value ();
+        }
+    };
+
+    for (unsigned spare : {0u, 1u}) {
+        SCOPED_TRACE (spare);
+        rt::offload_executor_t executor (spare, 1, 0ms);
+        ASSERT_TRUE (until ([&] { return access_t::idle (executor) == spare; }));
+        auto role = std::make_shared<transport_t> ();
+        auto settled = role->settled.get_future ();
+        executor.start_transport (role);
+        role->started.count_down ();
+        const auto status = settled.wait_for (5s);
+        role->release.count_down ();
+        executor.drain ();
+        ASSERT_EQ (std::future_status::ready, status);
+        EXPECT_EQ (spare ? 0u : role->callers.size (), role->fallback_count);
+        EXPECT_EQ (role->fallback_count, role->turns.size ());
+        EXPECT_EQ (spare == 0, role->receiver == role->successor);
+        for (const auto &caller : role->callers)
+            EXPECT_EQ (spare ? role->receiver : std::thread::id{}, caller);
+    }
+}
+
 TEST (ReceiveRoleHandoff, T02NonblockingFailuresPreserveAssignments)
 {
     auto role = std::make_shared<role_t> ();
