@@ -3419,7 +3419,7 @@ static void discard_failed_request (PyObject *owner, PyObject *entry)
 }
 
 static PyObject *start_request_impl (PyObject *owner, PyObject *target, PyObject *payload,
-                                     PyObject *timeout_ms, PyObject *loop)
+                                     PyObject *timeout_ms, PyObject *loop, PyObject **entry_out)
 {
     int shutdown = entry_truth (owner, hp__shutdown);
     PyObject *public_owner = shutdown == 0 ? PyObject_GetAttr (owner, hp__public_owner) : NULL;
@@ -3463,18 +3463,14 @@ static PyObject *start_request_impl (PyObject *owner, PyObject *target, PyObject
         Py_DECREF (entry);
         return NULL;
     }
-    /* Allocate the carrier before submission can hand a token to Core. */
-    PyObject *result = PyTuple_New (2);
-    PyObject *submitted = result ? PyObject_CallMethodOneArg (owner, hp__attempt_request, entry) : NULL;
-    if (submitted) {
-        PyTuple_SET_ITEM (result, 0, submitted);
-        PyTuple_SET_ITEM (result, 1, Py_NewRef (entry));
-    } else {
+    PyObject *submitted = PyObject_CallMethodOneArg (owner, hp__attempt_request, entry);
+    if (submitted)
+        *entry_out = entry;
+    else {
         discard_failed_request (owner, entry);
-        Py_CLEAR (result);
+        Py_DECREF (entry);
     }
-    Py_DECREF (entry);
-    return result;
+    return submitted;
 }
 
 static PyObject *py_start_request (PyObject *self, PyObject *args)
@@ -3483,7 +3479,19 @@ static PyObject *py_start_request (PyObject *self, PyObject *args)
     (void) self;
     if (!PyArg_ParseTuple (args, "OOOOO", &owner, &target, &payload, &timeout_ms, &loop))
         return NULL;
-    return start_request_impl (owner, target, payload, timeout_ms, loop);
+    /* Allocate the Python result before submission can hand a token to Core. */
+    PyObject *result = PyTuple_New (2);
+    PyObject *entry;
+    PyObject *submitted = result
+      ? start_request_impl (owner, target, payload, timeout_ms, loop, &entry)
+      : NULL;
+    if (!submitted) {
+        Py_XDECREF (result);
+        return NULL;
+    }
+    PyTuple_SET_ITEM (result, 0, submitted);
+    PyTuple_SET_ITEM (result, 1, entry);
+    return result;
 }
 
 /* Types the request lifetime needs, resolved on first use and never changed
@@ -4100,14 +4108,16 @@ static PyObject *owner_submit_request (PyObject *owner, PyObject *args)
     if (!loop)
         return NULL;
     PyObject *triple = PyTuple_New (3);
-    PyObject *started = triple ? start_request_impl (owner, target, payload, timeout_ms, loop) : NULL;
+    PyObject *entry;
+    PyObject *submitted = triple
+      ? start_request_impl (owner, target, payload, timeout_ms, loop, &entry)
+      : NULL;
     Py_DECREF (loop);
-    if (!started) {
+    if (!submitted) {
         Py_XDECREF (triple);
         return NULL;
     }
-    PyObject *entry = PyTuple_GET_ITEM (started, 1);
-    PyObject *result = finish_initial_submit_impl (owner, entry, payload, PyTuple_GET_ITEM (started, 0));
+    PyObject *result = finish_initial_submit_impl (owner, entry, payload, submitted);
     PyObject *admitted = result ? PyObject_GetAttr (entry, hp_admitted) : NULL;
     PyObject *future = admitted ? PyObject_GetAttr (entry, hp_future) : NULL;
     if (future) {
@@ -4121,7 +4131,8 @@ static PyObject *owner_submit_request (PyObject *owner, PyObject *args)
         Py_XDECREF (admitted);
         Py_CLEAR (triple);
     }
-    Py_DECREF (started);
+    Py_DECREF (entry);
+    Py_DECREF (submitted);
     return triple;
 }
 
