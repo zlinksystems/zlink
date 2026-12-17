@@ -346,8 +346,12 @@ struct completion_owner_t::slot_t
     void join () noexcept
     {
         auto phase = _phase.load (std::memory_order_acquire);
-        if (phase == submitting && _phase.compare_exchange_strong (phase, joining))
-            _phase.wait (joining);
+        if (phase == published)
+            return;
+        if (phase == submitting && !_phase.compare_exchange_strong (phase, joining)
+            && phase == published)
+            return;
+        _phase.wait (joining);
     }
 };
 
@@ -424,7 +428,7 @@ void completion_owner_t::registration_t::publish (
     auto *slot = std::exchange (_slot, nullptr);
     slot->entry = std::move (entry_);
     if (slot->_phase.exchange (slot_t::published) == slot_t::joining)
-        slot->_phase.notify_one ();
+        slot->_phase.notify_all ();
     const int error = _owner._shutdown.load ();
     if (error && slot->entry)
         slot->entry->terminate (error);
