@@ -113,6 +113,25 @@ bool offload_executor_t::try_submit_internal (std::function<void ()> work)
     return true;
 }
 
+bool offload_executor_t::try_submit_internal_batch (turns_t &work)
+{
+    {
+        std::lock_guard lock (_mutex);
+        if (_stopping && _active == _role_active && application_queue_empty_locked ()) {
+            return false;
+        }
+        for (auto &item : work) {
+            if (!idle_workers_exceed_locked (_queue.size ()) && _live_workers < _max_worker_count)
+                start_worker_locked ();
+            _queue.push_back (work_item_t{std::move (item), std::nullopt});
+        }
+    }
+    work.clear ();
+    if (!publishing_role ())
+        dispatch_pending ();
+    return true;
+}
+
 offload_executor_t::retained_work_t::retained_work_t (offload_executor_t &executor) noexcept :
     _executor (&executor)
 {
@@ -458,13 +477,19 @@ std::shared_ptr<offload_executor_t::worker_t> offload_executor_t::try_handoff (w
         return nullptr;
     auto &role = std::get<std::shared_ptr<role_t>> (worker.assignment->work);
     if (auto *turns = role ? role->completions () : nullptr) {
-        if (turns->empty () || !_idle_head || _stopping)
+        // Only a pool whose other workers run continuations takes the rotation;
+        // a pool holding just its receivers leaves it to dispatch_remaining.
+        if (turns->empty () || _stopping || _live_workers <= _role_active)
             return nullptr;
-        // The transport pool only queues independent continuations. Reserve
-        // the idle receiver and publish the whole rotation under the same lock.
+        // Publish the whole rotation under this lock. Each continuation stays a
+        // separate item that any worker of the pool can claim (§4.4).
         for (auto &turn : *turns)
             _queue.push_back (work_item_t{std::move (turn), std::nullopt});
         turns->clear ();
+        // Without an idle worker the receiver keeps its role and busy workers
+        // take the queued continuations when their current item returns.
+        if (!_idle_head)
+            return nullptr;
     }
     return assign_worker_locked (&worker);
 }

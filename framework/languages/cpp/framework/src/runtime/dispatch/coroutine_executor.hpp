@@ -6,6 +6,7 @@
 #include <zlink/framework/contracts/errors/result.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <functional>
 #include <mutex>
@@ -86,6 +87,8 @@ class coroutine_executor_t
 
     void drain ();
     void post_native_continuation (std::function<void ()> work);
+    // Queues a receive rotation's continuations as separate items under one lock.
+    void post_native_continuations (offload_executor_t::turns_t &turns);
     bool is_current () noexcept;
     std::shared_ptr<offload_executor_t> transport_workers () const { return _transport_workers; }
     void bind_completion_dispatcher (detail::completion_dispatcher_borrow_t dispatcher)
@@ -120,8 +123,8 @@ class coroutine_executor_t
     }
 
     detail::completion_dispatcher_borrow_t _completion_dispatcher{};
-    std::mutex _mutex;
-    bool _drained = false;
+    std::atomic<bool> _drained{false};
+    // Runs native continuations and binding poller roles (§4.4).
     std::shared_ptr<offload_executor_t> _transport_workers;
     boost::asio::thread_pool _pool;
 };

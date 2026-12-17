@@ -253,6 +253,63 @@ TEST (ReceiveRoleHandoff, TransportCompletionRotationWithAndWithoutIdleWorker)
     }
 }
 
+// A busy application worker still owns the rotation: the receiver queues every
+// continuation, keeps receiving, and the worker claims them after its item.
+TEST (ReceiveRoleHandoff, TransportCompletionRotationQueuesWhileWorkersBusy)
+{
+    struct transport_t final : rt::offload_executor_t::role_t
+    {
+        std::thread::id receiver;
+        std::thread::id second;
+        std::atomic<bool> resumed{false};
+        std::array<std::thread::id, 64> callers{};
+        std::atomic<std::size_t> ran{0};
+        rt::offload_executor_t::turns_t turns;
+        std::size_t fallback_count = 0;
+
+        bool run () override
+        {
+            if (receiver != std::thread::id{}) {
+                second = std::this_thread::get_id ();
+                resumed.store (true, std::memory_order_release);
+                return false;
+            }
+            receiver = std::this_thread::get_id ();
+            for (std::size_t index = 0; index != callers.size (); ++index)
+                turns.emplace_back ([this, index] {
+                    callers[index] = std::this_thread::get_id ();
+                    ++ran;
+                });
+            return true;
+        }
+
+        rt::offload_executor_t::turns_t *completions () override { return &turns; }
+        void dispatch_remaining () override { fallback_count += turns.size (); }
+    };
+
+    rt::offload_executor_t executor (1, 1, 0ms);
+    ASSERT_TRUE (until ([&] { return access_t::idle (executor) == 1; }));
+    std::latch release{1};
+    std::promise<std::thread::id> busy_thread;
+    ASSERT_TRUE (executor.try_submit_internal ([&] {
+        busy_thread.set_value (std::this_thread::get_id ());
+        release.wait ();
+    }));
+    const auto worker = busy_thread.get_future ().get ();
+    auto role = std::make_shared<transport_t> ();
+    executor.start_transport (role);
+    ASSERT_TRUE (until ([&] { return role->resumed.load (std::memory_order_acquire); }));
+    EXPECT_EQ (0u, role->ran.load ());
+    release.count_down ();
+    ASSERT_TRUE (until ([&] { return role->ran.load () == role->callers.size (); }));
+    executor.drain ();
+    EXPECT_EQ (0u, role->fallback_count);
+    EXPECT_TRUE (role->turns.empty ());
+    EXPECT_EQ (role->receiver, role->second);
+    for (const auto &caller : role->callers)
+        EXPECT_EQ (worker, caller);
+}
+
 TEST (ReceiveRoleHandoff, T02NonblockingFailuresPreserveAssignments)
 {
     auto role = std::make_shared<role_t> ();
