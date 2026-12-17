@@ -109,8 +109,7 @@ class SenderRotation {
     this.burst = 0;
   }
 
-  submitDue(submit, maxBurstPerSender = MAX_BURST_PER_SENDER,
-    maxSendersPerTurn = this.senderCount, onAccepted?: (index: number) => void) {
+  submitDue(submit, maxBurstPerSender = MAX_BURST_PER_SENDER, maxSendersPerTurn = this.senderCount) {
     this.checkFailure();
     let submitted = false;
     for (let visited = 0; visited < maxSendersPerTurn;) {
@@ -126,7 +125,6 @@ class SenderRotation {
       const phase = this.schedule ? PHASE_LATENCY : PHASE_ACTIVE;
       const submission = submit(index, phase, now);
       if (submission.result === SubmitResult.Ok) {
-        onAccepted?.(index);
         this.accepted();
         submitted = true;
         if (++this.burst === maxBurstPerSender) {
@@ -137,7 +135,6 @@ class SenderRotation {
         this.pending.add(index);
         submission.admitted.then(
           () => {
-            onAccepted?.(index);
             this.accepted();
             this.pending.delete(index);
           },

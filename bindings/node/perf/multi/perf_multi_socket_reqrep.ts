@@ -98,7 +98,6 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     const requestTimeoutMs = Math.max(1,
       Number(process.env.PERF_MULTI_REQREP_TIMEOUT_MS ?? 200));
     const sequence = sockets.map(() => 1n);
-    const advanceSequence = (index: number) => { sequence[index] += 1n; };
 
     const drainNs = BigInt(Math.max(sendDrainTimeoutMs(), requestTimeoutMs * 4)) * 1_000_000n;
     const payloadTemplates = sockets.map(() => createPayload(options.msgSize));
@@ -153,7 +152,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     const submitRequest = (index, phase, sentTsNs = undefined) => {
       // submit copies Buffer input. A blocked slot stays unavailable until admitted.
       const payload = payloadTemplates[index];
-      stampPayload(payload, { phase, runId, msgSize: options.msgSize, seq: sequence[index], sentTsNs });
+      stampPayload(payload, { phase, runId, msgSize: options.msgSize, seq: sequence[index]++, sentTsNs });
       const operation = routerClient
         ? sockets[index].request(serverRoutingId)
         : sockets[index].request();
@@ -179,16 +178,11 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
         if (submission.result === zlink.SubmitResult.Backpressured) {
           available[index] = false;
           const admission = submission.admitted.then(
-            () => {
-              advanceSequence(index);
-              available[index] = true;
-              if (currentEpochNs() < activeStopNs) activeSends += 1;
-            },
+            () => { available[index] = true; if (currentEpochNs() < activeStopNs) activeSends += 1; },
             (error) => { requestFailure = error; }
           ).finally(() => blocked.delete(index));
           blocked.set(index, admission);
         } else {
-          advanceSequence(index);
           submitted = true;
           if (currentEpochNs() < activeStopNs) activeSends += 1;
         }
@@ -238,7 +232,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     draining = false;
     while (currentEpochNs() < pacedStopNs && !requestFailure) {
       // Use the same turn budget as in the active sweep, with one request per sender.
-      const submitted = senders.submitDue(submitRequest, 1, submitCount, advanceSequence);
+      const submitted = senders.submitDue(submitRequest, 1, submitCount);
       const pacedWaitMs = senders.waitMs(submitted);
       waitPollerOne(completionPoller, completionEvents, pacedWaitMs);
       await sleepImmediate();
