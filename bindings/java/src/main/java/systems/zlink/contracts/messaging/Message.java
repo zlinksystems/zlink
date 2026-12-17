@@ -287,7 +287,7 @@ public final class Message implements AutoCloseable {
                                               int length) {
         Message msg = new Message(length);
         if (length > 0) {
-            NATIVE_ACCESS.copyFromArray(data, offset, msg.cachedPayload, 0,
+            NATIVE_ACCESS.copyFromArray(data, offset, msg.payload(), 0,
                 length);
         }
         return msg;
@@ -299,8 +299,8 @@ public final class Message implements AutoCloseable {
         int size = source.size();
         Message msg = new Message(size);
         if (size > 0) {
-            NATIVE_ACCESS.copyFromSegment(source.cachedPayload, 0,
-                msg.cachedPayload, 0, size);
+            NATIVE_ACCESS.copyFromSegment(source.payload(), 0,
+                msg.payload(), 0, size);
         }
         msg.more = source.more;
         return msg;
@@ -429,12 +429,12 @@ public final class Message implements AutoCloseable {
         if (data.hasMemoryAddress()) {
             NATIVE_ACCESS.copyFromSegment(NATIVE_ACCESS.segmentFromAddress(
                 data.memoryAddress() + readerIndex, length), 0,
-                msg.cachedPayload, 0, length);
+                msg.payload(), 0, length);
             return msg;
         }
         if (data.hasArray()) {
             NATIVE_ACCESS.copyFromArray(data.array(),
-                data.arrayOffset() + readerIndex, msg.cachedPayload, 0, length);
+                data.arrayOffset() + readerIndex, msg.payload(), 0, length);
             return msg;
         }
         try {
@@ -447,7 +447,7 @@ public final class Message implements AutoCloseable {
         } catch (UnsupportedOperationException ex) {
             byte[] tmp = new byte[length];
             data.getBytes(readerIndex, tmp);
-            NATIVE_ACCESS.copyFromArray(tmp, 0, msg.cachedPayload, 0, length);
+            NATIVE_ACCESS.copyFromArray(tmp, 0, msg.payload(), 0, length);
             return msg;
         }
     }
@@ -479,15 +479,15 @@ public final class Message implements AutoCloseable {
     }
 
     Object dataSegment() {
-        return valid() && cachedPayload != null
-            ? cachedPayload
+        return valid() && cachedSize > 0
+            ? payload()
             : ContractAccess.nativeMessageHandleFromAddress(0L);
     }
 
     Object dataSegment(int knownSize) {
-        if (!valid() || knownSize <= 0 || cachedPayload == null)
+        if (!valid() || knownSize <= 0 || cachedSize <= 0)
             return ContractAccess.nativeMessageHandleFromAddress(0L);
-        return NATIVE_ACCESS.slice(cachedPayload, 0, knownSize);
+        return NATIVE_ACCESS.slice(payload(), 0, knownSize);
     }
 
     Object nativeHandle() {
@@ -504,19 +504,19 @@ public final class Message implements AutoCloseable {
     public int readIntBe(int offset) {
         int size = size();
         validateRange(size, offset, Integer.BYTES, "offset");
-        return NATIVE_ACCESS.readIntBe(cachedPayload, offset);
+        return NATIVE_ACCESS.readIntBe(payload(), offset);
     }
 
     public byte readByte(int offset) {
         int size = size();
         validateRange(size, offset, 1, "offset");
-        return NATIVE_ACCESS.readByte(cachedPayload, offset);
+        return NATIVE_ACCESS.readByte(payload(), offset);
     }
 
     short readShortBe(int offset) {
         int size = size();
         validateRange(size, offset, Short.BYTES, "offset");
-        return NATIVE_ACCESS.readShortBe(cachedPayload, offset);
+        return NATIVE_ACCESS.readShortBe(payload(), offset);
     }
 
     public boolean contentEquals(byte[] expected) {
@@ -524,7 +524,7 @@ public final class Message implements AutoCloseable {
         int size = size();
         if (size != expected.length)
             return false;
-        return size == 0 || NATIVE_ACCESS.contentEquals(cachedPayload, expected);
+        return size == 0 || NATIVE_ACCESS.contentEquals(payload(), expected);
     }
 
     public long readLongLe(int offset) {
@@ -534,15 +534,15 @@ public final class Message implements AutoCloseable {
     }
 
     private int readIntLeUnchecked(int offset) {
-        return NATIVE_ACCESS.readIntLe(cachedPayload, offset);
+        return NATIVE_ACCESS.readIntLe(payload(), offset);
     }
 
     private long readLongLeUnchecked(int offset) {
-        return NATIVE_ACCESS.readLongLe(cachedPayload, offset);
+        return NATIVE_ACCESS.readLongLe(payload(), offset);
     }
 
     public ByteBuffer dataBuffer() {
-        if (!valid() || cachedPayload == null)
+        if (!valid() || cachedSize == 0)
             return ByteBuffer.allocate(0).asReadOnlyBuffer();
         ByteBuffer base = cachedReadOnlyDataBuffer;
         if (base == null) {
@@ -588,7 +588,7 @@ public final class Message implements AutoCloseable {
         if (size <= 0)
             return new byte[0];
         byte[] out = new byte[size];
-        NATIVE_ACCESS.copyToArray(cachedPayload, 0, out, 0, size);
+        NATIVE_ACCESS.copyToArray(payload(), 0, out, 0, size);
         return out;
     }
 
@@ -602,7 +602,7 @@ public final class Message implements AutoCloseable {
         validateRange(destination.length, offset, size, "destination");
         if (size == 0)
             return 0;
-        NATIVE_ACCESS.copyToArray(cachedPayload, 0, destination, offset, size);
+        NATIVE_ACCESS.copyToArray(payload(), 0, destination, offset, size);
         return size;
     }
 
@@ -614,7 +614,7 @@ public final class Message implements AutoCloseable {
         validateRange(destination.length, destinationOffset, length, "destination");
         if (length == 0)
             return 0;
-        NATIVE_ACCESS.copyToArray(cachedPayload, sourceOffset, destination,
+        NATIVE_ACCESS.copyToArray(payload(), sourceOffset, destination,
             destinationOffset, length);
         return length;
     }
@@ -640,7 +640,7 @@ public final class Message implements AutoCloseable {
             return 0;
         if (destination.hasMemoryAddress()) {
             int writerIndex = destination.writerIndex();
-            NATIVE_ACCESS.copyFromSegment(cachedPayload, 0,
+            NATIVE_ACCESS.copyFromSegment(payload(), 0,
                 NATIVE_ACCESS.segmentFromAddress(
                     destination.memoryAddress() + writerIndex, size), 0, size);
             destination.writerIndex(writerIndex + size);
@@ -705,7 +705,7 @@ public final class Message implements AutoCloseable {
     public void writeByte(int offset, byte value) {
         int size = size();
         validateRange(size, offset, 1, "offset");
-        NATIVE_ACCESS.writeByte(cachedPayload, offset, value);
+        NATIVE_ACCESS.writeByte(payload(), offset, value);
     }
 
     public void fill(byte value) {
@@ -717,31 +717,31 @@ public final class Message implements AutoCloseable {
         validateRange(size, offset, length, "offset");
         if (length == 0)
             return;
-        NATIVE_ACCESS.fill(cachedPayload, offset, length, value);
+        NATIVE_ACCESS.fill(payload(), offset, length, value);
     }
 
     public void writeIntLe(int offset, int value) {
         int size = size();
         validateRange(size, offset, Integer.BYTES, "offset");
-        NATIVE_ACCESS.writeIntLe(cachedPayload, offset, value);
+        NATIVE_ACCESS.writeIntLe(payload(), offset, value);
     }
 
     public void writeLongLe(int offset, long value) {
         int size = size();
         validateRange(size, offset, Long.BYTES, "offset");
-        NATIVE_ACCESS.writeLongLe(cachedPayload, offset, value);
+        NATIVE_ACCESS.writeLongLe(payload(), offset, value);
     }
 
     public void writeShortBe(int offset, short value) {
         int size = size();
         validateRange(size, offset, Short.BYTES, "offset");
-        NATIVE_ACCESS.writeShortBe(cachedPayload, offset, value);
+        NATIVE_ACCESS.writeShortBe(payload(), offset, value);
     }
 
     public void writeIntBe(int offset, int value) {
         int size = size();
         validateRange(size, offset, Integer.BYTES, "offset");
-        NATIVE_ACCESS.writeIntBe(cachedPayload, offset, value);
+        NATIVE_ACCESS.writeIntBe(payload(), offset, value);
     }
 
     public int copyFrom(byte[] source, int sourceOffset, int destinationOffset,
@@ -753,7 +753,7 @@ public final class Message implements AutoCloseable {
         if (length == 0)
             return 0;
         NATIVE_ACCESS.copyFromArray(source, sourceOffset,
-            cachedPayload, destinationOffset, length);
+            payload(), destinationOffset, length);
         return length;
     }
 
@@ -766,8 +766,8 @@ public final class Message implements AutoCloseable {
         validateRange(size, destinationOffset, length, "destination");
         if (length == 0)
             return 0;
-        NATIVE_ACCESS.copyFromSegment(source.cachedPayload, sourceOffset,
-            cachedPayload, destinationOffset, length);
+        NATIVE_ACCESS.copyFromSegment(source.payload(), sourceOffset,
+            payload(), destinationOffset, length);
         return length;
     }
 
@@ -987,9 +987,18 @@ public final class Message implements AutoCloseable {
         }
     }
 
+    private Object payload() {
+        Object payload = cachedPayload;
+        if (payload == null) {
+            payload = NATIVE_ACCESS.data(msg);
+            cachedPayload = payload;
+        }
+        return payload;
+    }
+
     private void cachePayload(int size) {
         cachedSize = size;
-        cachedPayload = size > 0 ? NATIVE_ACCESS.data(msg) : null;
+        cachedPayload = null;
         // A receive, move, or resize can replace the native frame address.
         // Never let a view of the preceding frame escape through dataBuffer().
         cachedReadOnlyDataBuffer = null;
