@@ -23,6 +23,7 @@ from bench_profile import (
     RESULT_METRICS,
     print_cell,
     print_completion,
+    special_status,
     print_transport_header,
 )
 
@@ -480,6 +481,8 @@ def run_single_test(
             print(result.stderr, end="", file=sys.stderr)
         parsed: Dict[str, float] = {}
         for line in result.stdout.splitlines():
+            if special_status(line):
+                return RunOutcome({}, False, result.returncode, special_status(line))
             parsed_line = parse_result_line(line, transport, size)
             if not parsed_line:
                 continue
@@ -897,19 +900,17 @@ def main() -> int:
                     announced_zlk = True
                     zlk_fail.extend(zlk_partial_fail)
 
-                    result_lines += print_cell(pattern_name, tr, sz, "libzmq", std_partial)
-                    result_lines += print_cell(pattern_name, tr, sz, "zlink", zlk_partial)
+                    result_lines += print_cell(pattern_name, tr, sz, "libzmq", std_partial, std_fail)
+                    result_lines += print_cell(pattern_name, tr, sz, "zlink", zlk_partial, zlk_fail)
 
                 all_failures.extend(std_fail)
                 all_failures.extend(zlk_fail)
-                if std_fail or zlk_fail:
-                    any_failure = True
 
-        print_completion(
+        any_failure = print_completion(
             2 * len(comparisons) * len(transports) * len(msg_sizes), all_failures, result_lines
         )
         if all_failures:
-            print("\n## Failures")
+            print("\n## Non-success cells")
             for pattern, lib_name, tr, sz, reason in all_failures:
                 print(f"- {pattern} {lib_name} {tr} {sz}B: {reason}")
 

@@ -21,6 +21,7 @@ from bench_profile import (
     display_pattern,
     print_cell,
     print_completion,
+    special_status,
     print_transport_header,
 )
 PERF_RUNNER = os.path.join(SCRIPT_DIR, "..", "..", "..", "perf", "run_comparison.py")
@@ -589,6 +590,9 @@ def run_split_server_client_test(
             for _, line in read_selected_pipe_lines(events, pending):
                 if not line:
                     continue
+                if special_status(line):
+                    outcome["error"] = special_status(line)
+                    return outcome
                 endpoint = parse_ready_endpoint_line(line)
                 if endpoint:
                     break
@@ -655,6 +659,9 @@ def run_split_server_client_test(
                         break
                     continue
 
+                if special_status(line):
+                    outcome["error"] = special_status(line)
+                    return outcome
                 if perf_runner.forward_multi_phase(line, source, pattern, server_proc, proc, expected_sizes):
                     continue
                 if source == "server" and is_stream:
@@ -688,6 +695,9 @@ def run_split_server_client_test(
                         continue
                 if (env.get("PERF_DEBUG") or env.get("PERF_DEBUG_TRANSITIONS")) and line.startswith("["):
                     print(line, end="", file=sys.stderr)
+                if special_status(line):
+                    outcome["error"] = special_status(line)
+                    return outcome
                 prep_line = parse_prep_line(line, transport, expected_sizes)
                 if prep_line and progress_cb is not None:
                     line_size, connect_ms, ready_ms = prep_line
@@ -719,6 +729,9 @@ def run_split_server_client_test(
             tail = read_pipe_tail(proc.stdout, pending)
             if tail:
                 for line in tail.splitlines():
+                    if special_status(line):
+                        outcome["error"] = special_status(line)
+                        return outcome
                     prep_line = parse_prep_line(line, transport, expected_sizes)
                     if prep_line and progress_cb is not None:
                         line_size, connect_ms, ready_ms = prep_line
@@ -765,6 +778,9 @@ def run_split_server_client_test(
                     tail = read_pipe_tail(stdout, pending)
             if tail:
                 for line in tail.splitlines():
+                    if special_status(line):
+                        outcome["error"] = special_status(line)
+                        continue
                     prep_line = parse_prep_line(line, transport, expected_sizes)
                     if prep_line and progress_cb is not None:
                         line_size, connect_ms, ready_ms = prep_line
@@ -1480,8 +1496,8 @@ def main():
                 zlk_data.update(zlk_partial)
                 zlk_fail.extend(zlk_partial_fail)
 
-                result_lines += print_cell(p_name, tr, sz, "libzmq", std_data)
-                result_lines += print_cell(p_name, tr, sz, "zlink", zlk_data)
+                result_lines += print_cell(p_name, tr, sz, "libzmq", std_data, std_fail)
+                result_lines += print_cell(p_name, tr, sz, "zlink", zlk_data, zlk_fail)
 
             if (
                 TRANSPORT_TRANSITION_MS > 0
@@ -1499,8 +1515,6 @@ def main():
         all_failures.extend(std_fail)
         all_failures.extend(zlk_fail)
 
-        if std_fail or zlk_fail:
-            any_failure = True
 
         if (
             PATTERN_TRANSITION_MS > 0
@@ -1519,9 +1533,9 @@ def main():
         save_std_cache(cache_file, std_cache)
         print(f"Saved libzmq cache: {cache_file}")
 
-    print_completion(total, all_failures, result_lines)
+    any_failure = print_completion(total, all_failures, result_lines)
     if all_failures:
-        print("\n## Failures")
+        print("\n## Non-success cells")
         for failure in all_failures:
             if len(failure) >= 5:
                 pattern, lib_name, tr, sz, reason = failure[:5]
