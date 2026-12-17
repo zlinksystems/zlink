@@ -57,6 +57,22 @@ test('routed echo samples latency only from the paced phase', () => {
     sampleStartNs, sampleStopNs), null);
 });
 
+test('empty multi latency preserves throughput and differs from a measured zero', () => {
+  const options = { transport: 'tcp', msgSize: 64, duration: 2 };
+  const empty = { latenciesNs: [], latencyMeanNs: null };
+  const zero = { latenciesNs: [0], latencyMeanNs: 0 };
+  for (const pattern of ['PUBSUB', 'DEALER_DEALER', 'DEALER_ROUTER_REQREP', 'ROUTER_ROUTER_REQREP',
+    'DEALER_ROUTER_SENDSEND', 'ROUTER_ROUTER_SENDSEND']) {
+    const lines = summarizePacedMetrics(pattern, options, empty, 800, true);
+    const measured = summarizePacedMetrics(pattern, options, zero, 800, true);
+    assert.deepEqual(lines.slice(0, 2), measured.slice(0, 2));
+    assert.deepEqual(lines.slice(2), ['latency', 'latency_p95', 'latency_p99'].map(
+      metric => `RESULT,current,${pattern},tcp,64,${metric},invalid:no_latency_samples`
+    ));
+    assert.ok(measured[2].endsWith(',latency,0.000000'));
+  }
+});
+
 test('only PUBSUB preserves active metrics after a paced drain timeout', () => {
   const options = { transport: 'tcp', msgSize: 64, duration: 2 };
   const result = { latenciesNs: [1_000_000, 2_000_000], latencyMeanNs: 1_500_000 };

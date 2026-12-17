@@ -749,35 +749,7 @@ def _forward_one_way_phases(server, client, pattern, size, *, timeout_s, stdout_
         raise SystemExit("no active messages received")
     _write_control_line(sender, f"PHASE_PACED,{size},{count}")
     if pattern == "PUBSUB":
-        sender_lines = _stdout_queue(sender)
-        receiver_lines = _stdout_queue(receiver)
-        catchup = f"PHASE_CATCHUP,{size}"
-        done = f"PHASE_DONE,{size},3"
-        while time.monotonic() < deadline:
-            while True:
-                try:
-                    line = receiver_lines.get_nowait()
-                except queue.Empty:
-                    break
-                if line is None:
-                    raise SystemExit("subscriber exited before paced phase completed")
-                text = line.strip()
-                stdout_chunks.append(text)
-                if text == catchup:
-                    _write_control_line(sender, text)
-            try:
-                line = sender_lines.get(timeout=min(0.01, max(0, deadline - time.monotonic())))
-            except queue.Empty:
-                continue
-            if line is None:
-                raise SystemExit("publisher exited before paced phase completed")
-            text = line.strip()
-            stdout_chunks.append(text)
-            if text == done:
-                _write_control_line(receiver, done)
-                break
-        else:
-            raise SystemExit("pubsub paced phase timed out")
+        _write_control_line(receiver, wait(sender, f"PHASE_DONE,{size},3"))
     _write_control_line(sender, wait(receiver, f"PHASE_COMPLETE,{size},"))
     return max(0, deadline - time.monotonic())
 
@@ -1658,8 +1630,7 @@ def main(argv=None):
         for chunk in emitted_chunks
         for line in chunk.splitlines()
         if line.startswith((
-            "BENCH_DIAG,", "PUBSUB_CATCHUP_PROGRESS,", "PUBSUB_CATCHUP_DIAG,",
-            "PUBSUB_LATENCY_DIAG,", "REFERENCE,",
+            "BENCH_DIAG,", "PUBSUB_LATENCY_DIAG,", "REFERENCE,",
         ))
     ]
     skipped_cases = 0

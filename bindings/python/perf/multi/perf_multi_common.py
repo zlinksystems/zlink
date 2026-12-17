@@ -44,7 +44,7 @@ from perf_metrics import (
     render_effective_options,
     resolve_auto_hwm_profile,
     render_markdown_summary,
-    result_metrics,
+    result_metrics as compute_metrics,
     rows_by_case,
     safe_poll,
     stamp_payload,
@@ -66,6 +66,15 @@ PYTHON_MULTI_DEFAULT_IO_THREADS = 4
 PERF_MULTI_AUX_POLL_WAIT_MS = 100
 RELAY_SCHEDULER_QUANTUM = 32
 _AUTO_HWM_DETAIL_SEEN = set()
+
+
+def result_metrics(*, latency_sampler, paced_drained=True, **kwargs):
+    metrics = compute_metrics(latency_sampler=latency_sampler, **kwargs)
+    if not paced_drained or latency_sampler.count == 0:
+        reason = "no_latency_samples" if paced_drained else "paced_drain_timeout"
+        for name in ("latency", "latency_p95", "latency_p99"):
+            metrics[name] = f"invalid:{reason}"
+    return metrics
 
 
 def print_multi_auto_hwm_detail(sock, label, transport, msg_size, socket_type):

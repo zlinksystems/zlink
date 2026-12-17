@@ -102,35 +102,24 @@ def auto_hwm_detail_line(pattern, transport, component, msg_size, **fields):
 
 class MultiRunComparisonPolicyTests(unittest.TestCase):
     def test_pubsub_reference_result_fields_are_not_judged(self):
-        for metric in (
-            "latency_ref_p50",
-            "latency_ref_p99",
-            "inflight_floor",
-            "inflight_floor_ms",
-            "sender_late",
-        ):
-            parsed, warning = RC.parse_result_line(
-                f"REFERENCE,current,PUBSUB,tcp,256,{metric},3.0", "tcp", {256}
-            )
-            self.assertIsNone(parsed, metric)
-            self.assertIsNone(warning, metric)
+        parsed, warning = RC.parse_result_line(
+            "REFERENCE,current,PUBSUB,tcp,256,sender_late,3", "tcp", {256}
+        )
+        self.assertIsNone(parsed)
+        self.assertIsNone(warning)
 
         parsed, warning = RC.parse_result_line(
-            "RESULT,current,PUBSUB,tcp,256,latency,invalid:receiver_not_caught_up_by_deadline",
+            "RESULT,current,PUBSUB,tcp,256,latency,invalid:paced_drain_timeout",
             "tcp",
             {256},
         )
         self.assertIsNotNone(parsed)
         self.assertNotEqual(parsed[3], parsed[3])
-        self.assertIn("receiver_not_caught_up_by_deadline", warning)
+        self.assertIn("paced_drain_timeout", warning)
 
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            RC.emit_benchmark_diag_line(
-                "REFERENCE,current,PUBSUB,tcp,256,latency_ref_p50,1.250000"
-            )
             RC.emit_benchmark_diag_line("REFERENCE,current,PUBSUB,tcp,256,sender_late,9")
-        self.assertIn("latency_ref_p50,1.250000", output.getvalue())
         self.assertIn("sender_late,9", output.getvalue())
 
     def test_one_invalid_run_makes_median_invalid_at_any_position(self):
@@ -301,9 +290,9 @@ class MultiRunComparisonPolicyTests(unittest.TestCase):
 
     def test_latency_duration_defaults_to_throughput_and_accepts_override(self):
         with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(RC.multi_latency_phase_seconds(7), 14)
+            self.assertEqual(RC.multi_latency_phase_seconds(7), 7.5)
         with mock.patch.dict(os.environ, {"PERF_MULTI_LATENCY_DURATION_SECONDS": "3"}):
-            self.assertEqual(RC.multi_latency_phase_seconds(7), 6)
+            self.assertEqual(RC.multi_latency_phase_seconds(7), 3.5)
         for option in (["--latency-duration", "3"], ["--latency-duration=3"]):
             with mock.patch.object(sys, "argv", ["runner"] + option):
                 self.assertEqual(RC.parse_args()["latency_duration_seconds"], 3)
@@ -314,9 +303,7 @@ class MultiRunComparisonPolicyTests(unittest.TestCase):
             for line in (
                 "PACED_DIAG,pattern=STREAM,target_sender_rate=80\n",
                 "BENCH_DIAG,DEALER_DEALER,64,active_sender_rate,100\n",
-                "REFERENCE,current,PUBSUB,tcp,256,latency_ref_p50,1.250000\n",
-                "PUBSUB_CATCHUP_PROGRESS,64,1.0,7,993,1000,1000\n",
-                "PUBSUB_CATCHUP_DIAG,64,1.5,6,window_start_in_flight,7\n",
+                "REFERENCE,current,PUBSUB,tcp,256,sender_late,9\n",
                 "PUBSUB_LATENCY_DIAG,64,latency_p50_ms,1.250000\n",
                 "RESULT,current,STREAM,tcp,64,throughput,100\n",
                 "unrelated diagnostic\n",
@@ -325,9 +312,7 @@ class MultiRunComparisonPolicyTests(unittest.TestCase):
         self.assertEqual(output.getvalue(), (
             "PACED_DIAG,pattern=STREAM,target_sender_rate=80\n"
             "BENCH_DIAG,DEALER_DEALER,64,active_sender_rate,100\n"
-            "REFERENCE,current,PUBSUB,tcp,256,latency_ref_p50,1.250000\n"
-            "PUBSUB_CATCHUP_PROGRESS,64,1.0,7,993,1000,1000\n"
-            "PUBSUB_CATCHUP_DIAG,64,1.5,6,window_start_in_flight,7\n"
+            "REFERENCE,current,PUBSUB,tcp,256,sender_late,9\n"
             "PUBSUB_LATENCY_DIAG,64,latency_p50_ms,1.250000\n"
         ))
 
@@ -355,7 +340,7 @@ class MultiRunComparisonPolicyTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             result = RC.run_command_with_metrics(
                 [sys.executable, "-c", (
-                    "print('REFERENCE,current,PUBSUB,tcp,256,latency_ref_p50,1.250000', "
+                    "print('REFERENCE,current,PUBSUB,tcp,256,sender_late,9', "
                     "flush=True)"
                 )],
                 os.environ.copy(),
@@ -364,7 +349,7 @@ class MultiRunComparisonPolicyTests(unittest.TestCase):
         self.assertEqual(result["returncode"], 0)
         self.assertEqual(
             output.getvalue().strip(),
-            "REFERENCE,current,PUBSUB,tcp,256,latency_ref_p50,1.250000",
+            "REFERENCE,current,PUBSUB,tcp,256,sender_late,9",
         )
 
     def test_stream_server_start_ready_token_parser(self):

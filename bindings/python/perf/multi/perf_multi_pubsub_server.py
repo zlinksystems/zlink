@@ -24,7 +24,8 @@ from perf_metrics import env_int, idle_wait_ms
 from perf_multi_measurement import (
     PHASE_ACTIVE,
     PHASE_LATENCY,
-    PHASE_WARMUP,
+    NS_PER_SECOND,
+    SETTLE_SECONDS,
     PUBSUB_DRAIN_LIMIT_SECONDS,
     Schedule,
     latency_duration,
@@ -54,8 +55,7 @@ def main(argv=None):
                 return
             ctx.recalculate_auto_hwm()
 
-            def publish(phase):
-                stamp_payload(payload, phase=phase, run_id=run_id)
+            def publish():
                 while True:
                     try:
                         publisher.publish(TOPIC).messages(*measurement_parts(payload)).flags(
@@ -75,7 +75,8 @@ def main(argv=None):
             end = time.monotonic() + args.duration
             active_sends = 0
             while time.monotonic() < end:
-                publish(PHASE_ACTIVE)
+                stamp_payload(payload, phase=PHASE_ACTIVE, run_id=run_id)
+                publish()
                 active_sends += time.monotonic() < end
             print_multi_auto_hwm_detail(publisher, "endpoint", args.transport, args.msg_size, "pub")
             done(PHASE_ACTIVE)
@@ -84,24 +85,24 @@ def main(argv=None):
             schedule = Schedule(time.monotonic(), received, args.duration)
             if schedule.rate <= 0:
                 raise RuntimeError("missing active subscriber rate")
-            catchup_deadline = schedule.epoch + duration
-            end = catchup_deadline + duration
-            caught_up = None
-            while (now := time.monotonic()) < end:
-                if caught_up is None:
-                    try:
-                        command, when = commands.get_nowait()
-                        if command == f"PHASE_CATCHUP,{args.msg_size}" and when <= catchup_deadline:
-                            caught_up = when - schedule.epoch
-                            end = when + duration
-                        elif command in {"STOP", "QUIT"}:
-                            return
-                    except queue.Empty:
-                        pass
+            end = schedule.epoch + SETTLE_SECONDS + duration
+            while True:
+                try:
+                    command, _ = commands.get_nowait()
+                    if command in {"STOP", "QUIT"}:
+                        return
+                except queue.Empty:
+                    pass
+                sent_ns = time.monotonic_ns()
+                now = sent_ns / NS_PER_SECOND
                 if now >= end:
                     break
                 if schedule.due(now):
-                    publish(PHASE_WARMUP if caught_up is None else PHASE_LATENCY)
+                    # Use the header timestamp to select settling or sampling.
+                    stamp_payload(
+                        payload, phase=schedule.phase(now), run_id=run_id, sent_ts_ns=sent_ns
+                    )
+                    publish()
                     schedule.admit(time.monotonic())
                 elif (timeout := wait_ms(now, min(end, schedule.next()))) > 0:
                     idle_wait_ms(timeout)
@@ -112,7 +113,7 @@ def main(argv=None):
             while time.monotonic() < deadline:
                 command, _ = commands.get(timeout=max(0, deadline - time.monotonic()))
                 if command.startswith(prefix):
-                    schedule.print("PUBSUB", args, active_sends, received, int(command.removeprefix(prefix)), caught_up)
+                    schedule.print("PUBSUB", args, active_sends, received, int(command.removeprefix(prefix)))
                     if schedule.late:
                         print(
                             f"REFERENCE,current,PUBSUB,{args.transport},{args.msg_size},sender_late,{schedule.late}",

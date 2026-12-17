@@ -149,18 +149,16 @@ function isControlLine(line) {
 const PHASE_SOURCE = {
   PHASE_DRAINED: { PUBSUB: 'client', DEALER_DEALER: 'server' },
   PHASE_COMPLETE: { PUBSUB: 'client', DEALER_DEALER: 'server' },
-  PHASE_DONE: { PUBSUB: 'server' },
-  PHASE_CATCHUP: { PUBSUB: 'client' }
+  PHASE_DONE: { PUBSUB: 'server' }
 };
 
 function forwardMultiPhase(line, source, args, server, client) {
-  const match = /^(PHASE_DRAINED|PHASE_COMPLETE|PHASE_DONE|PHASE_CATCHUP),([0-9]+)(?:,([0-9]+))?$/.exec(line);
+  const match = /^(PHASE_DRAINED|PHASE_COMPLETE|PHASE_DONE),([0-9]+)(?:,([0-9]+))?$/.exec(line);
   if (!match || Number(match[2]) !== args.msgSize) return false;
   const [, token, , count] = match;
   if (PHASE_SOURCE[token][args.pattern] !== source) return false;
   if ((token === 'PHASE_DRAINED' || token === 'PHASE_COMPLETE') && count === undefined) return false;
   if (token === 'PHASE_DRAINED' && Number(count) === 0) return false;
-  if (token === 'PHASE_CATCHUP' && count !== undefined) return false;
   if (token === 'PHASE_DONE' && count !== String(PHASE_ACTIVE) && count !== String(PHASE_LATENCY)) {
     return false;
   }

@@ -254,7 +254,6 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       pattern, options, activeSends, activeReceived, schedule, pacedReceived, latencySeconds,
       requestTimeouts
     });
-    if (drained && !latencyResult.accepted) throw new Error('request/reply received no paced latency replies');
     for (const line of summarizePacedMetrics(pattern, options, latencyResult, activeReceived, drained)) {
       console.log(line);
     }

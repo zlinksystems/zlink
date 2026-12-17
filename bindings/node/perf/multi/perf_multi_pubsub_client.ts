@@ -10,16 +10,14 @@ const {
   decodeMetricHeader
 } = require('../common/perf_metrics');
 const {
-  CatchUpTracker,
   MAX_BURST_PER_SENDER,
   PHASE_ACTIVE,
   PHASE_LATENCY,
-  PHASE_WARMUP,
+  SETTLE_NS,
   MULTI_DRAIN_LIMIT_NS,
   pacedLatencySeconds,
-  scheduledCount,
-  summarizePacedMetrics,
-  targetRate
+  latencySampleNs,
+  summarizePacedMetrics
 } = require('./perf_multi_measurement');
 const { configureTlsClient } = require('../common/perf_tls');
 const { parseMultiArgs } = require('./perf_multi_common');
@@ -181,20 +179,12 @@ async function main() {
         console.log(`PHASE_DRAINED,${options.msgSize},${activeReceived}`);
 
         const latencySeconds = pacedLatencySeconds(options.duration);
-        const target = targetRate(activeReceived, options.duration);
-        const tracker = new CatchUpTracker(target);
-        const pacedCounts = new Array(subs.length).fill(0);
         const latencyCounts = new Array(subs.length).fill(0);
         const latency = createMetricCollector({ suite: 'multi', runId, msgSize: options.msgSize });
-        const reference = createMetricCollector({ suite: 'multi', runId, msgSize: options.msgSize });
-        let floor = Infinity;
-        let nextProgressNs = 0n;
         const latencyDurationNs = BigInt(Math.floor(latencySeconds * 1e9));
         const pacedStartNs = monotonicNs();
-        const phaseDeadlineNs = pacedStartNs + 2n * latencyDurationNs;
-        let pacedEpochNs = 0n;
+        const phaseDeadlineNs = pacedStartNs + SETTLE_NS + latencyDurationNs;
         const pacedDrainDeadlineNs = phaseDeadlineNs + MULTI_DRAIN_LIMIT_NS;
-        let catchUpNs = 0n;
         const pacedStopped = new Set();
         let drained = true;
         lastPayloadNs = pacedStartNs;
@@ -204,14 +194,15 @@ async function main() {
           const nowNs = monotonicNs();
           if (latencyDoneAtNs !== 0n && latencyDoneAtNs < pacedDrainDeadlineNs
               && (pacedStopped.size === subs.length
-                || (nowNs >= phaseDeadlineNs && (lastPayloadNs > latencyDoneAtNs ? lastPayloadNs : latencyDoneAtNs)
+                || ((lastPayloadNs > latencyDoneAtNs ? lastPayloadNs : latencyDoneAtNs)
                   + 50_000_000n <= (nowNs < pacedDrainDeadlineNs ? nowNs : pacedDrainDeadlineNs)))) break;
           if (nowNs >= pacedDrainDeadlineNs) {
             drained = false;
             break;
           }
           const readyCount = poller.wait(pollBuffer,
-            receiveWaitMs(nowNs, phaseDeadlineNs, pacedDrainDeadlineNs, latencyDoneAtNs, lastPayloadNs));
+            receiveWaitMs(nowNs, latencyDoneAtNs || phaseDeadlineNs, pacedDrainDeadlineNs,
+              latencyDoneAtNs, lastPayloadNs));
           for (let offset = 0; offset < readyCount; offset += 1) {
             const index = pollBuffer.slot(offset);
             if (!Number.isInteger(index) || index < 0 || index >= subs.length
@@ -228,31 +219,11 @@ async function main() {
                 pacedStopped.add(index);
                 continue;
               }
-              if (header.phase !== PHASE_WARMUP && header.phase !== PHASE_LATENCY) continue;
-              pacedCounts[index] += 1;
-              if (pacedEpochNs === 0n && header.sentTsNs > 0n) pacedEpochNs = header.sentTsNs;
-              if (header.sentTsNs > 0n && header.sentTsNs <= receivedAtNs) {
-                const sample = Number(receivedAtNs - header.sentTsNs);
-                reference.recordLatencyNs(sample);
-                if (header.phase === PHASE_LATENCY && catchUpNs !== 0n) {
-                  latencyCounts[index] += 1;
-                  latency.recordLatencyNs(sample);
-                }
+              const sampleNs = latencySampleNs(header, receivedAtNs);
+              if (sampleNs !== null) {
+                latencyCounts[index] += 1;
+                latency.recordLatencyNs(Number(sampleNs));
               }
-            }
-          }
-          const observedAtNs = monotonicNs();
-          if (catchUpNs === 0n && pacedEpochNs !== 0n
-              && observedAtNs <= pacedEpochNs + latencyDurationNs) {
-            const scheduled = scheduledCount(target, pacedEpochNs, observedAtNs);
-            const caughtUp = tracker.observe(observedAtNs, pacedCounts, scheduled);
-            if (observedAtNs >= nextProgressNs) {
-              floor = Math.min(floor, tracker.inFlight);
-              nextProgressNs = observedAtNs + 1_000_000_000n;
-            }
-            if (caughtUp) {
-              catchUpNs = observedAtNs;
-              console.log(`PHASE_CATCHUP,${options.msgSize}`);
             }
           }
         }
@@ -261,23 +232,8 @@ async function main() {
         const activeTotal = activeCounts.reduce((sum, count) => sum + count, 0);
         const latencyResult = await latency.finish();
         if (inputClosed) return;
-        const referenceResult = await reference.finish();
-        if (!drained || !tracker.caughtUp || !latencyResult.accepted) {
-          const { percentile } = require('../common/perf_measurement');
-          const samples = referenceResult.latenciesNs.sort((a, b) => a - b);
-          const prefix = `REFERENCE,current,PUBSUB,${options.transport},${options.msgSize}`;
-          if (!Number.isFinite(floor)) floor = 0;
-          for (const p of [50, 99]) {
-            const ms = percentile(samples, p / 100) / 1e6;
-            console.log(`${prefix},latency_ref_p${p},${ms.toFixed(6)}`);
-          }
-          console.log(`${prefix},inflight_floor,${floor}`);
-          console.log(`${prefix},inflight_floor_ms,${(floor * 1000 / target).toFixed(6)}`);
-        }
-        const invalidReason = drained && (!tracker.caughtUp || latencyResult.accepted === 0)
-          ? 'receiver_not_caught_up_by_deadline' : undefined;
         for (const line of summarizePacedMetrics(
-          'PUBSUB', options, latencyResult, activeTotal, drained, invalidReason
+          'PUBSUB', options, latencyResult, activeTotal, drained
         )) console.log(line);
         break;
       }

@@ -103,7 +103,6 @@ fn main() {
         (active_sends, active_received, active_seconds),
         paced_received,
         latency_seconds,
-        None,
     );
     result.count = active_received;
 

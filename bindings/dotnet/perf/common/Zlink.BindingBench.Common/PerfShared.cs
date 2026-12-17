@@ -148,7 +148,8 @@ public static class PerfShared
 
     public static void PrintResult(string pattern, string transport, int size,
         double throughput, double latencyNs, double latencyP95Ns,
-        double latencyP99Ns, double bandwidthMultiplier, bool fixedFormat)
+        double latencyP99Ns, double bandwidthMultiplier, bool fixedFormat,
+        string? invalidLatency = null)
     {
         double bandwidth = (throughput * size * bandwidthMultiplier) / 1_000_000.0;
         WriteMetric("throughput", throughput);
@@ -161,9 +162,10 @@ public static class PerfShared
         void WriteMetric(string metric, double value)
         {
             _ = fixedFormat;
-            string formatted = value.ToString(
-                metric.StartsWith("latency", StringComparison.Ordinal) ? "F6" : "F3",
-                CultureInfo.InvariantCulture);
+            bool latency = metric.StartsWith("latency", StringComparison.Ordinal);
+            string formatted = latency && invalidLatency != null
+                ? $"invalid:{invalidLatency}"
+                : value.ToString(latency ? "F6" : "F3", CultureInfo.InvariantCulture);
             WriteStdoutLine(
                 $"RESULT,dotnet,{pattern},{transport},{size},{metric},{formatted}");
         }

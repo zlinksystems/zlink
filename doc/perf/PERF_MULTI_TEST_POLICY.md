@@ -740,20 +740,20 @@ latency는 패턴 유형에 따라 측정 방식을 분리한다.
   기다리지 않고(0ms) 바로 다시 확인한다. 바쁜 대기는 다음 송신 직전 1ms 안쪽에서만 생기고, 송신 간격이 그보다
   길면 poller에서 기다린다. 측정 도구가 1ms를 넘게 자서 지연을 만들지 않게 하려는 것이다.
   이 규칙은 C `schedule_t::wait_ms`가 소유한다. STREAM 클라이언트는 poll이 아니라 asio 타이머로 그 시각에 깨어난다.
-- PUBSUB 외 패턴은 송신 시각이 `[epoch + 0.5 s, epoch + 0.5 s + latency duration)`인 메시지를 표본으로 쓴다.
+- 모든 패턴(PUBSUB 포함)은 송신 시각이 `[epoch + 0.5 s, epoch + 0.5 s + latency duration)`인 메시지 중 실제로 받은 것을 표본으로 쓴다.
+  수신 쪽이 목표 송신률을 따라잡았는지는 판정하지 않는다(2026-12-17 사용자 결정, 모든 패턴 같은 기준).
 - PUBSUB의 subscriber는 active 종료 후 남은 메시지를 모두 수신한다. publisher의 종료를
   확인한 뒤 모든 subscriber의 종료 marker를 받거나, marker가 유실될 수 있으므로 수신이
   멎어 큐가 비었다고 판정하면 즉시 drain을 끝낸다. 멈춤 방지 상한은 active 종료 후 60초다.
   상한까지 drain을 완료하지 못하면 해당 case 전체를 `fail`로 처리하고 throughput과 latency
   모두 결과를 기록하지 않는다. drain 중 수신은 active 처리량에 포함하지 않는다.
 - PUBSUB의 publisher는 drain 완료 신호를 받은 뒤 paced 송신을 시작한다. subscriber는
-  catch-up 판정 뒤 latency 표본을 모은다. 규칙은
+  위 표본 구간의 메시지를 받은 대로 모은다. 규칙은
   [PERF_POLICY.md "PUBSUB multi latency"](PERF_POLICY.md#pubsub-multi-latency)를 따른다.
 - PUBSUB의 paced 단계 drain도 같은 60초 상한을 가진다. 상한에 도달하면 case는 실패하지 않고 throughput을 유지하며
   latency만 `invalid:paced_drain_timeout`으로 기록한다. PUBSUB에서 case 전체 `fail`은 active 단계 상한뿐이다.
   이 예외는 PUBSUB에만 적용한다. 그 밖의 패턴(SENDSEND·REQREP 등)은 C 기준 러너처럼 paced drain 상한에 도달하면
   그 칸 전체가 실패다.
-- 현재 C++ PUBSUB subscriber는 latency `PHASE_DONE` 대기 없이, catch-up 여부에 따라 계산한 종료 시각에 도달하면 종료 marker 또는 수신 유휴 시간으로 paced drain 완료를 판정한다. [C++ 수신 루프](../../bindings/cpp/perf/multi/src/perf_pubsub_client.cpp#L345)
 - 러너가 exit code 0으로 종료해도 `RESULT` 줄이 없으면 baseline campaign이 해당 case를 `failed`로 분류할 수 있다.
 - latency duration은 `PERF_MULTI_LATENCY_DURATION_SECONDS`이며 기본값은 throughput 측정 시간과 같다.
 
@@ -1324,7 +1324,7 @@ STREAM echo 서버가 원인을 아는 실패는 종료 코드 토큰(`process_e
 | 변수 | 설명 | 기본값 |
 |------|------|--------|
 | `PERF_MULTI_DURATION_SECONDS` | 측정 시간(초) | 5 |
-| `PERF_MULTI_LATENCY_DURATION_SECONDS` | paced latency 표본 구간(초). PUBSUB는 catch-up 허용 시간도 같은 값이다 | `PERF_MULTI_DURATION_SECONDS` |
+| `PERF_MULTI_LATENCY_DURATION_SECONDS` | paced latency 표본 구간(초) | `PERF_MULTI_DURATION_SECONDS` |
 | `PERF_MULTI_SETTLE_MS` | 삭제됨. C multi perf는 이 값을 읽지 않으며 benchmark phase를 만들지 않는다 | — |
 | `PERF_MULTI_TRANSPORT_TRANSITION_MS` | transport 전환 cooldown(ms) | 3000 |
 | `PERF_MULTI_PATTERN_TRANSITION_MS` | pattern 전환 cooldown(ms) | 3000 |

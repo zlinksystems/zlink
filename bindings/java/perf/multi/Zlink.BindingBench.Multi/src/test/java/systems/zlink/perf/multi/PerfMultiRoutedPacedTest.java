@@ -31,11 +31,14 @@ class PerfMultiRoutedPacedTest {
     }
 
     @Test
-    void emptySampleWindowExitsWithFailureAfterDiagnostics() throws Exception {
+    void emptySampleWindowReportsInvalidLatency() throws Exception {
         String pattern = "DEALER_ROUTER_SENDSEND";
-        String output = runCase(pattern, 0, 2);
+        String output = runCase(pattern, 0, 0);
         assertTrue(diagnostics(pattern).matcher(output).find(), output);
-        assertFalse(output.contains(resultPrefix(pattern)), output);
+        assertTrue(output.contains(resultPrefix(pattern) + "throughput,"), output);
+        for (String metric : List.of("latency", "latency_p95", "latency_p99")) {
+            assertTrue(output.contains(resultPrefix(pattern) + metric + ",invalid:no_latency_samples"), output);
+        }
         assertFalse(output.contains("CLIENT_DONE,"), output);
     }
 

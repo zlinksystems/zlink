@@ -67,22 +67,10 @@ internal static class PerfMultiPubSubServer
         using var idleTimer = Zlink.CreateTimer();
         var schedule = new MultiPacedSchedule(
             MultiTargetRate(activeReceived, durationSeconds));
-        ulong catchupDeadlineNs = schedule.EpochNs
-            + (ulong)latencyDurationSeconds * 1_000_000_000UL;
-        ulong phaseDeadlineNs = catchupDeadlineNs
-            + (ulong)latencyDurationSeconds * 1_000_000_000UL;
-        ulong caughtUpNs = 0;
-        while (!controlState.StopRequested && EpochNs() < phaseDeadlineNs)
+        ulong endNs = schedule.EndNs(latencyDurationSeconds);
+        while (!controlState.StopRequested)
         {
             ulong nowNs = EpochNs();
-            if (caughtUpNs == 0
-                && controlState.TryGetPhase("PHASE_CATCHUP",
-                    out ulong receiptNs)
-                && receiptNs <= catchupDeadlineNs)
-                caughtUpNs = receiptNs;
-            ulong endNs = caughtUpNs != 0
-                ? caughtUpNs + (ulong)latencyDurationSeconds
-                    * 1_000_000_000UL : phaseDeadlineNs;
             if (nowNs >= endNs)
                 break;
             if (!schedule.Due(nowNs))
@@ -98,7 +86,7 @@ internal static class PerfMultiPubSubServer
                 continue;
             }
             StampMetricHeader(payload, runId,
-                caughtUpNs != 0 && nowNs >= caughtUpNs
+                MultiLatencySample(nowNs, schedule.EpochNs, latencyDurationSeconds)
                     ? PerfPhase.Latency : PerfPhase.Warmup,
                 size, seq++, nowNs);
             if (!PublishMeasurement(server, payload, controlState))
@@ -110,16 +98,13 @@ internal static class PerfMultiPubSubServer
             return 2;
         WriteStdoutLine($"PHASE_DONE,{size},3");
         if (!controlState.WaitForPhase("PHASE_COMPLETE",
-                phaseWaitMs + latencyDurationSeconds * 1000,
+                phaseWaitMs,
                 out long pacedReceived))
             return 2;
+        if (schedule.LateCount > 0)
+            WriteStdoutLine($"REFERENCE,dotnet,PUBSUB,{options.Transport},{size},sender_late,{schedule.LateCount}");
         PrintMultiBenchDiag("PUBSUB", size, activeSends, durationSeconds,
-            schedule, activeReceived,
-            pacedReceived / (double)latencyDurationSeconds,
-            caughtUpNs != 0,
-            caughtUpNs != 0
-                ? (caughtUpNs - schedule.EpochNs) / 1_000_000_000.0
-                : -1.0);
+            schedule, activeReceived, pacedReceived / (double)latencyDurationSeconds);
         return 0;
     }
 

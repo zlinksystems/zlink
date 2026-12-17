@@ -153,12 +153,17 @@ func runMultiDealerDealerClient(cfg multiConfig, endpoint string) {
 	run := func(window perfcommon.BenchmarkWindow, schedule *multiSchedule) uint64 {
 		submit := func(index int) (zlink.SendSubmission, error) {
 			phase := perfcommon.PhaseActive
+			var sentAt int64
 			if schedule != nil {
-				phase = schedule.phase(time.Now())
+				now := time.Now()
+				phase = schedule.phase(now, window.StopAt)
+				sentAt = window.ActiveAtNs + now.Sub(window.ActiveAt).Nanoseconds()
+			} else {
+				sentAt = perfcommon.MonotonicNowNs()
 			}
 			sequence++
 			payload := clients[index].payload
-			perfcommon.StampPayloadPhaseAtSequence(payload, phase, perfcommon.MonotonicNowNs(), sequence)
+			perfcommon.StampPayloadPhaseAtSequence(payload, phase, sentAt, sequence)
 			return perfcommon.MeasurementParts(clients[index].socket.Send(), payload).Submit(context.Background())
 		}
 		progress := func(wait time.Duration, _ func() error) error {
@@ -188,7 +193,7 @@ func runMultiDealerDealerClient(cfg multiConfig, endpoint string) {
 		sendMultiDealerStopToken(client.socket, completionPoller, completionEvents)
 	}
 	paced := readPhaseCount("PHASE_COMPLETE", cfg.msgSize)
-	schedule.print(cfg, active, received, paced, false, -1)
+	schedule.print(cfg, active, received, paced)
 	if len(clients) > 0 {
 		perfcommon.PrintMultiSocketAutoHWMDetail(
 			clients[0].socket, clients[0].mon, cfg.pattern, cfg.transport, "client", "endpoint", zlink.SocketTypeDealer, cfg.msgSize,

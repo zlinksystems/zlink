@@ -236,10 +236,6 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                 schedule = Schedule(time.monotonic(), completed, args.duration)
                 paced, _ = await run_phase(schedule, latency_sampler)
             schedule.print(pattern, args, active_sends, completed, paced)
-            if latency_sampler.count == 0:
-                raise RuntimeError(
-                    f"{pattern.lower()} benchmark completed without latency samples"
-                )
             metrics = result_metrics(
                 count=completed,
                 msg_size=args.msg_size,

@@ -1,7 +1,6 @@
 #[path = "perf_common.rs"]
 mod common;
 
-use std::io::{self, BufRead};
 use std::time::Duration;
 use zlink::{Message, SendFlags, SubmitResult};
 
@@ -64,9 +63,9 @@ fn main() {
         };
         operation.flags(flags).submit()
     };
-    let mut send = |phase| {
+    let mut send = |phase, now| {
         seq += 1;
-        common::encode_header(&mut payload, phase, msg_size as u32, seq);
+        common::encode_header_at(&mut payload, phase, msg_size as u32, seq, now);
         match publish(&payload, SendFlags::DONT_WAIT) {
             Ok(()) => {}
             Err(error) if error.code() == SubmitResult::Backpressured => {
@@ -87,7 +86,7 @@ fn main() {
     let deadline = common::now_ns() + active_seconds * common::SECOND_NS;
     let mut active_sends = 0;
     while common::now_ns() < deadline {
-        send(common::PHASE_ACTIVE);
+        send(common::PHASE_ACTIVE, common::now_ns());
         active_sends += u64::from(common::now_ns() < deadline);
     }
     common::print_multi_auto_hwm_detail(&pub_sock, "endpoint", &args.transport, msg_size, "pub");
@@ -95,46 +94,18 @@ fn main() {
     let received = common::read_phase_count("PHASE_PACED", msg_size);
     let (control_tx, control_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for line in io::stdin().lock().lines() {
-            let line = line.expect("phase control read");
-            if line == format!("PHASE_CATCHUP,{msg_size}") {
-                if control_tx.send((common::now_ns(), None)).is_err() {
-                    return;
-                }
-            } else if let Some(count) = line.strip_prefix(&format!("PHASE_COMPLETE,{msg_size},")) {
-                let _ = control_tx.send((
-                    common::now_ns(),
-                    Some(count.parse::<u64>().expect("phase count")),
-                ));
-                return;
-            } else if matches!(line.trim(), "STOP" | "QUIT") {
-                return;
-            }
-        }
+        let _ = control_tx.send(common::read_phase_count("PHASE_COMPLETE", msg_size));
     });
     let mut schedule = common::Schedule::new(common::now_ns(), received, active_seconds);
-    let catch_up_deadline = schedule.epoch + latency_seconds * common::SECOND_NS;
-    let mut end = catch_up_deadline + latency_seconds * common::SECOND_NS;
-    let mut catch_up = None;
+    let sample_start = schedule.epoch + common::SETTLE_NS;
+    let end = sample_start + latency_seconds * common::SECOND_NS;
     loop {
-        if catch_up.is_none() {
-            if let Ok((when, None)) = control_rx.try_recv() {
-                if when <= catch_up_deadline {
-                    end = when + latency_seconds * common::SECOND_NS;
-                    catch_up = Some((when - schedule.epoch) as f64 / common::SECOND_NS as f64);
-                }
-            }
-        }
         let now = common::now_ns();
         if now >= end {
             break;
         }
         if schedule.due(now) {
-            send(if catch_up.is_some() {
-                common::PHASE_LATENCY
-            } else {
-                common::PHASE_WARMUP
-            });
+            send(common::one_way_phase(now, schedule.epoch), now);
             schedule.admit(common::now_ns());
         } else {
             let ms = common::wait_ms(now, end.min(schedule.next()));
@@ -146,21 +117,15 @@ fn main() {
         }
     }
     stop(common::PHASE_LATENCY);
-    let paced_received = loop {
-        let (_, count) = control_rx
-            .recv_timeout(common::PUBSUB_DRAIN_LIMIT + Duration::from_secs(latency_seconds))
-            .expect("phase completion");
-        if let Some(count) = count {
-            break count;
-        }
-    };
+    let paced_received = control_rx
+        .recv_timeout(common::PUBSUB_DRAIN_LIMIT + Duration::from_secs(latency_seconds))
+        .expect("phase completion");
     schedule.print(
         "PUBSUB",
         msg_size,
         (active_sends, received, active_seconds),
         paced_received,
         latency_seconds,
-        catch_up,
     );
     if schedule.late > 0 {
         println!(

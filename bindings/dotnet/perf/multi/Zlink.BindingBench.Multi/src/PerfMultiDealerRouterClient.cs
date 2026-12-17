@@ -71,11 +71,11 @@ internal static class PerfMultiDealerRouterClient
             // is done. Sending a stop token here is a .NET-only divergence
             // and is removed for parity with C.
 
-            if (result.measureCount <= 0 || result.latencyCount <= 0)
+            if (result.measureCount <= 0)
                 return 2;
 
             PrintResult(options.Pattern, options.Transport, size, result.throughput,
-                result.latencyNs, result.latencyP95Ns, result.latencyP99Ns);
+                result.latencyNs, result.latencyP95Ns, result.latencyP99Ns, result.latencyCount);
             return 0;
         }
         finally

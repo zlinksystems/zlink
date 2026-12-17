@@ -125,8 +125,6 @@ def main(argv=None):
                     print(f"PHASE_DRAINED,{args.msg_size},{count}", flush=True)
                     paced = receive(SETTLE_SECONDS + latency_duration(args.duration), paced=True)
                     print(f"PHASE_COMPLETE,{args.msg_size},{paced}", flush=True)
-                    if sampler.count == 0:
-                        raise RuntimeError("multi dealer-dealer received no paced messages")
                     print_multi_auto_hwm_detail(dealer, "endpoint", args.transport, args.msg_size, "dealer")
                     metrics = result_metrics(
                         count=count, msg_size=args.msg_size, elapsed_s=args.duration,

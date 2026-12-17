@@ -65,7 +65,6 @@ final class PerfMultiRoutedClient {
             PerfMultiPacing.printDiagnostics(config, active.admittedCount(), schedule.rate(),
                 paced.admittedCount(), paced.lateCount(), activeReceived, replies.pacedReceived(),
                 latencySeconds);
-            PerfMultiPacing.requireSamples(metrics);
         }
     }
 

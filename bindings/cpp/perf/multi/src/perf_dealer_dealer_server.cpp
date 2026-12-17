@@ -174,16 +174,11 @@ bool perf_dealer_dealer_server (const std::string &lib_name,
         if (!receive_phase (perf_metric::phase_latency,
                             settle_duration
                               + std::chrono::seconds (settings.latency_duration_seconds),
-                            paced_received)
-            || latency.count () == 0)
+                            paced_received))
             return false;
-        const perf::multi::bench_latency_stats_t latency_stats = latency.snapshot ();
-        const double throughput =
-          static_cast<double> (active_count) / static_cast<double> (std::max (1, active_seconds));
-        const double bandwidth = throughput * static_cast<double> (msg_size) / 1000000.0;
-        perf::multi::print_result (lib_name, "DEALER_DEALER", transport, msg_size, throughput,
-                                   bandwidth, latency_stats.mean_ns, latency_stats.p95_ns,
-                                   latency_stats.p99_ns);
+        perf::multi::print_client_result_lines (lib_name, "DEALER_DEALER", transport, msg_size,
+                                                active_count, active_seconds, 1.0,
+                                                latency.snapshot ());
         std::cout << "PHASE_COMPLETE," << msg_size << "," << paced_received << std::endl;
         return true;
     }

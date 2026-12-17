@@ -578,15 +578,32 @@ pub fn record_measurement_receive(
             .then_some(in_window);
     }
     let sent = decode_sent_ts_ns(data);
-    if sent > 0 && sent as u64 <= now {
-        let elapsed = (now - sent as u64) as f64;
-        match path {
-            ReceivePath::OneWay { .. } => stats.record_ns(elapsed),
-            _ if (start..end).contains(&(sent as u64)) => stats.record_ns(elapsed * 0.5),
-            _ => {}
+    match path {
+        ReceivePath::OneWay { .. } => {
+            record_one_way_sample(stats, phase, sent, now);
         }
+        _ if sent > 0 && sent as u64 <= now && (start..end).contains(&(sent as u64)) => {
+            stats.record_ns((now - sent as u64) as f64 * 0.5);
+        }
+        _ => {}
     }
     Some(in_window)
+}
+
+pub fn one_way_phase(now: u64, epoch: u64) -> u8 {
+    if now < epoch + SETTLE_NS {
+        PHASE_WARMUP
+    } else {
+        PHASE_LATENCY
+    }
+}
+
+pub fn record_one_way_sample(stats: &mut LatencyStats, phase: u8, sent: i64, now: u64) -> bool {
+    if phase != PHASE_LATENCY || sent <= 0 || sent as u64 > now {
+        return false;
+    }
+    stats.record_ns((now - sent as u64) as f64);
+    true
 }
 
 // -- Latency stats -----------------------------------------------------------
@@ -763,9 +780,20 @@ pub fn build_phase_result(
 
 // -- RESULT output -----------------------------------------------------------
 
-pub fn print_phase_result(key: &str, phase: &PhaseResult) {
+fn print_throughput(key: &str, phase: &PhaseResult) {
     println!("{key},throughput,{:.3}", phase.throughput);
     println!("{key},bandwidth,{:.3}", phase.bandwidth);
+}
+
+pub fn print_invalid_latency(key: &str, phase: &PhaseResult, reason: &str) {
+    print_throughput(key, phase);
+    for metric in ["latency", "latency_p95", "latency_p99"] {
+        println!("{key},{metric},invalid:{reason}");
+    }
+}
+
+fn print_phase_result(key: &str, phase: &PhaseResult) {
+    print_throughput(key, phase);
     println!("{key},latency,{:.6}", phase.latency_mean_ns / 1_000_000.0);
     println!(
         "{key},latency_p95,{:.6}",
@@ -786,13 +814,23 @@ pub fn print_result(
     duration_s: u64,
     stats: &StatsResult,
 ) {
-    if !stats.is_valid() {
+    if stats.count == 0 {
         eprintln!("FAIL,current,{pattern},{transport},{size}");
         std::process::exit(1);
     }
     let key = format!("RESULT,current,{pattern},{transport},{size}");
     let phase = build_phase_result(pattern, size, duration_s, stats);
+    if stats.latency_count == 0 {
+        print_invalid_latency(&key, &phase, "no_latency_samples");
+        return;
+    }
     print_phase_result(&key, &phase);
+    if pattern == "PUBSUB" {
+        println!(
+            "PUBSUB_LATENCY_DIAG,{size},latency_p50_ms,{:.6}",
+            stats.p50_ns / 1e6
+        );
+    }
 }
 
 pub fn print_ready(endpoint: &str) {

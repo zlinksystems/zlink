@@ -354,7 +354,6 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
     });
 
     const result = await collector.finish();
-    if (drained && !result.accepted) throw new Error('routed echo received no paced latency replies');
     printDiagnostic({
       pattern, options, activeSends: active.accepted, activeReceived, schedule,
       pacedReceived, latencySeconds

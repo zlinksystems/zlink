@@ -3,7 +3,6 @@
 package systems.zlink.perf.multi;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.OutputStream;
@@ -43,11 +42,13 @@ class PerfMultiSocketReqRepPacedTest {
     }
 
     @Test
-    void reqrepWithAnEmptySampleWindowExitsWithFailureAfterDiagnostics() throws Exception {
+    void reqrepWithAnEmptySampleWindowReportsInvalidLatency() throws Exception {
         String output = runReqrep(0, 1, List.of());
         assertTrue(BENCH_DIAG.matcher(output).find(), output);
-        assertFalse(output.contains(RESULT_PREFIX), output);
-        assertFalse(output.contains("CLIENT_DONE,"), output);
+        assertTrue(output.contains(RESULT_PREFIX + "throughput,"), output);
+        for (String metric : List.of("latency", "latency_p95", "latency_p99")) {
+            assertTrue(output.contains(RESULT_PREFIX + metric + ",invalid:no_latency_samples"), output);
+        }
     }
 
     @Test
@@ -76,12 +77,6 @@ class PerfMultiSocketReqRepPacedTest {
                 "tcp", "64", "--endpoint", endpoint, "--clients", Integer.toString(clients),
                 "--duration", "1"), clientJvmOptions, latencySeconds, clientLog);
             try {
-                if (latencySeconds == 0) {
-                    assertTrue(client.waitFor(20, TimeUnit.SECONDS), "client did not exit");
-                    String output = Files.readString(clientLog);
-                    assertEquals(2, client.exitValue(), output);
-                    return output;
-                }
                 String output = readUntil(client, clientLog, "CLIENT_DONE,64", Duration.ofSeconds(20));
                 write(client, "STOP");
                 assertTrue(client.waitFor(10, TimeUnit.SECONDS), output);

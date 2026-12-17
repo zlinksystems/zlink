@@ -318,6 +318,7 @@ func runMultiClientRole(cfg multiConfig, endpoint string) {
 	case "PUBSUB":
 		result := runMultiPubSubClient(cfg, endpoint)
 		printMultiResult(cfg, result)
+		flushControlLine("CLIENT_DONE,%d", cfg.msgSize)
 	case "DEALER_DEALER":
 		runMultiDealerDealerClient(cfg, endpoint)
 	case "DEALER_ROUTER_SENDSEND":
@@ -339,15 +340,18 @@ func runMultiClientRole(cfg multiConfig, endpoint string) {
 }
 
 func printMultiResult(cfg multiConfig, result perfcommon.Result) {
-	// perf_multi_client_helpers.hpp run_one_way_duration /
-	// run_echo_duration / run_recv_duration: recv==0 or lat_count==0
-	// returns false -> FAIL (no RESULT line, nonzero exit).
-	if !result.Valid && result.LatencyInvalid == "" {
+	if result.Throughput <= 0 {
 		perfcommon.PrintFail(cfg.pattern, cfg.transport, cfg.msgSize)
 		os.Exit(1)
 	}
+	if !result.Valid && result.LatencyInvalid == "" {
+		result.LatencyInvalid = "no_latency_samples"
+	}
 	result = perfcommon.FinalizeResult(perfcommon.SuiteMulti, cfg.pattern, cfg.msgSize, result)
 	perfcommon.PrintResult(cfg.pattern, cfg.transport, cfg.msgSize, result)
+	if cfg.pattern == "PUBSUB" && result.LatencyInvalid == "" {
+		flushControlLine("PUBSUB_LATENCY_DIAG,%d,latency_p50_ms,%.6f", cfg.msgSize, result.LatencyP50Ns/1e6)
+	}
 }
 
 func flushControlLine(format string, args ...interface{}) {

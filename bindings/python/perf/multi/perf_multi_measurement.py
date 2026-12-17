@@ -8,8 +8,6 @@ from perf_metrics import HEADER_MAGIC, HEADER_SIZE, _decode_header_fields
 
 MAX_BURST_PER_SENDER = 64
 SETTLE_SECONDS = 0.5
-CATCH_UP_WINDOW_SECONDS = 0.5
-RECEIVE_QUANTUM = 1
 RECHECK_BELOW_MS = 1
 MAX_WAIT_MS = 50
 PHASE_WARMUP = 0
@@ -63,47 +61,14 @@ class Schedule:
     def phase(self, now):
         return PHASE_WARMUP if now < self.epoch + SETTLE_SECONDS else PHASE_LATENCY
 
-    def scheduled(self, elapsed):
-        return int(self.rate * max(0, elapsed))
-
-    def print(self, pattern, args, active_sends, received, paced_received, caught_up=None):
+    def print(self, pattern, args, active_sends, received, paced_received):
         print(
             f"BENCH_DIAG,{pattern},{args.msg_size},active_sender_rate,{active_sends / args.duration:.12g}"
             f",target_sender_rate,{self.rate:.12g},latency_sends,{self.accepted}"
             f",late_sends_gt_1ms,{self.late},received_rate,{received / args.duration:.12g}"
-            f",paced_received_rate,{paced_received / latency_duration(args.duration):.12g}"
-            f",caught_up,{'yes' if caught_up is not None else 'no'}"
-            f",catch_up_seconds,{caught_up if caught_up is not None else -1:.12g}",
+            f",paced_received_rate,{paced_received / latency_duration(args.duration):.12g}",
             flush=True,
         )
-
-
-class CatchUp:
-    def __init__(self):
-        self.received = ()
-        self.scheduled = 0
-        self.start = 0
-        self.start_in_flight = 0
-        self.in_flight = 0
-
-    def observe(self, elapsed, received, scheduled, target_rate):
-        if target_rate <= 0 or not received:
-            return False
-        self.in_flight = max(0, scheduled - min(received))
-        if self.received and self.in_flight <= self.start_in_flight:
-            if elapsed - self.start < CATCH_UP_WINDOW_SECONDS:
-                return False
-            expected = scheduled - self.scheduled
-            if all(
-                count - initial + RECEIVE_QUANTUM >= expected
-                for count, initial in zip(received, self.received)
-            ):
-                return True
-        self.received = tuple(received)
-        self.scheduled = scheduled
-        self.start = elapsed
-        self.start_in_flight = self.in_flight
-        return False
 
 
 def metric_header(data, size, run_id):

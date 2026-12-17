@@ -246,7 +246,7 @@ func runMultiReqRepClients(cfg multiConfig, clientCtx *zlink.Context, clients []
 	}
 	schedule := newMultiSchedule(time.Now(), active.Count, cfg.duration)
 	_, pacedReceived, result := runMultiReqRepWindow(cfg, slots, poller, timeout, schedule)
-	schedule.print(cfg, activeSends, active.Count, pacedReceived, false, -1)
+	schedule.print(cfg, activeSends, active.Count, pacedReceived)
 	result.Throughput, result.Bandwidth = active.Throughput, active.Bandwidth
 	if len(clients) > 0 {
 		socketType := zlink.SocketTypeDealer

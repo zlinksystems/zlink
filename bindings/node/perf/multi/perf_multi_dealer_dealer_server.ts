@@ -151,7 +151,6 @@ async function main() {
         }
       });
       const result = await latencyCollector.finish();
-      if (drained && !result.latenciesNs.length && !result.accepted) throw new Error('DEALER_DEALER received no paced latency messages');
       for (const line of summarizePacedMetrics('DEALER_DEALER', options, result, activeReceived, drained)) {
         console.log(line);
       }

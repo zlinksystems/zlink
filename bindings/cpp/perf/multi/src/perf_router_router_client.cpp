@@ -423,7 +423,7 @@ class router_router_client_bench_t
                     co_return false;
             }
 
-            if (schedule ? latency.count () == 0 : (count == 0 || active_sends == 0))
+            if (!schedule && (count == 0 || active_sends == 0))
                 co_return false;
 
             if (count_out)

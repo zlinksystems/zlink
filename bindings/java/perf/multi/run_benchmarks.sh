@@ -1143,7 +1143,7 @@ import time
 size, sender_log, receiver_log = sys.argv[1:]
 sender_signal = re.compile(rf"PHASE_DONE,{size},[13]")
 receiver_signal = re.compile(rf"(?:PHASE_DRAINED,{size},[1-9][0-9]*|"
-                           rf"PHASE_CATCHUP,{size}|PHASE_COMPLETE,{size},[0-9]+)")
+                           rf"PHASE_COMPLETE,{size},[0-9]+)")
 
 
 def forward(source, target, accepted):
@@ -1250,7 +1250,7 @@ run_socket_case() {
     fi
     exec {client_fd}>&-
     exec {server_fd}>&-
-    awk '/^(PUBSUB_DRAIN_DIAG|PUBSUB_CATCHUP_DIAG|REFERENCE),/' \
+    awk '/^(PUBSUB_DRAIN_DIAG|REFERENCE),/' \
       "${client_log}" "${server_log}" >> "${tmp_pubsub}"
   elif [[ "${bare_pattern}" == "DEALER_ROUTER_REQREP" \
      || "${bare_pattern}" == "ROUTER_ROUTER_REQREP" ]]; then
