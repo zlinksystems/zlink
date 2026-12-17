@@ -34,6 +34,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -279,6 +280,7 @@ final class PerfMultiSocketReqRep {
                 ? new SubmitDiagnostics(clientCount, completion, heavyCompletion) : null;
             long activeAccepted = 0;
             for (int phase : new int[]{PHASE_ACTIVE, PHASE_LATENCY}) {
+                payloadTemplates.startPhase();
                 boolean paced = phase == PHASE_LATENCY;
                 long epoch = System.nanoTime();
                 var schedule = paced ? new PerfMultiPacing.Schedule(epoch, heavy == null
@@ -658,6 +660,10 @@ final class PerfMultiSocketReqRep {
             for (int index = 0; index < clientCount; index++) {
                 templates[index] = PerfUtil.payloadTemplate(size);
             }
+        }
+
+        void startPhase() {
+            Arrays.fill(nextSequence, 1L);
         }
 
         void prepare(int index, byte phase, long sentNanoTime) {

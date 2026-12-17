@@ -9,12 +9,16 @@ class PerfMultiSocketReqRepSequenceTest {
     @Test
     void eachRequesterKeepsItsOrdinalUntilAdmission() {
         try (var templates = new PerfMultiSocketReqRep.RequestPayloadTemplates(64, 2)) {
+            templates.startPhase();
             long first = prepareAndRead(templates, 0);
+            assertEquals(1, first);
             assertEquals(first, prepareAndRead(templates, 0));
             assertEquals(first, prepareAndRead(templates, 1));
             templates.accepted(0);
             assertEquals(first + 1, prepareAndRead(templates, 0));
             assertEquals(first, prepareAndRead(templates, 1));
+            templates.startPhase();
+            assertEquals(first, prepareAndRead(templates, 0));
         }
     }
 
