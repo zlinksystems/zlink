@@ -18,10 +18,25 @@ internal sealed class CompletionOwner
     private readonly SocketType _socketType;
     private List<CompletionEntry>? _retries;
 
-    internal CompletionOwner(SocketHandle handle, SocketType socketType)
+    static CompletionOwner()
+    {
+        if (IntPtr.Size != 8)
+            throw new PlatformNotSupportedException(
+                "zlink .NET binding requires a 64-bit platform (doc/building/platforms.ko.md)");
+        if ((ulong)SlotLimitFor(MaxSegmentCount) > IndexMask)
+            throw new InvalidOperationException(
+                "all slot indices + 1 must fit in IndexBits with 0 reserved for empty");
+    }
+
+    internal CompletionOwner(SocketHandle handle, SocketType socketType,
+        int maxSegments = MaxSegmentCount)
     {
         _handle = handle;
         _socketType = socketType;
+        _segmentCount = maxSegments <= 0
+            ? 1
+            : (maxSegments < MaxSegmentCount ? maxSegments : MaxSegmentCount);
+        _slotLimit = SlotLimitFor(_segmentCount);
     }
 
     internal SendSubmission SendAsync(RoutingId? target,
@@ -518,33 +533,45 @@ internal sealed class CompletionOwner
                 "STREAM sends contain exactly one message part.", nameof(parts));
     }
 
-    // Core treats user_context as an opaque value. Encoding the slot index in
-    // the low bits and the slot's reuse generation above them lets Find reach
-    // its slot in constant time without a search. A context from an earlier use
-    // has a different generation and does not match; Capture still verifies
-    // CompletionId.
+    // Supported platforms are 64-bit only (doc/building/platforms.ko.md).
+    // - Context key: (generation << 24) | index  (generation in [1, 2^40 - 1], never 0)
+    // - Free head:   (tag << 24) | (index + 1)   (low 24 bits == 0 means empty)
+    // Segments 0..17 hold 64 << s slots each, totaling (64 << 18) - 64 = 16,777,152
+    // slots, so every valid (index + 1) fits in 24 bits with 0 reserved for empty.
+    private const int IndexBits = 24;
+    private const int GenerationBits = 64 - IndexBits;
+    private const int TagBits = 64 - IndexBits;
+    private const ulong IndexMask = (1UL << IndexBits) - 1;
+    private const ulong GenerationMask = (1UL << GenerationBits) - 1;
+    private const ulong TagStep = 1UL << IndexBits;
     private const int FirstSegmentShift = 6;
     private const int FirstSegment = 1 << FirstSegmentShift;
-    private static int IndexBits => IntPtr.Size >= 8 ? 24 : 20;
-    private static nuint IndexMask => ((nuint)1 << IndexBits) - 1;
-    private static nuint GenerationMask => (~(nuint)0) >> IndexBits;
-    private static int SegmentCount => IndexBits - FirstSegmentShift;
-    private static int SlotLimit => (1 << IndexBits) - FirstSegment;
+    private const int MaxSegmentCount = 18;
 
     private struct Slot
     {
         internal CompletionEntry? Entry;
-        internal nuint Generation;
+        internal ulong Generation;
         internal uint NextFree;
     }
 
+    private readonly int _segmentCount;
+    private readonly int _slotLimit;
     // Segments grow geometrically (64, 128, 256, ...) and stay fixed for the
-    // owner lifetime, so readers index directly without locks.
-    private readonly Slot[]?[] _segments = new Slot[]?[SegmentCount];
+    // owner lifetime, so readers index directly with zero RMW.
+    private readonly Slot[]?[] _segments = new Slot[]?[MaxSegmentCount];
+    // Monotonic bump counter for never-used slots in [0, _slotLimit].
     private int _allocated;
-    // Lock-free free slot stack: (tag << 32) | (index + 1); low 32 bits == 0 is empty.
+    // Tagged free slot stack: (40-bit tag << 24) | (index + 1); low 24 bits == 0 is empty.
     private long _free;
     private int _closed;
+    // Test-only hooks for deterministic interleaving and allocation-failure tests.
+    private Action? _beforePopFreeCas;
+    private Action? _afterPopFreeEmpty;
+    private Action<int>? _beforeSegmentAllocate;
+
+    private static int SlotLimitFor(int segments) =>
+        (FirstSegment << segments) - FirstSegment;
 
     private static int SegmentOf(int index, out int offset)
     {
@@ -554,31 +581,72 @@ internal sealed class CompletionOwner
         return segment;
     }
 
+    private static int SegmentOfIndex(int index) => SegmentOf(index, out _);
+
+    private static ulong NextGeneration(ulong current)
+    {
+        var next = (current + 1UL) & GenerationMask;
+        return next != 0UL ? next : 1UL;
+    }
+
+    private static IntPtr EncodeKey(ulong generation, int index) =>
+        unchecked((IntPtr)((generation << IndexBits) | (uint)index));
+
+    private static bool DecodeKey(IntPtr key, int slotLimit, out int index)
+    {
+        var raw = unchecked((ulong)key);
+        if ((raw >> IndexBits) == 0UL)
+        {
+            index = 0;
+            return false;
+        }
+        index = (int)(raw & IndexMask);
+        return (uint)index < (uint)slotLimit;
+    }
+
+    private void AdvanceFreeTagForTest(ulong delta)
+    {
+        var head = unchecked((ulong)Volatile.Read(ref _free));
+        while (true)
+        {
+            var next = ((head & ~IndexMask) + (delta << IndexBits)) | (head & IndexMask);
+            var witnessed = unchecked((ulong)Interlocked.CompareExchange(
+                ref _free, unchecked((long)next), unchecked((long)head)));
+            if (witnessed == head)
+                return;
+            head = witnessed;
+        }
+    }
+
     private Slot[] EnsureSegment(int segment)
     {
         var slots = Volatile.Read(ref _segments[segment]);
         if (slots is not null)
             return slots;
+        _beforeSegmentAllocate?.Invoke(segment);
         var fresh = new Slot[FirstSegment << segment];
         return Interlocked.CompareExchange(ref _segments[segment], fresh, null) ?? fresh;
     }
 
-    private int PopFree()
+    private int TryPopFree()
     {
+        var head = unchecked((ulong)Volatile.Read(ref _free));
         while (true)
         {
-            var head = unchecked((ulong)Volatile.Read(ref _free));
-            var encoded = (uint)head;
+            var encoded = (uint)(head & IndexMask);
             if (encoded == 0)
                 return -1;
             var index = (int)(encoded - 1);
             var segment = SegmentOf(index, out var offset);
             var slots = Volatile.Read(ref _segments[segment])!;
             var nextEncoded = Volatile.Read(ref slots[offset].NextFree);
-            var next = (((head >> 32) + 1) << 32) | nextEncoded;
-            if (unchecked((ulong)Interlocked.CompareExchange(
-                    ref _free, unchecked((long)next), unchecked((long)head))) == head)
+            var next = ((head & ~IndexMask) + TagStep) | nextEncoded;
+            _beforePopFreeCas?.Invoke();
+            var witnessed = unchecked((ulong)Interlocked.CompareExchange(
+                ref _free, unchecked((long)next), unchecked((long)head)));
+            if (witnessed == head)
                 return index;
+            head = witnessed;
         }
     }
 
@@ -586,48 +654,64 @@ internal sealed class CompletionOwner
     {
         var segment = SegmentOf(index, out var offset);
         var slots = Volatile.Read(ref _segments[segment])!;
+        var head = unchecked((ulong)Volatile.Read(ref _free));
         while (true)
         {
-            var head = unchecked((ulong)Volatile.Read(ref _free));
-            Volatile.Write(ref slots[offset].NextFree, (uint)head);
-            var next = (((head >> 32) + 1) << 32) | (uint)(index + 1);
-            if (unchecked((ulong)Interlocked.CompareExchange(
-                    ref _free, unchecked((long)next), unchecked((long)head))) == head)
+            Volatile.Write(ref slots[offset].NextFree, (uint)(head & IndexMask));
+            var next = ((head & ~IndexMask) + TagStep) | (uint)(index + 1);
+            var witnessed = unchecked((ulong)Interlocked.CompareExchange(
+                ref _free, unchecked((long)next), unchecked((long)head)));
+            if (witnessed == head)
                 return;
+            head = witnessed;
         }
     }
 
-    private int ReserveSlot()
+    private int ReserveSlot(out Slot[] slots, out int offset)
     {
-        var index = PopFree();
-        if (index >= 0)
-            return index;
         while (true)
         {
+            var index = TryPopFree();
+            if (index >= 0)
+            {
+                var segment = SegmentOf(index, out offset);
+                slots = Volatile.Read(ref _segments[segment])!;
+                return index;
+            }
+            _afterPopFreeEmpty?.Invoke();
             var current = Volatile.Read(ref _allocated);
-            if (current >= SlotLimit)
+            if (current >= _slotLimit)
+            {
+                // Re-check the free stack after observing the allocation limit
+                // so a concurrent release is not rejected as OutOfMemory.
+                index = TryPopFree();
+                if (index >= 0)
+                {
+                    var segment = SegmentOf(index, out offset);
+                    slots = Volatile.Read(ref _segments[segment])!;
+                    return index;
+                }
                 throw new ZlinkSubmitException(SubmitResult.OutOfMemory, ErrorCode.ENoMem);
+            }
+            // Install the backing segment before advancing _allocated so an
+            // allocation failure never orphans the slot index.
+            var targetSegment = SegmentOf(current, out offset);
+            slots = EnsureSegment(targetSegment);
             if (Interlocked.CompareExchange(ref _allocated, current + 1, current) == current)
                 return current;
         }
     }
 
-    private bool TryResolveSlot(IntPtr context, out Slot[]? slots, out int index, out int offset)
+    private bool TryResolveSlot(IntPtr context, out Slot[]? slots, out int offset)
     {
-        var key = unchecked((nuint)context);
-        if ((key >> IndexBits) != 0)
+        if (DecodeKey(context, _slotLimit, out var index))
         {
-            index = (int)(key & IndexMask);
-            if ((uint)index < (uint)SlotLimit)
-            {
-                var segment = SegmentOf(index, out offset);
-                slots = Volatile.Read(ref _segments[segment]);
-                if (slots is not null)
-                    return true;
-            }
+            var segment = SegmentOf(index, out offset);
+            slots = Volatile.Read(ref _segments[segment]);
+            if (slots is not null)
+                return true;
         }
         slots = null;
-        index = 0;
         offset = 0;
         return false;
     }
@@ -635,7 +719,7 @@ internal sealed class CompletionOwner
     private CompletionEntry? Find(IntPtr context)
     {
         if (Volatile.Read(ref _closed) != 0 ||
-            !TryResolveSlot(context, out var slots, out _, out var offset))
+            !TryResolveSlot(context, out var slots, out var offset))
             return null;
         var entry = Volatile.Read(ref slots![offset].Entry);
         return entry is not null && entry.Context == context ? entry : null;
@@ -647,15 +731,11 @@ internal sealed class CompletionOwner
         if (Volatile.Read(ref _closed) != 0)
             throw new ZlinkSubmitException(SubmitResult.Terminated, (int)ErrorCode.EShutdown);
 
-        var index = ReserveSlot();
-        var segment = SegmentOf(index, out var offset);
-        var slots = EnsureSegment(segment);
+        var index = ReserveSlot(out var slots, out var offset);
         ref var slot = ref slots[offset];
-        var generation = (slot.Generation + 1) & GenerationMask;
-        if (generation == 0)
-            generation = 1;
+        var generation = NextGeneration(slot.Generation);
         slot.Generation = generation;
-        entry.Context = unchecked((IntPtr)((generation << IndexBits) | (nuint)index));
+        entry.Context = EncodeKey(generation, index);
         Interlocked.Exchange(ref slot.Entry, entry);
 
         try
@@ -674,16 +754,20 @@ internal sealed class CompletionOwner
 
     private void Remove(CompletionEntry entry)
     {
-        if (!TryResolveSlot(entry.Context, out var slots, out var index, out var offset))
+        if (!DecodeKey(entry.Context, _slotLimit, out var index))
             return;
-        if (Interlocked.CompareExchange(ref slots![offset].Entry, null, entry) == entry)
+        var segment = SegmentOf(index, out var offset);
+        var slots = Volatile.Read(ref _segments[segment]);
+        if (slots is null)
+            return;
+        if (Interlocked.CompareExchange(ref slots[offset].Entry, null, entry) == entry)
             PushFree(index);
     }
 
     private void ForEachSlot(bool detach, Action<CompletionEntry> action)
     {
         var remaining = Volatile.Read(ref _allocated);
-        for (var s = 0; s < SegmentCount && remaining > 0; s++)
+        for (var s = 0; s < _segmentCount && remaining > 0; s++)
         {
             var size = FirstSegment << s;
             var count = remaining < size ? remaining : size;
@@ -915,7 +999,7 @@ internal sealed class CompletionOwner
         private ulong _id;
         protected Message[]? _retained;
         private CancellationTokenRegistration _registration;
-        private ManualResetEvent? _join;
+        private Turn? _joiners;
 
         public IntPtr Context { get; set; }
         protected CancellationToken Cancellation => cancellation;
@@ -1012,9 +1096,22 @@ internal sealed class CompletionOwner
                         failure ??= Shutdown(next == Reply);
                     Finish(failure, cancelled, detached: destination == Detached);
                 }
-                if (Volatile.Read(ref _join) is not null)
-                    Interlocked.Exchange(ref _join, null)?.Set();
+                SignalJoiners();
                 return;
+            }
+        }
+
+        private void SignalJoiners()
+        {
+            if (Volatile.Read(ref _joiners) is null)
+                return;
+            var head = Interlocked.Exchange(ref _joiners, null);
+            while (head is not null)
+            {
+                var next = head.Next;
+                head.Next = null;
+                head.Wake(true);
+                head = next;
             }
         }
 
@@ -1023,15 +1120,28 @@ internal sealed class CompletionOwner
             var state = Volatile.Read(ref _state);
             if ((state & Phase) is not (Calling or Admitting))
                 return state;
-            // Only the drain can arrive early. Whichever side detaches this
-            // one-shot event takes responsibility for the wake-up.
-            using var signal = new ManualResetEvent(false);
-            Interlocked.Exchange(ref _join, signal);
-            state = Volatile.Read(ref _state);
-            if ((state & Phase) is Calling or Admitting ||
-                Interlocked.CompareExchange(ref _join, null, signal) is null)
+            while (true)
+            {
+                var turn = new Turn();
+                using var signal = turn.Signal;
+                Turn? head;
+                do
+                {
+                    head = Volatile.Read(ref _joiners);
+                    turn.Next = head;
+                } while (Interlocked.CompareExchange(ref _joiners, turn, head) != head);
+                state = Volatile.Read(ref _state);
+                if ((state & Phase) is not (Calling or Admitting))
+                {
+                    SignalJoiners();
+                    signal.WaitOne();
+                    return state;
+                }
                 signal.WaitOne();
-            return Volatile.Read(ref _state);
+                state = Volatile.Read(ref _state);
+                if ((state & Phase) is not (Calling or Admitting))
+                    return state;
+            }
         }
 
         internal void FailLifecycle() => Stop(false);
