@@ -127,8 +127,7 @@ bool coroutine_executor_t::is_current () noexcept
 {
     return _pool.get_executor ().running_in_this_thread ()
            || (_transport_workers
-               && offload_executor_t::current_worker_executor () == _transport_workers.get ()
-               && !transport_completion_scope_t::current);
+               && offload_executor_t::current_worker_executor () == _transport_workers.get ());
 }
 
 std::shared_ptr<offload_executor_t> transport_workers ()

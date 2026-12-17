@@ -477,7 +477,6 @@ void offload_executor_t::worker_loop (worker_t &worker)
 #elif defined(__APPLE__)
     (void) pthread_setname_np (_thread_name.substr (0, 15).c_str ());
 #endif
-    const auto previous_executor = std::exchange (_current_worker_executor, this);
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
     const bool trace_enabled = trace_value != nullptr && std::string_view (trace_value) != "0"
                                && std::string_view (trace_value) != "";
@@ -506,7 +505,6 @@ void offload_executor_t::worker_loop (worker_t &worker)
                                  << _thread_name << " executor=" << this;
                         });
                     }
-                    _current_worker_executor = previous_executor;
                     return;
                 }
                 continue;
@@ -536,6 +534,9 @@ void offload_executor_t::worker_loop (worker_t &worker)
                 continue;
             }
         } else {
+            // A receiver must never be mistaken for a reusable application
+            // worker, including while running management turns before wait.
+            const auto previous_executor = std::exchange (_current_worker_executor, this);
             run_application_turn ([&] {
                 std::visit (
                   [&] (auto &callback) {
@@ -552,6 +553,7 @@ void offload_executor_t::worker_loop (worker_t &worker)
                   },
                   item.work);
             });
+            _current_worker_executor = previous_executor;
         }
         const bool was_role = std::holds_alternative<std::shared_ptr<role_t>> (item.work);
         item.work = std::function<void ()>{};
@@ -569,7 +571,6 @@ void offload_executor_t::worker_loop (worker_t &worker)
             complete_work_locked ();
             if (was_role && _live_workers > _max_worker_count) {
                 retire_current_worker_locked ();
-                _current_worker_executor = previous_executor;
                 return;
             }
         }

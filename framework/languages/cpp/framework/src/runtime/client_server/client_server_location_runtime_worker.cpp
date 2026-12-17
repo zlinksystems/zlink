@@ -174,7 +174,6 @@ struct client_server_location_runtime_t::transport_role_t final : offload_execut
     bool run () override
     {
         infrastructure_wait_guard::infrastructure_scope_t guard (&runtime);
-        transport_completion_scope_t collect (turns);
         return runtime.receive (*this);
     }
 
@@ -318,13 +317,10 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
             trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
                                                  "runtime-loop-error", "unknown exception");
         }
-        // The only exit. In-flight work references state that stop() releases after the
-        // join, so the worker leaves only once that work has completed.
+        // Stop releases the poller once this role and its maintenance tasks finish.
         const bool pending = pending_maintenance || pending_reconcile || pending_worker_snapshot;
-        if (_stop->stop_requested () && !pending) {
-            role.dispatch_remaining ();
+        if (_stop->stop_requested () && !pending)
             return false;
-        }
 
         const auto after_pump = std::chrono::steady_clock::now ();
         // In-flight work owns expired deadlines and signals when it completes.
@@ -337,6 +333,7 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
         if (wake_at <= after_pump || !_transport_poller)
             continue;
         try {
+            transport_completion_scope_t collect (role.turns);
             detail::backend::received_activity_t activity;
             zlink::poll_event_t readiness;
             const auto count = _transport_poller->wait (
