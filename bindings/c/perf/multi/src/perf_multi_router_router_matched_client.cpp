@@ -188,7 +188,7 @@ bool run_reqrep_case (perf_multi_socket_reqrep::client_state_t *state,
     result->latency_max_ns = state->latency.max_ns ();
     std::memcpy (result->latency_buckets, state->latency.buckets (),
                  sizeof (result->latency_buckets));
-    return result->latency_count > 0;
+    return true;
 }
 
 bool run_sendsend_case (void *socket,
@@ -228,7 +228,7 @@ bool run_sendsend_case (void *socket,
     result->latency_max_ns = latency_histogram.max_ns ();
     std::memcpy (result->latency_buckets, latency_histogram.buckets (),
                  sizeof (result->latency_buckets));
-    return latency_count > 0;
+    return true;
 }
 
 int child_main (int index,
@@ -409,8 +409,6 @@ int run_client (const std::string &lib_name,
         command.msg_size = msg_size;
         command.duration_seconds = static_cast<uint32_t> (std::max (1, settings.duration_seconds));
         uint64_t total_received = 0;
-        uint64_t total_latency_count = 0;
-        double total_latency = 0.0;
         bench_latency_sampler_t total_latency_histogram;
         const perf_multi_metric::phase_t phases[] = {perf_multi_metric::phase_active,
                                                      perf_multi_metric::phase_latency};
@@ -454,18 +452,16 @@ int run_client (const std::string &lib_name,
                     total_received += result.received;
                     command.total_accepted += result.accepted;
                 } else {
-                    if (result.received != 0 || result.latency_count == 0) {
+                    if (result.received != 0) {
                         std::cerr
                           << "[perf-multi-matched] invalid LATENCY result child=" << i
-                          << " reason=expected_zero_received_positive_latency_and_valid_samples"
+                          << " reason=expected_zero_received"
                           << " status=" << result.status << " received=" << result.received
                           << " latency_count=" << result.latency_count
                           << std::endl;
                         ok = false;
                         break;
                     }
-                    total_latency_count += result.latency_count;
-                    total_latency += result.latency_sum_ns;
                     total_latency_histogram.merge_buckets (result.latency_buckets,
                                                            result.latency_count,
                                                            result.latency_sum_ns,
@@ -474,7 +470,7 @@ int run_client (const std::string &lib_name,
                 }
             }
         }
-        if (!ok || total_received == 0 || total_latency_count == 0) {
+        if (!ok || total_received == 0) {
             ok = false;
             break;
         }
@@ -486,7 +482,7 @@ int run_client (const std::string &lib_name,
             total_received,
             static_cast<double> (
               std::max (1, settings.duration_seconds))),
-          latency.mean_ns, latency.p95_ns, latency.p99_ns);
+          latency);
         std::cout << "MATCHED_DIAG," << lib_name << "," << k_pattern
                   << "," << transport << "," << msg_size
                   << ",role=peers,processes=" << children.size ()

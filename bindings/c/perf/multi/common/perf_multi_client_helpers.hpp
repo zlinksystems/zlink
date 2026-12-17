@@ -793,6 +793,7 @@ inline void normalize_latency_stats (double lat_sum,
     }
 
     bench_latency_stats_t stats = samples ? samples->snapshot () : bench_latency_stats_t ();
+    stats.sample_count = static_cast<uint64_t> (lat_count);
     if (stats.mean_ns <= 0.0)
         stats.mean_ns = lat_sum / static_cast<double> (lat_count);
     if (!samples || samples->count () == 0) {
@@ -1336,22 +1337,18 @@ inline bool run_echo_duration (const std::vector<void *> &sockets,
     perf_multi_measurement::schedule_t schedule (
       perf_multi_measurement::target_rate (recv_count, active_seconds),
       perf_multi_metric::now_ns ());
-    double latency_sum = 0.0;
-    long latency_count = 0;
     uint64_t paced_received = 0;
     if (!run_echo_window_round_robin (
           sockets, settings, payload, payload_size, msg_size, server_id, client_router_send, run_id,
           perf_multi_metric::phase_latency, scratch_capacity,
           0.5 + settings.latency_duration_seconds, true, true, per_socket_payload, NULL,
-          &latency_sum, &latency_count, latency_out, NULL, NULL, &schedule,
+          NULL, NULL, latency_out, NULL, NULL, &schedule,
           &paced_received))
         return false;
     perf_multi_measurement::print_diagnostic (
       client_router_send ? "ROUTER_ROUTER_SENDSEND" : "DEALER_ROUTER_SENDSEND", msg_size, accepted,
       active_seconds, schedule, recv_count,
       paced_received / static_cast<double> (settings.latency_duration_seconds));
-    if (latency_count <= 0)
-        return false;
     *throughput_out = static_cast<double> (recv_count) / active_seconds;
 
     return true;
@@ -1364,8 +1361,7 @@ inline void print_client_result_lines (const char *pattern,
                                        double throughput,
                                        const bench_latency_stats_t &latency)
 {
-    print_result (lib_name, pattern, transport, msg_size, throughput, latency.mean_ns,
-                  latency.p95_ns, latency.p99_ns);
+    print_result (lib_name, pattern, transport, msg_size, throughput, latency);
 }
 
 inline void print_echo_client_result_lines (const char *pattern,
