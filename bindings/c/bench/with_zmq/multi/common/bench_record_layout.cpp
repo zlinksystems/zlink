@@ -1,4 +1,9 @@
-#include <zlink.h>
+#include <zlink/message/api.h>
+// Both C headers export the same legacy errno macro names.
+#undef EFSM
+#undef ENOCOMPATPROTO
+#undef ETERM
+#undef EMTHREAD
 #include <zmq.h>
 #include "perf_multi_metric_header.hpp"
 #include "perf_stream_common.hpp"
