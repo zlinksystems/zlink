@@ -1293,7 +1293,21 @@ run_socket_case() {
         ;;
       DEALER_ROUTER|DEALER_ROUTER_SENDSEND|ROUTER_ROUTER|ROUTER_ROUTER_SENDSEND)
         routed_echo=1
-        client_wait_seconds=$(( client_wait_seconds + 10#${LATENCY_DURATION} ))
+        # Match the C split runner budget for one payload size.
+        if [[ "${TIMEOUT_SECONDS}" =~ ^[0-9]+$ && "${TIMEOUT_SECONDS}" =~ [1-9] ]]; then
+          client_wait_seconds=$(( 10#${TIMEOUT_SECONDS} ))
+        else
+          local minimum_wait=45
+          client_wait_seconds=$(( DURATION * 3 + 20 ))
+          if [[ "${transport}" == tls || "${transport}" == wss ]] && (( size >= 131072 )); then
+            minimum_wait=240
+            client_wait_seconds=$(( DURATION * 12 + 60 ))
+          fi
+          if (( client_wait_seconds < minimum_wait )); then
+            client_wait_seconds=${minimum_wait}
+          fi
+          client_wait_seconds=$(( client_wait_seconds + 2 * 10#${LATENCY_DURATION} ))
+        fi
         ;;
     esac
     wait_for_pid_or_kill "${client_pid}" "$(( client_wait_seconds * 1000 ))" "client" || client_exit=$?

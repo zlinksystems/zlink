@@ -5,7 +5,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
-import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.SendSubmission;
 import systems.zlink.perf.PerfErrno;
@@ -18,8 +17,6 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PerfMultiRoutedReplyQueueTest {
-    private static final RoutingId ROUTE = RoutingId.from("first");
-
     private static PerfMultiRoutedReplyQueue<Integer> queue(
             PerfMultiRoutedReplyQueue.Submitter<Integer> submitter,
             List<Integer> released) {
@@ -41,104 +38,28 @@ class PerfMultiRoutedReplyQueueTest {
             }
             return ok();
         }, new ArrayList<>());
-        replies.enqueue(ROUTE, 1);
-        assertFalse(replies.reservationFull());
-        replies.enqueue(RoutingId.from("second"), 2);
+        int received = 0;
+        while (received < 50_000 && !replies.reservationFull()) {
+            replies.submit(++received);
+        }
+        assertEquals(2, received, "stop reading at the first unreserved reply");
         assertTrue(replies.reservationFull());
+        assertEquals(2, replies.pendingCount());
         assertEquals(List.of(1, 2), attempts);
         assertFalse(replies.hasFailure());
+        replies.resume();
+        assertEquals(List.of(1, 2), attempts);
         first.complete(null);
         replies.resume();
+        assertFalse(replies.reservationFull());
+        assertFalse(replies.submit(3));
         assertTrue(replies.drain(Duration.ofSeconds(1), ignored -> { }));
-        assertEquals(List.of(1, 2, 2), attempts);
-    }
-
-    @Test
-    void oneReplyIsSubmittedUntilThePreviousAdmissionCompletes() {
-        List<Integer> submitted = new ArrayList<>();
-        List<CompletableFuture<Void>> stages = new ArrayList<>();
-        var replies = queue(reply -> {
-            submitted.add(reply);
-            CompletableFuture<Void> stage = new CompletableFuture<>();
-            stages.add(stage);
-            return backpressured(stage);
-        }, new ArrayList<>());
-
-        replies.enqueue(ROUTE, 1);
-        replies.enqueue(ROUTE, 2);
-        replies.enqueue(ROUTE, 3);
-        assertEquals(List.of(1), submitted,
-            "the sender must await the preceding admission");
-        assertEquals(2, replies.pendingCount());
-        assertTrue(replies.sending());
-
-        stages.get(0).complete(null);
-        replies.resume();
-        assertEquals(List.of(1, 2), submitted);
-        stages.get(1).complete(null);
-        replies.resume();
-        stages.get(2).complete(null);
-        replies.resume();
-        assertEquals(List.of(1, 2, 3), submitted,
-            "the FIFO preserves the received order");
+        assertEquals(List.of(1, 2, 2, 3), attempts);
         assertEquals(0, replies.pendingCount());
-        assertFalse(replies.sending());
-        assertNull(replies.failure());
     }
 
     @Test
-    void immediateAdmissionDrainsADeepFifoWithoutRecursion() {
-        int depth = 50_000;
-        List<Integer> submitted = new ArrayList<>();
-        CompletableFuture<Void> first = new CompletableFuture<>();
-        var replies = queue(reply -> {
-            submitted.add(reply);
-            return reply == 0 ? backpressured(first) : ok();
-        }, new ArrayList<>());
-
-        for (int index = 0; index < depth; index++) {
-            replies.enqueue(ROUTE, index);
-        }
-        assertEquals(List.of(0), submitted,
-            "the FIFO waits behind the first unadmitted reply");
-
-        // Core settles an immediate admission inline on the releasing thread.
-        // The whole backlog must unwind on one stack frame, not one per reply.
-        first.complete(null);
-        replies.resume();
-        assertEquals(depth, submitted.size());
-        assertEquals(0, replies.pendingCount());
-        assertFalse(replies.sending());
-        assertNull(replies.failure());
-    }
-
-    @Test
-    void backpressureIsNotAFailureAndTheRetryStageReleasesTheNextReply() {
-        // A routed echo reply that Core backpressures resolves through the
-        // binding's WRITABLE retry. It must never end the relay.
-        List<Integer> submitted = new ArrayList<>();
-        List<CompletableFuture<Void>> stages = new ArrayList<>();
-        var replies = queue(reply -> {
-            submitted.add(reply);
-            CompletableFuture<Void> stage = new CompletableFuture<>();
-            stages.add(stage);
-            return backpressured(stage);
-        }, new ArrayList<>());
-
-        replies.enqueue(ROUTE, 1);
-        replies.enqueue(ROUTE, 2);
-        assertFalse(replies.hasFailure());
-        assertFalse(replies.drain(Duration.ofMillis(20), ignored -> { }),
-            "an unadmitted reply must not be reported as drained");
-
-        stages.get(0).complete(null);
-        replies.resume();
-        assertNull(replies.failure(),
-            "backpressure resolved by the retry stage is not a failure");
-    }
-
-    @Test
-    void ignorableFailureDropsOnlyThatReplyAndKeepsTheFifoMoving() {
+    void ignorableFailureDropsOnlyThatReply() {
         List<Integer> submitted = new ArrayList<>();
         List<Integer> released = new ArrayList<>();
         RuntimeException stale = new RuntimeException("stale route");
@@ -150,10 +71,10 @@ class PerfMultiRoutedReplyQueueTest {
             return ok();
         }, released::add, cause -> cause == stale);
 
-        replies.enqueue(ROUTE, 1);
-        replies.enqueue(ROUTE, 2);
+        replies.submit(1);
+        replies.submit(2);
         assertEquals(List.of(1, 2), submitted,
-            "a dropped reply must not pin the FIFO head");
+            "a dropped reply must not stop submissions");
         assertEquals(List.of(1), released,
             "the dropped reply is released exactly once");
         assertNull(replies.failure());
@@ -161,23 +82,25 @@ class PerfMultiRoutedReplyQueueTest {
     }
 
     @Test
-    void terminalFailureStopsTheSenderAndReleasesTheRemainingReplies() {
+    void terminalAdmissionFailureStopsRetryAndReleasesTheUnreservedReplyOnClose() {
         RuntimeException terminal = new RuntimeException("terminal");
+        var admitted = new CompletableFuture<Void>();
         List<Integer> submitted = new ArrayList<>();
         List<Integer> released = new ArrayList<>();
-        var replies = new PerfMultiRoutedReplyQueue<Integer>(reply -> {
+        var replies = queue(reply -> {
             submitted.add(reply);
-            CompletableFuture<Void> stage = new CompletableFuture<>();
-            stage.completeExceptionally(terminal);
-            return backpressured(stage);
-        }, released::add, cause -> false);
+            if (reply == 1) {
+                return backpressured(admitted);
+            }
+            throw new ZlinkSubmitException(SubmitResult.BACKPRESSURED, PerfErrno.EAGAIN);
+        }, released);
 
-        replies.enqueue(ROUTE, 1);
-        replies.enqueue(ROUTE, 2);
-        assertEquals(List.of(1), submitted,
-            "a failed sender must not submit the rest of the FIFO");
-        assertSame(terminal, replies.failure());
+        assertFalse(replies.submit(1));
+        assertTrue(replies.submit(2));
+        admitted.completeExceptionally(terminal);
         assertFalse(replies.drain(Duration.ofMillis(20), ignored -> { }));
+        assertEquals(List.of(1, 2), submitted);
+        assertSame(terminal, replies.failure());
         replies.close();
         assertEquals(List.of(2), released);
     }
@@ -186,7 +109,10 @@ class PerfMultiRoutedReplyQueueTest {
     void drainRunsCompletionPollerUntilBackpressureSettles() {
         CompletableFuture<Void> stage = new CompletableFuture<>();
         var replies = queue(reply -> backpressured(stage), new ArrayList<>());
-        replies.enqueue(ROUTE, 1);
+        replies.submit(1);
+        assertFalse(replies.drain(Duration.ofMillis(20), ignored -> { }),
+            "an unadmitted reply must not be reported as drained");
+        assertFalse(replies.hasFailure());
         int[] pollTurns = {0};
 
         assertTrue(replies.drain(Duration.ofSeconds(1), timeoutMillis -> {

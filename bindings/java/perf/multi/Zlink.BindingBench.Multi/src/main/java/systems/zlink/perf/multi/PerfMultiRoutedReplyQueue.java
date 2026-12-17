@@ -3,28 +3,25 @@
 package systems.zlink.perf.multi;
 
 import java.time.Duration;
-import java.util.ArrayDeque;
-import java.util.HashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.Predicate;
-import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.SendSubmission;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.perf.PerfErrno;
 
-/** The poller thread submits replies. Admission callbacks only release routes. */
+/** The poller owns the single reply for which Core issued no reservation. */
 final class PerfMultiRoutedReplyQueue<T> implements AutoCloseable {
-    private final HashMap<RoutingId, ArrayDeque<T>> pending = new HashMap<>();
-    private final ConcurrentLinkedQueue<RoutingId> ready = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger completed = new AtomicInteger();
     private final AtomicReference<Throwable> failure = new AtomicReference<>();
     private final Submitter<T> submitter;
     private final Consumer<T> disposer;
     private final Predicate<Throwable> ignorable;
-    private RoutingId full;
+    private int inFlight;
+    private T unreserved;
 
     PerfMultiRoutedReplyQueue(Submitter<T> submitter, Consumer<T> disposer,
                               Predicate<Throwable> ignorable) {
@@ -38,19 +35,8 @@ final class PerfMultiRoutedReplyQueue<T> implements AutoCloseable {
         SendSubmission submit(T reply);
     }
 
-    /** True if the envelope remains in the FIFO and cannot be reused. */
-    boolean enqueue(RoutingId route, T reply) {
-        var queue = pending.get(route);
-        if (queue != null) {
-            queue.addLast(reply);
-            return true;
-        }
-        submit(route, reply);
-        return full != null;
-    }
-
-    /** False leaves the route pending until its next admission. */
-    private boolean submit(RoutingId route, T reply) {
+    /** True if the relay still owns the envelope and cannot reuse it. */
+    boolean submit(T reply) {
         SendSubmission submission;
         try {
             submission = submitter.submit(reply);
@@ -59,55 +45,37 @@ final class PerfMultiRoutedReplyQueue<T> implements AutoCloseable {
                     && rejected.getResult() == SubmitResult.BACKPRESSURED
                     && (rejected.getNativeErrno() == PerfErrno.EAGAIN
                         || rejected.getNativeErrno() == PerfErrno.EWOULDBLOCK_WIN)) {
-                // No admission stage was issued. Keep exactly this attempt
-                // until a pending admission frees a reservation.
-                full = route;
-                pending.computeIfAbsent(route, key -> new ArrayDeque<>()).addFirst(reply);
-                return false;
+                unreserved = reply;
+                return true;
             }
             disposer.accept(reply);
             recordFailure(error);
-            return true;
+            return false;
         }
         if (PerfMultiAsyncSendLoop.isBackpressured(submission)) {
-            pending.computeIfAbsent(route, key -> new ArrayDeque<>());
+            inFlight++;
             submission.admitted().whenComplete((ignored, error) -> {
                 if (error != null) {
                     recordFailure(error);
                 }
-                ready.add(route);
+                completed.incrementAndGet();
             });
-            return false;
         }
-        return true;
+        return false;
     }
 
     void resume() {
-        if (full != null && !ready.isEmpty()) {
-            RoutingId route = full;
-            full = null;
-            resumeRoute(route);
-        }
-        RoutingId route;
-        while (full == null && !hasFailure() && (route = ready.poll()) != null) {
-            resumeRoute(route);
-        }
-    }
-
-    private void resumeRoute(RoutingId route) {
-        var queue = pending.get(route);
-        while (!queue.isEmpty() && !hasFailure()) {
-            if (!submit(route, queue.removeFirst())) {
-                return;
-            }
-        }
-        if (queue.isEmpty()) {
-            pending.remove(route);
+        int settled = completed.getAndSet(0);
+        inFlight -= settled;
+        if (settled != 0 && unreserved != null && !hasFailure()) {
+            T reply = unreserved;
+            unreserved = null;
+            submit(reply);
         }
     }
 
     boolean reservationFull() {
-        return full != null;
+        return unreserved != null;
     }
 
     boolean hasFailure() {
@@ -119,11 +87,11 @@ final class PerfMultiRoutedReplyQueue<T> implements AutoCloseable {
     }
 
     int pendingCount() {
-        return pending.values().stream().mapToInt(ArrayDeque::size).sum();
+        return inFlight + (reservationFull() ? 1 : 0);
     }
 
     boolean sending() {
-        return !pending.isEmpty();
+        return pendingCount() != 0;
     }
 
     boolean drain(Duration timeout, IntConsumer completionPoller) {
@@ -142,8 +110,10 @@ final class PerfMultiRoutedReplyQueue<T> implements AutoCloseable {
 
     @Override
     public void close() {
-        pending.values().forEach(queue -> queue.forEach(disposer));
-        pending.clear();
+        if (unreserved != null) {
+            disposer.accept(unreserved);
+            unreserved = null;
+        }
     }
 
     private void recordFailure(Throwable error) {
