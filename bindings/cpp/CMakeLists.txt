@@ -589,7 +589,8 @@ if(ZLINK_CPP_BUILD_TESTS)
         test_cpp_contract_writable_token_delivery
         test_cpp_contract_invalid_wait_token_errno
         test_cpp_contract_late_invalid_wait_token
-        test_cpp_contract_completion_drain_order)
+        test_cpp_contract_completion_drain_order
+        test_cpp_contract_completion_lookup)
       add_cpp_contract_test(${test_name} "tests/contract/${test_name}.cpp")
       target_include_directories(${test_name} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
       target_link_options(${test_name} PRIVATE

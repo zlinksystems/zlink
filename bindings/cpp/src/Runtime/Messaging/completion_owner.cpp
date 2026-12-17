@@ -7,6 +7,7 @@
 
 #include <zlink.h>
 
+#include <bit>
 #include <cerrno>
 #include <exception>
 
@@ -304,14 +305,16 @@ std::vector<message_t> completion_entry_t::take_request ()
     return std::move (_reply_parts);
 }
 
-// Bucket links are immutable for the socket lifetime. A published slot has
-// one registry reference and one reference for each reader. Removing the
-// registry reference prevents new readers. The last reader recycles storage.
+// A slot never leaves its segment. A published slot has one registry
+// reference and one reference for each reader. Removing the registry reference
+// prevents new readers. The last reader returns the slot to the free stack.
 struct completion_owner_t::slot_t
 {
     static constexpr unsigned live = 1u << 31;
     std::atomic<unsigned> refs{};
-    slot_t *next = nullptr;
+    std::atomic<uint32_t> next_free{};
+    uint32_t index = 0;
+    uintptr_t generation = 0;
     void *key = nullptr;
     std::shared_ptr<completion_entry_t> entry;
     enum phase_t
@@ -331,18 +334,14 @@ struct completion_owner_t::slot_t
         return false;
     }
 
-    void release () noexcept
+    // True when this call dropped the last reference: the caller frees it.
+    bool unpin () noexcept
     {
-        if (refs.fetch_sub (1) == 2) {
-            entry.reset ();
-            refs.store (0);
-        }
-    }
-
-    void retire () noexcept
-    {
-        if (refs.fetch_and (~live) & live)
-            release ();
+        if (refs.fetch_sub (1) != 2)
+            return false;
+        entry.reset ();
+        refs.store (0);
+        return true;
     }
 
     void join () noexcept
@@ -353,6 +352,16 @@ struct completion_owner_t::slot_t
     }
 };
 
+namespace
+{
+// Segment s starts at index (first << s) - first, so index + first has its
+// highest bit at position log2(first) + s.
+template <uint32_t First> unsigned segment_of (uint64_t position_) noexcept
+{
+    return static_cast<unsigned> (std::bit_width (position_) - std::bit_width (uint64_t{First}));
+}
+} // namespace
+
 completion_owner_t::completion_owner_t (std::shared_ptr<socket_handle_t> socket_) :
     _socket (std::move (socket_))
 {
@@ -361,44 +370,81 @@ completion_owner_t::completion_owner_t (std::shared_ptr<socket_handle_t> socket_
 completion_owner_t::~completion_owner_t ()
 {
     shutdown ();
-    for (auto &bucket : _buckets) {
-        auto *slot = bucket.load ();
-        while (slot) {
-            auto *next = slot->next;
-            delete slot;
-            slot = next;
-        }
-    }
+    for (auto &segment : _segments)
+        delete[] segment.load ();
+}
+
+completion_owner_t::slot_t *completion_owner_t::slot_at (uint32_t index_) const noexcept
+{
+    const uint64_t position = uint64_t{index_} + first_segment;
+    const unsigned segment = segment_of<first_segment> (position);
+    if (segment >= segment_count)
+        return nullptr;
+    auto *base = _segments[segment].load ();
+    return base ? base + (position - (uint64_t{first_segment} << segment)) : nullptr;
+}
+
+void completion_owner_t::release (slot_t *slot_) noexcept
+{
+    if (!slot_->unpin ())
+        return;
+    auto head = _free.load ();
+    uint64_t top = 0;
+    do {
+        slot_->next_free.store (static_cast<uint32_t> (head), std::memory_order_relaxed);
+        top = (((head >> 32) + 1) << 32) | (uint64_t{slot_->index} + 1);
+    } while (!_free.compare_exchange_weak (head, top));
+}
+
+void completion_owner_t::retire (slot_t *slot_) noexcept
+{
+    if (slot_->refs.fetch_and (~slot_t::live) & slot_t::live)
+        release (slot_);
 }
 
 completion_owner_t::slot_t *completion_owner_t::reserve ()
 {
     require_submit_open (!_shutdown.load ());
-    auto id = _next.fetch_add (1);
-    if (!id)
-        id = _next.fetch_add (1);
-    auto &bucket = _buckets[id % _buckets.size ()];
-    auto *head = bucket.load ();
-    slot_t *slot = head;
-    for (; slot; slot = slot->next) {
-        unsigned empty = 0;
-        if (slot->refs.compare_exchange_strong (empty, 1))
+    slot_t *slot = nullptr;
+    auto head = _free.load ();
+    while (static_cast<uint32_t> (head)) {
+        auto *top = slot_at (static_cast<uint32_t> (head) - 1);
+        const uint64_t rest =
+          (((head >> 32) + 1) << 32) | top->next_free.load (std::memory_order_relaxed);
+        if (_free.compare_exchange_weak (head, rest)) {
+            slot = top;
             break;
+        }
     }
     if (!slot) {
-        slot = new slot_t;
-        slot->refs.store (1);
+        auto index = _allocated.load ();
         do {
-            slot->next = head;
-        } while (!bucket.compare_exchange_weak (head, slot));
+            if (index >= slot_limit)
+                throw submit_error_t (submit_result_t::out_of_memory, ENOMEM);
+        } while (!_allocated.compare_exchange_weak (index, index + 1));
+        const uint64_t position = uint64_t{index} + first_segment;
+        auto &segment = _segments[segment_of<first_segment> (position)];
+        if (!segment.load ()) {
+            const uint64_t size = uint64_t{first_segment} << segment_of<first_segment> (position);
+            auto *fresh = new slot_t[static_cast<size_t> (size)];
+            for (uint64_t i = 0; i < size; ++i)
+                fresh[i].index = static_cast<uint32_t> (size - first_segment + i);
+            slot_t *expected = nullptr;
+            if (!segment.compare_exchange_strong (expected, fresh))
+                delete[] fresh;
+        }
+        slot = slot_at (index);
     }
-    slot->key = reinterpret_cast<void *> (id);
+    slot->generation = (slot->generation + 1) & generation_mask;
+    if (!slot->generation)
+        slot->generation = 1;
+    slot->key = reinterpret_cast<void *> ((slot->generation << index_bits) | slot->index);
     slot->_phase.store (slot_t::submitting);
     // One sentinel protects final cleanup, plus registry and publisher.
     slot->refs.store (slot_t::live | 3);
     if (_shutdown.load ()) {
-        slot->retire ();
-        slot->release ();
+        retire (slot);
+        release (slot);
         require_submit_open (false);
     }
     return slot;
@@ -431,27 +477,38 @@ void completion_owner_t::registration_t::publish (
     if (error && entry_)
         entry_->terminate (error);
     if (!entry_ || error)
-        slot->retire ();
-    slot->release ();
+        _owner.retire (slot);
+    _owner.release (slot);
 }
 
 std::shared_ptr<completion_entry_t> completion_owner_t::find (void *context_, bool retire_) noexcept
 {
-    auto &bucket = _buckets[reinterpret_cast<uintptr_t> (context_) % _buckets.size ()];
-    for (auto *slot = bucket.load (); slot; slot = slot->next) {
-        if (!slot->pin ())
-            continue;
-        if (slot->key == context_) {
-            slot->join ();
-            auto entry = slot->entry;
-            if (retire_)
-                slot->retire ();
-            slot->release ();
-            return entry;
-        }
-        slot->release ();
+    const auto key = reinterpret_cast<uintptr_t> (context_);
+    auto *slot =
+      key >> index_bits ? slot_at (static_cast<uint32_t> (key & (slot_limit - 1))) : nullptr;
+    if (!slot || !slot->pin ())
+        return {};
+    std::shared_ptr<completion_entry_t> entry;
+    if (slot->key == context_) {
+        slot->join ();
+        entry = slot->entry;
+        if (retire_)
+            retire (slot);
     }
-    return {};
+    release (slot);
+    return entry;
+}
+
+template <typename Visit> void completion_owner_t::for_each_live (Visit visit_) noexcept
+{
+    const auto allocated = _allocated.load ();
+    for (uint32_t index = 0; index < allocated; ++index) {
+        auto *slot = slot_at (index);
+        if (!slot || !slot->pin ())
+            continue;
+        visit_ (slot);
+        release (slot);
+    }
 }
 
 void completion_owner_t::require_public () const
@@ -475,15 +532,10 @@ void completion_owner_t::release_consumer () noexcept
     _draining.store (false);
     if (!_blocking.load () || _public_owner.load ())
         return;
-    for (auto &bucket : _buckets) {
-        for (auto *slot = bucket.load (); slot; slot = slot->next) {
-            if (!slot->pin ())
-                continue;
-            if (slot->_phase.load () == slot_t::published && slot->entry)
-                slot->entry->wake_caller ();
-            slot->release ();
-        }
-    }
+    for_each_live ([] (slot_t *slot_) {
+        if (slot_->_phase.load () == slot_t::published && slot_->entry)
+            slot_->entry->wake_caller ();
+    });
 }
 
 size_t completion_owner_t::drain ()
@@ -622,18 +674,13 @@ void completion_owner_t::shutdown (int terminal_errno_) noexcept
     int expected = 0;
     if (!_shutdown.compare_exchange_strong (expected, terminal_errno_ ? terminal_errno_ : EIO))
         return;
-    for (auto &bucket : _buckets) {
-        for (auto *slot = bucket.load (); slot; slot = slot->next) {
-            if (!slot->pin ())
-                continue;
-            // A submit still in Core publishes its own result and observes
-            // shutdown directly. Close never waits for it or the consumer.
-            if (slot->_phase.load () == slot_t::published && slot->entry)
-                slot->entry->terminate (_shutdown.load ());
-            slot->retire ();
-            slot->release ();
-        }
-    }
+    for_each_live ([this] (slot_t *slot_) {
+        // A submit still in Core publishes its own result and observes
+        // shutdown directly. Close never waits for it or the consumer.
+        if (slot_->_phase.load () == slot_t::published && slot_->entry)
+            slot_->entry->terminate (_shutdown.load ());
+        retire (slot_);
+    });
 }
 
 } // namespace zlink::detail
