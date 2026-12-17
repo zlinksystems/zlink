@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import test from 'node:test';
+import { mockCompletionDrain } from './completion_poller';
 import assert from 'node:assert/strict';
 import { constants } from 'node:os';
 
@@ -58,11 +59,11 @@ for (const operation of ['SEND', 'REQUEST']) {
           return { result: SubmitResult.Ok, nativeErrno: 0, completionId: 0n };
         },
         socketSubmitRequest: (_handle: unknown, _target: unknown, _parts: unknown, _timeout: number, _flags: number, context: bigint) => reject(context),
-        socketCompletionRecv: () => {
+        socketCompletionDrain: mockCompletionDrain(() => {
           const queued = record;
           record = null;
           return queued;
-        },
+        }),
       };
 
       try {

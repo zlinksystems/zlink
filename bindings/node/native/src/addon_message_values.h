@@ -186,46 +186,16 @@ inline napi_value create_native_message_value (napi_env env, native_message_fram
     return out;
 }
 
-inline napi_value move_message_to_native_value (napi_env env, zlink_msg_t *source)
+inline napi_value adopt_message_as_native_frame_value (napi_env env, zlink_msg_t *source)
 {
     native_message_frame_t *frame = acquire_native_message_frame ();
     if (!frame) {
         napi_throw_error (env, NULL, "native message frame allocation failed");
         return NULL;
     }
-    const int init_result = zlink_msg_init (&frame->message);
-    if (init_result != ZLINK_CONFIG_OK) {
-        napi_value failure = throw_result_error (env, "native message frame init failed", init_result);
-        recycle_native_message_frame (frame);
-        return failure;
-    }
-    const int move_result = zlink_msg_move (&frame->message, source);
-    if (move_result != ZLINK_CONFIG_OK) {
-        napi_value failure = throw_result_error (env, "native message frame move failed", move_result);
-        zlink_msg_close (&frame->message);
-        recycle_native_message_frame (frame);
-        return failure;
-    }
-    return create_native_message_value (env, frame);
-}
-
-inline napi_value move_message_to_native_frame_value (napi_env env, zlink_msg_t *source)
-{
-    native_message_frame_t *frame = acquire_native_message_frame ();
-    if (!frame) {
-        napi_throw_error (env, NULL, "native message frame allocation failed");
-        return NULL;
-    }
-    const int init_result = zlink_msg_init (&frame->message);
-    if (init_result != ZLINK_CONFIG_OK) {
-        napi_value failure = throw_result_error (env, "native message frame init failed", init_result);
-        recycle_native_message_frame (frame);
-        return failure;
-    }
-    const int move_result = zlink_msg_move (&frame->message, source);
-    if (move_result != ZLINK_CONFIG_OK) {
-        napi_value failure = throw_result_error (env, "native message frame move failed", move_result);
-        zlink_msg_close (&frame->message);
+    const int result = zlink_msg_adopt (&frame->message, source);
+    if (result != ZLINK_CONFIG_OK) {
+        napi_value failure = throw_result_error (env, "native message frame adoption failed", result);
         recycle_native_message_frame (frame);
         return failure;
     }
