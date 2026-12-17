@@ -442,13 +442,11 @@ inline int resolve_single_pubsub_recv_timeout_ms ()
     return resolve_single_recv_timeout_ms ();
 }
 
-inline uint64_t resolve_single_socket_hwm_bytes (bool send_, uint64_t record_bytes_)
+inline int resolve_single_socket_hwm (bool send_)
 {
     const int base_hwm = parse_positive_env ("PERF_SINGLE_HWM", 0, 0);
-    const int hwm_messages =
-      send_ ? parse_positive_env ("PERF_SINGLE_SNDHWM", base_hwm, 0)
-            : parse_positive_env ("PERF_SINGLE_RCVHWM", base_hwm, 0);
-    return static_cast<uint64_t> (hwm_messages) * record_bytes_;
+    return send_ ? parse_positive_env ("PERF_SINGLE_SNDHWM", base_hwm, 0)
+                 : parse_positive_env ("PERF_SINGLE_RCVHWM", base_hwm, 0);
 }
 
 inline bool apply_single_hwm (void *socket_,
@@ -460,8 +458,8 @@ inline bool apply_single_hwm (void *socket_,
 
     const size_t payload_size = std::max (msg_size_, perf_single_metric::header_size ());
     const uint64_t record_bytes = payload_size + sizeof (zlink_msg_t) + extra_accounted_bytes_;
-    const uint64_t sndhwm = resolve_single_socket_hwm_bytes (true, record_bytes);
-    const uint64_t rcvhwm = resolve_single_socket_hwm_bytes (false, record_bytes);
+    const uint64_t sndhwm = resolve_single_socket_hwm (true) * record_bytes;
+    const uint64_t rcvhwm = resolve_single_socket_hwm (false) * record_bytes;
     return set_sockopt_hwm_bytes (
              socket_, ZLINK_OPT_SNDHWM, sndhwm, "ZLINK_OPT_SNDHWM")
            && set_sockopt_hwm_bytes (
