@@ -113,7 +113,33 @@ bool offload_executor_t::try_submit_internal (std::function<void ()> work)
     return true;
 }
 
-bool offload_executor_t::try_submit_internal_batch (turns_t &work)
+namespace
+{
+void run_native_turn (std::function<void ()> &work) noexcept
+{
+    if (work)
+        work ();
+}
+} // namespace
+
+bool offload_executor_t::try_submit_native (std::function<void ()> work)
+{
+    {
+        std::lock_guard lock (_mutex);
+        if (_stopping && _active == _role_active && application_queue_empty_locked ()) {
+            return false;
+        }
+        if (!idle_workers_exceed_locked (_queue.size ()) && _live_workers < _max_worker_count) {
+            start_worker_locked ();
+        }
+        _queue.push_back (work_item_t{std::move (work), std::nullopt, true});
+    }
+    if (!publishing_role ())
+        dispatch_pending ();
+    return true;
+}
+
+bool offload_executor_t::try_submit_native_batch (turns_t &work)
 {
     {
         std::lock_guard lock (_mutex);
@@ -123,7 +149,7 @@ bool offload_executor_t::try_submit_internal_batch (turns_t &work)
         for (auto &item : work) {
             if (!idle_workers_exceed_locked (_queue.size ()) && _live_workers < _max_worker_count)
                 start_worker_locked ();
-            _queue.push_back (work_item_t{std::move (item), std::nullopt});
+            _queue.push_back (work_item_t{std::move (item), std::nullopt, true});
         }
     }
     work.clear ();
@@ -484,7 +510,7 @@ std::shared_ptr<offload_executor_t::worker_t> offload_executor_t::try_handoff (w
         // Publish the whole rotation under this lock. Each continuation stays a
         // separate item that any worker of the pool can claim (§4.4).
         for (auto &turn : *turns)
-            _queue.push_back (work_item_t{std::move (turn), std::nullopt});
+            _queue.push_back (work_item_t{std::move (turn), std::nullopt, true});
         turns->clear ();
         // Without an idle worker the receiver keeps its role and busy workers
         // take the queued continuations when their current item returns.
@@ -562,22 +588,27 @@ void offload_executor_t::worker_loop (worker_t &worker)
             // A receiver must never be mistaken for a reusable application
             // worker, including while running management turns before wait.
             const auto previous_executor = std::exchange (_current_worker_executor, this);
-            run_application_turn ([&] {
-                std::visit (
-                  [&] (auto &callback) {
-                      if constexpr (std::is_same_v<std::decay_t<decltype (callback)>,
-                                                   std::shared_ptr<role_t>>) {
-                          // Receive roles never enter this boundary.
-                      } else if (callback) {
-                          if constexpr (std::is_invocable_v<decltype (callback), std::stop_token>)
-                              callback (item.cancellation ? item.cancellation->get_token ()
-                                                          : std::stop_token{});
-                          else
-                              callback ();
-                      }
-                  },
-                  item.work);
-            });
+            if (item.native) {
+                run_native_turn (std::get<std::function<void ()>> (item.work));
+            } else {
+                run_application_turn ([&] {
+                    std::visit (
+                      [&] (auto &callback) {
+                          if constexpr (std::is_same_v<std::decay_t<decltype (callback)>,
+                                                       std::shared_ptr<role_t>>) {
+                              // Receive roles never enter this boundary.
+                          } else if (callback) {
+                              if constexpr (std::is_invocable_v<decltype (callback),
+                                                                std::stop_token>)
+                                  callback (item.cancellation ? item.cancellation->get_token ()
+                                                              : std::stop_token{});
+                              else
+                                  callback ();
+                          }
+                      },
+                      item.work);
+                });
+            }
             _current_worker_executor = previous_executor;
         }
         const bool was_role = std::holds_alternative<std::shared_ptr<role_t>> (item.work);

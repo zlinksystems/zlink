@@ -84,9 +84,8 @@ coroutine_executor_t &ensure_executor_locked ()
 // role hands the next receive to an idle worker of this pool; every collected
 // continuation stays a separate queue item that any worker can claim.
 coroutine_executor_t::coroutine_executor_t (std::size_t worker_count) :
-    _transport_workers (
-      std::make_shared<offload_executor_t> (std::max<std::size_t> (1, worker_count),
-                                            "zlink-complete")),
+    _transport_workers (std::make_shared<offload_executor_t> (
+      std::max<std::size_t> (1, worker_count), "zlink-complete")),
     _pool (std::max<std::size_t> (1, worker_count))
 {
 }
@@ -107,7 +106,7 @@ void coroutine_executor_t::drain ()
 void coroutine_executor_t::post_native_continuation (std::function<void ()> work)
 {
     if (_drained.load (std::memory_order_acquire)
-        || !_transport_workers->try_submit_internal (std::move (work))) {
+        || !_transport_workers->try_submit_native (std::move (work))) {
         throw framework_exception_t (framework_error_kind_t::shutting_down,
                                      "handler coroutine executor is drained");
     }
@@ -118,7 +117,7 @@ void coroutine_executor_t::post_native_continuations (offload_executor_t::turns_
     if (turns.empty ())
         return;
     if (_drained.load (std::memory_order_acquire)
-        || !_transport_workers->try_submit_internal_batch (turns)) {
+        || !_transport_workers->try_submit_native_batch (turns)) {
         throw framework_exception_t (framework_error_kind_t::shutting_down,
                                      "handler coroutine executor is drained");
     }

@@ -83,8 +83,11 @@ class offload_executor_t
     // Internal scheduling retains its separate entry point because shutdown
     // handling differs from public worker submission.
     virtual bool try_submit_internal (std::function<void ()> work);
-    // Queues each item separately under one lock; clears the vector on success.
-    bool try_submit_internal_batch (turns_t &work);
+    // Native continuations: an escaping exception is a delivery defect and
+    // terminates, as the former noexcept pool post did. The batch form queues
+    // each item separately under one lock and clears the vector on success.
+    bool try_submit_native (std::function<void ()> work);
+    bool try_submit_native_batch (turns_t &work);
     // Retains already-started asynchronous work in the existing drain count
     // without retaining a worker. The caller releases it at physical terminal.
     class retained_work_t
@@ -139,6 +142,7 @@ class offload_executor_t
     {
         work_t work;
         std::optional<std::stop_source> cancellation;
+        bool native = false;
     };
 
     struct worker_t : std::enable_shared_from_this<worker_t>
