@@ -805,34 +805,33 @@ public sealed class CompletionRaceTests
         var entryType = owner.GetType().GetNestedType("SendCompletionEntry",
             System.Reflection.BindingFlags.NonPublic)!;
         var entry = Create(entryType, owner, null, new CancellationToken(true));
-        Assert.ThrowsAny<OperationCanceledException>(() => Invoke(owner, "Register", entry, (IntPtr)1));
+        Assert.ThrowsAny<OperationCanceledException>(() => Invoke(owner, "Register", entry));
         Assert.Empty(Entries(owner));
     }
 
     [Fact]
-    public async Task Colliding_entries_survive_middle_removal_and_seal()
+    public async Task Registered_entries_survive_middle_removal_and_close_seal()
     {
         using var context = Zlink.CreateContext();
         using var dealer = context.CreateDealerSocket();
         var owner = Owner(dealer);
         var entryType = owner.GetType().GetNestedType("SendCompletionEntry",
             System.Reflection.BindingFlags.NonPublic)!;
-        int width = CompletionRegistrationAccess.Width(owner);
-        object Register(int index)
+        object Register()
         {
             var entry = Create(entryType, owner, null, CancellationToken.None);
-            Invoke(owner, "Register", entry, (IntPtr)(index * width + 1));
+            Invoke(owner, "Register", entry);
             return entry;
         }
 
-        var first = Register(1);
-        var middle = Register(2);
-        var head = Register(3);
-        // The remove starts from the pre-insert head. Its first CAS must
-        // lose to the insertion and rebuild the prefix from the new head.
-        var remove = CompletionRegistrationAccess.CaptureRemoval(owner, middle);
-        var last = Register(4);
-        remove();
+        var first = Register();
+        var middle = Register();
+        var head = Register();
+        var last = Register();
+        Invoke(owner, "Remove", middle);
+        // Removing an already removed entry must not affect other entries or
+        // push the slot to the free list twice.
+        Invoke(owner, "Remove", middle);
         var remaining = Entries(owner);
         Assert.Equal(3, remaining.Length);
         Assert.Contains(first, remaining);
@@ -848,7 +847,7 @@ public sealed class CompletionRaceTests
         Assert.True(payload.IsEmpty);
         Assert.Equal(ZlinkSubmitException.ErrorCode.Terminated,
             (await Assert.ThrowsAsync<ZlinkSubmitException>(() => (Task)Property(head, "Task"))).Result);
-        Assert.Throws<ZlinkSubmitException>(() => Register(5));
+        Assert.Throws<ZlinkSubmitException>(() => Register());
         foreach (var entry in new[] { first, last })
         {
             Assert.False(((Task)Property(entry, "Task")).IsCompleted);

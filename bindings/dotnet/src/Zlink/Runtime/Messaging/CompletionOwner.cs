@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+using System.Numerics;
 using System.Runtime.InteropServices;
 using Systems.Zlink.Runtime.Native;
 using Systems.Zlink.Runtime.Sockets.Internal;
@@ -16,8 +17,6 @@ internal sealed class CompletionOwner
     private readonly SocketHandle _handle;
     private readonly SocketType _socketType;
     private List<CompletionEntry>? _retries;
-
-    private long _nextContext;
 
     internal CompletionOwner(SocketHandle handle, SocketType socketType)
     {
@@ -37,16 +36,15 @@ internal sealed class CompletionOwner
         // the pre-return completion inside the entry, as request does.
         var hasPublicOwner = HasPublicOwner();
         SendCompletionEntry? entry = null;
-        var context = IntPtr.Zero;
         if (hasPublicOwner || cancellationToken.CanBeCanceled)
         {
-            context = NextContext();
             entry = new SendCompletionEntry(this, target, cancellationToken);
-            Register(entry, context);
+            Register(entry);
         }
         try
         {
-            var attempt = SubmitSend(target, parts, DontWait, context);
+            var attempt = SubmitSend(target, parts, DontWait,
+                entry?.Context ?? IntPtr.Zero);
             if (attempt.Succeeded)
             {
                 if (attempt.CompletionId != 0)
@@ -373,13 +371,11 @@ internal sealed class CompletionOwner
         }
     }
 
-    private void WakePublicWaiters()
+    private void WakePublicWaiters() => ForEachSlot(false, static entry =>
     {
-        foreach (ref var bucket in _buckets.AsSpan())
-            for (var link = Volatile.Read(ref bucket); link?.Entry is { } entry; link = link.Next)
-                if (entry is RequestCompletionEntry request)
-                    request.WakePublicWaiter();
-    }
+        if (entry is RequestCompletionEntry request)
+            request.WakePublicWaiter();
+    });
 
     internal readonly struct ReplyResult(
         TaskCompletionSource<IReadOnlyList<Message>> source, IReadOnlyList<Message> parts)
@@ -429,7 +425,7 @@ internal sealed class CompletionOwner
 
     internal CompletionDrainResult Drain(object owner, ReplyBatch replies)
     {
-        if (Volatile.Read(ref _buckets[0]) == Sealed ||
+        if (Volatile.Read(ref _closed) != 0 ||
             Volatile.Read(ref _consumer) is not PublicRegistration registration ||
             registration.Owner != owner ||
             Interlocked.CompareExchange(ref _consumer, registration.Active, registration) != registration)
@@ -522,79 +518,150 @@ internal sealed class CompletionOwner
                 "STREAM sends contain exactly one message part.", nameof(parts));
     }
 
-    // Core treats user_context as an opaque value. The registry roots entries;
-    // monotonically increasing socket-local identities never reuse a GCHandle
-    // address and require no managed/native handle-table round trip.
-    private IntPtr NextContext() =>
-        checked((IntPtr)Interlocked.Increment(ref _nextContext));
+    // Core treats user_context as an opaque value. Encoding the slot index in
+    // the low bits and the slot's reuse generation above them lets Find reach
+    // its slot in constant time without a search. A context from an earlier use
+    // has a different generation and does not match; Capture still verifies
+    // CompletionId.
+    private const int FirstSegmentShift = 6;
+    private const int FirstSegment = 1 << FirstSegmentShift;
+    private static int IndexBits => IntPtr.Size >= 8 ? 24 : 20;
+    private static nuint IndexMask => ((nuint)1 << IndexBits) - 1;
+    private static nuint GenerationMask => (~(nuint)0) >> IndexBits;
+    private static int SegmentCount => IndexBits - FirstSegmentShift;
+    private static int SlotLimit => (1 << IndexBits) - FirstSegment;
 
-    // Immutable chains let a drain keep its snapshot while a submitter
-    // retires an unrelated operation in the same bucket.
-    private sealed class Link(CompletionEntry? entry, Link? next)
+    private struct Slot
     {
-        internal readonly CompletionEntry? Entry = entry;
-        internal readonly Link? Next = next;
+        internal CompletionEntry? Entry;
+        internal nuint Generation;
+        internal uint NextFree;
+    }
 
-        // A failed exchange returns the next snapshot to search. Rebuild
-        // only its prefix and keep the shared suffix intact.
-        internal void Remove(CompletionOwner owner, CompletionEntry target)
+    // Segments grow geometrically (64, 128, 256, ...) and stay fixed for the
+    // owner lifetime, so readers index directly without locks.
+    private readonly Slot[]?[] _segments = new Slot[]?[SegmentCount];
+    private int _allocated;
+    // Lock-free free slot stack: (tag << 32) | (index + 1); low 32 bits == 0 is empty.
+    private long _free;
+    private int _closed;
+
+    private static int SegmentOf(int index, out int offset)
+    {
+        var position = (uint)index + FirstSegment;
+        var segment = (31 - BitOperations.LeadingZeroCount(position)) - FirstSegmentShift;
+        offset = (int)(position - ((uint)FirstSegment << segment));
+        return segment;
+    }
+
+    private Slot[] EnsureSegment(int segment)
+    {
+        var slots = Volatile.Read(ref _segments[segment]);
+        if (slots is not null)
+            return slots;
+        var fresh = new Slot[FirstSegment << segment];
+        return Interlocked.CompareExchange(ref _segments[segment], fresh, null) ?? fresh;
+    }
+
+    private int PopFree()
+    {
+        while (true)
         {
-            ref var bucket = ref owner.Bucket(target.Context);
-            Link? head = this;
-            Stack<CompletionEntry>? prefix = null;
-            while (head is not null)
-            {
-                var current = head;
-                while (current?.Entry is { } other && other != target)
-                {
-                    (prefix ??= new()).Push(other);
-                    current = current.Next;
-                }
-                if (current?.Entry != target)
-                    return;
-                var replacement = current.Next;
-                while (prefix is { Count: > 0 })
-                    replacement = new Link(prefix.Pop(), replacement);
-                var observed = Interlocked.CompareExchange(ref bucket, replacement, head);
-                if (observed == head)
-                    return;
-                head = observed;
-            }
+            var head = unchecked((ulong)Volatile.Read(ref _free));
+            var encoded = (uint)head;
+            if (encoded == 0)
+                return -1;
+            var index = (int)(encoded - 1);
+            var segment = SegmentOf(index, out var offset);
+            var slots = Volatile.Read(ref _segments[segment])!;
+            var nextEncoded = Volatile.Read(ref slots[offset].NextFree);
+            var next = (((head >> 32) + 1) << 32) | nextEncoded;
+            if (unchecked((ulong)Interlocked.CompareExchange(
+                    ref _free, unchecked((long)next), unchecked((long)head))) == head)
+                return index;
         }
     }
 
-    private static readonly Link Sealed = new(null, null);
-    private readonly Link?[] _buckets = new Link?[32];
+    private void PushFree(int index)
+    {
+        var segment = SegmentOf(index, out var offset);
+        var slots = Volatile.Read(ref _segments[segment])!;
+        while (true)
+        {
+            var head = unchecked((ulong)Volatile.Read(ref _free));
+            Volatile.Write(ref slots[offset].NextFree, (uint)head);
+            var next = (((head >> 32) + 1) << 32) | (uint)(index + 1);
+            if (unchecked((ulong)Interlocked.CompareExchange(
+                    ref _free, unchecked((long)next), unchecked((long)head))) == head)
+                return;
+        }
+    }
 
-    private ref Link? Bucket(IntPtr context) =>
-        ref _buckets[(int)((long)context & (_buckets.Length - 1))];
+    private int ReserveSlot()
+    {
+        var index = PopFree();
+        if (index >= 0)
+            return index;
+        while (true)
+        {
+            var current = Volatile.Read(ref _allocated);
+            if (current >= SlotLimit)
+                throw new ZlinkSubmitException(SubmitResult.OutOfMemory, ErrorCode.ENoMem);
+            if (Interlocked.CompareExchange(ref _allocated, current + 1, current) == current)
+                return current;
+        }
+    }
+
+    private bool TryResolveSlot(IntPtr context, out Slot[]? slots, out int index, out int offset)
+    {
+        var key = unchecked((nuint)context);
+        if ((key >> IndexBits) != 0)
+        {
+            index = (int)(key & IndexMask);
+            if ((uint)index < (uint)SlotLimit)
+            {
+                var segment = SegmentOf(index, out offset);
+                slots = Volatile.Read(ref _segments[segment]);
+                if (slots is not null)
+                    return true;
+            }
+        }
+        slots = null;
+        index = 0;
+        offset = 0;
+        return false;
+    }
 
     private CompletionEntry? Find(IntPtr context)
     {
-        for (var link = Volatile.Read(ref Bucket(context)); link?.Entry is { } entry; link = link.Next)
-            if (entry.Context == context)
-                return entry;
-        return null;
+        if (Volatile.Read(ref _closed) != 0 ||
+            !TryResolveSlot(context, out var slots, out _, out var offset))
+            return null;
+        var entry = Volatile.Read(ref slots![offset].Entry);
+        return entry is not null && entry.Context == context ? entry : null;
     }
 
-    private void Register(CompletionEntry entry, IntPtr context = default)
+    private void Register(CompletionEntry entry)
     {
         _handle.EnsureSubmitOpen();
-        entry.Context = context == IntPtr.Zero ? NextContext() : context;
-        ref var bucket = ref Bucket(entry.Context);
-        while (true)
-        {
-            var head = Volatile.Read(ref bucket);
-            if (head == Sealed)
-                throw new ZlinkSubmitException(SubmitResult.Terminated, (int)ErrorCode.EShutdown);
-            if (Interlocked.CompareExchange(ref bucket, new Link(entry, head), head) == head)
-                break;
-        }
+        if (Volatile.Read(ref _closed) != 0)
+            throw new ZlinkSubmitException(SubmitResult.Terminated, (int)ErrorCode.EShutdown);
+
+        var index = ReserveSlot();
+        var segment = SegmentOf(index, out var offset);
+        var slots = EnsureSegment(segment);
+        ref var slot = ref slots[offset];
+        var generation = (slot.Generation + 1) & GenerationMask;
+        if (generation == 0)
+            generation = 1;
+        slot.Generation = generation;
+        entry.Context = unchecked((IntPtr)((generation << IndexBits) | (nuint)index));
+        Interlocked.Exchange(ref slot.Entry, entry);
 
         try
         {
             _handle.EnsureSubmitOpen();
-            if (Volatile.Read(ref _buckets[0]) == Sealed)
+            if (Volatile.Read(ref _closed) != 0)
                 throw new ZlinkSubmitException(SubmitResult.Terminated, (int)ErrorCode.EShutdown);
             entry.Start();
         }
@@ -605,20 +672,40 @@ internal sealed class CompletionOwner
         }
     }
 
-    private void Remove(CompletionEntry entry) =>
-        Volatile.Read(ref Bucket(entry.Context))?.Remove(this, entry);
+    private void Remove(CompletionEntry entry)
+    {
+        if (!TryResolveSlot(entry.Context, out var slots, out var index, out var offset))
+            return;
+        if (Interlocked.CompareExchange(ref slots![offset].Entry, null, entry) == entry)
+            PushFree(index);
+    }
+
+    private void ForEachSlot(bool detach, Action<CompletionEntry> action)
+    {
+        var remaining = Volatile.Read(ref _allocated);
+        for (var s = 0; s < SegmentCount && remaining > 0; s++)
+        {
+            var size = FirstSegment << s;
+            var count = remaining < size ? remaining : size;
+            remaining -= count;
+            var slots = Volatile.Read(ref _segments[s]);
+            if (slots is null)
+                continue;
+            for (var i = 0; i < count; i++)
+            {
+                var entry = detach
+                    ? Interlocked.Exchange(ref slots[i].Entry, null)
+                    : Volatile.Read(ref slots[i].Entry);
+                if (entry is not null)
+                    action(entry);
+            }
+        }
+    }
 
     internal void CompleteClose()
     {
-        foreach (ref var bucket in _buckets.AsSpan())
-        {
-            var link = Interlocked.Exchange(ref bucket, Sealed);
-            while (link?.Entry is { } entry)
-            {
-                entry.FailLifecycle();
-                link = link.Next;
-            }
-        }
+        Interlocked.Exchange(ref _closed, 1);
+        ForEachSlot(true, static entry => entry.FailLifecycle());
     }
 
     private void FailDrainWaits(RecvResult result)
@@ -628,9 +715,7 @@ internal sealed class CompletionOwner
             CompleteClose();
             return;
         }
-        foreach (ref var bucket in _buckets.AsSpan())
-            for (var link = Volatile.Read(ref bucket); link?.Entry is { } entry; link = link.Next)
-                entry.FailDrainWait();
+        ForEachSlot(false, static entry => entry.FailDrainWait());
     }
 
     private bool HasPublicOwner() =>
