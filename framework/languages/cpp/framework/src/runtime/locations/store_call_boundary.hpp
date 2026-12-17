@@ -5,15 +5,15 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <stop_token>
 #include <utility>
 
 namespace zlink::framework::runtime
 {
 
-// The raw terminal receives only the provider, its input, and a weak
-// connection to the logical result. The existing host cutoff closes that
-// connection even when the provider never completes.
+// The provider terminal owns the provider, its input, and the call state.
+// The call state holds a weak reference to the logical result.
 template <typename Provider> class store_call_boundary_t
 {
   public:
@@ -71,10 +71,39 @@ template <typename Provider> class store_call_boundary_t
         terminal
     };
 
-    template <typename T> struct observer_t
+    template <typename T> struct call_t
     {
+        struct expire_t
+        {
+            std::weak_ptr<call_t> call;
+            std::shared_ptr<std::atomic_bool> handed_off;
+
+            void operator() () const
+            {
+                const auto active = call.lock ();
+                if (!active)
+                    return;
+                const auto previous = active->phase.exchange (call_phase_t::terminal);
+                if (previous == call_phase_t::terminal)
+                    return;
+                if (previous == call_phase_t::submitted)
+                    handed_off->store (true);
+                if (auto result = active->result.lock ())
+                    result->complete (expired<T> ());
+            }
+        };
+
         std::atomic<call_phase_t> phase{call_phase_t::waiting};
-        task_completion_source_t<T> result;
+        std::weak_ptr<detail::application_task_shared_state_t<T>> result;
+        std::optional<std::stop_callback<expire_t>> expire;
+    };
+
+    template <typename T> struct observer_t : detail::application_task_shared_state_t<T>
+    {
+        explicit observer_t (std::shared_ptr<call_t<T>> call) : call (std::move (call)) {}
+
+        // A caller waiting on the result keeps the cutoff registration alive.
+        std::shared_ptr<call_t<T>> call;
     };
 
     template <typename T, typename Start>
@@ -84,33 +113,24 @@ template <typename Provider> class store_call_boundary_t
                                    Start start)
     {
         auto input = std::make_shared<Start> (std::move (start));
-        auto observer = std::make_shared<observer_t<T>> ();
-        std::stop_callback expire (shutdown, [observer, handed_off] {
-            const auto previous = observer->phase.exchange (call_phase_t::terminal);
-            if (previous == call_phase_t::submitted)
-                handed_off->store (true);
-            if (previous != call_phase_t::terminal)
-                observer->result.complete (expired<T> ());
-        });
+        auto call = std::make_shared<call_t<T>> ();
+        auto observer = std::make_shared<observer_t<T>> (call);
+        call->result = observer;
+        call->expire.emplace (shutdown, typename call_t<T>::expire_t{call, std::move (handed_off)});
         auto waiting = call_phase_t::waiting;
-        if (observer->phase.compare_exchange_strong (waiting, call_phase_t::submitted)) {
+        if (call->phase.compare_exchange_strong (waiting, call_phase_t::submitted)) {
             const auto ambient = detail::enter_ambient_context ({}, false);
             auto pending = start_provider<T> (*provider, *input);
             detail::observe_task_terminal (
               pending, [provider = std::move (provider), input = std::move (input),
-                        receiver = std::weak_ptr{observer}] (const result_t<T> &terminal) {
-                  if (auto target = receiver.lock ();
-                      target
-                      && target->phase.exchange (call_phase_t::terminal) == call_phase_t::submitted)
-                      target->result.complete (provider_terminal (terminal));
+                        call = std::move (call)] (const result_t<T> &terminal) {
+                  if (call->phase.exchange (call_phase_t::terminal) != call_phase_t::submitted)
+                      return;
+                  if (auto result = call->result.lock ())
+                      result->complete (provider_terminal (terminal));
               });
         }
-        if constexpr (std::is_void_v<T>) {
-            co_await observer->result.task ();
-            co_return;
-        } else {
-            co_return co_await observer->result.task ();
-        }
+        return detail::task_result_access_t::from_application_state<T> (std::move (observer));
     }
 
     std::weak_ptr<Provider> _provider;
