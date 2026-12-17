@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { constants } from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 
@@ -67,34 +68,79 @@ test('native completion recv closes an unclaimed late completion exactly once', 
   }
 });
 
-test('native completion closes its record when JS projection throws', () => {
+function withQueuedReplies(
+  count: number, run: (dealer: { _native: unknown; close(): void }) => void
+): void {
   const context = zlink.createContext();
   const router = zlink.createRouterSocket(context);
   const dealer = zlink.createDealerSocket(context);
   const request = new zlink.Received();
-  const address = endpoint('projection-error');
+  const address = endpoint('queued-replies');
   try {
     router.bind(address);
     dealer.connect(address);
-    const submitted = native.socketSubmitRequest(
-      dealer._native, null, Buffer.from('request'), 1_000, zlink.SendFlags.DontWait, 1n);
-    assert.equal(submitted.result, zlink.SubmitResult.Ok);
-    assert.equal(router.recv(request), true);
-    request.reply().message('reply').submit();
+    for (let token = 1; token <= count; ++token) {
+      const submitted = native.socketSubmitRequest(
+        dealer._native, null, Buffer.from('request'), 1000,
+        zlink.SendFlags.DontWait, BigInt(token));
+      assert.equal(submitted.result, zlink.SubmitResult.Ok);
+      assert.equal(router.recv(request), true);
+      request.reply().message('reply').submit();
+    }
     native.testCompletionCloseCount(true);
-    const failure = new Error('projection failed');
-    assert.throws(() => native.socketCompletionRecv(
-      dealer._native, zlink.RecvFlags.None, Buffer.allocUnsafe, () => { throw failure; }
-    ), (error: unknown) => error === failure);
-    assert.equal(native.testCompletionCloseCount(false), 1n);
-    assert.equal(native.socketCompletionRecv(
-      dealer._native, zlink.RecvFlags.DontWait, Buffer.allocUnsafe, createNativeCompletion), null);
+    run(dealer);
   } finally {
     request.close();
     dealer.close();
     router.close();
     context.close();
   }
+}
+
+test('native drain closes the failing capture record and leaves later records queued', () => {
+  withQueuedReplies(3, dealer => {
+    const tokens: bigint[] = [];
+    const failure = new Error('capture failed');
+    assert.throws(() => native.socketCompletionDrain(
+      dealer._native, Buffer.allocUnsafe, (_kind: number, _id: bigint, token: bigint) => {
+        tokens.push(token);
+        assert.equal(native.testCompletionCloseCount(false), BigInt(tokens.length));
+        if (token === 2n) throw failure;
+        return dealer._native;
+      }
+    ), (error: unknown) => error === failure);
+    assert.deepEqual(tokens, [1n, 2n]);
+    assert.equal(native.testCompletionCloseCount(false), 2n);
+
+    assert.equal(native.socketCompletionDrain(
+      dealer._native, Buffer.allocUnsafe, (_kind: number, _id: bigint, token: bigint) => {
+        tokens.push(token);
+        return dealer._native;
+      }
+    ), 1);
+    assert.deepEqual(tokens, [1n, 2n, 3n]);
+    assert.equal(native.testCompletionCloseCount(false), 3n);
+  });
+});
+
+test('native drain reports the invalid handle when capture closes its socket', () => {
+  withQueuedReplies(2, dealer => {
+    const tokens: bigint[] = [];
+    assert.throws(() => native.socketCompletionDrain(
+      dealer._native, Buffer.allocUnsafe, (_kind: number, _id: bigint, token: bigint) => {
+        tokens.push(token);
+        assert.equal(native.testCompletionCloseCount(false), 1n);
+        dealer.close();
+        assert.equal(dealer._native, null);
+        return dealer._native;
+      }
+    ), {
+      nativeResult: zlink.RecvResult.InvalidHandle,
+      nativeErrno: constants.errno.EFAULT
+    });
+    assert.deepEqual(tokens, [1n]);
+    assert.equal(native.testCompletionCloseCount(false), 1n);
+  });
 });
 
 test('completion boundary exposes pull records without registered completion handlers', () => {
