@@ -12,11 +12,11 @@ case "$(uname -s)" in
     ;;
 esac
 
-PATTERNS="DEALER_DEALER,DEALER_ROUTER,ROUTER_ROUTER,PUBSUB,STREAM"
+PATTERNS="DEALER_DEALER,DEALER_ROUTER_SENDSEND,ROUTER_ROUTER_SENDSEND,PUBSUB,STREAM"
 if [[ "${IS_WINDOWS}" -eq 1 ]]; then
   TRANSPORTS_DEFAULT="tcp"
 else
-  TRANSPORTS_DEFAULT="tcp,ipc"
+  TRANSPORTS_DEFAULT="tcp,ws"
 fi
 IFS=',' read -r -a PATTERN_LIST <<< "${PATTERNS}"
 
@@ -304,9 +304,9 @@ Usage: bindings/c/bench/with_zmq/run_benchmarks_multi.sh [options]
 
 Run multi-socket benchmark patterns with libzmq vs zlink comparison.
 Default PATTERN is:
-  DEALER_DEALER,DEALER_ROUTER,ROUTER_ROUTER,PUBSUB,STREAM
-By default, multi-bench keeps warmup at 2s and duration window at 5s.
-By default, multi-bench uses tcp on Windows and tcp,ipc on Linux (override with --transports).
+  DEALER_DEALER,DEALER_ROUTER_SENDSEND,ROUTER_ROUTER_SENDSEND,PUBSUB,STREAM
+The throughput and paced latency windows each default to 5s.
+By default, multi-bench uses tcp on Windows and tcp,ws on Linux (override with --transports).
 
 Options:
   --pattern NAME         Benchmark pattern (default: all patterns above).
@@ -326,9 +326,8 @@ Options:
   --client-io-threads N  Set client io-threads (mapped to common io-threads).
   --msg-sizes LIST       Comma-separated message sizes.
   --transports LIST      Comma-separated transports.
-  --warmup N             Optional override for multi warmup seconds (default 2).
   --duration N           Optional override for multi duration seconds (default 5).
-  --clients N            Override number of client sockets per pattern (default: 100, stream=10000).
+  --clients N            Override number of client sockets per pattern (default: 100 for every pattern).
   --hwm N                Override HWM (default: 100, stream=10).
   --sndtimeo N           Override send timeout ms (default: 200).
   --rcvtimeo N           Override recv timeout ms (default: 200).
@@ -399,11 +398,11 @@ normalize_with_zmq_pattern() {
     DEALER_DEALER)
       echo "dealer_dealer"
       ;;
-    DEALER_ROUTER)
-      echo "dealer_router"
+    DEALER_ROUTER|DEALER_ROUTER_SENDSEND)
+      echo "dealer_router_sendsend"
       ;;
-    ROUTER_ROUTER)
-      echo "router_router"
+    ROUTER_ROUTER|ROUTER_ROUTER_SENDSEND)
+      echo "router_router_sendsend"
       ;;
     PUBSUB)
       echo "pubsub"
@@ -439,7 +438,7 @@ resolve_clients_value() {
   local pattern="${1:-}"
   local explicit_clients="${2:-}"
   local default_clients="${3:-100}"
-  local default_stream_clients="${4:-10000}"
+  local default_stream_clients="${4:-100}"
 
   if [[ -n "${explicit_clients}" ]]; then
     echo "${explicit_clients}"
@@ -520,8 +519,8 @@ set_build_mode() {
 BUILD_MODE="incremental"
 BUILD_MODE_EXPLICIT=0
 
-WARMUP_SECONDS="${PERF_WARMUP_SECONDS:-2}"
-DURATION_SECONDS="${PERF_DURATION_SECONDS:-5}"
+WARMUP_SECONDS="${PERF_WARMUP_SECONDS:-0}"
+DURATION_SECONDS="${PERF_MULTI_DURATION_SECONDS:-${PERF_DURATION_SECONDS:-5}}"
 RUNS="1"
 TRANSPORTS="${PERF_TRANSPORTS:-${TRANSPORTS_DEFAULT}}"
 MSG_SIZES="${PERF_MSG_SIZES:-}"
@@ -546,8 +545,8 @@ MONITOR_HWM_BYTES="${PERF_MONITOR_HWM_BYTES:-1000}"
 SERVER_SHUTDOWN_TIMEOUT_MS="${PERF_SERVER_SHUTDOWN_TIMEOUT_MS:-5000}"
 SERVER_BIND_PORT="${PERF_SERVER_BIND_PORT:-0}"
 
-EFFECTIVE_DEFAULT_CLIENTS="${PERF_DEFAULT_CLIENTS:-100}"
-EFFECTIVE_DEFAULT_STREAM_CLIENTS="${PERF_DEFAULT_STREAM_CLIENTS:-10000}"
+EFFECTIVE_DEFAULT_CLIENTS="${PERF_MULTI_DEFAULT_CLIENTS:-${PERF_DEFAULT_CLIENTS:-100}}"
+EFFECTIVE_DEFAULT_STREAM_CLIENTS="${PERF_MULTI_DEFAULT_STREAM_CLIENTS:-${PERF_DEFAULT_STREAM_CLIENTS:-100}}"
 EFFECTIVE_DEFAULT_HWM="${PERF_DEFAULT_HWM:-100}"
 EFFECTIVE_DEFAULT_STREAM_HWM="${PERF_DEFAULT_STREAM_HWM:-10}"
 EFFECTIVE_DEFAULT_IO_THREADS="${PERF_DEFAULT_IO_THREADS:-4}"
@@ -808,8 +807,8 @@ if ! is_uint "${RUNS}" || (( RUNS < 1 )); then
   echo "Error: --runs must be a positive integer." >&2
   exit 1
 fi
-if ! is_uint "${WARMUP_SECONDS}"; then
-  echo "Error: --warmup must be a non-negative integer." >&2
+if [[ "${WARMUP_SECONDS}" != "0" ]]; then
+  echo "Error: C perf multi starts measurement after readiness and does not accept a warmup duration." >&2
   exit 1
 fi
 if ! is_uint "${DURATION_SECONDS}" || (( DURATION_SECONDS < 1 )); then
@@ -899,7 +898,7 @@ for raw_pattern in "${SELECTED_PATTERNS[@]}"; do
   mapped="$(normalize_with_zmq_pattern "${raw_pattern}" || true)"
   if [[ -z "${mapped}" ]]; then
     echo "Error: unsupported pattern '${raw_pattern}'." >&2
-    echo "Supported in with_zmq: DEALER_DEALER,DEALER_ROUTER,ROUTER_ROUTER,PUBSUB,STREAM" >&2
+    echo "Supported in with_zmq: DEALER_DEALER,DEALER_ROUTER_SENDSEND,ROUTER_ROUTER_SENDSEND,PUBSUB,STREAM" >&2
     exit 1
   fi
 
@@ -928,7 +927,7 @@ if [[ -n "${RESULT_FILE}" ]]; then
   RESULT_FILE="$(realpath -m "${RESULT_FILE}")"
 else
   TS="$(date +%Y%m%d_%H%M%S)"
-  NAME="perf_$(detect_platform_tag)_${TS}"
+  NAME="perf_c_multi_$(detect_platform_tag)_${TS}"
   if [[ -n "${RESULTS_TAG}" ]]; then
     NAME="${NAME}_${RESULTS_TAG}"
   fi

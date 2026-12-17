@@ -114,7 +114,7 @@ PY
 }
 
 DEFAULT_PATTERN="router_router"
-DEFAULT_TRANSPORT="tcp,ipc"
+DEFAULT_TRANSPORT="tcp,ws"
 
 normalize_pattern() {
   local raw="${1:-}"
@@ -127,8 +127,8 @@ normalize_pattern() {
 
   case "${up}" in
     DEALER_DEALER) echo "MULTI_DEALER_DEALER" ;;
-    DEALER_ROUTER) echo "MULTI_DEALER_ROUTER" ;;
-    ROUTER_ROUTER) echo "MULTI_ROUTER_ROUTER" ;;
+    DEALER_ROUTER|DEALER_ROUTER_SENDSEND) echo "MULTI_DEALER_ROUTER" ;;
+    ROUTER_ROUTER|ROUTER_ROUTER_SENDSEND) echo "MULTI_ROUTER_ROUTER" ;;
     PUBSUB) echo "MULTI_PUBSUB" ;;
     STREAM) echo "MULTI_STREAM" ;;
     *) return 1 ;;
@@ -146,8 +146,8 @@ comparison_pattern_arg() {
 
   case "${up}" in
     DEALER_DEALER|MULTI_DEALER_DEALER) echo "dealer_dealer" ;;
-    DEALER_ROUTER|MULTI_DEALER_ROUTER) echo "dealer_router" ;;
-    ROUTER_ROUTER|MULTI_ROUTER_ROUTER) echo "router_router" ;;
+    DEALER_ROUTER|DEALER_ROUTER_SENDSEND|MULTI_DEALER_ROUTER) echo "dealer_router" ;;
+    ROUTER_ROUTER|ROUTER_ROUTER_SENDSEND|MULTI_ROUTER_ROUTER) echo "router_router" ;;
     PUBSUB|MULTI_PUBSUB) echo "pubsub" ;;
     STREAM|MULTI_STREAM) echo "stream" ;;
     *) return 1 ;;
@@ -239,7 +239,7 @@ Options:
                                          pubsub, stream
   --runs N                      Iterations per configuration (default: 3)
   --transport NAME              Transport(s), comma-separated allowed
-                                (default: tcp,ipc)
+                                (default: tcp,ws on Linux)
   --transports NAME             Alias for --transport
   --zlink-only                  Re-measure only zlink (compare with cached libzmq)
   --single [N]                  Also run matching single pattern after multi
@@ -251,7 +251,6 @@ Options:
   --result-file PATH            Override result file path.
   --refresh-std-cache           Refresh libzmq cache during this run
   --std-cache-file PATH         libzmq cache file path
-  --warmup N                    Override BENCH_MULTI_WARMUP_SECONDS (default: 2)
   --duration N                  Override BENCH_MULTI_DURATION_SECONDS (default: 5)
   --clients N                   Override BENCH_MULTI_CLIENTS
   --hwm N                       Override BENCH_MULTI_HWM (default: 100, stream=10)
@@ -288,7 +287,7 @@ resolve_effective_connect_concurrency() {
   fi
 }
 
-RUNS=3
+RUNS=1
 TRANSPORT="${BENCH_TRANSPORTS:-${DEFAULT_TRANSPORT}}"
 MSG_SIZES="${BENCH_MSG_SIZES:-}"
 BUILD_DIR=""
@@ -305,8 +304,8 @@ RESULT_FILE=""
 OUTPUT_FILE=""
 SUPPRESS_RESULT_SAVE="${BENCH_MULTI_SUPPRESS_PATTERN_RESULT_SAVE:-0}"
 
-MULTI_WARMUP_SECONDS="${BENCH_MULTI_WARMUP_SECONDS:-2}"
-MULTI_DURATION_SECONDS="${BENCH_MULTI_DURATION_SECONDS:-5}"
+MULTI_WARMUP_SECONDS="${BENCH_MULTI_WARMUP_SECONDS:-0}"
+MULTI_DURATION_SECONDS="${PERF_MULTI_DURATION_SECONDS:-${BENCH_MULTI_DURATION_SECONDS:-5}}"
 MULTI_CLIENTS="${BENCH_MULTI_CLIENTS:-}"
 MULTI_HWM="${BENCH_MULTI_HWM:-}"
 MULTI_MONITOR_HWM_BYTES="${BENCH_MULTI_MONITOR_HWM_BYTES:-}"
@@ -488,7 +487,7 @@ if [[ -n "${RESULT_FILE}" ]]; then
   RESULT_FILE="$(realpath -m "${RESULT_FILE}")"
 elif [[ "${SUPPRESS_RESULT_SAVE}" != "1" ]]; then
   TS="$(date +%Y%m%d_%H%M%S)"
-  NAME="perf_$(detect_platform_tag)_${TS}"
+  NAME="perf_c_multi_$(detect_platform_tag)_${TS}"
   if [[ -n "${RESULTS_TAG}" ]]; then
     NAME="${NAME}_${RESULTS_TAG}"
   fi
@@ -510,8 +509,12 @@ if [[ -n "${OUTPUT_FILE}" ]]; then
 fi
 
 export BENCH_TRANSPORTS="${TRANSPORT}"
-export BENCH_MULTI_WARMUP_SECONDS="${MULTI_WARMUP_SECONDS}"
+if [[ "${MULTI_WARMUP_SECONDS}" != "0" ]]; then
+  echo "Error: C perf multi starts measurement after readiness and does not accept a warmup duration." >&2
+  exit 2
+fi
 export BENCH_MULTI_DURATION_SECONDS="${MULTI_DURATION_SECONDS}"
+export PERF_MULTI_DURATION_SECONDS="${MULTI_DURATION_SECONDS}"
 export BENCH_MULTI_SNDTIMEO_MS="${MULTI_SNDTIMEO_MS}"
 export BENCH_MULTI_RCVTIMEO_MS="${MULTI_RCVTIMEO_MS}"
 export BENCH_MULTI_CONNECT_READY_TIMEOUT_MS="${MULTI_CONNECT_READY_TIMEOUT_MS}"
@@ -519,6 +522,7 @@ export BENCH_TRANSPORT_TRANSITION_MS="${MULTI_TRANSPORT_TRANSITION_MS}"
 export BENCH_MULTI_SERVER_READY_TIMEOUT_MS="${MULTI_SERVER_READY_TIMEOUT_MS}"
 export BENCH_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS="${MULTI_SERVER_SHUTDOWN_TIMEOUT_MS}"
 export BENCH_MULTI_SERVER_BIND_PORT="${MULTI_SERVER_BIND_PORT}"
+export PERF_MULTI_SERVER_BIND_PORT="${MULTI_SERVER_BIND_PORT}"
 if [[ -n "${MULTI_MONITOR_HWM_BYTES}" ]]; then
   export BENCH_MULTI_MONITOR_HWM_BYTES="${MULTI_MONITOR_HWM_BYTES}"
 fi
@@ -526,7 +530,7 @@ fi
 effective_clients="${MULTI_CLIENTS:-${BENCH_MULTI_CLIENTS:-}}"
 if [[ -z "${effective_clients}" ]]; then
   if [[ "${PATTERN_INTERNAL}" == "MULTI_STREAM" ]]; then
-    effective_clients="${BENCH_MULTI_DEFAULT_STREAM_CLIENTS:-10000}"
+    effective_clients="${PERF_MULTI_DEFAULT_STREAM_CLIENTS:-${BENCH_MULTI_DEFAULT_STREAM_CLIENTS:-100}}"
   else
     effective_clients="${BENCH_MULTI_DEFAULT_CLIENTS:-100}"
   fi

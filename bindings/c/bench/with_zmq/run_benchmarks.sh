@@ -67,7 +67,7 @@ if [[ "${IS_WINDOWS}" -eq 1 ]]; then
   DEFAULT_TRANSPORTS="tcp,inproc"
 else
   BUILD_DIR="${ROOT_DIR}/bindings/c/build-bench-zmq"
-  DEFAULT_TRANSPORTS="tcp,ipc,inproc"
+  DEFAULT_TRANSPORTS="tcp,ws,ipc,inproc"
 fi
 
 STANDARD_PATTERNS="PAIR,PUBSUB,DEALER_DEALER,DEALER_ROUTER,ROUTER_ROUTER"
@@ -392,7 +392,7 @@ IFS=',' read -r -a TRANSPORT_LIST <<< "${TRANSPORTS}"
 for i in "${!TRANSPORT_LIST[@]}"; do
   TRANSPORT_LIST[i]="${TRANSPORT_LIST[i]//[[:space:]]/}"
   case "${TRANSPORT_LIST[i]}" in
-    tcp|inproc)
+    tcp|ws|inproc)
       ;;
     ipc)
       if [[ "${IS_WINDOWS}" -eq 1 ]]; then
@@ -443,7 +443,7 @@ fi
 RESULTS_DIR="$(realpath -m "${RESULTS_DIR}")"
 
 TS="$(date +%Y%m%d_%H%M%S)"
-NAME="perf_${PLATFORM}_${TS}"
+NAME="perf_c_single_${PLATFORM}_${TS}"
 if [[ -n "${RESULTS_TAG}" ]]; then
   NAME="${NAME}_${RESULTS_TAG}"
 fi

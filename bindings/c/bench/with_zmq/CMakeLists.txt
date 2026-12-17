@@ -163,22 +163,12 @@ if(EXISTS "${ZLINK_INCLUDE_DIR}/zlink.h")
         add_zlink_bench_single(comp_zlink_dealer_dealer single/zlink/bench_zlink_dealer_dealer.cpp)
         add_zlink_bench_single(comp_zlink_dealer_router single/zlink/bench_zlink_dealer_router.cpp)
         add_zlink_bench_single(comp_zlink_router_router single/zlink/bench_zlink_router_router.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_dealer_dealer_client
-                        multi/zlink/bench_zlink_multi_dealer_dealer_client.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_dealer_dealer_server
-                        multi/zlink/bench_zlink_multi_dealer_dealer_server.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_dealer_router_client
-                        multi/zlink/bench_zlink_multi_dealer_router_client.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_dealer_router_server
-                        multi/zlink/bench_zlink_multi_dealer_router_server.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_router_router_client
-                        multi/zlink/bench_zlink_multi_router_router_client.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_router_router_server
-                        multi/zlink/bench_zlink_multi_router_router_server.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_pubsub_client
-                        multi/zlink/bench_zlink_multi_pubsub_client.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_pubsub_server
-                        multi/zlink/bench_zlink_multi_pubsub_server.cpp)
+        foreach(pattern IN ITEMS dealer_dealer dealer_router router_router pubsub)
+            foreach(role IN ITEMS client server)
+                add_zlink_bench_multi(comp_zlink_multi_${pattern}_${role}
+                    ../../perf/multi/src/perf_multi_${pattern}_${role}.cpp)
+            endforeach()
+        endforeach()
 
         add_zlink_bench_multi(comp_zlink_multi_stream_server
                         multi/zlink/bench_zlink_multi_stream_server.cpp)
@@ -204,22 +194,12 @@ if(NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY
     add_std_zmq_bench_single(comp_std_zmq_dealer_dealer single/zmq/bench_zmq_dealer_dealer.cpp)
     add_std_zmq_bench_single(comp_std_zmq_dealer_router single/zmq/bench_zmq_dealer_router.cpp)
     add_std_zmq_bench_single(comp_std_zmq_router_router single/zmq/bench_zmq_router_router.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_dealer_dealer_client
-                      multi/zmq/bench_zmq_multi_dealer_dealer_client.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_dealer_dealer_server
-                      multi/zmq/bench_zmq_multi_dealer_dealer_server.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_dealer_router_client
-                      multi/zmq/bench_zmq_multi_dealer_router_client.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_dealer_router_server
-                      multi/zmq/bench_zmq_multi_dealer_router_server.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_router_router_client
-                      multi/zmq/bench_zmq_multi_router_router_client.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_router_router_server
-                      multi/zmq/bench_zmq_multi_router_router_server.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_pubsub_client
-                      multi/zmq/bench_zmq_multi_pubsub_client.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_pubsub_server
-                      multi/zmq/bench_zmq_multi_pubsub_server.cpp)
+    foreach(pattern IN ITEMS dealer_dealer dealer_router router_router pubsub)
+        foreach(role IN ITEMS client server)
+            add_std_zmq_bench_multi(comp_std_zmq_multi_${pattern}_${role}
+                ../../perf/multi/src/perf_multi_${pattern}_${role}.cpp)
+        endforeach()
+    endforeach()
     add_std_zmq_bench_multi(comp_std_zmq_multi_stream_server
                       multi/zmq/bench_zmq_multi_stream.cpp)
     add_std_zmq_bench_multi(comp_std_zmq_multi_stream_client

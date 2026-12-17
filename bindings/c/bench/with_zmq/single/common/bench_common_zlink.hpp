@@ -269,16 +269,19 @@ inline void print_result (const std::string &lib_type,
 {
     const double bandwidth_mb_s = (throughput * static_cast<double> (size)) / 1000000.0;
     std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-              << ",throughput," << std::fixed << std::setprecision (2) << throughput << std::endl;
+              << ",throughput," << std::fixed << std::setprecision (3) << throughput << std::endl;
     std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-              << ",bandwidth," << std::fixed << std::setprecision (2) << bandwidth_mb_s
+              << ",bandwidth," << std::fixed << std::setprecision (3) << bandwidth_mb_s
               << std::endl;
     std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-              << ",latency," << std::fixed << std::setprecision (2) << latency << std::endl;
+              << ",latency," << std::fixed << std::setprecision (6) << (latency / 1000.0)
+              << std::endl;
     std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-              << ",latency_p95," << std::fixed << std::setprecision (2) << latency_p95 << std::endl;
+              << ",latency_p95," << std::fixed << std::setprecision (6) << (latency_p95 / 1000.0)
+              << std::endl;
     std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-              << ",latency_p99," << std::fixed << std::setprecision (2) << latency_p99 << std::endl;
+              << ",latency_p99," << std::fixed << std::setprecision (6) << (latency_p99 / 1000.0)
+              << std::endl;
 }
 
 inline void print_result (const std::string &lib_type,
@@ -666,7 +669,7 @@ bind_and_resolve_endpoint (void *socket_, const std::string &transport, const st
 
 inline bool transport_available (const std::string &transport)
 {
-    if (transport == "tcp" || transport == "ipc" || transport == "inproc")
+    if (transport == "tcp" || transport == "ipc" || transport == "inproc" || transport == "ws")
         return true;
     return false;
 }

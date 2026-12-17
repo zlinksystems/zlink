@@ -94,15 +94,12 @@ int main (int argc, char **argv)
     opt.transport = argv[2];
     opt.pattern = "MULTI_STREAM";
     opt.start_gate = 1;
-    opt.ccu = parse_positive_env ("BENCH_MULTI_CLIENTS", opt.ccu);
+    opt.ccu = parse_positive_env ("PERF_MULTI_CLIENTS", 100);
     opt.runs = 1;
-    opt.duration = resolve_multi_int_env ("BENCH_MULTI_DURATION_SECONDS", 5, 1);
-    opt.latency_duration = resolve_multi_int_env (
-      "PERF_MULTI_LATENCY_DURATION_SECONDS", opt.duration, 1);
-    opt.completion_wait_ms = resolve_multi_int_env ("BENCH_MULTI_DRAIN_MS", 300, 0);
-    opt.size_transition_completion_wait_ms =
-      resolve_multi_int_env ("BENCH_MULTI_PATTERN_TRANSITION_MS", 0, 0);
-    opt.io_threads = parse_positive_env ("BENCH_IO_THREADS", opt.io_threads);
+    opt.duration = resolve_multi_int_env ("PERF_MULTI_DURATION_SECONDS", 5, 1);
+    opt.latency_duration =
+      resolve_multi_int_env ("PERF_MULTI_LATENCY_DURATION_SECONDS", opt.duration, 1);
+    opt.io_threads = parse_positive_env ("PERF_IO_THREADS", 4);
 
     std::vector<size_t> sizes = parse_size_list_env ("BENCH_MSG_SIZES");
     if (!sizes.empty ())

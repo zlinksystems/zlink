@@ -1,10 +1,7 @@
 # with_zmq 벤치 정책
 
 `bindings/c/bench/with_zmq/` 는 `libzmq` 와 `zlink` 를 동일 조건으로 비교하기
-위한 벤치 표면이다.
-
-이 디렉터리의 목적은 각 라이브러리의 모든 API 변형을 시험하는 것이 아니라,
-패턴별로 같은 메시징 의미를 가진 경로만 비교하는 것이다.
+위한 벤치마크다. 패턴별로 같은 메시징 동작을 비교한다.
 
 ## Linux 실행
 
@@ -133,121 +130,58 @@ helper 는 다음을 하면 안 된다.
 - `with_zmq` 안에 callback dispatch 넣기
 - 두 라이브러리 사이에서 논리적 메시지 구조를 바꾸기
 
-## Multi 벤치 표면
+## 기본 비교 범위
 
-multi 벤치는 실제 비교에 사용하는 split client/server 경로만 공식 비교
-표면으로 본다.
+| Suite | 패턴 | Linux transport |
+|---|---|---|
+| Single | PAIR, DEALER_DEALER, DEALER_ROUTER, ROUTER_ROUTER, PUBSUB | tcp, ws, ipc, inproc |
+| Multi | DEALER_DEALER, DEALER_ROUTER_SENDSEND, ROUTER_ROUTER_SENDSEND, PUBSUB | tcp, ws |
+| Multi | STREAM | tcp |
 
-- `run_benchmarks_multi.sh` 와 `multi/run_comparison.py` 가 실행하는 바이너리만
-  공식 비교 대상이다.
-- `DEALER_DEALER`, `DEALER_ROUTER`, `ROUTER_ROUTER`, `PUBSUB`,
-  `STREAM` 의 공식 비교 구현은 `multi/zlink/` 와 `multi/zmq/` 아래 대응 파일이
-  직접 소유한다.
-- STREAM client를 제외한 패턴별 client/server 파일은 각 라이브러리 폴더에 둔다.
-- 대응 파일을 열면 각 패턴의 핵심 send/recv 흐름이 직접 보여야 한다.
-- zlink 와 libzmq 의 구현은 파일 배치까지 대칭으로 유지한다.
-- 예외: `STREAM client` 는 raw transport benchmark 이므로
-  `bindings/c/perf/common/streamclient/` 구현을 직접 사용하는 것을 규칙으로 한다.
-- 두 STREAM client 타깃은 `multi/common/bench_multi_stream_client.cpp`를 빌드한다.
-  이 진입점은 C perf의 `perf_stream_bench_client.hpp`와
-  `perf_stream_client_options.hpp`를 직접 사용한다.
-- 두 `STREAM server`는 완성된 패킷을 같은 연결로 에코한다.
-  libzmq 서버는 TCP에서 받은 조각을 routing ID별로 모아
-  공용 STREAM 프레임 길이에 따라 패킷을 복원한다. 두 서버는 같은 연결
-  요청 수를 처리하도록 listen backlog도 맞춘다.
-- `bindings/c/perf/multi/src/` 는 perf 전용 표면이고, `with_zmq` 의 공식 비교 구현을
-  직접 소유하면 안 된다.
-- callback 기반 stream 변형은 제외한다.
-- 실제 `with_zmq` multi 비교 경로는 recv 기반 benchmark surface 로 유지한다.
-- 공식 비교에 쓰이지 않는 standalone multi 실험 코드는 `with_zmq` 공식 비교
-  표면에 두지 않는다.
+모든 패턴은 64, 256, 1,024, 4,096, 16,384, 65,536 B를 기본으로 실행한다.
+Single은 1초 warmup 뒤 5초 동안 한 묶음씩 보내고 받으며 처리량과 지연 시간을
+집계한다. Multi는 기본 연결 100개와 server·client I/O thread 각 4개를 사용한다.
+연결 준비 뒤 5초 동안 처리량을 집계하고, 이어서 전송률을 제한해 5초 동안
+지연 시간을 집계한다. 각 크기는 별도의 server·client 프로세스로 실행한다.
 
-## Multi 측정 계약
+Multi 메시지 패턴은 C perf의 client·server 소스를 양쪽에서 빌드한다.
+libzmq는 비교 벤치의 호환 헤더를 통해 같은 측정 절차를 사용한다.
+DEALER_DEALER는 client가 보내고 server가 수신한다. PUBSUB는 server가
+발행하고 client가 수신한다. 두 방향성 패턴은 수신 측과 송신 측이 단계 종료
+신호를 교환한다. 두 SENDSEND 패턴은 client와 ROUTER server 사이를 왕복한다.
+libzmq는 소켓 단위의 쓰기 가능 상태를 보고하므로, ROUTER에서 특정 peer의
+송신 가능 여부는 실제 routed send로 확인한다.
 
-`with_zmq` multi 측정 계약은 `bindings/c/perf` 의 공식 split-process 측정 방식과
-같은 단계로 본다.
+STREAM은 양쪽에서 C perf raw client를 사용한다. 연결 준비 뒤 runner가
+server의 준비 응답을 확인하고 client를 시작한다. libzmq STREAM server는
+TCP 조각을 routing ID별로 모아 완성된 패킷을 에코한다. zlink STREAM server는
+Core 연결 준비를 확인한 뒤 비교용 HWM을 적용한다.
 
-- 측정은 항상 split server/client 프로세스로 수행한다.
-- size sweep 는 size-isolated 실행으로 처리한다.
-  각 size 는 독립 프로세스 수명에서 측정하고 다음 size 로 넘어간다.
-- warmup 과 active duration 은 `bindings/c/perf` 와 같은 의미를 유지한다.
-  warmup 구간은 throughput 집계에서 제외하고 active 구간만 결과로 쓴다.
-- runner 는 server `READY,<endpoint>` 이후 client 를 붙이고,
-  client `CLIENT_READY,<size>` 이후 `START,<size>` 를 보내는 explicit
-  start gate 를 사용한다.
-- 즉 연결 준비와 측정 시작은 구분한다.
-  connect 완료를 확인하는 보조 절차는 있을 수 있지만, 최종 집계 기준은
-  explicit size start gate 다.
-- one-way 패턴은 phase-aware payload (`warmup -> active`) 기준으로 집계한다.
-- echo 패턴은 active window 동안의 request/reply completion 만 집계한다.
-- STREAM은 raw client의 `CLIENT_READY,<size>` 이후 runner가 서버에
-  `START,<size>`를 보낸다. runner는 서버의 `SERVER_START_READY,<size>`를
-  받은 뒤 client를 시작한다. zlink 서버는 연결 중 monitor를 읽고, 모든 Core 연결의 준비를
-  확인한 뒤 비교용 HWM을 적용한다. 처리량 구간 뒤 지연 시간을 전송률 제한 구간에서
-  집계한다. 비교 벤치의 기본 연결 수는 10,000개다. C perf multi의 기본 연결 수와
-  맞춰 실행하려면 `--clients 100`을 지정한다.
-- `with_zmq` multi 는 recv 기반 비교 surface 이다.
-  callback 기반 stream/spot 변형은 공식 비교 surface 가 아니다.
-- 따라서 `with_zmq` 결과를 `bindings/c/perf` 와 비교할 때는
-  split-process, size-isolated, recv-only 계약이 동일하다고 가정한다.
+### 제외 범위
 
-multi는 양쪽에 같은 명목 메시지 수를 설정한다. 기본은 방향별 100개,
-STREAM은 10개다. libzmq는 HWM을 메시지 수로 받는다. zlink는 소켓에
-`메시지 수 × (프레임 바이트 + sizeof(msg_t))`로 환산한 SNDHWM과 RCVHWM을
-적용한다. STREAM zlink는 연결 준비에 auto-HWM을 사용하고, 준비가 끝나면
-두 방향에 비교용 HWM을 적용한다. C perf multi의 auto-HWM은 전체
-context의 연결 수와 바이트 예산을 반영한다. libzmq에는 그 context
-정책에 대응하는 옵션이 없으므로 비교 벤치는 고정 메시지 수를 사용한다.
+| 항목 | 이유 |
+|---|---|
+| Single·multi DEALER_ROUTER_REQREP, ROUTER_ROUTER_REQREP | C perf는 DEALER·ROUTER에서 미해결 요청을 여러 건 수락하고 reply token과 completion으로 각각 완료한다. libzmq의 REQ·REP 소켓은 교대로 송수신한다. `ZMQ_REQ_RELAXED`와 `ZMQ_REQ_CORRELATE`를 함께 켜면 두 번째 요청을 보낼 수 있지만 최신 요청의 응답만 받을 수 있다. DEALER·ROUTER에서 여러 요청을 각각 완료하려면 애플리케이션 프로토콜이 필요하다. |
+| tls, wss | libzmq 4.3.5의 시스템 패키지는 zlink TLS transport와 같은 TLS 경로를 제공하지 않는다. ws2 패키지는 두 scheme에 `Protocol not supported`를 반환했다. |
+| STREAM의 ws | C perf STREAM은 raw WebSocket의 binary payload를 에코한다. libzmq의 ws 메시지 경로는 ZeroMQ framing을 사용한다. |
+| Multi ipc, inproc | C perf multi의 표준 transport에 ipc가 없다. inproc는 같은 프로세스의 context 안에서만 연결할 수 있다. |
 
-PUBSUB은 payload와 topic frame 각각의 크기와 메타데이터를 합산한다.
-Core는 frame마다 메타데이터 64 B를 계산한다
-(`core/src/runtime/core/pipe_write.cpp:1145`, `core/src/runtime/core/msg.hpp:223`).
-STREAM 송신 frame에는 6 B 길이 접두사와 11 B `stream.echo` 헤더가 포함된다
-(`bindings/c/perf/common/streamclient/perf_stream_common.hpp:95`).
-STREAM 수신 대기열은 TCP 조각마다 회계하므로 명목 메시지 수는 완성된 패킷
-크기 기준이다. STREAM raw 클라이언트에는 소켓 메시지 HWM이 없으며 양쪽
-비교에서 동일한 클라이언트 구현을 사용한다.
+ws2에서 사용한 Ubuntu libzmq 4.3.5는 `zmq_has("draft")`가 0이고 ws bind가
+성공했다. 다른 패키지에서 ws가 제공되지 않으면 `--transports tcp`로
+TCP만 실행할 수 있다. Windows 기본 transport는 single의 tcp·inproc와
+multi의 tcp다.
 
-## perf 정합성
+## HWM과 결과 형식
 
-`bindings/c/perf` 에서 측정 절차가 바뀌면 `bindings/c/bench/with_zmq/` 도 같은 benchmark
-계약을 따라야 한다.
+Multi의 양방향 HWM 기본값은 메시지 100개이며 STREAM은 10개다. libzmq는
+메시지 수를 적용하고 zlink는 frame 바이트와 frame별 64 B 메타데이터를
+합산한 값에 메시지 수를 곱한다. C perf 메시지 패턴의 기본 측정 레코드는
+payload와 빈 tail을 포함한다. PUBSUB는 topic frame도 합산한다.
+STREAM 송신 frame에는 6 B 길이 접두사와 11 B 헤더가 포함된다. STREAM
+수신 대기열은 TCP 조각별로 회계한다. zlink C perf 기록의 context auto-HWM과
+고정 비교 HWM은 다른 조건이다.
 
-- zlink 쪽만 바꾸고 zmq 쪽을 그대로 두면 안 된다.
-- zmq 쪽만 바꾸고 zlink 쪽을 그대로 두면 안 된다.
-- `with_zmq` 는 두 라이브러리 사이 대칭성과 `bindings/c/perf` 와의 측정 정합성을
-  동시에 유지해야 한다.
-- 그래서 `with_zmq` 쪽 변경은 "누가 더 빠른가" 이전에
-  "같은 절차를 측정하고 있는가"를 먼저 만족해야 한다.
-
-## Multi 구조 원칙
-
-`multi/` 는 `single/` 과 같은 방향으로 유지한다.
-
-- 패턴별 client/server 파일을 열면 메시지 송수신 핵심 흐름이 바로 보여야 한다.
-- 공용 helper 는 옵션 파싱, 측정, 공용 metric 처리, resource setup 까지만 맡는다.
-- 패턴 고유의 send/recv 의미를 wrapper chain 뒤로 숨기면 안 된다.
-- active 비교 패턴에 대해 한쪽 라이브러리만 얇은 wrapper 파일을 두면 안 된다.
-- `multi/zlink/` 와 `multi/zmq/` 는 공식 비교 surface 이고, 공통 helper는
-  핵심 send/recv 를 숨기면 안 된다.
-
-## 해석 주의
-
-`PUBSUB` 와 `ROUTER_ROUTER` 는 "함수 하나씩 맞추기" 로 끝나는 패턴이 아니다.
-핵심은 semantic equivalence 다.
-
-- `PUBSUB` 는 topic-aware delivery 의미가 맞아야 한다.
-- `ROUTER_ROUTER` 는 routed multipart delivery 와 session setup 이 맞아야
-  한다.
-
-그래서 함수 이름이 달라도 메시징 의미가 같으면 올바른 대응으로 본다.
-
-## 유지보수 규칙
-
-`bindings/c/bench/with_zmq/` 아래 코드를 바꿀 때는 이 문서의 기준을 먼저
-지켜야 한다.
-
-새 경로가 이 규칙을 위반하면 다음 둘 중 하나로 처리한다.
-
-- 두 라이브러리가 같은 계약을 따르도록 다시 설계한다.
-- 아니면 `with_zmq` 비교 표면 밖에 둔다.
+보고서 파일은 `perf_c_<single|multi>_<platform>_<timestamp>.txt` 형식이다.
+C perf와 같은 RESULT 필드 순서를 사용하며 두 번째 필드에 `libzmq` 또는
+`zlink`를 기록한다. 표에는 라이브러리 열을 붙인다. 처리량은 단방향
+`msg/s` 또는 왕복 `ops/s`, 대역폭은 `MB/s`, 지연 시간은 `ms`다.

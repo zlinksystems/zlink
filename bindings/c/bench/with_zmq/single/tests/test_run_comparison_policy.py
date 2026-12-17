@@ -1,4 +1,6 @@
+from contextlib import redirect_stdout
 import importlib.util
+import io
 import pathlib
 import sys
 import unittest
@@ -23,46 +25,36 @@ class RunComparisonPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             RC.parse_pattern_arg("SPOT")
 
-    def test_default_transports_remove_ws_family(self):
+    def test_default_transports_include_supported_ws(self):
         self.assertIn("tcp", RC.DEFAULT_TRANSPORTS)
         self.assertIn("inproc", RC.DEFAULT_TRANSPORTS)
         self.assertNotIn("tls", RC.DEFAULT_TRANSPORTS)
-        self.assertNotIn("ws", RC.DEFAULT_TRANSPORTS)
+        self.assertEqual("ws" in RC.DEFAULT_TRANSPORTS, not RC.IS_WINDOWS)
         self.assertNotIn("wss", RC.DEFAULT_TRANSPORTS)
 
     def test_validate_transports_rejects_ws_family(self):
         with self.assertRaises(ValueError):
             RC.validate_transports(["tcp", "tls"])
         with self.assertRaises(ValueError):
-            RC.validate_transports(["ws"])
-        with self.assertRaises(ValueError):
             RC.validate_transports(["wss"])
 
     def test_results_dir_policy(self):
         root = "/tmp/bench-results"
-        self.assertEqual(RC.single_result_dir(root), "/tmp/bench-results/single/report")
+        self.assertEqual(pathlib.Path(RC.single_result_dir(root)), pathlib.Path(root) / "single" / "report")
 
-    def test_comparison_table_format_kept_without_resource_columns(self):
-        std = {
-            "tcp|64|throughput": 1000.0,
-            "tcp|64|latency": 10.0,
-        }
-        zlk = {
-            "tcp|64|throughput": 1200.0,
-            "tcp|64|latency": 8.0,
-        }
-        lines = RC.build_pattern_report_lines(std, zlk, ["tcp"], [64])
-        joined = "\n".join(lines)
-
-        self.assertTrue(any("Standard libzmq" in line for line in lines))
-        self.assertTrue(any("Diff (%)" in line for line in lines))
-        self.assertIn("Throughput", joined)
-        self.assertIn("Latency", joined)
-
-        lowered = joined.lower()
-        self.assertNotIn("cpu", lowered)
-        self.assertNotIn("mem", lowered)
-        self.assertNotIn("queue", lowered)
+    def test_comparison_table_format(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            RC.print_transport_header("tcp")
+            data = dict(zip(
+                (f"tcp|64|{metric}" for metric in RC.RESULT_METRICS),
+                (1000.0, 0.064, 0.01, 0.02, 0.03),
+            ))
+            RC.print_cell("PAIR", "tcp", 64, "libzmq", data)
+        self.assertIn("    Testing tcp:", out.getvalue())
+        self.assertIn("RESULT,libzmq,PAIR,tcp,64,latency,0.010000", out.getvalue())
+        self.assertIn("    | 64B | 1.000 Kmsg/s | 0.064 MB/s | 0.010 ms | 0.020 ms | 0.030 ms | libzmq |",
+                      out.getvalue())
 
 
 if __name__ == "__main__":
