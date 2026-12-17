@@ -269,6 +269,14 @@ bool offload_executor_t::drain_until (std::chrono::steady_clock::time_point dead
     return true;
 }
 
+bool offload_executor_t::wait_for_application_until (std::chrono::steady_clock::time_point deadline)
+{
+    std::unique_lock lock (_mutex);
+    return _empty.wait_until (lock, deadline, [this] {
+        return application_queue_empty_locked () && _active == _role_active;
+    });
+}
+
 bool offload_executor_t::wait_for_idle_until (std::chrono::steady_clock::time_point deadline)
 {
     std::unique_lock lock (_mutex);

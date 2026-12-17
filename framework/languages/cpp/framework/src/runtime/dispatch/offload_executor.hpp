@@ -109,6 +109,7 @@ class offload_executor_t
     void request_stop () noexcept;
     void drain ();
     bool drain_until (std::chrono::steady_clock::time_point deadline);
+    bool wait_for_application_until (std::chrono::steady_clock::time_point deadline);
     bool wait_for_idle_until (std::chrono::steady_clock::time_point deadline);
     bool drained () const;
     std::size_t live_worker_count () const;

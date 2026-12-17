@@ -96,7 +96,8 @@ class channel_host_service_t::server_loop_t
         const auto workers = static_cast<std::size_t> (
           std::max (1u, ::zlink::framework::runtime::available_processor_count ()));
         return std::make_unique<offload_executor_t> (
-          0, std::min<std::size_t> (workers, channel_handler_worker_limit),
+          // Include the former standalone receiver in this executor's budget.
+          1, 1 + std::min<std::size_t> (workers, channel_handler_worker_limit),
           channel_worker_idle_timeout, "zlink-channel-server");
     }
 
@@ -185,7 +186,30 @@ class channel_host_service_t::server_loop_t
 
     void signal_activity () noexcept { _source->signal_activity (); }
 
-    void run ()
+    class receive_role_t final : public offload_executor_t::role_t
+    {
+      public:
+        explicit receive_role_t (server_loop_t &loop) : _loop (loop) {}
+        bool run () override { return _loop.receive (); }
+        bool publish () override
+        {
+            _loop._source->mailbox ().end_application_receive_turn ();
+            _loop._receive_turn.reset ();
+            return true;
+        }
+
+      private:
+        server_loop_t &_loop;
+    };
+
+    void start ()
+    {
+        if (!_handler_executor->start_role (std::make_shared<receive_role_t> (*this)))
+            throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                         "channel receive executor is stopped");
+    }
+
+    bool receive ()
     {
         while (!_stop->load (std::memory_order_acquire)) {
             apply_runtime_options ();
@@ -222,7 +246,7 @@ class channel_host_service_t::server_loop_t
                 break;
             auto &mailbox = _source->mailbox ();
             // Count publication of this batch alongside its queued and suspended handlers.
-            auto receive_turn = _handler_executor->retain_internal_work ();
+            _receive_turn = _handler_executor->retain_internal_work ();
             mailbox.begin_application_receive_turn ();
             try {
                 receive_batch_budget_t budget;
@@ -261,13 +285,10 @@ class channel_host_service_t::server_loop_t
                 mailbox.end_application_receive_turn ();
                 throw;
             }
-            mailbox.end_application_receive_turn ();
+            return true;
         }
         _source->mailbox ().close ();
-        if (_handler_executor)
-            _handler_executor->drain ();
-        _source->mailbox ().bind_application_dispatch ({}, {});
-        drain_monitor_events ();
+        return false;
     }
 
     void seal_application_dispatch () { _source->mailbox ().close (); }
@@ -276,7 +297,7 @@ class channel_host_service_t::server_loop_t
 
     bool wait_for_accepted_callbacks_until (std::chrono::steady_clock::time_point deadline)
     {
-        return _handler_executor->wait_for_idle_until (deadline);
+        return _handler_executor->wait_for_application_until (deadline);
     }
 
     void stop ()
@@ -286,6 +307,7 @@ class channel_host_service_t::server_loop_t
         seal_application_dispatch ();
         _handler_executor->drain ();
         _source->mailbox ().bind_application_dispatch ({}, {});
+        drain_monitor_events ();
         _server_owners->finish_stop (_channel_name);
         _source.reset ();
     }
@@ -599,6 +621,7 @@ class channel_host_service_t::server_loop_t
     std::set<std::string> _pending_handshake_remotes;
     std::optional<int> _applied_peer_weight;
     std::unique_ptr<offload_executor_t> _handler_executor;
+    offload_executor_t::retained_work_t _receive_turn;
 };
 
 manual_channel_server_test_access_t::manual_channel_server_test_access_t (
@@ -628,7 +651,10 @@ manual_channel_server_test_access_t::manual_channel_server_test_access_t (
 manual_channel_server_test_access_t::~manual_channel_server_test_access_t () = default;
 void manual_channel_server_test_access_t::run ()
 {
-    _loop->run ();
+    channel_host_service_t::server_loop_t::receive_role_t role (*_loop);
+    while (role.run ())
+        role.publish ();
+    _loop->_handler_executor->drain ();
 }
 void manual_channel_server_test_access_t::stop ()
 {
@@ -865,7 +891,7 @@ task_t<void> channel_host_service_t::start (service_provider_t &services)
               _server_owners, server_loop_t::make_handler_executor ());
             auto *raw = loop.get ();
             _loops.push_back (std::move (loop));
-            _threads.emplace_back ([raw] { raw->run (); });
+            raw->start ();
         }
         for (const auto &channel : _channels) {
             if (!channel.subscriber.enabled || channel.subscriber.discovery
