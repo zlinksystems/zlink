@@ -13,7 +13,8 @@
 4.3.5 헤더와 일치하는지 확인한다.
 
 저장소 루트에서 다음 명령을 실행한다. 각 명령은 필요한 벤치를
-`bindings/c/build/bin`에 빌드한 뒤 실행한다.
+`bindings/c/build-bench-zmq/bin`에 빌드한 뒤 실행한다. Windows 빌드 루트는 `bindings/c/build-bench-zmq/windows-x64`다.
+C perf는 전용 빌드 경로 `bindings/c/build`를 사용한다.
 
 ```bash
 bash bindings/c/bench/with_zmq/run_benchmarks.sh

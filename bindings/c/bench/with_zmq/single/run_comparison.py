@@ -127,39 +127,6 @@ def enforce_file_retention(dir_path: str, max_files: int = DEFAULT_MAX_RESULT_FI
             pass
 
 
-def resolve_linux_paths() -> Tuple[str, str, str]:
-    platform_tag, arch_tag = platform_arch_tag()
-    if platform_tag == "windows":
-        platform_tag = "linux"
-
-    possible_paths = [
-        os.path.join(ROOT_DIR, "core", "build", f"{platform_tag}-{arch_tag}", "bin"),
-        os.path.join(
-            ROOT_DIR,
-            "core",
-            "build",
-            f"{platform_tag}-{arch_tag}",
-            "bin",
-            "Release",
-        ),
-        os.path.join(ROOT_DIR, "core", "build", "bin"),
-    ]
-    build_dir = next((p for p in possible_paths if os.path.exists(p)), possible_paths[0])
-
-    libzmq_lib_dir = os.environ.get("BENCH_LIBZMQ_LIB_DIR", "")
-
-    build_root = build_dir
-    base = os.path.basename(build_root)
-    if base in BUILD_CONFIG_DIRS:
-        bin_root = os.path.dirname(build_root)
-        if os.path.basename(bin_root) == "bin":
-            build_root = os.path.dirname(bin_root)
-    elif base == "bin":
-        build_root = os.path.dirname(build_root)
-    zlink_lib_dir = os.path.abspath(os.path.join(build_root, "lib"))
-    return build_dir, libzmq_lib_dir, zlink_lib_dir
-
-
 def runtime_bin_dir_from_cmake_dir(cmake_build_dir: str) -> str:
     bin_dir = os.path.join(cmake_build_dir, "bin")
     if IS_WINDOWS:
@@ -861,14 +828,6 @@ def build_effective_option_items(
 
 def main() -> int:
     if IS_WINDOWS:
-        default_build_dir = os.path.join(
-            ROOT_DIR,
-            "core",
-            "build",
-            "windows-x64",
-            "bin",
-            "Release",
-        )
         libzmq_lib_dir = os.path.join(
             BENCH_ZMQ_ROOT,
             "libzmq",
@@ -880,7 +839,7 @@ def main() -> int:
         if env_libzmq_dir:
             libzmq_lib_dir = os.path.abspath(env_libzmq_dir)
     else:
-        default_build_dir, libzmq_lib_dir, _ = resolve_linux_paths()
+        libzmq_lib_dir = os.environ.get("BENCH_LIBZMQ_LIB_DIR", "")
 
     args = parse_args()
 
@@ -896,10 +855,21 @@ def main() -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    if args.build_dir:
-        build_dir = normalize_build_dir(args.build_dir)
-    else:
-        build_dir = normalize_build_dir(default_build_dir)
+    default_build_dir = os.path.join(ROOT_DIR, "bindings", "c", "build-bench-zmq")
+    if IS_WINDOWS:
+        default_build_dir = os.path.join(default_build_dir, "windows-x64")
+    requested_build_dir = os.path.normcase(os.path.realpath(args.build_dir or default_build_dir))
+    perf_build_dir = os.path.normcase(
+        os.path.realpath(os.path.join(ROOT_DIR, "bindings", "c", "build"))
+    )
+    if (
+        requested_build_dir == perf_build_dir
+        or requested_build_dir.startswith(perf_build_dir + os.sep)
+        or perf_build_dir.startswith(requested_build_dir + os.sep)
+    ):
+        print("Error: the C perf build directory is reserved", file=sys.stderr)
+        return 1
+    build_dir = normalize_build_dir(requested_build_dir)
 
     zlink_lib_dir = derive_zlink_lib_dir(build_dir)
     base_env = os.environ.copy()

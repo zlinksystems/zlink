@@ -63,10 +63,10 @@ case "$(uname -m)" in
 esac
 
 if [[ "${IS_WINDOWS}" -eq 1 ]]; then
-  BUILD_DIR="${ROOT_DIR}/bindings/c/build/windows-x64"
+  BUILD_DIR="${ROOT_DIR}/bindings/c/build-bench-zmq/windows-x64"
   DEFAULT_TRANSPORTS="tcp,inproc"
 else
-  BUILD_DIR="${ROOT_DIR}/bindings/c/build"
+  BUILD_DIR="${ROOT_DIR}/bindings/c/build-bench-zmq"
   DEFAULT_TRANSPORTS="tcp,ipc,inproc"
 fi
 
@@ -114,7 +114,7 @@ Run SINGLE benchmark comparisons (libzmq vs zlink).
 Options:
   -h, --help                  Show this help.
   --pattern NAME              Pattern list (comma-separated) or ALL.
-  --build-dir PATH            Build directory (default: bindings/c/build).
+  --build-dir PATH            Build directory (default: bindings/c/build-bench-zmq).
   --reuse-build               Reuse existing build directory as-is (skip configure/build).
   --clean-build               Remove build directory and do a clean build.
   --output PATH               Tee console logs to a file.
@@ -418,6 +418,13 @@ for i in "${!TRANSPORT_LIST[@]}"; do
 done
 
 BUILD_DIR="$(realpath -m "${BUILD_DIR}")"
+
+perf_build_dir="$(realpath -m "${ROOT_DIR}/bindings/c/build")"
+if [[ "${BUILD_DIR}/" == "${perf_build_dir}/"* || "${perf_build_dir}/" == "${BUILD_DIR}/"* ]]; then
+  echo "Error: benchmark build directory overlaps the C perf build: ${BUILD_DIR}" >&2
+  exit 1
+fi
+
 ROOT_DIR="$(realpath -m "${ROOT_DIR}")"
 BENCH_COMPARISON_SCRIPT="$(realpath -m "${BENCH_COMPARISON_SCRIPT}")"
 

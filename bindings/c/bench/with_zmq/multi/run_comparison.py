@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 IS_WINDOWS = os.name == "nt"
 EXE_SUFFIX = ".exe" if IS_WINDOWS else ""
 SCRIPT_DIR = os.path.abspath(os.path.dirname(__file__))
-ROOT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", "..", ".."))
+ROOT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", "..", "..", ".."))
 BUILD_CONFIG_DIRS = ("Release", "Debug", "RelWithDebInfo", "MinSizeRel")
 BENCH_ZMQ_ROOT = os.path.join(ROOT_DIR, "bindings", "c", "bench", "with_zmq")
 if not os.path.isdir(BENCH_ZMQ_ROOT):
@@ -36,43 +36,6 @@ def platform_arch_tag():
     else:
         arch_tag = machine
     return platform_tag, arch_tag
-
-
-def resolve_linux_paths():
-    sys_name = platform.system().lower()
-    if "darwin" in sys_name:
-        platform_tag = "macos"
-    else:
-        platform_tag = "linux"
-    machine = platform.machine().lower()
-    if machine in ("x86_64", "amd64"):
-        arch_tag = "x64"
-    elif machine in ("aarch64", "arm64"):
-        arch_tag = "arm64"
-    else:
-        arch_tag = machine
-
-    possible_paths = [
-        os.path.join(ROOT_DIR, "core", "build", f"{platform_tag}-{arch_tag}", "bin"),
-        os.path.join(
-            ROOT_DIR, "core", "build", f"{platform_tag}-{arch_tag}", "bin", "Release"
-        ),
-        os.path.join(ROOT_DIR, "core", "build", "bin"),
-    ]
-    build_dir = next((p for p in possible_paths if os.path.exists(p)), possible_paths[0])
-
-    libzmq_lib_dir = os.environ.get("BENCH_LIBZMQ_LIB_DIR", "")
-
-    build_root = build_dir
-    base = os.path.basename(build_root)
-    if base in ("Release", "Debug", "RelWithDebInfo", "MinSizeRel"):
-        bin_root = os.path.dirname(build_root)
-        if os.path.basename(bin_root) == "bin":
-            build_root = os.path.dirname(bin_root)
-    elif base == "bin":
-        build_root = os.path.dirname(build_root)
-    zlink_lib_dir = os.path.abspath(os.path.join(build_root, "lib"))
-    return build_dir, libzmq_lib_dir, zlink_lib_dir
 
 
 def runtime_bin_dir_from_cmake_dir(cmake_build_dir):
@@ -161,7 +124,6 @@ def derive_cmake_build_dir(runtime_build_dir):
 
 
 if IS_WINDOWS:
-    BUILD_DIR = os.path.join(ROOT_DIR, "core", "build", "windows-x64", "bin", "Release")
     LIBZMQ_LIB_DIR = os.path.join(
         BENCH_ZMQ_ROOT,
         "libzmq",
@@ -172,9 +134,10 @@ if IS_WINDOWS:
     env_libzmq_dir = os.environ.get("BENCH_LIBZMQ_BIN_DIR")
     if env_libzmq_dir:
         LIBZMQ_LIB_DIR = os.path.abspath(env_libzmq_dir)
-    ZLINK_LIB_DIR = os.path.join(ROOT_DIR, "core", "build", "windows-x64", "bin", "Release")
 else:
-    BUILD_DIR, LIBZMQ_LIB_DIR, ZLINK_LIB_DIR = resolve_linux_paths()
+    LIBZMQ_LIB_DIR = os.environ.get("BENCH_LIBZMQ_LIB_DIR", "")
+
+ZLINK_LIB_DIR = ""
 
 DEFAULT_NUM_RUNS = 3
 PATTERN_SEPARATOR = "==============================================================================="
@@ -1471,7 +1434,21 @@ def main():
         refresh_std_cache,
         std_cache_file,
     ) = parse_args()
-    BUILD_DIR = normalize_build_dir(build_dir) if build_dir else normalize_build_dir(BUILD_DIR)
+    default_build_dir = os.path.join(ROOT_DIR, "bindings", "c", "build-bench-zmq")
+    if IS_WINDOWS:
+        default_build_dir = os.path.join(default_build_dir, "windows-x64")
+    requested_build_dir = os.path.normcase(os.path.realpath(build_dir or default_build_dir))
+    perf_build_dir = os.path.normcase(
+        os.path.realpath(os.path.join(ROOT_DIR, "bindings", "c", "build"))
+    )
+    if (
+        requested_build_dir == perf_build_dir
+        or requested_build_dir.startswith(perf_build_dir + os.sep)
+        or perf_build_dir.startswith(requested_build_dir + os.sep)
+    ):
+        print("Error: the C perf build directory is reserved", file=sys.stderr)
+        return 1
+    BUILD_DIR = normalize_build_dir(requested_build_dir)
     ZLINK_LIB_DIR = derive_zlink_lib_dir(BUILD_DIR)
     cache_file = os.path.abspath(std_cache_file) if std_cache_file else DEFAULT_STD_CACHE_FILE
     std_cache = load_std_cache(cache_file)

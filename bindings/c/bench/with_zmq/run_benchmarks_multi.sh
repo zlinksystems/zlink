@@ -103,10 +103,10 @@ default_build_dir() {
   platform="$(detect_platform_tag)"
   arch="$(detect_arch_tag)"
   if [[ "${platform}" == "windows" ]]; then
-    echo "${ROOT_DIR}/bindings/c/build/windows-x64"
+    echo "${ROOT_DIR}/bindings/c/build-bench-zmq/windows-x64"
     return
   fi
-  echo "${ROOT_DIR}/bindings/c/build"
+  echo "${ROOT_DIR}/bindings/c/build-bench-zmq"
 }
 
 default_core_build_dir() {
@@ -950,6 +950,13 @@ if [[ -z "${BUILD_DIR}" ]]; then
   BUILD_DIR="$(default_build_dir)"
 fi
 BUILD_DIR="$(realpath -m "${BUILD_DIR}")"
+
+perf_build_dir="$(realpath -m "${ROOT_DIR}/bindings/c/build")"
+if [[ "${BUILD_DIR}/" == "${perf_build_dir}/"* || "${perf_build_dir}/" == "${BUILD_DIR}/"* ]]; then
+  echo "Error: benchmark build directory overlaps the C perf build: ${BUILD_DIR}" >&2
+  exit 1
+fi
+
 
 if [[ "${BUILD_MODE}" == "reuse" ]]; then
   if [[ ! -d "${BUILD_DIR}" ]]; then
