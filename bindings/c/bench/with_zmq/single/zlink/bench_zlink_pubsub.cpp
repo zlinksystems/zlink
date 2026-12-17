@@ -290,7 +290,7 @@ bool run_pubsub (const std::string &transport, size_t msg_size, const std::strin
     const size_t payload_size = std::max<size_t> (msg_size, perf_single_metric::header_size ());
     std::vector<char> payload (payload_size, 'a');
 
-    const uint32_t run_id = static_cast<uint32_t> (perf_single_metric::now_us ());
+    const uint32_t run_id = static_cast<uint32_t> (perf_single_metric::now_ns ());
     uint64_t seq = 1;
 
     unsigned long long warmup_received = 0;

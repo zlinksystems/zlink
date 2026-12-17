@@ -171,7 +171,7 @@ bool run_dealer_router (const std::string &transport, size_t msg_size, const std
         print_fail_result (lib_name, "DEALER_ROUTER", transport, msg_size, &queue_probe);
     };
 
-    const uint32_t run_id = static_cast<uint32_t> (perf_single_metric::now_us ());
+    const uint32_t run_id = static_cast<uint32_t> (perf_single_metric::now_ns ());
     uint64_t seq = 1;
 
     unsigned long long warmup_received = 0;

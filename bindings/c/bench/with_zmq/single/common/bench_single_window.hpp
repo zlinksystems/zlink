@@ -1,7 +1,7 @@
 #ifndef BENCH_SINGLE_WINDOW_HPP
 #define BENCH_SINGLE_WINDOW_HPP
 
-#include "perf_single_metric_header.hpp"
+#include "../../../../perf/single/common/perf_single_metric_header.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -44,7 +44,7 @@ bool run_bench_oneway_window (std::vector<char> &payload,
         while (sent < batch_size && clock::now () < deadline) {
             if (!perf_single_metric::stamp_payload (
                   payload.data (), payload.size (), run_id, phase, msg_size, seq++,
-                  perf_single_metric::now_us ())
+                  perf_single_metric::now_ns ())
                 || !send ())
                 return false;
             ++sent;
@@ -55,15 +55,14 @@ bool run_bench_oneway_window (std::vector<char> &payload,
             bool valid = false;
             if (receive (&header, &valid) <= 0)
                 return false;
-            if (!valid || header.magic != perf_single_metric::k_magic
-                || header.phase != static_cast<uint32_t> (phase)
+            if (!valid || !perf_single_metric::is_expected (header, run_id, phase, msg_size)
                 || (active && clock::now () >= deadline))
                 continue;
 
             ++received;
             if (active) {
-                const uint64_t now = perf_single_metric::now_us ();
-                samples.add (now >= header.sent_ts_us ? static_cast<double> (now - header.sent_ts_us)
+                const int64_t now = static_cast<int64_t> (perf_single_metric::now_ns ());
+                samples.add (now >= header.sent_ts_ns ? static_cast<double> (now - header.sent_ts_ns) / 1000.0
                                                       : 0.0);
             }
         }
