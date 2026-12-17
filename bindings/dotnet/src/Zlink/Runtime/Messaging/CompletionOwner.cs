@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Systems.Zlink.Runtime.Native;
 using Systems.Zlink.Runtime.Sockets.Internal;
@@ -18,7 +20,9 @@ internal sealed class CompletionOwner
     private readonly SocketType _socketType;
     private List<CompletionEntry>? _retries;
 
-    static CompletionOwner()
+    private static readonly bool s_platformValidated = ValidatePlatform();
+
+    private static bool ValidatePlatform()
     {
         if (IntPtr.Size != 8)
             throw new PlatformNotSupportedException(
@@ -26,11 +30,13 @@ internal sealed class CompletionOwner
         if ((ulong)SlotLimitFor(MaxSegmentCount) > IndexMask)
             throw new InvalidOperationException(
                 "all slot indices + 1 must fit in IndexBits with 0 reserved for empty");
+        return true;
     }
 
     internal CompletionOwner(SocketHandle handle, SocketType socketType,
         int maxSegments = MaxSegmentCount)
     {
+        _ = s_platformValidated;
         _handle = handle;
         _socketType = socketType;
         _segmentCount = maxSegments <= 0
@@ -573,8 +579,14 @@ internal sealed class CompletionOwner
     private static int SlotLimitFor(int segments) =>
         (FirstSegment << segments) - FirstSegment;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int SegmentOf(int index, out int offset)
     {
+        if ((uint)index < FirstSegment)
+        {
+            offset = index;
+            return 0;
+        }
         var position = (uint)index + FirstSegment;
         var segment = (31 - BitOperations.LeadingZeroCount(position)) - FirstSegmentShift;
         offset = (int)(position - ((uint)FirstSegment << segment));
@@ -583,15 +595,18 @@ internal sealed class CompletionOwner
 
     private static int SegmentOfIndex(int index) => SegmentOf(index, out _);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ulong NextGeneration(ulong current)
     {
         var next = (current + 1UL) & GenerationMask;
         return next != 0UL ? next : 1UL;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static IntPtr EncodeKey(ulong generation, int index) =>
         unchecked((IntPtr)((generation << IndexBits) | (uint)index));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool DecodeKey(IntPtr key, int slotLimit, out int index)
     {
         var raw = unchecked((ulong)key);
@@ -628,36 +643,43 @@ internal sealed class CompletionOwner
         return Interlocked.CompareExchange(ref _segments[segment], fresh, null) ?? fresh;
     }
 
-    private int TryPopFree()
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int TryPopFree(out Slot[]? slots, out int offset)
     {
         var head = unchecked((ulong)Volatile.Read(ref _free));
         while (true)
         {
             var encoded = (uint)(head & IndexMask);
             if (encoded == 0)
+            {
+                slots = null;
+                offset = 0;
                 return -1;
+            }
             var index = (int)(encoded - 1);
-            var segment = SegmentOf(index, out var offset);
-            var slots = Volatile.Read(ref _segments[segment])!;
-            var nextEncoded = Volatile.Read(ref slots[offset].NextFree);
+            var segment = SegmentOf(index, out offset);
+            var segSlots = Volatile.Read(ref _segments[segment])!;
+            var nextEncoded = Volatile.Read(ref segSlots[offset].NextFree);
             var next = ((head & ~IndexMask) + TagStep) | nextEncoded;
             _beforePopFreeCas?.Invoke();
             var witnessed = unchecked((ulong)Interlocked.CompareExchange(
                 ref _free, unchecked((long)next), unchecked((long)head)));
             if (witnessed == head)
+            {
+                slots = segSlots;
                 return index;
+            }
             head = witnessed;
         }
     }
 
-    private void PushFree(int index)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void PushFree(int index, ref Slot slot)
     {
-        var segment = SegmentOf(index, out var offset);
-        var slots = Volatile.Read(ref _segments[segment])!;
         var head = unchecked((ulong)Volatile.Read(ref _free));
         while (true)
         {
-            Volatile.Write(ref slots[offset].NextFree, (uint)(head & IndexMask));
+            Volatile.Write(ref slot.NextFree, (uint)(head & IndexMask));
             var next = ((head & ~IndexMask) + TagStep) | (uint)(index + 1);
             var witnessed = unchecked((ulong)Interlocked.CompareExchange(
                 ref _free, unchecked((long)next), unchecked((long)head)));
@@ -667,29 +689,22 @@ internal sealed class CompletionOwner
         }
     }
 
-    private int ReserveSlot(out Slot[] slots, out int offset)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int ReserveSlotSlow(out Slot[] slots, out int offset)
     {
         while (true)
         {
-            var index = TryPopFree();
-            if (index >= 0)
-            {
-                var segment = SegmentOf(index, out offset);
-                slots = Volatile.Read(ref _segments[segment])!;
-                return index;
-            }
             _afterPopFreeEmpty?.Invoke();
             var current = Volatile.Read(ref _allocated);
             if (current >= _slotLimit)
             {
                 // Re-check the free stack after observing the allocation limit
                 // so a concurrent release is not rejected as OutOfMemory.
-                index = TryPopFree();
-                if (index >= 0)
+                var popped = TryPopFree(out var poppedSlots, out offset);
+                if (popped >= 0)
                 {
-                    var segment = SegmentOf(index, out offset);
-                    slots = Volatile.Read(ref _segments[segment])!;
-                    return index;
+                    slots = poppedSlots!;
+                    return popped;
                 }
                 throw new ZlinkSubmitException(SubmitResult.OutOfMemory, ErrorCode.ENoMem);
             }
@@ -699,29 +714,31 @@ internal sealed class CompletionOwner
             slots = EnsureSegment(targetSegment);
             if (Interlocked.CompareExchange(ref _allocated, current + 1, current) == current)
                 return current;
+            var retryPop = TryPopFree(out var retrySlots, out offset);
+            if (retryPop >= 0)
+            {
+                slots = retrySlots!;
+                return retryPop;
+            }
         }
     }
 
-    private bool TryResolveSlot(IntPtr context, out Slot[]? slots, out int offset)
-    {
-        if (DecodeKey(context, _slotLimit, out var index))
-        {
-            var segment = SegmentOf(index, out offset);
-            slots = Volatile.Read(ref _segments[segment]);
-            if (slots is not null)
-                return true;
-        }
-        slots = null;
-        offset = 0;
-        return false;
-    }
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowTerminated() =>
+        throw new ZlinkSubmitException(SubmitResult.Terminated, (int)ErrorCode.EShutdown);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private CompletionEntry? Find(IntPtr context)
     {
         if (Volatile.Read(ref _closed) != 0 ||
-            !TryResolveSlot(context, out var slots, out var offset))
+            !DecodeKey(context, _slotLimit, out var index))
             return null;
-        var entry = Volatile.Read(ref slots![offset].Entry);
+        var segment = SegmentOf(index, out var offset);
+        var slots = Volatile.Read(ref _segments[segment]);
+        if (slots is null)
+            return null;
+        var entry = Volatile.Read(ref slots[offset].Entry);
         return entry is not null && entry.Context == context ? entry : null;
     }
 
@@ -729,20 +746,24 @@ internal sealed class CompletionOwner
     {
         _handle.EnsureSubmitOpen();
         if (Volatile.Read(ref _closed) != 0)
-            throw new ZlinkSubmitException(SubmitResult.Terminated, (int)ErrorCode.EShutdown);
+            ThrowTerminated();
 
-        var index = ReserveSlot(out var slots, out var offset);
-        ref var slot = ref slots[offset];
+        var index = TryPopFree(out var slots, out var offset);
+        if (index < 0)
+            index = ReserveSlotSlow(out slots, out offset);
+        ref var slot = ref slots![offset];
         var generation = NextGeneration(slot.Generation);
         slot.Generation = generation;
+        entry.SlotSegment = slots;
         entry.Context = EncodeKey(generation, index);
-        Interlocked.Exchange(ref slot.Entry, entry);
+        Volatile.Write(ref slot.Entry, entry);
+        Interlocked.MemoryBarrier();
 
         try
         {
             _handle.EnsureSubmitOpen();
             if (Volatile.Read(ref _closed) != 0)
-                throw new ZlinkSubmitException(SubmitResult.Terminated, (int)ErrorCode.EShutdown);
+                ThrowTerminated();
             entry.Start();
         }
         catch
@@ -752,16 +773,17 @@ internal sealed class CompletionOwner
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Remove(CompletionEntry entry)
     {
-        if (!DecodeKey(entry.Context, _slotLimit, out var index))
-            return;
-        var segment = SegmentOf(index, out var offset);
-        var slots = Volatile.Read(ref _segments[segment]);
+        var slots = entry.SlotSegment;
         if (slots is null)
             return;
-        if (Interlocked.CompareExchange(ref slots[offset].Entry, null, entry) == entry)
-            PushFree(index);
+        var index = (int)(unchecked((ulong)entry.Context) & IndexMask);
+        var offset = index - (slots.Length - FirstSegment);
+        ref var slot = ref slots[offset];
+        if (Interlocked.CompareExchange(ref slot.Entry, null, entry) == entry)
+            PushFree(index, ref slot);
     }
 
     private void ForEachSlot(bool detach, Action<CompletionEntry> action)
@@ -1000,6 +1022,8 @@ internal sealed class CompletionOwner
         protected Message[]? _retained;
         private CancellationTokenRegistration _registration;
         private Turn? _joiners;
+
+        internal Slot[]? SlotSegment;
 
         public IntPtr Context { get; set; }
         protected CancellationToken Cancellation => cancellation;
