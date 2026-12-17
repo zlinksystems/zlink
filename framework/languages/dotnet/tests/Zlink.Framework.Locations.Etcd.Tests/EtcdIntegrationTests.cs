@@ -1,9 +1,9 @@
 extern alias etcdprovider;
 using System.Diagnostics;
 using System.Text;
-using System.Text.Json;
 
 using Google.Protobuf;
+using Zlink.Framework.Tests;
 using ClientIdentity = etcdprovider::Zlink.Framework.Locations.Etcd.ZLinkEtcdClientIdentity;
 using ClientOperation = etcdprovider::Zlink.Framework.Locations.Etcd.EtcdOperation;
 using ClientOptions = etcdprovider::Zlink.Framework.Locations.Etcd.ZLinkEtcdLocationOptions;
@@ -17,40 +17,10 @@ public sealed class EtcdIntegrationTests
     [SkippableFact]
     public async Task Real_cluster_supports_conditions_expiry_maximum_batch_and_snapshot_pages()
     {
-        var endpoints = Environment.GetEnvironmentVariable("ZLINK_ETCD_ENDPOINTS");
-        Skip.If(
-            string.IsNullOrWhiteSpace(endpoints),
-            "Set ZLINK_ETCD_ENDPOINTS to comma-separated endpoints of the scripts/etcd cluster."
-        );
-        var root = FindRoot();
-        var ns = "dotnet-" + Guid.NewGuid().ToString("N");
-        var directory = Path.Combine(
-            root,
-            "framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests/.test-runs",
-            ns
-        );
-        Directory.CreateDirectory(directory);
-        var config = Path.Combine(directory, "admin.json");
-        var addresses = endpoints!.Split(
-            ',',
-            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries
-        );
-        await File.WriteAllTextAsync(
-            config,
-            JsonSerializer.Serialize(new { endpoints = addresses, @namespace = ns })
-        );
-        Process? admin = null;
-        try
+        await EtcdTestNamespace.RunAsync(VerifyAsync);
+
+        static async Task VerifyAsync(string ns, string[] addresses, Process admin)
         {
-            using (var init = StartAdmin(root, "init", config))
-            {
-                await init.WaitForExitAsync();
-                Assert.True(
-                    init.ExitCode == 0,
-                    "Node admin init failed: " + await init.StandardError.ReadToEndAsync()
-                );
-            }
-            admin = StartAdmin(root, "run", config);
             await using var store = new ZLinkEtcdLocationStore(o =>
             {
                 o.Namespace = ns;
@@ -200,22 +170,6 @@ public sealed class EtcdIntegrationTests
             Assert.Equal(first.StoreNow, last.StoreNow);
             Assert.Null(last.NextCursor);
         }
-        finally
-        {
-            if (admin is not null)
-            {
-                if (!admin.HasExited)
-                {
-                    admin.Kill(entireProcessTree: true);
-                    await admin.WaitForExitAsync();
-                }
-                admin.Dispose();
-            }
-            Directory.Delete(directory, recursive: true);
-            var parent = Path.GetDirectoryName(directory)!;
-            if (!Directory.EnumerateFileSystemEntries(parent).Any())
-                Directory.Delete(parent);
-        }
     }
 
     [Fact]
@@ -356,39 +310,5 @@ public sealed class EtcdIntegrationTests
                 operation
             );
         }
-    }
-
-    private static Process StartAdmin(string root, string command, string config)
-    {
-        var start = new ProcessStartInfo("node")
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardError = true,
-            RedirectStandardOutput = true,
-        };
-        start.ArgumentList.Add(
-            Path.Combine(
-                root,
-                "framework/languages/node/packages/framework-locations-etcd/dist/admin.js"
-            )
-        );
-        start.ArgumentList.Add(command);
-        start.ArgumentList.Add("--config");
-        start.ArgumentList.Add(config);
-        return Process.Start(start)
-            ?? throw new IOException("Could not start the Node Store admin process.");
-    }
-
-    private static string FindRoot()
-    {
-        for (
-            var directory = new DirectoryInfo(AppContext.BaseDirectory);
-            directory is not null;
-            directory = directory.Parent
-        )
-            if (File.Exists(Path.Combine(directory.FullName, "scripts/etcd/etcd-cluster.mjs")))
-                return directory.FullName;
-        throw new DirectoryNotFoundException("Repository root not found.");
     }
 }

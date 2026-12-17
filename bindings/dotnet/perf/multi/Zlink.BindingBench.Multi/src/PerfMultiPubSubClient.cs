@@ -75,25 +75,11 @@ internal static class PerfMultiPubSubClient
             if (result.measureCount <= 0)
                 return 2;
 
-            if (result.invalidReason is null)
-            {
-                PrintResult(options.Pattern, options.Transport, size,
-                    result.throughput, result.latencyNs,
-                    result.latencyP95Ns, result.latencyP99Ns);
+            PrintResult(options.Pattern, options.Transport, size,
+                result.throughput, result.latencyNs, result.latencyP95Ns,
+                result.latencyP99Ns, result.latencyCount, result.invalidReason);
+            if (result.invalidReason is null && result.latencyCount > 0)
                 WriteStdoutLine(FormattableString.Invariant($"PUBSUB_LATENCY_DIAG,{size},latency_p50_ms,{result.latencyP50Ns / 1_000_000.0:F6}"));
-            }
-            else
-            {
-                string prefix = $"dotnet,PUBSUB,{options.Transport},{size}";
-                WriteStdoutLine(FormattableString.Invariant($"RESULT,{prefix},throughput,{result.throughput:F3}"));
-                WriteStdoutLine(FormattableString.Invariant($"RESULT,{prefix},bandwidth,{result.throughput * size / 1_000_000.0:F3}"));
-                foreach (string metric in new[] { "latency", "latency_p95", "latency_p99" })
-                    WriteStdoutLine($"RESULT,{prefix},{metric},invalid:{result.invalidReason}");
-                WriteStdoutLine(FormattableString.Invariant($"REFERENCE,{prefix},latency_ref_p50,{result.referenceP50 / 1_000_000.0:F6}"));
-                WriteStdoutLine(FormattableString.Invariant($"REFERENCE,{prefix},latency_ref_p99,{result.referenceP99 / 1_000_000.0:F6}"));
-                WriteStdoutLine($"REFERENCE,{prefix},inflight_floor,{result.inflightFloor}");
-                WriteStdoutLine(FormattableString.Invariant($"REFERENCE,{prefix},inflight_floor_ms,{(result.targetRate > 0.0 ? result.inflightFloor / result.targetRate * 1000.0 : 0.0):F6}"));
-            }
             WriteStdoutLine($"PHASE_COMPLETE,{size},{result.pacedReceived}");
             WriteStdoutLine($"CLIENT_DONE,{size}");
             return 0;
@@ -107,8 +93,7 @@ internal static class PerfMultiPubSubClient
 
     private static (double throughput, double latencyNs, double latencyP95Ns,
         double latencyP99Ns, long measureCount,
-        long pacedReceived, string? invalidReason, double latencyP50Ns, double referenceP50,
-        double referenceP99, long inflightFloor, double targetRate)
+        long latencyCount, long pacedReceived, string? invalidReason, double latencyP50Ns)
         RunMultiPubSubClientLoop(PollManager pollManager,
             List<ISocket> activeClients, int msgSize,
             int latencySampleCap, int durationSeconds,
@@ -116,22 +101,12 @@ internal static class PerfMultiPubSubClient
     {
         const uint expectedRunId = 1;
         var samples = new List<double>(latencySampleCap);
-        var referenceSamples = new List<double>(latencySampleCap);
         long sampleSeen = 0;
-        long referenceSeen = 0;
         double sampleSum = 0.0;
-        double referenceSum = 0.0;
         uint rng = LatencyReservoirSeed;
-        uint referenceRng = LatencyReservoirSeed;
         var activeReceived = new long[activeClients.Count];
-        var pacedReceived = new long[activeClients.Count];
         var latencyReceived = new long[activeClients.Count];
         long measureCount = 0;
-        double targetRate = 0.0;
-        ulong pacedEpochNs = 0;
-        var catchUp = new CatchUpTracker(activeClients.Count);
-        long inflightFloor = long.MaxValue;
-        ulong nextProgressNs = 0;
         bool phaseSucceeded = true;
         string? invalidReason = null;
         var receiveMasks = new PollEventFlags[activeClients.Count];
@@ -148,8 +123,8 @@ internal static class PerfMultiPubSubClient
                 var stopped = new HashSet<int>(activeClients.Count);
                 long startTicks = Stopwatch.GetTimestamp();
                 long deadlineTicks = startTicks
-                    + (long)(paced ? 2 * latencyDurationSeconds
-                        : durationSeconds) * Stopwatch.Frequency;
+                    + (long)(paced ? latencyDurationSeconds : durationSeconds) * Stopwatch.Frequency
+                    + (paced ? (long)MultiSettleNs * Stopwatch.Frequency / 1_000_000_000L : 0);
                 long drainDeadlineTicks = deadlineTicks
                     + DrainLimitSeconds * Stopwatch.Frequency;
                 long lastPayloadTicks = startTicks;
@@ -161,7 +136,7 @@ internal static class PerfMultiPubSubClient
                     if (controlState.TryGetPhase(donePhase, out ulong doneNs)
                         && doneNs < EpochNsFromTimestamp(drainDeadlineTicks)
                         && (stopped.Count == activeClients.Count
-                            || (nowTicks >= deadlineTicks
+                            || ((paced || nowTicks >= deadlineTicks)
                                 && EpochNsFromTimestamp(Math.Min(nowTicks, drainDeadlineTicks))
                                     >= Math.Max(doneNs, EpochNsFromTimestamp(lastPayloadTicks))
                                         + DrainQuietNs)))
@@ -215,44 +190,10 @@ internal static class PerfMultiPubSubClient
                                 activeReceived[i]++;
                                 measureCount++;
                             }
-                            if (!paced || (header.Phase != (uint)PerfPhase.Warmup
-                                             && header.Phase != (uint)PerfPhase.Latency))
-                                continue;
-                            pacedReceived[i]++;
-                            if (pacedEpochNs == 0 && header.SentTsNs > 0)
-                                pacedEpochNs = header.SentTsNs;
-                            ulong nowNs = EpochNsFromTimestamp(lastPayloadTicks);
-                            AddLatencySample(referenceSamples,
-                                ref referenceSeen, ref referenceSum,
-                                latencySampleCap, ref referenceRng, header, nowNs);
-                            if (catchUp.CaughtUp && header.Phase == (uint)PerfPhase.Latency
-                                && header.SentTsNs > 0
-                                && nowNs >= header.SentTsNs)
-                            {
+                            if (paced && TryRecordPacedLatency(samples, ref sampleSeen,
+                                    ref sampleSum, latencySampleCap, ref rng, header,
+                                    EpochNsFromTimestamp(receivedAtTicks)))
                                 latencyReceived[i]++;
-                                AddLatencySample(samples, ref sampleSeen,
-                                    ref sampleSum, latencySampleCap,
-                                    ref rng, header, nowNs);
-                            }
-                        }
-                    }
-                    ulong tickNs = EpochNs();
-                    if (paced && pacedEpochNs != 0 && !catchUp.CaughtUp
-                        && tickNs - pacedEpochNs <= (ulong)latencyDurationSeconds * 1_000_000_000UL)
-                    {
-                        double elapsed = (tickNs - pacedEpochNs) / 1_000_000_000.0;
-                        long scheduled = (long)(targetRate * elapsed);
-                        bool caughtUp = catchUp.Observe(tickNs, pacedReceived, scheduled, targetRate);
-                        if (tickNs >= nextProgressNs)
-                        {
-                            inflightFloor = Math.Min(inflightFloor, catchUp.InFlight);
-                            WriteStdoutLine(FormattableString.Invariant($"PUBSUB_CATCHUP_PROGRESS,{msgSize},{elapsed:G12},{catchUp.InFlight},{catchUp.MinReceived},{scheduled},{targetRate:G12}"));
-                            nextProgressNs = tickNs + 1_000_000_000UL;
-                        }
-                        if (caughtUp)
-                        {
-                            WriteStdoutLine($"PHASE_CATCHUP,{msgSize}");
-                            WriteStdoutLine(FormattableString.Invariant($"PUBSUB_CATCHUP_DIAG,{msgSize},{elapsed:G12},{catchUp.InFlight},window_start_in_flight,{catchUp.WindowStartInFlight}"));
                         }
                     }
                 }
@@ -276,7 +217,6 @@ internal static class PerfMultiPubSubClient
                         phaseSucceeded = false;
                         break;
                     }
-                    targetRate = MultiTargetRate(smallest, durationSeconds);
                     WriteStdoutLine($"PHASE_DRAINED,{msgSize},{smallest}");
                 }
             }
@@ -287,21 +227,10 @@ internal static class PerfMultiPubSubClient
                 message.Dispose();
         }
 
-        if (!catchUp.CaughtUp || sampleSeen == 0)
-            invalidReason ??= "receiver_not_caught_up_by_deadline";
-
-        var latency = ComputeMultiLatencyStats(samples,
-            sampleSeen, sampleSum);
-        referenceSamples.Sort();
-        double referenceP50 = Percentile(referenceSamples, 0.50);
-        double referenceP99 = Percentile(referenceSamples, 0.99);
+        var latency = ComputeMultiLatencyStats(samples, sampleSeen, sampleSum);
         return (measureCount / (double)durationSeconds, latency.mean,
-            latency.p95, latency.p99,
-            phaseSucceeded ? measureCount : 0,
-            Smallest(latencyReceived), invalidReason, Percentile(samples, 0.50),
-            referenceP50,
-            referenceP99, inflightFloor == long.MaxValue ? 0 : inflightFloor,
-            targetRate);
+            latency.p95, latency.p99, phaseSucceeded ? measureCount : 0,
+            sampleSeen, Smallest(latencyReceived), invalidReason, Percentile(samples, 0.50));
 
         static long Smallest(long[] counts)
         {
@@ -322,67 +251,15 @@ internal static class PerfMultiPubSubClient
         }
     }
 
-    internal sealed class CatchUpTracker(int subscriberCount)
+    internal static bool TryRecordPacedLatency(List<double> samples,
+        ref long seen, ref double sum, int cap, ref uint rng, PerfMetricHeader header, ulong recvNs)
     {
-        private const ulong WindowNs = 500_000_000UL;
-        private const long ReceiveQuantum = 1;
-        private readonly long[] _windowReceived = new long[subscriberCount];
-        private ulong _windowStartNs;
-        private long _windowScheduled;
-
-        internal long MinReceived { get; private set; }
-        internal long InFlight { get; private set; }
-        internal long WindowStartInFlight { get; private set; }
-        internal bool CaughtUp { get; private set; }
-
-        internal bool Observe(ulong nowNs, ReadOnlySpan<long> received, long scheduled,
-            double targetRate)
-        {
-            if (targetRate <= 0.0)
-                return false;
-            if (CaughtUp)
-                return true;
-
-            long smallest = received[0];
-            for (int i = 1; i < received.Length; i++)
-                smallest = Math.Min(smallest, received[i]);
-            MinReceived = smallest;
-            InFlight = Math.Max(0, scheduled - MinReceived);
-
-            if (_windowStartNs != 0 && InFlight <= WindowStartInFlight)
-            {
-                if (nowNs - _windowStartNs < WindowNs)
-                    return false;
-
-                // The slowest subscriber can change within the window.
-                long minimumDelta = received[0] - _windowReceived[0];
-                for (int i = 1; i < received.Length; i++)
-                    minimumDelta = Math.Min(minimumDelta, received[i] - _windowReceived[i]);
-                if (minimumDelta + ReceiveQuantum >= scheduled - _windowScheduled)
-                {
-                    CaughtUp = true;
-                    return true;
-                }
-            }
-
-            _windowStartNs = nowNs;
-            WindowStartInFlight = InFlight;
-            _windowScheduled = scheduled;
-            received.CopyTo(_windowReceived);
+        if (header.Phase != (uint)PerfPhase.Latency || header.SentTsNs == 0
+            || recvNs < header.SentTsNs)
             return false;
-        }
-    }
-
-    private static void AddLatencySample(List<double> samples,
-        ref long sampleSeen, ref double sampleSum, int latencySampleCap,
-        ref uint rng, PerfMetricHeader header, ulong recvNs)
-    {
-        if (header.SentTsNs == 0)
-            return;
-        if (recvNs < header.SentTsNs)
-            return;
         ReservoirSampleMulti(samples, recvNs - header.SentTsNs,
-            ref sampleSeen, ref sampleSum, latencySampleCap, ref rng);
+            ref seen, ref sum, cap, ref rng);
+        return true;
     }
 
     private static bool TrySubscribe(ISubSocket socket, TopicMessage result,

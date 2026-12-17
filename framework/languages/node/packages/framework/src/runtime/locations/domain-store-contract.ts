@@ -1,3 +1,4 @@
+import type { IsolationHost } from './authority-isolation';
 import type { RelocationReplyStore } from './relocation-reply-store';
 import type { StoredAggregateInventoryEntry } from './aggregate-inventory-store';
 import type {
@@ -112,16 +113,23 @@ export interface ZLinkDomainLocationStore {
     page?: ZLinkPageRequest,
     signal?: AbortSignal
   ): Promise<ZLinkLocationPage<ZLinkFanoutPublisherDescriptor>>;
+  confirmIsolation?(
+    token: ZLinkLocationOwnerToken,
+    host: IsolationHost,
+    signal?: AbortSignal
+  ): Promise<void>;
   claimOwnerLease(
     ownerId: string,
     leaseTtlMs: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    host?: IsolationHost
   ): Promise<ZLinkOwnerLeaseClaimResult>;
   readOwnerLease(ownerId: string, signal?: AbortSignal): Promise<ZLinkOwnerLeaseReadResult>;
   renewOwnerLease(
     token: ZLinkLocationOwnerToken,
     leaseTtlMs: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    host?: IsolationHost
   ): Promise<ZLinkOwnerLeaseRenewResult>;
   releaseOwnerLease(
     token: ZLinkLocationOwnerToken,

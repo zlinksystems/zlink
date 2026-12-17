@@ -30,6 +30,8 @@ import systems.zlink.framework.runtime.internal.spots.SpotTerminalProbe;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkStringMessageSerializer;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -393,7 +395,7 @@ final class ZLinkSpotDirectCompletionDispatchTest {
                 Optional.empty(),
                 Optional.empty(),
                 Optional.empty(),
-                new byte[0],
+                MetadataFrame.getDefaultInstance(),
                 List.of(message("reply")),
                 null,
                 closed::countDown);

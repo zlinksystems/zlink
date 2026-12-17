@@ -1,9 +1,9 @@
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -179,10 +179,7 @@ public class ActorTargetStopRepository : DispatchProxy
             method!.Name == nameof(IZLinkLocationRepository.CompareExchangeAuthorityAsync)
             && Equals(args![0], _key)
             && args[2]
-                is ZLinkAuthorityMutation.Restore
-                {
-                    Relocation.Phase: ServiceWireCodec.RelocationPhase.Prepared
-                }
+                is ZLinkAuthorityMutation.Restore { Relocation.Phase: Pb.RelocationPhase.Prepared }
         )
         {
             if (_wait == RelocationBehaviorConformanceTests.ActorTargetStopWait.PrepareRollback)

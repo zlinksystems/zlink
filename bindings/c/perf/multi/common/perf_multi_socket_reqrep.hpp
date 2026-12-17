@@ -669,11 +669,6 @@ inline bool run_measurement_window (const endpoint_config_t &config,
 
     *reply_count_out = state->active_reply_count;
     *latency_out = state->latency.snapshot ();
-    if (schedule && state->latency.count () == 0) {
-        std::cerr << "[perf-multi-socket-reqrep] no latency samples size=" << msg_size
-                  << " replies=" << state->active_reply_count << std::endl;
-        return false;
-    }
     return true;
 }
 

@@ -12,6 +12,8 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerSource;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
+
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -127,10 +129,7 @@ class ZLinkJavaRawMeshNodePeerProjectionTest {
             var topology =
                     new systems.zlink.framework.runtime.internal.service
                             .ZLinkServiceTopologyRegistry(local, port.stateLane());
-            topology.admit(
-                    remote,
-                    "7",
-                    systems.zlink.framework.runtime.protocol.ServiceWireConstants.COMMAND_ADMIT);
+            topology.admit(remote, "7", ServiceRecord.ADMIT_FIELD_NUMBER);
             try (var node =
                     ZLinkJavaRawMeshNodeTesting.create(
                             "mesh",

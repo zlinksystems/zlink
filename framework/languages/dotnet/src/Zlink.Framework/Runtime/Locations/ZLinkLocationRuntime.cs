@@ -150,6 +150,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         _store = store;
         _time = timeProvider ?? TimeProvider.System;
         _metricScopes = metricScopes ?? [];
+        if (store is ZLinkProviderLocationRepository provider)
+            provider.CloseIsolatedExecutionsAsync = CloseIsolatedExecutionsAsync;
     }
 
     /// <summary>Stable owner id for the current runtime generation. Each
@@ -251,6 +253,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
 
     internal ZLinkObjectExecutionStatus GetExecutionStatus(object? execution)
     {
+        if (execution is not null && IsIsolated(execution))
+            return ZLinkObjectExecutionStatus.OwnershipLost;
         if (execution is ZLinkEntrySpotActivation)
         {
             var remaining = OwnerAdmissionRemaining();
@@ -426,19 +430,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 .ConfigureAwait(false);
             var heartbeat = stop?.Heartbeat;
             var heartbeatLoop = stop?.HeartbeatLoop;
-            if (heartbeat is not null)
-                await heartbeat.CancelAsync().ConfigureAwait(false);
-
-            if (heartbeatLoop is not null)
-            {
-                try
-                {
-                    await heartbeatLoop.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) { }
-            }
-
-            heartbeat?.Dispose();
+            await StopHeartbeatAndIsolationCleanupAsync(heartbeat, heartbeatLoop)
+                .ConfigureAwait(false);
             try
             {
                 await DrainDiscardedLocalExecutionsAsync(cancellationToken).ConfigureAwait(false);
@@ -540,15 +533,8 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
                 .ConfigureAwait(false);
             var heartbeat = heartbeatState.heartbeat;
             var heartbeatLoop = heartbeatState.heartbeatLoop;
-            if (heartbeat is not null)
-                await heartbeat.CancelAsync().ConfigureAwait(false);
-            if (heartbeatLoop is not null)
-                try
-                {
-                    await heartbeatLoop.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) { }
-            heartbeat?.Dispose();
+            await StopHeartbeatAndIsolationCleanupAsync(heartbeat, heartbeatLoop)
+                .ConfigureAwait(false);
 
             try
             {
@@ -632,6 +618,31 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             })
         );
         heartbeatStarted?.TrySetResult();
+    }
+
+    private async ValueTask StopHeartbeatAndIsolationCleanupAsync(
+        CancellationTokenSource? heartbeat,
+        Task? heartbeatLoop
+    )
+    {
+        if (heartbeat is not null)
+            await heartbeat.CancelAsync().ConfigureAwait(false);
+
+        if (heartbeatLoop is not null)
+        {
+            try
+            {
+                await heartbeatLoop.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+        }
+
+        heartbeat?.Dispose();
+        if (
+            _store is ZLinkProviderLocationRepository provider
+            && provider.IsolationCleanupTask is { } isolationCleanup
+        )
+            await isolationCleanup.ConfigureAwait(false);
     }
 
     public ValueTask DisposeAsync()
@@ -1178,6 +1189,15 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
         );
 
         await CleanupDiscardedExecutionsAsync(cancellationToken).ConfigureAwait(false);
+        if (
+            _isolatedAuthorities is { } isolated
+            && _store is ZLinkProviderLocationRepository provider
+        )
+            provider.ScheduleIsolatedAuthorityRelease(
+                isolated,
+                _options.OwnerLeaseRenewInterval + _options.OwnerLeaseTtl,
+                _heartbeatCts?.Token ?? CancellationToken.None
+            );
         OwnerLeaseRenewed?.Invoke(
             new ZLinkOwnerLeaseRenewal(result.LeaseExpiresAt, result.StoreNow)
         );
@@ -1301,7 +1321,15 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
             .AsTask()
             .WaitAsync(cancellationToken)
             .ConfigureAwait(false);
-        if (owner is ZLinkOwnerLeaseReadResult.Found found)
+        if (
+            owner is ZLinkOwnerLeaseReadResult.Found found
+            && (
+                _store is not ZLinkProviderLocationRepository provider
+                || await provider
+                    .ConfirmIsolationAsync(found.Token, cancellationToken)
+                    .ConfigureAwait(false)
+            )
+        )
             return await InstallConfirmedClaimAsync(
                     found.Token,
                     found.LeaseExpiresAt,
@@ -1494,18 +1522,21 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     private void EnsureOwnerAdmissionOpenOnLane()
     {
         if (!IsOwnerAdmissionOpenOnLane())
-            throw OwnerAdmissionClosed(OwnerAdmissionRemaining());
+            throw OwnerAdmissionClosed();
     }
 
-    private InvalidOperationException OwnerAdmissionClosed(TimeSpan? remaining)
+    internal ZLinkFrameworkException OwnerAdmissionClosed(TimeSpan? remaining = null)
     {
-        if (Volatile.Read(ref _disposeState) != 0)
-            return new InvalidOperationException("The location runtime is stopping or stopped.");
-        if (remaining <= TimeSpan.Zero)
-            return new InvalidOperationException("The owner lease admission deadline has expired.");
-        if (_lastSuccessfulLease is null)
-            return new InvalidOperationException("The owner lease admission is not open yet.");
-        return new InvalidOperationException("The owner lease admission is closed.");
+        remaining ??= OwnerAdmissionRemaining();
+        var message =
+            Volatile.Read(ref _disposeState) != 0 ? "The location runtime is stopping or stopped."
+            : remaining <= TimeSpan.Zero ? "The owner lease admission deadline has expired."
+            : _lastSuccessfulLease is null ? "The owner lease admission is not open yet."
+            : "The owner lease admission is closed.";
+        return new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, message)
+        {
+            Origin = ZLinkErrorOrigin.Framework,
+        };
     }
 
     private readonly record struct StopState(

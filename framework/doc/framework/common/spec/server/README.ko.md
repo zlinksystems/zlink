@@ -115,7 +115,7 @@ select-one으로 대상을 고르는 방법, 연결 생존 확인과 wire 상의
 | [04. network-listener-identity](02-channel-transport/04-network-listener-identity.ko.md) | listener의 bind 주소와 advertised 주소는 왜 다르고, 언제 각각 쓰이는가 | 계약 |
 | [05. transport-liveness](02-channel-transport/05-transport-liveness.ko.md) | remote connection이 살아 있는지 어떻게 확인하고, 끊기면 어떻게 다시 잇는가 | 계약+구현 |
 | [06. wire-protocol](02-channel-transport/06-wire-protocol.ko.md) | node 사이에 실제로 어떤 byte와 command가 오가는가 | 구현 스펙 |
-| [07. schema-dialect](02-channel-transport/07-schema-dialect.ko.md) | wire schema 파일을 어떻게 읽는가 | 구현 스펙 |
+| [07. service-wire-schema](02-channel-transport/07-service-wire-schema.ko.md) | service wire `.proto`를 어떻게 쓰고 바꾸는가 | 구현 스펙 |
 
 ### 03-spot-actor
 
@@ -159,6 +159,7 @@ Actor·Spot의 현재 위치를 찾는 방법(Location Store), relocation 뒤 �
 | [04. relocation-flow](05-location-relocation/04-relocation-flow.ko.md) | Actor·Spot을 다른 node로 옮기는 동안 owner와 message는 어떤 순서로 바뀌는가 | 계약+구현 |
 | [05. host-relocation-flow](05-location-relocation/05-host-relocation-flow.ko.md) | Host `Relocate`는 workload를 어떤 순서로 옮기고 `Shutdown`은 무엇을 정리하는가 | 계약 |
 | [06. failure-failover-policy](05-location-relocation/06-failure-failover-policy.ko.md) | 장애가 났을 때 Framework는 같은 작업을 자동으로 어디까지 계속하는가 | 계약 |
+| [09. JSON 저장 형식](05-location-relocation/09-json-storage-formats.ko.md) | protobuf로 옮기지 않은 저장 형식은 무엇이고 어느 문서가 소유하는가 | 계약 |
 
 ### 06-observability
 

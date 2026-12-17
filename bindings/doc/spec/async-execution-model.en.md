@@ -86,6 +86,22 @@ owns raw C readiness, `zlink_completion_recv()`, and record lifetime.
   [Core Polling §7](../../../core/doc/spec/core/05-polling.en.md#7-functions) decision for a destroy while `wait()`
   runs. The caller may close it after `wait()` ends.
 
+**The completion path holds no mutual-exclusion lock.** Submit, completion drain, joining a
+first result with an early record, WRITABLE resubmission, caller wait cancellation, and socket
+close are this path. Only one consumer, whichever is running the drain at that moment, changes a
+socket's completion state (lookup registrations, resubmission list, results to hand to an
+executor). Other threads (submitters, cancellers, closers) take no lock: they publish a result
+through an atomic per-request state transition, and hand over only what needs ordering through a
+lock-free multi-producer single-consumer queue. Passing the consumer role is also an atomic state
+change. The path uses no lock another thread must wait on while it is held, such as a mutex, a
+monitor (`synchronized`, `lock`), `ReentrantLock`, or a condition variable, and no standard
+concurrent data structure that takes such a lock internally. Lock contention creates a context
+switch per request and keeps the binding from following Core throughput (user decision
+2026-12-16, #25). This rule does not change the execution contract above: who advances
+completions, the blocking terminal's inline drain, and where user continuations run stay the
+same. A caller that actually stops to wait for its result (a blocking terminal's wait, an
+awaitable's wait) is not a lock, and no signal is sent when no waiter is present.
+
 High-level `PollCompletion` is a completion progress event returned after the binding takes at least one
 record from the native queue and either completes a live waiter or cleans up detached state. The queue
 can already be empty when it returns, and it does not guarantee a new public-awaitable state change. It
@@ -113,23 +129,25 @@ return `PollCompletion` progress before that join and settlement or cleanup fini
 Blocking send and reply have no completion to join.
 
 **A binding whose language result object runs registered follow-up code on the completing thread
-(Java `CompletableFuture`) hands settlement to a per-socket completion strand so that user follow-up
-code does not run on the poller's `wait()` thread.** This keeps one user follow-up from blocking the
-progress of other sockets on the same poller (#25). In such a binding the following replaces the
-settlement rule of the paragraph above.
+(Java `CompletableFuture`) also follows the settlement rule above**: when `wait()` returns
+`PollCompletion` progress, the terminal result of that completion is decided
+(`toCompletableFuture().isDone()` is true and the result or error is observable at once). Such a
+binding instead separates deciding the result from running registered follow-up code, so that one user
+follow-up does not block the progress of other sockets on the same poller (#25). Models that progress
+by polling on one thread (PERF_POLICY.md single) must behave with the same meaning as in the other
+languages (user decision 2026-12-17).
 
-- `wait()` joins each dequeued completion with its submit result, hands it to that socket's strand,
-  and then returns `PollCompletion` progress. The terminal may not be settled yet when `wait()`
-  returns. The rules against returning before the join and the cleanup rules still apply.
-- Terminals of one socket settle one at a time, each exactly once, in the order they were handed to
-  the strand. Strands of different sockets may run concurrently. The binding chooses what runs a strand.
-- A terminal handed to a strand already has its result, so it is not a live waiter. A later socket
-  close or context termination does not change that result into a lifecycle error (§7). Close may
-  return without waiting for the strand's runner to settle the remaining entries; when the thread that
-  calls close is that strand's runner, it settles them before returning.
-- When the in-line drain of a blocking terminal (§4) dequeues another terminal's completion, it keeps
-  that socket's strand order: the entries handed over earlier settle first, then the calling thread
-  settles it.
+- Registered dependent stages (`thenApply`, `allOf`, and so on) are notified on a per-socket completion
+  strand. The poller's `wait()` thread neither runs user follow-up code nor waits for it to finish.
+- Terminals of one socket are decided in the order they were dequeued, each exactly once, and the strand
+  processes the notifications it receives in that order. Strands of different sockets may run
+  concurrently. The binding chooses what runs a strand.
+- A terminal whose result is decided is not a live waiter. A later socket close or context termination
+  does not change that result into a lifecycle error (§7). Close may return before the strand processes
+  the remaining notifications; when the thread that calls close is that strand's runner, it processes
+  them before returning.
+- When the in-line drain of a blocking terminal (§4) dequeues another terminal's completion, the calling
+  thread decides that result, and the follow-up notification keeps that socket's strand order.
 
 The result object returned by async terminals exposes this join as two stages. `result` is a snapshot
 taken at terminal return (`OK`|`BACKPRESSURED`) and does not change; any later resubmission result is
@@ -186,6 +204,13 @@ Raw C completion observations follow the
   `Submit(context.Context)` can receive completion while another thread or goroutine executes `wait()`.
 - Submitting an async completion-backed terminal without a `PollCompletion` owner fails immediately with typed `InvalidState`; the same submit advances after an owner is registered.
 - A blocking terminal drains inline without a poller owner or separate thread.
+
+**Lock-free completion path**
+
+- Running submitters, cancellers, closers, and the drain consumer concurrently acquires no
+  mutual-exclusion lock on the completion path (a per-language static check and race tests).
+  Regardless of the interleaving, each terminal completes exactly once and each native record is
+  closed exactly once.
 
 **Submit and completion races**
 

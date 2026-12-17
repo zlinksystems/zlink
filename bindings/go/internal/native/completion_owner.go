@@ -10,7 +10,6 @@ import "C"
 
 import (
 	"context"
-	"sync"
 	"sync/atomic"
 	"unsafe"
 )
@@ -24,32 +23,107 @@ const (
 	completionRequest
 )
 
-// completionEntry is the two-phase join between the native submit return and
-// a completion captured by whichever drain owner currently owns the socket.
-// The context key is only an opaque lookup key; Core never dereferences it.
+// A slot reserves a unique opaque context before entering Core. Only a
+// pending operation needs an entry. Reuse the slot on immediate SEND success.
+type completionSlot struct {
+	key    atomic.Uintptr
+	entry  atomic.Pointer[completionEntry]
+	waiter atomic.Pointer[earlyJoin]
+	next   atomic.Pointer[completionSlot]
+}
+
+type earlyJoin struct {
+	key   uintptr
+	ready chan struct{}
+}
+
+type completionOwner struct {
+	socket      unsafe.Pointer
+	slots       [64]completionSlot
+	shutdown    atomic.Bool
+	publicOwner atomic.Pointer[pollerEntry]
+	draining    atomic.Bool
+}
+
+func newCompletionOwner(socket unsafe.Pointer) *completionOwner {
+	return &completionOwner{socket: socket}
+}
+
+func (o *completionOwner) reserve(key uintptr) *completionSlot {
+	s := &o.slots[key%uintptr(len(o.slots))]
+	for !s.key.CompareAndSwap(0, key) {
+		if s.next.Load() == nil {
+			s.next.CompareAndSwap(nil, new(completionSlot))
+		}
+		s = s.next.Load()
+	}
+	return s
+}
+
+func (s *completionSlot) signal(key uintptr) {
+	if join := s.waiter.Load(); join != nil && join.key == key && s.waiter.CompareAndSwap(join, nil) {
+		close(join.ready)
+	}
+}
+
+func (s *completionSlot) discard(key uintptr) {
+	s.key.Store(0)
+	s.signal(key)
+}
+
+// The drain is the sole installer. Recheck both the key and publication
+// after installing the waiter to cover publication and slot reuse.
+func (o *completionOwner) lookup(key uintptr) *completionEntry {
+	if key == 0 {
+		return nil
+	}
+	for s := &o.slots[key%uintptr(len(o.slots))]; s != nil; s = s.next.Load() {
+		if s.key.Load() != key {
+			continue
+		}
+		e := s.entry.Load()
+		if e == nil {
+			join := &earlyJoin{key, make(chan struct{})}
+			s.waiter.Store(join)
+			if s.key.Load() == key && s.entry.Load() == nil {
+				<-join.ready
+			}
+			s.waiter.CompareAndSwap(join, nil)
+			e = s.entry.Load()
+		}
+		if e != nil && e.handleKey == key {
+			return e
+		}
+		return nil
+	}
+	return nil
+}
+
+const (
+	unpublished uint32 = iota
+	waitingWritable
+	queuedRetry
+	submittingRetry
+	cancelingRetry
+	terminatingRetry
+	waitingReply
+	finished
+)
+
 type completionEntry struct {
-	kind    completionOperationKind
-	send    *sendRetryState
-	request *requestRetryState
-
-	mu              sync.Mutex
-	published       bool
-	captured        bool
-	settled         bool
-	publicDone      bool
-	completion      uint64
-	parts           []*Message
-	err             error
-	done            chan struct{}
-	admittedDone    chan struct{}
-	admittedErr     error
-	admittedSettled bool
-	settledDone     chan struct{}
-	attemptMu       sync.Mutex
-	owner           *completionOwner
-	writableWaiting bool
-
-	handleKey uintptr
+	kind               completionOperationKind
+	send               *sendRetryState
+	request            *requestRetryState
+	owner              *completionOwner
+	slot               *completionSlot
+	handleKey          uintptr
+	state              atomic.Uint32
+	token              atomic.Uint64
+	stopCause          atomic.Pointer[error]
+	done, admittedDone chan struct{}
+	err, admittedErr   error
+	parts              []*Message
+	taken              atomic.Bool
 }
 
 var completionContextSequence atomic.Uintptr
@@ -63,224 +137,125 @@ func nextCompletionContext() uintptr {
 }
 
 func newCompletionEntry(kind completionOperationKind) *completionEntry {
-	entry := &completionEntry{
-		kind:         kind,
-		done:         make(chan struct{}),
-		admittedDone: make(chan struct{}),
-		settledDone:  make(chan struct{}),
-	}
-	entry.handleKey = nextCompletionContext()
-	return entry
+	return &completionEntry{kind: kind, handleKey: nextCompletionContext(), done: make(chan struct{}), admittedDone: make(chan struct{})}
 }
 
-func newSendCompletionEntry(send *sendRetryState, key uintptr) *completionEntry {
-	entry := &completionEntry{
-		kind:         completionSendRetry,
-		send:         send,
-		done:         make(chan struct{}),
-		admittedDone: make(chan struct{}),
-		settledDone:  make(chan struct{}),
+func (o *completionOwner) register(e *completionEntry) error {
+	if o.shutdown.Load() {
+		return newSubmitError(SubmitInvalidState, int(C.ESHUTDOWN))
 	}
-	entry.handleKey = key
-	return entry
+	if o.publicOwner.Load() == nil {
+		return newSubmitError(SubmitInvalidState, int(C.EBUSY))
+	}
+	e.owner = o
+	e.slot = o.reserve(e.handleKey)
+	return nil
 }
 
-func (e *completionEntry) publish(completionID uint64) {
-	e.mu.Lock()
-	if !e.settled {
-		e.completion = completionID
-		e.published = true
-		e.settleIfJoinedLocked()
+func (e *completionEntry) publishState(phase uint32, id uint64) {
+	e.token.Store(id)
+	e.state.Store(phase)
+	e.slot.entry.Store(e)
+	if e.owner.shutdown.Load() {
+		e.shutdown()
 	}
-	e.mu.Unlock()
+	e.slot.signal(e.handleKey)
 }
 
-func (e *completionEntry) publishSendWait(completionID uint64) {
-	e.mu.Lock()
-	if !e.settled {
-		e.completion = completionID
-		e.published = true
-	}
-	e.mu.Unlock()
-}
-
-func (e *completionEntry) finishSend(err error) {
-	e.mu.Lock()
-	if e.settled {
-		e.mu.Unlock()
-		return
-	}
-	e.published = true
-	e.settled = true
-	e.finishAdmittedLocked(err)
-	if !e.publicDone {
-		e.err = err
-		e.publicDone = true
-		close(e.done)
-	}
-	close(e.settledDone)
-	e.mu.Unlock()
-}
-
-func (e *completionEntry) finishAdmitted(err error) {
-	e.mu.Lock()
-	e.finishAdmittedLocked(err)
-	e.mu.Unlock()
-}
-
-func (e *completionEntry) finishAdmittedLocked(err error) {
-	if e.admittedSettled {
-		return
-	}
-	e.admittedErr = err
-	e.admittedSettled = true
+func (e *completionEntry) publish(id uint64) {
 	close(e.admittedDone)
+	e.publishState(waitingReply, id)
 }
+func (e *completionEntry) publishSendWait(id uint64) { e.publishState(waitingWritable, id) }
 
-func (e *completionEntry) setWritableWaiting(waiting bool) error {
-	if e == nil || e.owner == nil {
-		return newSubmitError(SubmitInvalidHandle, int(C.EFAULT))
-	}
-	return e.owner.setWritableWaiting(e, waiting)
-}
-
-func (e *completionEntry) failSubmit() {
-	e.mu.Lock()
-	if !e.settled {
-		e.published = true
-		e.captured = true
-		e.settled = true
-		close(e.settledDone)
-	}
-	e.mu.Unlock()
-}
-
-func (e *completionEntry) cancel(err error) {
-	if err == nil {
-		return
-	}
-	if e.kind == completionSendRetry {
-		e.cancelSend(err)
-		return
-	}
-	e.attemptMu.Lock()
-	defer e.attemptMu.Unlock()
-	e.mu.Lock()
-	e.finishAdmittedLocked(err)
-	if !e.publicDone {
-		e.err = err
-		e.publicDone = true
-		close(e.done)
-	}
-	e.mu.Unlock()
-	if e.request != nil && e.request.payload != nil {
-		e.request.payload.close()
-	}
-}
-
-func (e *completionEntry) cancelSend(err error) {
-	e.attemptMu.Lock()
-	defer e.attemptMu.Unlock()
-
-	e.mu.Lock()
-	if e.publicDone {
-		e.mu.Unlock()
-		return
-	}
-	e.err = err
-	e.finishAdmittedLocked(err)
-	e.publicDone = true
+func (e *completionEntry) abandon(id uint64, err error) {
+	e.payload().close()
+	e.err, e.admittedErr = err, err
+	close(e.admittedDone)
 	close(e.done)
-	waiting := e.published && !e.settled
-	if !waiting {
-		e.settled = true
-		close(e.settledDone)
-	}
-	e.mu.Unlock()
+	e.publishState(finished, id)
+}
 
-	// A canceled caller no longer owns a logical send to retry. If Core already
-	// owns a wait token, retain only this entry as a payload-free tombstone until
-	// the matching WRITABLE record is pulled.
-	if e.send != nil && e.send.payload != nil {
-		e.send.payload.close()
+func (e *completionEntry) retire() {
+	if e.slot.entry.CompareAndSwap(e, nil) {
+		e.slot.discard(e.handleKey)
 	}
 }
 
-func (e *completionEntry) capture(parts []*Message, err error) {
-	e.mu.Lock()
-	if e.captured || e.settled {
-		e.mu.Unlock()
-		MultipartClose(parts)
-		return
+func (e *completionEntry) payload() *sendRetryPayload {
+	if e.request != nil {
+		return e.request.payload
 	}
-	e.captured = true
-	if e.publicDone {
-		e.mu.Unlock()
-		MultipartClose(parts)
-		e.mu.Lock()
-	} else {
-		e.parts = parts
-		e.err = err
+	if e.send != nil {
+		return e.send.payload
 	}
-	e.settleIfJoinedLocked()
-	e.mu.Unlock()
+	return nil
 }
 
-func (e *completionEntry) settleIfJoinedLocked() {
-	if !e.published || !e.captured || e.settled {
-		return
+// The winning transition owns the staging and the public results. A detached
+// token retains only its identity until its matching record or shutdown.
+func (e *completionEntry) finish(old uint32, parts []*Message, err error, retain bool) bool {
+	if !e.state.CompareAndSwap(old, finished) {
+		return false
 	}
-	e.settled = true
-	if !e.publicDone {
-		e.publicDone = true
-		close(e.done)
+	e.payload().close()
+	if !retain {
+		e.token.Store(0)
 	}
-	close(e.settledDone)
+	if old != waitingReply {
+		e.admittedErr = err
+		close(e.admittedDone)
+	}
+	e.parts, e.err = parts, err
+	close(e.done)
+	if !retain || e.owner.shutdown.Load() {
+		e.retire()
+	}
+	return true
 }
 
 func (e *completionEntry) shutdown() {
-	e.attemptMu.Lock()
-	defer e.attemptMu.Unlock()
-
-	shutdownErr := error(newSubmitError(SubmitTerminated, int(C.ESHUTDOWN)))
+	var err error = newSubmitError(SubmitTerminated, int(C.ESHUTDOWN))
 	if e.kind == completionRequest {
-		shutdownErr = newRequestError(RequestTerminated, int(C.ESHUTDOWN))
+		err = newRequestError(RequestTerminated, int(C.ESHUTDOWN))
 	}
+	e.stop(err, true)
+}
 
-	e.mu.Lock()
-	if e.settled {
-		e.mu.Unlock()
-		return
+func (e *completionEntry) stop(err error, shutdown bool) {
+	for {
+		old := e.state.Load()
+		switch old {
+		case finished:
+			if shutdown {
+				e.retire()
+			}
+			return
+		case submittingRetry, cancelingRetry, terminatingRetry:
+			// The drain still owns the payload. Publish the first cause
+			// before it observes cancellation or shutdown.
+			e.stopCause.CompareAndSwap(nil, &err)
+			next := cancelingRetry
+			if shutdown || old == terminatingRetry {
+				next = terminatingRetry
+			}
+			if e.state.CompareAndSwap(old, next) {
+				return
+			}
+		default:
+			// A queued retry has consumed its token. For a writable wait
+			// retain the current token even if a retry replaced it.
+			if e.finish(old, nil, err, !shutdown && old != queuedRetry) {
+				return
+			}
+		}
 	}
-	parts := e.parts
-	e.parts = nil
-	e.published = true
-	e.captured = true
-	if !e.publicDone {
-		e.err = shutdownErr
-		e.publicDone = true
-		close(e.done)
-	}
-	e.finishAdmittedLocked(shutdownErr)
-	e.settled = true
-	close(e.settledDone)
-	e.mu.Unlock()
-	if e.send != nil && e.send.payload != nil {
-		e.send.payload.close()
-	}
-	if e.request != nil && e.request.payload != nil {
-		e.request.payload.close()
-	}
-	MultipartClose(parts)
 }
 
 func (e *completionEntry) waitAdmitted(ctx context.Context) error {
 	select {
 	case <-e.admittedDone:
-		e.mu.Lock()
-		err := e.admittedErr
-		e.mu.Unlock()
-		return err
+		return e.admittedErr
 	default:
 	}
 	if ctx == nil {
@@ -292,10 +267,7 @@ func (e *completionEntry) waitAdmitted(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	e.mu.Lock()
-	err := e.admittedErr
-	e.mu.Unlock()
-	return err
+	return e.admittedErr
 }
 
 func (e *completionEntry) waitRequest(ctx context.Context) ([]*Message, error) {
@@ -312,498 +284,181 @@ func (e *completionEntry) waitRequest(ctx context.Context) ([]*Message, error) {
 			}
 		}
 	}
-	e.mu.Lock()
+	if !e.taken.CompareAndSwap(false, true) {
+		return nil, e.err
+	}
 	parts := e.parts
 	e.parts = nil
-	err := e.err
-	e.mu.Unlock()
-	if err != nil {
+	if e.err != nil {
 		MultipartClose(parts)
-		return nil, err
+		return nil, e.err
 	}
 	return parts, nil
 }
 
-func (e *completionEntry) waitSettled() { <-e.settledDone }
+type completionDrainResult struct{ processed int }
 
-// completionOwner routes one socket's completion queue through its public
-// PollCompletion poller owner. No binding-runtime goroutine drains this queue.
-type completionOwner struct {
-	socket unsafe.Pointer
-
-	mu      sync.Mutex
-	entries map[uintptr]*completionEntry
-	// Each initial SEND awaiting its native result has a key. The value is nil
-	// until drain receives a WRITABLE for that context.
-	inflightSends map[uintptr]*earlyWritableRecord
-
-	publicOwner *Poller
-	shutdown    bool
-}
-
-func newCompletionOwner(socket unsafe.Pointer) *completionOwner {
-	return &completionOwner{socket: socket, entries: make(map[uintptr]*completionEntry)}
-}
-
-func (o *completionOwner) register(entry *completionEntry) error {
-	if o == nil || entry == nil {
-		return newSubmitError(SubmitInvalidHandle, int(C.EFAULT))
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.registerLocked(entry)
-}
-
-func (o *completionOwner) registerLocked(entry *completionEntry) error {
-	if o.shutdown {
-		return newSubmitError(SubmitInvalidState, int(C.ESHUTDOWN))
-	}
-	if o.publicOwner == nil && (entry.kind == completionRequest || entry.writableWaiting) {
-		return newSubmitError(SubmitInvalidState, int(C.EBUSY))
-	}
-	entry.owner = o
-	o.entries[entry.handleKey] = entry
-	return nil
-}
-
-// publishInitialSendWait joins a WRITABLE drained before the initial native
-// submission returned. The drain processes the record without the owner lock.
-func (o *completionOwner) publishInitialSendWait(entry *completionEntry, id uint64) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if err := o.registerLocked(entry); err != nil {
-		o.finishInitialSendLocked(entry.handleKey, nil)
-		return err
-	}
-	entry.publishSendWait(id)
-	var activationErr error
-	if o.publicOwner == nil {
-		activationErr = newSubmitError(SubmitInvalidState, int(C.EBUSY))
-	} else {
-		entry.writableWaiting = true
-	}
-	o.finishInitialSendLocked(entry.handleKey, entry)
-	return activationErr
-}
-
-func (o *completionOwner) discardInitialSend(key uintptr) {
-	o.mu.Lock()
-	o.finishInitialSendLocked(key, nil)
-	o.mu.Unlock()
-}
-
-func (o *completionOwner) finishInitialSendLocked(key uintptr, entry *completionEntry) {
-	if record := o.inflightSends[key]; record != nil {
-		record.entry = entry
-		close(record.ready)
-	}
-	delete(o.inflightSends, key)
-}
-
-func (o *completionOwner) unregister(entry *completionEntry) {
-	if o == nil || entry == nil {
-		return
-	}
-	o.mu.Lock()
-	if current := o.entries[entry.handleKey]; current == entry {
-		if entry.writableWaiting {
-			entry.writableWaiting = false
-		}
-		delete(o.entries, entry.handleKey)
-	}
-	o.mu.Unlock()
-}
-
-func (o *completionOwner) setWritableWaiting(entry *completionEntry, waiting bool) error {
-	if o == nil || entry == nil {
-		return newSubmitError(SubmitInvalidHandle, int(C.EFAULT))
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.shutdown || o.entries[entry.handleKey] != entry {
-		return newSubmitError(SubmitTerminated, int(C.ESHUTDOWN))
-	}
-	if entry.writableWaiting == waiting {
-		return nil
-	}
-	if waiting && o.publicOwner == nil {
-		return newSubmitError(SubmitInvalidState, int(C.EBUSY))
-	}
-	entry.writableWaiting = waiting
-	return nil
-}
-
-func (o *completionOwner) transferToPublic(poller *Poller) error {
-	if o == nil || poller == nil {
-		return newConfigError(ConfigInvalidArgument, int(C.EINVAL))
-	}
-	o.mu.Lock()
-	if o.shutdown {
-		o.mu.Unlock()
-		return newConfigError(ConfigInvalidState, int(C.ESHUTDOWN))
-	}
-	if o.publicOwner != nil && o.publicOwner != poller {
-		o.mu.Unlock()
-		return newConfigError(ConfigInvalidState, int(C.EBUSY))
-	}
-	if o.publicOwner == poller {
-		o.mu.Unlock()
-		return nil
-	}
-	o.publicOwner = poller
-	o.mu.Unlock()
-	return nil
-}
-
-func (o *completionOwner) releasePublic(poller *Poller) {
-	if o == nil || poller == nil {
-		return
-	}
-	o.mu.Lock()
-	if o.shutdown || o.publicOwner != poller {
-		o.mu.Unlock()
-		return
-	}
-	o.publicOwner = nil
-	o.mu.Unlock()
-}
-
-type completionDrainResult struct {
-	processed int
-}
-
-type earlyWritableRecord struct {
-	completionID  uint64
-	contextKey    uintptr
-	kind          C.zlink_completion_kind_t
-	sendResult    C.zlink_send_complete_result_t
-	terminalErrno int
-	ready         chan struct{}
-	entry         *completionEntry
-}
-
-func writableRecord(completion *C.zlink_completion_t, key uintptr) earlyWritableRecord {
-	return earlyWritableRecord{
-		completionID:  uint64(completion.completion_id),
-		contextKey:    key,
-		kind:          completion.kind,
-		sendResult:    C.zlink_send_complete_result_t(completion.send_result),
-		terminalErrno: int(completion.send_terminal_errno),
-	}
-}
-
-func (o *completionOwner) drain(waitForPublish bool) (completionDrainResult, error) {
+func (o *completionOwner) drain() (completionDrainResult, error) {
 	var drained completionDrainResult
-	var retries []*completionEntry
-	var earlyRecords []*earlyWritableRecord
-	joinEarly := func(drainErr error) {
-		for _, record := range earlyRecords {
-			<-record.ready
-			if record.entry == nil {
-				continue
-			}
-			terminal, retry := record.entry.captureWritable(*record)
-			if retry {
-				if drainErr == nil {
-					retries = append(retries, record.entry)
-				} else {
-					// The joined token was consumed, but this drain cannot retry.
-					record.entry.attemptMu.Lock()
-					record.entry.send.payload.close()
-					record.entry.finishSend(drainErr)
-					record.entry.attemptMu.Unlock()
-					o.unregister(record.entry)
-				}
-			} else if terminal {
-				o.unregister(record.entry)
-			}
-		}
+	if !o.draining.CompareAndSwap(false, true) {
+		return drained, nil
 	}
-	for {
-		var completion C.zlink_completion_t
-		completion.struct_size = C.uint32_t(C.sizeof_zlink_completion_t)
-		result, cerr := C.zlink_completion_recv(
-			o.socket, &completion, C.zlink_recv_flags_t(C.ZLINK_RECV_FLAGS_DONTWAIT))
+	defer o.draining.Store(false)
+	var retries []*completionEntry
+	for !o.shutdown.Load() {
+		var c C.zlink_completion_t
+		c.struct_size = C.uint32_t(C.sizeof_zlink_completion_t)
+		result, cerr := C.zlink_completion_recv(o.socket, &c, C.zlink_recv_flags_t(C.ZLINK_RECV_FLAGS_DONTWAIT))
 		if result == C.ZLINK_RECV_NO_DATA {
-			joinEarly(nil)
-			// A retry can create another completion immediately. It belongs to
-			// the next drain, after this queue has reached NO_DATA.
-			for _, entry := range retries {
-				var terminal bool
-				if entry.kind == completionSendRetry {
-					terminal = entry.attemptSend()
-				} else {
-					terminal = entry.attemptRequest()
-				}
-				if terminal {
-					o.unregister(entry)
-				}
+			for _, e := range retries {
+				e.retry()
 			}
 			return drained, nil
 		}
 		if err := recvErrorFromCall(result, cerr); err != nil {
-			joinEarly(err)
+			for _, e := range retries {
+				e.stop(err, true)
+			}
+			if o.shutdown.Load() {
+				return drained, nil
+			}
 			return drained, err
 		}
-
-		key := uintptr(completion.user_context)
-		// user_context is an opaque integer token encoded as void*. Clear that
-		// integer-shaped pointer before capture can grow this goroutine's stack.
-		completion.user_context = nil
-		o.mu.Lock()
-		entry := o.entries[key]
-		early, inFlight := o.inflightSends[key]
-		if inFlight && completion.kind == C.ZLINK_COMPLETION_WRITABLE {
-			if early != nil {
-				close(early.ready)
-			}
-			record := writableRecord(&completion, key)
-			record.ready = make(chan struct{})
-			o.inflightSends[key] = &record
-			earlyRecords = append(earlyRecords, &record)
-		}
-		o.mu.Unlock()
-		parts, request, terminal, retry, err := captureNativeCompletion(entry, &completion, key)
-		if retry {
-			retries = append(retries, entry)
-		}
-		if entry != nil && request {
-			entry.capture(parts, err)
-			if waitForPublish {
-				entry.waitSettled()
-			}
-			o.unregister(entry)
-		} else if entry != nil && terminal {
-			o.unregister(entry)
-		} else {
-			MultipartClose(parts)
+		key := uintptr(c.user_context)
+		c.user_context = nil
+		if e := o.consume(&c, key); e != nil {
+			retries = append(retries, e)
 		}
 		drained.processed++
 	}
+	return drained, nil
 }
 
-func (e *completionEntry) captureWritable(record earlyWritableRecord) (terminal, retry bool) {
-	if e == nil || e.kind != completionSendRetry || e.send == nil {
-		return true, false
-	}
-	e.attemptMu.Lock()
-
-	completionID := record.completionID
-
-	e.mu.Lock()
-	if e.settled {
-		e.mu.Unlock()
-		e.attemptMu.Unlock()
-		return true, false
-	}
-	if !e.published {
-		e.mu.Unlock()
-		e.setWritableWaiting(false)
-		e.send.payload.close()
-		e.finishSend(newSubmitError(SubmitInternalError, int(C.EPROTO)))
-		e.attemptMu.Unlock()
-		return true, false
-	}
-	expectedID := e.completion
-	e.mu.Unlock()
-
-	if completionID != expectedID {
-		// The expected native token is still live. Fail the caller and release its
-		// packet, but retain this entry so the eventual matching record cannot
-		// outlive its matching wait token.
-		e.mu.Lock()
-		if !e.publicDone {
-			err := error(newSubmitError(SubmitInternalError, int(C.EPROTO)))
-			e.err = err
-			e.finishAdmittedLocked(err)
-			e.publicDone = true
-			close(e.done)
+// Copy the facts needed for settlement before releasing the native record.
+// Adopted messages then belong to the winner of finish, or its losing caller.
+func (o *completionOwner) consume(c *C.zlink_completion_t, key uintptr) *completionEntry {
+	e := o.lookup(key)
+	var kind C.zlink_completion_kind_t = c.kind
+	var result C.zlink_send_complete_result_t = c.send_result
+	id, errno := uint64(c.completion_id), int(c.send_terminal_errno)
+	var parts []*Message
+	var err error
+	if e != nil && kind == C.ZLINK_COMPLETION_REQUEST {
+		if result := RequestResult(c.request_result); result != RequestOK {
+			err = requestCompletionError(result)
+		} else {
+			parts, err = adoptCompletionParts(c)
 		}
-		e.mu.Unlock()
-		e.send.payload.close()
-		e.attemptMu.Unlock()
-		return false, false
 	}
-
-	if record.kind != C.ZLINK_COMPLETION_WRITABLE ||
-		record.contextKey != e.handleKey {
-		e.setWritableWaiting(false)
-		e.send.payload.close()
-		e.finishSend(newSubmitError(SubmitInternalError, int(C.EPROTO)))
-		e.attemptMu.Unlock()
-		return true, false
+	C.zlink_completion_close(c)
+	if e == nil {
+		return nil
 	}
-
-	sendResult := record.sendResult
-	terminalErrno := record.terminalErrno
-	if sendResult == C.ZLINK_SEND_NOT_FOUND || sendResult == C.ZLINK_SEND_NOT_CONNECTED {
-		e.setWritableWaiting(false)
-		e.send.payload.close()
-		e.finishSend(sendCompletionError(SendCompleteResult(sendResult), terminalErrno))
-		e.attemptMu.Unlock()
-		return true, false
+	old := e.state.Load()
+	token := e.token.Load()
+	if old == finished {
+		MultipartClose(parts)
+		if token == id {
+			e.retire()
+		}
+		return nil
 	}
-	if sendResult != C.ZLINK_SEND_ADMITTED || terminalErrno != 0 {
-		e.setWritableWaiting(false)
-		e.send.payload.close()
-		e.finishSend(newSubmitError(SubmitInternalError, int(C.EPROTO)))
-		e.attemptMu.Unlock()
-		return true, false
-	}
-
-	e.mu.Lock()
-	if e.settled || !e.published || e.completion != completionID {
-		settled := e.settled
-		e.mu.Unlock()
-		e.attemptMu.Unlock()
-		return settled, false
-	}
-	e.published = false
-	e.completion = 0
-	publicDone := e.publicDone
-	e.mu.Unlock()
-	e.setWritableWaiting(false)
-	if publicDone {
-		e.send.payload.close()
-		e.finishSend(nil)
-		e.attemptMu.Unlock()
-		return true, false
-	}
-	e.attemptMu.Unlock()
-	return false, true
-}
-
-func (e *completionEntry) captureRequestWritable(completion *C.zlink_completion_t, contextKey uintptr) (terminal, retry bool) {
-	if e == nil || completion == nil || e.kind != completionRequest {
-		return true, false
-	}
-	e.attemptMu.Lock()
-	defer e.attemptMu.Unlock()
-	completionID := uint64(completion.completion_id)
-
-	e.mu.Lock()
-	if e.settled {
-		e.mu.Unlock()
-		return true, false
-	}
-	published := e.published
-	expectedID := e.completion
-	publicDone := e.publicDone
-	e.mu.Unlock()
-
-	if !published || completionID != expectedID || contextKey != e.handleKey ||
-		e.request == nil {
-		// A mismatched token can still be followed by the expected native token.
-		// Keep the cgo handle registered in that case so it cannot be reused.
-		if published && completionID != expectedID {
-			if !publicDone {
-				e.mu.Lock()
-				if !e.publicDone {
-					err := error(newRequestError(RequestInternalError, int(C.EPROTO)))
-					e.err = err
-					e.finishAdmittedLocked(err)
-					e.publicDone = true
-					close(e.done)
-				}
-				e.mu.Unlock()
+	var retain bool
+	switch {
+	case token == id && old == waitingReply && kind == C.ZLINK_COMPLETION_REQUEST:
+	case token == id && old == waitingWritable && kind == C.ZLINK_COMPLETION_WRITABLE:
+		if result == C.ZLINK_SEND_ADMITTED && errno == 0 {
+			if e.state.CompareAndSwap(old, queuedRetry) {
+				return e
 			}
-			if e.request != nil && e.request.payload != nil {
-				e.request.payload.close()
+			e.retire()
+			return nil
+		}
+		err = sendCompletionError(SendCompleteResult(result), errno)
+	default:
+		MultipartClose(parts)
+		parts = nil
+		retain = token != id
+		if e.kind == completionRequest {
+			err = newRequestError(RequestInternalError, int(C.EPROTO))
+		} else {
+			err = newSubmitError(SubmitInternalError, int(C.EPROTO))
+		}
+	}
+	if !e.finish(old, parts, err, retain) {
+		MultipartClose(parts)
+		if !retain {
+			e.retire()
+		}
+	}
+	return nil
+}
+
+func (e *completionEntry) retry() {
+	if !e.state.CompareAndSwap(queuedRetry, submittingRetry) {
+		return
+	}
+	var id uint64
+	var err error
+	var waiting bool
+	if e.kind == completionRequest {
+		id, err = e.request.attempt(e.handleKey)
+		waiting, err = classifyWritableWait(id, err)
+		if err == nil && id == 0 {
+			err = newRequestError(RequestInternalError, int(C.EPROTO))
+		}
+	} else {
+		id, err = e.send.attempt(e.handleKey)
+		waiting = id != 0
+	}
+	if waiting && e.owner.publicOwner.Load() == nil {
+		err = newSubmitError(SubmitInvalidState, int(C.EBUSY))
+	}
+	// Only the drain replaces a consumed token. Publish the new id
+	// before exposing the next wait to a concurrent stop.
+	e.token.Store(id)
+	for {
+		active := e.state.Load()
+		terminating := active == terminatingRetry
+		failure := err
+		if failure == nil && (active == cancelingRetry || terminating && waiting) {
+			failure = *e.stopCause.Load()
+		}
+		if failure != nil || (!waiting && e.kind == completionSendRetry) {
+			retain := !terminating && (waiting || err == nil && e.kind == completionRequest)
+			if e.finish(active, nil, failure, retain) {
+				return
 			}
-			return false, false
+			continue
 		}
-		e.setWritableWaiting(false)
-		if e.request != nil && e.request.payload != nil {
-			e.request.payload.close()
+		if waiting {
+			if e.state.CompareAndSwap(active, waitingWritable) {
+				return
+			}
+			continue
 		}
-		e.finishSend(newRequestError(RequestInternalError, int(C.EPROTO)))
-		return true, false
-	}
-
-	terminalErrno := int(completion.send_terminal_errno)
-	sendResult := C.zlink_send_complete_result_t(completion.send_result)
-	if sendResult == C.ZLINK_SEND_NOT_FOUND || sendResult == C.ZLINK_SEND_NOT_CONNECTED {
-		e.setWritableWaiting(false)
-		if e.request.payload != nil {
-			e.request.payload.close()
+		// Publish admission before shutdown can finish the reply.
+		e.payload().close()
+		close(e.admittedDone)
+		if prior := e.state.Swap(waitingReply); prior != submittingRetry {
+			e.stop(*e.stopCause.Load(), prior == terminatingRetry)
 		}
-		e.finishSend(sendCompletionError(SendCompleteResult(sendResult), terminalErrno))
-		return true, false
+		return
 	}
-	if sendResult != C.ZLINK_SEND_ADMITTED || terminalErrno != 0 {
-		e.setWritableWaiting(false)
-		if e.request.payload != nil {
-			e.request.payload.close()
-		}
-		e.finishSend(sendCompletionError(SendCompleteResult(sendResult), terminalErrno))
-		return true, false
-	}
-
-	e.mu.Lock()
-	if e.settled || !e.published || e.completion != completionID {
-		settled := e.settled
-		e.mu.Unlock()
-		return settled, false
-	}
-	e.published = false
-	e.completion = 0
-	publicDone = e.publicDone
-	e.mu.Unlock()
-	e.setWritableWaiting(false)
-	if publicDone || e.request.payload == nil {
-		if e.request.payload != nil {
-			e.request.payload.close()
-		}
-		e.finishSend(nil)
-		return true, false
-	}
-
-	return false, true
 }
 
-func (e *completionEntry) attemptRequest() bool {
-	e.attemptMu.Lock()
-	defer e.attemptMu.Unlock()
-	e.mu.Lock()
-	settled, publicDone := e.settled, e.publicDone
-	e.mu.Unlock()
-	if settled {
-		return true
+func (o *completionOwner) shutdownOwner() {
+	if o == nil || o.shutdown.Swap(true) {
+		return
 	}
-	if publicDone {
-		e.request.payload.close()
-		e.finishSend(nil)
-		return true
-	}
-
-	completionID, err := e.request.attempt(e.handleKey)
-	if err == nil {
-		if completionID == 0 {
-			e.request.payload.close()
-			e.finishSend(newRequestError(RequestInternalError, int(C.EPROTO)))
-			return true
+	for i := range o.slots {
+		for s := &o.slots[i]; s != nil; s = s.next.Load() {
+			if e := s.entry.Load(); e != nil {
+				e.shutdown()
+			}
 		}
-		e.request.payload.close()
-		e.finishAdmitted(nil)
-		e.publish(completionID)
-		return false
 	}
-
-	waiting, err := classifyWritableWait(completionID, err)
-	if waiting {
-		e.publishSendWait(completionID)
-		if activateErr := e.setWritableWaiting(true); activateErr != nil {
-			e.request.payload.close()
-			e.finishSend(requestWaitActivationError(activateErr))
-			return true
-		}
-		return false
-	}
-	e.request.payload.close()
-	e.finishSend(err)
-	return true
 }
-
 func sendCompletionError(sendResult SendCompleteResult, terminalErrno int) error {
 	var result SubmitResult
 	var nativeErrno int
@@ -819,34 +474,6 @@ func sendCompletionError(sendResult SendCompleteResult, terminalErrno int) error
 		nativeErrno = int(C.EPROTO)
 	}
 	return newSubmitError(result, nativeErrno)
-}
-
-func captureNativeCompletion(
-	entry *completionEntry,
-	completion *C.zlink_completion_t,
-	contextKey uintptr,
-) (parts []*Message, request bool, terminal bool, retry bool, err error) {
-	defer C.zlink_completion_close(completion)
-	if entry == nil {
-		return nil, false, false, false, nil
-	}
-	if entry.kind == completionSendRetry {
-		terminal, retry = entry.captureWritable(writableRecord(completion, contextKey))
-		return nil, false, terminal, retry, nil
-	}
-	if completion.kind == C.ZLINK_COMPLETION_WRITABLE {
-		terminal, retry = entry.captureRequestWritable(completion, contextKey)
-		return nil, false, terminal, retry, nil
-	}
-	if completion.kind != C.ZLINK_COMPLETION_REQUEST {
-		return nil, true, true, false, newRequestError(RequestInternalError, int(C.EPROTO))
-	}
-	result := RequestResult(completion.request_result)
-	if result != RequestOK {
-		return nil, true, true, false, requestCompletionError(result)
-	}
-	parts, err = adoptCompletionParts(completion)
-	return parts, true, true, false, err
 }
 
 func adoptCompletionParts(completion *C.zlink_completion_t) ([]*Message, error) {
@@ -866,30 +493,4 @@ func adoptCompletionParts(completion *C.zlink_completion_t) ([]*Message, error) 
 		parts = append(parts, message)
 	}
 	return parts, nil
-}
-
-func (o *completionOwner) shutdownOwner() {
-	if o == nil {
-		return
-	}
-	o.mu.Lock()
-	if o.shutdown {
-		o.mu.Unlock()
-		return
-	}
-	o.shutdown = true
-	entries := make([]*completionEntry, 0, len(o.entries))
-	for _, entry := range o.entries {
-		entries = append(entries, entry)
-	}
-	o.entries = make(map[uintptr]*completionEntry)
-	for key := range o.inflightSends {
-		o.finishInitialSendLocked(key, nil)
-	}
-	o.inflightSends = nil
-	o.mu.Unlock()
-
-	for _, entry := range entries {
-		entry.shutdown()
-	}
 }

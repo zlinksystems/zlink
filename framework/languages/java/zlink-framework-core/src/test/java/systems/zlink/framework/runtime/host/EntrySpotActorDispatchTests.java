@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess.fixtureRecord;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -53,9 +55,11 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkSpotBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkStreamBackendAdapter;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
@@ -73,6 +77,8 @@ import systems.zlink.framework.spots.ZLinkSpotKind;
 import systems.zlink.framework.spots.ZLinkSpotPacketHandler;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -673,7 +679,7 @@ final class EntrySpotActorDispatchTests {
                             200,
                             "follow-send",
                             SERIALIZER.serialize(new ProbeRequest("generation")).bytes(),
-                            new byte[] {1},
+                            fixtureRecord(new byte[] {1}),
                             new AtomicInteger(),
                             generationFailures,
                             generationFailure));
@@ -684,7 +690,7 @@ final class EntrySpotActorDispatchTests {
                             .kind());
 
             byte[] sendPayload = SERIALIZER.serialize(new ProbeRequest("follow-send")).bytes();
-            byte[] sendRecord =
+            var sendRecord =
                     acceptedActorRecord(
                             "follow-send-actor", false, 0, 101, 201, "follow-send", sendPayload);
             AtomicInteger sendFailures = new AtomicInteger();
@@ -719,7 +725,7 @@ final class EntrySpotActorDispatchTests {
                             sendFailure));
             byte[] requestPayload =
                     SERIALIZER.serialize(new ProbeRequest("follow-request")).bytes();
-            byte[] requestRecord =
+            var requestRecord =
                     acceptedActorRecord(
                             "follow-request-actor", true, 77, 102, 202, "request", requestPayload);
             AtomicInteger requestReplies = new AtomicInteger();
@@ -779,7 +785,7 @@ final class EntrySpotActorDispatchTests {
             awaitHandled(targetSendActor, 1, sendFailure);
 
             sourceRuntime.setMessageFollowNoticeSender(null);
-            byte[] noNoticeRecord =
+            var noNoticeRecord =
                     acceptedActorRecord(
                             "follow-send-actor", false, 0, 103, 203, "follow-send", sendPayload);
             AtomicInteger noNoticeFailures = new AtomicInteger();
@@ -1180,10 +1186,11 @@ final class EntrySpotActorDispatchTests {
             //  admission is rejected with RelocatedOwnerException, which is the
             //  exact post-cut window the ingress used to swallow.
             var seal =
-                    actors.actorRelocationLaneAsync("actor-a")
-                            .toCompletableFuture()
-                            .join()
-                            .trySealRelocation()
+                    ZLinkSpotCloseCallAccess.trySealRelocation(
+                                    actors.actorRelocationLaneAsync("actor-a")
+                                            .toCompletableFuture()
+                                            .join(),
+                                    null)
                             .toCompletableFuture()
                             .join()
                             .orElseThrow();
@@ -1205,8 +1212,8 @@ final class EntrySpotActorDispatchTests {
                             "follow-send",
                             "post-cut",
                             (headerFrame, payloadFrame) -> {
-                                redirects.incrementAndGet();
                                 forwarded.add(payloadFrame.toUtf8String());
+                                redirects.incrementAndGet();
                                 return true;
                             }));
 
@@ -1237,10 +1244,11 @@ final class EntrySpotActorDispatchTests {
             awaitActorCreationTurn(actors);
 
             var seal =
-                    actors.actorRelocationLaneAsync("actor-a")
-                            .toCompletableFuture()
-                            .join()
-                            .trySealRelocation()
+                    ZLinkSpotCloseCallAccess.trySealRelocation(
+                                    actors.actorRelocationLaneAsync("actor-a")
+                                            .toCompletableFuture()
+                                            .join(),
+                                    null)
                             .toCompletableFuture()
                             .join()
                             .orElseThrow();
@@ -1289,10 +1297,11 @@ final class EntrySpotActorDispatchTests {
             awaitActorCreationTurn(actors);
 
             var seal =
-                    actors.actorRelocationLaneAsync("actor-a")
-                            .toCompletableFuture()
-                            .join()
-                            .trySealRelocation()
+                    ZLinkSpotCloseCallAccess.trySealRelocation(
+                                    actors.actorRelocationLaneAsync("actor-a")
+                                            .toCompletableFuture()
+                                            .join(),
+                                    null)
                             .toCompletableFuture()
                             .join()
                             .orElseThrow();
@@ -1351,7 +1360,7 @@ final class EntrySpotActorDispatchTests {
                         packetName,
                         Map.of());
         byte[] payload = SERIALIZER.serialize(new ProbeRequest(value)).bytes();
-        byte[] accepted = acceptedActorRecord(actorId, false, 0, 301, 401, packetName, payload);
+        var accepted = acceptedActorRecord(actorId, false, 0, 301, 401, packetName, payload);
         return List.of(
                 ZLinkBackendActorReceived.lazyJournal(
                         actorRef,
@@ -1487,7 +1496,7 @@ final class EntrySpotActorDispatchTests {
                 targetRoute);
     }
 
-    private static byte[] acceptedActorRecord(
+    private static WireRecord acceptedActorRecord(
             String actorId,
             boolean request,
             long requestId,
@@ -1502,7 +1511,6 @@ final class EntrySpotActorDispatchTests {
         var operation =
                 new ZLinkServiceM6BWireCodec.ActorMessage(
                         request,
-                        0,
                         request ? requestId : null,
                         operationHigh,
                         operationLow,
@@ -1510,15 +1518,13 @@ final class EntrySpotActorDispatchTests {
                         null,
                         new ZLinkServiceM6BWireCodec.ActorRouteFence(
                                 new ZLinkBackendActorRef(sourceRid, actorId, 1), 5, 11, 3));
-        var wire = new ZLinkServiceM6AWireCodec();
         return ZLinkServiceFrozenRecordCodec.encodeActor(
                 owner,
                 owner,
                 operation,
                 Map.of(),
-                wire.encodeApplicationPayload(
-                        new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                packetName, "application/zlink-framework-json-v1", payload)));
+                new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                        packetName, "application/zlink-framework-json-v1", payload));
     }
 
     private static boolean relayMessageFollow(
@@ -1530,7 +1536,7 @@ final class EntrySpotActorDispatchTests {
             long operationLow,
             String packetName,
             byte[] payload,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             AtomicInteger replies,
             AtomicInteger failures,
             AtomicReference<Throwable> lastFailure) {
@@ -1560,7 +1566,7 @@ final class EntrySpotActorDispatchTests {
             long ownerLeaseGeneration,
             String packetName,
             byte[] payload,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             AtomicInteger replies,
             AtomicInteger failures,
             AtomicReference<Throwable> lastFailure) {
@@ -1575,7 +1581,6 @@ final class EntrySpotActorDispatchTests {
         var wireHeader =
                 new ZLinkServiceM6BWireCodec.ActorMessage(
                         request,
-                        0,
                         request ? requestId : null,
                         operationHigh,
                         operationLow,
@@ -2112,7 +2117,7 @@ final class EntrySpotActorDispatchTests {
         @Override
         public java.util.concurrent.CompletionStage<ZLinkBackendReceived> requestToNode(
                 systems.zlink.contracts.core.RoutingId targetNodeRid,
-                byte[] metadata,
+                MetadataFrame metadata,
                 java.util.List<systems.zlink.contracts.messaging.Message> parts,
                 java.time.Duration timeout,
                 systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
@@ -2129,7 +2134,7 @@ final class EntrySpotActorDispatchTests {
         @Override
         public java.util.concurrent.CompletionStage<ZLinkBackendReceived> requestToChannel(
                 String channelName,
-                byte[] metadata,
+                MetadataFrame metadata,
                 java.util.List<systems.zlink.contracts.messaging.Message> parts,
                 java.time.Duration timeout,
                 systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
@@ -2392,7 +2397,7 @@ final class EntrySpotActorDispatchTests {
                             Optional.of(RoutingId.from("message-follow-source")),
                             Optional.of("message-follow-source-spot"),
                             Optional.empty(),
-                            new byte[0],
+                            MetadataFrame.getDefaultInstance(),
                             copyParts(parts),
                             null,
                             () -> {}));
@@ -2407,7 +2412,7 @@ final class EntrySpotActorDispatchTests {
                 String spotId,
                 long spotGeneration,
                 long targetNodeGeneration,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts,
                 ZLinkServiceOperationRegistry operations,
                 ZLinkServiceOperationRegistry.Operation<?> operation,
@@ -2420,7 +2425,7 @@ final class EntrySpotActorDispatchTests {
                             Optional.of(RoutingId.from("message-follow-source")),
                             Optional.of("message-follow-source-spot"),
                             Optional.of(requestSequence),
-                            new byte[0],
+                            MetadataFrame.getDefaultInstance(),
                             copyParts(parts),
                             replyParts ->
                                     result.complete(

@@ -25,7 +25,7 @@ encode_instance_spot_application (const envelope_header_t &header, zlink::messag
 inline result_t<instance_spot_application_t> decode_instance_spot_application (
   const protocol::application_payload_t &payload, message_kind_t kind, bool capture_flow = false)
 {
-    if (payload.packet_name () != protocol::framework_multipart_packet_name) {
+    if (payload.packet_name () != protocol::framework_multipart_packet_name_text ()) {
         // Earlier C++ versions persisted inline payloads in activation recovery records.
         envelope_header_t header{.kind = kind,
                                  .message_name = payload.packet_name (),
@@ -62,7 +62,7 @@ inline result_t<instance_spot_application_t> decode_instance_spot_application (
 inline std::optional<request_wire_failure_t>
 instance_spot_reply_failure (const protocol::application_payload_t &reply)
 {
-    if (reply.packet_name () != protocol::framework_multipart_packet_name)
+    if (reply.packet_name () != protocol::framework_multipart_packet_name_text ())
         return std::nullopt;
     const auto decoded =
       envelope_codec_t{}.decode_header (protocol::decode_application_header (reply), false);

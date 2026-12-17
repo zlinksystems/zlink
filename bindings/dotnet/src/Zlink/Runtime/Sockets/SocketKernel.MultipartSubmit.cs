@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 
-using System.Buffers;
 using Systems.Zlink.Runtime.Native;
 
 namespace Systems.Zlink.Runtime.Sockets.Internal;
@@ -69,10 +68,9 @@ internal sealed partial class SocketKernel
                 mapNoWaitResult);
 
         var handle = _handle.SubmitHandle(out var context);
-        ZlinkMsg[]? rented = null;
-        var nativeParts = parts.Length <= NativeMessageParts.StackPartLimit
+        Span<ZlinkMsg> nativeParts = parts.Length <= NativeMessageParts.StackPartLimit
             ? stackalloc ZlinkMsg[NativeMessageParts.StackPartLimit]
-            : rented = ArrayPool<ZlinkMsg>.Shared.Rent(parts.Length);
+            : new ZlinkMsg[parts.Length];
         nativeParts = nativeParts.Slice(0, parts.Length);
 
         var built = 0;
@@ -118,8 +116,6 @@ internal sealed partial class SocketKernel
         }
         finally
         {
-            if (rented != null)
-                ArrayPool<ZlinkMsg>.Shared.Return(rented);
             GC.KeepAlive(context);
             GC.KeepAlive(_handle);
         }

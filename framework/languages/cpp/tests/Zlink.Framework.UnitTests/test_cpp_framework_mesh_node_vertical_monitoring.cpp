@@ -489,7 +489,7 @@ void verify_snapshot_peer_changes ()
         ++peer.descriptor_revision;
         peer.channels.front ().weight = weight;
         assert (topology.admit (peer, connection, std::chrono::steady_clock::now (),
-                                fw::runtime::protocol::command::update)
+                                fw::runtime::protocol::service_command_t::kUpdate)
                 == mesh::peer_admission_result_t::admitted);
         return runtime.snapshot (mesh_name);
     };

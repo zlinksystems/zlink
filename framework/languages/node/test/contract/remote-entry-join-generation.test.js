@@ -15,6 +15,8 @@ const {
   internalFrameworkErrorKind
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
 
+const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+
 test('a restarted Entry Spot target rejects old G with zero submissions', async () => {
   const operations = new OperationRegistry();
   const pending = operations.register(1000);
@@ -66,9 +68,6 @@ test('a restarted Entry Spot target rejects old G with zero submissions', async 
 
 test('Entry Spot join waits for discovery instead of using an admitted peer G', async () => {
   const {
-    decodeActorJoin28
-  } = require('../../packages/framework/dist/runtime/protocol/service_wire_pilot_codec.generated');
-  const {
     encodeStatefulReply
   } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
   const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
@@ -86,14 +85,16 @@ test('Entry Spot join waits for discovery instead of using an admitted peer G', 
     },
     observePeerConnectionIntentRemoved: () => () => {},
     requestService: async (_target, parts) => {
-      const join = decodeActorJoin28(parts);
-      submissions.push(join);
+      const received = decodeRouteMeshIngress(parts, true);
+      const join = received.wire.actorJoin;
+      submissions.push({ join, payload: received.payload });
       return [
         encodeStatefulReply(join.correlation, RequestResult.Ok, 0, {
           kind: 'actorJoin',
           joinResult: 0,
           spot: { spotId: 'target', generation: descriptorGeneration },
-          membershipEpoch: 2n
+          membershipEpoch: 2n,
+          receiveChunkLimitBytes: 32 * 1024
         })
       ];
     }
@@ -115,17 +116,14 @@ test('Entry Spot join waits for discovery instead of using an admitted peer G', 
     const result = await pending.promise;
     assert.equal(result.terminalResult, RequestResult.Ok);
     assert.equal(submissions.length, 1);
-    assert.equal(submissions[0].targetSpot.targetNodeGeneration, 12n);
-    assert.equal(Buffer.from(submissions[0].payload.payload).toString(), '{"seat":1}');
+    assert.equal(submissions[0].join.targetSpot.targetNodeGeneration, 12n);
+    assert.equal(Buffer.from(submissions[0].payload).toString(), '{"seat":1}');
   } finally {
     stateful.close();
   }
 });
 
 test('Entry descriptor G is retained by admission and the submitted frame', async () => {
-  const {
-    decodeActorJoin28
-  } = require('../../packages/framework/dist/runtime/protocol/service_wire_pilot_codec.generated');
   const {
     encodeStatefulReply
   } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
@@ -145,14 +143,15 @@ test('Entry descriptor G is retained by admission and the submitted frame', asyn
       observePeerRouteChanged: () => () => {},
       observePeerConnectionIntentRemoved: () => () => {},
       requestService: async (_target, parts) => {
-        const join = decodeActorJoin28(parts);
+        const join = decodeRouteMeshIngress(parts, true).wire.actorJoin;
         frames.push(join);
         return [
           encodeStatefulReply(join.correlation, RequestResult.Ok, 0, {
             kind: 'actorJoin',
             joinResult: 0,
             spot: { spotId: entrySpotId, generation: 11n },
-            membershipEpoch: 2n
+            membershipEpoch: 2n,
+          receiveChunkLimitBytes: 32 * 1024
           })
         ];
       }
@@ -173,7 +172,7 @@ test('Entry descriptor G is retained by admission and the submitted frame', asyn
     assert.deepEqual(generations, [11n]);
     assert.equal(frames.length, 1);
     assert.equal(frames[0].entry, true);
-    assert.equal(frames[0].targetSpot.id, entrySpotId);
+    assert.equal(frames[0].targetSpot.spotId, entrySpotId);
     assert.equal(frames[0].targetSpot.targetNodeGeneration, 11n);
     assert.equal(frames[0].targetSpot.expectedOwnerLeaseGeneration, 3n);
   } finally {

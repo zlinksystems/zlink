@@ -721,10 +721,10 @@ def test_public_poller_atomically_takes_and_returns_completion_owner():
 
     owner = FakeOwner()
     socket = type("Socket", (), {"_handle": 9, "_completion_owner": owner})()
-    poller = NativePoller.__new__(NativePoller)
-    poller._handle = 4
-    poller._socket_registrations = {}
-    with patch("zlink._runtime.eventing.poller.lib", return_value=FakeLib()):
+    native = FakeLib()
+    native.zlink_poller_new = lambda: 4
+    with patch("zlink._runtime.eventing.poller.lib", return_value=native):
+        poller = NativePoller()
         poller.add_socket(socket, zlink.PollEventFlag.POLLCOMPLETION, 1)
         assert owner.public == [poller]
         poller.remove_socket(socket)

@@ -11,6 +11,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -83,7 +85,7 @@ final class ZLinkSpotRouterNodeDispatcher {
                         targetSpotId,
                         targetSpotGeneration,
                         targetNodeGeneration,
-                        new byte[0],
+                        MetadataFrame.getDefaultInstance(),
                         spotParts,
                         operations,
                         operation,

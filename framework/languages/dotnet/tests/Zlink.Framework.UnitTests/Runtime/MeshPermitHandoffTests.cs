@@ -1,9 +1,9 @@
 using System.Reflection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -72,15 +72,16 @@ public sealed class MeshPermitHandoffTests
             for (var index = 0; index < suppliedRecords; index++)
             {
                 using var header = Message.From(
-                    ZLinkServiceWireCodec.EncodeApplication(
-                        ServiceWireConstants.Command.NodeSend,
+                    ZLinkServiceWireCodec.EncodeApplicationRecord(
+                        WireCommand.NodeSend,
                         0,
                         null,
-                        false
+                        default,
+                        9
                     )
                 );
                 using var payload = Message.From(
-                    ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
+                    ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
                         new ReadOnlyMemory<byte>[] { new byte[] { checked((byte)index) } }
                     )
                 );
@@ -112,7 +113,7 @@ public sealed class MeshPermitHandoffTests
             Assert.True(socket.Recv(retained, RecvFlags.DontWait));
             Assert.Equal(ReceivedMessageType.Raw, retained.MessageType);
             Assert.Equal(
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
                     new ReadOnlyMemory<byte>[] { new byte[] { capacity } }
                 ),
                 retained.Parts[1].ToArray()
@@ -282,11 +283,12 @@ public sealed class MeshPermitHandoffTests
         foreach (var spot in spots)
             spot.SetSubscription("fanout-channel", "fanout-topic");
         fixture.Supply(
-            ZLinkServiceWireCodec.EncodeLogicalMulticast(
+            ZLinkServiceWireCodec.EncodeLogicalMulticastRecord(
                 "fanout-channel",
                 "fanout-topic",
                 "fanout-source",
-                false
+                default,
+                9
             ),
             1
         );
@@ -405,10 +407,10 @@ public sealed class MeshPermitHandoffTests
         try
         {
             Assert.True(
-                ZLinkServiceWireCodec.TryDecodeReply(
-                    replied[0].AsReadOnlySpan(),
+                ZLinkServiceWireCodec.TryDecodeInstanceSpotReply(
+                    replied,
                     out var terminal,
-                    out _
+                    Zlink.Framework.Runtime.Protocol.ServiceWireV1.MeshOperationKind.NodeRequest
                 )
             );
             Assert.Equal(7UL, terminal.Correlation);
@@ -501,11 +503,12 @@ public sealed class MeshPermitHandoffTests
 
         internal void SupplyNodeSend(int index) =>
             Supply(
-                ZLinkServiceWireCodec.EncodeApplication(
-                    ServiceWireConstants.Command.NodeSend,
+                ZLinkServiceWireCodec.EncodeApplicationRecord(
+                    WireCommand.NodeSend,
                     0,
                     null,
-                    false
+                    default,
+                    9
                 ),
                 index
             );
@@ -513,15 +516,16 @@ public sealed class MeshPermitHandoffTests
         internal RequestSubmission SupplyNodeRequest(int correlation)
         {
             using var header = Message.From(
-                ZLinkServiceWireCodec.EncodeApplication(
-                    ServiceWireConstants.Command.NodeRequest,
+                ZLinkServiceWireCodec.EncodeApplicationRecord(
+                    WireCommand.NodeRequest,
                     checked((ulong)correlation),
                     null,
-                    false
+                    default,
+                    9
                 )
             );
             using var payload = Message.From(
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
                     new ReadOnlyMemory<byte>[] { new byte[] { checked((byte)correlation) } }
                 )
             );
@@ -552,7 +556,7 @@ public sealed class MeshPermitHandoffTests
         {
             using var header = Message.From(head);
             using var payload = Message.From(
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
                     new ReadOnlyMemory<byte>[] { new byte[] { checked((byte)index) } }
                 )
             );
@@ -644,8 +648,7 @@ public sealed class MeshPermitHandoffTests
                 0,
                 0,
                 0,
-                new Dictionary<byte, byte[]>(),
-                Array.Empty<byte>()
+                null
             ),
             State = MeshPeerState.Admitted,
             Admitted = true,

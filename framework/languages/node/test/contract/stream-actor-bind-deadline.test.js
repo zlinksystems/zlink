@@ -32,7 +32,7 @@ function bindFixture(t, bindElapsedMs) {
       else bindings.push(binding);
       return {
         terminalResult,
-        failureErrno: 0,
+        failureCode: 0,
         parts: [],
         kindData: undefined
       };

@@ -87,7 +87,7 @@ public final class Program {
         return SampleLocationStore.create(topology);
     }
 
-    @Bean(destroyMethod = "close")
+    @Bean
     ZLinkRedisRelocationStore relocationStore(SampleTopology topology) {
         return new ZLinkRedisRelocationStore(
                 new ZLinkRedisRelocationOptions()

@@ -51,15 +51,18 @@ final class SocketCore {
     }
 
     private final NativeSocketRuntime socket;
-    final Object ownerLock = new Object();
-    private volatile boolean closed;
-    // Receive paths retain their borrowed-result reservation until adoption.
-    private final AtomicInteger activeNativeCalls = new AtomicInteger();
+    // Nonnegative values count unadopted receive results.
+    private static final int CLOSING = -1;
+    private static final int CLOSED = -2;
+    private static final int CLEANED = -3;
+    private final AtomicInteger lifetime = new AtomicInteger();
     private Arena sendScratchArena = Arena.ofShared();
     private MemorySegment sendScratch = MemorySegment.NULL;
     private int sendScratchCapacity = NativeSocketRuntime.DEFAULT_IO_BUFFER_SIZE;
     private final CompletionOwner completionOwner;
-    SocketCore(NativeSocketRuntime socket) {
+    private final Runnable unsubscribe;
+
+    SocketCore(NativeSocketRuntime socket, systems.zlink.contracts.core.Context context) {
         this.socket = socket;
         SocketType type = socket.socketTypeHint();
         this.completionOwner = type == SocketType.PAIR
@@ -67,6 +70,8 @@ final class SocketCore {
             || type == SocketType.ROUTER
             || type == SocketType.STREAM
             ? new CompletionOwner(socket, this) : null;
+        unsubscribe = context != null && completionOwner != null
+            ? InternalAccess.onContextShutdown(context, completionOwner::shutdown) : null;
     }
 
     void bind(String endpoint) {
@@ -248,43 +253,42 @@ final class SocketCore {
     }
 
     int closeNativeHandle() {
-        synchronized (ownerLock) {
-            if (closed)
-                return CloseResult.OK.value();
-            // Receive adoption still owns a borrowed native result.
-            if (activeNativeCalls.get() != 0)
-                throw new ZlinkCloseException(CloseResult.BUSY,
-                    NativeErrno.EBUSY);
+        int previous = lifetime.compareAndExchange(0, CLOSING);
+        if (previous <= CLOSED)
+            return CloseResult.OK.value();
+        if (previous != 0)
+            throw new ZlinkCloseException(CloseResult.BUSY, NativeErrno.EBUSY);
+        boolean accepted = false;
+        try {
             int rc = Native.close(socket.handle());
-            // SHUTDOWN means Core already accepted a close of this handle.
-            if (rc == CloseResult.OK.value() || rc == CloseResult.SHUTDOWN.value())
-                closed = true;
+            accepted = rc == CloseResult.OK.value() || rc == CloseResult.SHUTDOWN.value();
             return rc;
+        } finally {
+            lifetime.set(accepted ? CLOSED : 0);
         }
     }
 
-    void ensureOpenForSubmitLocked() {
-        if (closed)
-            throw new ZlinkSubmitException(SubmitResult.TERMINATED,
-                NativeErrno.ESHUTDOWN);
+    void ensureOpenForSubmit() {
+        if (isClosed())
+            throw new ZlinkSubmitException(SubmitResult.TERMINATED, NativeErrno.ESHUTDOWN);
     }
 
-    // Receive reservations cover native results through Java adoption.
     void reserveNativeCall() {
-        activeNativeCalls.incrementAndGet();
-        if (closed) {
-            activeNativeCalls.decrementAndGet();
-            throw new systems.zlink.contracts.errors.ZlinkRecvException(
-                RecvResult.INVALID_HANDLE, NativeErrno.EFAULT);
-        }
+        int active;
+        do {
+            active = lifetime.get();
+            if (active < 0)
+                throw new systems.zlink.contracts.errors.ZlinkRecvException(
+                    RecvResult.INVALID_HANDLE, NativeErrno.EFAULT);
+        } while (!lifetime.compareAndSet(active, active + 1));
     }
 
     void releaseNativeCall() {
-        activeNativeCalls.decrementAndGet();
+        lifetime.decrementAndGet();
     }
 
     boolean isClosed() {
-        return closed;
+        return lifetime.get() <= CLOSED;
     }
 
     MemorySegment ensureSendScratch(int length) {
@@ -323,10 +327,10 @@ final class SocketCore {
     }
 
     void closeCommonState() {
-        // A borrowed handle is never closed natively but still ends submits.
-        synchronized (ownerLock) {
-            closed = true;
-        }
+        if (!lifetime.compareAndSet(CLOSED, CLEANED))
+            return;
+        if (unsubscribe != null)
+            unsubscribe.run();
         if (completionOwner != null)
             completionOwner.close();
         RuntimeResources.closeArena(sendScratchArena);

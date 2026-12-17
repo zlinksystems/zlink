@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace
 {
 using detail::actor_request_dedup_prefix;
@@ -200,10 +198,7 @@ void spot_node_runtime_t::erase_local_actor_on_lane (const actor_ref_t &actor_re
     _state->actor_created_keys.erase (key);
     _state->actor_cleanups.insert_or_assign (
       key, spot_node_builder_state_t::actor_cleanup_t{actor_ref.object_generation (), disposal});
-    _state->actor_instances.erase (key);
-    detail::erase_actor_instance_index_unlocked (
-      *_state, ::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref),
-      actor_ref.actor_id ().value ());
+    _state->erase_actor_instance (key);
     _state->actor_types_by_id.erase (std::string (actor_ref.actor_id ().value ()));
     _state->mesh_runtime_owned_native_actor_ids.erase (
       std::string (actor_ref.actor_id ().value ()));
@@ -213,9 +208,10 @@ void spot_node_runtime_t::erase_local_actor_on_lane (const actor_ref_t &actor_re
     });
 }
 
-task_t<result_t<void>> cleanup_local_actor_resources (std::shared_ptr<service::mesh_node_t> native,
-                                                      std::optional<service_provider_t> services,
-                                                      actor_ref_t actor)
+task_t<result_t<void>>
+cleanup_local_actor_resources (std::shared_ptr<runtime::host::mesh_node_t> native,
+                               std::optional<service_provider_t> services,
+                               actor_ref_t actor)
 {
     if (services) {
         if (auto gateway = services->get<actor_gateway_runtime_t> ()) {
@@ -642,7 +638,7 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
               actor_context._mesh_name));
             context->_actor_ref = actor_context._actor_ref;
             auto joined = co_await actor_context_t::join_entry_spot_erased (
-              std::move (context), zlink::message_t{}, actor_join_call_t::default_timeout);
+              std::move (context), zlink::message_t{}, actor_join_call_t::default_timeout, false);
             if (joined.result_code != detail::actor_join_reply_t::accepted) {
                 co_return result_t<actor_ref_t>::failure (framework_error_kind_t::rejected,
                                                           "remote entry spot join was rejected");
@@ -668,8 +664,8 @@ task_t<actor_ref_t> spot_context_t::leave_actor_erased (
         {
             actor_ref_t committed;
             runtime::location_lifecycle_t *lifecycle = nullptr;
-            std::shared_ptr<service::mesh_node_t> native_node;
-            std::shared_ptr<service::spot_t> native_spot;
+            std::shared_ptr<runtime::host::mesh_node_t> native_node;
+            std::shared_ptr<runtime::host::spot_t> native_spot;
             std::string mesh_name;
             node_rid_t node_rid;
             spot_id_t spot_id;

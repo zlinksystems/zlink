@@ -187,7 +187,9 @@ calling a blocking terminal between waits on the same thread can stall it.
 While a socket is open, non-async continuations such as `whenComplete` and
 `thenApply` registered before a public-poller completion run in order on that
 socket's completion strand in `ForkJoinPool.commonPool()`, off the poller's
-`wait()` thread. Strands for different sockets can run in parallel. Without a
+`wait()` thread. The result itself is already decided when the poller's `wait()`
+returns (`isDone()` is true), so code that polls on one thread and checks results
+behaves as in the other languages. Strands for different sockets can run in parallel. Without a
 poller owner, blocking terminal calls such as `submit_sync()` complete inline
 on the calling thread. When close returns with settlements still queued behind an
 active continuation, its runner completes each exactly once. A late drain

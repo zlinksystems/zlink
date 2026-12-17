@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -39,7 +41,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
@@ -47,7 +48,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
-import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
@@ -88,7 +88,7 @@ final class ZLinkSessionActorBindingContractTest {
         var lookup = new CompletableFuture<ZLinkAuthorityReadResult>();
         var codec = new ZLinkActorAuthorityPayloadCodec();
         var snapshot =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         "v1",
                         codec.encode(
                                 ZLinkActorAuthorityPayloadCodec.State.READY,
@@ -204,7 +204,7 @@ final class ZLinkSessionActorBindingContractTest {
             String scenario, ZLinkFrameworkErrorKind expected) {
         var codec = new ZLinkActorAuthorityPayloadCodec();
         var snapshot =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         "v1",
                         codec.encode(
                                 ZLinkActorAuthorityPayloadCodec.State.READY,
@@ -1053,7 +1053,7 @@ final class ZLinkSessionActorBindingContractTest {
                                 .join();
         var previous = boundSend(NODE_A, 3, 9, 4);
         var beforeRebind =
-                new ZLinkBoundSessionPushCodec.Header(
+                new ZLinkServiceM6BWireCodec.BoundSessionSend(
                         previous.actor(), previous.expectedBindingGeneration(), 255);
 
         try {
@@ -1074,7 +1074,7 @@ final class ZLinkSessionActorBindingContractTest {
             assertTrue(
                     push(
                             runtime,
-                            new ZLinkBoundSessionPushCodec.Header(
+                            new ZLinkServiceM6BWireCodec.BoundSessionSend(
                                     replacement.actor(),
                                     replacement.expectedBindingGeneration(),
                                     0),
@@ -1798,7 +1798,7 @@ final class ZLinkSessionActorBindingContractTest {
         return runtime;
     }
 
-    private static ZLinkBoundSessionPushCodec.Header boundSend(
+    private static ZLinkServiceM6BWireCodec.BoundSessionSend boundSend(
             RoutingId nodeRid,
             long nodeGeneration,
             long authorityOwnerGeneration,
@@ -1812,14 +1812,14 @@ final class ZLinkSessionActorBindingContractTest {
                 BINDING_GENERATION);
     }
 
-    private static ZLinkBoundSessionPushCodec.Header boundSend(
+    private static ZLinkServiceM6BWireCodec.BoundSessionSend boundSend(
             RoutingId nodeRid,
             long nodeGeneration,
             long authorityOwnerGeneration,
             long ownerLeaseGeneration,
             long objectGeneration,
             long bindingGeneration) {
-        return new ZLinkBoundSessionPushCodec.Header(
+        return new ZLinkServiceM6BWireCodec.BoundSessionSend(
                 new ZLinkServiceM6BWireCodec.ActorRouteFence(
                         new ZLinkBackendActorRef(nodeRid, "actor-1", objectGeneration),
                         nodeGeneration,
@@ -1830,7 +1830,7 @@ final class ZLinkSessionActorBindingContractTest {
 
     private static boolean push(
             ZLinkSessionActorsRuntime runtime,
-            ZLinkBoundSessionPushCodec.Header command,
+            ZLinkServiceM6BWireCodec.BoundSessionSend command,
             String payload) {
         return runtime.acceptBoundSessionSendAsync(command, outboundPayload(payload))
                 .toCompletableFuture()

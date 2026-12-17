@@ -608,10 +608,20 @@ if(ZLINK_CPP_BUILD_TESTS)
       "LINKER:--wrap=zlink_ctx_term")
     add_cpp_contract_test(test_cpp_contract_poller_core_results
       "tests/contract/test_cpp_contract_poller_core_results.cpp")
+    target_include_directories(test_cpp_contract_poller_core_results PRIVATE
+      ${CMAKE_CURRENT_LIST_DIR}/src)
     target_link_options(test_cpp_contract_poller_core_results PRIVATE
+      "LINKER:--wrap=sched_yield"
+      "LINKER:--wrap=_ZN5zlink6detail18completion_owner_t18transfer_to_publicEPKv"
+      "LINKER:--wrap=_ZN5zlink6detail18completion_owner_t14release_publicEPKv"
+      "LINKER:--wrap=zlink_poller_remove"
+      "LINKER:--wrap=zlink_poller_size"
+      "LINKER:--wrap=zlink_poller_add_fd"
+      "LINKER:--wrap=zlink_poller_destroy"
       "LINKER:--wrap=zlink_poller_wait"
       "LINKER:--wrap=zlink_socket_connection_attempts_snapshot"
       "LINKER:--wrap=zlink_ctx_new"
+      "LINKER:--wrap=zlink_close"
       "LINKER:--wrap=zlink_completion_recv")
     add_cpp_contract_test(test_cpp_contract_poller_wait_allocations
       "tests/contract/test_cpp_contract_poller_wait_allocations.cpp")

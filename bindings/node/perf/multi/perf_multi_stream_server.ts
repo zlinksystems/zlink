@@ -7,40 +7,15 @@ const zlink = require('@zlink-systems/zlink');
 const { configureTlsServer } = require('../common/perf_tls');
 const { packetFrame } = require('./perf_multi_stream_frame');
 const {
-  parseMultiArgs,
-  resolveMultiStreamClientCount
+  parseMultiArgs
 } = require('./perf_multi_common');
 const {
+  POLLIN, POLLCOMPLETION, pollEvents, waitPollerOne,
   applyContextPolicy,
   applySocketPolicy,
   emitMultiSocketHwmDetail,
   waitForConnectionReadyCount,
 } = require('./perf_multi_runtime');
-
-function isGoneRoutingSendError(error) {
-  return error instanceof zlink.SubmitError
-    && (error.result === zlink.SubmitResult.NotConnected
-        || error.result === zlink.SubmitResult.NotFound);
-}
-
-async function sendStream(stream, routingId, frame) {
-  try {
-    // STREAM owns its packet framing; it must remain byte-for-byte unchanged
-    // when measurement multipart mode is enabled for the other patterns.
-    const submission = stream.send(routingId).message(frame).submit();
-    if (submission.result === zlink.SubmitResult.Backpressured) {
-      await submission.admitted;
-    }
-  } catch (error) {
-    if (isGoneRoutingSendError(error)) {
-      // The peer route is terminally gone. Treat the reply as handled so the
-      // global FIFO can close it and continue instead of pinning every peer
-      // behind an entry that can never become writable again.
-      return;
-    }
-    throw error;
-  }
-}
 
 function sleepImmediate() {
   return new Promise((resolve) => setImmediate(resolve));
@@ -115,22 +90,18 @@ async function main() {
   const stream = zlink.createStreamSocket(ctx);
   const packet = new zlink.StreamPacket();
   let rl = null;
-  const pending = new Set();
-  let sendFailure = null;
+  const poller = zlink.createPoller();
+  const events = zlink.createPollEvents(1);
 
   try {
     applySocketPolicy(stream);
     stream.options.recvMode = zlink.StreamRecvMode.Packet;
     configureTlsServer(stream, options.transport);
-    const targetClients = resolveMultiStreamClientCount(
-      options.clients,
-      options.transport
-    );
     let bindCompleted = false;
     let bindError = null;
     const connectionsReady = waitForConnectionReadyCount(
       stream,
-      targetClients,
+      options.clients,
       () => {
         try {
           stream.bind(options.endpoint);
@@ -168,26 +139,51 @@ async function main() {
       );
       console.log(`SERVER_START_READY,${options.msgSize}`);
 
+      const receive = pollEvents(POLLIN | POLLCOMPLETION);
+      const completion = pollEvents(POLLCOMPLETION);
+      poller.add(stream, receive, 0);
       while (!control.stopRequested()) {
-        while (stream.recvPacket(packet, zlink.RecvFlags.DontWait)) {
-          const routingId = zlink.RoutingId.from(packet.routingId.toBytes());
-          const frame = packetFrame(packet.header.data(), packet.body.data());
-          packet.close();
-          const task = sendStream(stream, routingId, frame);
-          pending.add(task);
-          task.catch((error) => { sendFailure = error; })
-            .finally(() => {
-              pending.delete(task);
-            });
+        const ready = waitPollerOne(poller, events, 100);
+        if (ready && (ready.revents & POLLIN)) {
+          while (stream.recvPacket(packet, zlink.RecvFlags.DontWait)) {
+            const frame = packetFrame(packet.header.data(), packet.body.data());
+            const submission = stream.send(packet.routingId).message(frame).submit();
+            packet.close();
+            if (submission.result === zlink.SubmitResult.Ok) continue;
+            if (submission.result !== zlink.SubmitResult.Backpressured) {
+              throw new Error(`STREAM echo rejected: ${submission.result}`);
+            }
+
+            // The shared raw peer has one unresolved packet per connection.
+            // The C server suspends all reads while its single echo is retained.
+            let admitted = false;
+            let failure;
+            let deadline = 0n;
+            submission.admitted.then(() => { admitted = true; }, error => { failure = error; });
+            poller.modify(stream, completion);
+            while (!admitted && !failure) {
+              await sleepImmediate();
+              if (admitted || failure) break;
+              if (control.stopRequested()) {
+                const now = process.hrtime.bigint();
+                if (!deadline) deadline = now + 10_000_000_000n;
+                if (now >= deadline) throw new Error('stream_stop_undelivered');
+              }
+              waitPollerOne(poller, events, 100);
+            }
+            if (failure) throw failure;
+            poller.modify(stream, receive);
+            break;
+          }
         }
         await sleepImmediate();
-        if (sendFailure) throw sendFailure;
       }
     } finally {
       control.close();
     }
-    await Promise.all(pending);
   } finally {
+    events.close();
+    poller.close();
     rl?.close();
     packet.close();
     stream.close();

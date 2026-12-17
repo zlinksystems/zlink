@@ -49,7 +49,7 @@ func TestTokenlessBackpressure(t *testing.T) {
 			}
 
 			completiontest.BackpressureOnce(false)
-			if _, err := socket.completion.drain(true); err != nil {
+			if _, err := socket.completion.drain(); err != nil {
 				t.Fatal(err)
 			}
 			checkBackpressureCleanup(t, socket.completion, "BWNB")
@@ -117,11 +117,10 @@ func requireTokenlessBackpressure(t *testing.T, err error) {
 
 func checkBackpressureCleanup(t *testing.T, owner *completionOwner, trace string) {
 	t.Helper()
-	owner.mu.Lock()
-	defer owner.mu.Unlock()
-	if len(owner.entries) != 0 || len(owner.inflightSends) != 0 {
+
+	if len(owner.pending()) != 0 || len(owner.unpublished()) != 0 {
 		t.Fatalf("completion state: entries=%d in-flight sends=%d",
-			len(owner.entries), len(owner.inflightSends))
+			len(owner.pending()), len(owner.unpublished()))
 	}
 	if got := completiontest.Trace(); got != trace {
 		t.Fatalf("native call trace = %q, want %q", got, trace)

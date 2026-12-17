@@ -97,7 +97,7 @@ This table is the shared basis for the completion-kind descriptions in every cat
 | `shutting_down` | The runtime is not accepting new admission. Use a different serving instance |
 | `protocol_error` | Whether the protocol or reply contract matches the peer |
 | `invalid_operation` | The requested operation is not allowed in the current object/session/runtime state |
-| `data_lost` | A published relocation payload could not be found, or failed validation. There is no arbitrary rollback to the previous owner |
+| `data_lost` | A record the Framework stored (a published relocation payload or a Location Store authority record) could not be found, could not be read, or failed validation. There is no arbitrary rollback to the previous owner |
 | `internal_failure` | A Framework failure not expressible by the categories above. Check log and trace correlation information for the cause |
 
 **Completion result.** Only the Framework creates a `framework_exception_t`, and `what()` is a

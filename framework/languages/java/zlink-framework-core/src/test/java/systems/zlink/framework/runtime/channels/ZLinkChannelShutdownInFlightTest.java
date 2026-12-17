@@ -128,8 +128,7 @@ final class ZLinkChannelShutdownInFlightTest {
                                                 assertInstanceOf(
                                                         ZLinkClientServerServiceWire.LivenessProbe
                                                                 .class,
-                                                        ZLinkClientServerServiceWire.decode(
-                                                                parts.getFirst().toByteArray()));
+                                                        ZLinkClientServerServiceWire.decode(parts));
                                                 backend.publisher.publish(
                                                         "liveness", List.of(), SendFlags.DONT_WAIT);
                                                 yield CompletableFuture.completedFuture(null);
@@ -170,7 +169,7 @@ final class ZLinkChannelShutdownInFlightTest {
         try {
             assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
             closing =
-                    runtime.closeAsync(Instant.now().plusSeconds(WAIT_SECONDS))
+                    runtime.closeAsync(System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS))
                             .toCompletableFuture();
             CompletableFuture.anyOf(waiting, closing).get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertFalse(closing.isDone(), "close completed before the binding returned");
@@ -291,7 +290,7 @@ final class ZLinkChannelShutdownInFlightTest {
         try {
             assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
             closing =
-                    runtime.closeAsync(Instant.now().plusSeconds(WAIT_SECONDS))
+                    runtime.closeAsync(System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS))
                             .toCompletableFuture();
             CompletableFuture.anyOf(waiting, closing).get(WAIT_SECONDS, TimeUnit.SECONDS);
             assertFalse(

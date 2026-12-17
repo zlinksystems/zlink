@@ -79,11 +79,13 @@ int session_disconnect_callback_owns_spot_lifecycle_gate ()
         factory.configure_instance = [] (void *, const actor_ref_t &, void *) {};
         node->actor_factories.emplace ("player", std::move (factory));
         const auto actor = test_actor_ref ("disconnect-gate-node", "player", "gate-player", 1);
-        node->actor_instances.emplace ("player:gate-player", std::make_shared<int> (7));
+        node->lane
+          .run ([&] {
+              node->set_actor_instance ("player:gate-player", actor, std::make_shared<int> (7));
+          })
+          .get ();
         node->actor_spot_ids.emplace ("player:gate-player", spot->spot_id);
         node->actor_generations.emplace ("player:gate-player", 1);
-        record_actor_instance_index_unlocked (
-          *node, actor, node->actor_instances.at ("player:gate-player").get ());
         service_collection_t services;
         services.add_singleton<actor_gateway_runtime_t> ();
         auto provider = services.build_provider ();
@@ -193,11 +195,10 @@ int session_disconnect_resolves_context_without_ingress_metadata (bool replay)
     node->actor_factories.emplace ("player", std::move (factory));
     const auto actor = test_actor_ref ("disconnect-context-node", "player", "context-player", 1);
     const auto instance = std::make_shared<int> (7);
-    node->actor_instances.emplace ("player:context-player", instance);
+    node->lane.run ([&] { node->set_actor_instance ("player:context-player", actor, instance); })
+      .get ();
     node->actor_spot_ids.emplace ("player:context-player", spot->spot_id);
     node->actor_generations.emplace ("player:context-player", 1);
-    node->actor_types_by_id.emplace ("context-player", "player");
-    record_actor_instance_index_unlocked (*node, actor, instance.get ());
     (void) gateway.actor_context (actor);
     if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
                                              zlink::routing_id_t::from ("session"), 2, 1, 1, 7))

@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Host;
@@ -7,6 +6,7 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -189,8 +189,8 @@ public sealed partial class EntrySpotActorDispatchTests
             )
             {
                 SealResult = bindingAbsent
-                    ? ServiceWirePilotCodec.SessionSealResult.BindingAbsent
-                    : ServiceWirePilotCodec.SessionSealResult.Sealed,
+                    ? Pb.SessionSealResult.BindingAbsent
+                    : Pb.SessionSealResult.Sealed,
             };
             var terminal = new ZLinkManagedMeshNode.PendingSessionRelocationSeal(
                 SHA256.HashData(ZLinkServiceWireCodec.EncodeSessionRelocationSeal(seal)),

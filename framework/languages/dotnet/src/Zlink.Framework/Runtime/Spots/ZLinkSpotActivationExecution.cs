@@ -1,14 +1,15 @@
 using System.Diagnostics;
 using System.Numerics;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Timers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -737,7 +738,7 @@ internal abstract partial class ZLinkSpotActivation
         ulong authorityOwnerGeneration,
         ulong ownerLeaseGeneration,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         bool request,
         CancellationToken cancellationToken,
         InstanceSpotActivationOperation originalOperation,
@@ -772,7 +773,7 @@ internal abstract partial class ZLinkSpotActivation
         ulong authorityOwnerGeneration,
         ulong ownerLeaseGeneration,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         bool request,
         CancellationToken cancellationToken,
         InstanceSpotActivationOperation originalOperation,
@@ -802,9 +803,6 @@ internal abstract partial class ZLinkSpotActivation
         var completion = new TaskCompletionSource<InstanceSpotActivationTerminal>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var metadataBytes = metadata.HasValue ? metadata.Value : ReadOnlyMemory<byte>.Empty;
-        if (!ZLinkMeshMetadataCodec.TryDecode(metadataBytes.Span, out var decodedMetadata))
-            throw new ArgumentException("Application metadata is malformed.", nameof(metadata));
         Func<IReadOnlyList<Message>, SubmitResult>? replyCallback = null;
         if (request)
             replyCallback = reply =>
@@ -812,14 +810,7 @@ internal abstract partial class ZLinkSpotActivation
                 completion.TrySetResult(
                     new InstanceSpotActivationTerminal(
                         RequestResult.Ok,
-                        Systems
-                            .Zlink
-                            .Framework
-                            .Runtime
-                            .Protocol
-                            .ServiceWireConstants
-                            .FrameworkErrorCode
-                            .None,
+                        Pb.FrameworkErrorCode.Unspecified,
                         reply.Select(static item => (ReadOnlyMemory<byte>)item.ToArray()).ToArray()
                     )
                 );
@@ -832,7 +823,7 @@ internal abstract partial class ZLinkSpotActivation
             sourceSpotId,
             request ? originalOperation.ReplyRouteId : null,
             replyCallback,
-            metadata: decodedMetadata,
+            wireMetadata: metadata,
             operationId: operationId,
             targetNodeGeneration: targetNodeGeneration,
             authorityOwnerGeneration: authorityOwnerGeneration,
@@ -902,14 +893,7 @@ internal abstract partial class ZLinkSpotActivation
                                     )
                                     {
                                         FrameworkFailureCode = (int)
-                                            Systems
-                                                .Zlink
-                                                .Framework
-                                                .Runtime
-                                                .Protocol
-                                                .ServiceWireConstants
-                                                .FrameworkErrorCode
-                                                .SpotMoving,
+                                            Pb.FrameworkErrorCode.SpotMoving,
                                     }
                                     : new ZLinkFrameworkException(
                                         ZLinkFrameworkErrorKind.ShuttingDown,
@@ -985,14 +969,7 @@ internal abstract partial class ZLinkSpotActivation
                 state.Completion.TrySetResult(
                     new InstanceSpotActivationTerminal(
                         RequestResult.Ok,
-                        Systems
-                            .Zlink
-                            .Framework
-                            .Runtime
-                            .Protocol
-                            .ServiceWireConstants
-                            .FrameworkErrorCode
-                            .None,
+                        Pb.FrameworkErrorCode.Unspecified,
                         []
                     )
                 );
@@ -1001,22 +978,8 @@ internal abstract partial class ZLinkSpotActivation
                     new InstanceSpotActivationTerminal(
                         state.Operation is null ? RequestResult.Ok : RequestResult.InternalError,
                         state.Operation is null
-                            ? Systems
-                                .Zlink
-                                .Framework
-                                .Runtime
-                                .Protocol
-                                .ServiceWireConstants
-                                .FrameworkErrorCode
-                                .None
-                            : Systems
-                                .Zlink
-                                .Framework
-                                .Runtime
-                                .Protocol
-                                .ServiceWireConstants
-                                .FrameworkErrorCode
-                                .RequestFailed,
+                            ? Pb.FrameworkErrorCode.Unspecified
+                            : Pb.FrameworkErrorCode.RequestFailed,
                         []
                     )
                 );
@@ -1115,14 +1078,7 @@ internal abstract partial class ZLinkSpotActivation
                         "The Instance Spot activation queue released its accepted record.",
                         ZLinkRetryAdvice.RetryAfterBackoff
                     ),
-                    Systems
-                        .Zlink
-                        .Framework
-                        .Runtime
-                        .Protocol
-                        .ServiceWireConstants
-                        .FrameworkErrorCode
-                        .RouteNotConnected
+                    Pb.FrameworkErrorCode.RouteNotConnected
                 )
             );
     }
@@ -1276,7 +1232,7 @@ internal abstract partial class ZLinkSpotActivation
     {
         await CloseAsync(
                 ZLinkSpotCloseReason.ExplicitClose,
-                RuntimeTimeProvider.GetUtcNow() + DefaultRequestTimeout,
+                ZLinkSpotClosingDeadline.After(DefaultRequestTimeout, RuntimeTimeProvider),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -1284,7 +1240,7 @@ internal abstract partial class ZLinkSpotActivation
 
     internal async ValueTask CloseAsync(
         ZLinkSpotCloseReason reason,
-        DateTimeOffset deadline,
+        ZLinkSpotClosingDeadline deadline,
         CancellationToken cancellationToken
     )
     {
@@ -1294,7 +1250,7 @@ internal abstract partial class ZLinkSpotActivation
             .ExecuteQuiescentLifecycleAsync(
                 async (activation, ct) =>
                 {
-                    await activation.InvokeClosingAsync(reason, deadline).ConfigureAwait(false);
+                    await activation.RunClosingAsync(reason, deadline).ConfigureAwait(false);
                     return true;
                 },
                 cancellationToken,
@@ -1344,7 +1300,10 @@ internal abstract partial class ZLinkSpotActivation
         var succeeded = false;
         try
         {
-            await InvokeClosingAsync(ZLinkSpotCloseReason.RelocationOut, deadline)
+            await RunClosingAsync(
+                    ZLinkSpotCloseReason.RelocationOut,
+                    ZLinkSpotClosingDeadline.FromWallTime(deadline, RuntimeTimeProvider)
+                )
                 .ConfigureAwait(false);
             succeeded = true;
         }
@@ -1389,7 +1348,7 @@ internal abstract partial class ZLinkSpotActivation
 
     internal async ValueTask<bool> TryCloseIfNoActorsAsync(
         ZLinkSpotCloseReason reason,
-        DateTimeOffset deadline,
+        ZLinkSpotClosingDeadline deadline,
         bool requireNoActors,
         CancellationToken cancellationToken
     )
@@ -1417,7 +1376,7 @@ internal abstract partial class ZLinkSpotActivation
                         return false;
 
                     if (activation.TryBeginClosing())
-                        await activation.InvokeClosingAsync(reason, deadline).ConfigureAwait(false);
+                        await activation.RunClosingAsync(reason, deadline).ConfigureAwait(false);
                     return true;
                 },
                 cancellationToken,
@@ -1429,13 +1388,13 @@ internal abstract partial class ZLinkSpotActivation
     internal ValueTask BeginCloseBoundaryAsync(CancellationToken cancellationToken) =>
         _serial.BeginCloseBoundaryAsync(cancellationToken);
 
-    internal async ValueTask InvokeExplicitClosingAsync(DateTimeOffset deadline)
+    internal async ValueTask InvokeExplicitClosingAsync(ZLinkSpotClosingDeadline deadline)
     {
         if (!TryBeginClosing())
             return;
         try
         {
-            await InvokeClosingAsync(ZLinkSpotCloseReason.ExplicitClose, deadline)
+            await RunClosingAsync(ZLinkSpotCloseReason.ExplicitClose, deadline)
                 .ConfigureAwait(false);
         }
         catch (Exception exception)
@@ -1470,9 +1429,19 @@ internal abstract partial class ZLinkSpotActivation
 
     internal long LastApplicationWorkCompletedAt => _serial.LastApplicationWorkCompletedAt;
 
+    private ValueTask RunClosingAsync(
+        ZLinkSpotCloseReason reason,
+        ZLinkSpotClosingDeadline deadline
+    ) =>
+        deadline.RunAsync(
+            RuntimeTimeProvider,
+            signal => InvokeClosingAsync(reason, deadline.WallTime, signal)
+        );
+
     protected abstract ValueTask InvokeClosingAsync(
         ZLinkSpotCloseReason reason,
-        DateTimeOffset deadline
+        DateTimeOffset deadline,
+        CancellationToken deadlineSignal
     );
 
     private async ValueTask ExecuteSerializedAsync(
@@ -2183,9 +2152,7 @@ internal abstract partial class ZLinkSpotActivation
                 cancellationToken
             )
             .ConfigureAwait(false);
-        return response.SealResult == ServiceWirePilotCodec.SessionSealResult.BindingAbsent
-            ? default
-            : route;
+        return response.SealResult == Pb.SessionSealResult.BindingAbsent ? default : route;
     }
 
     internal async ValueTask AbortActorBoundSessionRouteSealForRetireAsync(
@@ -2261,7 +2228,7 @@ internal abstract partial class ZLinkSpotActivation
             frame.AuthorityOwnerGeneration,
             frame.OwnerLeaseGeneration,
             frame.MessageFollowHopCount,
-            frame.ReadyInstanceRoute?.Authority.OwnerId.Value,
+            frame.ReadyInstanceRoute?.Authority.OwnerId,
             out _,
             out _
         );
@@ -2313,7 +2280,7 @@ internal abstract partial class ZLinkSpotActivation
             received.AuthorityOwnerGeneration,
             received.OwnerLeaseGeneration,
             received.MessageFollowHopCount,
-            received.ReadyInstanceRoute?.Authority.OwnerId.Value,
+            received.ReadyInstanceRoute?.Authority.OwnerId,
             out var registered,
             out var now
         );
@@ -2354,11 +2321,11 @@ internal abstract partial class ZLinkSpotActivation
             received.Dispose();
             return ZLinkSpotMessageFollowResult.Followed;
         }
-        ReadOnlyMemory<byte> metadata;
+        Pb.MetadataFrame? metadata;
         long bytes;
         try
         {
-            metadata = ZLinkMeshMetadataCodec.Encode(received.Metadata);
+            metadata = received.WireMetadata;
             bytes = ZLinkServiceWireCodec.MeasureSpotMessageFollowEncodedBytes(
                 received.CanReply,
                 received.OperationId,
@@ -2464,7 +2431,7 @@ internal abstract partial class ZLinkSpotActivation
         RoutingId? sourceNodeRid,
         ulong replyRouteId,
         IReadOnlyList<Message> retained,
-        ReadOnlyMemory<byte> metadata,
+        Pb.MetadataFrame? metadata,
         ZLinkSpotMessageFollow.AdmissionLease admission
     )
     {
@@ -2892,7 +2859,7 @@ internal abstract partial class ZLinkSpotActivation
             journal.SpotId,
             journal.RequestSequence,
             reply,
-            metadata: journal.Metadata,
+            wireMetadata: journal.Metadata,
             operationId: journal.OperationId,
             targetNodeGeneration: journal.TargetNodeGeneration,
             authorityOwnerGeneration: journal.AuthorityOwnerGeneration,
@@ -2904,17 +2871,10 @@ internal abstract partial class ZLinkSpotActivation
         );
         try
         {
-            var payload = job.CanonicalRequest is null
-                ? job.Payload
-                : ZLinkSpotAcceptedJournal.Encode(
-                    received,
-                    journal.ReplyRouteId,
-                    journal.RequestSource
-                );
             return await _serial
                 .ImportAcceptedRelocationAsync(
                     admissionSeal.QueueSeal,
-                    payload,
+                    job,
                     async (activation, token) =>
                     {
                         using (received)
@@ -2972,27 +2932,18 @@ internal abstract partial class ZLinkSpotActivation
     )
     {
         var application = request.ApplicationPayload;
-        if (application.PacketName == ServiceWireConstants.FrameworkMultipartPacketName)
+        if (application.PacketName == ServiceWireValidator.CONSTANTS.frameworkMultipartPacketName)
         {
             if (
-                !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
-                    new ZLinkApplicationPayloadEnvelope(
-                        application.PacketName,
-                        application.ContentType,
-                        application.Payload
-                    ),
+                application.ContentType
+                    != ServiceWireValidator.CONSTANTS.frameworkMultipartContentType
+                || !ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(
+                    application.Payload,
                     out var parts
                 )
             )
                 throw new InvalidDataException("The accepted Spot multipart payload is invalid.");
-            try
-            {
-                return parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray();
-            }
-            finally
-            {
-                ZLinkMessageParts.DisposeAll(parts);
-            }
+            return parts;
         }
         var kind = request.ReplyRouteId == 0 ? ZLinkMessageKind.Command : ZLinkMessageKind.Request;
         using var header = ZLinkEnvelopeCodec.EncodeHeader(

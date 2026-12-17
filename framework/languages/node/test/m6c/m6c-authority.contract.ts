@@ -1,17 +1,20 @@
+import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import { creationPreparationError } from '../../packages/framework/src/runtime/creation-preparation-error';
 import { createHash } from 'node:crypto';
 import {
   createActive,
   reserveRequest,
+  userSpotAuthorityPayload,
   userSpotCapacity,
   writeTargetDescriptor
 } from './user-spot-authority-fixture';
-import { LegacyRelocationAuthorityFixture } from './legacy-relocation-authority-fixture';
+import { CanonicalRelocationAuthorityFixture } from './canonical-relocation-authority-fixture';
 import { ZLinkStatefulAuthorityRouteRuntime } from '../../packages/framework/src/runtime/host/stateful-authority-route-runtime';
 import { encodeServiceInstanceAuthorityPayload } from '../../packages/framework/src/runtime/foundation/service-authority-payload-codec';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RequestResult } from '@zlink-systems/zlink';
+import { ServiceWireFrameworkErrorCode } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import type {
   ZLinkAggregateId,
   ZLinkAuthorityKey,
@@ -51,9 +54,9 @@ import { createFrameworkOptions } from '../../packages/framework/src/contracts/C
 import type { ZLinkActorContext } from '../../packages/framework/src/contracts/Actors/ZLinkActorContext';
 import type { ZLinkSpotNodeOptions } from '../../packages/framework/src/contracts/Configuration/RegistrationTypes';
 import {
-  decodeCreationOperationTerminalV1,
-  encodeCreationOperationTerminalV1
-} from '../../packages/framework/src/runtime/protocol/service_wire_codec.generated';
+  decodeCreationOperationTerminal,
+  encodeCreationOperationTerminal
+} from '../../packages/framework/src/runtime/foundation/creation-operation-terminal-codec';
 import { publishInitialActorAuthority } from '../../packages/framework/src/runtime/actors/actor-authority-publication';
 import { encodeActorAuthorityPayload } from '../../packages/framework/src/runtime/actors/actor-authority-payload-codec';
 import { DefaultZLinkActorManager } from '../../packages/framework/src/runtime/actors';
@@ -71,7 +74,10 @@ import {
 } from '../../packages/framework/src/runtime/execution';
 import { ZLinkPublicSpotManager } from '../../packages/framework/src/runtime/spots/spot-manager-public';
 import { ZLinkSpotSerialTurnExecutor } from '../../packages/framework/src/runtime/spots/spot-serial-turn-executor';
-import { invokeSpotClosing } from '../../packages/framework/src/runtime/spots/spot-closing';
+import {
+  invokeSpotClosing,
+  withLocalSpotClosingDeadline
+} from '../../packages/framework/src/runtime/spots/spot-closing';
 import { encodeServiceUserSpotAuthorityPayload } from '../../packages/framework/src/runtime/foundation/service-authority-payload-codec';
 import {
   ZLinkLiveRowFilter,
@@ -179,6 +185,19 @@ for (const backend of ['provider', 'memory'] as const) {
           ...base,
           key: { kind, globalId: spotId },
           intent: kind === 'instance_spot' ? instanceReservationIntent(spotId) : base.intent,
+          creatingPayload:
+            kind === 'instance_spot'
+              ? encodeServiceInstanceAuthorityPayload({
+                  state: 'coldActivating',
+                  stableType: 'room',
+                  spotId,
+                  ownerId: old.ownerId,
+                  ownerLeaseGeneration: old.leaseGeneration,
+                  ownerMeshName: old.meshName,
+                  ownerNodeRid: old.rid,
+                  ownerNodeGeneration: old.lifecycleGeneration
+                })
+              : base.creatingPayload,
           capacity: {
             actors: 0,
             spots: 1,
@@ -233,7 +252,7 @@ for (const backend of ['provider', 'memory'] as const) {
               requestBytes: Buffer.alloc(10, 2)
             },
             target: request.target,
-            creatingPayload: Buffer.from('creating'),
+            creatingPayload: actorAuthorityPayload(actorId, request.target, 'creating'),
             capacity: { actors: 1, spots: 0 }
           };
           const member = await store.reserve(actorRequest);
@@ -295,12 +314,11 @@ for (const backend of ['provider', 'memory'] as const) {
             {
               kind: 'put',
               generationTransition: 'preserve',
-              payload: new LegacyRelocationAuthorityFixture().publish(payload, {
+              payload: new CanonicalRelocationAuthorityFixture().publish(payload, {
                 reference: 'old-relocation',
                 checksumCrc32c: 0,
                 aggregateId: '00000000-0000-0000-0000-000000000001',
                 aggregateGeneration: 1n,
-                inventoryDigest: '00'.repeat(32),
                 targetOwnerId: 'owner-b',
                 targetOwnerLeaseGeneration: 1n
               })
@@ -591,9 +609,9 @@ for (const backend of ['provider', 'memory'] as const) {
           ? new ZLinkLocationStoreRepository(provider, () => now)
           : new ZLinkInMemoryLocationStore(() => now);
       // The Spot and member-a share one owner lease and the source descriptor.
-      // The batch also fences the target descriptor. Provider uses three active
-      // counter keys, while memory models capacity with one key for the source.
-      const fixedBatchKeys = backend === 'provider' ? 8 : 6;
+      // Provider uses three active counters plus one isolation revision for all members.
+      // The fixed keys include member-a. At 2,040 members the provider batch has 2,048 keys.
+      const fixedBatchKeys = backend === 'provider' ? 9 : 6;
       const batchFits = 2048 - fixedBatchKeys;
       const bulk =
         scenario === 'batchFits' ? batchFits : scenario === 'batchBound' ? batchFits + 1 : 0;
@@ -687,10 +705,7 @@ for (const backend of ['provider', 'memory'] as const) {
             requestBytes: Buffer.alloc(10, 2)
           },
           target: placement(descriptor),
-          creatingPayload:
-            options.activated === false
-              ? memberPayload(actorId, descriptor, 'creating')
-              : Buffer.from('creating'),
+          creatingPayload: memberPayload(actorId, descriptor, 'creating'),
           capacity: { actors: 1, spots: 0 }
         };
         const reserved = await store.reserve(actorRequest);
@@ -762,12 +777,11 @@ for (const backend of ['provider', 'memory'] as const) {
         members.push(
           await addMember('member-moving', old, {
             wrap: (payload) =>
-              new LegacyRelocationAuthorityFixture().publish(payload, {
+              new CanonicalRelocationAuthorityFixture().publish(payload, {
                 reference: 'member-relocation',
                 checksumCrc32c: 0,
                 aggregateId: '00000000-0000-0000-0000-000000000002',
                 aggregateGeneration: 1n,
-                inventoryDigest: '00'.repeat(32),
                 targetOwnerId: 'owner-c',
                 targetOwnerLeaseGeneration: 1n
               })
@@ -827,7 +841,7 @@ for (const backend of ['provider', 'memory'] as const) {
               requestBytes: Buffer.alloc(10, 4)
             },
             target: placement(live),
-            creatingPayload: Buffer.from('creating'),
+            creatingPayload: actorAuthorityPayload('member-a', placement(live), 'creating'),
             capacity: { actors: 1, spots: 0 }
           }),
           (error: unknown) =>
@@ -843,7 +857,7 @@ for (const backend of ['provider', 'memory'] as const) {
               requestBytes: Buffer.alloc(10, 3)
             },
             target: placement(live),
-            creatingPayload: Buffer.from('creating'),
+            creatingPayload: actorAuthorityPayload('member-a', placement(live), 'creating'),
             capacity: { actors: 1, spots: 0 }
           }),
           (error: unknown) =>
@@ -963,7 +977,7 @@ for (const backend of ['provider', 'memory'] as const) {
                 requestBytes: Buffer.alloc(10, 3)
               },
               target: placement(live),
-              creatingPayload: Buffer.from('creating'),
+              creatingPayload: actorAuthorityPayload('member-a', placement(live), 'creating'),
               capacity: { actors: 1, spots: 0 }
             });
             assert.equal(replacement.kind, 'reserved');
@@ -997,6 +1011,27 @@ for (const backend of ['provider', 'memory'] as const) {
         assert.equal(Buffer.from(releasedCapacity.value.bytes).toString(), '0');
         return;
       }
+      if (backend === 'provider' && scenario === 'batchFits') {
+        const write = provider.write.bind(provider);
+        provider.write = async (batch, signal) => {
+          if (
+            batch.mutations.some(
+              (m) => m.kind === 'delete' && m.key.value === 'authority\0actor\0member-a'
+            )
+          ) {
+            assert.equal(members.length, 2040);
+            const keys = new Set(batch.mutations.map((m) => m.key.value));
+            for (const condition of batch.conditions) {
+              if (condition.kind === 'sumAtMost')
+                for (const key of condition.keys) keys.add(key.value);
+              else keys.add(condition.key.value);
+            }
+            assert.ok(keys.has('authority-isolation-revision'));
+            assert.equal(keys.size, 2048);
+          }
+          return write(batch, signal);
+        };
+      }
       if (scenario === 'dead' || scenario === 'staleRoute' || scenario === 'batchFits') {
         const recreated = await store.reserve(next);
         assert.equal(recreated.kind, 'reserved');
@@ -1019,7 +1054,7 @@ for (const backend of ['provider', 'memory'] as const) {
             requestBytes: Buffer.alloc(10, 3)
           },
           target: placement(live),
-          creatingPayload: Buffer.from('creating'),
+          creatingPayload: actorAuthorityPayload('member-a', placement(live), 'creating'),
           capacity: { actors: 1, spots: 0 }
         });
         assert.equal(again.kind, 'reserved');
@@ -1097,45 +1132,33 @@ for (const backend of ['provider', 'memory'] as const) {
         },
         ZLinkLocationWriteIntent.NewClaim
       );
+      const baseRequest = reserveRequest(`reclaim-${scenario}`, target('node-a', 'owner-a'));
       const request = {
-        ...reserveRequest(`reclaim-${scenario}`, target('node-a', 'owner-a')),
-        key: { kind: 'actor' as const, globalId: `reclaim-${scenario}` },
-        intent: {
-          ...reserveRequest('unused', target('node-a', 'owner-a')).intent,
-          stableType: 'player'
-        },
+        ...baseRequest,
+        key: { ...baseRequest.key, kind: 'actor' as const },
+        intent: { ...baseRequest.intent, stableType: 'player' },
+        creatingPayload: actorAuthorityPayload(
+          baseRequest.key.globalId,
+          baseRequest.target,
+          'creating'
+        ),
         capacity: { actors: 1, spots: 0 }
       };
       const first = await store.reserve(request);
       assert.equal(first.kind, 'reserved');
       if (first.kind !== 'reserved') throw new Error('reservation missing');
+      const ready = actorAuthorityPayload(request.key.globalId, request.target, 'ready');
       const readyPayload =
         scenario === 'relocation' || scenario === 'relocationRecreate'
-          ? new LegacyRelocationAuthorityFixture().publish(
-              Buffer.from('old-state-and-membership'),
-              {
-                reference: 'reclaim-relocation',
-                checksumCrc32c: 0,
-                aggregateId: '00000000-0000-0000-0000-000000000001',
-                aggregateGeneration: 1n,
-                inventoryDigest: '00'.repeat(32),
-                targetOwnerId: 'reclaim-target',
-                targetOwnerLeaseGeneration: 1n
-              }
-            )
-          : encodeActorAuthorityPayload({
-              state: 'ready',
-              stableType: request.intent.stableType,
-              actorId: request.key.globalId,
-              currentSpotId: 'node-a-entry',
-              currentSpotGeneration: 1n,
-              currentSpotKind: ZLinkSpotKind.Entry,
-              ownerId: old.ownerId,
-              ownerLeaseGeneration: old.leaseGeneration,
-              meshName: old.meshName,
-              nodeRid: old.rid,
-              nodeGeneration: old.lifecycleGeneration
-            });
+          ? new CanonicalRelocationAuthorityFixture().publish(ready, {
+              reference: 'reclaim-relocation',
+              checksumCrc32c: 0,
+              aggregateId: '00000000-0000-0000-0000-000000000001',
+              aggregateGeneration: 1n,
+              targetOwnerId: 'reclaim-target',
+              targetOwnerLeaseGeneration: 1n
+            })
+          : ready;
       const completed = await store.completeCreation({
         key: request.key,
         target: request.target,
@@ -1945,7 +1968,7 @@ for (const scenario of ['live', 'expired', 'missingCapacity', 'underflow'] as co
               target: request.target,
               reservationId: first.reservationId,
               expectedStoreVersion: first.creating.storeVersion.value,
-              readyPayload: Buffer.from('ready')
+              readyPayload: userSpotAuthorityPayload(request.key.globalId, request.target, 'ready')
             })
           ).kind,
           'committed'
@@ -1959,7 +1982,7 @@ for (const scenario of ['live', 'expired', 'missingCapacity', 'underflow'] as co
               target: request.target,
               reservationId: first.reservationId,
               expectedStoreVersion: first.creating.storeVersion.value,
-              readyPayload: Buffer.from('late')
+              readyPayload: userSpotAuthorityPayload(request.key.globalId, request.target, 'ready')
             })
           ).kind,
           'stale'
@@ -1993,7 +2016,7 @@ test('a late Commit wins against reservation release only by winning the Store b
             target: request.target,
             reservationId: first.reservationId,
             expectedStoreVersion: first.creating.storeVersion.value,
-            readyPayload: Buffer.from('ready')
+            readyPayload: userSpotAuthorityPayload(request.key.globalId, request.target, 'ready')
           })
         ).kind,
         'committed'
@@ -2528,20 +2551,11 @@ test('creation terminal uses the cross-language key and retains only terminal en
     operationId: { high: 0x1n, low: 0xabcdefn }
   };
   const key = ['creation-terminal', '00ff10', '7', '00000000000000010000000000abcdef'].join('\0');
-  const envelope = Buffer.from(
-    encodeCreationOperationTerminalV1(
-      {
-        terminalResult: 'ok',
-        failureCode: 'none',
-        hasCreation: 'true',
-        creation: {
-          createResult: 'rejected'
-        },
-        hasApplicationPayload: 'false'
-      },
-      { runtimePredicates: {} }
-    )
-  );
+  const envelope = encodeCreationOperationTerminal({
+    terminalResult: RequestResult.Ok,
+    failureCode: ServiceWireFrameworkErrorCode.none,
+    creation: { createResult: 'rejected' }
+  });
   await provider.write({
     conditions: [],
     mutations: [{ kind: 'put', key: storeKey(key), bytes: envelope }]
@@ -2580,43 +2594,25 @@ test('Actor creation operation ID replaces the all-zero random value', () => {
   assert.deepEqual(randomOperationId(Buffer.alloc(16)), { high: 0n, low: 1n });
 });
 
-test('creation terminal codec round-trips taxonomy failures and rejects malformed envelopes', () => {
+test('creation terminal codec round-trips taxonomy failures and rejects malformed bytes', () => {
   const failures = [
+    { terminalResult: RequestResult.TimedOut, failureCode: ServiceWireFrameworkErrorCode.none },
     {
-      terminalResult: 'timedOut' as const,
-      failureCode: 'none' as const,
-      hasCreation: 'false' as const,
-      hasApplicationPayload: 'false' as const
-    },
-    {
-      terminalResult: 'internalError' as const,
-      failureCode: 'actorCreateFailed' as const,
-      hasCreation: 'false' as const,
-      hasApplicationPayload: 'false' as const
+      terminalResult: RequestResult.InternalError,
+      failureCode: ServiceWireFrameworkErrorCode.actorCreateFailed
     }
   ];
-  const encoded = failures.map((failure) =>
-    Buffer.from(encodeCreationOperationTerminalV1(failure, { runtimePredicates: {} }))
-  );
+  const encoded = failures.map(encodeCreationOperationTerminal);
   for (let index = 0; index < failures.length; index++) {
-    assert.deepEqual(
-      decodeCreationOperationTerminalV1(encoded[index]!, { runtimePredicates: {} }),
-      failures[index]
-    );
+    assert.deepEqual(decodeCreationOperationTerminal(encoded[index]!), failures[index]);
   }
   assert.throws(
-    () =>
-      decodeCreationOperationTerminalV1(Buffer.concat([encoded[0]!, Buffer.from([0])]), {
-        runtimePredicates: {}
-      }),
-    /trailing/
+    () => decodeCreationOperationTerminal(Buffer.concat([encoded[0]!, Buffer.from([0])])),
+    { name: 'ServiceWireParseError' }
   );
-  const wrongVersion = Buffer.from(encoded[0]!);
-  wrongVersion[0] = 2;
-  assert.throws(
-    () => decodeCreationOperationTerminalV1(wrongVersion, { runtimePredicates: {} }),
-    /version/
-  );
+  assert.throws(() => decodeCreationOperationTerminal(Buffer.from([1])), {
+    name: 'ServiceWireParseError'
+  });
 });
 
 test('initial Actor authority publication stores a schema creation terminal', async () => {
@@ -2658,8 +2654,8 @@ test('initial Actor authority publication stores a schema creation terminal', as
     terminalOperation.operationId.high === 0n && terminalOperation.operationId.low === 0n,
     false
   );
-  const decoded = decodeCreationOperationTerminalV1(terminalEnvelope, { runtimePredicates: {} });
-  assert.equal(decoded.terminalResult, 'ok');
+  const decoded = decodeCreationOperationTerminal(terminalEnvelope);
+  assert.equal(decoded.terminalResult, RequestResult.Ok);
   assert.equal(decoded.creation?.createResult, 'created');
   if (decoded.creation?.createResult === 'created') {
     assert.equal(decoded.creation.actor.actorId, 'actor-published');
@@ -2859,15 +2855,10 @@ test('Actor factory failure records and replays a typed failed terminal', async 
   const retained = await store.readCreationTerminal(operation);
   assert.equal(retained.kind, 'found');
   if (retained.kind === 'found') {
-    assert.deepEqual(
-      decodeCreationOperationTerminalV1(retained.terminalEnvelope, { runtimePredicates: {} }),
-      {
-        terminalResult: 'internalError',
-        failureCode: 'actorCreateFailed',
-        hasCreation: 'false',
-        hasApplicationPayload: 'false'
-      }
-    );
+    assert.deepEqual(decodeCreationOperationTerminal(retained.terminalEnvelope), {
+      terminalResult: RequestResult.InternalError,
+      failureCode: ServiceWireFrameworkErrorCode.actorCreateFailed
+    });
   }
   assert.equal((await store.readAuthority(authorityKey('actor-callback-failed'))).kind, 'missing');
 });
@@ -2962,15 +2953,10 @@ test('Actor onCreateActor failure records and replays a typed failed terminal', 
   const retained = await store.readCreationTerminal(operation);
   assert.equal(retained.kind, 'found');
   if (retained.kind === 'found') {
-    assert.deepEqual(
-      decodeCreationOperationTerminalV1(retained.terminalEnvelope, { runtimePredicates: {} }),
-      {
-        terminalResult: 'internalError',
-        failureCode: 'actorCreateFailed',
-        hasCreation: 'false',
-        hasApplicationPayload: 'false'
-      }
-    );
+    assert.deepEqual(decodeCreationOperationTerminal(retained.terminalEnvelope), {
+      terminalResult: RequestResult.InternalError,
+      failureCode: ServiceWireFrameworkErrorCode.actorCreateFailed
+    });
   }
   assert.equal((await store.readAuthority(authorityKey('actor-on-create-failed'))).kind, 'missing');
 });
@@ -3802,15 +3788,17 @@ test('User Spot close fences the exact generation and deletes authority only aft
 
 test('Spot closing callback receives exact reason, absolute deadline, and cleanup signal', async () => {
   let observed = false;
+  const deadline = new Date(Date.now() + 100);
+  const signal = new AbortController().signal;
   await invokeSpotClosing(
     async (context, cleanupSignal) => {
       observed = true;
       assert.equal(context.reason, ZLinkSpotCloseReason.HostShutdown);
-      assert.ok(context.deadline.getTime() > Date.now());
+      assert.equal(context.deadline.getTime(), deadline.getTime());
       assert.equal(cleanupSignal.aborted, false);
     },
     ZLinkSpotCloseReason.HostShutdown,
-    100
+    { wallTime: deadline, signal }
   );
   assert.equal(observed, true);
 });
@@ -3864,18 +3852,22 @@ test('Instance Spot host shutdown keeps a fenced Delete conflict and completes c
 test('Spot closing deadline aborts cleanup and stops waiting for a stuck callback', async () => {
   const started = Date.now();
   let aborted = false;
-  await invokeSpotClosing(
-    async (_context, cleanupSignal) => {
-      cleanupSignal.addEventListener(
-        'abort',
-        () => {
-          aborted = true;
+  await withLocalSpotClosingDeadline(
+    (deadline) =>
+      invokeSpotClosing(
+        async (_context, cleanupSignal) => {
+          cleanupSignal.addEventListener(
+            'abort',
+            () => {
+              aborted = true;
+            },
+            { once: true }
+          );
+          await new Promise<void>(() => undefined);
         },
-        { once: true }
-      );
-      await new Promise<void>(() => undefined);
-    },
-    ZLinkSpotCloseReason.ExplicitClose,
+        ZLinkSpotCloseReason.ExplicitClose,
+        deadline
+      ),
     5
   );
   assert.equal(aborted, true);
@@ -4237,26 +4229,26 @@ test('command 48 target classifies generation as 33 and every owner fence or mov
     {
       name: 'objectGeneration+1',
       target: (ready) => ({ objectGeneration: ready.objectGeneration + 1n }),
-      failureCode: 33,
+      failureCode: code.spotGenerationStale,
       sourceKind: ZLinkFrameworkErrorKind.InvalidOperation
     },
     {
       name: 'allocation not active',
       target: () => ({}),
       allocationState: 'reserved',
-      failureCode: 34,
+      failureCode: code.spotMoving,
       sourceKind: ZLinkFrameworkErrorKind.Unavailable
     },
     {
       name: 'StoreVersion mismatch',
       target: () => ({ expectedStoreVersion: 'stale-store-version' }),
-      failureCode: 34,
+      failureCode: code.spotMoving,
       sourceKind: ZLinkFrameworkErrorKind.Unavailable
     },
     {
       name: 'AuthorityOwnerGeneration mismatch',
       target: (ready) => ({ authorityOwnerGeneration: ready.authorityOwnerGeneration + 1n }),
-      failureCode: 34,
+      failureCode: code.spotMoving,
       sourceKind: ZLinkFrameworkErrorKind.Unavailable
     }
   ];
@@ -4342,7 +4334,7 @@ test('local manager Close classifies an owner node change as 34 through the same
       (failure: unknown) => failure
     );
   assert.ok(error instanceof ZLinkFrameworkException);
-  assert.equal(internalFrameworkWireReply(error).failureCode, 34);
+  assert.equal(internalFrameworkWireReply(error).failureCode, code.spotMoving);
   assert.equal(error.kind, ZLinkFrameworkErrorKind.Unavailable);
 });
 
@@ -4479,7 +4471,13 @@ test('provider aggregate publishes the preparing state before prepared', async (
     mutations: [{ kind: 'put', key: authorityRow, bytes: Buffer.from(JSON.stringify(record)) }]
   });
   assert.equal(corrupted.kind, 'applied');
-  await assert.rejects(store.readAuthority(key), /missing visibleStoreVersion/);
+  await assert.rejects(store.readAuthority(key), (error: unknown) => {
+    assert.ok(error instanceof ZLinkFrameworkException);
+    assert.equal(error.kind, ZLinkFrameworkErrorKind.DataLost);
+    assert.ok(error.cause instanceof Error);
+    assert.match(error.cause.message, /missing visibleStoreVersion/);
+    return true;
+  });
 });
 
 for (const boundary of ['attempts', 'elapsed time', 'cancellation', 'target lease loss'] as const) {
@@ -4660,6 +4658,26 @@ function target(rid: string, ownerId: string): ZLinkObjectCreationTarget {
   };
 }
 
+function actorAuthorityPayload(
+  actorId: string,
+  placement: ZLinkObjectCreationTarget,
+  state: 'creating' | 'ready'
+): Buffer {
+  return encodeActorAuthorityPayload({
+    state,
+    stableType: 'player',
+    actorId,
+    currentSpotId: `${placement.nodeRid}-entry`,
+    currentSpotGeneration: 1n,
+    currentSpotKind: ZLinkSpotKind.Entry,
+    ownerId: placement.owner.ownerId,
+    ownerLeaseGeneration: placement.owner.leaseGeneration,
+    meshName: placement.meshName,
+    nodeRid: placement.nodeRid,
+    nodeGeneration: placement.nodeLifecycleGeneration
+  });
+}
+
 async function createReadyMember(
   store: Pick<ZLinkInMemoryAuthorityStore, 'reserve' | 'commit'>,
   actorId: string,
@@ -4674,7 +4692,7 @@ async function createReadyMember(
       requestBytes: Buffer.alloc(10, 2)
     },
     target: placement,
-    creatingPayload: Buffer.from('creating'),
+    creatingPayload: actorAuthorityPayload(actorId, placement, 'creating'),
     capacity: { actors: 1, spots: 0 }
   };
   const reserved = await store.reserve(request);
@@ -4782,7 +4800,7 @@ test('capacity Store observations follow reserve commit external polling and fai
         reservationId: first.reservationId,
         expectedStoreVersion: first.creating.storeVersion.value,
         target: placement,
-        readyPayload: Buffer.from('ready')
+        readyPayload: userSpotAuthorityPayload('capacity-one', placement, 'ready')
       })
     ).kind,
     'committed'

@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace
 {
 using detail::handoff_u64;
@@ -242,11 +240,8 @@ spot_node_runtime_t::actor_join_state_snapshot (const actor_ref_t &actor_ref,
                 }
 
                 const auto instance = _state->actor_instances.find (key);
-                if (instance != _state->actor_instances.end () && instance->second) {
+                if (instance != _state->actor_instances.end () && instance->second)
                     snapshot.actor_instance = instance->second;
-                    detail::record_actor_instance_index_unlocked (*_state, actor_ref,
-                                                                  snapshot.actor_instance.get ());
-                }
                 return snapshot_state;
             }
             for (const auto &[spot_name, _] : _state->spot_factories) {
@@ -825,7 +820,7 @@ task_t<std::uint64_t> spot_node_runtime_t::resolve_wire_actor_join_target_async 
  * lifecycle lane; handler turn and execution gate §7). */
 task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
   const actor_ref_t &actor,
-  const service::actor_control_t &control,
+  const runtime::host::actor_control_t &control,
   const std::string &join_spot_id,
   const std::vector<zlink::message_t> &parts,
   const zlink::message_t &request,
@@ -858,15 +853,15 @@ task_t<actor_join_reply_t> spot_node_runtime_t::run_actor_join_control (
             co_return result_t<actor_join_reply_t>::failure (
               framework_error_kind_t::internal_failure, "target Core MeshNode is unavailable");
         }
-        service::actor_transfer_prepare_t transfer_prepare{
-          .role = service::actor_transfer_role_t::target,
+        runtime::host::actor_transfer_prepare_t transfer_prepare{
+          .role = runtime::host::actor_transfer_role_t::target,
           .transfer_id = transfer_id,
           .actor = control.current_actor,
           .source_spot_id = parts[3].to_string (),
           .target_spot_id = join_spot_id,
           .target_node_rid = native->status ().routing_id ()};
-        service::actor_transfer_token_t transfer_token;
-        service::actor_transfer_prepare_result_t transfer_result{actor, 0};
+        runtime::host::actor_transfer_token_t transfer_token;
+        runtime::host::actor_transfer_prepare_result_t transfer_result{actor, 0};
         if (!co_await native->prepare_actor_transfer_async (transfer_prepare, transfer_token,
                                                             transfer_result)) {
             co_return result_t<actor_join_reply_t>::failure (

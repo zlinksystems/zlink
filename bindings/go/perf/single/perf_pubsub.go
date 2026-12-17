@@ -32,6 +32,10 @@ func runPubSub(cfg benchmarkConfig, ctx *zlink.Context) perfcommon.Result {
 			perfcommon.Must(fmt.Errorf("single publish BACKPRESSURED"))
 		}
 	}, func(flags zlink.RecvFlags) (bool, error) {
-		return subscriber.Subscribe(&received, flags)
+		ok, err := subscriber.Subscribe(&received, flags)
+		if ok && (received.HasRoutingID() || received.Topic() != singlePubSubTopic) {
+			return false, fmt.Errorf("invalid PUBSUB receive metadata")
+		}
+		return ok, err
 	}, received.Parts)
 }

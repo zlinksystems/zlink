@@ -838,9 +838,18 @@ completes within a fixed time, in this order.
    teardown.
 
 Store cleanup uses the single absolute Shutdown deadline. No new Store operation starts
-after it expires. The runtime observes cancellation or completion of in-flight Store
-operations and local resource cleanup before returning `ForceStopped` exactly once. No
-runtime callback remains after the return. There is no separate Store cleanup budget.
+after it expires. At expiry the runtime requests cancellation of in-flight Store calls. A
+provider call whose terminal has not been observed by then is handed to that call's
+**lifetime keeper**, which holds only the call input, the provider instance reference, and
+the state needed to receive a late completion, and references no host, execution context, or
+runtime. Before the handoff the framework ends the runtime continuation waiting on the call and
+any follow-up Store submission; after it, a late result never runs runtime code. Whether a late
+write committed is treated as the uncertain result of
+[Location Store §6](02-location-store-redis.en.md#6-cancellation-result-loss-and-errors).
+Local teardown does not wait longer because a provider does not respond. After observing local
+resource cleanup, the runtime returns `ForceStopped/TeardownFailed` exactly once if it handed
+over a call, otherwise `ForceStopped/DeadlineExceeded`. No runtime callback remains after the
+return. There is no separate Store cleanup budget.
 Records whose deletion was not confirmed may remain and follow owner lease expiry and
 the existing conditional release rules in
 [Location runtime §11](01-location-runtime.en.md#11-cleaning-up-store-records-when-a-host-shuts-down).
@@ -912,7 +921,7 @@ unsettled at the stop deadline isn't treated as an expired owner lease. The unit
 expired-owner cleanup runs for it (such as failing its pending backlog at once), and its Store authority isn't changed. The
 unit's next owner lookup decides the outcome from the Store authority. A Join caller waiting on that unit gets
 `Unavailable` (the node is stopping, so the caller should retry). After the stop deadline, the Store isn't called or retried
-again for that unit. When the Join caller gets `Unavailable`, the runtime creates one diagnostic record carrying that unit and the reason (authority unsettled at the stop deadline). **The host releases its telemetry lease only after handing every diagnostic record of terminal results decided at the stop deadline to the diagnostic delivery worker**: the order is settle the terminal result, hand over its diagnostic record, then release the telemetry lease, and a forced stop doesn't release the lease before settlement cancellation (dropping a stopping host's records under [Observability §1](../06-observability/README.en.md) applies only to records created after the lease is released). A `Draining` source starts `Preserve` for an accepted
+again for that unit. The deadline is judged with the monotonic clock when a Store call is accepted ([Drain deadline](../00-foundation/02-glossary.en.md)). A call accepted before the deadline may enter the provider just after it; that isn't a second call, and a late result of that call doesn't change the unit's terminal result (`Unavailable`). No new call is accepted after the deadline. When the Join caller gets `Unavailable`, the runtime creates one diagnostic record carrying that unit and the reason (authority unsettled at the stop deadline). **The host releases its telemetry lease only after handing every diagnostic record of terminal results decided at the stop deadline to the diagnostic delivery worker**: the order is settle the terminal result, hand over its diagnostic record, then release the telemetry lease, and a forced stop doesn't release the lease before settlement cancellation (dropping a stopping host's records under [Observability §1](../06-observability/README.en.md) applies only to records created after the lease is released). A `Draining` source starts `Preserve` for an accepted
 relocation no later than the stop deadline minus the time of one management request (or at the Restore deadline if that's
 earlier). It may start earlier (for example, as soon as shutdown is requested).
 Callback execution isn't guaranteed on hardware failure or `SIGKILL`. It doesn't

@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -46,6 +48,7 @@ enum
     ZLINK_SUBMIT_OK = 0,
     ZLINK_SUBMIT_BACKPRESSURED = 1,
     ZLINK_SUBMIT_NOT_CONNECTED = 2,
+    ZLINK_SUBMIT_NOT_FOUND = 3,
     ZLINK_SUBMIT_INVALID_ARGUMENT = 6,
     ZLINK_SUBMIT_INTERNAL_ERROR = 12,
     ZLINK_CLOSE_OK = 0,
@@ -181,8 +184,7 @@ inline void recv_tls_reset ()
 }
 }
 
-// The shared perf helpers can poll for ZLink completions, but libzmq only
-// reports socket readiness. Compatibility sends never issue a completion ID.
+// Adapt libzmq socket writability to the perf runner's deferred-send interface.
 enum
 {
     ZLINK_POLLCOMPLETION = 32,
@@ -203,9 +205,25 @@ struct zlink_completion_t
     int send_terminal_errno;
 };
 
-inline zlink_recv_result_t zlink_completion_recv (void *, zlink_completion_t *,
-                                                  zlink_recv_flags_t)
+inline std::map<void *, zlink_completion_t> &zlink_compat_pending_writes ()
 {
+    static thread_local std::map<void *, zlink_completion_t> writes;
+    return writes;
+}
+
+inline zlink_recv_result_t
+zlink_completion_recv (void *socket_, zlink_completion_t *out_, zlink_recv_flags_t)
+{
+    auto &writes = zlink_compat_pending_writes ();
+    const auto pending = writes.find (socket_);
+    int events = 0;
+    size_t size = sizeof (events);
+    if (pending != writes.end () && zmq_getsockopt (socket_, ZMQ_EVENTS, &events, &size) == 0
+        && (events & ZMQ_POLLOUT) != 0) {
+        *out_ = pending->second;
+        writes.erase (pending);
+        return ZLINK_RECV_OK;
+    }
     errno = EAGAIN;
     return ZLINK_RECV_NO_DATA;
 }
@@ -382,18 +400,11 @@ static std::set<void *> g_zlink_monitor_registry;
 
 struct zlink_monitor_handle_t
 {
-    zlink_monitor_handle_t () :
-        owner (NULL),
-        monitor (NULL),
-        ready_count (0),
-        socket_type (0)
-    {
-    }
+    zlink_monitor_handle_t () : owner (NULL), monitor (NULL), ready_count (0) {}
 
     void *owner;
     void *monitor;
     std::atomic<uint32_t> ready_count;
-    int socket_type;
 };
 
 struct zlink_poller_item_t
@@ -454,6 +465,12 @@ inline int zlink_ctx_shutdown (void *context_)
     return zmq_ctx_shutdown (context_);
 }
 
+inline zlink_config_result_t zlink_ctx_auto_hwm_recalculate (void *)
+{
+    // The comparison configures libzmq HWM in messages when each socket is created.
+    return ZLINK_CONFIG_OK;
+}
+
 inline int zlink_ctx_set (void *context_, zlink_ctx_option_t option_, int optval_)
 {
     if (option_ == ZLINK_CTX_OPT_AUTO_HWM_ENABLE || option_ == ZLINK_CTX_OPT_AUTO_HWM_PROFILE) {
@@ -484,11 +501,20 @@ inline int zlink_ctx_set_data (void *, zlink_ctx_option_t, const void *, size_t)
 inline void *zlink_socket (void *ctx_, zlink_socket_type_t type_)
 {
     g_zlink_last_ctx.store (ctx_, std::memory_order_release);
-    return zmq_socket (ctx_, type_);
+    void *socket = zmq_socket (ctx_, type_);
+    if (socket && type_ == ZLINK_SOCKET_ROUTER) {
+        const int mandatory = 1;
+        if (zmq_setsockopt (socket, ZMQ_ROUTER_MANDATORY, &mandatory, sizeof (mandatory)) != 0) {
+            zmq_close (socket);
+            return NULL;
+        }
+    }
+    return socket;
 }
 
 inline int zlink_close (void *socket_)
 {
+    zlink_compat_pending_writes ().erase (socket_);
     return zmq_close (socket_);
 }
 
@@ -510,6 +536,13 @@ inline int zlink_has (const char *capability_)
 inline int
 zlink_set_option (void *socket_, zlink_option_t option_, const void *optval_, size_t optvallen_)
 {
+    if ((option_ == ZLINK_OPT_SNDHWM || option_ == ZLINK_OPT_RCVHWM)
+        && optvallen_ == sizeof (uint64_t)) {
+        const uint64_t messages = *static_cast<const uint64_t *> (optval_);
+        const int hwm = static_cast<int> (
+          (std::min) (messages, static_cast<uint64_t> ((std::numeric_limits<int>::max) ())));
+        return zmq_setsockopt (socket_, option_, &hwm, sizeof (hwm));
+    }
     return zmq_setsockopt (zlink_resolve_socket_handle (socket_), option_, optval_, optvallen_);
 }
 
@@ -524,11 +557,10 @@ inline int zlink_set_pub_option (void *socket_,
                                  const void *optval_,
                                  size_t optvallen_)
 {
-    (void) socket_;
-    (void) option_;
-    (void) optval_;
-    (void) optvallen_;
-    return 0;
+    if (option_ == ZLINK_PUB_OPT_NODROP)
+        return zmq_setsockopt (socket_, ZMQ_XPUB_NODROP, optval_, optvallen_);
+    errno = EINVAL;
+    return -1;
 }
 
 inline int zlink_set_subscription (void *handle_, const char *filter_)
@@ -587,6 +619,11 @@ inline int zlink_msg_close (zlink_msg_t *msg_)
     return zmq_msg_close (msg_);
 }
 
+inline int zlink_msg_copy (zlink_msg_t *dest_, zlink_msg_t *src_)
+{
+    return zmq_msg_copy (dest_, src_);
+}
+
 inline int zlink_msg_move (zlink_msg_t *dest_, zlink_msg_t *src_)
 {
     return zmq_msg_move (dest_, src_);
@@ -620,12 +657,20 @@ inline int zlink_poll (zlink_pollitem_t *items_,
         raw_items[i].socket = zlink_resolve_socket_handle (items_[i].socket);
         raw_items[i].fd = items_[i].fd;
         raw_items[i].events = static_cast<short> (items_[i].events & ~ZLINK_POLLCOMPLETION);
+        if ((items_[i].events & ZLINK_POLLCOMPLETION) != 0
+            && zlink_compat_pending_writes ().count (items_[i].socket) != 0)
+            raw_items[i].events |= ZMQ_POLLOUT;
         raw_items[i].revents = 0;
     }
     const int rc = zmq_poll (&raw_items[0], nitems_, timeout_);
     if (rc >= 0) {
-        for (int i = 0; i < nitems_; ++i)
-            items_[i].revents = raw_items[i].revents;
+        for (int i = 0; i < nitems_; ++i) {
+            items_[i].revents = raw_items[i].revents & items_[i].events;
+            if ((raw_items[i].revents & ZMQ_POLLOUT) != 0
+                && (items_[i].events & ZLINK_POLLCOMPLETION) != 0
+                && zlink_compat_pending_writes ().count (items_[i].socket) != 0)
+                items_[i].revents |= ZLINK_POLLCOMPLETION;
+        }
         if (error_out_)
             *error_out_ = ZLINK_CONFIG_OK;
     } else if (error_out_) {
@@ -673,32 +718,71 @@ inline int zlink_std_compat_send_rid (void *s_,
     return zlink_std_compat_send (s_, parts_, part_count_, flags_);
 }
 
-inline zlink_submit_result_t zlink_send (
-  void *s_, zlink_msg_t *parts_, size_t part_count_, zlink_send_flags_t flags_,
-  void *user_context_, zlink_completion_id_t *completion_id_out_)
+inline zlink_submit_result_t zlink_compat_submit (void *socket_,
+                                                  const zlink_routing_id_t *rid_,
+                                                  zlink_msg_t *parts_,
+                                                  size_t count_,
+                                                  zlink_send_flags_t flags_,
+                                                  void *context_,
+                                                  zlink_completion_id_t *completion_id_)
 {
-    (void) user_context_;
-    if (completion_id_out_)
-        *completion_id_out_ = 0;
-    return zlink_std_compat_send (s_, parts_, part_count_, flags_);
+    if (completion_id_)
+        *completion_id_ = 0;
+    const int rc = rid_ ? zlink_std_compat_send_rid (socket_, rid_, parts_, count_, flags_)
+                        : zlink_std_compat_send (socket_, parts_, count_, flags_);
+    if (rc == 0)
+        return ZLINK_SUBMIT_OK;
+    if (errno == EHOSTUNREACH)
+        return ZLINK_SUBMIT_NOT_FOUND;
+    if (errno != EAGAIN)
+        return ZLINK_SUBMIT_INTERNAL_ERROR;
+    if (completion_id_) {
+        static thread_local zlink_completion_id_t next_id = 0;
+        zlink_completion_t writable = {};
+        writable.kind = ZLINK_COMPLETION_WRITABLE;
+        writable.completion_id = ++next_id;
+        writable.user_context = context_;
+        writable.send_result = ZLINK_SEND_ADMITTED;
+        if (rid_)
+            writable.peer_rid = *rid_;
+        // libzmq exposes one writable indication per socket, with no route ID.
+        if (zlink_compat_pending_writes ().emplace (socket_, writable).second)
+            *completion_id_ = writable.completion_id;
+    }
+    return ZLINK_SUBMIT_BACKPRESSURED;
 }
 
-inline zlink_submit_result_t zlink_send_rid (
-  void *s_, const zlink_routing_id_t *target_rid_, zlink_msg_t *parts_,
-  size_t part_count_, zlink_send_flags_t flags_, void *user_context_,
-  zlink_completion_id_t *completion_id_out_)
+inline zlink_submit_result_t zlink_send (void *s_,
+                                         zlink_msg_t *parts_,
+                                         size_t part_count_,
+                                         zlink_send_flags_t flags_,
+                                         void *user_context_,
+                                         zlink_completion_id_t *completion_id_out_)
 {
-    (void) user_context_;
-    if (completion_id_out_)
-        *completion_id_out_ = 0;
-    return zlink_std_compat_send_rid (
-      s_, target_rid_, parts_, part_count_, flags_);
+    return zlink_compat_submit (s_, NULL, parts_, part_count_, flags_, user_context_,
+                                completion_id_out_);
 }
 
-inline zlink_submit_result_t zlink_request (
-  void *s_, const zlink_routing_id_t *target_rid_, zlink_msg_t *parts_,
-  size_t part_count_, zlink_send_flags_t flags_, uint32_t timeout_ms_,
-  void *user_context_, zlink_completion_id_t *completion_id_out_)
+inline zlink_submit_result_t zlink_send_rid (void *s_,
+                                             const zlink_routing_id_t *target_rid_,
+                                             zlink_msg_t *parts_,
+                                             size_t part_count_,
+                                             zlink_send_flags_t flags_,
+                                             void *user_context_,
+                                             zlink_completion_id_t *completion_id_out_)
+{
+    return zlink_compat_submit (s_, target_rid_, parts_, part_count_, flags_, user_context_,
+                                completion_id_out_);
+}
+
+inline zlink_submit_result_t zlink_request (void *s_,
+                                            const zlink_routing_id_t *target_rid_,
+                                            zlink_msg_t *parts_,
+                                            size_t part_count_,
+                                            zlink_send_flags_t flags_,
+                                            uint32_t timeout_ms_,
+                                            void *user_context_,
+                                            zlink_completion_id_t *completion_id_out_)
 {
     (void) timeout_ms_;
     (void) user_context_;
@@ -956,8 +1040,9 @@ inline zlink_submit_result_t zlink_publish (
   void *subject_, const char *topic_id_, zlink_msg_t *parts_, size_t part_count_,
   zlink_send_flags_t flags_)
 {
-    return zlink_std_compat_publish (
-      subject_, topic_id_, parts_, part_count_, flags_);
+    if (zlink_std_compat_publish (subject_, topic_id_, parts_, part_count_, flags_) == 0)
+        return ZLINK_SUBMIT_OK;
+    return errno == EAGAIN ? ZLINK_SUBMIT_BACKPRESSURED : ZLINK_SUBMIT_INTERNAL_ERROR;
 }
 
 inline int zlink_std_compat_subscribe (void *subject_,
@@ -1109,20 +1194,10 @@ zlink_set_tls_client (void *socket_, const char *ca_, const char *hostname_, int
     return 0;
 }
 
-inline uint64_t zlink_translate_monitor_event (int socket_type_, uint16_t raw_event_)
+inline uint64_t zlink_translate_monitor_event (uint16_t raw_event_)
 {
     switch (raw_event_) {
-        case ZMQ_EVENT_CONNECTED:
-#ifdef ZMQ_EVENT_HANDSHAKE_SUCCEEDED
         case ZMQ_EVENT_HANDSHAKE_SUCCEEDED:
-#endif
-#ifdef ZMQ_EVENT_ACCEPTED
-        case ZMQ_EVENT_ACCEPTED:
-#endif
-            if (socket_type_ == ZMQ_SUB)
-                return ZLINK_EVENT_SUB_DELIVERY_READY_CHANGED;
-            if (socket_type_ == ZMQ_PUB)
-                return ZLINK_EVENT_PUB_DELIVERY_READY_CHANGED;
             return ZLINK_EVENT_CONNECTION_READY;
         case ZMQ_EVENT_BIND_FAILED:
             return ZLINK_EVENT_BIND_FAILED;
@@ -1187,10 +1262,8 @@ inline int zlink_recv_monitor_event_raw (zlink_monitor_handle_t *handle_,
     }
 
     std::memset (out_, 0, sizeof (*out_));
-    out_->event = zlink_translate_monitor_event (handle_->socket_type, raw_event);
-    if (out_->event == ZLINK_EVENT_CONNECTION_READY
-        || out_->event == ZLINK_EVENT_SUB_DELIVERY_READY_CHANGED
-        || out_->event == ZLINK_EVENT_PUB_DELIVERY_READY_CHANGED) {
+    out_->event = zlink_translate_monitor_event (raw_event);
+    if (out_->event == ZLINK_EVENT_CONNECTION_READY) {
         out_->value = handle_->ready_count.fetch_add (1, std::memory_order_acq_rel) + 1;
     } else {
         out_->value = raw_value > 0 ? static_cast<uint64_t> (raw_value) : 0;
@@ -1217,26 +1290,16 @@ inline void *zlink_socket_monitor_open (void *s_,
         return NULL;
     }
 
-    int socket_type = 0;
-    size_t socket_type_size = sizeof (socket_type);
-    (void) zmq_getsockopt (s_, ZMQ_TYPE, &socket_type, &socket_type_size);
-
     char endpoint[128];
     const unsigned long seq = g_zlink_monitor_seq.fetch_add (1, std::memory_order_relaxed);
     std::snprintf (endpoint, sizeof (endpoint), "inproc://zlink-compat-mon-%lu", seq);
 
-    int raw_events = ZMQ_EVENT_CONNECTED | ZMQ_EVENT_BIND_FAILED;
-#ifdef ZMQ_EVENT_ACCEPTED
-    raw_events |= ZMQ_EVENT_ACCEPTED;
-#endif
+    int raw_events = ZMQ_EVENT_HANDSHAKE_SUCCEEDED | ZMQ_EVENT_BIND_FAILED;
 #ifdef ZMQ_EVENT_ACCEPT_FAILED
     raw_events |= ZMQ_EVENT_ACCEPT_FAILED;
 #endif
 #ifdef ZMQ_EVENT_CLOSE_FAILED
     raw_events |= ZMQ_EVENT_CLOSE_FAILED;
-#endif
-#ifdef ZMQ_EVENT_HANDSHAKE_SUCCEEDED
-    raw_events |= ZMQ_EVENT_HANDSHAKE_SUCCEEDED;
 #endif
 #ifdef ZMQ_EVENT_HANDSHAKE_FAILED_NO_DETAIL
     raw_events |= ZMQ_EVENT_HANDSHAKE_FAILED_NO_DETAIL;
@@ -1265,7 +1328,6 @@ inline void *zlink_socket_monitor_open (void *s_,
     zlink_monitor_handle_t *handle = new zlink_monitor_handle_t ();
     handle->owner = s_;
     handle->monitor = monitor;
-    handle->socket_type = socket_type;
     {
         std::lock_guard<std::mutex> lock (g_zlink_monitor_registry_sync);
         g_zlink_monitor_registry.insert (handle);

@@ -20,7 +20,6 @@ import systems.zlink.contracts.core.RoutingId;
  * @param channelName the channel name, if applicable
  * @param topic the topic, if applicable
  * @param contentType the wire content type for an application payload, if present
- * @param applicationMetadata opaque application metadata, if any
  * @param kindData the typed record-specific payload, if any
  * @param terminalResult the terminal result code for completions
  * @param failureErrno the failure errno for completions
@@ -41,7 +40,6 @@ public record ReceiveRecord(
         String channelName,
         String topic,
         String contentType,
-        byte[] applicationMetadata,
         MeshRecordPayload kindData,
         int terminalResult,
         int failureErrno,
@@ -59,7 +57,6 @@ public record ReceiveRecord(
             ReplyToken replyToken,
             String channelName,
             String topic,
-            byte[] applicationMetadata,
             int terminalResult,
             int failureErrno,
             int partOffset,
@@ -78,7 +75,6 @@ public record ReceiveRecord(
                 channelName,
                 topic,
                 null,
-                applicationMetadata,
                 null,
                 terminalResult,
                 failureErrno,
@@ -99,7 +95,6 @@ public record ReceiveRecord(
             String channelName,
             String topic,
             String contentType,
-            byte[] applicationMetadata,
             int terminalResult,
             int failureErrno,
             int partOffset,
@@ -118,7 +113,6 @@ public record ReceiveRecord(
                 channelName,
                 topic,
                 contentType,
-                applicationMetadata,
                 null,
                 terminalResult,
                 failureErrno,
@@ -140,7 +134,6 @@ public record ReceiveRecord(
             String topic,
             String contentType,
             Long applicationCorrelation,
-            byte[] applicationMetadata,
             int terminalResult,
             int failureErrno,
             int partOffset,
@@ -159,7 +152,6 @@ public record ReceiveRecord(
                 channelName,
                 topic,
                 contentType,
-                applicationMetadata,
                 null,
                 terminalResult,
                 failureErrno,

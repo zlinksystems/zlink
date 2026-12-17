@@ -12,6 +12,7 @@ import systems.zlink.framework.channels.ZLinkSendCall;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 
 import java.util.concurrent.CompletableFuture;
@@ -43,10 +44,15 @@ final class ZLinkSendPacketNameTest {
 
                 var header = ZLinkChannelEnvelope.decodeHeader(fixture.parts.getFirst(), false);
                 assertEquals("Selected", header.messageName());
+                // A remote route send carries metadata in the service record, not the envelope.
+                var sentMetadata =
+                        kind == ZLinkSendAdmissionAllocationTest.Kind.MESH_NODE
+                                ? ZLinkApplicationMetadata.values(fixture.wireMetadata)
+                                : header.metadata();
                 if (supportsMetadata) {
-                    assertEquals("value", header.metadata().get("key"));
+                    assertEquals("value", sentMetadata.get("key"));
                 }
-                assertFalse(header.metadata().containsKey("after"));
+                assertFalse(sentMetadata.containsKey("after"));
                 admission.complete(null);
                 submitted.toCompletableFuture().join();
                 assertConsumed(payload);

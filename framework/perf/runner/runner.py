@@ -73,7 +73,7 @@ def options(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--codec", choices=("json",), default="json")
     parser.add_argument("--package-source", choices=("published", "local"), default="published")
     parser.add_argument("--binding-result", type=Path,
-                        help="validated binding STREAM result for a comparison cell")
+                        help="validated binding DEALER/ROUTER result for a comparison cell")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--run-id", default=time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:10])
     args = parser.parse_args(argv)

@@ -32,15 +32,14 @@ inline std::vector<message_t> take_send_parts (operation_state_t &state_)
 }
 
 template <typename RestoreSources>
-bool submit_wait_or_throw (submit_result_t result_, int errno_,
-                           zlink_completion_id_t id_, operation_state_t &state_,
-                           void *user_context_,
+bool submit_wait_or_throw (submit_result_t result_,
+                           int errno_,
+                           zlink_completion_id_t id_,
+                           operation_state_t &state_,
                            const RestoreSources &restore_sources_)
 {
     if (result_ == submit_result_t::backpressured && id_ != 0) {
         if (errno_ != EAGAIN) {
-            if (auto runtime = state_.raw.socket->runtime.lock ())
-                runtime->completion->reject_wait_token (user_context_, id_);
             result_ = submit_result_t::internal_error;
             errno_ = EPROTO;
         } else if (state_.flags == send_flags_t::dontwait) {
@@ -78,18 +77,17 @@ inline bool submit_raw_send_state (operation_state_t &state_,
         throw_invalid_argument ();
 
     const auto submit_record = [&] (zlink_msg_t *parts_, size_t part_count_) {
-        const auto flags =
-          static_cast<zlink_send_flags_t> (static_cast<int> (state_.flags));
+        const auto flags = static_cast<zlink_send_flags_t> (static_cast<int> (state_.flags));
         switch (state_.kind) {
             case operation_kind_t::raw_send:
-                return zlink_send (call->handle (), parts_, part_count_, flags,
-                                   user_context_, completion_id_out_);
+                return zlink_send (call->handle (), parts_, part_count_, flags, user_context_,
+                                   completion_id_out_);
             case operation_kind_t::raw_routed_send:
                 return zlink_send_rid (call->handle (), first_rid, parts_, part_count_, flags,
                                        user_context_, completion_id_out_);
             case operation_kind_t::raw_publish:
-                return zlink_publish (call->handle (), state_.raw.topic.c_str (),
-                                      parts_, part_count_, flags);
+                return zlink_publish (call->handle (), state_.raw.topic.c_str (), parts_,
+                                      part_count_, flags);
             default:
                 return ZLINK_SUBMIT_INVALID_ARGUMENT;
         }
@@ -116,14 +114,14 @@ inline bool submit_raw_send_state (operation_state_t &state_,
         && result == submit_result_t::backpressured)
         return false;
 
-    return submit_wait_or_throw (result, submit_errno,
-      completion_id_out_ ? *completion_id_out_ : 0, state_, user_context_, [] {});
+    return submit_wait_or_throw (result, submit_errno, completion_id_out_ ? *completion_id_out_ : 0,
+                                 state_, [] {});
 }
 
-inline bool submit_raw_request_state (
-  operation_state_t &state_, void *user_context_,
-  zlink_completion_id_t *completion_id_out_,
-  bool restore_sources_on_failure_ = true)
+inline bool submit_raw_request_state (operation_state_t &state_,
+                                      void *user_context_,
+                                      zlink_completion_id_t *completion_id_out_,
+                                      bool restore_sources_on_failure_ = true)
 {
     const auto restore_sources = [&] () noexcept {
         if (restore_sources_on_failure_)
@@ -135,7 +133,7 @@ inline bool submit_raw_request_state (
     };
 
     if ((state_.kind != operation_kind_t::raw_request
-            && state_.kind != operation_kind_t::raw_routed_request)
+         && state_.kind != operation_kind_t::raw_routed_request)
         || !completion_id_out_)
         throw_invalid_argument ();
     std::optional<socket_call_t> call;
@@ -147,27 +145,23 @@ inline bool submit_raw_request_state (
         throw;
     }
 
-    const zlink_routing_id_t *const target =
-      state_.kind == operation_kind_t::raw_routed_request
-        ? target_first_rid_native (state_.raw.target)
-        : nullptr;
+    const zlink_routing_id_t *const target = state_.kind == operation_kind_t::raw_routed_request
+                                               ? target_first_rid_native (state_.raw.target)
+                                               : nullptr;
     if (state_.kind == operation_kind_t::raw_routed_request && !target)
         throw_invalid_argument ();
 
     const uint32_t timeout =
-      state_.timeout > std::chrono::milliseconds::zero ()
-        ? native_timeout_ms (state_.timeout)
-        : 0u;
+      state_.timeout > std::chrono::milliseconds::zero () ? native_timeout_ms (state_.timeout) : 0u;
     *completion_id_out_ = 0;
     auto submit_record = [&] (zlink_msg_t *parts_, size_t part_count_) {
         return zlink_request (call->handle (), target, parts_, part_count_,
-          static_cast<zlink_send_flags_t> (static_cast<int> (state_.flags)),
-          timeout, user_context_, completion_id_out_);
+                              static_cast<zlink_send_flags_t> (static_cast<int> (state_.flags)),
+                              timeout, user_context_, completion_id_out_);
     };
 
     int raw_result = -1;
-    if (state_.message.single_part.has_value ()
-        || state_.message.single_part_source) {
+    if (state_.message.single_part.has_value () || state_.message.single_part_source) {
         message_t &part = send_single_part (state_);
         raw_result = submit_borrowed_message_part (part, submit_record);
     } else {
@@ -184,8 +178,8 @@ inline bool submit_raw_request_state (
         return true;
     }
 
-    return submit_wait_or_throw (result, submit_errno, *completion_id_out_,
-                                 state_, user_context_, restore_sources);
+    return submit_wait_or_throw (result, submit_errno, *completion_id_out_, state_,
+                                 restore_sources);
 }
 
 } // namespace detail

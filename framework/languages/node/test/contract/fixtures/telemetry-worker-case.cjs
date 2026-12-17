@@ -61,6 +61,7 @@ async function stopHost(telemetryLease) {
   const HostStopSourceProof = require(process.env.ZLINK_TEST_TELEMETRY_HOST_STOP);
   await Object.assign(new HostStopSourceProof(), {
     telemetryLease,
+    ownedStores: new Map(),
     requests: { close(error) { closed = error; } },
     runWithShutdownDeadline(_timeout, work) { return work(); },
     runLifecycle(work) { lifecycle = true; return work(); },

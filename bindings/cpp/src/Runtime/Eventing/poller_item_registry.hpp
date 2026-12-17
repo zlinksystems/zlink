@@ -4,66 +4,116 @@
 
 #include <Runtime/Eventing/poller_socket_cache.hpp>
 
-#include <unordered_map>
+#include <algorithm>
+#include <atomic>
 
 namespace zlink
 {
 
-inline int find_socket_item (const std::vector<std::shared_ptr<poller_item_t>> &items_,
-                             const std::unordered_map<const void *, size_t> &socket_item_indexes_,
-                             const void *socket_handle_) noexcept
+// Readers pin the current generation before loading its address. A writer
+// replaces it once, then puts the old generation on the reclamation list.
+// No reader can observe a recycled address during a compare/exchange.
+class poller_item_registry_t
 {
-    const auto cached = socket_item_indexes_.find (socket_handle_);
-    if (cached != socket_item_indexes_.end ()) {
-        const size_t index = cached->second;
-        if (index < items_.size () && items_[index]->source_kind == poll_source_kind_t::socket
-            && items_[index]->socket_handle == socket_handle_) {
-            return static_cast<int> (index);
+  public:
+    class reader_t
+    {
+      public:
+        explicit reader_t (poller_item_registry_t &registry_) :
+            registry (registry_),
+            first (registry._readers.fetch_add (1) == 0),
+            snapshot (registry._current.load ())
+        {
+        }
+
+        ~reader_t ()
+        {
+            if (registry._readers.fetch_sub (1) == 1)
+                registry.collect ();
+        }
+        // Core can accept a new source between the first snapshot and
+        // native wait. The same reader pins both generations through conversion.
+        const poller_item_t *find (const void *key_) const noexcept
+        {
+            if (snapshot) {
+                const auto it = snapshot->entries.find (key_);
+                if (it != snapshot->entries.end ())
+                    return it->second.source.get ();
+            }
+            const auto *latest = registry._current.load ();
+            if (!latest || latest == snapshot)
+                return nullptr;
+            const auto it = latest->entries.find (key_);
+            return it == latest->entries.end () ? nullptr : it->second.source.get ();
+        }
+
+        reader_t (const reader_t &) = delete;
+        poller_item_registry_t &registry;
+        const bool first;
+        const poller_snapshot_t *const snapshot;
+    };
+
+    ~poller_item_registry_t () { close (); }
+
+    template <typename Change> void update (Change change_)
+    {
+        reader_t reader (*this);
+        auto *current = _current.load ();
+        while (current) {
+            auto next = std::make_unique<poller_snapshot_t> (*current);
+            change_ (*next);
+            next->native_events.resize (std::max<size_t> (1, next->entries.size ()));
+            if (_current.compare_exchange_strong (current, next.get ())) {
+                next.release ();
+                retire (current, current);
+                return;
+            }
         }
     }
 
-    for (size_t i = 0; i < items_.size (); ++i) {
-        if (items_[i]->source_kind == poll_source_kind_t::socket
-            && items_[i]->socket_handle == socket_handle_) {
-            return static_cast<int> (i);
+    void close () noexcept
+    {
+        if (auto *last = _current.exchange (nullptr)) {
+            retire (last, last);
+            collect ();
         }
     }
-    return -1;
-}
 
-inline int find_fd_item (const std::vector<std::shared_ptr<poller_item_t>> &items_,
-                         int fd_) noexcept
-{
-    for (size_t i = 0; i < items_.size (); ++i) {
-        if (items_[i]->source_kind == poll_source_kind_t::fd && items_[i]->fd == fd_)
-            return static_cast<int> (i);
+  private:
+    void retire (poller_snapshot_t *head_, poller_snapshot_t *tail_) noexcept
+    {
+        tail_->retired_next = _retired.load ();
+        while (!_retired.compare_exchange_weak (tail_->retired_next, head_)) {
+        }
     }
-    return -1;
-}
 
-inline int find_timer_item (const std::vector<std::shared_ptr<poller_item_t>> &items_,
-                            const void *timer_handle_) noexcept
-{
-    for (size_t i = 0; i < items_.size (); ++i) {
-        if (items_[i]->source_kind == poll_source_kind_t::timer
-            && items_[i]->timer_handle == timer_handle_)
-            return static_cast<int> (i);
+    void collect () noexcept
+    {
+        while (!_readers.load ()) {
+            auto *list = _retired.exchange (nullptr);
+            if (!list)
+                return;
+            // A new reader and writer could have entered before the exchange.
+            // Return that batch to the last reader if it is still in use.
+            if (_readers.load ()) {
+                auto *tail = list;
+                while (tail->retired_next)
+                    tail = tail->retired_next;
+                retire (list, tail);
+                continue;
+            }
+            while (list) {
+                auto *next = list->retired_next;
+                delete list;
+                list = next;
+            }
+        }
     }
-    return -1;
-}
 
-inline void
-rebuild_socket_item_indexes (const std::vector<std::shared_ptr<poller_item_t>> &items_,
-                             std::unordered_map<const void *, size_t> &socket_item_indexes_)
-{
-    socket_item_indexes_.clear ();
-    socket_item_indexes_.reserve (items_.size ());
-    for (size_t i = 0; i < items_.size (); ++i) {
-        const poller_item_t &item = *items_[i];
-        if (item.source_kind == poll_source_kind_t::socket)
-            socket_item_indexes_[item.socket_handle] = i;
-    }
-}
+    std::atomic<unsigned> _readers{};
+    std::atomic<poller_snapshot_t *> _current{new poller_snapshot_t};
+    std::atomic<poller_snapshot_t *> _retired{};
+};
 
 } // namespace zlink
 

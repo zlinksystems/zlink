@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.locations;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -28,6 +30,7 @@ import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +44,33 @@ import java.util.function.BiFunction;
 final class ZLinkStoreLocationResolversTest {
     private static final Instant NOW = Instant.parse("2026-07-27T00:00:00Z");
     private static final RoutingId NODE = RoutingId.from("node-a");
+
+    @Test
+    void closedDiscoveryDoesNotSubmitAnotherMeshPage() {
+        var firstPage = new CompletableFuture<ZLinkLocationPage<ZLinkMeshNodeDescriptor>>();
+        var reads = new AtomicInteger();
+        var store =
+                repository(
+                        (method, arguments) -> {
+                            if (!method.equals("listMeshNodes"))
+                                throw new UnsupportedOperationException(method);
+                            return reads.incrementAndGet() == 1
+                                    ? firstPage
+                                    : CompletableFuture.completedFuture(
+                                            new ZLinkLocationPage<>(List.of(), null));
+                        });
+        try (var resolver =
+                new ZLinkStoreLocationResolvers(
+                        ZLinkRegisteredLocationStores.fromUnified(store),
+                        new ZLinkLocationOptions())) {
+            var listing = resolver.listPeers(ZLinkAutoConnectType.SPOT_MESH, "mesh", null);
+            assertEquals(1, reads.get());
+            resolver.close();
+            firstPage.complete(new ZLinkLocationPage<>(List.of(), "late-page"));
+            assertThrows(CompletionException.class, () -> listing.toCompletableFuture().join());
+            assertEquals(1, reads.get());
+        }
+    }
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(
@@ -481,7 +511,7 @@ final class ZLinkStoreLocationResolversTest {
                                 row.get("kind").asText().toUpperCase(java.util.Locale.ROOT));
                 var original = readySpotSnapshot();
                 var snapshot =
-                        new ZLinkAuthoritySnapshot(
+                        authoritySnapshot(
                                 "v1",
                                 original.payload(),
                                 1,
@@ -779,7 +809,7 @@ final class ZLinkStoreLocationResolversTest {
                         "\u0001".repeat(160), RoutingId.from("\u0001".repeat(255)));
         var allocation = original.allocation();
         var snapshot =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         original.storeVersion(),
                         original.payload(),
                         original.objectGeneration(),
@@ -1001,7 +1031,7 @@ final class ZLinkStoreLocationResolversTest {
                                 id ->
                                         new ZLinkAuthorityEntry(
                                                 ZLinkAuthorityKeyCodec.spot(id),
-                                                new ZLinkAuthoritySnapshot(
+                                                authoritySnapshot(
                                                         "v1",
                                                         new byte[0],
                                                         1,
@@ -1377,6 +1407,44 @@ final class ZLinkStoreLocationResolversTest {
     }
 
     @Test
+    void findActorReportsDataLostForUnreadableAuthorityPayload() {
+        var ready = readyActorSnapshot("version", NODE, 11, 13, "owner-a", 7);
+        var corrupt =
+                authoritySnapshot(
+                        ready.storeVersion(),
+                        new byte[] {0x5a, 0x4c, 0x41, 0x55, 1},
+                        ready.objectGeneration(),
+                        ready.authorityOwnerGeneration(),
+                        ready.ownerId(),
+                        ready.ownerLeaseGeneration(),
+                        ready.allocation(),
+                        NOW);
+        var store =
+                repository(
+                        (method, arguments) ->
+                                switch (method) {
+                                    case "read" -> CompletableFuture.completedFuture(corrupt);
+                                    case "readOwnerLease" ->
+                                            CompletableFuture.completedFuture(
+                                                    new ZLinkOwnerLeaseMissing());
+                                    default -> throw new UnsupportedOperationException(method);
+                                });
+        try (var resolver =
+                new ZLinkStoreLocationResolvers(
+                        ZLinkRegisteredLocationStores.fromUnified(store),
+                        new ZLinkLocationOptions())) {
+            var result = resolver.findActor("actor-a").toCompletableFuture();
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DATA_LOST,
+                    assertInstanceOf(
+                                    ZLinkFrameworkException.class,
+                                    assertThrows(CompletionException.class, result::join)
+                                            .getCause())
+                            .kind());
+        }
+    }
+
+    @Test
     void actorABARoundTripRejectsDelayedNoticeFromPreviousTenure() {
         RoutingId nodeB = RoutingId.from("node-b");
         AtomicInteger reads = new AtomicInteger();
@@ -1457,12 +1525,53 @@ final class ZLinkStoreLocationResolversTest {
     }
 
     @Test
+    void unreadableForeignActorPayloadCannotUseOuterAuthorityRoute() {
+        try (var resolvers =
+                foreignActorResolver(new byte[] {0x44, 0x4f, 0x54, 0x4e, 0x45, 0x54})) {
+            var failure =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    resolvers
+                                            .resolveActor("foreign-actor")
+                                            .toCompletableFuture()
+                                            .join());
+            var classified = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, classified.kind());
+            assertTrue(classified.getMessage().contains("foreign-actor"));
+        }
+    }
+
+    @Test
     void foreignActorPayloadUsesCanonicalOuterAuthorityRoute() {
+        // Shared with .NET ActorAuthorityPayloadFixedVectorTests.
+        byte[] foreignPayload =
+                HexFormat.of()
+                        .parseHex(
+                                "5a4c4155010000000000340001001001410142010143"
+                                        + "0000000000000002010144000000000000000301450146"
+                                        + "000000000000000400000000000000000000b2374797");
+        try (var resolvers = foreignActorResolver(foreignPayload)) {
+            var route = resolvers.resolveActor("foreign-actor").toCompletableFuture().join();
+
+            assertEquals("foreign-actor", route.actorRef().actorId());
+            assertEquals(29, route.actorRef().objectGeneration());
+            assertEquals("foreign-mesh", route.meshName());
+            assertEquals(RoutingId.from("dotnet-owner"), route.nodeRid());
+            assertEquals(41, route.targetNodeGeneration());
+            assertEquals(ZLinkSpotKind.ENTRY, route.locationKind());
+            assertEquals("", route.spotId());
+            assertEquals(31, route.authorityOwnerGeneration());
+            assertEquals(37, route.ownerLeaseGeneration());
+        }
+    }
+
+    private static ZLinkStoreLocationResolvers foreignActorResolver(byte[] payload) {
         RoutingId foreignNode = RoutingId.from("dotnet-owner");
         ZLinkAuthoritySnapshot snapshot =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         "foreign-v1",
-                        new byte[] {0x44, 0x4f, 0x54, 0x4e, 0x45, 0x54},
+                        payload,
                         29,
                         31,
                         "foreign-owner",
@@ -1489,22 +1598,8 @@ final class ZLinkStoreLocationResolversTest {
                                                             NOW));
                                     default -> throw new UnsupportedOperationException(method);
                                 });
-        var resolvers =
-                new ZLinkStoreLocationResolvers(
-                        ZLinkRegisteredLocationStores.fromUnified(store),
-                        new ZLinkLocationOptions());
-
-        var route = resolvers.resolveActor("foreign-actor").toCompletableFuture().join();
-
-        assertEquals("foreign-actor", route.actorRef().actorId());
-        assertEquals(29, route.actorRef().objectGeneration());
-        assertEquals("foreign-mesh", route.meshName());
-        assertEquals(foreignNode, route.nodeRid());
-        assertEquals(41, route.targetNodeGeneration());
-        assertEquals(ZLinkSpotKind.ENTRY, route.locationKind());
-        assertEquals("", route.spotId());
-        assertEquals(31, route.authorityOwnerGeneration());
-        assertEquals(37, route.ownerLeaseGeneration());
+        return new ZLinkStoreLocationResolvers(
+                ZLinkRegisteredLocationStores.fromUnified(store), new ZLinkLocationOptions());
     }
 
     @Test
@@ -1739,7 +1834,7 @@ final class ZLinkStoreLocationResolversTest {
                                 "game",
                                 NODE,
                                 nodeGeneration);
-        return new ZLinkAuthoritySnapshot(
+        return authoritySnapshot(
                 storeVersion,
                 payload,
                 objectGeneration,
@@ -1779,7 +1874,7 @@ final class ZLinkStoreLocationResolversTest {
                                 "game",
                                 nodeRid,
                                 nodeGeneration);
-        return new ZLinkAuthoritySnapshot(
+        return authoritySnapshot(
                 storeVersion,
                 payload,
                 5,

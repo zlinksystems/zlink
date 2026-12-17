@@ -236,7 +236,7 @@ final class ZLinkSpotPublisherRuntime implements AutoCloseable {
                         flowState);
         try {
             requireChannel(meshName)
-                    .publish(channelName, topic, metadata.encode(), parts, SendFlags.DONT_WAIT);
+                    .publish(channelName, topic, metadata.frame(), parts, SendFlags.DONT_WAIT);
         } catch (ZlinkSubmitException error) {
             // The source-local executor admitted the operation before this call.
             // Per-target transport failures do not change the publish terminal.

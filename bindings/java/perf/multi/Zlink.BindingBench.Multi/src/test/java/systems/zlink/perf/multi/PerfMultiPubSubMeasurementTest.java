@@ -2,13 +2,15 @@
 
 package systems.zlink.perf.multi;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import static systems.zlink.perf.PerfUtil.PHASE_LATENCY;
-import static systems.zlink.perf.PerfUtil.PHASE_WARMUP;
-
+import java.nio.file.Path;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import systems.zlink.contracts.sockets.PubSocket;
 
 import systems.zlink.perf.PerfUtil;
 
@@ -21,34 +23,20 @@ class PerfMultiPubSubMeasurementTest {
                     128, 0);
 
     @Test
-    void samplesOnlyAfterAFullWindowWithAtMostOneScheduledMessageMissing() {
-        var paced = new PerfMultiPubSub.PacedReceive(CONFIG, 2 * WINDOW, 4);
+    void aLaggingSubscriberContributesLatencyAfterTheSendWindow() {
         var metrics = new PerfUtil.Metrics(CONFIG);
-        for (int subscriber = 0; subscriber < CONFIG.clients(); subscriber++) {
-            assertFalse(paced.record(subscriber, header(PHASE_WARMUP), EPOCH, metrics));
-        }
-        assertFalse(paced.observe(EPOCH));
-        for (int subscriber = 0; subscriber < CONFIG.clients(); subscriber++) {
-            assertFalse(paced.record(subscriber, header(PHASE_LATENCY), EPOCH + 1, metrics));
-        }
-        assertFalse(paced.observe(EPOCH + WINDOW - 1));
-        assertTrue(paced.observe(EPOCH + WINDOW));
-        assertFalse(paced.record(0, header(PHASE_WARMUP), EPOCH + WINDOW, metrics));
-        assertTrue(paced.record(0, header(PHASE_LATENCY), EPOCH + WINDOW, metrics));
-    }
+        metrics.recordEvent();
+        long sampleStart = EPOCH + WINDOW;
+        long sampleEnd = sampleStart + 2 * WINDOW;
+        assertFalse(record(metrics, sampleStart - 1, sampleStart, sampleStart, sampleEnd));
+        assertFalse(record(metrics, sampleEnd, sampleEnd + 1, sampleStart, sampleEnd));
 
-    @Test
-    void aLaggingSubscriberPreventsCatchUpBeforeTheDeadline() {
-        var paced = new PerfMultiPubSub.PacedReceive(CONFIG, WINDOW, 4);
-        var metrics = new PerfUtil.Metrics(CONFIG);
-        assertFalse(paced.record(0, header(PHASE_WARMUP), EPOCH, metrics));
-        assertFalse(paced.record(1, header(PHASE_WARMUP), EPOCH, metrics));
-        assertFalse(paced.observe(EPOCH));
-        assertFalse(paced.record(0, header(PHASE_WARMUP), EPOCH + 1, metrics));
-        assertFalse(paced.record(0, header(PHASE_WARMUP), EPOCH + 1, metrics));
-        assertFalse(paced.observe(EPOCH + WINDOW));
-        assertFalse(paced.record(1, header(PHASE_LATENCY), EPOCH + WINDOW + 1, metrics));
-        assertFalse(paced.observe(EPOCH + WINDOW + 1));
+        // The slow subscriber missed almost all scheduled sends and delivers
+        // its first sample after sending has finished.
+        assertTrue(record(metrics, sampleStart, sampleEnd + 1, sampleStart, sampleEnd));
+        assertTrue(record(metrics, sampleEnd - 1, sampleEnd + WINDOW, sampleStart, sampleEnd));
+        assertEquals(2, metrics.latencySampleCount());
+        assertTrue(metrics.finishMulti(CONFIG).toLine("current").contains(",latency,750.000001"));
     }
 
     @Test
@@ -59,17 +47,95 @@ class PerfMultiPubSubMeasurementTest {
         }
         String result =
                 metrics.finishMulti(CONFIG)
-                        .withInvalidLatency("receiver_not_caught_up_by_deadline")
+                        .withInvalidLatency("paced_drain_timeout")
                         .toLine("current");
         assertTrue(result.contains(",throughput,1000.000"));
         assertTrue(result.contains(",bandwidth,0.064"));
         for (String metric : new String[] {"latency", "latency_p95", "latency_p99"}) {
             assertTrue(
-                    result.contains("," + metric + ",invalid:receiver_not_caught_up_by_deadline"));
+                    result.contains("," + metric + ",invalid:paced_drain_timeout"));
         }
     }
 
-    private static PerfUtil.Header header(int phase) {
-        return new PerfUtil.Header((byte) phase, 0, EPOCH);
+    @Test
+    @Timeout(15)
+    void subscriberDrainsThroughMarkerOrIdle() throws Exception {
+        runSubscriber(false);
+        runSubscriber(true);
+    }
+
+    private static void runSubscriber(boolean withSample) throws Exception {
+        try (var context = PerfUtil.newContext(CONFIG);
+                var publisher = context.createPubSocket()) {
+            publisher.bind("tcp://127.0.0.1:*");
+            var builder = new ProcessBuilder(
+                    Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                    "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
+                    PerfMain.class.getName(), "--multi-client", "PUBSUB", "tcp", "64",
+                    "--endpoint", publisher.options().lastEndpoint(), "--clients", "1", "--duration", "1");
+            builder.environment().put("PERF_MULTI_LATENCY_DURATION_SECONDS", "1");
+            builder.environment().put("PERF_PART_COUNT", "2");
+            Process client = builder.redirectErrorStream(true).start();
+            client.onExit().orTimeout(6, TimeUnit.SECONDS)
+                    .exceptionally(timeout -> client.destroyForcibly());
+            try (var input = client.outputWriter(); var output = client.inputReader()) {
+                var lines = new StringBuilder();
+                String line;
+                while ((line = output.readLine()) != null) {
+                    lines.append(line).append('\n');
+                    if (line.equals("CLIENT_READY,64")) {
+                        input.write("START,64\n");
+                        input.flush();
+                        Thread.sleep(200);
+                        for (int seq = 1; seq <= 32; seq++) {
+                            publish(publisher, PerfUtil.PHASE_ACTIVE, seq, PerfUtil.nowNs());
+                        }
+                        input.write("PHASE_DONE,64,1\n");
+                        input.flush();
+                    } else if (line.startsWith("PHASE_DRAINED,64,")) {
+                        publish(publisher, PerfUtil.PHASE_WARMUP, 33, PerfUtil.nowNs());
+                        if (withSample) {
+                            Thread.sleep(600);
+                            publish(publisher, PerfUtil.PHASE_LATENCY, 34, PerfUtil.nowNs() - 50_000_000);
+                            publish(publisher, PerfUtil.PHASE_LATENCY, 0, 0);
+                        }
+                        input.write("PHASE_DONE,64,3\n");
+                        input.flush();
+                    }
+                }
+                assertTrue(client.waitFor(3, TimeUnit.SECONDS));
+                String report = lines.toString();
+                assertEquals(0, client.exitValue(), report);
+                assertTrue(report.contains("PHASE_COMPLETE,64," + (withSample ? 1 : 0)), report);
+                assertTrue(report.contains("RESULT,current,PUBSUB,tcp,64,throughput,"), report);
+                for (String metric : new String[] {"latency", "latency_p95", "latency_p99"}) {
+                    String prefix = "RESULT,current,PUBSUB,tcp,64," + metric + ",";
+                    String value = report.lines().filter(row -> row.startsWith(prefix))
+                            .findFirst().orElseThrow().substring(prefix.length());
+                    if (withSample) {
+                        assertTrue(Double.parseDouble(value) >= 50, report);
+                    } else {
+                        assertEquals("invalid:no_latency_samples", value, report);
+                    }
+                }
+            } finally {
+                client.destroyForcibly().waitFor();
+            }
+        }
+    }
+
+    private static void publish(PubSocket publisher, int phase, int seq, long sentAt) {
+        byte[] buffer = new byte[seq == 0 ? PerfUtil.HEADER_SIZE : 64];
+        try (var payload = PerfUtil.payload(buffer, 64, (byte) phase, seq, sentAt);
+                var tail = PerfUtil.measurementTail()) {
+            publisher.publish("bench").message(payload).message(tail).submit();
+        }
+    }
+
+    private static boolean record(PerfUtil.Metrics metrics, long sentAt, long receivedAt,
+            long sampleStart, long sampleEnd) {
+        int phase = PerfMultiPubSub.pacedPhase(sentAt, sampleStart, sampleEnd);
+        var header = new PerfUtil.Header((byte) phase, receivedAt - sentAt, sentAt);
+        return PerfMultiPacing.recordLatencySample(metrics, header, receivedAt);
     }
 }

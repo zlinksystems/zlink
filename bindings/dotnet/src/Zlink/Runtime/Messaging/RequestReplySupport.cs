@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 
-using System.Buffers;
 using Systems.Zlink.Runtime.Native;
 using Systems.Zlink.Runtime.Sockets.Internal;
 
@@ -92,11 +91,10 @@ internal static class RequestReplySupport
         try
         {
             EnsureParts(parts, nameof(parts));
-            ZlinkMsg[]? rented = null;
             int partCount = parts.Count;
-            var nativeParts = partCount <= NativeMessageParts.StackPartLimit
+            Span<ZlinkMsg> nativeParts = partCount <= NativeMessageParts.StackPartLimit
                 ? stackalloc ZlinkMsg[NativeMessageParts.StackPartLimit]
-                : rented = ArrayPool<ZlinkMsg>.Shared.Rent(partCount);
+                : new ZlinkMsg[partCount];
             var built = 0;
             try
             {
@@ -112,8 +110,6 @@ internal static class RequestReplySupport
             {
                 for (var i = 0; i < built; i++)
                     NativeMethods.zlink_msg_close(ref nativeParts[i]);
-                if (rented != null)
-                    ArrayPool<ZlinkMsg>.Shared.Return(rented);
             }
         }
         finally

@@ -383,11 +383,11 @@ for (const { remote, failureTarget } of [
           if (relocate !== undefined) {
             assert.equal(relocate.mock.callCount(), 1);
             // defer() returns void. Observe its ID at the source relocation boundary.
-            const { completionOperationId } = relocate.mock.calls[0].arguments[0];
-            assert.ok(completionOperationId);
+            const { operationId, completionRequested } = relocate.mock.calls[0].arguments[0];
+            assert.equal(completionRequested, true);
             assert.deepEqual(
               accepted.completion.operationId,
-              completionOperationId,
+              operationId,
               'target Accepted must carry the original Deferred Join operation ID'
             );
           }

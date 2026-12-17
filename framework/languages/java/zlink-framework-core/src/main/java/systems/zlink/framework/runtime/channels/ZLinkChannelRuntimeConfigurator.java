@@ -76,7 +76,7 @@ final class ZLinkChannelRuntimeConfigurator {
         // bound and therefore visible to ClientServer peers.
         sockets.registerServer(channel.name(), serverRoutingId, router);
         for (String endpoint : channel.serverBinds()) {
-            router.bind(endpoint);
+            backend.bindListener(channel.name(), endpoint, router::bind);
         }
         sockets.recordListener(
                 ZLinkListenerKind.CLIENT_SERVER,
@@ -99,10 +99,10 @@ final class ZLinkChannelRuntimeConfigurator {
                             : channel.routingId();
             publisher.setRoutingId(publisherRoutingId);
             applyFanoutPublisherSocketOptions(channel, publisher);
-            for (String endpoint : channel.publisherBinds()) {
-                publisher.bind(endpoint);
-            }
             sockets.registerPublisher(channel.name(), publisherRoutingId, publisher);
+            for (String endpoint : channel.publisherBinds()) {
+                backend.bindListener(channel.name(), endpoint, publisher::bind);
+            }
             if (!channel.publisherBinds().isEmpty()) {
                 sockets.recordListener(
                         ZLinkListenerKind.FANOUT,
@@ -134,8 +134,12 @@ final class ZLinkChannelRuntimeConfigurator {
         // PAUSED host never exposes a newly created RouteMesh ROUTER as RUNNING.
         sockets.registerRouteRouter(channel.name(), router);
         channel.routeConnections().attach(router);
+        String channelName = channel.name();
         for (String endpoint : channel.routeBinds()) {
-            sockets.bindRouteRouter(channel.name(), endpoint);
+            backend.bindListener(
+                    channelName,
+                    endpoint,
+                    address -> sockets.bindRouteRouter(channelName, address));
         }
         dispatchRegistry.registerRoute(
                 channel.name(),

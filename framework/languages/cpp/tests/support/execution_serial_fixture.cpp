@@ -80,10 +80,8 @@ serial_executor_test_fixture_t::~serial_executor_test_fixture_t ()
 void serial_executor_test_fixture_t::drain ()
 {
     spot_queue->drain ();
-    if (const auto actors = serial.actor_executor_snapshot ()) {
-        for (const auto &[_, executor] : *actors)
-            executor->queue ()->drain ();
-    }
+    for (const auto &queue : serial.actor_queues ())
+        queue->drain ();
     for (const auto &queue : serial.timer_queues ()) {
         if (queue)
             queue->drain ();

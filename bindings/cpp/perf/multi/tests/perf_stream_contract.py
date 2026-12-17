@@ -196,6 +196,8 @@ def fixture_server(size):
 
 
 def fixture_client(size):
+    assert sys.argv.count("--completion-wait-ms") == 1
+    assert sys.argv[sys.argv.index("--completion-wait-ms") + 1] == "500"
     print(f"CLIENT_READY,{size}", flush=True)
     assert sys.stdin.readline().strip() == f"START,{size}"
     if os.environ["CPP_PERF_STREAM_RUNNER_CASE"] == "runner-server-token":

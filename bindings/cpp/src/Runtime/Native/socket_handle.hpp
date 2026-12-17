@@ -42,28 +42,27 @@ class socket_handle_t
     socket_handle_t (const socket_handle_t &) = delete;
     socket_handle_t &operator= (const socket_handle_t &) = delete;
 
-    bool valid () const noexcept
-    {
-        return (_state.load (std::memory_order_acquire) & closed) == 0;
-    }
+    bool valid () const noexcept { return (_state.load (std::memory_order_acquire) & closed) == 0; }
 
     // Bound once before the socket is published; never changed during use.
     std::weak_ptr<socket_runtime_state_t> runtime;
 
-    bool close_in_progress () const noexcept
-    {
-        return (_state.load (std::memory_order_acquire) & closing) != 0;
-    }
-
-    bool reserve () noexcept
+    bool reserve (bool wait_for_close_ = true) noexcept
     {
         auto state = _state.load (std::memory_order_acquire);
         for (;;) {
             if (state & closed)
                 return false;
             if (state & closing) {
-                // Acquire observes close's release-published outcome before retry;
-                // only closed is terminal, because a rejected close leaves it open.
+                if (!wait_for_close_)
+                    return false;
+                // A rejected close leaves the handle valid. Only its native
+                // result tells a submitting caller whether to return ESHUTDOWN.
+                if (!(state & awaiting_close)) {
+                    if (!_state.compare_exchange_strong (state, closing | awaiting_close))
+                        continue;
+                    state = closing | awaiting_close;
+                }
                 _state.wait (state, std::memory_order_acquire);
                 state = _state.load (std::memory_order_acquire);
                 continue;
@@ -81,14 +80,16 @@ class socket_handle_t
         uint64_t expected = 0;
         if (!_state.compare_exchange_strong (expected, closing, std::memory_order_acq_rel,
                                              std::memory_order_acquire)) {
-            if (expected & closed) return 0;
+            if (expected & closed)
+                return 0;
             errno = EBUSY;
             return ZLINK_CLOSE_BUSY;
         }
 
         const int rc = _own ? zlink_close (_socket) : 0;
-        _state.store (rc == 0 || rc == ZLINK_CLOSE_SHUTDOWN ? closed : 0, std::memory_order_release);
-        _state.notify_all ();
+        const auto prior = _state.exchange (rc == 0 || rc == ZLINK_CLOSE_SHUTDOWN ? closed : 0);
+        if (prior & awaiting_close)
+            _state.notify_all ();
         return rc;
     }
 
@@ -97,6 +98,7 @@ class socket_handle_t
     friend const void *native_handle (const socket_handle_t &socket_) noexcept;
 
     static constexpr uint64_t closing = uint64_t{1} << 63;
+    static constexpr uint64_t awaiting_close = uint64_t{1} << 61;
     static constexpr uint64_t closed = uint64_t{1} << 62;
     void *const _socket;
     // The low bits count native calls; close can claim only an idle owner.
@@ -126,10 +128,10 @@ inline socket_handle_t &submit_handle (const std::shared_ptr<socket_handle_t> &s
 class socket_call_t
 {
   public:
-    explicit socket_call_t (socket_handle_t &socket_) :
+    explicit socket_call_t (socket_handle_t &socket_, bool wait_for_close_ = true) :
         _socket (&socket_)
     {
-        require_submit_open (_socket->reserve ());
+        require_submit_open (_socket->reserve (wait_for_close_));
     }
     socket_call_t (socket_handle_t *socket_, recv_result_t &result_) noexcept :
         _socket (socket_ && socket_->reserve () ? socket_ : nullptr)

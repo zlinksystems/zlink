@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess.fixtureRecord;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -180,14 +182,14 @@ final class ZLinkActorTransferHandoffTest {
                     new ZLinkStreamHeader("DeferredSend", Map.of(), Optional.empty()),
                     payload,
                     null,
-                    journal);
+                    fixtureRecord(journal));
         }
 
         ZLinkActorHandoffPacket packet = handoff.take("actor").get(0);
-        assertArrayEquals(journal, packet.acceptedJournalRecord());
-        byte[] copy = packet.acceptedJournalRecord();
+        assertArrayEquals(journal, packet.acceptedJournalRecord().payload());
+        byte[] copy = packet.acceptedJournalRecord().payload();
         copy[0] = 0;
-        assertArrayEquals(journal, packet.acceptedJournalRecord());
+        assertArrayEquals(journal, packet.acceptedJournalRecord().payload());
         packet.close();
     }
 
@@ -358,7 +360,7 @@ final class ZLinkActorTransferHandoffTest {
                         91L,
                         5);
         try (Message payload = Message.from(new byte[] {1})) {
-            handoff.capture("actor", header, payload, route, new byte[] {1});
+            handoff.capture("actor", header, payload, route, fixtureRecord(new byte[] {1}));
         }
 
         ZLinkActorHandoffPacket packet = handoff.take("actor").get(0);
@@ -452,7 +454,7 @@ final class ZLinkActorTransferHandoffTest {
                     new ZLinkStreamHeader("Large", Map.of(), Optional.empty()),
                     payload,
                     null,
-                    new byte[] {1});
+                    fixtureRecord(new byte[] {1}));
         }
 
         assertEquals(1, handoff.pendingCount("actor"));
@@ -651,7 +653,7 @@ final class ZLinkActorTransferHandoffTest {
                     new ZLinkStreamHeader(packetName, metadata, Optional.empty()),
                     payload,
                     null,
-                    new byte[] {1});
+                    fixtureRecord(new byte[] {1}));
         }
     }
 

@@ -3,45 +3,28 @@
 package systems.zlink.runtime.nativeapi;
 
 import java.lang.foreign.Arena;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 public final class RuntimeResources {
     private RuntimeResources() {}
 
+    /** Concurrent callers share the native outcome, including its typed error. */
+    public static void awaitClose(CompletableFuture<?> outcome) {
+        try {
+            outcome.join();
+        } catch (CompletionException failure) {
+            if (failure.getCause() instanceof RuntimeException cause)
+                throw cause;
+            if (failure.getCause() instanceof Error error)
+                throw error;
+            throw failure;
+        }
+    }
+
     public static void closeArena(Arena arena) {
         if (arena != null && arena.scope().isAlive()) {
             arena.close();
-        }
-    }
-
-    public static ExecutorService daemonSingleThreadExecutor(
-        String threadName) {
-        return Executors.newSingleThreadExecutor(runnable -> {
-            Thread thread = new Thread(runnable, threadName);
-            thread.setDaemon(true);
-            return thread;
-        });
-    }
-
-    public static void shutdownExecutor(ExecutorService executor) {
-        if (executor != null) {
-            executor.shutdown();
-        }
-    }
-
-    public static void shutdownExecutor(ExecutorService executor,
-                                        long timeout,
-                                        TimeUnit unit) {
-        if (executor == null) {
-            return;
-        }
-        executor.shutdown();
-        try {
-            executor.awaitTermination(timeout, unit);
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
         }
     }
 }

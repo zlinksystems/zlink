@@ -1,294 +1,99 @@
 using System;
 using System.Collections.Generic;
-using System.Threading;
 using System.Threading.Tasks;
 using Systems.Zlink;
 using static PerfRunner;
 
 internal static class PerfMultiRoutedRelayServer
 {
-    internal static async Task<int> RunAsync(IRouterSocket server, PollManager pollManager, int pollTimeoutMs,
-        int drainTimeoutMs)
+    internal static int Run(IRouterSocket server, PollManager pollManager, int size)
     {
+        using var control = new RunnerControlState(size);
+        using var received = Received.Create();
         var sockets = new[] { (ISocket)server };
-        var eventMasks = new[]
-        {
-            SocketPollIn | PollEventFlags.PollCompletion
-        };
-        var replySender = new PendingReplySender();
-        Received receivedBuffer = Received.Create();
+        var masks = new PollEventFlags[1];
+        var pending = new List<Task>();
+        bool reservationFull = false;
+        long drainDeadline = 0;
 
-        // PERF_POLICY.md:138-143 - the handshake contract is the C one: the
-        // runner stops every multi server with a stdin STOP/QUIT line, and the
-        // C relay server shuts down gracefully from a stdin watcher
-        // (bindings/c/perf/multi/common/perf_multi_relay_server.hpp:667-677).
-        // Without this watcher the routed one-way (SENDSEND) server had no
-        // stop path and was killed by SIGTERM instead.
-        int stopRequested = 0;
-        Thread stdinThread = new(() =>
+        while (true)
         {
-            string? line;
-            while ((line = Console.In.ReadLine()) != null)
+            int waitMs = AuxiliaryPollMs;
+            if (control.StopRequested)
             {
-                if (line == "STOP" || line == "QUIT")
-                    break;
+                if (!reservationFull && pending.Count == 0)
+                    return 0;
+                if (drainDeadline == 0)
+                    drainDeadline = DeadlineTicksFromMilliseconds(ResolveMultiSendDrainTimeoutMs());
+                int remaining = PerfMultiAdmissionSignal.RemainingTimeoutMilliseconds(drainDeadline);
+                if (remaining <= 0)
+                    throw new TimeoutException("Relay admissions did not drain.");
+                waitMs = Math.Min(50, remaining);
             }
-            Volatile.Write(ref stopRequested, 1);
-        })
-        {
-            IsBackground = true,
-            Name = "multi routed relay server control"
-        };
-        stdinThread.Start();
 
-        bool stop = false;
-        bool success = true;
-        // The stdin watcher cannot wake a socket poll that waits forever, so
-        // the poll stays bounded and STOP is observed on the next turn. Same
-        // reason as the C relay server's auxiliary poll wait.
-        int failureObservationPollMs = pollTimeoutMs < 0
-            ? 200
-            : pollTimeoutMs;
-        try
-        {
-            while (!stop && success && Volatile.Read(ref stopRequested) == 0)
+            masks[0] = PollEventFlags.PollCompletion;
+            if (!reservationFull && drainDeadline == 0)
+                masks[0] |= SocketPollIn;
+            int count = PollSocketEvents(pollManager, sockets, masks, waitMs);
+            PollEventFlags ready = count > 0 ? ReadySocketMaskAt(pollManager, 0) : PollEventFlags.None;
+            bool released = false;
+            for (int i = pending.Count - 1; i >= 0; --i)
             {
-                if (replySender.Completion.IsCompleted)
-                {
-                    success = await replySender.Completion.ConfigureAwait(false);
-                    break;
-                }
-
-                int readyCount = PollSocketEvents(pollManager,
-                    sockets, eventMasks, failureObservationPollMs);
-                if (readyCount <= 0)
+                if (!pending[i].IsCompleted)
                     continue;
-
-                PollEventFlags readyMask = PollEventFlags.None;
-                for (int i = 0; i < readyCount; i++)
-                {
-                    if (ReadySocketIndexAt(pollManager, i) == 0)
-                        readyMask |= ReadySocketMaskAt(pollManager, i);
-                }
-                if ((readyMask & PollEventFlags.PollIn) == 0)
-                    continue;
-
-                while (success && TryRecvNoWait(server, receivedBuffer))
-                {
-                    IReadOnlyList<Message> parts = receivedBuffer.Parts;
-                    if (parts.Count == 1
-                        && IsStopTokenPayload(receivedBuffer.FirstPart()
-                            .AsReadOnlySpan()))
-                    {
-                        stop = true;
-                        break;
-                    }
-                    if (!PerfSocketIo.TryMeasurementPayload(parts, out _))
-                        continue;
-
-                    // Move the whole routed envelope into the application FIFO.
-                    // Its sender waits for the preceding admission before it
-                    // submits this reply, while receive continues with fresh
-                    // storage. This is the C relay's immutable pending snapshot.
-                    if (!replySender.Enqueue(receivedBuffer))
-                    {
-                        success = false;
-                        break;
-                    }
-                    receivedBuffer = Received.Create();
-                }
-            }
-
-            replySender.Complete();
-            if (success)
-            {
-                long drainDeadline = DeadlineTicksFromMilliseconds(
-                    Math.Max(1, drainTimeoutMs));
-                while (!replySender.Completion.IsCompleted)
-                {
-                    int remainingMs =
-                        PerfMultiAdmissionSignal.RemainingTimeoutMilliseconds(
-                            drainDeadline);
-                    if (remainingMs <= 0)
-                    {
-                        DebugFailure("async reply drain timed out", null);
-                        return 2;
-                    }
-                    _ = PollSocketEvents(pollManager, sockets,
-                        eventMasks, Math.Min(50, remainingMs));
-                }
-                success = await replySender.Completion.ConfigureAwait(false);
-            }
-            return success ? 0 : 2;
-        }
-        finally
-        {
-            replySender.Abort();
-            receivedBuffer.Dispose();
-        }
-    }
-
-    private sealed class PendingReplySender
-    {
-        private readonly TaskCompletionSource<bool> _completion = new(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly Queue<Received> _pending = new();
-        private readonly object _sync = new();
-        private bool _accepting = true;
-        private bool _pumping;
-
-        internal Task<bool> Completion => _completion.Task;
-
-        internal bool Enqueue(Received received)
-        {
-            bool startPump = false;
-            lock (_sync)
-            {
-                if (!_accepting)
-                    return false;
-                _pending.Enqueue(received);
-                if (!_pumping)
-                {
-                    _pumping = true;
-                    startPump = true;
-                }
-            }
-            if (startPump)
-                Pump();
-            return true;
-        }
-
-        internal void Complete()
-        {
-            bool finished;
-            lock (_sync)
-            {
-                _accepting = false;
-                finished = !_pumping && _pending.Count == 0;
-            }
-            if (finished)
-                _completion.TrySetResult(true);
-        }
-
-        internal void Abort()
-        {
-            if (!_completion.Task.IsCompleted)
-                FailAndDisposePending();
-        }
-
-        private void Pump()
-        {
-            while (true)
-            {
-                Received? received;
-                bool finished;
-                lock (_sync)
-                {
-                    if (_pending.Count == 0)
-                    {
-                        _pumping = false;
-                        finished = !_accepting;
-                        received = null;
-                    }
-                    else
-                    {
-                        finished = false;
-                        received = _pending.Dequeue();
-                    }
-                }
-
-                if (received == null)
-                {
-                    if (finished)
-                        _completion.TrySetResult(true);
-                    return;
-                }
-
-                Task reply;
                 try
                 {
-                    reply = received.Send().Messages(received.Parts).Async()
-                        .Admitted;
+                    pending[i].GetAwaiter().GetResult();
                 }
                 catch (ZlinkSubmitException ex) when (IsStaleRoute(ex))
                 {
-                    received.Dispose();
-                    continue;
+                    // The client disconnected before the echo was admitted.
                 }
-                catch (Exception ex)
-                {
-                    received.Dispose();
-                    DebugFailure("async reply send", ex);
-                    FailAndDisposePending();
-                    return;
-                }
-
-                if (reply.IsCompleted)
-                {
-                    bool succeeded = ObserveCompletedReply(reply);
-                    received.Dispose();
-                    if (succeeded)
-                        continue;
-                    FailAndDisposePending();
-                    return;
-                }
-
-                reply.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(
-                    () => ResumeAfterAdmission(reply, received));
-                return;
+                pending[i] = pending[^1];
+                pending.RemoveAt(pending.Count - 1);
+                released = true;
             }
-        }
 
-        private void ResumeAfterAdmission(Task reply, Received received)
-        {
-            bool succeeded = ObserveCompletedReply(reply);
-            received.Dispose();
-            if (!succeeded)
+            if (reservationFull && (released || (ready & PollEventFlags.PollCompletion) != 0))
+                reservationFull = !SubmitEcho(received, pending);
+            if ((ready & SocketPollIn) == 0)
+                continue;
+
+            while (!reservationFull && !control.StopRequested
+                   && server.Recv(received, RecvFlags.DontWait))
             {
-                FailAndDisposePending();
-                return;
+                if (received.RoutingId == null || received.ReplyToken != null || received.Parts.Count is < 1 or > 2)
+                    throw new InvalidOperationException("Invalid relay envelope.");
+                reservationFull = !SubmitEcho(received, pending);
             }
-            Pump();
-        }
-
-        private void FailAndDisposePending()
-        {
-            Received[] discarded;
-            lock (_sync)
-            {
-                _accepting = false;
-                _pumping = false;
-                discarded = _pending.ToArray();
-                _pending.Clear();
-            }
-            foreach (Received received in discarded)
-                received.Dispose();
-            _completion.TrySetResult(false);
         }
     }
 
-    private static bool ObserveCompletedReply(Task reply)
+    private static bool SubmitEcho(Received received, List<Task> pending)
     {
+        // Keep the received envelope intact until Core owns the attempt.
+        using Message first = received.FirstPart().Copy();
+        using Message? tail = received.Parts.Count == 2 ? received.Parts[1].Copy() : null;
         try
         {
-            reply.GetAwaiter().GetResult();
+            var send = received.Send().Message(first);
+            if (tail != null)
+                send.Message(tail);
+            SendSubmission submission = send.Async();
+            if (submission.Result == SubmitResult.Backpressured)
+                pending.Add(submission.Admitted);
             return true;
         }
         catch (ZlinkSubmitException ex) when (IsStaleRoute(ex))
         {
-            // The source disconnected after its request was received.
             return true;
         }
-        catch (Exception ex)
+        catch (ZlinkSubmitException ex) when (ex.Result == ZlinkSubmitException.ErrorCode.Backpressured
+            && IsWouldBlock(ex.NativeErrno))
         {
-            DebugFailure("async reply send", ex);
+            // No writable reservation was issued. Stop receiving until a completion releases one.
             return false;
         }
-    }
-
-    private static bool TryRecvNoWait(IRouterSocket socket, Received result)
-    {
-        return socket.Recv(result, RecvFlags.DontWait);
     }
 
     private static bool IsStaleRoute(ZlinkSubmitException error)
@@ -296,26 +101,4 @@ internal static class PerfMultiRoutedRelayServer
         return error.Result == ZlinkSubmitException.ErrorCode.NotConnected
             || error.Result == ZlinkSubmitException.ErrorCode.NotFound;
     }
-
-    // Read once per process: PERF_DEBUG is a launch-time knob and this guard is
-    // reached from the relay path, so a per-call lookup would mix harness
-    // instrumentation into the measurement.
-    private static readonly bool DebugEnabled =
-        Environment.GetEnvironmentVariable("PERF_DEBUG") != null;
-
-    private static void DebugFailure(string operation, Exception? error)
-    {
-        if (!DebugEnabled)
-            return;
-        if (error is ZlinkException zlinkError)
-            Console.Error.WriteLine($"MULTI_ROUTED_RELAY {operation} failed "
-                + $"errno={zlinkError.NativeErrno}: {error}");
-        else if (error != null)
-            Console.Error.WriteLine(
-                $"MULTI_ROUTED_RELAY {operation} failed: {error}");
-        else
-            Console.Error.WriteLine(
-                $"MULTI_ROUTED_RELAY {operation} failed");
-    }
-
 }

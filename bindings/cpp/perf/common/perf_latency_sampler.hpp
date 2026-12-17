@@ -14,6 +14,7 @@ struct latency_sampler_stats_t
 {
     latency_sampler_stats_t () : mean_ns (0.0), p50_ns (0.0), p95_ns (0.0), p99_ns (0.0) {}
 
+    unsigned long long sample_count = 0;
     double mean_ns;
     double p50_ns;
     double p95_ns;
@@ -64,6 +65,7 @@ class latency_sampler_t
     latency_sampler_stats_t snapshot ()
     {
         latency_sampler_stats_t out;
+        out.sample_count = _count;
         if (_count == 0)
             return out;
 

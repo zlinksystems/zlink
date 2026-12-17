@@ -76,14 +76,38 @@ def active_payload(perf_common):
 
 
 @pytest.mark.parametrize("part_count", [1, 2])
-def test_one_way_reads_only_valid_sized_headers(active_batch, active_payload, part_count):
-    header, short, tail = Part(active_payload), Part(b"s"), Part(b"")
+def test_one_way_reads_only_valid_sized_headers(
+    perf_common,
+    monkeypatch,
+    active_batch,
+    active_payload,
+    part_count,
+):
+    header = Part(active_payload)
+    short, long, tail = Part(b"s"), Part(active_payload + b"x"), Part(b"")
     suffix = (tail,) if part_count == 2 else ()
+    unpack_from = perf_common._HEADER_UNPACK_FROM
+    header_reads = []
 
-    assert active_batch(((short, *suffix), (header, *suffix)), part_count) == [
-        (0, []), (0, []), (1, [2]),
+    def read_header(data, offset):
+        header_reads.append((data, offset))
+        return unpack_from(data, offset)
+
+    monkeypatch.setattr(perf_common, "_HEADER_UNPACK_FROM", read_header)
+    assert active_batch(
+        ((short, *suffix), (long, *suffix), (header, *suffix)),
+        part_count,
+    ) == [
+        (0, []),
+        (0, []),
+        (0, []),
+        (1, [2]),
     ]
-    assert (short.reads, header.reads, tail.reads) == (0, 1, 0)
+    assert len(header_reads) == 1
+    data, offset = header_reads[0]
+    assert data is active_payload
+    assert offset == 0
+    assert (short.reads, long.reads, header.reads, tail.reads) == (0, 0, 0, 0)
 
 
 def test_one_way_counts_valid_headers_with_repeated_sequence(active_batch, active_payload):
@@ -156,10 +180,11 @@ def test_batch_finishes_past_deadline_without_counting_late_messages(perf_common
     perf_common.run_one_way("PAIR", args, submit, recv_into, SimpleNamespace(), options)
 
     block, drain = zlink.RecvFlags.NONE, zlink.RecvFlags.DONT_WAIT
+    # perf_single_one_way.hpp:26–43 rounds 11.9 ms down to a socket timeout of 11 ms.
     assert calls == [
         "send", "send", "send", "send", (block, -1), (drain, -1), (drain, -1), (drain, -1),
         "send", "send", "send", "send", (block, -1), (drain, -1), (block, -1),
-        (drain, -1), (block, 17), (drain, -1), (block, 12),
+        (drain, -1), (block, 17), (drain, -1), (block, 11),
     ]
     assert not submitted
     assert options.receive_timeout_ms == -1

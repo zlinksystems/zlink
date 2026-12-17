@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const test = require('node:test');
 const ts = require('typescript');
 const { traceShutdownStep } = require('../../packages/framework/dist/runtime/diagnostics');
+const { StoreProviderLifetime } = require('../../packages/framework/dist/runtime/locations/store-provider-lifetime');
 const { stopRuntimeParts } = require('../../packages/framework/dist/runtime/host/runtime-shutdown');
 
 for (const enabled of [false, true]) {
@@ -12,6 +13,7 @@ for (const enabled of [false, true]) {
     const events = [];
     const calls = [];
     const failure = new Error('store cleanup failure');
+    const store = { dispose: () => { calls.push('store'); throw failure; } };
     const listenerFailure = Promise.reject(failure);
     process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION = enabled ? '1' : '0';
     const stopObserving = observeDiagnosticSubmissions(record => events.push(debugArguments(record)));
@@ -24,8 +26,7 @@ for (const enabled of [false, true]) {
         },
         locationSnapshot: {},
         streamRuntime: { dispose: async () => calls.push('streams') },
-        ownedStores: new Map([[{ dispose: () => { calls.push('store'); throw failure; } },
-          { run: operation => operation() }]])
+        ownedStores: new Map([[store, new StoreProviderLifetime(store)]])
       }), error => error === failure);
       assert.deepEqual(calls, ['streams', 'state', 'store']);
       await assert.rejects(traceShutdownStep('session_barrier.test', () => { throw failure; }, 'play'), error => error === failure);

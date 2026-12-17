@@ -11,12 +11,14 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 
 /** Keeps the public opaque provider boundary separate from Framework-owned location records. */
@@ -33,13 +35,17 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
 
     public ZLinkProviderLocationRepository(
             ZLinkLocationStore provider, LongSupplier monotonicNanos, Duration fencingMargin) {
-        this(provider, new ZLinkOwnerLeaseWaitTracker(monotonicNanos, fencingMargin));
+        this(provider, monotonicNanos, fencingMargin, new ZLinkStoreLifetime(provider));
     }
 
-    private ZLinkProviderLocationRepository(
-            ZLinkLocationStore provider, ZLinkOwnerLeaseWaitTracker ownerLeaseWait) {
-        this.provider = new ProviderBoundary(Objects.requireNonNull(provider, "provider"));
-        this.ownerLeaseWait = Objects.requireNonNull(ownerLeaseWait, "ownerLeaseWait");
+    public ZLinkProviderLocationRepository(
+            ZLinkLocationStore provider,
+            LongSupplier monotonicNanos,
+            Duration fencingMargin,
+            ZLinkStoreLifetime lifetime) {
+        this.provider =
+                new ProviderBoundary(Objects.requireNonNull(provider, "provider"), lifetime);
+        this.ownerLeaseWait = new ZLinkOwnerLeaseWaitTracker(monotonicNanos, fencingMargin);
         this.owners = new ZLinkProviderOwnerLeaseRepository(this.provider);
         this.descriptors =
                 new ZLinkProviderDescriptorRepository(this.provider, this.ownerLeaseWait);
@@ -168,16 +174,27 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     @Override
     public CompletionStage<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> listMeshNodes(
             String meshName, ZLinkPageRequest page) {
+        return listMeshNodes(meshName, page, () -> false);
+    }
+
+    @Override
+    public CompletionStage<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> listMeshNodes(
+            String meshName, ZLinkPageRequest page, ZLinkStoreCancellation.Admission cancellation) {
         return observeStore(
                 LocationOperation.READ,
                 () ->
                         descriptors
-                                .listMeshNodes(meshName, page)
+                                .listMeshNodes(meshName, page, cancellation)
                                 .thenCompose(
                                         stored -> {
                                             var projected =
                                                     stored.items().stream()
-                                                            .map(authority::projectCapacity)
+                                                            .map(
+                                                                    descriptor ->
+                                                                            authority
+                                                                                    .projectCapacity(
+                                                                                            descriptor,
+                                                                                            cancellation))
                                                             .map(
                                                                     CompletionStage
                                                                             ::toCompletableFuture)
@@ -267,6 +284,21 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     }
 
     @Override
+    public CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
+            String ownerId,
+            Duration leaseTtl,
+            Function<Set<String>, CompletionStage<Void>> discard) {
+        return observeStore(
+                LocationOperation.COMPARE_EXCHANGE, () -> owners.claim(ownerId, leaseTtl, discard));
+    }
+
+    @Override
+    public CompletionStage<ZLinkOwnerLeaseReadResult> confirmOwnerLease(
+            String ownerId, Function<Set<String>, CompletionStage<Void>> discard) {
+        return observeStore(LocationOperation.READ, () -> owners.confirm(ownerId, discard));
+    }
+
+    @Override
     public CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(String ownerId) {
         return observeStore(LocationOperation.READ, () -> owners.read(ownerId));
     }
@@ -283,6 +315,23 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
             ZLinkLocationOwnerToken token, Duration leaseTtl) {
         return observeStore(LocationOperation.LEASE_RENEW, () -> owners.renew(token, leaseTtl));
+    }
+
+    @Override
+    public CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
+            ZLinkLocationOwnerToken token,
+            Duration leaseTtl,
+            Function<Set<String>, CompletionStage<Void>> discard) {
+        return observeStore(
+                LocationOperation.LEASE_RENEW, () -> owners.renew(token, leaseTtl, discard));
+    }
+
+    @Override
+    public CompletionStage<Boolean> cleanupIsolation(
+            String key, Duration minimumAge, ZLinkStoreCancellation cancellation) {
+        return observeStore(
+                LocationOperation.RELEASE,
+                () -> authority.cleanupIsolation(key, minimumAge, cancellation));
     }
 
     @Override
@@ -618,30 +667,37 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     }
 
     /** Checks SPI call admission and classifies provider failures before record decoding. */
-    private record ProviderBoundary(ZLinkLocationStore delegate) implements ZLinkLocationStore {
+    private record ProviderBoundary(ZLinkLocationStore delegate, ZLinkStoreLifetime lifetime)
+            implements ZLinkLocationStore {
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
                 ZLinkStoreKey key,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-            return submit(() -> delegate.read(key, cancellation), cancellation, false);
+            var target = delegate;
+            return submit(signal -> target.read(key, signal), cancellation, false);
         }
 
         @Override
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-            return submit(() -> delegate.write(request, cancellation), cancellation, true);
+            var target = delegate;
+            return submit(signal -> target.write(request, signal), cancellation, true);
         }
 
         @Override
         public CompletionStage<ZLinkStoreScanResult> scan(
                 ZLinkStoreScanRequest request,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-            return submit(() -> delegate.scan(request, cancellation), cancellation, false);
+            var target = delegate;
+            return submit(signal -> target.scan(request, signal), cancellation, false);
         }
 
-        private static <T> CompletionStage<T> submit(
-                java.util.function.Supplier<CompletionStage<T>> operation,
+        private <T> CompletionStage<T> submit(
+                java.util.function.Function<
+                                systems.zlink.framework.locationprovider.ZLinkStoreCancellation,
+                                CompletionStage<T>>
+                        operation,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
                 boolean write) {
             if ((write || cancellation instanceof ZLinkStoreCancellation.Admission)
@@ -650,8 +706,7 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
                         new CancellationException("Location Store operation cancelled"));
             }
             try {
-                return operation
-                        .get()
+                return lifetime.submit(cancellation, operation)
                         .handle(
                                 (value, error) -> {
                                     if (error != null) throw failure(error, cancellation);
@@ -670,6 +725,7 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
             if ((error instanceof ZLinkFrameworkException typed
                             && typed.kind() != ZLinkFrameworkErrorKind.UNAVAILABLE)
                     || error instanceof IllegalArgumentException
+                    || error instanceof ZLinkStoreLifetime.Handoff
                     || (cancellation != null && cancellation.isCancellationRequested())) {
                 return error instanceof RuntimeException runtime
                         ? runtime

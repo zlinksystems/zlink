@@ -75,8 +75,8 @@ export class ZLinkAutoConnectLoop {
     // A fresh descriptor scan uses the same RID ordering and connection owner as a periodic tick.
     await this.enqueueTick(async () => {
       const signal = this.withShutdownSignal(controller.signal);
-      if (this.controller === controller && signal?.aborted !== true)
-        await this.runReconcile(signal);
+      const canStartDiscovery = () => this.controller === controller && signal?.aborted !== true;
+      if (canStartDiscovery()) await this.runReconcile(canStartDiscovery, signal);
     });
   }
 
@@ -127,8 +127,9 @@ export class ZLinkAutoConnectLoop {
           : AbortSignal.any([signal, controller.signal])
     );
     await this.enqueueTick(async () => {
-      if (this.controller === controller && tickSignal?.aborted !== true)
-        await this.tickCore(tickSignal);
+      const canStartDiscovery = () =>
+        this.controller === controller && tickSignal?.aborted !== true;
+      if (canStartDiscovery()) await this.tickCore(canStartDiscovery, tickSignal);
     });
   }
 
@@ -148,11 +149,12 @@ export class ZLinkAutoConnectLoop {
     return completion;
   }
 
-  private async tickCore(signal?: AbortSignal): Promise<void> {
+  private async tickCore(canStartDiscovery: () => boolean, signal?: AbortSignal): Promise<void> {
     const lastTickFailed = this.lastTickFailed;
     if (this.changeStampStore?.getMeshNodeChangeStamp !== undefined && !lastTickFailed) {
       try {
         const stamp = await this.changeStampStore.getMeshNodeChangeStamp(this.meshName, signal);
+        if (!canStartDiscovery()) return;
         const liveOwners =
           this.leaseTracker === undefined
             ? 0
@@ -164,7 +166,7 @@ export class ZLinkAutoConnectLoop {
         ) {
           return;
         }
-        const tickFailed = await this.runReconcile(signal);
+        const tickFailed = await this.runReconcile(canStartDiscovery, signal);
         if (!tickFailed) {
           this.lastStamp = stamp;
           this.lastLiveOwnerSetVersion = liveOwners;
@@ -175,13 +177,17 @@ export class ZLinkAutoConnectLoop {
       }
     }
 
-    await this.runReconcile(signal);
+    if (!canStartDiscovery()) return;
+    await this.runReconcile(canStartDiscovery, signal);
     this.lastStamp = undefined;
     this.lastLiveOwnerSetVersion = undefined;
   }
 
-  private async runReconcile(signal?: AbortSignal): Promise<boolean> {
-    await this.reconciler.tick(signal);
+  private async runReconcile(
+    canStartDiscovery: () => boolean,
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    await this.reconciler.tick(signal, canStartDiscovery);
     this.lastTickFailed = this.reconciler.storeFailed;
     return this.lastTickFailed;
   }

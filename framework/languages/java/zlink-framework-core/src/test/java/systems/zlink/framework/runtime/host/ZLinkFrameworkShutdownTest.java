@@ -8,8 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
+
 import java.io.IOException;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -23,7 +24,9 @@ final class ZLinkFrameworkShutdownTest {
         for (boolean async : List.of(false, true)) {
             var shutdown =
                     new ZLinkFrameworkShutdown(
-                            Instant.now().plus(ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE));
+                            ZLinkDrainDeadline.after(
+                                            ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE)
+                                    ::expired);
             var failure =
                     new systems.zlink.contracts.errors.ZlinkCloseException(
                             systems.zlink.contracts.errors.CloseResult.BUSY, 16);
@@ -52,7 +55,7 @@ final class ZLinkFrameworkShutdownTest {
 
     @Test
     void expiredHostDeadlineClosesAsyncResourcesInOrderAndRejectsNewStoreWork() {
-        var shutdown = new ZLinkFrameworkShutdown(Instant.EPOCH);
+        var shutdown = new ZLinkFrameworkShutdown(() -> true);
         var resources = new ArrayList<String>();
         var stores = new ArrayList<String>();
         var providers = new ArrayList<CompletableFuture<Void>>();
@@ -99,7 +102,7 @@ final class ZLinkFrameworkShutdownTest {
 
     @Test
     void expiredHostDeadlineRejectsStoreSubmissionAndStillClosesResources() throws Exception {
-        var shutdown = new ZLinkFrameworkShutdown(Instant.EPOCH);
+        var shutdown = new ZLinkFrameworkShutdown(() -> true);
         var calls = new ArrayList<String>();
         var contextClosed = new CompletableFuture<Void>();
         shutdown.defer(
@@ -129,7 +132,8 @@ final class ZLinkFrameworkShutdownTest {
     void liveHostDeadlineSubmitsAndObservesTheStoreCompletion() {
         var shutdown =
                 new ZLinkFrameworkShutdown(
-                        Instant.now().plus(ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE));
+                        ZLinkDrainDeadline.after(ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE)
+                                ::expired);
         var calls = new ArrayList<String>();
         var provider = new CompletableFuture<Void>();
         shutdown.deferStage(
@@ -150,7 +154,8 @@ final class ZLinkFrameworkShutdownTest {
     void liveHostDeadlineObservesAsyncResourceCompletion() {
         var shutdown =
                 new ZLinkFrameworkShutdown(
-                        Instant.now().plus(ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE));
+                        ZLinkDrainDeadline.after(ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE)
+                                ::expired);
         var provider = new CompletableFuture<Void>();
         var calls = new ArrayList<String>();
         shutdown.deferCloseStage(
@@ -171,7 +176,8 @@ final class ZLinkFrameworkShutdownTest {
     void cleanupPreservesTheFirstOwningStageAndContinuesAfterFailure() {
         var shutdown =
                 new ZLinkFrameworkShutdown(
-                        Instant.now().plus(ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE));
+                        ZLinkDrainDeadline.after(ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE)
+                                ::expired);
         var calls = new ArrayList<String>();
         var contextFailure = new IllegalStateException("context failed");
         var streamFailure = new IOException("stream failed\nwith detail");
@@ -207,7 +213,7 @@ final class ZLinkFrameworkShutdownTest {
     @Test
     void expiredHostDeadlineFailsTheOwningStageWithoutCompletingTheProviderFuture()
             throws Exception {
-        var shutdown = new ZLinkFrameworkShutdown(Instant.EPOCH);
+        var shutdown = new ZLinkFrameworkShutdown(() -> true);
         var pending = new CompletableFuture<Void>();
         var calls = new ArrayList<String>();
         var contextClosed = new CompletableFuture<Void>();

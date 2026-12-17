@@ -1,10 +1,10 @@
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -154,6 +154,9 @@ public sealed partial class SpotCloseConformanceTests
                 .Order(),
             host.State.Order.Order()
         );
-        Assert.Equal("Missing", await host.AuthorityAsync(spotId));
+        var store = new ZLinkProviderLocationRepository(host.Store);
+        Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+            await store.ReadAuthorityAsync(ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId))
+        );
     }
 }

@@ -67,28 +67,6 @@ template <typename Slot> inline void echo_stop_phase_slot (Slot *slot)
     slot->auto_send_on_recv = false;
 }
 
-inline bool echo_emit_client_results (const char *pattern,
-                                      const std::string &lib_name,
-                                      const std::string &transport,
-                                      size_t msg_size,
-                                      int duration_seconds,
-                                      bool fatal,
-                                      unsigned long long active_received,
-                                      unsigned long long latency_count,
-                                      const bench_latency_stats_t &latency)
-{
-    if (!pattern || duration_seconds <= 0 || fatal || active_received == 0 || latency_count == 0) {
-        errno = EINVAL;
-        return false;
-    }
-
-    const double throughput =
-      static_cast<double> (active_received) / static_cast<double> (duration_seconds);
-    perf_multi_client::print_client_result_lines (pattern, lib_name, transport, msg_size,
-                                                  throughput, latency);
-    return true;
-}
-
 template <typename State, typename SeedFn, typename ServiceFn>
 inline bool echo_start_phase_requests (State *state,
                                        int timeout_ms,

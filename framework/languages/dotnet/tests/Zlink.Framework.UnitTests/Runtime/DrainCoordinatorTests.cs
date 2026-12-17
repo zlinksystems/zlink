@@ -8,6 +8,7 @@ using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
@@ -20,6 +21,36 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class DrainCoordinatorTests : RegistrationValidationSupport
 {
+    [Fact]
+    public async Task Expired_host_deadline_does_not_start_the_spot_closing_callback()
+    {
+        var clock = new ControllableTimeProvider();
+        var budget = TimeSpan.FromSeconds(5);
+        var wallDeadline = clock.GetUtcNow() + budget;
+        using var deadline = new ZLinkDeadlineDelay.Cancellation(budget, clock);
+        clock.AdjustUtc(-budget);
+        clock.AdvanceMonotonic(budget);
+        var called = false;
+
+        var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ZLinkSpotClosingInvocation
+                .InvokeAsync(
+                    (_, _) =>
+                    {
+                        called = true;
+                        return ValueTask.CompletedTask;
+                    },
+                    ZLinkSpotCloseReason.HostShutdown,
+                    wallDeadline,
+                    deadline.Token
+                )
+                .AsTask()
+        );
+
+        Assert.True(ZLinkSpotClosingInvocation.IsDeadlineExceeded(failure));
+        Assert.False(called);
+    }
+
     [Theory]
     [InlineData("ZLink host lifecycle changed. state=Draining", false)]
     [InlineData("ZLink host lifecycle changed. state=Drained", false)]
@@ -767,7 +798,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     }
 
     [Fact]
-    public void Shutdown_timer_rechecks_the_published_wall_clock_deadline()
+    public void Shutdown_timer_keeps_the_caller_deadline_when_utc_moves_back()
     {
         var clock = new ControllableTimeProvider();
         var probe = new DrainExecutionProbe();
@@ -787,16 +818,13 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
 
         Assert.True(clock.HasTimerDueIn(timeout));
         clock.Advance(beforeDeadline);
-        // Advance the timer independently of UTC, as after a backwards clock adjustment.
-        clock.AdvanceMonotonic(remaining);
-
+        clock.AdjustUtc(-timeout);
         Assert.False(executor.ShutdownCancellationToken.IsCancellationRequested);
-        Assert.True(clock.HasTimerDueIn(remaining));
-        Assert.Equal(0, stopSignals);
 
         clock.Advance(remaining);
 
-        Assert.Equal(absoluteDeadline, clock.GetUtcNow());
+        Assert.Equal(absoluteDeadline, executor.ShutdownDeadline);
+        Assert.True(clock.GetUtcNow() < absoluteDeadline);
         Assert.True(executor.ShutdownCancellationToken.IsCancellationRequested);
         Assert.Equal(1, stopSignals);
     }
@@ -1503,7 +1531,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         var probe = new DrainExecutionProbe();
         var operations = probe.Operations with
         {
-            StopRuntime = (_, token) =>
+            StopRuntime = (_, _, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 return ValueTask.CompletedTask;
@@ -1932,6 +1960,247 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         var failure = Assert.IsType<ZLinkDrainForceException>(Assert.Single(logger.Failures));
         Assert.Equal(ZLinkDrainForceReason.OwnerCleanupFailed, failure.Reason);
         Assert.Same(storeFailure, failure.InnerException);
+    }
+
+    [Fact]
+    public async Task Concurrent_Location_Resolution_Publishes_One_Repository()
+    {
+        using var barrier = new Barrier(2);
+        var registrations = Enumerable
+            .Range(0, 500)
+            .Select(_ => new ZLinkLocationRegistration
+            {
+                StoreInstance = new UnresponsiveCleanupProvider(),
+            })
+            .ToArray();
+        IZLinkLocationRepository?[] Resolve()
+        {
+            return registrations
+                .Select(registration =>
+                {
+                    Assert.True(barrier.SignalAndWait(TimeSpan.FromSeconds(5)));
+                    return registration.ResolveStore();
+                })
+                .ToArray();
+        }
+
+        var first = Task.Factory.StartNew(Resolve, TaskCreationOptions.LongRunning);
+        var second = Task.Factory.StartNew(Resolve, TaskCreationOptions.LongRunning);
+        var firstRepositories = await first.WaitAsync(TimeSpan.FromSeconds(5));
+        var secondRepositories = await second.WaitAsync(TimeSpan.FromSeconds(5));
+        for (var index = 0; index < registrations.Length; index++)
+        {
+            Assert.NotNull(firstRepositories[index]);
+            Assert.Same(firstRepositories[index], secondRepositories[index]);
+            await registrations[index].CloseStoresAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Closing_Stores_Waits_For_Concurrent_Repository_Creation()
+    {
+        var budget = TimeSpan.FromSeconds(5);
+        var creating = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var allowCreation = new ManualResetEventSlim();
+        var store = new UnresponsiveCleanupProvider();
+        var registration = new ZLinkLocationRegistration(() =>
+        {
+            creating.SetResult();
+            Assert.True(allowCreation.Wait(budget));
+            return TimeProvider.System;
+        })
+        {
+            StoreInstance = store,
+        };
+
+        var resolve = Task.Factory.StartNew(
+            registration.ResolveStore,
+            TaskCreationOptions.LongRunning
+        );
+        Task close;
+        Task completedWhileCreating;
+        try
+        {
+            await creating.Task.WaitAsync(budget);
+            close = Task
+                .Factory.StartNew(
+                    () =>
+                    {
+                        closing.SetResult();
+                        return registration.CloseStoresAsync().AsTask();
+                    },
+                    TaskCreationOptions.LongRunning
+                )
+                .Unwrap();
+            await closing.Task.WaitAsync(budget);
+            completedWhileCreating = await Task.WhenAny(
+                store.Disposed.Task,
+                Task.Delay(TimeSpan.FromMilliseconds(250))
+            );
+        }
+        finally
+        {
+            allowCreation.Set();
+        }
+
+        Assert.NotNull(await resolve.WaitAsync(budget));
+        await close.WaitAsync(budget);
+        Assert.NotSame(store.Disposed.Task, completedWhileCreating);
+        Assert.Equal(1, store.Disposals);
+    }
+
+    [Fact]
+    public async Task Independent_Service_Providers_Have_Independent_Shutdown_Deadlines()
+    {
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(_ => { });
+        await using var first = services.BuildServiceProvider();
+        await using var second = services.BuildServiceProvider();
+
+        var firstDeadline = first
+            .GetRequiredService<ZLinkFrameworkRegistration>()
+            .Locations.ShutdownDeadline;
+        var secondDeadline = second
+            .GetRequiredService<ZLinkFrameworkRegistration>()
+            .Locations.ShutdownDeadline;
+        firstDeadline.Cancel();
+        Assert.False(secondDeadline.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task Explicit_Store_Registration_Cannot_Transfer_Ownership_To_Two_Hosts()
+    {
+        var services = new ServiceCollection();
+        var store = new UnresponsiveCleanupProvider();
+        services.AddZLinkFramework(options => options.AddLocationStore(store));
+        await using var first = services.BuildServiceProvider();
+        await using var second = services.BuildServiceProvider();
+        var registration = first.GetRequiredService<ZLinkFrameworkRegistration>();
+        try
+        {
+            Assert.Throws<ZLinkConfigurationException>(() =>
+                second.GetRequiredService<ZLinkFrameworkRegistration>()
+            );
+        }
+        finally
+        {
+            await registration.Locations.CloseStoresAsync();
+        }
+        Assert.Equal(1, store.Disposals);
+    }
+
+    [Fact]
+    public async Task Host_Disposal_Closes_Registered_Provider_Once()
+    {
+        var provider = new UnresponsiveCleanupProvider();
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddZLinkFramework(options => options.AddLocationStore(provider));
+        using (var host = builder.Build())
+        {
+            await host.StartAsync();
+            var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+            var result = await runtime.ShutdownAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, result.Outcome);
+            Assert.Equal(1, provider.Disposals);
+        }
+        Assert.Equal(1, provider.Disposals);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Shutdown_Hands_Off_Unresponsive_Provider_And_Disposes_After_Late_Terminal(
+        bool disposeHostBeforeProviderCompletes
+    )
+    {
+        var provider = new UnresponsiveCleanupProvider();
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddZLinkFramework(options => options.AddLocationStore(provider));
+        using var host = builder.Build();
+        await host.StartAsync();
+        var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+        provider.HoldCleanup = true;
+        var shutdown = runtime.ShutdownAsync(TimeSpan.FromMilliseconds(500)).AsTask();
+        try
+        {
+            await provider.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            var result = await shutdown.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, result.Outcome);
+            Assert.Equal(ZLinkFrameworkTerminationReason.TeardownFailed, result.Reason);
+            Assert.Equal(result, await runtime.ShutdownAsync(TimeSpan.FromMilliseconds(500)));
+            if (disposeHostBeforeProviderCompletes)
+                host.Dispose();
+            Assert.Equal(0, provider.Disposals);
+            var calls = provider.Calls;
+            provider.Release.TrySetResult(
+                new ZLinkStoreScanResult.Page(new([], new("late"), DateTimeOffset.UtcNow))
+            );
+            await provider.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            if (!disposeHostBeforeProviderCompletes)
+                Assert.Equal(result, runtime.Status.TerminationResult);
+            Assert.Equal(calls, provider.Calls);
+            Assert.Equal(1, provider.Disposals);
+        }
+        finally
+        {
+            provider.Release.TrySetResult(
+                new ZLinkStoreScanResult.Page(new([], null, DateTimeOffset.UtcNow))
+            );
+            await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    private sealed class UnresponsiveCleanupProvider : IZLinkLocationStore, IDisposable
+    {
+        private readonly ZLinkInMemoryProviderLocationStore _inner = new();
+        internal bool HoldCleanup;
+        internal int Calls;
+        internal int Disposals;
+        internal TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Disposed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource<ZLinkStoreScanResult> Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken
+        )
+        {
+            Interlocked.Increment(ref Calls);
+            return _inner.ReadAsync(key, cancellationToken);
+        }
+
+        public ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken
+        )
+        {
+            Interlocked.Increment(ref Calls);
+            return _inner.WriteAsync(request, cancellationToken);
+        }
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken
+        )
+        {
+            Interlocked.Increment(ref Calls);
+            if (HoldCleanup && request.Prefix.StartsWith("authority", StringComparison.Ordinal))
+            {
+                Entered.TrySetResult();
+                return new(Release.Task);
+            }
+            return _inner.ScanAsync(request, cancellationToken);
+        }
+
+        public void Dispose()
+        {
+            Interlocked.Increment(ref Disposals);
+            Disposed.TrySetResult();
+        }
     }
 
     [Fact]
@@ -3011,7 +3280,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
                     return ValueTask.CompletedTask;
                 },
                 GetRemainderCounts: static () => new ZLinkDrainRemainderCounts(0, 0, 0, 0),
-                StopRuntime: (_, _) =>
+                StopRuntime: (_, _, _) =>
                 {
                     Events.Add("stop-runtime");
                     return ValueTask.CompletedTask;

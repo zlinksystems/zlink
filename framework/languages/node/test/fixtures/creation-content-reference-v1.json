@@ -1,0 +1,28 @@
+{
+  "source": "zlinksystems/zlink-wire c2bc6b0^ golden/store-record-v1.json creationContentReference",
+  "accepted": [
+    {
+      "name": "inline-v1-normal",
+      "reference": "inline-v1:emxpbmsgY3JlYXRlIHJvb206MSByZXF1ZXN0-___",
+      "payloadHex": "7a6c696e6b2063726561746520726f6f6d3a312072657175657374fbffff",
+      "requestSha256": "580760e788ca95937dc4c9b9c2228af28e0ac6237381e8cfe429d32b40310db0",
+      "requestEncodedSize": 30
+    }
+  ],
+  "rejected": [
+    {
+      "name": "checksum-bearing-form",
+      "reference": "inline-v1:a2ad96cf:emxpbmsgY3JlYXRlIHJvb206MSByZXF1ZXN0-___",
+      "requestSha256": "580760e788ca95937dc4c9b9c2228af28e0ac6237381e8cfe429d32b40310db0",
+      "requestEncodedSize": 30,
+      "reason": "The reference carries the removed CRC32C segment. Its requestSha256 and requestEncodedSize are the correct values for the encoded bytes, so form is the only ground for rejection."
+    },
+    {
+      "name": "sha256-mismatch",
+      "reference": "inline-v1:emxpbmsgY3JlYXRlIHJvb206MSByZXF1ZXN0-___",
+      "requestSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "requestEncodedSize": 30,
+      "reason": "The reference is well formed and decodes, but the decoded bytes do not have the record's SHA-256, so the factory must not run."
+    }
+  ]
+}

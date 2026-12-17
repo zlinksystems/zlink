@@ -6,7 +6,7 @@ const { RawServiceMeshRuntime } = require('../../packages/framework/dist/runtime
 const { ApplicationJobQueue, resolveApplicationJobQueueConfiguration } =
   require('../../packages/framework/dist/runtime/host/application-job-queue');
 const { SERVICE_WIRE_REQUIRED_CAPABILITY } =
-  require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+  require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 for (const [size, clockStep, expected] of [[1, 0, 64], [2 * 1024 * 1024, 0, 2], [1, 3, 1]]) {
   test(`raw ingress round bounds all peers: ${size} bytes, ${clockStep}ms per record`, async t => {

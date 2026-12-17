@@ -110,7 +110,7 @@ class TargetRemovalResultContractTest {
                         core.writable(pending, completionResult, terminalErrno);
                     else
                         core.attempts.add(new CompletionNativeFixture.Attempt(SubmitResult.NOT_CONNECTED, NativeErrno.EHOSTUNREACH, 0));
-                    assertEquals(1, owner.drain());
+                    assertEquals(1, CompletionNativeFixture.drain(owner));
                     Throwable failure = CompletionNativeFixture.failure(waiter);
                     assertSame(failure,
                         CompletionNativeFixture.failure(admitted),

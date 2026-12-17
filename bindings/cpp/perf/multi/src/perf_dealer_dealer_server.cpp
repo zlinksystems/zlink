@@ -126,21 +126,22 @@ bool perf_dealer_dealer_server (const std::string &lib_name,
                     if (rc != static_cast<int> (zlink::recv_result_t::no_data) && errno != EAGAIN
                         && errno != EWOULDBLOCK)
                         return false;
-                    const auto remaining = perf::multi::remaining_bounded_timeout (drain_deadline);
-                    (void) poller.wait (&event, 1,
-                                        std::min (remaining, std::chrono::milliseconds (10)));
+                    (void) poller.wait (&event, 1, std::chrono::milliseconds (-1));
                     continue;
                 }
 
                 const auto &parts = received.parts ();
-                if (parts.size () == 1
-                    && perf::multi::is_stop_token (parts.front ().data (), parts.front ().size ())) {
+                if (received.routing_id () || parts.empty ())
+                    return false;
+                if (perf::multi::is_stop_token (parts.front ().data (), parts.front ().size ())) {
+                    if (parts.size () != 1)
+                        return false;
                     if (++stop_count == settings.clients)
                         return true;
                     continue;
                 }
                 if (!perf::multi::measurement_parts_valid (parts))
-                    continue;
+                    return false;
                 const auto &payload = parts.front ();
                 perf_metric::header_t header;
                 if (payload.size () != payload_size
@@ -151,8 +152,9 @@ bool perf_dealer_dealer_server (const std::string &lib_name,
                       header, phase_, msg_size, now, sample_start, deadline, count_))
                     continue;
                 if (paced) {
-                    latency.add (
-                      perf_metric::elapsed_latency_ns (perf_metric::now_ns (), header.sent_ts_ns));
+                    const auto sample_at = perf_metric::now_ns ();
+                    if (header.sent_ts_ns > 0 && header.sent_ts_ns <= sample_at)
+                        latency.add (static_cast<double> (sample_at - header.sent_ts_ns));
                 } else if (!auto_hwm_detail_emitted) {
                     perf::multi::emit_auto_hwm_detail (server, "server", "server", transport,
                                                        msg_size, "dealer");
@@ -172,16 +174,11 @@ bool perf_dealer_dealer_server (const std::string &lib_name,
         if (!receive_phase (perf_metric::phase_latency,
                             settle_duration
                               + std::chrono::seconds (settings.latency_duration_seconds),
-                            paced_received)
-            || latency.count () == 0)
+                            paced_received))
             return false;
-        const perf::multi::bench_latency_stats_t latency_stats = latency.snapshot ();
-        const double throughput =
-          static_cast<double> (active_count) / static_cast<double> (std::max (1, active_seconds));
-        const double bandwidth = throughput * static_cast<double> (msg_size) / 1000000.0;
-        perf::multi::print_result (lib_name, "DEALER_DEALER", transport, msg_size, throughput,
-                                   bandwidth, latency_stats.mean_ns, latency_stats.p95_ns,
-                                   latency_stats.p99_ns);
+        perf::multi::print_client_result_lines (lib_name, "DEALER_DEALER", transport, msg_size,
+                                                active_count, active_seconds, 1.0,
+                                                latency.snapshot ());
         std::cout << "PHASE_COMPLETE," << msg_size << "," << paced_received << std::endl;
         return true;
     }

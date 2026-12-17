@@ -476,11 +476,10 @@ int actor_request_completion_keeps_dedup_state_owned_after_runtime_wrapper_unwin
     const auto actor =
       test_actor_ref ("actor-send-admission-node", "player", "reconnect-player", 1);
     const auto actor_key = std::string ("player:reconnect-player");
-    node->actor_instances.emplace (actor_key, std::make_shared<int> (7));
+    node->lane.run ([&] { node->set_actor_instance (actor_key, actor, std::make_shared<int> (7)); })
+      .get ();
     node->actor_spot_ids.emplace (actor_key, spot->spot_id);
     node->actor_generations.emplace (actor_key, 1);
-    record_actor_instance_index_unlocked (
-      *node, actor, node->actor_instances.at ("player:reconnect-player").get ());
 
     auto handler_terminal = std::make_shared<task_completion_source_t<void>> ();
     std::atomic_bool handler_started{false};

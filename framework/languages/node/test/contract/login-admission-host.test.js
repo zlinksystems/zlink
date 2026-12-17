@@ -1,7 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const deferred = require('./helpers/deferred.cjs');
-const { AsyncLocalStorage } = require('node:async_hooks');
 const { Module } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
 const connector = require('../../packages/stream-connector/dist');
@@ -19,7 +18,6 @@ function withTimeout(promise, timeoutMs, label) {
 test('login admission limits two registered listeners and bypasses real Actor and Store calls', {
   timeout: 10_000
 }, async (t) => {
-  const requests = new AsyncLocalStorage();
   const store = new framework.ZLinkInMemoryProviderLocationStore();
   const storeWork = [];
   for (const operation of ['read', 'write', 'scan']) {
@@ -28,8 +26,8 @@ test('login admission limits two registered listeners and bypasses real Actor an
       const argument = args[0];
       const keys = operation === 'read' ? [argument.value] : operation === 'write'
         ? argument.mutations.map(({ key }) => key.value) : [];
-      const actorId = keys.some((key) => key.endsWith(':rejected')) ? 'rejected'
-        : keys.some((key) => key.endsWith(':held')) ? 'held' : requests.getStore();
+      const actorId = ['held', 'rejected'].find(id =>
+        keys.some(key => key === `authority\0actor\0${id}`));
       if (actorId !== undefined) storeWork.push({ actorId, operation });
       return original(...args);
     });
@@ -67,13 +65,11 @@ test('login admission limits two registered listeners and bypasses real Actor an
           const { actorId } = payload.decode();
           handlerIds.push(actorId);
           if (actorId === 'rejected') unexpectedDispatch.resolve(actorId);
-          await requests.run(actorId, async () => {
-            await actors.getOrCreate(actorId, 'player').inMesh('login-admission').submit();
-            await actors.find(actorId);
-            entered.resolve();
-            await release.promise;
-            await context.client.reply({ actorId }).submit();
-          });
+          await actors.getOrCreate(actorId, 'player').inMesh('login-admission').submit();
+          await actors.find(actorId);
+          entered.resolve();
+          await release.promise;
+          await context.client.reply({ actorId }).submit();
         }
       };
     }

@@ -1602,6 +1602,75 @@ static PyObject *py_msg_size (PyObject *self, PyObject *arg)
     return PyLong_FromSize_t (size);
 }
 
+/* Each entry embeds its phase. Native and Python callers use the same word. */
+#ifdef _MSC_VER
+#include <intrin.h>
+typedef volatile __int64 phase_t;
+static uint64_t phase_load (phase_t *word)
+{
+    return _InterlockedCompareExchange64 (word, 0, 0);
+}
+static int phase_cas (phase_t *word, uint64_t old, uint64_t next)
+{
+    return (uint64_t) _InterlockedCompareExchange64 (word, next, old) == old;
+}
+#else
+#include <stdatomic.h>
+typedef _Atomic uint64_t phase_t;
+_Static_assert (ATOMIC_LLONG_LOCK_FREE == 2, "requires lock-free 64-bit atomics");
+static uint64_t phase_load (phase_t *word)
+{
+    return atomic_load (word);
+}
+static int phase_cas (phase_t *word, uint64_t old, uint64_t next)
+{
+    return atomic_compare_exchange_strong (word, &old, next);
+}
+#endif
+
+typedef struct
+{
+    PyObject_HEAD phase_t phase;
+} atomic_word_t;
+
+static PyObject *word_new (PyTypeObject *type, PyObject *args, PyObject *kwargs)
+{
+    atomic_word_t *word = (atomic_word_t *) type->tp_alloc (type, 0);
+#ifndef _MSC_VER
+    if (word)
+        atomic_init (&word->phase, 0);
+#endif
+    return (PyObject *) word;
+}
+
+static PyObject *word_load (atomic_word_t *word, PyObject *unused)
+{
+    return PyLong_FromUnsignedLongLong (phase_load (&word->phase));
+}
+
+static PyObject *word_cas (atomic_word_t *word, PyObject *const *args, Py_ssize_t n)
+{
+    if (n != 2) {
+        PyErr_SetString (PyExc_TypeError, "cas expects two integers");
+        return NULL;
+    }
+    uint64_t old = PyLong_AsUnsignedLongLong (args[0]);
+    uint64_t next = PyLong_AsUnsignedLongLong (args[1]);
+    if (PyErr_Occurred ())
+        return NULL;
+    return PyBool_FromLong (phase_cas (&word->phase, old, next));
+}
+
+static PyMethodDef word_methods[] = {
+  {"load", (PyCFunction) word_load, METH_NOARGS, NULL},
+  {"cas", (PyCFunction) (void (*) (void)) word_cas, METH_FASTCALL, NULL},
+  {NULL}};
+
+static PyTypeObject word_type = {
+  PyVarObject_HEAD_INIT (NULL, 0).tp_name = "zlink._native._zlink_native.AtomicWord",
+  .tp_basicsize = sizeof (atomic_word_t), .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+  .tp_methods = word_methods, .tp_new = word_new};
+
 #include "hotpath.h"
 
 static PyMethodDef zlink_native_methods[] = {
@@ -1691,7 +1760,9 @@ PyMODINIT_FUNC PyInit__zlink_native (void)
     module = PyModule_Create (&zlink_native_module);
     if (!module)
         return NULL;
-    if (init_hotpath_names () < 0) {
+    if (PyType_Ready (&word_type) < 0
+        || PyModule_AddObject (module, "AtomicWord", Py_NewRef (&word_type)) < 0
+        || init_hotpath_names () < 0) {
         Py_DECREF (module);
         return NULL;
     }

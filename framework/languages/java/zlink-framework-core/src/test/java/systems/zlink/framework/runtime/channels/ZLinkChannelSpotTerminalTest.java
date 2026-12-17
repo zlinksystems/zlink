@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.channels;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -95,10 +97,7 @@ final class ZLinkChannelSpotTerminalTest {
                         .receivedFailure(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 "wire application failure",
-                                (int)
-                                        systems.zlink.framework.runtime.protocol
-                                                .ServiceWireConstants
-                                                .FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED,
+                                FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
                                 java.util.Map.of()));
     }
 

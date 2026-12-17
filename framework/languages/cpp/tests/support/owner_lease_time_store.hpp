@@ -40,8 +40,7 @@ class owner_lease_time_store_t final : public location_store_t
             const std::lock_guard lock (_observation_mutex);
             const auto &flow = runtime::flow_context_t::current ();
             if (flow && !_observed_flow_id.empty () && flow->flow_id == _observed_flow_id) {
-                if (!_watched_authority_fragment.empty ()
-                    && key.value.find (_watched_authority_fragment) != std::string::npos)
+                if (key.value == _watched_authority)
                     ++_watched_authority_reads;
                 if (inject_owner_time && _watched_authority_reads == _authority_reads_before_owner)
                     _owner_read_in_expected_order = true;
@@ -76,13 +75,13 @@ class owner_lease_time_store_t final : public location_store_t
      * handler workers after it awaits the store, and the ambient flow follows
      * those continuations (flow-correlation MFLOW-EXT-014), so reads of other
      * flows and background reads are never counted. */
-    void observe_owner_read_order (std::string authority_fragment,
+    void observe_owner_read_order (std::string spot_id,
                                    unsigned authority_reads_before_owner,
                                    std::string flow_id)
     {
         const std::lock_guard lock (_observation_mutex);
         _observed_flow_id = std::move (flow_id);
-        _watched_authority_fragment = std::move (authority_fragment);
+        _watched_authority = std::string ("authority") + '\0' + "spot" + '\0' + spot_id;
         _authority_reads_before_owner = authority_reads_before_owner;
         _watched_authority_reads = 0;
         _owner_read_in_expected_order = false;
@@ -105,7 +104,7 @@ class owner_lease_time_store_t final : public location_store_t
     lease_view_t _lease_view;
     mutable std::mutex _observation_mutex;
     std::string _observed_flow_id;
-    std::string _watched_authority_fragment;
+    std::string _watched_authority;
     unsigned _authority_reads_before_owner = 0;
     unsigned _watched_authority_reads = 0;
     bool _owner_read_in_expected_order = false;

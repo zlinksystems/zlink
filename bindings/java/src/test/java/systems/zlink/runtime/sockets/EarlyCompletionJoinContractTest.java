@@ -70,7 +70,7 @@ class EarlyCompletionJoinContractTest {
         core.writable(core.submissions.getLast(), 0, 0);
         core.attempts.add(new CompletionNativeFixture.Attempt(
             SubmitResult.OK, 0, 0));
-        FutureTask<Integer> drain = new FutureTask<>(owner::drain);
+        FutureTask<Integer> drain = new FutureTask<>(() -> CompletionNativeFixture.drain(owner));
         Thread drainer = start(drain);
         try {
             awaitJoinWait(drainer);
@@ -96,7 +96,7 @@ class EarlyCompletionJoinContractTest {
         assertEquals(1, terminals.get(), "exactly one terminal");
         assertEquals(2, core.submissions.size(),
             "the joined WRITABLE resubmits the staged message once");
-        assertEquals(0, owner.drain(), "no record is left after the join");
+        assertEquals(0, CompletionNativeFixture.drain(owner), "no record is left after the join");
     }
 
     private static void earlyRequestReply(CompletionNativeFixture core,
@@ -112,7 +112,7 @@ class EarlyCompletionJoinContractTest {
         assertTrue(core.admissionEntered.await(TestSupport.DEFAULT_TIMEOUT_MS,
             TimeUnit.MILLISECONDS));
         core.requestResult(core.submissions.getLast(), RequestResult.OK);
-        FutureTask<Integer> drain = new FutureTask<>(owner::drain);
+        FutureTask<Integer> drain = new FutureTask<>(() -> CompletionNativeFixture.drain(owner));
         Thread drainer = start(drain);
         try {
             awaitJoinWait(drainer);
@@ -154,7 +154,7 @@ class EarlyCompletionJoinContractTest {
         FutureTask<SendSubmission> second = new FutureTask<>(() ->
             dealer.send().message(Message.from("second")).submit());
         Thread secondThread = start(second);
-        FutureTask<Integer> drain = new FutureTask<>(owner::drain);
+        FutureTask<Integer> drain = new FutureTask<>(() -> CompletionNativeFixture.drain(owner));
         Thread drainer = start(drain);
         try {
             assertEquals(SubmitResult.OK, second.get(

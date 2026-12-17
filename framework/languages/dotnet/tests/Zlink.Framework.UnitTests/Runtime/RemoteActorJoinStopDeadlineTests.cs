@@ -436,7 +436,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
                 sourceTimers.AdvanceStopDeadline(stopTimeout);
                 var stopped = await shutdown.WaitAsync(timeout);
                 Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, stopped.Outcome);
-                Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, stopped.Reason);
+                Assert.Equal(ZLinkFrameworkTerminationReason.TeardownFailed, stopped.Reason);
                 Assert.True(backlogAtCompletion.Task.IsCompletedSuccessfully);
             }
             else
@@ -606,6 +606,10 @@ public sealed class RemoteActorJoinStopDeadlineTests
         private readonly ControllableTimeProvider _timers = new();
 
         private long _utcOffsetTicks;
+
+        public override long GetTimestamp() => _timers.GetTimestamp();
+
+        public override long TimestampFrequency => _timers.TimestampFrequency;
 
         public override DateTimeOffset GetUtcNow() =>
             base.GetUtcNow().AddTicks(Volatile.Read(ref _utcOffsetTicks));

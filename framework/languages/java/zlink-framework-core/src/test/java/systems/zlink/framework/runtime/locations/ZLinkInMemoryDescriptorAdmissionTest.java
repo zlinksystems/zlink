@@ -40,7 +40,45 @@ final class ZLinkInMemoryDescriptorAdmissionTest {
                         4,
                         true);
         publish(store, descriptor, ZLinkLocationWriteIntent.NEW_CLAIM);
-        var valid = creation("sized-player", descriptor, owner, "player");
+        String key = ZLinkAuthorityKeyCodec.actor("sized-player");
+        var codec = new ZLinkActorAuthorityPayloadCodec();
+        byte[] creating =
+                codec.encode(
+                        ZLinkActorAuthorityPayloadCodec.State.CREATING,
+                        "player",
+                        "sized-player",
+                        descriptor.entrySpotId().orElseThrow(),
+                        1,
+                        systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        descriptor.meshName(),
+                        descriptor.rid(),
+                        descriptor.lifecycleGeneration());
+        byte[] readyPayload =
+                codec.encode(
+                        ZLinkActorAuthorityPayloadCodec.State.READY,
+                        "player",
+                        "sized-player",
+                        descriptor.entrySpotId().orElseThrow(),
+                        1,
+                        systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        descriptor.meshName(),
+                        descriptor.rid(),
+                        descriptor.lifecycleGeneration());
+        var valid =
+                new ZLinkObjectReservationRequest(
+                        ZLinkPlacementObjectKind.ACTOR,
+                        key,
+                        "player",
+                        new byte[32],
+                        descriptorKey(descriptor),
+                        descriptor.lifecycleGeneration(),
+                        owner,
+                        creating,
+                        ZLinkPlacementCapacityBundle.actor(1));
         byte[] oversized = new byte[800_000];
         var invalid =
                 new ZLinkObjectReservationRequest(
@@ -67,7 +105,7 @@ final class ZLinkInMemoryDescriptorAdmissionTest {
         assertEquals(actorCapacity(0, 1, 2), capacity(store, SOURCE_RID));
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
-                store.commit(reservation, new byte[] {2}, () -> false).toCompletableFuture().get());
+                store.commit(reservation, readyPayload, () -> false).toCompletableFuture().get());
 
         var ready =
                 assertInstanceOf(

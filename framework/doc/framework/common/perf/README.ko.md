@@ -194,7 +194,7 @@ Shell runner의 옵션 이름과 consumer는 다음과 같다. 미적용 옵션�
 | `--warmup-seconds` | 5, finite > 0 | 같은 owner의 warmup loop |
 | `--payload-size` | scenario 대표값; 1024 또는 4096 | `run_single.sh`와 payload factory가 소비 |
 | `--payload-sizes` | `1024,4096` | `run_perf.sh` matrix 확장; 단일값 옵션과 함께 받지 않음 |
-| `--connect-concurrency` | 256, 양의 int32 | §4 connect/setup의 동시 수. CS는 client process당 connector connect/setup, server-driven은 source role의 객체 준비와 준비된 대상별 probe echo(§16.1) |
+| `--connect-concurrency` | 256(Actor를 준비하는 server-driven 셀은 128), 양의 int32 | §4 connect/setup의 동시 수. CS는 client process당 connector connect/setup, server-driven은 source role의 객체 준비와 준비된 대상별 probe echo(§16.1). Actor 셀(§10.9·§10.10)의 기본값 128은 Actor Object Server 하나가 동시에 받는 activation 수의 기본 한도([MeshNode §5.1][mesh-node-capacity])다 — 넘게 제출하면 배치가 거절되어 측정 전에 준비가 실패한다 |
 | `--spot-count` | 16, 양의 int32 | Spot Object Server의 User Spot 준비와 stream→Spot mapping; §10.5 표준 matrix는 1/16 |
 | `--subscriber-count` | 8, 양의 int32 | PS 셀에서 공통 runner가 띄우는 독립 Subscriber process 수 |
 | `--worker-task-millis` | 5, 양의 int32 | Worker callback의 CPU 작업 시간 목표(§10.8) |
@@ -893,29 +893,53 @@ One-way admission만 재는 Channel send는 이 request baseline과 다른 결�
 
 ### 11.4 `stream-clientserver-comparison` 파일럿
 
-이 셀은 binding STREAM과 Framework ClientServer Channel의 처리량을 같은 조건으로 기록한다.
-현재 공통 runner에서 선택할 수 있는 언어는 C++, .NET, Java, Kotlin, Node.js다. §11.2의 Channel baseline과
-별도 결과를 만들며, 한 실행에서 언어 하나와 mode 하나를 선택한다.
+이 셀은 같은 언어에서 binding만 쓴 request·send 왕복과 Framework ClientServer Channel 왕복의
+처리량을 같은 조건으로 기록한다. 두 값의 차이가 Framework 계층(Channel 선택·admission, envelope,
+typed codec, handler dispatch, reply 반환)만 되도록 상대, Core socket, 부하 규칙, 측정 구간을 같게 둔다.
+현재 공통 runner에서 선택할 수 있는 언어는 C++, .NET, Java, Kotlin, Node.js다. §11.2의 Channel
+baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode 하나를 선택한다.
 
-| 항목 | 조건 |
-|---|---|
-| Framework role | Channel source × 1, Channel target × 1; 기존 Channel echo 구현을 사용한다 |
-| 구성 | Manual ClientServer, Store·object role 없음 |
-| 부하 | `--mode request` 또는 `--mode send`, payload 1024/4096 bytes, source logical streams |
-| 시간 | `scenarios.py`의 `STREAM_COMPARISON_WARMUP_SECONDS`와 `STREAM_COMPARISON_DURATION_SECONDS`를 각각 `--warmup-seconds`, `--duration-seconds`에 지정한다 |
-| request 완료 | public request부터 typed echo의 identity와 전체 payload 검증까지 |
-| send 완료 | public send의 admission 완료까지; target의 수신 완료를 뜻하지 않음 |
-| binding 입력 | 동일 언어·mode·payload·concurrency·시간·완료 경계의 STREAM 결과 JSON 한 개 |
+| 항목 | Binding 측정(B) | Framework 측정(F) |
+|---|---|---|
+| Process | binding source × 1, binding target × 1 | Channel source × 1, Channel target × 1; 기존 Channel echo 구현 |
+| 언어 | 두 process 모두 선택한 언어. 같은 binding 빌드를 쓴다 | 두 process 모두 선택한 언어. 같은 Framework 빌드를 쓴다 |
+| Core socket | source `DEALER` connect → target `ROUTER` bind, TCP | 같음. Manual ClientServer, Store·object role 없음 |
+| 부하 | `--mode request` 또는 `--mode send`, payload 1024/4096 bytes, logical streams | 같음 |
+| 시간 | `scenarios.py`의 `STREAM_COMPARISON_WARMUP_SECONDS`·`STREAM_COMPARISON_DURATION_SECONDS` | 같음 |
+| request 완료 | public request부터 typed echo의 identity와 전체 payload 검증까지 | 같음 |
+| send 완료 | public send의 admission 완료까지; target의 수신 완료를 뜻하지 않음 | 같음 |
 
-`--binding-result` 파일에는 `transport`=`STREAM`, `language`, `mode`, `payloadSize`,
+- **두 측정은 같은 Core socket 쌍을 쓴다.** ClientServer는 Client `DEALER`에서 Server `ROUTER`로
+  transport message를 보내므로([ClientServer][clientserver]) binding 측정도 같은 쌍을 써야 Core
+  wire·HWM·admission 비용이 같아진다. Core `STREAM`은 bind만 허용해 binding 두 process를 서로
+  연결할 수 없고, raw TCP 상대는 ZLink를 한쪽에만 두므로 binding 측정의 상대로 쓰지 않는다.
+- **Kotlin의 source와 target은 Kotlin 프로그램이고, 두 process가 같은 Java binding 빌드를 쓴다.**
+  Kotlin에는 별도 binding이 없고, Kotlin Framework도 Java Framework core와 Java binding 위에서
+  동작하기 때문이다(`zlink-framework-kotlin`의 `api(project(":zlink-framework-core"))`).
+- **Request는 logical stream마다 typed echo 검증이 끝난 뒤 같은 stream에 다음 request를 낸다.**
+  두 측정의 동시 미완료 request 수가 logical stream 수 이하로 같아야 하기 때문이다. 이 셀만
+  §4.3의 "reply를 기다리지 않는다"를 따르지 않는다.
+- **Send는 두 측정 모두 logical stream마다 그 stream의 이전 send admission 뒤에 다음 send를 시작한다
+  (§4.3).** 동시에 admission을 기다리는 send는 logical stream 수까지 존재한다. Source 전체를 한 loop로
+  돌며 send마다 admission을 기다리면 동시 수가 1이 되어, 한쪽만 그렇게 하면 제출 방식의 차이가 결과에
+  섞이기 때문이다.
+- **Target은 두 측정 모두 받은 operation마다 identity와 전체 payload를 검증하고 request에만 같은
+  identity·payload의 echo를 돌려준다.** Request·reply 표현은 §12·§15.2의 `PerfEchoRequest`·`PerfEchoReply`
+  JSON이며, binding target은 그 언어 Framework 기본 serializer와 같은 JSON 엔진으로 decode·encode한다.
+- **두 측정 모두 §4.1의 warmup drain → reset → measured window를 따르고, window 안에 terminal이 된
+  성공 수를 source owner의 실제 measured 초로 나눈다.** 시작 시점의 미완료와 분모 경계가 다르면
+  같은 초를 지정해도 처리량이 같은 구간을 재지 않기 때문이다.
+- **Target process의 CPU는 두 측정 모두 기록하되 포화를 이유로 셀을 무효로 하지 않는다.** Target도
+  측정 대상이기 때문이다.
+
+`--binding-result` 파일에는 `transport`=`DEALER-ROUTER`, `language`, `mode`, `payloadSize`,
 `concurrency`, `warmupSeconds`, `durationSeconds`, `completionBoundary`(`send-admission` 또는
 `typed-echo`), `unit`=`operations/s`, 양수 `operationsPerSecond`를 기록한다. `provenance`에는
-실행 `command`, 원본 `sourceFile`, `artifactSha256`를 기록한다. Runner는 조건이 다르거나 출처가
-없으면 측정을 시작하지 않는다. 셀의 `result.json`에는 양측 처리량, 단위, 입력 SHA-256, 95% 비율을
-`bindingComparison`으로 기록한다. Binding 원본의 완료 경계와 Framework 완료 경계가 같다는
-근거는 binding 측 측정 절차에서 확인해야 한다.
-
-파일럿 한계: C++ role은 빌드까지만 확인했고 실행 검증은 미완이다(ClientServer 진단이 peer target 준비에서 멈춤, 원인 조사 중).
+실행 `command`, source와 target 각각의 원본 `sourceFile`·`artifactSha256`, 두 process가 실제로
+불러온 Core·binding 파일의 SHA-256을 기록한다. Runner는 조건이 다르거나, 출처가 없거나, source와
+target의 binding SHA-256이 다르면 측정을 시작하지 않는다. Binding target이 검증한 전체 operation
+수가 source 제출 수와 다르면 그 binding 결과는 실패다. 셀의 `result.json`에는 양측 처리량, 단위,
+입력 SHA-256, 95% 비율을 `bindingComparison`으로 기록한다.
 
 ## 12. 메시지 계약
 
@@ -1894,6 +1918,7 @@ counter를 함께 보존한다. 내부 permit leak·source handoff 검증을 per
 [spot-address]: ../../../../../framework/doc/framework/common/spec/server/03-spot-actor/06-spot-address-messaging.ko.md
 [mesh]: ../../../../../framework/doc/framework/common/spec/server/03-spot-actor/03-mesh-node.ko.md
 [actor]: ../../../../../framework/doc/framework/common/spec/server/03-spot-actor/04-actor-model.ko.md
+[mesh-node-capacity]: ../../../../../framework/doc/framework/common/spec/server/03-spot-actor/03-mesh-node.ko.md#51-weight와-capacity
 [relocation]: ../../../../../framework/doc/framework/common/spec/server/05-location-relocation/05-host-relocation-flow.ko.md
 [fanout]: ../../../../../framework/doc/framework/common/e2e/config-3-pubsub.ko.md
 [sample-isolation]: ../../../../../framework/doc/framework/common/sample/README.ko.md

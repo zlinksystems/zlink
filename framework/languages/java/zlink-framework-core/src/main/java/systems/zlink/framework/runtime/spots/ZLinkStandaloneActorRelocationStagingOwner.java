@@ -3,7 +3,6 @@ package systems.zlink.framework.runtime.spots;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
@@ -11,9 +10,12 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
 import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.Envelope;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 
 import java.util.ArrayList;
@@ -71,7 +73,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
      * Restores the Actor as this MeshNode's relocation target. The Restore holds one activation
      * admission until the Actor is published (target commit) or discarded (MeshNode §5.1).
      */
-    CompletionStage<Staged> stage(Request request, byte[] root) {
+    CompletionStage<Staged> stage(Request request, Envelope root) {
         Objects.requireNonNull(request, "request");
         var decoded =
                 ZLinkCanonicalActorRelocationEnvelope.decode(
@@ -120,7 +122,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
     DurableBacklog closeDurableBacklog(
             Staged staged,
-            byte[] finalRoot,
+            Envelope finalRoot,
             ZLinkUserSpotAggregateStagingOwner.JournalReplayer replayer) {
         requireActive(staged);
         Objects.requireNonNull(replayer, "replayer");
@@ -187,7 +189,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
     boolean acceptIngress(
             Staged staged,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure) {
         return acceptIngress(staged, () -> acceptedJournalRecord, reply, failure, null);
@@ -195,7 +197,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
     boolean acceptIngress(
             Staged staged,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
             CompletableFuture<Boolean> confirmation) {
@@ -234,7 +236,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                 });
     }
 
-    CompletionStage<Void> stageRelayedRecord(Staged staged, byte[] frozenRecord) {
+    CompletionStage<Void> stageRelayedRecord(Staged staged, WireRecord frozenRecord) {
         requireActive(staged);
         IllegalStateException closed =
                 inStateLane(
@@ -323,7 +325,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
     private CompletionStage<CompletionStage<Void>> replayBacklog(
             Staged staged,
-            List<ZLinkSerialExecutionQueue.QueuedRecord> saved,
+            List<ZLinkQueuedWireRecord> saved,
             List<PendingIngress> relayed,
             List<PendingIngress> temporary,
             ZLinkUserSpotAggregateStagingOwner.JournalReplayer replayer,
@@ -331,23 +333,17 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
             int temporaryOffset,
             int pendingOffset,
             Runnable publish) {
-        List<ZLinkSerialExecutionQueue.QueuedRecord> records =
+        List<ZLinkQueuedWireRecord> records =
                 new ArrayList<>(saved.size() + relayed.size() + temporary.size());
         String lane = "actor:" + staged.request().actorId();
         for (var queued : saved) {
-            records.add(
-                    new ZLinkSerialExecutionQueue.QueuedRecord(
-                            records.size() + 1L, queued.payload()));
+            records.add(new ZLinkQueuedWireRecord(records.size() + 1L, queued.payload()));
         }
         for (PendingIngress ingress : relayed) {
-            records.add(
-                    new ZLinkSerialExecutionQueue.QueuedRecord(
-                            records.size() + 1L, ingress.record()));
+            records.add(new ZLinkQueuedWireRecord(records.size() + 1L, ingress.record()));
         }
         for (PendingIngress ingress : temporary) {
-            records.add(
-                    new ZLinkSerialExecutionQueue.QueuedRecord(
-                            records.size() + 1L, ingress.record()));
+            records.add(new ZLinkQueuedWireRecord(records.size() + 1L, ingress.record()));
         }
         List<CompletionStage<Void>> replayObserved = new ArrayList<>(records.size());
         return backend.admitBacklogPrefix(
@@ -362,7 +358,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                             if (index < saved.size() + relayed.size())
                                 return replayer.prepareReplay(
                                         lane,
-                                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                                        new ZLinkQueuedWireRecord(
                                                 1, relayed.get(index - saved.size()).record()),
                                         terminal,
                                         replayObserved::add);
@@ -501,7 +497,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                         });
     }
 
-    DirectJoinReplay closeDirectJoinIngress(Staged staged, byte[] finalRoot) {
+    DirectJoinReplay closeDirectJoinIngress(Staged staged, Envelope finalRoot) {
         requireActive(staged);
         var decoded =
                 ZLinkCanonicalActorRelocationEnvelope.decode(
@@ -653,7 +649,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
             var left = initial.journal().get(index);
             var right = decoded.journal().get(index);
             if (left.sequence() != right.sequence()
-                    || !Arrays.equals(left.payload(), right.payload())) {
+                    || !Objects.equals(left.payload(), right.payload())) {
                 throw new IllegalArgumentException(
                         "authority-selected Actor journal changed its prefix");
             }
@@ -890,7 +886,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
     static final class DurableBacklog {
         private final Staged staged;
-        private List<ZLinkSerialExecutionQueue.QueuedRecord> saved;
+        private List<ZLinkQueuedWireRecord> saved;
         private List<PendingIngress> relayed;
         private List<PendingIngress> temporary;
         private final ZLinkUserSpotAggregateStagingOwner.JournalReplayer replayer;
@@ -899,7 +895,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
         private DurableBacklog(
                 Staged staged,
-                List<ZLinkSerialExecutionQueue.QueuedRecord> saved,
+                List<ZLinkQueuedWireRecord> saved,
                 List<PendingIngress> relayed,
                 List<PendingIngress> temporary,
                 ZLinkUserSpotAggregateStagingOwner.JournalReplayer replayer) {
@@ -915,7 +911,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
     static final class DirectJoinReplay {
         private final Staged staged;
-        private List<ZLinkSerialExecutionQueue.QueuedRecord> saved;
+        private List<ZLinkQueuedWireRecord> saved;
         private List<PendingIngress> relayed;
         private List<PendingIngress> temporary;
         private AsyncDrainProbe debugProbe;
@@ -923,7 +919,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
         private DirectJoinReplay(
                 Staged staged,
-                List<ZLinkSerialExecutionQueue.QueuedRecord> saved,
+                List<ZLinkQueuedWireRecord> saved,
                 List<PendingIngress> relayed,
                 List<PendingIngress> temporary) {
             this.staged = staged;
@@ -938,7 +934,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
             return staged;
         }
 
-        private List<ZLinkSerialExecutionQueue.QueuedRecord> saved() {
+        private List<ZLinkQueuedWireRecord> saved() {
             return saved;
         }
 
@@ -952,9 +948,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
     }
 
     private static boolean registerObligations(
-            Staged staged,
-            List<ZLinkSerialExecutionQueue.QueuedRecord> saved,
-            AsyncDrainProbe probe) {
+            Staged staged, List<ZLinkQueuedWireRecord> saved, AsyncDrainProbe probe) {
         for (var record : saved) {
             probe.expect(
                     "journal:actor:" + staged.request().actorId() + ":" + record.sequence(),
@@ -964,17 +958,12 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
     }
 
     private record PendingIngress(
-            byte[] record,
+            WireRecord record,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
             CompletableFuture<Boolean> confirmation) {
         private PendingIngress {
-            record = Objects.requireNonNull(record, "record").clone();
-        }
-
-        @Override
-        public byte[] record() {
-            return record.clone();
+            Objects.requireNonNull(record, "record");
         }
     }
 
@@ -988,9 +977,9 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
         CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                 Object actor,
                 Request request,
-                List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+                List<ZLinkQueuedWireRecord> records,
                 java.util.function.BiFunction<
-                                ZLinkSerialExecutionQueue.QueuedRecord,
+                                ZLinkQueuedWireRecord,
                                 CompletableFuture<Void>,
                                 Supplier<CompletionStage<Void>>>
                         replay);
@@ -1076,9 +1065,9 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
         public CompletionStage<List<CompletableFuture<Void>>> admitBacklogPrefix(
                 Object actor,
                 Request request,
-                List<ZLinkSerialExecutionQueue.QueuedRecord> records,
+                List<ZLinkQueuedWireRecord> records,
                 java.util.function.BiFunction<
-                                ZLinkSerialExecutionQueue.QueuedRecord,
+                                ZLinkQueuedWireRecord,
                                 CompletableFuture<Void>,
                                 java.util.function.Supplier<CompletionStage<Void>>>
                         replay) {

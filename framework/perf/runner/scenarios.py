@@ -83,17 +83,27 @@ class Scenario:
 @dataclass(frozen=True)
 class Option:
     """A numeric or path option of §5 with the scenarios that consume it. Choice options live on Scenario."""
-    default: int | None
+    default: int | None | Callable[[Scenario], int]  # a callable gives a per-scenario default
     consumed_by: Callable[[Scenario], bool]
     kind: str = "int"  # int | path
     note: str = ""
+
+
+# §5: a source role that prepares Actors submits them all to the one Actor Object Server of the cell, which
+# accepts a new activation only while fewer than its pending activation limit are in progress (MeshNode §5.1,
+# Framework default 128). Preparing more at once fails placement instead of measuring.
+ACTOR_PREPARATION_CONCURRENCY = 128
+
+
+def connect_concurrency_default(scenario: Scenario) -> int:
+    return ACTOR_PREPARATION_CONCURRENCY if scenario.driver == "source" and scenario.uses(objects="actor") else 256
 
 
 OPTIONS = {
     "connections": Option(10000, lambda s: s.driver == "clients"),
     "logical_streams": Option(10000, lambda s: s.driver == "source"),
     "client_count": Option(1, lambda s: True),
-    "connect_concurrency": Option(256, lambda s: True),  # §5: CS connector setup, and a source role's object preparation and probes
+    "connect_concurrency": Option(connect_concurrency_default, lambda s: True),  # §5: CS connector setup, and a source role's object preparation and probes
     "spot_count": Option(16, lambda s: s.uses(objects="spot")),
     "subscriber_count": Option(8, lambda s: s.uses(count="subscribers")),
     "worker_task_millis": Option(5, lambda s: s.worker),
@@ -211,7 +221,9 @@ def selected(args) -> list[Scenario]:
 
 def values(scenario: Scenario, args) -> dict:
     """The numeric options this scenario consumes, defaults applied. Options it does not consume are absent."""
-    return {key: (getattr(args, key) if getattr(args, key) is not None else option.default)
+    def default(option: Option):
+        return option.default(scenario) if callable(option.default) else option.default
+    return {key: (getattr(args, key) if getattr(args, key) is not None else default(option))
             for key, option in OPTIONS.items() if option.consumed_by(scenario)}
 
 

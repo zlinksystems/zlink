@@ -35,12 +35,12 @@ task_t<std::optional<actor_ref_t>> store_actor_directory_t::find (std::string ac
     }
     const auto *snapshot = std::get_if<authority_snapshot_t> (&read.value ());
     const auto projection =
-      snapshot
-        ? runtime::decode_actor_authority_payload (snapshot->payload, snapshot->object_generation)
+      snapshot && snapshot->allocation.state == placement_allocation_state_t::active
+          && snapshot->allocation.object_kind == placement_object_kind_t::actor
+        ? runtime::decode_actor_authority_payload (snapshot->payload, snapshot->object_generation,
+                                                   actor_id)
         : std::nullopt;
-    if (!snapshot || snapshot->allocation.state != placement_allocation_state_t::active
-        || snapshot->allocation.object_kind != placement_object_kind_t::actor || !projection
-        || projection->actor.actor_id ().value () != actor_id) {
+    if (!projection) {
         co_return result_t<std::optional<actor_ref_t>>::success (std::nullopt);
     }
     co_return result_t<std::optional<actor_ref_t>>::success (projection->actor);

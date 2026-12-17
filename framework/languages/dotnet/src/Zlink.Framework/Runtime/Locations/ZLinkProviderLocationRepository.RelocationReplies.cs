@@ -57,18 +57,8 @@ internal sealed partial class ZLinkProviderLocationRepository
     )
     {
         var batch = new ZLinkStoreWriteRequest(conditions, mutations);
-        if (hasReplyRows)
-        {
-            var conditionKeys = conditions.SelectMany(ZLinkStoreBatchKeys.ForCondition).ToArray();
-            var mutationKeys = mutations.Select(ZLinkStoreBatchKeys.ForMutation).ToArray();
-            if (
-                conditionKeys.Union(mutationKeys).Count()
-                    > ZLinkLocationStoreLimits.MaximumUniqueKeys
-                || ZLinkStoreBatchKeys.EncodedBytes(batch, conditionKeys, mutationKeys)
-                    > ZLinkLocationStoreLimits.MaximumEncodedBatchBytes
-            )
-                throw new ZLinkRelocationReplyBatchLimitException();
-        }
+        if (hasReplyRows && !FitsProviderBatch(batch))
+            throw new ZLinkRelocationReplyBatchLimitException();
         return _provider.WriteAsync(batch, cancellationToken);
     }
 
@@ -133,46 +123,6 @@ internal sealed partial class ZLinkProviderLocationRepository
                 // A lost CAS response is resolved from the same row version and state.
             }
         }
-    }
-
-    public ValueTask<IReadOnlyList<ZLinkRelocationReplyRow>> ReadRelocationRepliesAsync(
-        Guid relocationId,
-        CancellationToken cancellationToken
-    ) => ScanRelocationRepliesAsync(relocationId, cancellationToken);
-
-    private async ValueTask<IReadOnlyList<ZLinkRelocationReplyRow>> ScanRelocationRepliesAsync(
-        Guid relocationId,
-        CancellationToken cancellationToken
-    )
-    {
-        var prefix = ZLinkRelocationReplyRow.Prefix(relocationId);
-        var rows = new List<ZLinkRelocationReplyRow>();
-        ZLinkStoreScanCursor? cursor = null;
-        do
-        {
-            var scan = await _provider
-                .ScanAsync(
-                    new ZLinkStoreScanRequest(
-                        prefix,
-                        cursor,
-                        ZLinkLocationStoreLimits.MaximumPageItems
-                    ),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            if (scan is ZLinkStoreScanResult.Expired)
-            {
-                rows.Clear();
-                cursor = null;
-                continue;
-            }
-            var page = ((ZLinkStoreScanResult.Page)scan).Value;
-            foreach (var item in page.Items)
-                rows.Add(ZLinkRelocationReplyRow.Decode(item.Key, item.Value.Bytes));
-            cursor = page.NextCursor;
-            if (cursor is null)
-                return rows;
-        } while (true);
     }
 }
 

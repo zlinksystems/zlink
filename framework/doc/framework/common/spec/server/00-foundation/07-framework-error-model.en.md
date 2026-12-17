@@ -37,7 +37,7 @@ convention. The value `0` is also a valid error value.
 | 7 | `ShuttingDown` | The runtime isn't accepting a new operation. |
 | 8 | `ProtocolError` | The wire, payload, or reply contract could not be processed. |
 | 9 | `InvalidOperation` | The operation can't run in the current object, session, or runtime state. |
-| 10 | `DataLost` | The published Relocation payload is missing or failed validation. |
+| 10 | `DataLost` | A record the Framework stored (a published Relocation payload or a Location Store authority record) is missing, unreadable, or failed validation. |
 | 11 | `InternalFailure` | A Framework failure that can't be expressed by the categories above. |
 
 Generation, owner fence, moving phase, worker-queue state, and a Relocation processing step
@@ -50,14 +50,14 @@ does not add a kind or a retry boolean.
 
 ### 2.1 Wire Failure Codes and `ErrorKind`
 
-Each failure code of a Framework failure a remote node sends (a non-`none` value of `framework-error-code` in the
-[service wire schema](https://github.com/zlinksystems/zlink-wire/blob/v0.1.0/schema/service-wire-v1.schema.json)) maps to one `ErrorKind`. Whether the code comes with a terminal
+Each failure code of a Framework failure a remote node sends (a `FrameworkErrorCode` value in the
+[service wire `.proto`](../02-channel-transport/07-service-wire-schema.en.md#1-normative-file-and-consumers); an absent failure code is an absent field) maps to one `ErrorKind`. Whether the code comes with a terminal
 result (`typedFrameworkFailure`) or alone, as in a relocation failure (command 53), the receiver classifies it
 with the table below, regardless of the command or path it arrived on. To send an `ErrorKind` on the
 wire, use the failure code in that kind's row that names the cause; if there is none, use the
 representative code. In a reply that carries a terminal result, `ShuttingDown` is sent as `terminated` and
 the representative of `InvalidOperation` as `invalidState`, both with no failure code, and the combination
-follows the schema's `terminal-failure-integrity`. `NotConfigured` has no wire form and is sent as `requestFailed`.
+follows the generated validator's `terminal-failure-integrity` rule. `NotConfigured` has no wire form and is sent as `requestFailed`.
 In a failure that carries only a code with no terminal result, such as a relocation failure (command 53),
 `ShuttingDown` is sent as `routeNotConnected` (to the receiver, an `Unavailable` node it can't use for this
 operation), and an `InvalidOperation` with no cause code is sent as `requestFailed`.

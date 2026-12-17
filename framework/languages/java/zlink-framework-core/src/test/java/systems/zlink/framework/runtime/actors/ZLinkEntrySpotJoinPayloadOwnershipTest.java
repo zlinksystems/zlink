@@ -62,7 +62,7 @@ final class ZLinkEntrySpotJoinPayloadOwnershipTest {
             new AtomicReference<>();
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(longs = {11L, Long.MIN_VALUE})
+    @org.junit.jupiter.params.provider.ValueSource(longs = {11L, Long.MAX_VALUE})
     void entrySpotJoinKeepsRequestUntilAsynchronousTargetResolutionSubmitsIt(long generation)
             throws Exception {
         PLAYER_CONTEXT.set(null);

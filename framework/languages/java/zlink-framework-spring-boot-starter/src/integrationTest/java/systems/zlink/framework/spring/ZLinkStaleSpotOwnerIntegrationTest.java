@@ -52,7 +52,7 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
             long actorGeneration;
             long spotGeneration;
             List<ZLinkStoreScanItem> retained;
-            try (var original = start(fixture)) {
+            try (var original = start(fixture.frameworkStore())) {
                 getActor(original);
                 getUserSpot(original);
                 join(original);
@@ -67,7 +67,7 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
             }
             ZLinkEndedOwnerStoreFixture.restore(fixture.store, retained);
             fixture.assertEnded(USER_SPOT_ID);
-            try (var restarted = start(fixture)) {
+            try (var restarted = start(fixture.frameworkStore())) {
                 if (spotFirst) {
                     // Location runtime §6.1: the Spot's only member also lost its owner, so the
                     // Spot is re-created and the member is released with it (Missing).
@@ -108,14 +108,14 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
         try (var fixture = new Fixture(backend)) {
             long generation;
             List<ZLinkStoreScanItem> retained;
-            try (var original = start(fixture)) {
+            try (var original = start(fixture.frameworkStore())) {
                 generation = instance(original);
                 fixture.steadyInstance.get(WAIT_SECONDS, TimeUnit.SECONDS);
                 retained = ZLinkEndedOwnerStoreFixture.snapshot(fixture.store);
             }
             ZLinkEndedOwnerStoreFixture.restore(fixture.store, retained);
             fixture.assertEnded(INSTANCE_ID);
-            try (var restarted = start(fixture)) {
+            try (var restarted = start(fixture.frameworkStore())) {
                 var key = ZLinkAuthorityKeyCodec.spot(INSTANCE_ID);
                 var before = fixture.authority(key);
                 assertEquals(
@@ -295,7 +295,7 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
         void run() throws Exception;
     }
 
-    private static final class Fixture implements AutoCloseable, ZLinkLocationStore {
+    private static final class Fixture implements AutoCloseable {
         final CompletableFuture<Void> steadyInstance = new CompletableFuture<>();
         final ZLinkLocationStore store;
         final ZLinkProviderLocationRepository repository;
@@ -313,17 +313,30 @@ final class ZLinkStaleSpotOwnerIntegrationTest {
             repository = new ZLinkProviderLocationRepository(store);
         }
 
-        public CompletionStage<ZLinkStoreReadResult> read(
-                ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
-            return store.read(key, cancellation);
+        ZLinkLocationStore frameworkStore() {
+            // The fixture owns the backing Store across both hosts and the snapshot restore.
+            return new ZLinkLocationStore() {
+                @Override
+                public CompletionStage<ZLinkStoreReadResult> read(
+                        ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+                    return store.read(key, cancellation);
+                }
+
+                @Override
+                public CompletionStage<ZLinkStoreScanResult> scan(
+                        ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
+                    return store.scan(request, cancellation);
+                }
+
+                @Override
+                public CompletionStage<ZLinkStoreWriteResult> write(
+                        ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+                    return observeWrite(request, cancellation);
+                }
+            };
         }
 
-        public CompletionStage<ZLinkStoreScanResult> scan(
-                ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
-            return store.scan(request, cancellation);
-        }
-
-        public CompletionStage<ZLinkStoreWriteResult> write(
+        private CompletionStage<ZLinkStoreWriteResult> observeWrite(
                 ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
             return store.write(request, cancellation)
                     .thenCompose(

@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocolTest.opaqueJournal;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
@@ -51,7 +53,7 @@ final class ZLinkSpotSerialExecutorAsyncTest {
                         });
         var held =
                 serials.executeAcceptedSpot(
-                        new byte[] {1},
+                        opaqueJournal(new byte[] {1}),
                         ignored -> {
                             events.add("held");
                             return CompletableFuture.completedFuture(null);
@@ -92,7 +94,7 @@ final class ZLinkSpotSerialExecutorAsyncTest {
         workers.take().run();
         var held =
                 serials.executeAcceptedSpot(
-                        new byte[] {1},
+                        opaqueJournal(new byte[] {1}),
                         ignored -> {
                             events.add("held");
                             return CompletableFuture.completedFuture(null);

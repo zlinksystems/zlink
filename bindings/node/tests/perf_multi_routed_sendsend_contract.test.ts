@@ -4,6 +4,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const readline = require('node:readline');
 const zlink = require('@zlink-systems/zlink');
 const {
   measurementParts,
@@ -11,8 +13,8 @@ const {
   waitForConnectionReady
 } = require('../perf/multi/perf_multi_runtime');
 const {
-  relayShutdownDrainMs,
   runRoutedSendSendRounds,
+  runRoutedSendSendServer,
   sendServerReply,
   trackPendingReplyTask,
 } = require('../perf/multi/perf_multi_routed_sendsend');
@@ -209,6 +211,9 @@ async function runRoutedSendSendContract({
 }
 
 test('routed scheduler advances available sockets while one admission remains pending', async () => {
+  // The C runner rotates after 64 accepted sends, or immediately on backpressure.
+  const burst = 64;
+  const activeSubmissions = 1 + 2 * burst + 1;
   const sockets = [{ id: 0 }, { id: 1 }, { id: 2 }];
   const payloads = sockets.map(() => Buffer.alloc(64));
   const records = payloads.map((payload) => measurementParts(payload));
@@ -216,22 +221,20 @@ test('routed scheduler advances available sockets while one admission remains pe
   const inFlight = sockets.map(() => 0);
   const maxInFlight = sockets.map(() => 0);
   let now = 0n;
-  let turns = 0;
-  let replyDrains = 0;
+  const replyDrains: number[][] = [];
   let releaseSlow;
   const slowAdmission = new Promise<void>((resolve) => { releaseSlow = resolve; });
   let slowOwnedPayload = null;
-  let beforeSlowRelease = null;
 
-  const result = await runRoutedSendSendRounds({
+  const result = await within<{ sent: bigint; accepted: number }>(runRoutedSendSendRounds({
     sockets,
     payloads,
     measurementRecords: records,
     routerClient: false,
     msgSize: 64,
     runId: 1,
-    activeStopNs: 4n,
-    sendDrainStopNs: 20n,
+    activeStopNs: BigInt(activeSubmissions),
+    sendDrainStopNs: BigInt(activeSubmissions) + 20n,
     nowNs: () => now,
     submit: (socket, _routerClient, record) => {
       const index = socket.id;
@@ -242,7 +245,7 @@ test('routed scheduler advances available sockets while one admission remains pe
       maxInFlight[index] = Math.max(maxInFlight[index], inFlight[index]);
       const backpressured = index === 0 && admissions[index] === 1;
       const admission = backpressured ? slowAdmission : Promise.resolve();
-      if (index === 0 && admissions[index] === 1) {
+      if (backpressured) {
         slowOwnedPayload = Buffer.from(payloads[index]);
       }
       now += 1n;
@@ -256,27 +259,22 @@ test('routed scheduler advances available sockets while one admission remains pe
           : admission,
       };
     },
-    drainReplies: async () => {
-      replyDrains += 1;
-      if (beforeSlowRelease === null) {
-        beforeSlowRelease = admissions.slice();
-        assert.deepEqual(payloads[0], slowOwnedPayload);
-        releaseSlow();
-      }
+    drainReplies: async (_waitMs, _submitDue, deadline) => {
+      replyDrains.push(admissions.slice());
+      assert.equal(inFlight[0], 1);
+      assert.deepEqual(payloads[0], slowOwnedPayload);
+      if (deadline != null) releaseSlow();
     },
-    yieldTurn: async () => {
-      turns += 1;
-      await nextTurn();
-    }
-  });
+    yieldTurn: nextTurn,
+  }));
 
-  assert.equal(beforeSlowRelease[0], 1);
-  assert.ok(beforeSlowRelease[1] + beforeSlowRelease[2] > 2,
-    'an available peer must advance while socket 0 waits for admission');
+  assert.deepEqual(replyDrains, [[1, burst, burst], [1, burst + 1, burst]],
+    'both available peers must advance while socket 0 waits for admission');
   assert.equal(admissions[0], 1);
   assert.deepEqual(maxInFlight, [1, 1, 1]);
-  assert.equal(result.sent, 4n);
-  assert.ok(replyDrains >= 1);
+  assert.equal(result.sent, BigInt(activeSubmissions));
+  assert.equal(result.accepted, activeSubmissions - 2); // Late admission and the deadline-edge send.
+  assert.deepEqual(inFlight, [0, 0, 0]);
 });
 
 test('routed scheduler stops new submits at deadline and drains owned admission', async () => {
@@ -455,20 +453,77 @@ test('routed relay submits replies concurrently without an application FIFO', as
   }
 });
 
-test('routed relay drain stays inside the server shutdown budget', () => {
-  const savedSendDrain = process.env.PERF_MULTI_SEND_DRAIN_TIMEOUT_MS;
-  const savedShutdown = process.env.PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS;
-  try {
-    process.env.PERF_MULTI_SEND_DRAIN_TIMEOUT_MS = '5000';
-    process.env.PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS = '5000';
-    assert.equal(relayShutdownDrainMs(), 3000);
-    process.env.PERF_MULTI_SEND_DRAIN_TIMEOUT_MS = '1000';
-    assert.equal(relayShutdownDrainMs(), 1000);
-  } finally {
-    if (savedSendDrain === undefined) delete process.env.PERF_MULTI_SEND_DRAIN_TIMEOUT_MS;
-    else process.env.PERF_MULTI_SEND_DRAIN_TIMEOUT_MS = savedSendDrain;
-    if (savedShutdown === undefined) delete process.env.PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS;
-    else process.env.PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS = savedShutdown;
+test('routed relay drain stays inside the server shutdown budget', async (t: import('node:test').TestContext) => {
+  const shutdownMs = 5000;
+  const ms = 1_000_000n;
+  const saved = process.env.PERF_MULTI_SEND_DRAIN_TIMEOUT_MS;
+  t.after(() => {
+    if (saved === undefined) delete process.env.PERF_MULTI_SEND_DRAIN_TIMEOUT_MS;
+    else process.env.PERF_MULTI_SEND_DRAIN_TIMEOUT_MS = saved;
+  });
+  let now = 0n;
+  let drainDeadline: bigint;
+  let draining = false;
+  const input = Object.assign(new EventEmitter(), { close() {} });
+  const admission = new Promise<void>(() => {});
+  const submit = t.mock.fn(() => ({
+    result: zlink.SubmitResult.Backpressured, admitted: admission,
+  }));
+  const reply = { message: () => reply, submit };
+  const router = {
+    bind() {},
+    close() {},
+    recv: (received: import('../src').Received) => {
+      if (submit.mock.callCount() === 0) {
+        received.parts = [zlink.Message.allocate(64)];
+        if (process.env.PERF_PART_COUNT !== '1') received.parts.push(zlink.Message.allocate(0));
+        received.routingId = zlink.RoutingId.from(Buffer.from('client'));
+        t.mock.method(received, 'send', () => reply);
+        return true;
+      }
+      input.emit('line', 'STOP');
+      return false;
+    },
+  };
+  const modify = t.mock.fn(() => { draining = true; });
+  t.mock.method(readline, 'createInterface', () => input);
+  t.mock.method(process.hrtime, 'bigint', () => now);
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(zlink, 'createContext', () => ({ options: {}, recalculateAutoHwm() {}, close() {} }));
+  t.mock.method(zlink, 'createRouterSocket', () => router);
+  t.mock.method(zlink, 'createPollEvents', () => ({
+    sourceKind: () => 0, slot: () => 0, fd: () => 0,
+    revents: () => zlink.PollEventFlag.PollIn, close() {},
+  }));
+  t.mock.method(zlink, 'createPoller', () => ({
+    add() {},
+    modify,
+    close() {},
+    wait(_events: unknown, timeoutMs: number) {
+      if (!draining) return 1;
+      const waitNs = BigInt(timeoutMs) * ms;
+      assert.ok(waitNs > 0n && now + waitNs <= drainDeadline);
+      now += waitNs;
+      return 0;
+    },
+  }));
+  for (const drainMs of [shutdownMs, 1000]) {
+    process.env.PERF_MULTI_SEND_DRAIN_TIMEOUT_MS = String(drainMs);
+    // Start off zero to check that the deadline is relative to STOP.
+    now = 37n * ms;
+    drainDeadline = now + BigInt(drainMs) * ms;
+    draining = false;
+    submit.mock.resetCalls();
+    modify.mock.resetCalls();
+    await assert.rejects(within(runRoutedSendSendServer({
+      options: { transport: 'tcp', endpoint: 'tcp://127.0.0.1:1', msgSize: 64 },
+      pattern: 'DEALER_ROUTER_SENDSEND',
+      family: 'DEALER_ROUTER',
+    })), new RegExp(`relay shutdown drain expired after ${drainMs}ms, pending=1`));
+    assert.equal(submit.mock.callCount(), 1);
+    assert.deepEqual(modify.mock.calls.map((call) => call.arguments),
+      [[router, [zlink.PollEventFlag.PollCompletion]]]);
+    assert.equal(now, drainDeadline);
   }
 });
 

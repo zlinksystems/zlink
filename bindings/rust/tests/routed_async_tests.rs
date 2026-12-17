@@ -590,14 +590,56 @@ fn request_and_send_wait_tokens_share_the_completion_lane() {
             .submit(),
     );
     let mut send = send_stage(dealer.send().message(large_filler(b's')).submit());
-    assert!(test_support::poll_once(&mut request).is_pending());
-    assert!(test_support::poll_once(&mut send).is_pending());
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context as TaskContext, Wake, Waker};
+
+    #[derive(Default)]
+    struct Wakes(AtomicUsize);
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let request_wakes = Arc::new(Wakes::default());
+    let send_wakes = Arc::new(Wakes::default());
+    let request_waker = Waker::from(request_wakes.clone());
+    let send_waker = Waker::from(send_wakes.clone());
+    assert!(
+        request
+            .as_mut()
+            .poll(&mut TaskContext::from_waker(&request_waker))
+            .is_pending()
+    );
+    assert!(
+        send.as_mut()
+            .poll(&mut TaskContext::from_waker(&send_waker))
+            .is_pending()
+    );
 
     for marker in *b"12" {
         assert!(router.recv(&mut received, RecvFlags::NONE).unwrap());
         assert_eq!(received.parts()[0].as_bytes()[0], marker);
     }
-    assert_eq!(poller.wait(&mut events, 5_000).unwrap(), 1);
+    // Core Polling §3 charges each token against available credit. The
+    // NO_DATA recheck can publish the second token for the next wait.
+    let deadline = std::time::Instant::now() + SOCKET_TIMEOUT;
+    let mut wakes = 0;
+    while wakes < 2 {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        assert_eq!(
+            poller
+                .wait(&mut events, remaining.as_millis() as i64)
+                .unwrap(),
+            1
+        );
+        assert_eq!(events[0].slot, 53);
+        assert_ne!(events[0].revents & POLLCOMPLETION, 0);
+        assert_eq!(request_wakes.0.load(Ordering::Relaxed), 1);
+        let total = 1 + send_wakes.0.load(Ordering::Relaxed);
+        assert!(total > wakes && total <= 2);
+        wakes = total;
+    }
     assert!(test_support::poll_once(&mut request).is_pending());
     assert_eq!(test_support::poll_once(&mut send), Poll::Ready(Ok(())));
 

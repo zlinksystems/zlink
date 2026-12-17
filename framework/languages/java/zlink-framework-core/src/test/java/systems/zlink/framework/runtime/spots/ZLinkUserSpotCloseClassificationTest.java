@@ -6,6 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
@@ -44,13 +48,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Spec 06-spot-address-messaging §7.1 and §9: the command 48 target alone classifies a rejected
- * Close. A different ObjectGeneration is SpotGenerationStale (33, InvalidOperation); a changed
- * owner fence or a User Spot that is not Ready is SpotMoving (34, Unavailable). The manager Close
- * on the owner node reaches the same target handler through the local command 48 path.
+ * Close. A different ObjectGeneration is SpotGenerationStale (InvalidOperation); a changed owner
+ * fence or a User Spot that is not Ready is SpotMoving (Unavailable). The manager Close on the
+ * owner node reaches the same target handler through the local command 48 path.
  */
 final class ZLinkUserSpotCloseClassificationTest {
-    private static final int SPOT_GENERATION_STALE = 33;
-    private static final int SPOT_MOVING = 34;
+    private static final int SPOT_GENERATION_STALE =
+            FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
+    private static final int SPOT_MOVING = FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 
     @Test
     void otherObjectGenerationIsGenerationStale() throws Exception {
@@ -116,7 +121,9 @@ final class ZLinkUserSpotCloseClassificationTest {
             assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, framework.kind());
             assertEquals(
                     true,
-                    framework.getMessage().contains("failureCode=" + SPOT_MOVING),
+                    framework
+                            .getMessage()
+                            .contains("failureCode=" + FRAMEWORK_ERROR_CODE_SPOT_MOVING.name()),
                     framework.getMessage());
             assertEquals("READY", harness.state());
         }

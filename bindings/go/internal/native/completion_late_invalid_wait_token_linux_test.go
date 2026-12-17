@@ -63,7 +63,7 @@ func testLateInvalidWaitToken(t *testing.T, kind completionOperationKind, writab
 
 	drained := make(chan error, 1)
 	go func() {
-		progress, err := owner.drain(true)
+		progress, err := owner.drain()
 		if err == nil && progress.processed != 2 {
 			t.Errorf("drained %d records, want 2", progress.processed)
 		}
@@ -71,10 +71,9 @@ func testLateInvalidWaitToken(t *testing.T, kind completionOperationKind, writab
 	}()
 	var bufferedStale bool
 	waitUntilEarlyJoin(t, func() bool {
-		owner.mu.Lock()
-		defer owner.mu.Unlock()
-		_, bufferedStale = owner.inflightSends[stale]
-		for key, record := range owner.inflightSends {
+
+		_, bufferedStale = owner.unpublished()[stale]
+		for key, record := range owner.unpublished() {
 			if key != stale && record != nil {
 				return true
 			}

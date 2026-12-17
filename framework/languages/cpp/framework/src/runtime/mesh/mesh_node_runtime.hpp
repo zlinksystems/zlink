@@ -41,7 +41,7 @@ class zlink_builder_t;
 namespace zlink::framework::detail
 {
 framework_error_kind_t classify_remote_actor_join_target_failure (
-  const std::optional<runtime::protocol::framework_error_code> &failure_code) noexcept;
+  const std::optional<runtime::protocol::pb::FrameworkErrorCode> &failure_code) noexcept;
 
 class delay_owner_t;
 
@@ -169,7 +169,8 @@ class mesh_node_runtime_t
                                          host::user_spot_closer_t closer = {});
     void configure_spot_route_fence_resolver (
       host::spot_route_fence_resolver_t resolver,
-      std::chrono::milliseconds owner_lease_fencing_margin = std::chrono::seconds (5),
+      std::chrono::milliseconds owner_lease_fencing_margin =
+        zlink::framework::detail::default_owner_lease_fencing_margin (),
       std::chrono::milliseconds session_relocation_seal_timeout =
         zlink::framework::detail::default_session_relocation_seal_timeout);
     void configure_actor_route_resolver (
@@ -227,14 +228,14 @@ class mesh_node_runtime_t
     task_t<bool> activate_instance_spot_remote (
       const zlink::routing_id_t &target_node,
       zlink::framework::runtime::protocol::instance_spot_activation_header_t request,
-      std::optional<std::vector<std::uint8_t>> metadata,
+      std::optional<std::map<std::string, std::string>> metadata,
       zlink::framework::runtime::protocol::application_payload_t application_payload,
       std::chrono::milliseconds timeout,
       host::instance_spot_activation_completion_t completion);
     task_t<bool> send_instance_spot_activation_remote (
       const zlink::routing_id_t &target_node,
       zlink::framework::runtime::protocol::instance_spot_activation_header_t request,
-      std::optional<std::vector<std::uint8_t>> metadata,
+      std::optional<std::map<std::string, std::string>> metadata,
       zlink::framework::runtime::protocol::application_payload_t application_payload);
     void configure_peer_reconcile (std::function<void (const std::vector<std::uint8_t> &)> request);
     void connect_peer (const zlink::routing_id_t &expected_routing_id,
@@ -362,6 +363,7 @@ class mesh_node_runtime_t
       mesh_node_descriptor_t target,
       zlink::message_t request,
       std::chrono::milliseconds timeout,
+      bool completion_requested,
       std::optional<zlink::routing_id_t> bound_session_node_rid = {},
       std::optional<zlink::routing_id_t> bound_session_rid = {});
     task_t<result_t<void>>

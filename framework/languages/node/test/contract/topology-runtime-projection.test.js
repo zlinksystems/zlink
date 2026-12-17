@@ -1186,8 +1186,8 @@ test('Host Draining publishes weights only for locally registered server channel
 
 test('Shutdown deadline includes final owned resource cleanup', async (t) => {
   const deadlineMs = 50;
-  let nowMs = Date.now();
-  t.mock.method(Date, 'now', () => nowMs);
+  let nowMs = 0;
+  t.mock.method(performance, 'now', () => nowMs);
   const { host } = createTopologyHost({
     registration: internal.createFrameworkRegistration()
   });

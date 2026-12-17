@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/host/app_internal.hpp"
+#include "runtime/configuration/service_scope.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
@@ -484,15 +485,23 @@ try {
         _state->teardown_complete = true;
     }
     _state->termination_teardown_changed.notify_all ();
+    std::exception_ptr store_release_failure;
     if (_state->termination_operation.worker.joinable ()) {
         _state->termination_operation.worker.join ();
 #if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
         runtime::probe_http_startup (runtime::http_startup_event_t::shutdown_worker_joined);
 #endif
     } else {
-        _state->complete_termination ({termination_outcome_t::stopped, termination_reason_t::none});
+        store_release_failure = _state->release_termination_stores ();
+        _state->complete_termination (
+          store_release_failure
+            ? termination_result_t{termination_outcome_t::force_stopped,
+                                   termination_reason_t::teardown_failed}
+            : termination_result_t{termination_outcome_t::stopped, termination_reason_t::none});
     }
     _state->monitoring->runtime_failures->release_runtime_diagnostic_reporter ();
+    if (store_release_failure)
+        std::rethrow_exception (store_release_failure);
     if (startup_failure)
         std::rethrow_exception (startup_failure);
     if (startup_publication.await_ready ())

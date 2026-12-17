@@ -25,6 +25,31 @@ import java.util.concurrent.TimeUnit;
 // The harness contract of the perf README §4, §13, §15: what the .NET HarnessContractTests check,
 // for the Java harness.
 class HarnessContractTest {
+    @Test
+    void comparisonSendSubmitsEveryStreamWhileAdmissionsArePending() throws Exception {
+        var config = config("java", 0, null, 1, 1, "stream-clientserver-comparison", "send");
+        var issued = new java.util.concurrent.CountDownLatch(2);
+        var admission = new CompletableFuture<Void>();
+        var done = new CompletableFuture<Void>();
+        var streams = java.util.concurrent.ConcurrentHashMap.<Integer>newKeySet();
+        CompletionLoop.runRequests(
+                done,
+                2,
+                stream -> {
+                    if (!streams.add(stream)) return java.util.Optional.empty();
+                    issued.countDown();
+                    return java.util.Optional.of(
+                            new CompletionLoop.Iteration<>(admission, (value, error) -> {}));
+                },
+                config.useComparisonSlots());
+        try {
+            assertTrue(issued.await(2, java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            admission.complete(null);
+        }
+        done.get(2, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
     private static RoleConfig config(double seconds) {
         return config("java", 0, 1, 1, seconds);
     }
@@ -35,7 +60,8 @@ class HarnessContractTest {
             Integer connections,
             int clientCount,
             double seconds) {
-        return config(language, roleInstance, connections, clientCount, seconds, "session-echo-only");
+        return config(
+                language, roleInstance, connections, clientCount, seconds, "session-echo-only");
     }
 
     private static RoleConfig config(
@@ -45,6 +71,18 @@ class HarnessContractTest {
             int clientCount,
             double seconds,
             String scenario) {
+        return config(
+                language, roleInstance, connections, clientCount, seconds, scenario, "request");
+    }
+
+    private static RoleConfig config(
+            String language,
+            int roleInstance,
+            Integer connections,
+            int clientCount,
+            double seconds,
+            String scenario,
+            String mode) {
         return new RoleConfig(
                 "test",
                 "session-echo-only/1024/test",
@@ -53,7 +91,7 @@ class HarnessContractTest {
                 "client",
                 roleInstance,
                 scenario,
-                "request",
+                mode,
                 "ordinary",
                 null,
                 null,
@@ -455,8 +493,7 @@ class HarnessContractTest {
     @ParameterizedTest
     @ValueSource(strings = {"stream-clientserver-comparison", "channel-echo-only"})
     void aLateTerminalLeavesTheSealedResultUnchanged(String scenario) throws Exception {
-        Measurement measurement = new Measurement(
-                config("java", 0, 1, 1, .05, scenario), true);
+        Measurement measurement = new Measurement(config("java", 0, 1, 1, .05, scenario), true);
         measurement.start(trigger(measurement, "warmup", "0"), null);
         measurement.phaseTask().get(5, TimeUnit.SECONDS);
         assertTrue(measurement.reset(reset(measurement, "1"), null).ok());

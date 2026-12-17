@@ -1,58 +1,60 @@
 package perfcommon
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
 	zlink "zlink.systems/zlink"
 )
 
-type ReadyConfig struct {
-	Monitor   *zlink.SocketMonitor
-	MinEvents int
-	Timeout   time.Duration
-	Name      string
-	Start     func() error
-	Ready     <-chan struct{}
-}
-
-func WaitUntilReady(cfg ReadyConfig) error {
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = SingleReadyTimeout()
+// WaitReady observes one absolute deadline, including all requested
+// events. Single routed sockets progress alongside their own monitors.
+func WaitReady(monitor *zlink.SocketMonitor, activity zlink.SocketTarget, count int, deadline time.Time) error {
+	poller, err := zlink.NewPoller()
+	if err != nil {
+		return err
 	}
-	name := cfg.Name
-	if name == "" {
-		name = "perf endpoint"
+	defer poller.Close()
+	if err := poller.AddMonitor(monitor, zlink.PollIn, 0); err != nil {
+		return err
 	}
-
-	if cfg.Monitor != nil {
-		return waitMonitorReady(cfg.Monitor, maxReadyEvents(cfg.MinEvents), timeout, name)
-	}
-	if cfg.Start != nil {
-		if err := cfg.Start(); err != nil {
+	if activity != nil {
+		if err := poller.AddSocket(activity, zlink.PollIn, 1); err != nil {
 			return err
 		}
 	}
-	if cfg.Ready == nil {
-		return fmt.Errorf("%s ready wait is not configured", name)
+	var events [1]zlink.PollEvent
+	for time.Until(deadline) > 0 {
+		event, err := WaitPollerOne(poller, events[:], max(time.Millisecond, time.Until(deadline)))
+		if err != nil {
+			if IsTransient(err) {
+				continue
+			}
+			return err
+		}
+		if event == nil || event.Slot != 0 {
+			continue
+		}
+		info, err := monitor.Recv(zlink.RecvFlagsDontWait)
+		if err != nil && !isNoData(err) {
+			return err
+		}
+		if info == nil {
+			continue
+		}
+		if !info.IsConnectionReady() {
+			return fmt.Errorf("connection failed: monitor event %v, value %d", info.Event, info.Value)
+		}
+		count--
+		if count == 0 {
+			return nil
+		}
 	}
-	return waitProbeReady(cfg.Ready, timeout, name)
+	return fmt.Errorf("connection did not become ready")
 }
 
-func WaitConnectedWithTimeout(timeout time.Duration, monitors ...*zlink.SocketMonitor) {
-	for _, monitor := range monitors {
-		Must(WaitUntilReady(ReadyConfig{
-			Monitor:   monitor,
-			MinEvents: 1,
-			Timeout:   timeout,
-		}))
-	}
-}
-
-func maxReadyEvents(minEvents int) int {
-	if minEvents > 0 {
-		return minEvents
-	}
-	return 1
+func isNoData(err error) bool {
+	var recvErr *zlink.RecvError
+	return errors.As(err, &recvErr) && recvErr.Result == zlink.RecvNoData
 }

@@ -9,7 +9,7 @@ const {
   ZLinkLocationWriteStatus
 } = require('../../packages/framework/dist/internal');
 const { ZLinkRedisLocationStore } = require('../../packages/framework-locations-redis/dist');
-const { aggregateDescriptor } = require('./helpers/location-aggregate-fixture');
+const { aggregateDescriptor, actorAuthorityPayload } = require('./helpers/location-aggregate-fixture');
 const { connectTestRedis, testRedisUrl } = require('./helpers/test-redis');
 const {
   distinctActorCreations: fixture
@@ -88,7 +88,7 @@ function actorRequest(target, index) {
     },
     target,
     capacity: { actors: 1, spots: 0 },
-    creatingPayload: Buffer.from(globalId)
+    creatingPayload: actorAuthorityPayload(globalId, target, 'creating', fixture.actorType)
   };
 }
 
@@ -172,7 +172,7 @@ for (const backend of ['memory', 'redis']) {
           ...transition(request, reserved),
           completion: {
             kind: 'created',
-            readyPayload: Buffer.from('ready'),
+            readyPayload: actorAuthorityPayload(request.key.globalId, target, 'ready', fixture.actorType),
             terminal: {
               operation: {
                 sourceNodeRid: target.nodeRid,
@@ -270,7 +270,7 @@ for (const backend of ['memory', 'redis']) {
     assert.equal(next.creating.authorityOwnerGeneration, 18n);
     const ready = await repository.commit({
       ...transition(request, next),
-      readyPayload: Buffer.from('ready')
+      readyPayload: actorAuthorityPayload(request.key.globalId, target, 'ready', fixture.actorType)
     });
     assert.equal(ready.kind, 'committed');
     assert.equal(
@@ -307,7 +307,7 @@ for (const backend of ['memory', 'redis']) {
         ...transition(request, recreated),
         completion: {
           kind: 'created',
-          readyPayload: Buffer.from('ready'),
+          readyPayload: actorAuthorityPayload(request.key.globalId, target, 'ready', fixture.actorType),
           terminal: {
             operation,
             terminalEnvelope: Buffer.from('terminal'),
@@ -353,7 +353,7 @@ test('a lower descriptor limit takes effect on new reservations and leaves exist
   for (const [index, reservation] of reservations.entries()) {
     const completion = await repository.commit({
       ...transition(requests[index], reservation),
-      readyPayload: Buffer.from('ready')
+      readyPayload: actorAuthorityPayload(requests[index].key.globalId, target, 'ready', fixture.actorType)
     });
     assert.equal(completion.kind, 'committed');
   }

@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
+import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -17,7 +18,7 @@ import java.util.function.Consumer;
 import java.util.zip.CRC32C;
 
 /** Test-only fault injection at the opaque Store boundary; Redis owns all data. */
-public final class CrossLanguageOutageStore implements ZLinkLocationStore {
+public final class CrossLanguageOutageStore implements ZLinkLocationStore, AutoCloseable {
     private Consumer<String> events = ignored -> {};
     private volatile long cutoffNanos;
     private volatile String timingFailure;
@@ -67,7 +68,7 @@ public final class CrossLanguageOutageStore implements ZLinkLocationStore {
             throw new IllegalStateException("Preserve confirmations missing");
     }
 
-    private final ZLinkLocationStore redis;
+    private final ZLinkRedisLocationStore redis;
     private final ZLinkStoreKey descriptorKey;
     private final ZLinkStoreKey actorKey;
     private volatile long lastLeaseWriteStartedNanos;
@@ -82,10 +83,15 @@ public final class CrossLanguageOutageStore implements ZLinkLocationStore {
     private final CompletableFuture<Void> casRelease = new CompletableFuture<>();
 
     public CrossLanguageOutageStore(
-            ZLinkLocationStore redis, String meshName, String nodeRid, String actorId) {
+            ZLinkRedisLocationStore redis, String meshName, String nodeRid, String actorId) {
         this.redis = redis;
         descriptorKey = key("mesh-node", meshName, RoutingId.from(nodeRid).toHex());
         actorKey = key("authority", "actor", actorId);
+    }
+
+    @Override
+    public void close() {
+        redis.close();
     }
 
     public CompletionStage<Authority> readAuthority() {

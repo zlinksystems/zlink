@@ -566,12 +566,13 @@ export class ZLinkChannelRuntimeLifecycle {
         router,
         dispatcher,
         spotRouteBridge,
-        (received, socket) =>
+        (received, socket, applicationHeader) =>
           this.options.sockets.tryHandleClientServerControl(
             channelName,
             received,
             socket,
-            serverPeers
+            serverPeers,
+            applicationHeader
           ),
         this.options.adapter.createReadablePoller(router),
         this.options.applicationJobQueue,

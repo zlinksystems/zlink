@@ -164,9 +164,9 @@ def test_context_preserves_handle_after_failed_termination():
 
 def test_poller_preserves_handle_after_failed_destroy():
     native = _NativeCloseStub("zlink_poller_destroy", [zlink.CloseResult.BUSY, 0])
-    owner = object.__new__(poller_runtime.NativePoller)
-    owner._handle = 123
+    native.zlink_poller_new = lambda: 123
     with patch.object(poller_runtime, "lib", return_value=native):
+        owner = poller_runtime.NativePoller()
         with pytest.raises(zlink.CloseError):
             owner.close()
         assert owner._handle == 123

@@ -12,6 +12,7 @@ const {
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const {
   aggregateDescriptor,
+  actorAuthorityPayload,
   userSpotReserveRequest
 } = require('./helpers/location-aggregate-fixture');
 
@@ -52,7 +53,7 @@ for (const [backend, createStore] of [
               requestBytes: Buffer.alloc(1, 0)
             },
             target,
-            creatingPayload: Buffer.from(globalId),
+            creatingPayload: actorAuthorityPayload(globalId, target, 'creating', 'worker'),
             capacity: { actors: 1, spots: 0 }
           }
         : userSpotReserveRequest(globalId, target);

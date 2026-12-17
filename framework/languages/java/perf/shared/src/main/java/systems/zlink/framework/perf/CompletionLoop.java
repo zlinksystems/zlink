@@ -1,5 +1,7 @@
 package systems.zlink.framework.perf;
 
+import systems.zlink.framework.channels.ZLinkRequestStage;
+
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -11,7 +13,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
-import systems.zlink.framework.channels.ZLinkRequestStage;
 
 /**
  * Runs sequential asynchronous operations; a stage that is already complete continues the loop
@@ -25,8 +26,12 @@ public final class CompletionLoop {
             CompletionStage<T> stage,
             CompletionStage<?> admitted,
             BiConsumer<? super T, ? super Throwable> completed) {
-        public Iteration(CompletionStage<T> stage, BiConsumer<? super T, ? super Throwable> completed) {
-            this(stage, stage instanceof ZLinkRequestStage<?> request ? request.admitted() : stage, completed);
+        public Iteration(
+                CompletionStage<T> stage, BiConsumer<? super T, ? super Throwable> completed) {
+            this(
+                    stage,
+                    stage instanceof ZLinkRequestStage<?> request ? request.admitted() : stage,
+                    completed);
         }
 
         public Iteration {
@@ -56,14 +61,14 @@ public final class CompletionLoop {
             CompletableFuture<Void> done,
             int streams,
             IntFunction<Optional<Iteration<T>>> next,
-            boolean waitForCompletion) {
+            boolean perStream) {
         Objects.requireNonNull(done);
         Objects.requireNonNull(next);
         if (streams <= 0) {
             throw new IllegalArgumentException(
                     "A request loop must have at least one logical stream.");
         }
-        if (waitForCompletion) {
+        if (perStream) {
             runSlots(done, streams, next);
             return;
         }
@@ -119,10 +124,10 @@ public final class CompletionLoop {
     }
 
     /**
-     * One issuing thread submits each free slot and waits for its admission, like the binding
-     * runner; a slot becomes free again only after its typed echo completes (§11.4). Submissions
-     * may block on the Framework state lane, so they never run on the common pool that the reply
-     * path needs (10,000 blocked slots exhausted it on ws1, z56java).
+     * One issuing thread submits each free slot. A slot becomes free after its request echo
+     * validation or send admission (§11.4). Submissions may block on the Framework state lane, so
+     * they never run on the common pool that the reply path needs (10,000 blocked slots exhausted
+     * it on ws1, z56java).
      */
     private static <T> void runSlots(
             CompletableFuture<Void> done, int streams, IntFunction<Optional<Iteration<T>>> next) {
@@ -153,7 +158,8 @@ public final class CompletionLoop {
                                             .whenComplete(
                                                     (value, error) -> {
                                                         try {
-                                                            current.completed().accept(value, error);
+                                                            current.completed()
+                                                                    .accept(value, error);
                                                         } catch (Throwable failure) {
                                                             done.completeExceptionally(failure);
                                                         } finally {
@@ -161,10 +167,6 @@ public final class CompletionLoop {
                                                             settle.run();
                                                         }
                                                     });
-                                    current.admitted()
-                                            .handle((ignored, error) -> null)
-                                            .toCompletableFuture()
-                                            .join();
                                 }
                             } catch (Throwable failure) {
                                 done.completeExceptionally(failure);

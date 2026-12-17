@@ -1,22 +1,26 @@
-"""All binding languages share one runner and one validating STREAM peer."""
-import hashlib
+# SPDX-License-Identifier: Elastic-2.0
+"""Import and validate a same-language binding comparison observation."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-import zipfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "framework/perf/runner"))
-from results import read_binding_result
+from results import attach_binding_comparison, read_binding_result
 
 TOOLS = ROOT / "bindings/perf/comparison"
+HWM_FIELDS = {
+    "sourceSendHwmBytes": 65536,
+    "targetSendHwmBytes": 131072,
+    "sourceAppliedHwmBytes": 1048576,
+    "targetAppliedHwmBytes": 2097152,
+}
 sys.path.insert(0, str(TOOLS))
-
-from provenance import sha256 as runtime_sha256
 
 spec = importlib.util.spec_from_file_location("binding_cell", TOOLS / "run_cell.py")
 driver = importlib.util.module_from_spec(spec)
@@ -24,329 +28,215 @@ spec.loader.exec_module(driver)
 
 
 class BindingComparisonTests(unittest.TestCase):
-    PEER_METRICS = {
-        "peerMeasurementSeconds": 1.0, "peerCpuCores": 0.2,
-        "peerFramesReceived": 10, "peerFramesTotal": 25, "peerBytesReceived": 10240,
-        "peerFramesPerSecond": 10.0, "peerBytesPerSecond": 10240.0,
-    }
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name)
+        self.binary = self.folder / "runner"
+        self.core = self.folder / "libzlink.so.0"
+        self.binary.write_bytes(b"binding executable")
+        self.core.write_bytes(b"native Core")
+        self.output = self.folder / "binding.json"
+        self.sidecar = self.binary.with_suffix(".build.json")
+        self.build = {"sourceCommit": "a" * 40, "sourceDirty": False,
+                      "binarySha256": driver.sha256(self.binary),
+                      "runtimeSha256": {str(p): driver.sha256(p) for p in (self.binary, self.core)}}
+        self.sidecar.write_text(json.dumps(self.build))
 
-    def args(self, language, mode, folder):
-        base = Path(folder)
-        binary = base / "client.bin"
-        binary.write_bytes(b"binding executable")
-        launcher = base / "launcher"
-        launcher.write_bytes(b"launcher")
-        peer = base / "peer"
-        peer.write_bytes(b"native peer")
-        peer_sidecar = peer.with_name(peer.name + ".build.json")
-        peer_sidecar.write_text(json.dumps({
-            "sourceCommit": "a" * 40, "sourceDirty": False,
-            "binarySha256": driver.sha256(peer),
-            "runtimeSha256": {str(peer): driver.sha256(peer)},
-        }))
-        native = base / "libzlink.so.0"
-        native.write_bytes(b"embedded Core" if language in ("java", "kotlin") else b"native Core")
-        runtime = {str(binary.resolve()): driver.sha256(binary)}
-        if language not in ("java", "kotlin"):
-            runtime[str(native)] = driver.sha256(native)
-        if language == "dotnet":
-            binding = base / "Systems.Zlink.dll"
-            binding.write_bytes(b"managed binding")
-            runtime[str(binding)] = driver.sha256(binding)
-        if language == "node":
-            binding = base / "dist" / "index.js"
-            binding.parent.mkdir()
-            binding.write_bytes(b"JavaScript binding")
-            runtime[str(binding)] = driver.sha256(binding)
-            helper = base / "dist-tools" / "perf" / "multi" / "perf_multi_stream_frame.js"
-            helper.parent.mkdir(parents=True)
-            helper.write_bytes(b"stream frame helper")
-            runtime[str(helper)] = driver.sha256(helper)
-        if language in ("java", "kotlin"):
-            binding = base / "zlink-java-perf.jar"
-            with zipfile.ZipFile(binding, "w") as archive:
-                archive.writestr("native/linux-x64/libzlink.so.0", b"embedded Core")
-            runtime[str(binding)] = driver.sha256(binding)
-            member = str(binding) + "!native/linux-x64/libzlink.so.0"
-            runtime[member] = runtime_sha256(member)
-        build = {
-            "sourceCommit": "a" * 40, "sourceDirty": False,
-            "binarySha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
-            "binaryFile": str(binary), "runtimeSha256": runtime,
-            "peerBinarySha256": driver.sha256(peer),
-        }
-        if language in ("java", "kotlin"):
-            build["jarSha256"] = build.pop("binarySha256")
-        if language == "node":
-            build["clientScriptSha256"] = driver.sha256(
-                ROOT / "bindings/node/perf/comparison/client.js")
-        sidecar = base / "build.json"
-        sidecar.write_text(json.dumps(build))
-        args = driver.parse_args([
-            "--language", language, "--launcher", str(launcher),
-            "--peer-binary", str(peer),
-            "--binary", str(binary), "--build-provenance", str(sidecar),
+    def args(self, mode="send", language="cpp", peer=None):
+        return driver.parse_args([
+            "--language", language, "--launcher", str(self.binary), "--peer-binary", str(peer or self.binary),
+            "--binary", str(self.binary), "--build-provenance", str(self.sidecar),
             "--mode", mode, "--payload-size", "1024", "--concurrency", "2",
-            "--warmup-seconds", "2", "--duration-seconds", "5",
-            "--output", str(base / "result.json")])
-        return args, build
+            "--warmup-seconds", "2", "--duration-seconds", "5", "--output", str(self.output),
+        ])
 
-    def test_result_boundary_and_binary_sha_for_each_language(self):
+    def runtime(self):
+        return driver.runtime_provenance(self.args(), self.build, {
+            "loadedCoreFile": str(self.core), "loadedBindingFile": str(self.binary),
+        })
+
+    def result(self, mode="send", **changes):
+        source = self.folder / "source.json"
+        target = self.folder / "target.json"
+        observation = {
+            "mode": mode, "payloadSize": 1024, "concurrency": 2,
+            "warmupSeconds": 2, "durationSeconds": 5, "measuredSeconds": 4.8,
+            "completed": 24, "submitted": 25, "errors": 0,
+            "sendHwmBytes": HWM_FIELDS["sourceSendHwmBytes"],
+            "appliedHwmBytes": HWM_FIELDS["sourceAppliedHwmBytes"],
+            "drainTimeoutMs": driver.drain_timeout_ms(), "peakInFlight": 2,
+            "completionBoundary": "typed-echo" if mode == "request" else "send-admission",
+        }
+        metrics = {"peerMeasurementSeconds": 5.01, "peerCpuCores": 1.1,
+                   "peerFramesReceived": 24, "peerFramesTotal": 25, "peerBytesReceived": 24576,
+                   "peerFramesPerSecond": 24 / 5.01, "peerBytesPerSecond": 24576 / 5.01,
+                   "sendHwmBytes": HWM_FIELDS["targetSendHwmBytes"],
+                   "appliedHwmBytes": HWM_FIELDS["targetAppliedHwmBytes"]}
+        source.write_text(json.dumps(observation | changes.get("source", {})))
+        target.write_text(json.dumps(metrics | changes.get("target", {})))
+        runtime = self.runtime()
+        return driver.result_from_artifacts(self.args(mode), ["comparison"], source, target, runtime, runtime)
+
+    def read(self, result):
+        self.output.write_text(json.dumps(result))
+        return read_binding_result(self.output, "cpp", result["mode"], {
+            "payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": 2, "durationSeconds": 5,
+        })
+
+    def test_measured_seconds_and_role_artifact_hashes(self):
+        for mode in ("send", "request"):
+            result = self.result(mode)
+            imported = self.read(result)
+            self.assertEqual(imported["observation"]["operationsPerSecond"], 5)
+            final = {"status": "valid", "baselineEligible": True, "metrics": {"throughput.kops": 1}}
+            attach_binding_comparison(final, imported)
+            for key, expected in HWM_FIELDS.items():
+                self.assertEqual(result[key], expected)
+                self.assertEqual(final["bindingComparison"]["binding"][key], expected)
+            self.assertEqual(result["peerCpuCores"], 1.1)
+            self.assertEqual(result["transport"], "DEALER-ROUTER")
+            for role in ("source", "target"):
+                provenance = result["provenance"][role]
+                self.assertEqual(provenance["artifactSha256"], driver.sha256(Path(provenance["sourceFile"])))
+                self.assertEqual(provenance["loadedBindingSha256"], driver.sha256(self.binary))
+                self.assertEqual(provenance["loadedCoreSha256"], driver.sha256(self.core))
+
+    def test_missing_hwm_fields_rejected(self):
+        for key in HWM_FIELDS:
+            with self.subTest(key=key):
+                result = self.result()
+                del result[key]
+                with self.assertRaisesRegex(ValueError, key):
+                    self.read(result)
+
+    def test_mismatched_or_missing_provenance_rejected(self):
+        for key in ("loadedBindingSha256", "loadedCoreSha256", "artifactSha256", "sourceFile"):
+            with self.subTest(key=key):
+                result = self.result()
+                result["provenance"]["target"].pop(key)
+                with self.assertRaisesRegex(ValueError, key):
+                    self.read(result)
+        result = self.result()
+        result["provenance"]["target"]["loadedBindingSha256"] = "1" * 64
+        with self.assertRaisesRegex(ValueError, "loadedBindingSha256 differ"):
+            self.read(result)
+        result = self.result()
+        result["transport"] = "STREAM"
+        with self.assertRaisesRegex(ValueError, "transport"):
+            self.read(result)
+
+    def test_invalid_count_window_or_boundary_rejected(self):
+        for changes, error in (
+            ({"target": {"peerFramesTotal": 24}}, "received count"),
+            ({"target": {"peerFramesReceived": None}}, "peerFramesReceived"),
+            ({"source": {"measuredSeconds": 0}}, "measured seconds"),
+            ({"source": {"peakInFlight": 3}}, "peakInFlight"),
+            ({"source": {"completionBoundary": "typed-echo"}}, "completionBoundary"),
+            ({"source": {"sendHwmBytes": 0}}, "source artifact sendHwmBytes"),
+            ({"target": {"sendHwmBytes": None}}, "target artifact sendHwmBytes"),
+            ({"source": {"appliedHwmBytes": -1}}, "source artifact appliedHwmBytes"),
+            ({"target": {"appliedHwmBytes": None}}, "target artifact appliedHwmBytes"),
+        ):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, error):
+                self.result(**changes)
+
+    def test_runtime_files_are_checked_against_build(self):
+        self.assertEqual(driver.read_build_provenance(self.args()), self.build)
+        self.binary.write_bytes(b"changed binding")
+        with self.assertRaisesRegex(ValueError, "binary SHA"):
+            driver.read_build_provenance(self.args())
+        with self.assertRaisesRegex(ValueError, "loaded Binding SHA"):
+            self.runtime()
+        self.binary.write_bytes(b"binding executable")
+        self.core.write_bytes(b"changed Core")
+        with self.assertRaisesRegex(ValueError, "loaded Core SHA"):
+            self.runtime()
+
+    def test_mismatched_loaded_binding_never_releases_source(self):
+        alternate = self.folder / "other" / self.binary.name
+        alternate.parent.mkdir()
+        alternate.write_bytes(b"other binding build")
+        build = self.build
+        build["runtimeSha256"][str(alternate)] = driver.sha256(alternate)
+        source, target = Mock(), Mock()
+        source.poll.return_value = target.poll.return_value = 0
+        records = [
+            {"endpoint": "tcp://127.0.0.1:9999", "loadedCoreFile": str(self.core),
+             "loadedBindingFile": str(self.binary)},
+            {"loadedCoreFile": str(self.core), "loadedBindingFile": str(alternate)},
+        ]
+        with patch.object(driver.subprocess, "Popen", side_effect=[target, source]), \
+                patch.object(driver, "ready_record", side_effect=records):
+            with self.assertRaisesRegex(ValueError, "loadedBindingSha256 differ"):
+                driver.run(self.args(), build, self.folder / "source.json", self.folder / "target.json")
+        source.communicate.assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix", "comparison driver uses POSIX subprocesses")
+    def test_role_exit_preserves_failure_artifact_without_result(self):
         for language in driver.LANGUAGES:
-            for mode in ("send", "request"):
-                with self.subTest(language=language, mode=mode), tempfile.TemporaryDirectory() as folder:
-                    args, build = self.args(language, mode, folder)
-                    artifact = Path(folder) / "result.json.artifact.json"
-                    metrics = {"load.inflight.max": "2", "load.inflight.mean": 1.75}
-                    observation = {
-                        "mode": mode, "payloadSize": 1024, "concurrency": 2,
-                        "warmupSeconds": 2, "durationSeconds": 5,
-                        "completed": 25, "errors": 0,
-                        "submitted": 25, "drainTimeoutMs": driver.drain_timeout_ms(),
-                        "loadedCoreFile": str(Path(folder) / "libzlink.so.0"),
-                        "completionBoundary": "send-admission" if mode == "send" else "typed-echo",
-                        "peakInFlight": 2, "loadedAddonFile": str(args.binary),
-                        "sendHwmBytes": 65536,
-                        "metrics": metrics,
-                        **self.PEER_METRICS,
-                    }
-                    if language == "dotnet":
-                        observation["gc"] = {
-                            "server": True, "concurrent": True, "latencyMode": "Interactive",
-                        }
-                    artifact.write_text(json.dumps(observation))
-                    verified = driver.read_build_provenance(args)
-                    result = driver.result_from_artifact(
-                        args, ["comparison"], artifact, verified)
-                    args.output.write_text(json.dumps(result))
-                    imported = read_binding_result(args.output, language, mode, {
-                        "payloadSize": 1024, "logicalStreams": 2,
-                        "warmupSeconds": 2, "durationSeconds": 5})
-                    self.assertEqual(imported["observation"]["metrics"], metrics)
-                    if language == "dotnet":
-                        self.assertEqual(result["provenance"]["gc"], observation["gc"])
-                    else:
-                        self.assertNotIn("gc", result["provenance"])
-                    wrong = dict(result)
-                    wrong["completionBoundary"] = "typed-echo" if mode == "send" else "send-admission"
-                    args.output.write_text(json.dumps(wrong))
-                    with self.assertRaises(ValueError):
-                        read_binding_result(args.output, language, mode, {
-                            "payloadSize": 1024, "logicalStreams": 2,
-                            "warmupSeconds": 2, "durationSeconds": 5})
-                    observation["completionBoundary"] = "typed-echo" if mode == "send" else "send-admission"
-                    artifact.write_text(json.dumps(observation))
-                    with self.assertRaisesRegex(ValueError, "completionBoundary"):
-                        driver.result_from_artifact(args, ["comparison"], artifact, verified)
-                    build["jarSha256" if language in ("java", "kotlin") else "binarySha256"] = "0" * 64
-                    args.build_provenance.write_text(json.dumps(build))
-                    with self.assertRaisesRegex(ValueError, "binary SHA"):
-                        driver.read_build_provenance(args)
+            for failing_role in ("source", "target"):
+                with self.subTest(language=language, role=failing_role):
+                    self.check_role_exit(language, failing_role)
 
-    def test_required_artifact_fields_reject_missing_and_changed_values(self):
-        for language in driver.LANGUAGES:
-            for mode in ("send", "request"):
-                with self.subTest(language=language, mode=mode), tempfile.TemporaryDirectory() as folder:
-                    args, build = self.args(language, mode, folder)
-                    artifact = Path(folder) / "artifact.json"
-                    observation = {
-                        "mode": mode, "payloadSize": 1024, "concurrency": 2,
-                        "warmupSeconds": 2, "durationSeconds": 5, "completed": 25,
-                        "submitted": 25, "drainTimeoutMs": driver.drain_timeout_ms(),
-                        "loadedCoreFile": str(Path(folder) / "libzlink.so.0"),
-                        "errors": 0,
-                        "completionBoundary": "send-admission" if mode == "send" else "typed-echo",
-                        "peakInFlight": 2, "sendHwmBytes": 65536,
-                        "loadedAddonFile": str(args.binary), **self.PEER_METRICS,
-                    }
-                    for changed, message in (
-                        ({"peakInFlight": 1}, "peakInFlight"),
-                        ({"sendHwmBytes": 0}, "sendHwmBytes"),
-                        ({"peerFramesReceived": None}, "peerFramesReceived"),
-                        ({"peerCpuCores": driver.PEER_CPU_SATURATION_CORES}, "peer CPU saturated"),
-                    ):
-                        artifact.write_text(json.dumps({**observation, **changed}))
-                        with self.assertRaisesRegex(ValueError, message):
-                            driver.result_from_artifact(args, ["comparison"], artifact, build)
-                    missing = dict(observation)
-                    del missing["peakInFlight"]
-                    artifact.write_text(json.dumps(missing))
-                    with self.assertRaisesRegex(ValueError, "peakInFlight"):
-                        driver.result_from_artifact(args, ["comparison"], artifact, build)
-                    if language == "node":
-                        artifact.write_text(json.dumps({**observation, "loadedAddonFile": "/wrong/zlink.node"}))
-                        with self.assertRaisesRegex(ValueError, "loaded addon"):
-                            driver.result_from_artifact(args, ["comparison"], artifact, build)
-                    artifact.write_text(json.dumps(observation))
-                    result = driver.result_from_artifact(args, ["comparison"], artifact, build)
-                    self.assertNotIn("metrics", result)
-                    self.assertEqual(result["sendHwmBytes"], 65536)
-                    self.assertEqual(result["provenance"]["artifactSha256"], driver.sha256(artifact))
-                    self.assertEqual(result["provenance"]["binarySha256"], driver.sha256(args.binary))
-                    self.assertEqual(result["provenance"]["sourceCommit"], "a" * 40)
-                    self.assertFalse(result["provenance"]["sourceDirty"])
-                    dirty_build = {**build, "sourceDirty": True}
-                    self.assertTrue(driver.result_from_artifact(
-                        args, ["comparison"], artifact, dirty_build)["provenance"]["sourceDirty"])
-                    self.assertEqual(result["provenance"]["runtimeSha256"], build["runtimeSha256"])
+    def check_role_exit(self, language, failing_role):
+        self.output = self.folder / f"{language}-{failing_role}.json"
+        binding_name = {
+            "cpp": self.binary.name, "dotnet": "Systems.Zlink.dll", "node": "zlink.node",
+            "java": "zlink-java-perf.jar", "kotlin": "zlink-java-perf.jar",
+        }[language]
+        binding = self.folder / binding_name
+        if binding != self.binary:
+            binding.write_bytes(b"loaded binding fixture")
+        ready = {"loadedCoreFile": str(self.core), "loadedBindingFile": str(binding)}
+        target_ready = ready | {"endpoint": "tcp://127.0.0.1:9999"}
+        peer = self.binary
+        scripts = []
+        launcher_check = ""
+        if language == "node":
+            peer = self.folder / "peer.js"
+            peer.write_text("// target script passed to the launcher\n")
+            client = ROOT / "bindings/node/perf/comparison/client.js"
+            scripts = [peer, client]
+            launcher_check = (
+                "script = sys.argv.pop(1)\n"
+                f"assert script == ({str(peer)!r} if len(sys.argv) == 3 else {str(client)!r})\n"
+            )
+        self.binary.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            + launcher_check
+            + "target = len(sys.argv) == 3\n"
+            + f"print({json.dumps(target_ready)!r} if target else {json.dumps(ready)!r}, flush=True)\n"
+            "if not target:\n"
+            "    assert sys.stdin.readline() == 'START\\n'\n"
+            f"if target == {failing_role == 'target'}:\n"
+            f"    print('intentional {failing_role} failure', file=sys.stderr)\n"
+            "    sys.exit(7)\n"
+        )
+        self.binary.chmod(0o755)
+        digest = driver.sha256(self.binary)
+        self.sidecar.write_text(json.dumps(self.build | {
+            "binarySha256": digest, "jarSha256": digest,
+            "runtimeSha256": {str(path): driver.sha256(path)
+                              for path in (self.binary, binding, self.core, *scripts)},
+        }))
+        with patch.object(driver, "parse_args", return_value=self.args(language=language, peer=peer)):
+            with self.assertRaisesRegex(RuntimeError, f"{failing_role} exit=7"):
+                driver.main()
+        failure = json.loads(self.output.with_name(
+            self.output.name + ".failed.artifact.json").read_text())
+        self.assertIn(f"{failing_role} exit=7", failure["error"])
+        self.assertIn(f"intentional {failing_role} failure", failure[f"{failing_role}Stderr"])
+        self.assertFalse(self.output.exists())
 
-    def test_peer_nonzero_exit_preserves_failure_artifact_for_each_language(self):
-        for language in driver.LANGUAGES:
-            with self.subTest(language=language), tempfile.TemporaryDirectory() as folder:
-                args, _ = self.args(language, "send", folder)
-                args.launcher.write_text(
-                    "#!/usr/bin/env python3\n"
-                    "import socket,sys\n"
-                    "s=socket.socket();s.bind(('127.0.0.1',0));s.listen(1)\n"
-                    "print('tcp://127.0.0.1:'+str(s.getsockname()[1]),flush=True)\n"
-                    "print('\\\"completed\\\"')\n")
-                args.launcher.chmod(0o755)
-                args.peer_binary.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(2)\n")
-                args.peer_binary.chmod(0o755)
-                with self.assertRaisesRegex(RuntimeError, "peer exit=2"):
-                    driver.run(args, Path(folder) / "peer.json")
-                failure = args.output.with_name(args.output.name + ".failed.artifact.json")
-                self.assertEqual(json.loads(failure.read_text())["peerExit"], 2)
-
-    def test_saturated_peer_marks_cell_invalid_without_result(self):
-        with tempfile.TemporaryDirectory() as folder:
-            args, _ = self.args("cpp", "send", folder)
-            observation = {
-                "mode": "send", "payloadSize": 1024, "concurrency": 2,
-                "warmupSeconds": 2, "durationSeconds": 5,
-                "completed": 25, "errors": 0, "completionBoundary": "send-admission",
-                "submitted": 25, "drainTimeoutMs": driver.drain_timeout_ms(),
-                "loadedCoreFile": str(Path(folder) / "libzlink.so.0"),
-                "sendHwmBytes": 65536, "peakInFlight": 2,
-            }
-
-            def saturated_run(_args, metrics_path):
-                metrics_path.write_text(json.dumps({
-                    **self.PEER_METRICS,
-                    "peerCpuCores": driver.PEER_CPU_SATURATION_CORES,
-                }))
-                return json.dumps(observation), ["comparison"]
-
-            with patch.object(driver, "run", side_effect=saturated_run):
-                with self.assertRaisesRegex(ValueError, "peer CPU saturated"):
-                    driver.main([
-                        "--language", "cpp", "--launcher", str(args.launcher),
-                        "--peer-binary", str(args.peer_binary),
-                        "--binary", str(args.binary),
-                        "--build-provenance", str(args.build_provenance),
-                        "--mode", "send", "--payload-size", "1024", "--concurrency", "2",
-                        "--warmup-seconds", "2", "--duration-seconds", "5",
-                        "--output", str(args.output),
-                    ])
-            self.assertFalse(args.output.exists())
-            artifact = args.output.with_name(args.output.name + ".artifact.json")
-            self.assertEqual(json.loads(artifact.read_text())["peerCpuCores"],
-                             driver.PEER_CPU_SATURATION_CORES)
-
-    def test_existing_output_is_preserved(self):
-        with tempfile.TemporaryDirectory() as folder:
-            args, _ = self.args("cpp", "send", folder)
-            args.output.write_text("existing")
+    def test_existing_result_is_preserved(self):
+        self.output.write_text("existing")
+        args = self.args()
+        with patch.object(driver, "parse_args", return_value=args):
             with self.assertRaises(FileExistsError):
-                driver.main([
-                    "--language", "cpp", "--launcher", str(args.launcher),
-                    "--peer-binary", str(args.peer_binary),
-                    "--binary", str(args.binary),
-                    "--build-provenance", str(args.build_provenance),
-                    "--mode", "send", "--payload-size", "1024", "--concurrency", "2",
-                    "--warmup-seconds", "2", "--duration-seconds", "5",
-                    "--output", str(args.output)])
-            self.assertEqual(args.output.read_text(), "existing")
-
-    def test_peer_and_runtime_sha_are_required_for_each_language(self):
-        for language in driver.LANGUAGES:
-            with self.subTest(language=language), tempfile.TemporaryDirectory() as folder:
-                args, build = self.args(language, "send", folder)
-                required_key = next(key for key in build["runtimeSha256"]
-                                    if key.endswith("libzlink.so.0")
-                                    and (language not in ("java", "kotlin") or "!" in key))
-                required_hash = build["runtimeSha256"].pop(required_key)
-                args.build_provenance.write_text(json.dumps(build))
-                with self.assertRaisesRegex(ValueError, "runtime SHA coverage"):
-                    driver.read_build_provenance(args)
-                build["runtimeSha256"][required_key] = required_hash
-                build["runtimeSha256"][str(args.binary.resolve())] = "0" * 64
-                args.build_provenance.write_text(json.dumps(build))
-                with self.assertRaisesRegex(ValueError, "runtime SHA mismatch"):
-                    driver.read_build_provenance(args)
-                build["runtimeSha256"][str(args.binary.resolve())] = driver.sha256(args.binary)
-                args.build_provenance.write_text(json.dumps(build))
-                args.peer_binary.write_bytes(b"changed native peer")
-                with self.assertRaisesRegex(ValueError, "peer binary SHA"):
-                    driver.read_build_provenance(args)
-                args.peer_binary.write_bytes(b"native peer")
-                artifact = Path(folder) / "artifact.json"
-                artifact.write_text(json.dumps({
-                    "mode": "send", "payloadSize": 1024, "concurrency": 2,
-                    "warmupSeconds": 2, "durationSeconds": 5, "completed": 25,
-                    "submitted": 25, "drainTimeoutMs": driver.drain_timeout_ms(),
-                    "loadedCoreFile": str(Path(folder) / "libzlink.so.0"),
-                    "errors": 0, "completionBoundary": "send-admission",
-                    "peakInFlight": 2, "loadedAddonFile": str(args.binary),
-                    "sendHwmBytes": 65536, **self.PEER_METRICS,
-                }))
-                result = driver.result_from_artifact(args, ["comparison"], artifact, build)
-                self.assertEqual(result["provenance"]["peerBinarySha256"],
-                                 driver.sha256(args.peer_binary))
-
-    def test_drain_argument_is_shared_by_all_clients(self):
-        for language in driver.LANGUAGES:
-            with self.subTest(language=language), tempfile.TemporaryDirectory() as folder:
-                args, _ = self.args(language, "send", folder)
-                self.assertEqual(driver.client_workload(args),
-                                 ["send", "1024", "2", "2", "5", str(driver.drain_timeout_ms())])
-
-    def test_peer_submission_mismatch_and_drain_mismatch_are_rejected(self):
-        with tempfile.TemporaryDirectory() as folder:
-            args, build = self.args("cpp", "send", folder)
-            artifact = Path(folder) / "artifact.json"
-            observation = {
-                "mode": "send", "payloadSize": 1024, "concurrency": 2,
-                "warmupSeconds": 2, "durationSeconds": 5, "completed": 25,
-                "submitted": 25, "drainTimeoutMs": driver.drain_timeout_ms(),
-                "loadedCoreFile": str(Path(folder) / "libzlink.so.0"),
-                "errors": 0, "completionBoundary": "send-admission",
-                "peakInFlight": 2, "sendHwmBytes": 65536, **self.PEER_METRICS,
-            }
-            for change, message in (({"peerFramesTotal": 24}, "peer received count"),
-                                    ({"drainTimeoutMs": 10000}, "drainTimeoutMs")):
-                artifact.write_text(json.dumps({**observation, **change}))
-                with self.assertRaisesRegex(ValueError, message):
-                    driver.result_from_artifact(args, ["comparison"], artifact, build)
-
-    def test_progress_wait_contract(self):
-        source = lambda path: (ROOT / path).read_text()
-        dotnet = source("bindings/dotnet/perf/comparison/Program.cs")
-        self.assertIn("admission.IsCompleted", dotnet)
-        kotlin = source("bindings/java/perf/comparison/kotlin/src/main/kotlin/systems/zlink/perf/comparison/KotlinComparison.kt")
-        self.assertIn("progressCount != observedProgress", kotlin)
-        self.assertGreater(kotlin.rindex("measureStart ="), kotlin.index("val jobs ="))
-        node = source("bindings/node/perf/comparison/client.js")
-        self.assertIn("poller.wait(events, 0) > 0", node)
-
-    def test_loaded_core_must_match_hashed_runtime(self):
-        for language in driver.LANGUAGES:
-            with self.subTest(language=language), tempfile.TemporaryDirectory() as folder:
-                args, build = self.args(language, "send", folder)
-                other_core = Path(folder) / "other-libzlink.so.0"
-                other_core.write_bytes(b"wrong Core")
-                artifact = Path(folder) / "artifact.json"
-                artifact.write_text(json.dumps({
-                    "mode": "send", "payloadSize": 1024, "concurrency": 2,
-                    "warmupSeconds": 2, "durationSeconds": 5, "completed": 25,
-                    "submitted": 25, "drainTimeoutMs": driver.drain_timeout_ms(),
-                    "loadedCoreFile": str(other_core),
-                    "loadedAddonFile": str(args.binary),
-                    "errors": 0, "completionBoundary": "send-admission",
-                    "peakInFlight": 2, "sendHwmBytes": 65536, **self.PEER_METRICS,
-                }))
-                with self.assertRaisesRegex(ValueError, "loaded Core SHA"):
-                    driver.result_from_artifact(args, ["comparison"], artifact, build)
+                driver.main()
+        self.assertEqual(self.output.read_text(), "existing")
 
 
 if __name__ == "__main__":

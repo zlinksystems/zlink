@@ -84,7 +84,7 @@ def test_completion_drain_runs_no_python_frames_in_the_owner():
     # pointers during the drain does not grow with the number of replies
     # (what remains is the poller.wait wrapper, once per wait call).
     assert sorted(frames) == sorted(more_frames), (frames, more_frames)
-    for name in ("_unregister", "_release_native_wait_locked", "_handle"):
+    for name in ("_unregister", "_release_native_wait", "_handle"):
         assert name not in frames, frames
     assert replies == [[b"pong"]] * 8
     assert more_replies == [[b"pong"]] * 32

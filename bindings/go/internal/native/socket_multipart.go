@@ -11,7 +11,10 @@ package native
 
 #cgo noescape go_msg_init_bytes
 #cgo nocallback go_msg_init_bytes
+// The binding creates messages without Go release callbacks. Core ends
+// ownership synchronously and retains no pointer to the caller's slot.
 #cgo noescape zlink_msg_close
+#cgo nocallback zlink_msg_close
 
 // Initialize empty destination storage before copying into it. These slots
 // stay with the caller, and a failed copy leaves no message to close there.

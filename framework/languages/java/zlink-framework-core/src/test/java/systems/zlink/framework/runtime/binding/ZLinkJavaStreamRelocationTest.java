@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.binding;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -265,7 +267,11 @@ final class ZLinkJavaStreamRelocationTest {
                                                     ignored ->
                                                             new ZLinkServiceM6BWireCodec
                                                                     .BoundSessionBindReply(
-                                                                    1, 0, 0, generation, 1));
+                                                                    1,
+                                                                    0,
+                                                                    FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
+                                                                    generation,
+                                                                    1));
                                 }
 
                                 @Override

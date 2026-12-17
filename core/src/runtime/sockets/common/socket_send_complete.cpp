@@ -256,6 +256,7 @@ void zlink::socket_base_t::notify_send_writable (pipe_t *pipe_)
 int zlink::socket_base_t::register_send_writable_wait_after_failure (
   int failure_errno_, const zlink_routing_id_t *target_rid_or_null_,
   void *user_context_, zlink_completion_id_t *completion_id_out_,
+  std::optional<socket_public_send_scope_t> &send_scope_,
   socket_completion::request_writable_wait_t *request_wait_,
   uint64_t record_bytes_)
 {
@@ -280,11 +281,21 @@ int zlink::socket_base_t::register_send_writable_wait_after_failure (
         return -1;
     }
     // Route existence, wait publication and the readiness recheck belong to
-    // one socket turn. The original readiness scope also owns admission.
-    socket_public_send_scope_t readiness_scope (
-      lifecycle_coordinator (), true);
-    if (!readiness_scope.acquired ())
+    // one socket turn: the refused attempt's own turn when the caller still
+    // holds its scope, so a refusal takes the public-API sync once. A credit
+    // wake that runs before this turn is observed by the recheck below; one
+    // that runs after it finds the linked token. A scope whose attempt
+    // released the sync re-takes it here; a refusal before admission gets a
+    // fresh turn, which also owns admission. Lock order is unchanged: sync,
+    // then pipe/route locks, then the completion queue mutex.
+    if (send_scope_)
+        send_scope_->relock_sync ();
+    else
+        send_scope_.emplace (lifecycle_coordinator (), true);
+    if (!send_scope_->acquired ()) {
+        send_scope_.reset ();
         return -1;
+    }
     if (routed && !xsend_writable_target_known (target_rid_or_null_)) {
         errno = EHOSTUNREACH;
         return -1;

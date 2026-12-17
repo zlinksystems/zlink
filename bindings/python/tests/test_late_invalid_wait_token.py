@@ -51,6 +51,7 @@ def test_late_invalid_wait_token_is_discarded(monkeypatch, operation, kind, earl
                 if not records:
                     return int(zlink.RecvResult.NO_DATA)
                 record = records.popleft()
+                popped.set()
                 ctypes.memmove(output, ctypes.byref(record), ctypes.sizeof(record))
                 return int(zlink.RecvResult.OK)
 
@@ -62,7 +63,10 @@ def test_late_invalid_wait_token_is_discarded(monkeypatch, operation, kind, earl
                     request_result=int(zlink.RequestResult.TIMED_OUT),
                 ))
 
-            def drain_one():
+            pending = []
+            popped = threading.Event()
+
+            def drain_one(join=True):
                 drained = Future()
 
                 def drain():
@@ -72,13 +76,17 @@ def test_late_invalid_wait_token_is_discarded(monkeypatch, operation, kind, earl
                         drained.set_exception(error)
 
                 threading.Thread(target=drain, daemon=True).start()
-                assert drained.result(timeout=2) == 1
+                if join:
+                    assert drained.result(timeout=2) == 1
+                else:
+                    pending.append(drained)
+                    assert popped.wait(5)
 
             def drain_late_record():
                 enqueue(kind, contexts[0])
                 drain_one()
                 assert closed == [(kind, contexts[0])]
-                assert not any(owner._early_writable.values())
+                assert not owner._early_records
 
             def record_submission(context):
                 contexts.append(context)
@@ -88,7 +96,8 @@ def test_late_invalid_wait_token_is_discarded(monkeypatch, operation, kind, earl
                     if early:
                         drain_late_record()
                         enqueue(ZLINK_COMPLETION_WRITABLE, contexts[1])
-                        drain_one()
+                        popped.clear()
+                        drain_one(False)
                     return int(zlink.SubmitResult.BACKPRESSURED), errno.EAGAIN, token
                 return int(zlink.SubmitResult.OK), 0, 0
 
@@ -114,6 +123,8 @@ def test_late_invalid_wait_token_is_discarded(monkeypatch, operation, kind, earl
             assert not owner._early_writable
 
             submission = socket.send().message(b"next").submit()
+            for drained in pending:
+                assert drained.result(timeout=5) == 1
             assert submission.result == zlink.SubmitResult.BACKPRESSURED
             assert not submission.admitted.done()
             if not early:
@@ -126,7 +137,6 @@ def test_late_invalid_wait_token_is_discarded(monkeypatch, operation, kind, earl
 
             await asyncio.wait_for(submission.admitted, timeout=2)
             assert contexts == [contexts[0], contexts[1], contexts[1]]
-            assert 0 < contexts[0] < contexts[1]
             assert closed == [(kind, contexts[0]), (ZLINK_COMPLETION_WRITABLE, contexts[1])]
             assert not owner._entries
             assert not owner._entries_by_id

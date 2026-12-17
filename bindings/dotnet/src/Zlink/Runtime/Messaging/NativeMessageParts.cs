@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 
-using System.Buffers;
 using System.Runtime.InteropServices;
 using Systems.Zlink.Runtime.Native;
 
@@ -60,10 +59,9 @@ internal static class NativeMessageParts
             throw new ArgumentNullException(nameof(submit));
 
         var cloned = RequestReplySupport.CloneParts(parts);
-        ZlinkMsg[]? rented = null;
-        var nativeParts = cloned.Length <= StackPartLimit
+        Span<ZlinkMsg> nativeParts = cloned.Length <= StackPartLimit
             ? stackalloc ZlinkMsg[StackPartLimit]
-            : rented = ArrayPool<ZlinkMsg>.Shared.Rent(cloned.Length);
+            : new ZlinkMsg[cloned.Length];
         nativeParts = nativeParts[..cloned.Length];
         var built = 0;
         try
@@ -80,8 +78,6 @@ internal static class NativeMessageParts
             for (var i = 0; i < built; i++)
                 NativeMethods.zlink_msg_close(ref nativeParts[i]);
             RequestReplySupport.DisposeParts(cloned);
-            if (rented != null)
-                ArrayPool<ZlinkMsg>.Shared.Return(rented);
         }
     }
 

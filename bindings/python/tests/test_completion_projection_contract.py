@@ -57,9 +57,9 @@ def test_writable_delivers_to_registered_waiter_without_reading_rid_echo(
     owner._register(other)
     assert entry.await_writable(71)
     assert other.await_writable(72)
-    owner._track_native_wait_locked(other)
+    owner._track_native_wait(other)
     if lookup == "token":
-        owner._track_native_wait_locked(entry)
+        owner._track_native_wait(entry)
 
     completion = ZlinkCompletion()
     completion.struct_size = ctypes.sizeof(ZlinkCompletion)

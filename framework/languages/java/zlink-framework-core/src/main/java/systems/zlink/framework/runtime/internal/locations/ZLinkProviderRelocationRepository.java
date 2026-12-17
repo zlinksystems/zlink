@@ -13,7 +13,9 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.zip.CRC32C;
 
@@ -21,9 +23,18 @@ import java.util.zip.CRC32C;
 public final class ZLinkProviderRelocationRepository implements ZLinkRelocationStore {
     private final systems.zlink.framework.locationprovider.ZLinkRelocationStore provider;
 
+    private final ZLinkStoreLifetime lifetime;
+
     public ZLinkProviderRelocationRepository(
             systems.zlink.framework.locationprovider.ZLinkRelocationStore provider) {
+        this(provider, new ZLinkStoreLifetime(provider));
+    }
+
+    public ZLinkProviderRelocationRepository(
+            systems.zlink.framework.locationprovider.ZLinkRelocationStore provider,
+            ZLinkStoreLifetime lifetime) {
         this.provider = Objects.requireNonNull(provider, "provider");
+        this.lifetime = lifetime;
     }
 
     @Override
@@ -51,17 +62,17 @@ public final class ZLinkProviderRelocationRepository implements ZLinkRelocationS
             return CompletableFuture.failedFuture(
                     new java.util.concurrent.CancellationException("operation expired"));
         }
+        var target = provider;
         return observe(
                         LocationOperation.RELOCATION_PUT,
-                        () ->
-                                provider.put(
-                                        reference,
-                                        bytes,
-                                        retention,
-                                        cancellation::isCancellationRequested))
+                        signal -> target.put(reference, bytes, retention, signal),
+                        cancellation)
                 .<CompletionStage<ZLinkRelocationStored>>handle(
                         (result, failure) -> {
                             if (failure != null) {
+                                if (isCallCancellation(failure, cancellation)) {
+                                    return CompletableFuture.failedFuture(failure);
+                                }
                                 return reconcile(
                                         reference, bytes, checksum, retention, cancellation);
                             }
@@ -101,9 +112,11 @@ public final class ZLinkProviderRelocationRepository implements ZLinkRelocationS
             long checksum,
             Duration retention,
             ZLinkStoreCancellation cancellation) {
+        var target = provider;
         return observe(
                         LocationOperation.RELOCATION_GET,
-                        () -> provider.read(reference, cancellation::isCancellationRequested))
+                        signal -> target.read(reference, signal),
+                        cancellation)
                 .thenComposeAsync(
                         result -> {
                             if (result instanceof ZLinkBlobFound found) {
@@ -125,12 +138,11 @@ public final class ZLinkProviderRelocationRepository implements ZLinkRelocationS
     @Override
     public CompletionStage<ZLinkRelocationReadResult> get(
             String reference, ZLinkStoreCancellation cancellation) {
+        var target = provider;
         return observe(
                         LocationOperation.RELOCATION_GET,
-                        () ->
-                                provider.read(
-                                        new ZLinkBlobReference(reference),
-                                        cancellation::isCancellationRequested))
+                        signal -> target.read(new ZLinkBlobReference(reference), signal),
+                        cancellation)
                 .thenApply(
                         result ->
                                 result instanceof ZLinkBlobFound found
@@ -142,13 +154,12 @@ public final class ZLinkProviderRelocationRepository implements ZLinkRelocationS
     @Override
     public CompletionStage<ZLinkRelocationRenewResult> renew(
             String reference, Duration retention, ZLinkStoreCancellation cancellation) {
+        var target = provider;
         return observe(
                         LocationOperation.RELOCATION_PUT,
-                        () ->
-                                provider.renew(
-                                        new ZLinkBlobReference(reference),
-                                        retention,
-                                        cancellation::isCancellationRequested))
+                        signal ->
+                                target.renew(new ZLinkBlobReference(reference), retention, signal),
+                        cancellation)
                 .thenApply(
                         result ->
                                 result instanceof ZLinkBlobRenewed renewed
@@ -160,34 +171,47 @@ public final class ZLinkProviderRelocationRepository implements ZLinkRelocationS
     @Override
     public CompletionStage<ZLinkRelocationDeleteResult> delete(
             String reference, ZLinkStoreCancellation cancellation) {
+        var target = provider;
         return observe(
                         LocationOperation.RELOCATION_DELETE,
-                        () ->
-                                provider.delete(
-                                        new ZLinkBlobReference(reference),
-                                        cancellation::isCancellationRequested))
+                        signal -> target.delete(new ZLinkBlobReference(reference), signal),
+                        cancellation)
                 .thenApply(ignored -> ZLinkRelocationDeleteResult.DELETED);
     }
 
-    private static <T> CompletionStage<T> observe(
-            LocationOperation operation, java.util.function.Supplier<CompletionStage<T>> call) {
+    private <T> CompletionStage<T> observe(
+            LocationOperation operation,
+            java.util.function.Function<
+                            systems.zlink.framework.locationprovider.ZLinkStoreCancellation,
+                            CompletionStage<T>>
+                    call,
+            ZLinkStoreCancellation cancellation) {
         CompletionStage<T> result;
         try {
-            result = call.get();
+            result = lifetime.submit(cancellation::isCancellationRequested, call);
         } catch (RuntimeException failure) {
-            recordFailure(operation, failure);
+            recordFailure(operation, failure, cancellation);
             throw failure;
         }
         return result.whenComplete(
                 (ignored, failure) -> {
-                    if (failure != null) recordFailure(operation, failure);
+                    if (failure != null) recordFailure(operation, failure, cancellation);
                 });
     }
 
-    private static void recordFailure(LocationOperation operation, Throwable failure) {
-        while (failure instanceof java.util.concurrent.CompletionException
-                && failure.getCause() != null) failure = failure.getCause();
-        if (!(failure instanceof java.util.concurrent.CancellationException)) operation.failure();
+    private static void recordFailure(
+            LocationOperation operation, Throwable failure, ZLinkStoreCancellation cancellation) {
+        if (!isCallCancellation(failure, cancellation)) operation.failure();
+    }
+
+    private static boolean isCallCancellation(
+            Throwable failure, ZLinkStoreCancellation cancellation) {
+        while (failure instanceof CompletionException && failure.getCause() != null) {
+            failure = failure.getCause();
+        }
+        return failure instanceof ZLinkStoreLifetime.Handoff
+                || (failure instanceof CancellationException
+                        && cancellation.isCancellationRequested());
     }
 
     private static ZLinkRelocationStored stored(

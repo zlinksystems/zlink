@@ -13,6 +13,8 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.time.Duration;
@@ -216,7 +218,7 @@ final class ZLinkRegisteredEnvelopeEncodingTest {
                             Optional.of(RoutingId.from("peer")),
                             Optional.empty(),
                             Optional.of(1L),
-                            null,
+                            MetadataFrame.getDefaultInstance(),
                             null,
                             List.of(),
                             direct ? parts -> captured.set(parts.getFirst().toByteArray()) : null,
@@ -310,7 +312,7 @@ final class ZLinkRegisteredEnvelopeEncodingTest {
                                 Optional.empty(),
                                 Optional.empty(),
                                 Optional.empty(),
-                                null,
+                                MetadataFrame.getDefaultInstance(),
                                 null,
                                 List.of(),
                                 parts -> {

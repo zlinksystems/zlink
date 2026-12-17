@@ -90,10 +90,15 @@ export class ZLinkLocationLifecycle {
   trackExecution(
     owner: object,
     steadyReady: () => boolean,
-    discard: (error: unknown) => void | Promise<void>
+    discard: (error: unknown) => void | Promise<void>,
+    key?: ZLinkAuthorityKey
   ): void {
-    this.runtime.trackExecution?.(owner, steadyReady, discard, (reference) =>
-      this.captureRecovery(reference)
+    this.runtime.trackExecution?.(
+      owner,
+      steadyReady,
+      discard,
+      (reference) => this.captureRecovery(reference),
+      key
     );
   }
 
@@ -265,12 +270,11 @@ export class ZLinkLocationLifecycle {
     const kind = authority.allocation.objectKind;
     if (kind === 'actor') {
       const identity = decodeActorAuthorityIdentity(authority.payload, authority.objectGeneration);
-      if (identity !== undefined)
-        this.actorClaims.confirmAuthority(
-          identity.actor.actorId,
-          authority,
-          expected?.storeVersion.value
-        );
+      this.actorClaims.confirmAuthority(
+        identity.actor.actorId,
+        authority,
+        expected?.storeVersion.value
+      );
     } else {
       const identity = decodeAuthorityKey(key);
       this.spotClaims.confirmAuthority(

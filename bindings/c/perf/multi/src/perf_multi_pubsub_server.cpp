@@ -50,6 +50,7 @@ inline bool publish_once (void *server,
                           size_t current_msg_size,
                           uint32_t run_id,
                           perf_multi_metric::phase_t phase,
+                          uint64_t sent_ns,
                           uint64_t *seq,
                           unsigned long long *publish_ok_count,
                           unsigned long long *publish_blocked_count,
@@ -65,8 +66,7 @@ inline bool publish_once (void *server,
     if (send_size < perf_multi_metric::header_size ())
         return false;
     if (!perf_multi_metric::stamp_payload (payload.data (), send_size, run_id, phase,
-                                           current_msg_size, (*seq)++,
-                                           perf_multi_metric::now_ns ())) {
+                                           current_msg_size, (*seq)++, sent_ns)) {
         return false;
     }
 
@@ -230,7 +230,7 @@ inline bool run_server_loop (void *ctx,
         while (!perf_stop_requested ().load (std::memory_order_acquire)
                && perf_multi_metric::now_ns () < active_end) {
             if (!publish_once (server, *payload, size, run_id, perf_multi_metric::phase_active,
-                               &seq, &accepted, &blocked, &waits))
+                               perf_multi_metric::now_ns (), &seq, &accepted, &blocked, &waits))
                 return false;
             if (perf_multi_metric::now_ns () < active_end)
                 active_sends = accepted;
@@ -251,34 +251,11 @@ inline bool run_server_loop (void *ctx,
           perf_multi_measurement::target_rate (received, active_s), epoch);
         if (schedule.rate <= 0.0)
             return false;
-        const uint64_t catch_up_deadline_ns =
-          epoch + static_cast<uint64_t> (settings.latency_duration_seconds) * 1000000000ULL;
-        uint64_t caught_up_ns = 0;
-        const uint64_t phase_deadline_ns =
-          catch_up_deadline_ns
+        const uint64_t end_ns =
+          epoch + perf_multi_measurement::settle_ns
           + static_cast<uint64_t> (settings.latency_duration_seconds) * 1000000000ULL;
-        while (!perf_stop_requested ().load (std::memory_order_acquire)
-               && perf_multi_metric::now_ns () < phase_deadline_ns) {
+        while (!perf_stop_requested ().load (std::memory_order_acquire)) {
             const uint64_t now_ns = perf_multi_metric::now_ns ();
-            if (now_ns >= phase_deadline_ns)
-                break;
-            std::chrono::steady_clock::time_point catch_up_receipt;
-            if (caught_up_ns == 0
-                && perf_multi_handshake::query_start (
-                  &g_paced_gate, size, perf_multi_metric::phase_warmup, &catch_up_receipt)) {
-                const uint64_t receipt_ns =
-                  static_cast<uint64_t> (std::chrono::duration_cast<std::chrono::nanoseconds> (
-                                           catch_up_receipt.time_since_epoch ())
-                                           .count ());
-                if (receipt_ns <= catch_up_deadline_ns)
-                    caught_up_ns = receipt_ns;
-            }
-            const bool caught_up = caught_up_ns != 0;
-            const uint64_t end_ns =
-              caught_up
-                ? caught_up_ns
-                    + static_cast<uint64_t> (settings.latency_duration_seconds) * 1000000000ULL
-                : phase_deadline_ns;
             if (now_ns >= end_ns)
                 break;
             if (!schedule.due (now_ns)) {
@@ -288,11 +265,12 @@ inline bool run_server_loop (void *ctx,
                     return false;
                 continue;
             }
-            const perf_multi_metric::phase_t phase = caught_up && now_ns >= caught_up_ns
-                                                       ? perf_multi_metric::phase_latency
-                                                       : perf_multi_metric::phase_warmup;
-            if (!publish_once (server, *payload, size, run_id, phase, &seq, &accepted, &blocked,
-                               &waits))
+            const auto phase =
+              perf_multi_measurement::latency_sample (now_ns, epoch, settings.latency_duration_seconds)
+                ? perf_multi_metric::phase_latency
+                : perf_multi_metric::phase_warmup;
+            if (!publish_once (server, *payload, size, run_id, phase, now_ns, &seq, &accepted,
+                               &blocked, &waits))
                 return false;
             schedule.accepted (perf_multi_metric::now_ns ());
         }
@@ -310,8 +288,7 @@ inline bool run_server_loop (void *ctx,
             return false;
         perf_multi_measurement::print_diagnostic (
           k_pattern, size, active_sends, active_s, schedule, received,
-          paced_received / static_cast<double> (settings.latency_duration_seconds),
-          caught_up_ns != 0, caught_up_ns != 0 ? (caught_up_ns - epoch) / 1e9 : -1.0);
+          paced_received / static_cast<double> (settings.latency_duration_seconds));
         print_sender_late_result (lib_name, k_pattern, transport, size, schedule.late_count);
     }
     (void) lib_name;
@@ -403,13 +380,6 @@ inline int run_server_benchmark (const std::string &lib_name, const std::string 
                 perf_stop_requested ().store (true, std::memory_order_release);
                 perf_multi_handshake::signal_stop (&g_paced_gate);
                 break;
-            }
-            size_t catch_up_size = 0;
-            if (perf_multi_handshake::parse_size_command_line (line, "PHASE_CATCHUP,",
-                                                               &catch_up_size)) {
-                perf_multi_handshake::signal_start (&g_paced_gate, catch_up_size,
-                                                    perf_multi_metric::phase_warmup);
-                continue;
             }
             if (line == "STOP" || line == "QUIT") {
                 perf_stop_requested ().store (true, std::memory_order_release);

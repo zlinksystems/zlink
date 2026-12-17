@@ -1,3 +1,4 @@
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 
 namespace Zlink.Framework.Runtime.Locations;
@@ -22,6 +23,8 @@ internal sealed class ZLinkAutoConnectLoop : IAsyncDisposable
     private readonly IZLinkLocationWatchStore? _watchStore;
     private readonly ZLinkOwnerLeaseTracker? _leaseTracker;
     private readonly TimeProvider _time;
+    private readonly ZLinkDrainAdmissionGate? _discoveryAdmission;
+    private readonly CancellationToken _discoveryDeadline;
     private readonly SemaphoreSlim _wake = new(0, 1);
     private Lazy<Task>? _disposeTask;
     private CancellationTokenSource? _cts;
@@ -38,7 +41,9 @@ internal sealed class ZLinkAutoConnectLoop : IAsyncDisposable
         IZLinkLocationRepository store,
         IZLinkLocationWatchStore? watchStore = null,
         TimeProvider? timeProvider = null,
-        ZLinkOwnerLeaseTracker? leaseTracker = null
+        ZLinkOwnerLeaseTracker? leaseTracker = null,
+        ZLinkDrainAdmissionGate? discoveryAdmission = null,
+        CancellationToken discoveryDeadline = default
     )
     {
         _reconciler = reconciler;
@@ -56,11 +61,15 @@ internal sealed class ZLinkAutoConnectLoop : IAsyncDisposable
         _watchStore = watchStore;
         _leaseTracker = leaseTracker;
         _time = timeProvider ?? TimeProvider.System;
+        _discoveryAdmission = discoveryAdmission;
+        _discoveryDeadline = discoveryDeadline;
     }
 
     internal async ValueTask StartAsync(CancellationToken cancellationToken = default)
     {
         await TickAsync(cancellationToken).ConfigureAwait(false);
+        if (DiscoverySealed)
+            return;
         _cts = new CancellationTokenSource();
         // Workers receive the token of the source created here; StopAsync clears _cts
         // before it awaits them, so a worker must not read the field again.
@@ -84,16 +93,32 @@ internal sealed class ZLinkAutoConnectLoop : IAsyncDisposable
         _loop = null;
         _watch = null;
         var failures = new List<Exception>();
-        if (cts is not null)
-            await CaptureAsync(async () => await cts.CancelAsync().ConfigureAwait(false))
-                .ConfigureAwait(false);
+        var sealedForShutdown = DiscoverySealed;
+        if (cts is not null && !sealedForShutdown)
+            await CancelWorkersAsync().ConfigureAwait(false);
+        else if (loop is not null)
+            Wake();
 
-        foreach (var task in new[] { loop, watch })
+        await JoinAsync(loop).ConfigureAwait(false);
+        if (cts is not null && sealedForShutdown)
+            await CancelWorkersAsync().ConfigureAwait(false);
+        await JoinAsync(watch).ConfigureAwait(false);
+        await CaptureAsync(() => _reconciler.ShutdownAsync(cancellationToken))
+            .ConfigureAwait(false);
+        cts?.Dispose();
+        if (failures.Count == 1)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        if (failures.Count > 1)
+            throw new AggregateException(failures);
+        return;
+
+        ValueTask CancelWorkersAsync() =>
+            CaptureAsync(async () => await cts!.CancelAsync().ConfigureAwait(false));
+
+        async ValueTask JoinAsync(Task? task)
         {
             if (task is null)
-            {
-                continue;
-            }
+                return;
 
             try
             {
@@ -105,15 +130,6 @@ internal sealed class ZLinkAutoConnectLoop : IAsyncDisposable
                 failures.Add(exception);
             }
         }
-
-        await CaptureAsync(() => _reconciler.ShutdownAsync(cancellationToken))
-            .ConfigureAwait(false);
-        cts?.Dispose();
-        if (failures.Count == 1)
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failures[0]).Throw();
-        if (failures.Count > 1)
-            throw new AggregateException(failures);
-        return;
 
         async ValueTask CaptureAsync(Func<ValueTask> operation)
         {
@@ -164,6 +180,18 @@ internal sealed class ZLinkAutoConnectLoop : IAsyncDisposable
     /// read only when no owner-lease join is part of the target set.</summary>
     internal async ValueTask TickAsync(CancellationToken cancellationToken = default)
     {
+        if (DiscoverySealed)
+            return;
+        using var deadline = _discoveryDeadline.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _discoveryDeadline)
+            : null;
+        await TickCoreAsync(deadline?.Token ?? cancellationToken).ConfigureAwait(false);
+    }
+
+    private bool DiscoverySealed => _discoveryAdmission?.IsSealedForShutdown == true;
+
+    private async ValueTask TickCoreAsync(CancellationToken cancellationToken)
+    {
         if (_store is ZLinkProviderLocationRepository repository && _capacityKey is { } key)
         {
             try
@@ -179,6 +207,8 @@ internal sealed class ZLinkAutoConnectLoop : IAsyncDisposable
                 _errorSink.ReportRuntimeTaskException(nameof(TickAsync), failure);
             }
         }
+        if (DiscoverySealed)
+            return;
         if (!_lastTickFailed)
         {
             try
@@ -226,7 +256,7 @@ internal sealed class ZLinkAutoConnectLoop : IAsyncDisposable
 
     private async ValueTask RunReconcileAsync(CancellationToken cancellationToken)
     {
-        await _reconciler.TickAsync(cancellationToken).ConfigureAwait(false);
+        await _reconciler.TickAsync(cancellationToken, _discoveryAdmission).ConfigureAwait(false);
         _lastTickFailed = _reconciler.StoreFailed;
     }
 
@@ -247,7 +277,7 @@ internal sealed class ZLinkAutoConnectLoop : IAsyncDisposable
         // tick would leave the losing waiter queued, and the next wake
         // signal would be consumed by that abandoned waiter and lost.
         Task? woken = null;
-        while (!cancellationToken.IsCancellationRequested)
+        while (!DiscoverySealed && !cancellationToken.IsCancellationRequested)
         {
             try
             {
@@ -262,16 +292,14 @@ internal sealed class ZLinkAutoConnectLoop : IAsyncDisposable
                 return;
             }
 
-            if (cancellationToken.IsCancellationRequested)
-            {
-                return;
-            }
-
             try
             {
                 await TickAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException)
+                when (cancellationToken.IsCancellationRequested
+                    || _discoveryDeadline.IsCancellationRequested
+                )
             {
                 return;
             }
@@ -285,7 +313,7 @@ internal sealed class ZLinkAutoConnectLoop : IAsyncDisposable
 
     private async Task WatchAsync(CancellationToken cancellationToken)
     {
-        while (!cancellationToken.IsCancellationRequested)
+        while (!DiscoverySealed && !cancellationToken.IsCancellationRequested)
         {
             try
             {

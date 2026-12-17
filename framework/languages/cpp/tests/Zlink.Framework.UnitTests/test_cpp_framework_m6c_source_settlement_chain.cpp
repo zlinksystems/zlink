@@ -115,7 +115,9 @@ class settlement_deadline_provider_t final : public fw::location_store_t
         const bool inventory = key.value.starts_with ("zlink:v11:aggregate:");
         const bool lease =
           key.value.starts_with (std::string_view{"owner-lease\0", sizeof ("owner-lease")});
-        record (inventory ? "inventory-read" : lease ? "lease" : "read");
+        const bool isolation = key.value.starts_with (
+          std::string_view{"authority-isolation\0", sizeof ("authority-isolation")});
+        record (inventory ? "inventory-read" : lease ? "lease" : isolation ? "isolation" : "read");
         auto result = co_await store.read (std::move (key));
         if (observing && inventory && held_read) {
             auto pending = held_read->completion.task ();
@@ -220,8 +222,18 @@ fw::authority_snapshot_t seed_settlement_source (test_context_t &test,
     request.target = {descriptor.mesh_name, fw::node_rid_t::from_string ("source"), 1, owner};
     if (actor)
         request.capacity_bundle.actor_slots = 1;
-    else
+    else {
         request.capacity_bundle = {0, 1, fw::spot_type_capacity_delta_t{kind, stable_type, 1}};
+        request.creating_payload = rt::encode_instance_spot_authority_payload (
+          {.state = rt::instance_spot_authority_state_t::cold_activating,
+           .stable_type = stable_type,
+           .spot_id = key,
+           .owner_id = owner.owner_id,
+           .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
+           .mesh_name = descriptor.mesh_name,
+           .node_rid = request.target.node_rid,
+           .node_generation = 1});
+    }
     const auto reserved =
       std::get<fw::object_reserved_t> (await_task (repository.reserve (request)));
     const auto lease = static_cast<std::uint64_t> (owner.lease_generation);
@@ -416,7 +428,9 @@ void test_source_settlement_stop_deadline (test_context_t &test)
         delays.stop_and_join ();
     };
 
-    const calls_t preserve{"read", "lease", "read", "lease", "write"};
+    // Both the projection and the CAS read must establish visibility (§3.5).
+    // Stop applies between the raw read and its marker read as well.
+    const calls_t preserve{"read", "isolation", "lease", "read", "isolation", "lease", "write"};
     for (std::size_t allowed = 0; allowed <= preserve.size (); ++allowed)
         run ({.expire_after = allowed,
               .expected = {preserve.begin (), preserve.begin () + allowed},
@@ -430,7 +444,8 @@ void test_source_settlement_stop_deadline (test_context_t &test)
           .expected_outcome = relocation_authority_t::unsettled});
 
     auto retry = preserve;
-    retry.insert (retry.end (), {"read", "lease", "read", "lease", "write"});
+    // Conflict qualification reads the raw version and lease. The next CAS projects anew.
+    retry.insert (retry.end (), {"read", "lease", "read", "isolation", "lease", "write"});
     for (std::size_t allowed = preserve.size (); allowed <= preserve.size () + 2; ++allowed)
         run ({.expire_after = allowed,
               .expected = {retry.begin (), retry.begin () + allowed},

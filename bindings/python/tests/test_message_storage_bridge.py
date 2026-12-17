@@ -256,6 +256,5 @@ def test_writable_received_during_submit_is_not_lost_before_registration():
                 admitted.set()
                 thread.join(3)
                 owner.shutdown()
-                owner.finish_shutdown()
 
     asyncio.run(exercise())
