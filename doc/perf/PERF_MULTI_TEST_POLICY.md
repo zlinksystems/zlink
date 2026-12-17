@@ -995,12 +995,11 @@ server/client 분리 패턴은 **별도 소스 파일 / 별도 바이너리**로
 
 | 패턴군 | 크기 |
 |--------|------|
-| MULTI_DEALER / MULTI_ROUTER / PUBSUB | `[64, 256, 1024, 4096, 16384, 65536]` |
-| STREAM | `[64, 256, 1024, 65536]` |
+| MULTI_DEALER / MULTI_ROUTER / PUBSUB / STREAM | `[64, 256, 1024, 4096, 16384, 65536]` |
 
 크기 변경 이유는 [Single 정책 §6.2](PERF_SINGLE_TEST_POLICY.md)에서 설명한다.
 
-- STREAM 계열은 대량 동시 연결 환경에서 테스트하므로 65536B까지만 측정한다. 기본 목록이 별도이므로 4096B와 16384B는 측정하지 않는다.
+- STREAM 계열도 다른 패턴과 같은 크기 목록을 쓴다(2026-12-17 결정: 패턴끼리·언어끼리 같은 칸을 나란히 비교한다). 대량 동시 연결 환경이므로 65536B까지만 측정한다.
 
 ### 8.3 transport
 
@@ -1050,7 +1049,7 @@ run_benchmarks_multi.sh / .ps1                         # 공식 multi entrypoint
 | `--io-threads N` | 서버/클라이언트 io threads 동시 설정 (레거시 별칭) | — |
 | `--server-io-threads N` | 서버 io threads (Linux sh만 지원) | 4 |
 | `--client-io-threads N` | 클라이언트 io threads (Linux sh만 지원) | 4 |
-| `--msg-sizes LIST` | 메시지 크기 목록 (쉼표 구분). STREAM 계열은 § 8.2 참조 | `64,256,1024,4096,16384,65536` (STREAM: `64,256,1024,65536`) |
+| `--msg-sizes LIST` | 메시지 크기 목록 (쉼표 구분). STREAM 계열은 § 8.2 참조 | `64,256,1024,4096,16384,65536` (STREAM 같음) |
 | `--transports LIST` | transport 목록 (쉼표 구분) | `tcp,tls,ws,wss` |
 | `--output PATH` | 결과를 파일에 동시 출력 (tee) | stdout만 |
 | `--results-dir PATH` | 결과 저장 루트 디렉터리 override | `perf/results` |
@@ -1339,7 +1338,7 @@ STREAM echo 서버가 원인을 아는 실패는 종료 코드 토큰(`process_e
 | `PERF_MULTI_CLIENTS` | socket 패턴의 client socket 수 | 100 |
 | `PERF_MULTI_DEFAULT_CLIENTS` | `PERF_MULTI_CLIENTS` 미설정 시 socket 계열 기본 client 수 | 100 |
 | `PERF_MULTI_DEFAULT_STREAM_CLIENTS` | `PERF_MULTI_CLIENTS` 미설정 시 STREAM 계열 기본 client 수 | 100 |
-| `PERF_MULTI_STREAM_MSG_SIZES` | STREAM 계열 전용 size 목록. 미설정 시 `PERF_MSG_SIZES`가 설정되어 있으면 그 값을 사용하고, 둘 다 미설정이면 기본값 사용 | `64,256,1024,65536` |
+| `PERF_MULTI_STREAM_MSG_SIZES` | STREAM 계열 전용 size 목록. 미설정 시 `PERF_MSG_SIZES`가 설정되어 있으면 그 값을 사용하고, 둘 다 미설정이면 기본값 사용 | `64,256,1024,4096,16384,65536` |
 | `PERF_MULTI_HWM` | debug 전용 공통 HWM override. allow flag가 켜진 경우에만 사용 | 비활성 |
 | `PERF_MULTI_SNDHWM` | debug 전용 송신 HWM override | 비활성 |
 | `PERF_MULTI_RCVHWM` | debug 전용 수신 HWM override | 비활성 |
