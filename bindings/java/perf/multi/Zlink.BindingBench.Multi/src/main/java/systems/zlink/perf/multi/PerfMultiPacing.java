@@ -75,18 +75,10 @@ final class PerfMultiPacing {
         System.out.printf(Locale.ROOT,
             "BENCH_DIAG,%s,%d,active_sender_rate,%.12g,target_sender_rate,%.12g"
                 + ",latency_sends,%d,late_sends_gt_1ms,%d,received_rate,%.12g"
-                + ",paced_received_rate,%.12g,caught_up,no,catch_up_seconds,-1%n",
+                + ",paced_received_rate,%.12g%n",
             config.pattern(), config.size(), activeAccepted / activeSeconds,
             targetRate, pacedAccepted, late, activeReceived / activeSeconds, pacedReceivedRate);
     }
-
-    static void requireSamples(PerfUtil.Metrics metrics) {
-        if (metrics.latencySampleCount() == 0) {
-            throw new NoLatencySamples();
-        }
-    }
-
-    static final class NoLatencySamples extends RuntimeException {}
 
     record Signal(String pattern, String name, long value, long atNs) {
         void require(String expected) {

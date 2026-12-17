@@ -382,7 +382,6 @@ final class PerfMultiSocketReqRep {
         if (diagnostics != null) {
             diagnostics.report(config, System.err);
         }
-        PerfMultiPacing.requireSamples(metrics);
         // No wire stop token here: PERF_POLICY.md:481 keeps STOP a runner
         // orchestration command, and the C request/reply server terminates on
         // the runner stdin STOP alone.

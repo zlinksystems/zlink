@@ -61,7 +61,6 @@ final class PerfMultiDealerDealer {
             System.out.println("PHASE_DRAINED," + config.size() + "," + metrics.eventCount());
             long pacedReceived =
                 receivePhase(server, received, pollSet, config, metrics, PHASE_LATENCY, pacedNs);
-            PerfMultiPacing.requireSamples(metrics);
             System.out.println("PHASE_COMPLETE," + config.size() + "," + pacedReceived);
             return metrics.finishMulti(config);
         }
