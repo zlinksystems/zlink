@@ -32,6 +32,21 @@ function requestCompletion(
   };
 }
 
+test('REQUEST settles with the owned native parts array without allocating a second array', async () => {
+  const entry = new CompletionEntry(41n, 'request');
+  const parts = [Buffer.alloc(1024, 1), Buffer.alloc(0)];
+  entry.publish(42n);
+  entry.capture({ ...requestCompletion(42n, 41n), parts });
+  const reply = await entry.promise;
+  try {
+    assert.ok(reply === parts, 'reuse the array transferred by the native completion');
+    assert.deepEqual(reply.map((part: { data(): Buffer }) => part.data()),
+      [Buffer.alloc(1024, 1), Buffer.alloc(0)]);
+  } finally {
+    reply.forEach((part: { close(): void }) => part.close());
+  }
+});
+
 test('successful send settles without publishing a SEND completion id', async () => {
   const entry = new CompletionEntry(41n, 'send');
   entry.succeed(undefined);
