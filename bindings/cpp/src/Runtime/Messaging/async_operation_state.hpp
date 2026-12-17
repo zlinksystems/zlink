@@ -53,8 +53,7 @@ inline void resume_async_slot (std::shared_ptr<async_resume_slot_t> slot_,
         return;
     }
     try {
-        const std::shared_ptr<async_resume_slot_t> scheduled_slot = slot_;
-        scheduler_ ([scheduled_slot] { scheduled_slot->resume (); });
+        scheduler_ ([slot_] { slot_->resume (); });
     }
     catch (...) {
         slot_->resume ();
@@ -82,7 +81,11 @@ class immediate_send_result_t final : public async_result_state_t<void>
 template <typename T> class async_operation_state_t final : public async_result_state_t<T>
 {
   public:
-    void bind_lifetime (const std::shared_ptr<void> &lifetime_) noexcept { _lifetime = lifetime_; }
+    template <typename Owner>
+    void bind_lifetime (const std::shared_ptr<Owner> &lifetime_) noexcept
+    {
+        _lifetime = lifetime_;
+    }
 
     void set_detach_handler (std::function<void ()> handler_)
     {

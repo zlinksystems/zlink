@@ -6,6 +6,7 @@ import { constants } from 'node:os';
 
 const { CompletionOwner } = require('../../dist/zlink/runtime/messaging/completion_owner');
 const { SubmitResult } = require('../../dist/zlink/contracts/errors/errors');
+import { mockCompletionDrain } from './completion_poller';
 
 function writable(completionId: bigint, token: bigint) {
   return { kind: 3, completionId, userContext: token, peerRoutingId: null,
@@ -25,6 +26,13 @@ for (const kind of ['send', 'request']) {
     const completions: any[] = [];
     const order: string[] = [];
     let submissions = 0;
+    let pulls = 0;
+    const receive = (_handle: unknown, flags: number) => {
+      assert.equal(flags, 1);
+      const completion = completions.shift() ?? null;
+      order.push(completion ? `completion-${completion.completionId}` : 'NO_DATA');
+      return completion;
+    };
     const submit = (token: bigint) => {
       submissions += 1;
       if (submissions === 1) {
@@ -55,11 +63,9 @@ for (const kind of ['send', 'request']) {
         assert.equal(parts.toString(), 'retained');
         return submit(token);
       },
-      socketCompletionRecv: (_handle: unknown, flags: number) => {
-        assert.equal(flags, 1);
-        const completion = completions.shift() ?? null;
-        order.push(completion ? `completion-${completion.completionId}` : 'NO_DATA');
-        return completion;
+      socketCompletionDrain: (...args: Parameters<ReturnType<typeof mockCompletionDrain>>) => {
+        pulls++;
+        return mockCompletionDrain(receive)(...args);
       },
     };
     try {
@@ -70,6 +76,7 @@ for (const kind of ['send', 'request']) {
       assert.equal(submission.result, SubmitResult.Backpressured);
       assert.equal(other.result, SubmitResult.Ok);
       assert.equal(owner.drain(publicOwner), 2);
+      assert.equal(pulls, 1, 'one addon call drains both completions and NO_DATA');
       assert.deepEqual(order, ['completion-101', 'completion-202', 'NO_DATA', 'resubmit-1']);
       const otherParts = await other.reply;
       try { assert.equal(otherParts[0].getString(), 'other reply'); }
@@ -116,12 +123,12 @@ test('WRITABLE returned by the existing sync native bridge also waits for the ow
     },
     socketRequestSync: () => ({ result: SubmitResult.Ok, nativeErrno: 0, completionId: 303n,
       completions: [writable(301n, sendToken), reply(303n, 0n, 'sync reply')] }),
-    socketCompletionRecv: (_handle: unknown, flags: number) => {
+    socketCompletionDrain: mockCompletionDrain((_handle: unknown, flags: number) => {
       assert.equal(flags, 1);
       const completion = completions.shift() ?? null;
       order.push(completion ? 'other completion' : 'NO_DATA');
       return completion;
-    },
+    }),
   };
   try {
     const publicOwner = {};

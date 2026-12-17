@@ -92,6 +92,8 @@ final class CompletionNativeFixture {
     private MethodHandle coreClose;
     volatile boolean closeBusyDuringAdmission;
     private MethodHandle coreSend;
+    private MethodHandle coreMultipartClose;
+    final List<Long> closedStagingSlots = new ArrayList<>();
     /** Sends reach Core instead of the scripted attempts. */
     volatile boolean passthroughSends;
     private final Map<String, MethodHandle> coreReceives = new HashMap<>();
@@ -167,6 +169,12 @@ final class CompletionNativeFixture {
                 ADDRESS, JAVA_INT));
         receive(core, linker, replacements, "zlink_stream_recv_packet", "streamRecv",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT));
+        if (scripted.contains("zlink_multipart_close")) {
+            var closeParts = FunctionDescriptor.ofVoid(ADDRESS, JAVA_LONG);
+            coreMultipartClose = linker.downcallHandle(
+                core.find("zlink_multipart_close").orElseThrow(), closeParts);
+            replace(replacements, "zlink_multipart_close", "closeStaging", closeParts);
+        }
         FunctionDescriptor streamOption = FunctionDescriptor.of(JAVA_INT, ADDRESS,
             JAVA_INT, ADDRESS, JAVA_LONG);
         coreStreamOption = linker.downcallHandle(
@@ -185,6 +193,14 @@ final class CompletionNativeFixture {
             MemorySegment symbol = replacements.get(name);
             return symbol == null ? core.find(name) : Optional.of(symbol);
         });
+    }
+
+    private void closeStaging(MemorySegment parts, long count) throws Throwable {
+        long stride = NativeLayouts.MESSAGE_LAYOUT.byteSize();
+        for (long i = 0; i < count; i++) {
+            closedStagingSlots.add(parts.address() + i * stride);
+        }
+        coreMultipartClose.invokeExact(parts, count);
     }
 
     private int setStreamOption(MemorySegment stream, int option, MemorySegment value, long size)

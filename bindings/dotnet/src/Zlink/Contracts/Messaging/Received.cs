@@ -130,7 +130,7 @@ public sealed partial class Received : IDisposable
     /// </remarks>
     public ReplyOperation Reply()
     {
-        return new ReceivedReplyOperationImpl(CaptureReplyContext());
+        return CreateReplyOperation();
     }
 
     /// <summary>

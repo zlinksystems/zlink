@@ -44,7 +44,6 @@ class completion_entry_t
                         uint64_t wait_token_);
     ~completion_entry_t ();
 
-    void *context () const noexcept { return _context; }
     void publish (void *context_, uint64_t id_) noexcept;
     bool start_request (void *context_);
     void detach_send_sources () noexcept;
@@ -108,6 +107,34 @@ class completion_owner_t
     struct slot_t;
 
   public:
+    class pinned_slot_t
+    {
+      public:
+        pinned_slot_t () noexcept = default;
+        ~pinned_slot_t ();
+        pinned_slot_t (const pinned_slot_t &) = delete;
+        pinned_slot_t &operator= (const pinned_slot_t &) = delete;
+        pinned_slot_t (pinned_slot_t &&other_) noexcept :
+            _owner (other_._owner), _slot (other_._slot)
+        {
+            other_._slot = nullptr;
+        }
+        pinned_slot_t &operator= (pinned_slot_t &&other_) noexcept;
+
+        explicit operator bool () const noexcept { return _slot != nullptr; }
+        completion_entry_t *entry () const noexcept;
+        void retire () const noexcept;
+
+      private:
+        friend class completion_owner_t;
+        pinned_slot_t (completion_owner_t &owner_, slot_t *slot_) noexcept :
+            _owner (&owner_), _slot (slot_)
+        {
+        }
+
+        completion_owner_t *_owner = nullptr;
+        slot_t *_slot = nullptr;
+    };
     // Supported platforms are 64-bit only (doc/building/platforms.ko.md).
     // - Context key: (generation << 24) | index  (generation in [1, 2^40 - 1], never 0)
     // - Free head:   (tag << 24) | (index + 1)   (low 24 bits == 0 means empty)
@@ -167,16 +194,16 @@ class completion_owner_t
         ~registration_t ();
         registration_t (const registration_t &) = delete;
         void *context () const noexcept;
-        void publish (const std::shared_ptr<completion_entry_t> &entry_) noexcept;
+        void publish (std::shared_ptr<completion_entry_t> entry_) noexcept;
 
       private:
         completion_owner_t &_owner;
         slot_t *_slot;
     };
 
-    bool start_async_request (const std::shared_ptr<completion_entry_t> &entry_);
+    bool start_async_request (std::shared_ptr<completion_entry_t> entry_);
     void require_public () const;
-    std::shared_ptr<completion_entry_t> find (void *context_, bool retire_ = false) noexcept;
+    pinned_slot_t find (void *context_) noexcept;
     size_t drain ();
     void drain_inline (const std::shared_ptr<completion_entry_t> &entry_);
     void transfer_to_public (const void *poller_owner_);

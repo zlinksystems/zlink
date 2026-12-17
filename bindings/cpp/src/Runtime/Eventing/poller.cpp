@@ -427,11 +427,9 @@ struct poller_t::impl
             event.slot = item.slot;
             event.fd = item.source_kind == poll_source_kind_t::fd ? native.fd : 0;
             event.revents = static_cast<poll_event_flag_t> (native.events);
-            const auto completion_owner =
-              (native.events & static_cast<short> (poll_event_flag_t::pollcompletion))
-                ? item.completion_owner
-                : std::shared_ptr<detail::completion_owner_t>{};
-            if (completion_owner) {
+            const auto &completion_owner = item.completion_owner;
+            if (completion_owner
+                && (native.events & static_cast<short> (poll_event_flag_t::pollcompletion))) {
                 size_t processed = 0;
                 try {
                     processed = completion_owner->drain ();

@@ -43,6 +43,16 @@ void *publish (owner_t &owner_, const std::shared_ptr<entry_t> &entry_)
     return context;
 }
 
+entry_t *retire_entry (owner_t &owner_, void *context_)
+{
+    auto slot = owner_.find (context_);
+    if (!slot)
+        return nullptr;
+    entry_t *const entry = slot.entry ();
+    slot.retire ();
+    return entry;
+}
+
 // Nanoseconds for one completion lookup while `outstanding_` operations are
 // registered. Every registered context is looked up in turn.
 double lookup_ns (owner_t &owner_, size_t outstanding_)
@@ -59,14 +69,14 @@ double lookup_ns (owner_t &owner_, size_t outstanding_)
         size_t found = 0;
         const auto start = std::chrono::steady_clock::now ();
         for (size_t i = 0; i < lookups; ++i)
-            found += owner_.find (contexts[i % outstanding_]) != nullptr;
+            found += static_cast<bool> (owner_.find (contexts[i % outstanding_]));
         const auto elapsed = std::chrono::steady_clock::now () - start;
         assert (found == lookups);
         best =
           std::min (best, std::chrono::duration<double, std::nano> (elapsed).count () / lookups);
     }
     for (size_t i = 0; i < outstanding_; ++i) {
-        assert (owner_.find (contexts[i], true) == entries[i]);
+        assert (retire_entry (owner_, contexts[i]) == entries[i].get ());
         assert (!owner_.find (contexts[i]));
     }
     return best;
@@ -155,7 +165,7 @@ void test_late_and_duplicate_reply_after_slot_reuse ()
     assert (first_idx == second_idx);
     // Direct lookup with the retired context must not match or retire second.
     assert (!fixture.owner->find (first_context));
-    assert (!fixture.owner->find (first_context, true));
+    assert (!retire_entry (*fixture.owner, first_context));
     assert (fixture.owner->find (second_context));
 
     fixture.completions.push_front (reply_of (fixture, first.attempt));
@@ -179,8 +189,8 @@ void test_late_and_duplicate_reply_after_slot_reuse ()
     owner_t::registration_t unpublished (*fixture.owner);
     uint32_t holder_idx = 0, unpub_idx = 0;
     assert (owner_t::decode_key (reinterpret_cast<uintptr_t> (holder_context), limit, holder_idx));
-    assert (owner_t::decode_key (reinterpret_cast<uintptr_t> (unpublished.context ()), limit,
-                                 unpub_idx));
+    assert (
+      owner_t::decode_key (reinterpret_cast<uintptr_t> (unpublished.context ()), limit, unpub_idx));
     assert (holder_idx == unpub_idx);
     assert (unpublished.context () != holder_context);
 
@@ -309,8 +319,8 @@ void test_concurrent_registration_never_shares_slot ()
                     held.emplace_back (ctx, std::move (entry));
                 }
                 for (auto &[context, mine] : held) {
-                    if (owner.find (context) != mine || owner.find (context, true) != mine
-                        || owner.find (context))
+                    if (owner.find (context).entry () != mine.get ()
+                        || retire_entry (owner, context) != mine.get () || owner.find (context))
                         ++mismatches;
                 }
                 held.clear ();
@@ -369,9 +379,9 @@ void test_free_stack_aba_across_32bit_tag_wrap ()
         void *const c2 = publish (owner, e2); // slot 2 (C)
 
         // Push C, then B, then A so free stack is A -> B -> C.
-        assert (owner.find (c2, true) == e2);
-        assert (owner.find (c1, true) == e1);
-        assert (owner.find (c0, true) == e0);
+        assert (retire_entry (owner, c2) == e2.get ());
+        assert (retire_entry (owner, c1) == e1.get ());
+        assert (retire_entry (owner, c0) == e0.get ());
 
         aba_pause_state_t pause;
         pause.armed.store (true, std::memory_order_release);
@@ -399,7 +409,7 @@ void test_free_stack_aba_across_32bit_tag_wrap ()
         assert (a_idx == 0 && b_idx == 1 && c_idx == 2);
 
         // Return A (4th stack modification since T1's load: pop A, pop B, pop C, push A).
-        assert (owner.find (a_ctx, true) == a_entry);
+        assert (retire_entry (owner, a_ctx) == a_entry.get ());
         if (cross_32bit_wrap) {
             // Total tag increments since T1's load become exactly 2^32.
             owner.advance_free_tag_for_test ((uint64_t{1} << 32) - 4);
@@ -414,9 +424,9 @@ void test_free_stack_aba_across_32bit_tag_wrap ()
         uint32_t t1_idx = 99;
         assert (owner_t::decode_key (reinterpret_cast<uintptr_t> (t1_ctx), limit, t1_idx));
         assert (t1_idx == 0);
-        assert (owner.find (t1_ctx) == t1_entry);
-        assert (owner.find (b_ctx) == b_entry);
-        assert (owner.find (c_ctx) == c_entry);
+        assert (owner.find (t1_ctx).entry () == t1_entry.get ());
+        assert (owner.find (b_ctx).entry () == b_entry.get ());
+        assert (owner.find (c_ctx).entry () == c_entry.get ());
 
         // If ABA had corrupted _free head to live B, this reserve would steal B.
         auto d_entry = idle_entry ();
@@ -424,14 +434,14 @@ void test_free_stack_aba_across_32bit_tag_wrap ()
         uint32_t d_idx = 99;
         assert (owner_t::decode_key (reinterpret_cast<uintptr_t> (d_ctx), limit, d_idx));
         assert (d_idx == 3);
-        assert (owner.find (b_ctx) == b_entry);
-        assert (owner.find (c_ctx) == c_entry);
-        assert (owner.find (d_ctx) == d_entry);
+        assert (owner.find (b_ctx).entry () == b_entry.get ());
+        assert (owner.find (c_ctx).entry () == c_entry.get ());
+        assert (owner.find (d_ctx).entry () == d_entry.get ());
 
-        assert (owner.find (t1_ctx, true) == t1_entry);
-        assert (owner.find (b_ctx, true) == b_entry);
-        assert (owner.find (c_ctx, true) == c_entry);
-        assert (owner.find (d_ctx, true) == d_entry);
+        assert (retire_entry (owner, t1_ctx) == t1_entry.get ());
+        assert (retire_entry (owner, b_ctx) == b_entry.get ());
+        assert (retire_entry (owner, c_ctx) == c_entry.get ());
+        assert (retire_entry (owner, d_ctx) == d_entry.get ());
     }
 }
 
@@ -494,7 +504,7 @@ void test_segment_allocation_failure_leaks_no_slots ()
         assert (got_enomem);
 
         for (size_t i = 0; i < 64; ++i) {
-            assert (owner.find (contexts[i], true) == entries[i]);
+            assert (retire_entry (owner, contexts[i]) == entries[i].get ());
             assert (!owner.find (contexts[i]));
         }
     }
@@ -545,7 +555,7 @@ void test_segment_allocation_failure_leaks_no_slots ()
         assert (got_enomem);
 
         for (size_t i = 0; i < 192; ++i)
-            assert (owner.find (contexts[i], true) == entries[i]);
+            assert (retire_entry (owner, contexts[i]) == entries[i].get ());
     }
 }
 
@@ -629,7 +639,7 @@ void test_capacity_boundary_no_spurious_enomem ()
             std::this_thread::yield ();
 
         // T3 releases slot 0 to _free while T1 and T2 are paused after seeing empty _free.
-        assert (owner.find (held_contexts[0], true) == held_entries[0]);
+        assert (retire_entry (owner, held_contexts[0]) == held_entries[0].get ());
 
         // Let T2 consume the last unallocated index (63), reaching _allocated == 64.
         pause.release_t2.store (true, std::memory_order_release);
@@ -645,8 +655,8 @@ void test_capacity_boundary_no_spurious_enomem ()
 
         assert (!t1_enomem.load ());
         assert (t1_ctx != nullptr && t2_ctx != nullptr && t1_ctx != t2_ctx);
-        assert (owner.find (t1_ctx) == t1_entry);
-        assert (owner.find (t2_ctx) == t2_entry);
+        assert (owner.find (t1_ctx).entry () == t1_entry.get ());
+        assert (owner.find (t2_ctx).entry () == t2_entry.get ());
 
         // Now all 64 slots are genuinely occupied: a 65th reserve must fail with ENOMEM.
         bool got_enomem = false;
@@ -659,10 +669,10 @@ void test_capacity_boundary_no_spurious_enomem ()
         }
         assert (got_enomem);
 
-        assert (owner.find (t1_ctx, true) == t1_entry);
-        assert (owner.find (t2_ctx, true) == t2_entry);
+        assert (retire_entry (owner, t1_ctx) == t1_entry.get ());
+        assert (retire_entry (owner, t2_ctx) == t2_entry.get ());
         for (size_t i = 1; i < 63; ++i)
-            assert (owner.find (held_contexts[i], true) == held_entries[i]);
+            assert (retire_entry (owner, held_contexts[i]) == held_entries[i].get ());
     }
 
     // Part B: Tight capacity-boundary concurrency (sol-review2:541 — immediate
@@ -693,7 +703,7 @@ void test_capacity_boundary_no_spurious_enomem ()
                 void *ctx = nullptr;
                 while (!(ctx = to_release.exchange (nullptr, std::memory_order_acq_rel)))
                     std::this_thread::yield ();
-                if (!owner.find (ctx, true))
+                if (!retire_entry (owner, ctx))
                     ++mismatches;
                 freed.store (true, std::memory_order_release);
             }
@@ -705,7 +715,7 @@ void test_capacity_boundary_no_spurious_enomem ()
                 auto mine = idle_entry ();
                 try {
                     void *const ctx = publish (owner, mine);
-                    if (owner.find (ctx) != mine)
+                    if (owner.find (ctx).entry () != mine.get ())
                         ++mismatches;
                     to_release.store (ctx, std::memory_order_release);
                 }
@@ -725,9 +735,9 @@ void test_capacity_boundary_no_spurious_enomem ()
         assert (mismatches.load () == 0);
 
         void *final_ctx = to_release.load (std::memory_order_acquire);
-        assert (final_ctx && owner.find (final_ctx, true));
+        assert (final_ctx && retire_entry (owner, final_ctx));
         for (size_t i = 0; i < limit - 1; ++i)
-            assert (owner.find (held_contexts[i], true) == held_entries[i]);
+            assert (retire_entry (owner, held_contexts[i]) == held_entries[i].get ());
     }
 }
 
@@ -752,8 +762,8 @@ void test_moving_free_slot_no_spurious_segment_growth ()
     // Free 2 slots in segment 1 spanning two 64-slot words (indices 64 and 128).
     // With 1 shuttle thread and 1 reserving thread, at least 1 slot is always
     // free whenever either thread holds 0 slots (total live <= 192 always).
-    assert (owner.find (contexts[64], true) == entries[64]);
-    assert (owner.find (contexts[128], true) == entries[128]);
+    assert (retire_entry (owner, contexts[64]) == entries[64].get ());
+    assert (retire_entry (owner, contexts[128]) == entries[128].get ());
     contexts[64] = nullptr;
     contexts[128] = nullptr;
 
@@ -779,7 +789,7 @@ void test_moving_free_slot_no_spurious_segment_growth ()
                 uint32_t idx = 0;
                 if (!owner_t::decode_key (reinterpret_cast<uintptr_t> (ctx), seg01_limit, idx))
                     ++seg_overflows;
-                if (owner.find (ctx, true) != shuttle_entry)
+                if (retire_entry (owner, ctx) != shuttle_entry.get ())
                     ++mismatches;
             }
             catch (const std::bad_alloc &) {
@@ -806,7 +816,7 @@ void test_moving_free_slot_no_spurious_segment_growth ()
             uint32_t idx = 0;
             if (!owner_t::decode_key (reinterpret_cast<uintptr_t> (ctx), seg01_limit, idx))
                 ++seg_overflows;
-            if (owner.find (ctx, true) != probe_entry)
+            if (retire_entry (owner, ctx) != probe_entry.get ())
                 ++mismatches;
         }
         catch (const std::bad_alloc &) {
@@ -827,7 +837,7 @@ void test_moving_free_slot_no_spurious_segment_growth ()
 
     for (size_t i = 0; i < seg01_limit; ++i) {
         if (contexts[i])
-            assert (owner.find (contexts[i], true) == entries[i]);
+            assert (retire_entry (owner, contexts[i]) == entries[i].get ());
     }
 }
 
@@ -877,7 +887,7 @@ void test_64bit_key_geometry_and_wide_generation ()
     completion_test::active = &fixture;
     auto reusable = idle_entry ();
     void *const first_ctx = publish (*fixture.owner, reusable);
-    assert (fixture.owner->find (first_ctx, true) == reusable);
+    assert (retire_entry (*fixture.owner, first_ctx) == reusable.get ());
     uint32_t first_idx = 99;
     assert (owner_t::decode_key (reinterpret_cast<uintptr_t> (first_ctx), max_limit, first_idx));
     assert (first_idx == 0);
@@ -888,7 +898,7 @@ void test_64bit_key_geometry_and_wide_generation ()
         uint32_t idx = 99;
         assert (owner_t::decode_key (reinterpret_cast<uintptr_t> (ctx), max_limit, idx));
         assert (idx == 0);
-        assert (fixture.owner->find (ctx, true) == reusable);
+        assert (retire_entry (*fixture.owner, ctx) == reusable.get ());
     }
 
     // Even after 100,000 reuses, a stale completion with first_ctx must not

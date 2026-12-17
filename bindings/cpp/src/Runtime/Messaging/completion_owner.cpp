@@ -152,7 +152,7 @@ bool completion_entry_t::submit_request_attempt (bool initial_)
 
 void completion_entry_t::finish () noexcept
 {
-    _attempt.store (terminal);
+    _attempt.store (terminal, std::memory_order_release);
     if (_result.exchange (complete) == sleeping)
         _result.notify_one ();
 }
@@ -243,9 +243,7 @@ completion_entry_t::capture (zlink_completion_t &completion_) noexcept
             const auto result = static_cast<request_result_t> (completion_.request_result);
             throw request_error_t (result, request_errno (result));
         }
-        parts.resize (completion_.reply_part_count);
-        for (size_t i = 0; i < parts.size (); ++i)
-            adopt_native_message (parts[i], &completion_.reply_parts[i]);
+        parts = adopt_native_parts (completion_.reply_parts, completion_.reply_part_count);
     }
     catch (...) {
         parts.clear ();
@@ -486,7 +484,6 @@ completion_owner_t::slot_t *completion_owner_t::reserve ()
             break;
         }
     }
-
     slot->generation = next_generation (slot->generation);
     slot->key = reinterpret_cast<void *> (encode_key (slot->generation, slot->index));
     slot->_phase.store (slot_t::submitting, std::memory_order_relaxed);
@@ -517,21 +514,51 @@ void *completion_owner_t::registration_t::context () const noexcept
 }
 
 void completion_owner_t::registration_t::publish (
-  const std::shared_ptr<completion_entry_t> &entry_) noexcept
+  std::shared_ptr<completion_entry_t> entry_) noexcept
 {
     auto *slot = std::exchange (_slot, nullptr);
-    slot->entry = entry_;
+    slot->entry = std::move (entry_);
     if (slot->_phase.exchange (slot_t::published) == slot_t::joining)
         slot->_phase.notify_all ();
     const int error = _owner._shutdown.load ();
-    if (error && entry_)
-        entry_->terminate (error);
-    if (!entry_ || error)
+    if (error && slot->entry)
+        slot->entry->terminate (error);
+    if (!slot->entry || error)
         _owner.retire (slot);
     _owner.release (slot);
 }
 
-std::shared_ptr<completion_entry_t> completion_owner_t::find (void *context_, bool retire_) noexcept
+completion_owner_t::pinned_slot_t::~pinned_slot_t ()
+{
+    if (_slot)
+        _owner->release (_slot);
+}
+
+completion_owner_t::pinned_slot_t &
+completion_owner_t::pinned_slot_t::operator= (pinned_slot_t &&other_) noexcept
+{
+    if (this != &other_) {
+        if (_slot)
+            _owner->release (_slot);
+        _owner = other_._owner;
+        _slot = other_._slot;
+        other_._slot = nullptr;
+    }
+    return *this;
+}
+
+completion_entry_t *completion_owner_t::pinned_slot_t::entry () const noexcept
+{
+    return _slot ? _slot->entry.get () : nullptr;
+}
+
+void completion_owner_t::pinned_slot_t::retire () const noexcept
+{
+    if (_slot)
+        _owner->retire (_slot);
+}
+
+completion_owner_t::pinned_slot_t completion_owner_t::find (void *context_) noexcept
 {
     uint32_t index = 0;
     if (!decode_key (reinterpret_cast<uintptr_t> (context_), _slot_limit, index))
@@ -539,15 +566,13 @@ std::shared_ptr<completion_entry_t> completion_owner_t::find (void *context_, bo
     auto *slot = slot_at (index);
     if (!slot || !slot->pin ())
         return {};
-    std::shared_ptr<completion_entry_t> entry;
     if (slot->key == context_) {
         slot->join ();
-        entry = slot->entry;
-        if (retire_)
-            retire (slot);
+        if (slot->entry)
+            return pinned_slot_t (*this, slot);
     }
     release (slot);
-    return entry;
+    return {};
 }
 
 template <typename Visit> void completion_owner_t::for_each_live (Visit visit_) noexcept
@@ -574,12 +599,12 @@ void completion_owner_t::require_public () const
         throw submit_error_t (submit_result_t::invalid_state, EBUSY);
 }
 
-bool completion_owner_t::start_async_request (const std::shared_ptr<completion_entry_t> &entry_)
+bool completion_owner_t::start_async_request (std::shared_ptr<completion_entry_t> entry_)
 {
     require_public ();
     registration_t registration (*this);
     const bool admitted = entry_->start_request (registration.context ());
-    registration.publish (entry_);
+    registration.publish (std::move (entry_));
     return admitted;
 }
 
@@ -649,7 +674,7 @@ void completion_owner_t::drain_inline (const std::shared_ptr<completion_entry_t>
 size_t completion_owner_t::drain_impl (completion_entry_t *inline_target_)
 {
     size_t processed = 0;
-    std::vector<std::shared_ptr<completion_entry_t>> retries;
+    std::vector<pinned_slot_t> retries;
     bool blocking_receive = inline_target_ != nullptr;
     while (!_shutdown.load ()) {
         std::optional<socket_call_t> call;
@@ -668,15 +693,16 @@ size_t completion_owner_t::drain_impl (completion_entry_t *inline_target_)
           call->handle (), &completion,
           static_cast<zlink_recv_flags_t> (blocking_receive ? ZLINK_RECV_FLAGS_NONE
                                                             : ZLINK_RECV_FLAGS_DONTWAIT));
-        const int receive_errno = zlink_errno ();
+        const int receive_errno =
+          rc == ZLINK_RECV_OK || rc == ZLINK_RECV_NO_DATA ? 0 : zlink_errno ();
         call.reset ();
         blocking_receive = false;
         if (rc == ZLINK_RECV_NO_DATA) {
-            for (const auto &entry : retries) {
+            for (const auto &slot : retries) {
                 if (_shutdown.load ())
                     return processed;
-                if (entry->retry ())
-                    find (entry->context (), true);
+                if (slot.entry ()->retry ())
+                    slot.retire ();
             }
             retries.clear ();
             if (inline_target_ && !inline_target_->settled () && !_public_owner.load ()) {
@@ -686,20 +712,19 @@ size_t completion_owner_t::drain_impl (completion_entry_t *inline_target_)
             break;
         }
         if (rc != ZLINK_RECV_OK) {
-            for (const auto &entry : retries) {
-                entry->terminate (receive_errno);
-                find (entry->context (), true);
+            for (const auto &slot : retries) {
+                slot.entry ()->terminate (receive_errno);
+                slot.retire ();
             }
             throw recv_error_t (static_cast<recv_result_t> (rc), receive_errno);
         }
 
-        auto entry = find (completion.user_context);
-        if (entry) {
-            const auto result = entry->capture (completion);
+        if (auto slot = find (completion.user_context)) {
+            const auto result = slot.entry ()->capture (completion);
             if (result == completion_entry_t::capture_result_t::terminal)
-                find (entry->context (), true);
+                slot.retire ();
             else if (result == completion_entry_t::capture_result_t::retry)
-                retries.push_back (std::move (entry));
+                retries.push_back (std::move (slot));
         } else {
             zlink_completion_close (&completion);
         }
