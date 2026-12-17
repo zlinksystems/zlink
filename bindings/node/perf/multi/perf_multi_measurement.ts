@@ -7,7 +7,6 @@ const { currentEpochNs, summarizeMetrics } = require('../common/perf_metrics');
 
 const NS_PER_MS = 1_000_000n;
 const MAX_PACED_WAIT_MS = 50;
-const CATCH_UP_WINDOW_NS = 500_000_000n;
 // PERF_MULTI_TEST_POLICY.md §5.1: multi receive drain watchdog and burst size.
 const MULTI_DRAIN_LIMIT_NS = 60_000_000_000n;
 const MAX_BURST_PER_SENDER = 64;
@@ -15,40 +14,6 @@ const SETTLE_NS = 500_000_000n;
 const PHASE_WARMUP = 0;
 const PHASE_ACTIVE = 1;
 const PHASE_LATENCY = 3;
-
-class CatchUpTracker {
-  targetRate: number;
-  window: null | { nowNs: bigint; inFlight: number; scheduled: number; received: number[] };
-  minReceived: number;
-  inFlight: number;
-  caughtUp: boolean;
-
-  constructor(targetRate) {
-    this.targetRate = targetRate;
-    this.window = null;
-    this.minReceived = 0;
-    this.inFlight = 0;
-    this.caughtUp = false;
-  }
-
-  observe(nowNs, received, scheduled) {
-    if (this.caughtUp || this.targetRate <= 0 || received.length === 0) {
-      return this.caughtUp;
-    }
-    this.minReceived = Math.min(...received);
-    this.inFlight = Math.max(0, scheduled - this.minReceived);
-    if (this.window && this.inFlight <= this.window.inFlight) {
-      if (nowNs - this.window.nowNs < CATCH_UP_WINDOW_NS) return false;
-      const minDelta = Math.min(...received.map((count, index) => count - this.window.received[index]));
-      if (minDelta + 1 >= scheduled - this.window.scheduled) {
-        this.caughtUp = true;
-        return true;
-      }
-    }
-    this.window = { nowNs, inFlight: this.inFlight, scheduled, received: received.slice() };
-    return false;
-  }
-}
 
 function targetRate(activeReceived, activeSeconds) {
   return activeSeconds > 0 ? activeReceived / activeSeconds * 0.8 : 0;
@@ -195,7 +160,7 @@ function pollTimeoutUntil(deadlineNs: bigint, maxWaitMs: number, nowNs = current
 
 function printDiagnostic({
   pattern, options, activeSends, activeReceived, schedule, pacedReceived, latencySeconds,
-  catchUpSeconds = -1, requestTimeouts = undefined
+  requestTimeouts = undefined
 }) {
   const activeSeconds = options.duration;
   console.log(
@@ -205,7 +170,6 @@ function printDiagnostic({
     + `,latency_sends,${schedule.acceptedCount},late_sends_gt_1ms,${schedule.lateCount}`
     + `,received_rate,${(activeReceived / activeSeconds).toPrecision(12)}`
     + `,paced_received_rate,${(pacedReceived / latencySeconds).toPrecision(12)}`
-    + `,caught_up,${catchUpSeconds >= 0 ? 'yes' : 'no'},catch_up_seconds,${catchUpSeconds}`
     + (requestTimeouts === undefined ? '' : `,request_timeouts,${requestTimeouts}`)
   );
 }
@@ -219,17 +183,19 @@ function pacedLatencySeconds(activeSeconds, configured = process.env.PERF_MULTI_
   return Math.max(1, Number(configured) || activeSeconds);
 }
 
-function summarizePacedMetrics(pattern, options, result, activeReceived, drained,
-  invalidReason = drained ? null : 'paced_drain_timeout') {
+function summarizePacedMetrics(pattern, options, result, activeReceived, drained) {
   if (!drained && pattern !== 'PUBSUB') {
     throw new Error(`${pattern} paced drain timed out`);
   }
   const { transport, msgSize, duration } = options;
+  const invalidReason = !drained ? 'paced_drain_timeout'
+    : result.latencyMeanNs == null && !result.latenciesNs.length ? 'no_latency_samples' : null;
   const lines = summarizeMetrics(
-    pattern, transport, msgSize, invalidReason === null ? result.latenciesNs : [], duration, 'current',
-    activeReceived, invalidReason === null ? result.latencyMeanNs : 0, 'multi'
+    pattern, transport, msgSize, invalidReason ? [] : result.latenciesNs, duration, 'current',
+    activeReceived, invalidReason ? 0 : result.latencyMeanNs, 'multi'
   );
-  return invalidReason === null ? lines : lines.map((line) => line.includes(',latency')
+  if (!invalidReason) return lines;
+  return lines.map((line) => line.includes(',latency')
     ? line.replace(/[^,]+$/, `invalid:${invalidReason}`)
     : line);
 }
@@ -242,12 +208,7 @@ function latencySampleNs(header, receivedAtNs: bigint, startNs = 1n, endNs = nul
     : null;
 }
 
-function scheduledCount(rate, epochNs, nowNs) {
-  return nowNs > epochNs ? Math.trunc(rate * Number(nowNs - epochNs) / 1e9) : 0;
-}
-
 module.exports = {
-  CatchUpTracker,
   MAX_BURST_PER_SENDER,
   MAX_PACED_WAIT_MS,
   SenderRotation,
@@ -261,7 +222,6 @@ module.exports = {
   pacedLatencySeconds,
   pollTimeoutUntil,
   printDiagnostic,
-  scheduledCount,
   sendDrainTimeoutMs,
   summarizePacedMetrics,
   targetRate

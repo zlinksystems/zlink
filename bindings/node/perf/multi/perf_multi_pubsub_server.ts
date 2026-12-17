@@ -23,7 +23,7 @@ const {
   trySocketPublish
 } = require('./perf_multi_runtime');
 const {
-  MAX_BURST_PER_SENDER,
+  SETTLE_NS,
   PHASE_ACTIVE,
   PHASE_LATENCY,
   PHASE_WARMUP,
@@ -56,16 +56,11 @@ async function main() {
     console.log(`READY,${options.endpoint}`);
 
     let activeDone = false;
-    let catchUpReceiptNs = 0n;
     const commandQueue = [];
     const commandWaiters = [];
     let inputClosed = false;
     rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
     rl.on('line', (line) => {
-      if (line === `PHASE_CATCHUP,${options.msgSize}`) {
-        if (catchUpReceiptNs === 0n) catchUpReceiptNs = monotonicNs();
-        return;
-      }
       const resolve = commandWaiters.shift();
       if (resolve) resolve(line);
       else commandQueue.push(line);
@@ -142,32 +137,31 @@ async function main() {
       const schedule = new SharedSchedule(monotonicNs(), rate);
       const epochNs = schedule.epochNs;
       const latencyDurationNs = BigInt(Math.floor(latencySeconds * 1e9));
-      const catchUpDeadlineNs = epochNs + latencyDurationNs;
-      const phaseDeadlineNs = catchUpDeadlineNs + latencyDurationNs;
-      let caughtUp = false;
-      while (monotonicNs() < phaseDeadlineNs) {
+      const sampleStartNs = epochNs + SETTLE_NS;
+      const sampleEndNs = sampleStartNs + latencyDurationNs;
+      while (!inputClosed) {
         const nowNs = monotonicNs();
-        caughtUp = catchUpReceiptNs >= epochNs && catchUpReceiptNs <= catchUpDeadlineNs;
-        const endNs = caughtUp ? catchUpReceiptNs + latencyDurationNs : phaseDeadlineNs;
-        if (nowNs >= endNs) break;
+        if (nowNs >= sampleEndNs) break;
         if (!schedule.due(nowNs)) {
-          const waitMs = schedule.waitMs(nowNs, endNs);
+          const waitMs = schedule.waitMs(nowNs, sampleEndNs);
           if (waitMs > 0) {
             await new Promise((resolve) => setTimeout(resolve, waitMs));
           }
           continue;
         }
+        // Use the same timestamp for the phase and the metric header.
         stampPayload(payload, {
-          phase: caughtUp && nowNs >= catchUpReceiptNs ? PHASE_LATENCY : PHASE_WARMUP,
+          phase: nowNs < sampleStartNs ? PHASE_WARMUP : PHASE_LATENCY,
           runId,
           msgSize: options.msgSize,
-          seq
+          seq,
+          sentTsNs: nowNs
         });
-        while (!trySocketPublish(pub, TOPIC, measurementRecord)) await sleepImmediate();
+        while (!trySocketPublish(pub, TOPIC, measurementRecord)) {
+          await sleepImmediate();
+        }
         seq += 1n;
         schedule.accepted(monotonicNs());
-        // stdin delivers catch-up on the same event loop even when every send is due.
-        if (!caughtUp && schedule.acceptedCount % MAX_BURST_PER_SENDER === 0) await sleepImmediate();
       }
       sendMarker(PHASE_LATENCY);
       console.log(`PHASE_DONE,${options.msgSize},${PHASE_LATENCY}`);
@@ -180,7 +174,7 @@ async function main() {
       if (pacedReceived === null) return;
       printDiagnostic({
         pattern: 'PUBSUB', options, activeSends, activeReceived, schedule, pacedReceived,
-        latencySeconds, catchUpSeconds: caughtUp ? Number(catchUpReceiptNs - epochNs) / 1e9 : -1
+        latencySeconds
       });
       if (schedule.lateCount) {
         console.log(`REFERENCE,current,PUBSUB,${options.transport},${options.msgSize},sender_late,${schedule.lateCount}`);
