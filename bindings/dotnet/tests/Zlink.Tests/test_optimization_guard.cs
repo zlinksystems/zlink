@@ -437,6 +437,28 @@ public sealed class test_optimization_guard
     }
 
     [Fact]
+    public void multi_request_perf_advances_sequence_only_on_admission()
+    {
+        string file = Path.Combine(BindingRoot(), "perf", "multi",
+            "Zlink.BindingBench.Multi", "src", "PerfMultiSocketReqRep.cs");
+        string source = ReadSourceForOrderedChecks(file);
+        AssertSourceOrder(source, file,
+            "void RecordAdmission(ClientSlot slot)",
+            "slot.NextSeq++;",
+            "schedule?.Accepted(",
+            "RequestSubmission Submit(ClientSlot slot)");
+        Assert.DoesNotContain("slot.NextSeq = seq + 1", source);
+        AssertSourceOrder(source, file,
+            "await submission.Admitted.ConfigureAwait(false);",
+            "RecordAdmission(slot);",
+            "slot.CompleteAdmission();");
+        AssertSourceOrder(source, file,
+            "if (submission.Result == SubmitResult.Ok)",
+            "RecordAdmission(slot);",
+            "else if (submission.Result == SubmitResult.Backpressured)");
+    }
+
+    [Fact]
     public void single_request_perf_polls_completions_inline_and_rejects_backpressure()
     {
         const string file = "PerfReqRep.cs";
