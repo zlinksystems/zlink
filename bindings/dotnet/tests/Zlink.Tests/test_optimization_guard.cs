@@ -222,6 +222,28 @@ public sealed class test_optimization_guard
     }
 
     [Fact]
+    public void async_request_reuses_completed_admission_until_backpressured()
+    {
+        string file = Path.Combine(BindingRoot(), "src", "Zlink", "Runtime",
+            "Messaging", "CompletionOwner.cs");
+        string source = ReadSourceForOrderedChecks(file);
+        AssertSourceOrder(source, file,
+            "internal RequestSubmission RequestAsync(",
+            "return new RequestSubmission(SubmitResult.Ok, entry.Admitted, entry.Task);",
+            "if (IsWritableWait(attempt))",
+            "entry.PrepareAdmissionWait();",
+            "entry.Arm(attempt.CompletionId, retained);");
+        AssertSourceOrder(source, file,
+            "private static readonly TaskCompletionSource CompletedAdmission = CreateCompletedAdmission();",
+            "_admitted = cancellation.CanBeCanceled ? new(TaskCreationOptions.RunContinuationsAsynchronously) : CompletedAdmission;",
+            "private static TaskCompletionSource CreateCompletedAdmission()",
+            "admission.SetResult();",
+            "internal void PrepareAdmissionWait()",
+            "if (ReferenceEquals(_admitted, CompletedAdmission))",
+            "_admitted = new(TaskCreationOptions.RunContinuationsAsynchronously);");
+    }
+
+    [Fact]
     public void async_request_retains_payload_only_after_backpressure()
     {
         string path = Path.Combine(BindingRoot(), "src", "Zlink", "Runtime",

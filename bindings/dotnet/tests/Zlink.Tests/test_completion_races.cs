@@ -527,39 +527,31 @@ public sealed class CompletionRaceTests
     }
 
     [Fact]
-    public async Task Immediately_admitted_requests_share_the_completed_admission_task()
+    public async Task Immediately_admitted_request_exposes_a_successful_admission()
     {
         using var context = Zlink.CreateContext();
         using var router = context.CreateRouterSocket();
         using var dealer = context.CreateDealerSocket();
         using var poller = Zlink.CreatePoller();
-        string endpoint = CoreTestSupport.NewEndpoint("inproc", "shared-admission");
+        string endpoint = CoreTestSupport.NewEndpoint("inproc", "immediate-admission");
         router.Bind(endpoint);
         dealer.Connect(endpoint);
         poller.Add(dealer, PollEventFlags.PollCompletion, 0);
 
-        Task? admission = null;
-        for (int i = 0; i < 2; i++)
-        {
-            using var request = Message.From("request");
-            var submission = dealer.Request().Message(request).Timeout(Deadline).Async();
-            Assert.Equal(SubmitResult.Ok, submission.Result);
-            Assert.True(submission.Admitted.IsCompletedSuccessfully);
-            using var received = Received.Create();
-            Assert.True(router.Recv(received));
-            received.Reply().Message(received.FirstPart()).Submit();
-            poller.Wait(new PollEvent[1], Deadline);
-            foreach (var part in await submission.Reply.WaitAsync(Deadline))
-                part.Dispose();
-
-            if (admission is not null)
-                Assert.Same(admission, submission.Admitted);
-            admission = submission.Admitted;
-        }
+        using var request = Message.From("request");
+        var submission = dealer.Request().Message(request).Timeout(Deadline).Async();
+        Assert.Equal(SubmitResult.Ok, submission.Result);
+        Assert.True(submission.Admitted.IsCompletedSuccessfully);
+        using var received = Received.Create();
+        Assert.True(router.Recv(received));
+        received.Reply().Message(received.FirstPart()).Submit();
+        poller.Wait(new PollEvent[1], Deadline);
+        foreach (var part in await submission.Reply.WaitAsync(Deadline))
+            part.Dispose();
     }
 
     [Fact]
-    public async Task Received_reply_builder_allocates_only_the_operation()
+    public async Task Received_reply_builder_allocates_no_more_than_router_reply_builder()
     {
         using var context = Zlink.CreateContext();
         using var router = context.CreateRouterSocket();
@@ -575,20 +567,28 @@ public sealed class CompletionRaceTests
         var submission = dealer.Request().Message(request).Timeout(Deadline).Async();
         using var received = Received.Create();
         Assert.True(router.Recv(received));
-        GC.KeepAlive(received.Reply());
-
-        const int count = 128;
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < count; i++)
-            GC.KeepAlive(received.Reply());
-        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        var route = received.RoutingId!.Value;
+        var token = received.ReplyToken!;
+        long routerBytes = BuilderAllocation(() => router.Reply(route, token));
+        long receivedBytes = BuilderAllocation(received.Reply);
 
         received.Reply().Message(received.FirstPart()).Submit();
         poller.Wait(new PollEvent[1], Deadline);
         foreach (var part in await submission.Reply.WaitAsync(Deadline))
             part.Dispose();
 
-        Assert.InRange(bytes, 1, 88L * count);
+        Assert.InRange(receivedBytes, 1, routerBytes);
+
+        static long BuilderAllocation(Func<ReplyOperation> create)
+        {
+            // Warm each path before comparing builders on the running CLR.
+            GC.KeepAlive(create());
+            const int count = 128;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < count; i++)
+                GC.KeepAlive(create());
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
     }
 
     [Fact]

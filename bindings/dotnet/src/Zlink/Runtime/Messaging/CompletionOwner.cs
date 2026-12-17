@@ -1142,6 +1142,7 @@ internal sealed class CompletionOwner
             uint timeoutMs, CancellationToken cancellation) : base(owner, target, cancellation)
         {
             _timeoutMs = timeoutMs;
+            // Cancellation in Calling can cancel Admitted before admission is published.
             _admitted = cancellation.CanBeCanceled
                 ? new(TaskCreationOptions.RunContinuationsAsynchronously)
                 : CompletedAdmission;
