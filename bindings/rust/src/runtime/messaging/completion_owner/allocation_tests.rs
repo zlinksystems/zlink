@@ -56,8 +56,7 @@ fn assert_allocation_budget(operation: impl Fn(&CompletionOwner)) {
 #[test]
 fn immediately_admitted_send() {
     assert_allocation_budget(|owner| {
-        let context = owner.next_context();
-        let _entry = owner.register_send(context).unwrap();
+        let (_entry, context) = owner.register_send().unwrap();
         // Immediate admission has no completion record.
         owner.unregister(context);
     });
