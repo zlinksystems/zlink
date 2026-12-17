@@ -100,7 +100,7 @@ inline bool setup_connected_pubsub_pair (void *pub_socket_,
                                          void *sub_socket_,
                                          const std::string &transport_,
                                          const std::string &id_,
-                                          size_t msg_size)
+                                         size_t msg_size)
 {
     if (!pub_socket_ || !sub_socket_)
         return false;
@@ -110,7 +110,9 @@ inline bool setup_connected_pubsub_pair (void *pub_socket_,
         return false;
     }
 
-    if (!apply_single_hwm (pub_socket_, msg_size) || !apply_single_hwm (sub_socket_, msg_size))
+    const size_t topic_bytes = std::strlen (k_pubsub_topic) + sizeof (zlink_msg_t);
+    if (!apply_single_hwm (pub_socket_, msg_size, topic_bytes)
+        || !apply_single_hwm (sub_socket_, msg_size, topic_bytes))
         return false;
 
     if (zlink_set_subscription (sub_socket_, "") != ZLINK_CONFIG_OK)

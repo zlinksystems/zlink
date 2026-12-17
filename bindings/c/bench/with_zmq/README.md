@@ -196,6 +196,7 @@ STREAM은 10개다. libzmq는 HWM을 메시지 수로 받는다. zlink는 소켓
 context의 연결 수와 바이트 예산을 반영한다. libzmq에는 그 context
 정책에 대응하는 옵션이 없으므로 비교 벤치는 고정 메시지 수를 사용한다.
 
+PUBSUB은 payload와 topic frame 각각의 크기와 메타데이터를 합산한다.
 Core는 frame마다 메타데이터 64 B를 계산한다
 (`core/src/runtime/core/pipe_write.cpp:1145`, `core/src/runtime/core/msg.hpp:223`).
 STREAM 송신 frame에는 6 B 길이 접두사와 11 B `stream.echo` 헤더가 포함된다

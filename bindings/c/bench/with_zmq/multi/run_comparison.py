@@ -787,7 +787,11 @@ def run_single_test(
         # STREAM echoes a single raw frame with a 6-byte prefix and an 11-byte header.
         # Message patterns pad small payloads to the 29-byte metric header.
         frame_bytes = fallback_size + 17 if stream else max(fallback_size, 29)
-        hwm = hwm_messages * (frame_bytes + 64)
+        record_bytes = frame_bytes + 64
+        if pattern_name == "MULTI_PUBSUB":
+            # Core prepends the topic frame to the payload.
+            record_bytes += len(b"bench") + 64
+        hwm = hwm_messages * record_bytes
         env["PERF_CTX_AUTO_HWM_ENABLE"] = "1" if stream else "0"
         env["PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES"] = "1"
         env["PERF_MULTI_SNDHWM"] = str(hwm)
