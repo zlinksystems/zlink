@@ -28,90 +28,17 @@ inline void close_message_array (zlink_msg_t *parts_, size_t part_count_) noexce
     zlink_multipart_close (parts_, part_count_);
 }
 
-inline void close_native_parts (std::vector<zlink_msg_t> &parts_, size_t start_index_ = 0) noexcept
-{
-    if (start_index_ >= parts_.size ())
-        return;
-
-    for (size_t i = start_index_; i < parts_.size (); ++i)
-        (void) zlink_msg_close (&parts_[i]);
-}
-
-inline void
-close_native_parts (zlink_msg_t *parts_, size_t part_count_, size_t start_index_ = 0) noexcept
-{
-    if (!parts_ || start_index_ >= part_count_)
-        return;
-
-    for (size_t i = start_index_; i < part_count_; ++i)
-        (void) zlink_msg_close (&parts_[i]);
-}
-
-// Re-establish the binding's payload-presence metadata after adopting a frame.
-inline config_result_t adopt_native_part (message_t &part_, zlink_msg_t &native_)
-{
-    detail::message_access_t::close_noexcept (part_);
-    const config_result_t result = static_cast<config_result_t> (
-      zlink_msg_adopt (detail::native_handle (part_), &native_));
-    if (result != config_result_t::ok)
-        return result;
-    detail::message_access_t::valid (part_) = true;
-    detail::refresh_payload_presence (part_);
-    return result;
-}
-
-inline int assign_parts_from_native (zlink_msg_t *parts_native_,
-                                     size_t part_count_,
-                                     std::vector<message_t> &parts_)
-{
-    parts_.clear ();
-    parts_.resize (part_count_);
-    for (size_t i = 0; i < part_count_; ++i) {
-        const config_result_t result = adopt_native_part (parts_[i], parts_native_[i]);
-        if (result != config_result_t::ok) {
-            const int saved_errno = zlink_errno ();
-            parts_.clear ();
-            close_message_array (parts_native_, part_count_);
-            throw config_error_t (result, saved_errno);
-        }
-    }
-    close_message_array (parts_native_, part_count_);
-    return 0;
-}
-
-inline int assign_parts_from_native (std::vector<zlink_msg_t> &parts_native_,
-                                     std::vector<message_t> &parts_)
-{
-    parts_.clear ();
-    parts_.resize (parts_native_.size ());
-    for (size_t i = 0; i < parts_native_.size (); ++i) {
-        const config_result_t result = adopt_native_part (parts_[i], parts_native_[i]);
-        if (result != config_result_t::ok) {
-            const int saved_errno = zlink_errno ();
-            parts_.clear ();
-            close_native_parts (parts_native_, i);
-            parts_native_.clear ();
-            throw config_error_t (result, saved_errno);
-        }
-    }
-    parts_native_.clear ();
-    return 0;
-}
-
 inline std::vector<message_t> take_parts_from_native (zlink_msg_t *parts_, size_t part_count_)
 {
-    std::vector<message_t> parts;
-    parts.resize (part_count_);
-    for (size_t i = 0; i < part_count_; ++i) {
-        const config_result_t result = adopt_native_part (parts[i], parts_[i]);
-        if (result != config_result_t::ok) {
-            const int saved_errno = zlink_errno ();
-            close_message_array (parts_, part_count_);
-            throw config_error_t (result, saved_errno);
-        }
+    try {
+        auto parts = adopt_native_parts (parts_, part_count_);
+        close_message_array (parts_, part_count_);
+        return parts;
     }
-    close_message_array (parts_, part_count_);
-    return parts;
+    catch (...) {
+        close_message_array (parts_, part_count_);
+        throw;
+    }
 }
 
 inline zlink_submit_result_t validate_submit_part (const message_t &part_) noexcept
@@ -159,7 +86,7 @@ inline int submit_borrowed_message_part (message_t &part_, SubmitFn submit_)
 //  closes its temporary parts. The caller messages remain valid in every
 //  outcome.
 template <typename BodyFn>
-inline int with_borrowed_native_parts (const std::vector<message_t> &parts_, BodyFn body_)
+inline int submit_borrowed_message_array (const std::vector<message_t> &parts_, BodyFn body_)
 {
     const size_t n = parts_.size ();
     if (n == 0)
@@ -180,20 +107,15 @@ inline int with_borrowed_native_parts (const std::vector<message_t> &parts_, Bod
                 irc = zlink_msg_copy (&views_[built], const_cast<zlink_msg_t *> (src));
             }
             const int saved_errno = irc != 0 ? zlink_errno () : 0;
-            if (irc != 0 && init_rc == 0) {
-                (void) zlink_msg_close (&views_[built]);
-            }
             if (irc != 0) {
-                for (size_t i = 0; i < built; ++i)
-                    (void) zlink_msg_close (&views_[i]);
+                close_message_array (views_, built + (init_rc == 0));
                 throw config_error_t (static_cast<config_result_t> (irc), saved_errno);
             }
         }
 
         const int rc = body_ (views_, count_);
         const int saved_errno = errno;
-        for (size_t i = 0; i < count_; ++i)
-            (void) zlink_msg_close (&views_[i]);
+        close_message_array (views_, count_);
         errno = saved_errno;
         return rc;
     };
@@ -206,15 +128,6 @@ inline int with_borrowed_native_parts (const std::vector<message_t> &parts_, Bod
     return run (views.data (), n);
 }
 
-template <typename SubmitFn>
-inline int submit_borrowed_message_array (const std::vector<message_t> &parts_, SubmitFn submit_)
-{
-    return detail::with_borrowed_native_parts (
-      parts_, [&] (zlink_msg_t *native_parts_, size_t part_count_) {
-          return submit_ (native_parts_, part_count_);
-      });
-}
-
 // Keep the public C++ messages separate from the per-call native arguments.
 // Core consumes an attempted native part even when it rejects the record, so
 // submit shallow native views and leave the public messages untouched on
@@ -223,6 +136,8 @@ inline int submit_borrowed_message_array (const std::vector<message_t> &parts_, 
 template <typename SubmitFn>
 inline int submit_message_parts (std::vector<message_t> &parts_, SubmitFn submit_)
 {
+    if (parts_.size () == 1)
+        return submit_borrowed_message_part (parts_.front (), std::move (submit_));
     const int rc = detail::submit_borrowed_message_array (parts_, std::move (submit_));
     if (rc == ZLINK_SUBMIT_OK) {
         for (message_t &part : parts_)

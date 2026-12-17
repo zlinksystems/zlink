@@ -40,7 +40,6 @@ class completion_entry_t
                         uint64_t wait_token_);
     ~completion_entry_t ();
 
-    void *context () const noexcept { return _context; }
     void publish (void *context_, uint64_t id_) noexcept;
     bool start_request (void *context_);
     void detach_send_sources () noexcept;
@@ -89,6 +88,11 @@ class completion_entry_t
 class completion_owner_t
 {
     struct slot_t;
+    struct release_pin_t
+    {
+        void operator() (slot_t *slot_) const noexcept;
+    };
+    using pinned_slot_t = std::unique_ptr<slot_t, release_pin_t>;
 
   public:
     explicit completion_owner_t (std::shared_ptr<socket_handle_t> socket_);
@@ -103,16 +107,16 @@ class completion_owner_t
         ~registration_t ();
         registration_t (const registration_t &) = delete;
         void *context () const noexcept;
-        void publish (const std::shared_ptr<completion_entry_t> &entry_) noexcept;
+        void publish (std::shared_ptr<completion_entry_t> entry_) noexcept;
 
       private:
         completion_owner_t &_owner;
         slot_t *_slot;
     };
 
-    bool start_async_request (const std::shared_ptr<completion_entry_t> &entry_);
+    bool start_async_request (std::shared_ptr<completion_entry_t> entry_);
     void require_public () const;
-    std::shared_ptr<completion_entry_t> find (void *context_, bool retire_ = false) noexcept;
+    pinned_slot_t find (void *context_) noexcept;
     size_t drain ();
     void drain_inline (const std::shared_ptr<completion_entry_t> &entry_);
     void transfer_to_public (const void *poller_owner_);
