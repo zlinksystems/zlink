@@ -49,8 +49,10 @@ final class CompletionOwner implements AutoCloseable {
     private static final int SEND_NOT_FOUND = 801;
     private static final int SEND_NOT_CONNECTED = 802;
     private static final int RECV_DONT_WAIT = 1;
+    private static final CompletionStage<Void> COMPLETED_ADMISSION =
+        CompletableFuture.completedStage(null);
     private static final SendSubmission COMPLETED_SEND =
-        new SendSubmissionValue(SubmitResult.OK, CompletableFuture.completedStage(null));
+        new SendSubmissionValue(SubmitResult.OK, COMPLETED_ADMISSION);
     private static final SubmitAttempt IMMEDIATE_OK = new SubmitAttempt(SubmitResult.OK, 0, 0L);
 
     // Thread-local native headers never escape a submit/drain. Public messages
@@ -760,7 +762,7 @@ final class CompletionOwner implements AutoCloseable {
             implements RequestSubmission {
         @Override
         public CompletionStage<Void> admitted() {
-            return admission.expose();
+            return admission == null ? COMPLETED_ADMISSION : admission.expose();
         }
 
         @Override
@@ -956,8 +958,6 @@ final class CompletionOwner implements AutoCloseable {
             this.target = target;
             this.requestTimeoutMs = requestTimeoutMs;
             future = kind == PendingKind.REQUEST ? new Stage<>(this, CANCEL_REPLY) : null;
-            if (future != null)
-                admitted = new Stage<>(this, CANCEL_ADMISSION);
         }
 
         CompletionStrand strand() {
@@ -979,8 +979,7 @@ final class CompletionOwner implements AutoCloseable {
         }
 
         void stage(List<Message> parts, long id) {
-            if (admitted == null)
-                admitted = new Stage<>(this, CANCEL_ADMISSION);
+            admitted = new Stage<>(this, CANCEL_ADMISSION);
             retained = retainParts(parts);
             closeParts(parts);
             publish(Phase.WRITABLE, id, false);
@@ -1008,8 +1007,6 @@ final class CompletionOwner implements AutoCloseable {
                     admitted.settle(null, null, publishing.claims);
                 if ((publishing.claims & CANCEL_REPLY) != 0)
                     future.settle(null, null, publishing.claims);
-            } else if (phase == Phase.REPLY) {
-                admitted.complete(null);
             }
             do {
                 current = state;
@@ -1169,7 +1166,7 @@ final class CompletionOwner implements AutoCloseable {
                     failure.addSuppressed(closeFailure);
                 }
             }
-            if (admitted == null)
+            if (admitted == null && future == null)
                 return true;
             if (drain)
                 observer.beforeHandoff();
@@ -1179,7 +1176,7 @@ final class CompletionOwner implements AutoCloseable {
 
         private void complete(Object value, Throwable failure, int cancellations) {
             try {
-                if (!admitted.isDone())
+                if (admitted != null && !admitted.isDone())
                     admitted.settle(null, failure, cancellations);
                 if (future != null) {
                     @SuppressWarnings("unchecked")
@@ -1188,7 +1185,8 @@ final class CompletionOwner implements AutoCloseable {
                         closeCapturedValue(typed);
                 }
             } finally {
-                admitted.entry = null;
+                if (admitted != null)
+                    admitted.entry = null;
                 if (future != null)
                     future.entry = null;
                 if (future != null && !waiters.isEmpty())
