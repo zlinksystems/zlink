@@ -54,6 +54,7 @@ internal static class ErrorCode
     internal static readonly int EBadf;
     internal static readonly int EFault;
     internal static readonly int ENoent;
+    internal static readonly int ENoMem;
     internal static readonly int ESrch;
     internal static readonly int EIo;
     internal static readonly int EAccess;
@@ -95,6 +96,7 @@ internal static class ErrorCode
         EBadf = values["EBADF"];
         EFault = values["EFAULT"];
         ENoent = values["ENOENT"];
+        ENoMem = values["ENOMEM"];
         ESrch = values["ESRCH"];
         EIo = values["EIO"];
         EAccess = values["EACCES"];

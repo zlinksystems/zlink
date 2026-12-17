@@ -119,8 +119,7 @@ public sealed class test_writable_token_delivery
                 1000u, CancellationToken.None)
             : CompletionOwnerTestAccess.Create(entryType, owner, target,
                 CancellationToken.None);
-        CompletionOwnerTestAccess.Invoke(owner, "Register", entry,
-            IntPtr.Zero);
+        CompletionOwnerTestAccess.Invoke(owner, "Register", entry);
         using Message part = Message.From("retained");
         const ulong token = 73;
         CompletionOwnerTestAccess.Invoke(entry, "Arm",
