@@ -696,7 +696,7 @@ class MultiRunComparisonPolicyTests(unittest.TestCase):
         )
         self.assertEqual(
             RC.STREAM_MSG_SIZES,
-            [64, 256, 1024, 65536],
+            [64, 256, 1024, 4096, 16384, 65536],
         )
 
     def test_result_filename_uses_current_mode_label(self):
@@ -865,14 +865,17 @@ class MultiRunComparisonPolicyTests(unittest.TestCase):
     def test_multi_stream_default_sizes_ignore_non_stream_multi_sizes(self):
         old_env = os.environ.copy()
         try:
-            os.environ["PERF_MSG_SIZES"] = "64,256,1024,4096,16384,65536"
+            # A non-STREAM size list must not leak into STREAM; use a list that
+            # differs from the shared default so the assertion can tell them apart.
+            os.environ["PERF_MSG_SIZES"] = "64,1024"
+            os.environ.pop("PERF_STREAM_MSG_SIZES", None)
             spec = importlib.util.spec_from_file_location(
                 "multi_run_comparison_stream_size_policy", MODULE_PATH
             )
             reloaded = importlib.util.module_from_spec(spec)
             assert spec and spec.loader
             spec.loader.exec_module(reloaded)
-            self.assertEqual(reloaded.STREAM_MSG_SIZES, [64, 256, 1024, 65536])
+            self.assertEqual(reloaded.STREAM_MSG_SIZES, [64, 256, 1024, 4096, 16384, 65536])
         finally:
             os.environ.clear()
             os.environ.update(old_env)

@@ -169,7 +169,7 @@ DEFAULT_PATTERNS = (
     "STREAM",
 )
 DEFAULT_MSG_SIZES = ("64", "256", "1024", "4096", "16384", "65536")
-DEFAULT_STREAM_MSG_SIZES = ("64", "256", "1024", "65536")
+DEFAULT_STREAM_MSG_SIZES = DEFAULT_MSG_SIZES
 # C parity: no multi pattern currently uses the control-plane transport set.
 CONTROL_PLANE_PATTERNS = ()
 RAW_TRANSPORTS = (
