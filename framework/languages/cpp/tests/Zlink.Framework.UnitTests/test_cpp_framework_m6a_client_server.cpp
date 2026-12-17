@@ -171,7 +171,6 @@ void verify_client_server_close_drains_parked_control_reply ()
     auto callback_entered = entered.get_future ();
     std::promise<void> release;
     const auto released = release.get_future ().share ();
-    std::atomic<runtime::state_lane_t *> deadline_owner{nullptr};
     zlink::poller_t client_poller;
     auto options = zlink::framework::test::runtime_failure_options (
       client_server::raw_client_server_client_options_t{
@@ -180,13 +179,8 @@ void verify_client_server_close_drains_parked_control_reply ()
         expected});
     options.transport_poller = &client_poller;
     options.control_reply_parked = [&] {
-        auto *current = runtime::state_lane_t::current ();
-        assert (current);
-        runtime::state_lane_t *unobserved = nullptr;
-        // The monitor drain registers the request deadline before the server is pumped.
-        // Deadline wakes use that owner; parked replies use the separate reply lane.
-        if (deadline_owner.compare_exchange_strong (unobserved, current) || unobserved == current)
-            return;
+        // Only the reply lane invokes this hook now that binding owns the deadline.
+        assert (runtime::state_lane_t::current ());
         entered.set_value ();
         released.wait ();
     };
