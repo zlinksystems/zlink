@@ -10,9 +10,9 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
-#include <shared_mutex>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 namespace zlink::framework::runtime
 {
@@ -20,13 +20,40 @@ namespace zlink::framework::runtime
 namespace
 {
 
-// Configuration, creation and shutdown take this exclusively. Per-message
-// readers (continuation capture, scheduling and dispatcher borrow) share it so
-// completions on different threads never serialize on one lock.
-std::shared_mutex &executor_mutex ()
+// Configuration, creation and shutdown only. Per-message paths read the
+// published host state below and take no lock.
+std::mutex &executor_mutex ()
 {
-    static std::shared_mutex mutex;
+    static std::mutex mutex;
     return mutex;
+}
+
+// What continuation capture, scheduling and dispatcher borrow need. A state is
+// immutable once published; null means the host accepts no continuations.
+struct host_state_t
+{
+    coroutine_executor_t *executor;
+    std::weak_ptr<detail::completion_dispatcher_borrow_t::element_type> dispatcher;
+};
+
+std::atomic<const host_state_t *> &published_state ()
+{
+    static std::atomic<const host_state_t *> state{nullptr};
+    return state;
+}
+
+// Readers may still hold a state or executor pointer they loaded before a
+// shutdown; both stay allocated (drained, without threads) for the process.
+std::vector<std::unique_ptr<host_state_t>> &retired_states ()
+{
+    static std::vector<std::unique_ptr<host_state_t>> states;
+    return states;
+}
+
+std::vector<std::unique_ptr<coroutine_executor_t>> &retired_executors ()
+{
+    static std::vector<std::unique_ptr<coroutine_executor_t>> executors;
+    return executors;
 }
 
 std::unique_ptr<coroutine_executor_t> &executor_instance ()
@@ -77,16 +104,41 @@ coroutine_executor_t &ensure_executor_locked ()
     return *executor;
 }
 
+// Caller holds executor_mutex.
+void publish_state_locked ()
+{
+    const auto &executor = executor_instance ();
+    if (executor_shutdown_requested () || executor_owner_count () == 0 || !executor) {
+        published_state ().store (nullptr, std::memory_order_release);
+        return;
+    }
+    auto state = std::make_unique<host_state_t> (
+      host_state_t{executor.get (), executor->completion_dispatcher ()});
+    published_state ().store (state.get (), std::memory_order_release);
+    retired_states ().push_back (std::move (state));
+}
+
+void retire_executor (std::unique_ptr<coroutine_executor_t> executor) noexcept
+{
+    if (!executor)
+        return;
+    executor->drain ();
+    // Readers borrow through the published weak reference; the retained
+    // executor must not keep the host's completion dispatcher alive.
+    std::lock_guard lock (executor_mutex ());
+    executor->bind_completion_dispatcher ({});
+    retired_executors ().push_back (std::move (executor));
+}
+
 } // namespace
 
-// Native continuations and binding poller roles share one pool with the full
-// configured worker count (§4.4 keeps the execution resource count). A poller
-// role hands the next receive to an idle worker of this pool; every collected
-// continuation stays a separate queue item that any worker can claim.
+// One pool of worker_count threads runs asio coroutines, native continuations
+// and binding poller roles (§4.4 keeps the execution resource count). A poller
+// role hands the next receive to an idle worker of this pool; a rotation's
+// continuations stay separately claimable by any worker.
 coroutine_executor_t::coroutine_executor_t (std::size_t worker_count) :
     _transport_workers (std::make_shared<offload_executor_t> (
-      std::max<std::size_t> (1, worker_count), "zlink-complete")),
-    _pool (std::max<std::size_t> (1, worker_count))
+      std::max<std::size_t> (1, worker_count), "zlink-complete"))
 {
 }
 
@@ -99,8 +151,27 @@ void coroutine_executor_t::drain ()
 {
     if (_drained.exchange (true, std::memory_order_acq_rel))
         return;
+    // Like the former thread_pool join: spawned asio coroutines finish first.
+    {
+        std::unique_lock lock (_asio_work_mutex);
+        _asio_work_idle.wait (lock,
+                              [this] { return _asio_work.load (std::memory_order_acquire) == 0; });
+    }
     _transport_workers->drain ();
-    _pool.join ();
+}
+
+void coroutine_executor_t::release_asio_work () noexcept
+{
+    if (_asio_work.fetch_sub (1, std::memory_order_acq_rel) == 1) {
+        std::lock_guard lock (_asio_work_mutex);
+        _asio_work_idle.notify_all ();
+    }
+}
+
+void coroutine_executor_t::post_asio (std::function<void ()> work)
+{
+    // A stopped pool drops the handler, as a joined thread_pool never runs it.
+    (void) _transport_workers->try_submit_native (std::move (work));
 }
 
 void coroutine_executor_t::post_native_continuation (std::function<void ()> work)
@@ -125,8 +196,7 @@ void coroutine_executor_t::post_native_continuations (offload_executor_t::turns_
 
 bool coroutine_executor_t::is_current () noexcept
 {
-    return _pool.get_executor ().running_in_this_thread ()
-           || offload_executor_t::current_worker_executor () == _transport_workers.get ();
+    return offload_executor_t::current_worker_executor () == _transport_workers.get ();
 }
 
 std::shared_ptr<offload_executor_t> transport_workers ()
@@ -163,21 +233,25 @@ void configure_handler_coroutine_executor (std::size_t worker_count,
         worker_count = default_worker_count ();
     }
     std::unique_ptr<coroutine_executor_t> stopped_executor;
-    std::lock_guard lock (executor_mutex ());
-    ++executor_owner_count ();
-    auto &executor = executor_instance ();
-    if (executor_shutdown_requested () && executor) {
-        executor_fast_path ().store (nullptr, std::memory_order_release);
-        stopped_executor = std::move (executor);
+    {
+        std::lock_guard lock (executor_mutex ());
+        ++executor_owner_count ();
+        auto &executor = executor_instance ();
+        if (executor_shutdown_requested () && executor) {
+            executor_fast_path ().store (nullptr, std::memory_order_release);
+            stopped_executor = std::move (executor);
+        }
+        if (executor) {
+            executor->bind_completion_dispatcher (std::move (dispatcher));
+        } else {
+            executor_shutdown_requested () = false;
+            configured_worker_count () = worker_count;
+            auto &configured = ensure_executor_locked ();
+            configured.bind_completion_dispatcher (std::move (dispatcher));
+        }
+        publish_state_locked ();
     }
-    if (executor) {
-        executor->bind_completion_dispatcher (std::move (dispatcher));
-        return;
-    }
-    executor_shutdown_requested () = false;
-    configured_worker_count () = worker_count;
-    auto &configured = ensure_executor_locked ();
-    configured.bind_completion_dispatcher (std::move (dispatcher));
+    retire_executor (std::move (stopped_executor));
 }
 
 void shutdown_handler_coroutine_executor () noexcept
@@ -195,10 +269,9 @@ void shutdown_handler_coroutine_executor () noexcept
         executor_shutdown_requested () = true;
         executor_fast_path ().store (nullptr, std::memory_order_release);
         executor = std::move (executor_instance ());
+        publish_state_locked ();
     }
-    if (executor) {
-        executor->drain ();
-    }
+    retire_executor (std::move (executor));
 }
 
 } // namespace zlink::framework::runtime
@@ -213,25 +286,11 @@ capture_host_continuation_scheduler (bool scope_exit_only,
     // Execution gate §13: a Store chain awaited by an infrastructure wait
     // resumes on the thread that completes each Store step, not behind
     // application handlers.
-    {
-        std::shared_lock shared (runtime::executor_mutex ());
-        if (runtime::executor_shutdown_requested () || runtime::executor_owner_count () == 0) {
-            return {};
-        }
-        if (const auto &configured = runtime::executor_instance ()) {
-            if (dispatcher != nullptr)
-                *dispatcher = configured->completion_dispatcher ();
-        } else {
-            shared.unlock ();
-            std::lock_guard lock (runtime::executor_mutex ());
-            if (runtime::executor_shutdown_requested () || runtime::executor_owner_count () == 0) {
-                return {};
-            }
-            auto &created = runtime::ensure_executor_locked ();
-            if (dispatcher != nullptr)
-                *dispatcher = created.completion_dispatcher ();
-        }
-    }
+    const auto *state = runtime::published_state ().load (std::memory_order_acquire);
+    if (state == nullptr)
+        return {};
+    if (dispatcher != nullptr)
+        *dispatcher = state->dispatcher.lock ();
     if (current_infrastructure_wait ())
         return {};
     const auto *caller_job = application_job_context_t::current ();
@@ -239,38 +298,24 @@ capture_host_continuation_scheduler (bool scope_exit_only,
     // snapshot grants no execution authority on the completing thread.
     const bool caller_owned_turn = caller_job != nullptr || current_held_serial_turn () != nullptr;
     return [caller_job, scope_exit_only, caller_owned_turn] (std::function<void ()> &&work) {
-        {
-            std::shared_lock shared (runtime::executor_mutex ());
-            if (runtime::executor_shutdown_requested () || runtime::executor_owner_count () == 0) {
-                throw framework_exception_t (
-                  framework_error_kind_t::shutting_down,
-                  "handler coroutine executor is not accepting continuations");
-            }
-            if (auto *turns = runtime::transport_completion_scope_t::current;
-                turns && !scope_exit_only && !runtime::state_lane_t::current ()) {
-                turns->push_back (std::move (work));
-                return;
-            }
-            const auto &configured = runtime::executor_instance ();
-            const bool completion_turn = can_reuse_completion_turn (
-              configured && configured->is_current (), caller_job, caller_owned_turn);
-            if (runtime::state_lane_t::current () != nullptr
-                || (!scope_exit_only && !completion_turn)) {
-                if (configured) {
-                    configured->post_native_continuation (std::move (work));
-                    return;
-                }
-                shared.unlock ();
-                std::lock_guard lock (runtime::executor_mutex ());
-                if (runtime::executor_shutdown_requested ()
-                    || runtime::executor_owner_count () == 0) {
-                    throw framework_exception_t (
-                      framework_error_kind_t::shutting_down,
-                      "handler coroutine executor is not accepting continuations");
-                }
-                runtime::ensure_executor_locked ().post_native_continuation (std::move (work));
-                return;
-            }
+        const auto *state = runtime::published_state ().load (std::memory_order_acquire);
+        if (state == nullptr) {
+            throw framework_exception_t (
+              framework_error_kind_t::shutting_down,
+              "handler coroutine executor is not accepting continuations");
+        }
+        if (auto *turns = runtime::transport_completion_scope_t::current;
+            turns && !scope_exit_only && !runtime::state_lane_t::current ()) {
+            turns->push_back (std::move (work));
+            return;
+        }
+        auto *configured = state->executor;
+        const bool completion_turn =
+          can_reuse_completion_turn (configured->is_current (), caller_job, caller_owned_turn);
+        if (runtime::state_lane_t::current () != nullptr
+            || (!scope_exit_only && !completion_turn)) {
+            configured->post_native_continuation (std::move (work));
+            return;
         }
         if (work)
             work ();
@@ -293,9 +338,8 @@ task_scheduler_t capture_scope_exit_scheduler ()
 
 completion_dispatcher_borrow_t borrow_host_dispatcher ()
 {
-    const std::shared_lock lock (runtime::executor_mutex ());
-    const auto &executor = runtime::executor_instance ();
-    return executor ? executor->completion_dispatcher () : completion_dispatcher_borrow_t{};
+    const auto *state = runtime::published_state ().load (std::memory_order_acquire);
+    return state ? state->dispatcher.lock () : completion_dispatcher_borrow_t{};
 }
 
 constexpr runtime_execution_hooks_t host_execution_hooks{

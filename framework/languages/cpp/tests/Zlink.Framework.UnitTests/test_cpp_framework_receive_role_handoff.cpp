@@ -310,6 +310,41 @@ TEST (ReceiveRoleHandoff, TransportCompletionRotationQueuesWhileWorkersBusy)
         EXPECT_EQ (worker, caller);
 }
 
+// One rotation is one queued batch, but a blocked continuation does not hold
+// the others: an idle worker claims the next item (§4.4 independent callbacks).
+TEST (ReceiveRoleHandoff, TransportCompletionBatchItemsStayIndependent)
+{
+    struct transport_t final : rt::offload_executor_t::role_t
+    {
+        std::promise<void> second_ran;
+        std::shared_future<void> second{second_ran.get_future ().share ()};
+        std::promise<bool> first_saw_second;
+        std::atomic<int> runs{0};
+        rt::offload_executor_t::turns_t turns;
+
+        bool run () override
+        {
+            if (runs++ != 0)
+                return false;
+            turns.emplace_back ([this] {
+                first_saw_second.set_value (second.wait_for (5s) == std::future_status::ready);
+            });
+            turns.emplace_back ([this] { second_ran.set_value (); });
+            return true;
+        }
+        rt::offload_executor_t::turns_t *completions () override { return &turns; }
+    };
+
+    rt::offload_executor_t executor (2, 2, 0ms);
+    ASSERT_TRUE (until ([&] { return access_t::idle (executor) == 2; }));
+    auto role = std::make_shared<transport_t> ();
+    auto first = role->first_saw_second.get_future ();
+    executor.start_transport (role);
+    ASSERT_EQ (std::future_status::ready, first.wait_for (10s));
+    EXPECT_TRUE (first.get ());
+    executor.drain ();
+}
+
 TEST (ReceiveRoleHandoff, T02NonblockingFailuresPreserveAssignments)
 {
     auto role = std::make_shared<role_t> ();

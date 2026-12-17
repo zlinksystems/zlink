@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -135,9 +136,24 @@ class offload_executor_t
                                      std::chrono::steady_clock::time_point deadline);
 
     static thread_local const offload_executor_t *_current_worker_executor;
+    // A receive rotation's continuations. Workers claim items with one atomic
+    // increment each; the queue lock is taken per claimer, not per item.
+    struct native_batch_t
+    {
+        explicit native_batch_t (turns_t &&work) : items (std::move (work)) {}
+        std::size_t unclaimed () const noexcept
+        {
+            const auto claimed = next.load (std::memory_order_relaxed);
+            return claimed < items.size () ? items.size () - claimed : 0;
+        }
+        turns_t items;
+        std::atomic<std::size_t> next{0};
+        std::size_t claimers = 0; // guarded by _mutex
+    };
     using work_t = std::variant<std::function<void ()>,
                                 std::function<void (std::stop_token)>,
-                                std::shared_ptr<role_t>>;
+                                std::shared_ptr<role_t>,
+                                std::shared_ptr<native_batch_t>>;
     struct work_item_t
     {
         work_t work;
@@ -160,6 +176,9 @@ class offload_executor_t
     void add_idle_locked (worker_t &worker) noexcept;
     void remove_idle_locked (worker_t &worker) noexcept;
     std::shared_ptr<worker_t> assign_worker_locked (worker_t *current);
+    void drop_claimed_batches_locked () noexcept;
+    void retire_batch_locked (native_batch_t &batch) noexcept;
+    void push_batch_locked (turns_t &work);
     void dispatch_pending ();
     void wake_workers ();
     std::shared_ptr<worker_t> try_handoff (worker_t &worker);
