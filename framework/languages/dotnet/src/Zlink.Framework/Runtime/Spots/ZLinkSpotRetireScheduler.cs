@@ -32,6 +32,7 @@ internal interface IZLinkSpotRetireTarget
         ZLinkSpotRetireReservation reservation,
         ZLinkPreparedSpotRetireStaging relocation,
         Func<ValueTask<IReadOnlyList<ZLinkRelocationQueuedJob>>> freezeBoundary,
+        Action cutoverTerminal,
         DateTimeOffset deadline,
         CancellationToken cancellationToken
     );
@@ -627,6 +628,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                         reservation,
                         staging,
                         FreezeBoundaryAsync,
+                        interruption.Complete,
                         deadline,
                         cancellationToken
                     )
@@ -634,10 +636,6 @@ internal sealed class ZLinkSpotRetireScheduler(
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"relocation_stage_end spot={activation.SpotId} aggregate={aggregateId:N}"
                 );
-                // StageAsync returns after command 34 has been submitted on
-                // the ordered relocation connection. The target owns CAS,
-                // queue publication and dispatch opening from this boundary.
-                interruption.Complete();
                 return await CompleteCommittedWithinDeadlineAsync().ConfigureAwait(false);
             }
             catch (ZLinkCanonicalRelocationDurablyAbortedException)
@@ -912,10 +910,6 @@ internal sealed class ZLinkSpotRetireScheduler(
                     targetPublished = true;
                     metric.CompleteSource(ZLinkSourceSettlement.TargetCommitted);
                 }
-                // Reconciliation can discover a target publication after the
-                // original StageAsync acknowledgement was lost. Complete the
-                // source interruption at the same boundary before cutover.
-                interruption.Complete();
                 committed = true;
                 if (!sourceCompleted)
                 {
