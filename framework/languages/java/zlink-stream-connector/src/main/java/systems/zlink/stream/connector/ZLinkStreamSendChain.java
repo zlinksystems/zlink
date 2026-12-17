@@ -1,7 +1,7 @@
 package systems.zlink.stream.connector;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -13,7 +13,8 @@ import java.util.function.Supplier;
 final class ZLinkStreamSendChain {
     private final Object lock = new Object();
     //  The write in progress is not in the queue.
-    private final ArrayDeque<Write> queue = new ArrayDeque<>();
+    // Reliable writes have unique keys. Pending unreliable writes share their channel key.
+    private final LinkedHashMap<Object, Write> queue = new LinkedHashMap<>();
     private Write active;
     private boolean pumping;
 
@@ -29,14 +30,25 @@ final class ZLinkStreamSendChain {
             Consumer<Throwable> writeFailure) {
         Write operation = new Write(owner, write, writeFailure);
         synchronized (lock) {
-            queue.addLast(operation);
+            queue.put(operation, operation);
         }
         return operation.publication;
     }
 
+    CompletableFuture<Void> enqueueUnreliable(
+            ZLinkStreamTransportConnection owner,
+            int channel,
+            Supplier<CompletionStage<Void>> write,
+            Consumer<Throwable> writeFailure) {
+        synchronized (lock) {
+            queue.put(channel, new Write(owner, write, writeFailure));
+        }
+        return CompletableFuture.completedFuture(null);
+    }
+
     private boolean cancelWrite(Write operation, BooleanSupplier complete) {
         synchronized (lock) {
-            if (queue.remove(operation)) {
+            if (queue.remove(operation) != null) {
                 operation.writeFailure = null;
             }
             operation.write = null;
@@ -52,14 +64,15 @@ final class ZLinkStreamSendChain {
     void reset(ZLinkStreamTransportConnection owner) {
         List<Write> abandoned = new ArrayList<>();
         synchronized (lock) {
-            queue.removeIf(
-                    write -> {
-                        if (owner != null && write.owner != owner) {
-                            return false;
-                        }
-                        abandoned.add(write);
-                        return true;
-                    });
+            queue.values()
+                    .removeIf(
+                            write -> {
+                                if (owner != null && write.owner != owner) {
+                                    return false;
+                                }
+                                abandoned.add(write);
+                                return true;
+                            });
             if (active != null && (owner == null || active.owner == owner)) {
                 abandoned.add(active);
                 active = null;
@@ -91,11 +104,12 @@ final class ZLinkStreamSendChain {
                     pumping = false;
                     return;
                 }
-                next = queue.pollFirst();
-                if (next == null) {
+                var first = queue.pollFirstEntry();
+                if (first == null) {
                     pumping = false;
                     return;
                 }
+                next = first.getValue();
                 active = next;
                 write = next.write;
                 next.write = null;

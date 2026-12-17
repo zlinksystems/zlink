@@ -13,6 +13,15 @@ import java.util.Map;
 
 final class ZLinkStreamWireProtocolTest {
     @Test
+    void unreliableHeader_matchesDotnetLayout() {
+        byte[] expected = hex("f2 06 01 20 ff 00 07 04 6d 6f 76 65 00 04");
+        ZLinkStreamWireProtocol.Header header = ZLinkStreamWireProtocol.decodeHeader(expected);
+
+        assertEquals(new ZLinkStreamWireProtocol.Unreliable(255, 7), header.unreliable());
+        assertArrayEquals(expected, ZLinkStreamWireProtocol.encodeHeader(header));
+    }
+
+    @Test
     void headerProtocol_matchesDotnetAndNodeGoldenVector() {
         Map<String, String> metadata = new LinkedHashMap<>();
         metadata.put("trace", "abc");
@@ -98,7 +107,8 @@ final class ZLinkStreamWireProtocolTest {
                 () ->
                         ZLinkStreamWireProtocol.decodeHeader(
                                 hex(
-                                        "f2 05 00 20 12 24 7a 6c 69 6e 6b 2e 61 63 74 6f 72 2e 62 6f 75 6e 64 00 01")));
+                                        "f2 05 00 20 12 24 7a 6c 69 6e 6b 2e 61 63 74 6f 72 2e 62"
+                                                + " 6f 75 6e 64 00 01")));
         assertThrows(
                 IllegalArgumentException.class,
                 () ->

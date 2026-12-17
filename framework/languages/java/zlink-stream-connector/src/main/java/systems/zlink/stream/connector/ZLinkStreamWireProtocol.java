@@ -47,12 +47,15 @@ final class ZLinkStreamWireProtocol {
     static final int MAX_PACKET_NAME_BYTES = MAX_UNSIGNED_BYTE;
     private static final int MAX_METADATA_BYTES = 1024;
     private static final int UNRELIABLE_FIXED_BYTES = 3;
+    // Connector spec §4.7 counts the encoded header and payload, excluding the frame prefix.
+    static final int MAX_UNRELIABLE_BODY = 890;
 
     private ZLinkStreamWireProtocol() {}
 
     static byte[] encodeHeader(Header header) {
         String wireName = isReply(header.kind()) ? "" : header.name();
         byte[] name = validateHeader(header, wireName);
+        Unreliable unreliable = header.unreliable();
         byte[] metadata =
                 header.metadata().isEmpty() ? new byte[0] : encodeMetadata(header.metadata());
         boolean hasCorrelationId =
@@ -84,6 +87,7 @@ final class ZLinkStreamWireProtocol {
 
         int size =
                 FIXED_HEADER_BYTES
+                        + (unreliable == null ? 0 : UNRELIABLE_FIXED_BYTES)
                         + (header.requestSeq() == null ? 0 : Long.BYTES)
                         + Byte.BYTES
                         + name.length
@@ -93,9 +97,13 @@ final class ZLinkStreamWireProtocol {
                         + (hasActorSlot ? Short.BYTES : 0);
         ByteBuffer buffer = ByteBuffer.allocate(size);
         buffer.put((byte) FORMAT_MARKER);
-        buffer.put((byte) header.kind());
+        buffer.put((byte) (unreliable == null ? header.kind() : KIND_UNRELIABLE));
         buffer.put((byte) header.codec());
         buffer.put((byte) flags);
+        if (unreliable != null) {
+            buffer.put((byte) unreliable.channel());
+            buffer.putShort((short) unreliable.bindingGeneration());
+        }
         if (header.requestSeq() != null) {
             buffer.putLong(header.requestSeq());
         }
@@ -203,7 +211,6 @@ final class ZLinkStreamWireProtocol {
                         0,
                         actorSlot,
                         unreliable);
-        validateUnreliable(decoded);
         validateHeader(decoded, decoded.name());
         return decoded;
     }
@@ -372,6 +379,7 @@ final class ZLinkStreamWireProtocol {
 
     private static byte[] validateHeader(Header header, String packetName) {
         validateEnum(header.kind(), header.codec(), header.flags());
+        validateUnreliable(header);
         byte[] name =
                 isReply(header.kind())
                         ? packetName.getBytes(StandardCharsets.UTF_8)
@@ -424,10 +432,26 @@ final class ZLinkStreamWireProtocol {
         if (header.unreliable() == null) {
             return;
         }
-        if ((header.flags() & (FLAG_HAS_REQUEST_SEQ | FLAG_PAYLOAD_COMPRESSED)) != 0
+        Unreliable unreliable = header.unreliable();
+        if (header.kind() != KIND_SEND
+                || !isUnreliableChannel(unreliable.channel())
+                || unreliable.bindingGeneration() < 0
+                || unreliable.bindingGeneration() > MAX_UNSIGNED_SHORT
+                || (header.flags() & FLAG_PAYLOAD_COMPRESSED) != 0
                 || (header.actorSlot() != null) != (header.unreliable().bindingGeneration() != 0)) {
             throw new IllegalArgumentException("unreliable packet header is invalid");
         }
+    }
+
+    static int validateUnreliableChannel(int channel) {
+        if (!isUnreliableChannel(channel)) {
+            throw ZLinkStreamException.validationFailed("unreliable channel must be in 0..255");
+        }
+        return channel;
+    }
+
+    private static boolean isUnreliableChannel(int channel) {
+        return channel >= 0 && channel <= MAX_UNSIGNED_BYTE;
     }
 
     private static boolean isReply(int kind) {
@@ -452,7 +476,7 @@ final class ZLinkStreamWireProtocol {
         }
     }
 
-    /** Channel and binding generation of a received kind 6 packet. */
+    /** Channel and binding generation of a kind 6 packet. */
     record Unreliable(int channel, int bindingGeneration) {}
 
     record Header(

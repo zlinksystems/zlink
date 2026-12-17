@@ -70,6 +70,15 @@ final class ZLinkStreamActorRegistry {
         return actor.slot();
     }
 
+    synchronized int currentBindingGeneration(DefaultActor actor) {
+        currentSlot(actor);
+        int generation = actor.bindingGeneration();
+        if (generation == 0) {
+            throw ZLinkStreamException.validationFailed("bound Actor generation is unavailable");
+        }
+        return generation;
+    }
+
     void bound(byte[] payload) {
         ByteBuffer buffer = ByteBuffer.wrap(payload);
         require(buffer, 4, "Actor bound control");
