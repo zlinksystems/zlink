@@ -9,7 +9,7 @@ public sealed partial class Received : IDisposable
     internal ReceivedSendContext CaptureSendContext() =>
         new(_sendKernel, _sendRoutingIdSnapshot);
 
-    internal ReceivedReplyContext CaptureReplyContext()
+    private ReplyOperation CreateReplyOperation()
     {
         if (_replyToken is null || _sendKernel is null)
             throw new ZlinkSubmitException(SubmitResult.InvalidArgument,
@@ -18,19 +18,7 @@ public sealed partial class Received : IDisposable
         if (!target.HasValue)
             throw new ZlinkSubmitException(SubmitResult.InvalidArgument,
                 (int)ErrorCode.EInval);
-        return new ReceivedReplyContext(_sendKernel, target.Value, _replyToken);
-    }
-
-}
-
-internal sealed class ReceivedReplyContext(
-    Runtime.Sockets.Internal.SocketKernel kernel,
-    RoutingId target,
-    ReplyToken replyToken)
-{
-    internal void Reply(IReadOnlyList<Message> parts)
-    {
-        kernel.SendReplyCore(target, replyToken, parts);
+        return new RouterReplyOperation(_sendKernel, target.Value, _replyToken);
     }
 }
 

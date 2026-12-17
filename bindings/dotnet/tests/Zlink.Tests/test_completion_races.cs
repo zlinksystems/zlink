@@ -559,6 +559,39 @@ public sealed class CompletionRaceTests
     }
 
     [Fact]
+    public async Task Received_reply_builder_allocates_only_the_operation()
+    {
+        using var context = Zlink.CreateContext();
+        using var router = context.CreateRouterSocket();
+        using var dealer = context.CreateDealerSocket();
+        using var poller = Zlink.CreatePoller();
+        string endpoint = CoreTestSupport.NewEndpoint("inproc", "reply-builder-allocation");
+        router.Bind(endpoint);
+        dealer.SetRoutingId(RoutingId.From(new byte[] { 1 }));
+        dealer.Connect(endpoint);
+        poller.Add(dealer, PollEventFlags.PollCompletion, 0);
+
+        using var request = Message.From("request");
+        var submission = dealer.Request().Message(request).Timeout(Deadline).Async();
+        using var received = Received.Create();
+        Assert.True(router.Recv(received));
+        GC.KeepAlive(received.Reply());
+
+        const int count = 128;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < count; i++)
+            GC.KeepAlive(received.Reply());
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        received.Reply().Message(received.FirstPart()).Submit();
+        poller.Wait(new PollEvent[1], Deadline);
+        foreach (var part in await submission.Reply.WaitAsync(Deadline))
+            part.Dispose();
+
+        Assert.InRange(bytes, 1, 88L * count);
+    }
+
+    [Fact]
     public async Task Wait_publishes_every_reply_without_running_continuations_inline()
     {
         using var context = Zlink.CreateContext();
