@@ -90,7 +90,7 @@ final class CompletionOwner implements AutoCloseable {
 
     private final NativeSocketRuntime socket;
     private final SocketCore core;
-    private final AtomicLong nextContext = new AtomicLong(1);
+    private final AtomicLong nextUntrackedContext = new AtomicLong();
     private final Registry pending = new Registry();
     private final ArrayDeque<Pending<?>> retries = new ArrayDeque<>();
     // Core grants the completion bit to one poller. Its old snapshot may
@@ -243,7 +243,8 @@ final class CompletionOwner implements AutoCloseable {
      */
     NoWaitAttempt trackNoWaitSend(NoWaitSubmitter submitter) {
         Objects.requireNonNull(submitter, "submitter");
-        long token = nextContextToken();
+        core.ensureOpenForSubmit();
+        long token = Long.MIN_VALUE | nextUntrackedContext.getAndIncrement();
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment idOut = arena.allocate(ValueLayout.JAVA_LONG);
             int result = submitter.submit(MemorySegment.ofAddress(token),
@@ -358,7 +359,8 @@ final class CompletionOwner implements AutoCloseable {
 
     private <T> Pending<T> register(PendingKind kind, RoutingId target,
                                     int timeoutMs) {
-        Pending<T> entry = new Pending<>(nextContextToken(), kind, target, timeoutMs);
+        core.ensureOpenForSubmit();
+        Pending<T> entry = new Pending<>(pending.reserve(), kind, target, timeoutMs);
         pending.add(entry);
         if (core.isClosed() || consumer.get() == ENDED) {
             var failure = closedSubmit();
@@ -372,78 +374,115 @@ final class CompletionOwner implements AutoCloseable {
         return new ZlinkSubmitException(SubmitResult.TERMINATED, NativeErrno.ESHUTDOWN);
     }
 
-    private long nextContextToken() {
-        core.ensureOpenForSubmit();
-        long token = nextContext.getAndIncrement();
-        return token != 0 ? token : nextContext.getAndIncrement();
-    }
-
-    // Readers retain a stable snapshot. Only the prefix before a removed
-    // identity needs copying, even when concurrent inserts change the head.
-    // The last entry is its own one-element list. Only a collision needs a link.
-    sealed interface Bucket {
-        Pending<?> entry();
-        Bucket next();
-    }
-
-    private record Link(Pending<?> entry, Bucket next) implements Bucket {}
-
     private static final class Registry {
-        private static final Link SEALED = new Link(null, null);
-        private final AtomicReferenceArray<Bucket> buckets = new AtomicReferenceArray<>(64);
+        private static final int INDEX_BITS = 30;
+        private static final int INDEX_LIMIT = 1 << INDEX_BITS;
+        private static final long GENERATION_STEP = INDEX_LIMIT;
+        private static final int FIRST_SEGMENT_SIZE = 64;
+        private static final int FIRST_SEGMENT_ZEROS =
+            Integer.numberOfLeadingZeros(FIRST_SEGMENT_SIZE);
+        private final AtomicReferenceArray<AtomicReferenceArray<Pending<?>>> segments =
+            new AtomicReferenceArray<>(1 + segmentIndex(position(INDEX_LIMIT - 1)));
+        private final AtomicInteger allocated = new AtomicInteger();
+        private final AtomicReference<FreeSlot> free = new AtomicReference<>();
 
-        private int index(long token) {
-            return (int) token & (buckets.length() - 1);
-        }
+        // A fresh node represents each release. Once pushed, its link is
+        // immutable and its identity cannot reappear at the head during a pop.
+        private static final class FreeSlot {
+            final long token;
+            FreeSlot next;
 
-        void add(Pending<?> entry) {
-            int i = index(entry.token);
-            Bucket head;
-            do {
-                head = buckets.get(i);
-                if (head == SEALED)
-                    throw closedSubmit();
-            } while (!buckets.compareAndSet(i, head, prepend(entry, head)));
-        }
-
-        private static Bucket prepend(Pending<?> entry, Bucket next) {
-            return next == null ? entry : new Link(entry, next);
-        }
-
-        Pending<?> find(long token) {
-            for (Bucket p = buckets.get(index(token)); p != null && p != SEALED; p = p.next())
-                if (p.entry().token == token)
-                    return p.entry();
-            return null;
-        }
-
-        void remove(Pending<?> entry) {
-            int i = index(entry.token);
-            while (true) {
-                Bucket head = buckets.get(i);
-                if (head == SEALED)
-                    return;
-                Bucket at = head;
-                Bucket prefix = null;
-                while (at != null && at.entry() != entry) {
-                    prefix = prepend(at.entry(), prefix);
-                    at = at.next();
-                }
-                if (at == null)
-                    return;
-                Bucket next = at.next();
-                for (; prefix != null; prefix = prefix.next())
-                    next = prepend(prefix.entry(), next);
-                if (buckets.compareAndSet(i, head, next))
-                    return;
+            FreeSlot(long token) {
+                this.token = token;
             }
         }
 
+        long reserve() {
+            FreeSlot head;
+            do {
+                head = free.get();
+                if (head == null)
+                    return GENERATION_STEP | allocateIndex();
+            } while (!free.compareAndSet(head, head.next));
+            return head.token;
+        }
+
+        private int allocateIndex() {
+            int index;
+            do {
+                index = allocated.get();
+                if (index == INDEX_LIMIT)
+                    throw new ZlinkSubmitException(SubmitResult.INTERNAL_ERROR);
+            } while (!allocated.compareAndSet(index, index + 1));
+            return index;
+        }
+
+        private static int position(long token) {
+            return ((int) token & (INDEX_LIMIT - 1)) + FIRST_SEGMENT_SIZE;
+        }
+
+        private static int segmentIndex(int position) {
+            return FIRST_SEGMENT_ZEROS - Integer.numberOfLeadingZeros(position);
+        }
+
+        private static int offset(int position) {
+            return position ^ Integer.highestOneBit(position);
+        }
+
+        void add(Pending<?> entry) {
+            int position = position(entry.token);
+            int index = segmentIndex(position);
+            var segment = segments.get(index);
+            if (segment == null) {
+                segment = new AtomicReferenceArray<>(Integer.highestOneBit(position));
+                var installed = segments.compareAndExchange(index, null, segment);
+                if (installed != null)
+                    segment = installed;
+            }
+            segment.set(offset(position), entry);
+        }
+
+        Pending<?> find(long token) {
+            // Negative contexts belong to caller-owned DONT_WAIT sends.
+            if (token <= 0)
+                return null;
+            int position = position(token);
+            var segment = segments.get(segmentIndex(position));
+            if (segment == null)
+                return null;
+            Pending<?> entry = segment.get(offset(position));
+            return entry != null && entry.token == token ? entry : null;
+        }
+
+        void remove(Pending<?> entry) {
+            int position = position(entry.token);
+            var segment = segments.get(segmentIndex(position));
+            if (!segment.compareAndSet(offset(position), entry, null))
+                return; // Shutdown detached the entry.
+            long nextToken = entry.token + GENERATION_STEP;
+            if (nextToken < 0)
+                return; // Exhausted generations cannot be reused.
+            var slot = new FreeSlot(nextToken);
+            do {
+                slot.next = free.get();
+            } while (!free.compareAndSet(slot.next, slot));
+        }
+
         void seal() {
-            for (int i = 0; i < buckets.length(); i++) {
-                Bucket head = buckets.getAndSet(i, SEALED);
-                for (Bucket p = head; p != null && p != SEALED; p = p.next())
-                    p.entry().terminate();
+            // ENDED is set before this sweep. A registration missed here
+            // observes ENDED in register() after publishing its entry.
+            int remaining = allocated.get();
+            for (int i = 0; remaining > 0; i++) {
+                int length = Math.min(remaining, FIRST_SEGMENT_SIZE << i);
+                var segment = segments.get(i);
+                if (segment != null) {
+                    for (int j = 0; j < length; j++) {
+                        Pending<?> entry = segment.getAndSet(j, null);
+                        if (entry != null)
+                            entry.terminate();
+                    }
+                }
+                remaining -= length;
             }
         }
     }
@@ -948,7 +987,7 @@ final class CompletionOwner implements AutoCloseable {
         }
     }
 
-    private final class Pending<T> implements Bucket {
+    private final class Pending<T> {
         private final long token;
         private final RoutingId target;
         private final int requestTimeoutMs;
@@ -970,16 +1009,6 @@ final class CompletionOwner implements AutoCloseable {
 
         CompletionStrand strand() {
             return strand;
-        }
-
-        @Override
-        public Pending<T> entry() {
-            return this;
-        }
-
-        @Override
-        public Bucket next() {
-            return null;
         }
 
         MemorySegment context() {

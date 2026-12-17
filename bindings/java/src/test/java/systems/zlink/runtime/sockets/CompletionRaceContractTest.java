@@ -434,25 +434,23 @@ class CompletionRaceContractTest {
     }
 
     @Test
-    void collisionRemovalAndSeal() throws Exception {
-        CompletionNativeFixture.runProbe(Collision.class);
+    void retireWhileAnotherRequestIsSubmittingThenSeal() throws Exception {
+        CompletionNativeFixture.runProbe(RetireAndSeal.class);
     }
 
-    static class Collision {
+    static class RetireAndSeal {
         public static void main(String[] args) throws Throwable {
             var core = new CompletionNativeFixture();
             try (Context ctx = Zlink.createContext(); DealerSocket socket = ctx.createDealerSocket()) {
                 var owner = CompletionNativeFixture.claim((NativeSocketBase) socket);
                 var replies = new java.util.ArrayList<CompletableFuture<List<Message>>>();
-                // All three requests occupy one bucket. Stop a fourth producer
-                // inside Core after insertion, then retire the middle identity.
+                // Stop a fourth producer inside Core after registration, then
+                // retire one request and verify the others survive until shutdown.
                 for (int i = 0; i < 3; i++) {
-                    CompletionNativeFixture.nextContext(owner, 1 + 64L * i);
                     core.attempts.add(new CompletionNativeFixture.Attempt(SubmitResult.OK, 0, 10 + i));
                     replies.add(socket.request().message(Message.from("pending")).timeout(TIMEOUT)
                         .submit().reply().toCompletableFuture());
                 }
-                CompletionNativeFixture.nextContext(owner, 193);
                 core.attempts.add(new CompletionNativeFixture.Attempt(SubmitResult.OK, 0, 13, true));
                 var submit = new FutureTask<>(() -> socket.request().message(Message.from("last"))
                     .timeout(TIMEOUT).submit());
@@ -460,7 +458,6 @@ class CompletionRaceContractTest {
                 try {
                     assertTrue(core.admissionEntered.await(MS, TimeUnit.MILLISECONDS));
                     assertEquals(4, CompletionNativeFixture.entries(owner).size());
-                    assertEquals(1, CompletionNativeFixture.occupiedBuckets(owner));
                     core.requestResult(core.submissions.get(1), RequestResult.OK);
                     core.requestResult(core.submissions.get(1), RequestResult.OK);
                     assertEquals(2, CompletionNativeFixture.drain(owner));

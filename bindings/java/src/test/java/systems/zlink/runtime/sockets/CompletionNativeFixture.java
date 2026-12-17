@@ -490,28 +490,17 @@ final class CompletionNativeFixture {
         return owner;
     }
 
-    static void nextContext(CompletionOwner owner, long token) throws ReflectiveOperationException {
-        ((java.util.concurrent.atomic.AtomicLong) field(owner, "nextContext")).set(token);
-    }
-
-    static int occupiedBuckets(CompletionOwner owner) throws ReflectiveOperationException {
-        var buckets = (java.util.concurrent.atomic.AtomicReferenceArray<?>)
-            field(field(owner, "pending"), "buckets");
-        int count = 0;
-        for (int i = 0; i < buckets.length(); i++)
-            if (buckets.get(i) != null)
-                count++;
-        return count;
-    }
-
     // Inspect only while the submitter or consumer is stopped at a barrier.
     static List<Object> entries(CompletionOwner owner) throws ReflectiveOperationException {
-        Object registry = field(owner, "pending");
-        var buckets = (java.util.concurrent.atomic.AtomicReferenceArray<?>) field(registry, "buckets");
+        var segments = (java.util.concurrent.atomic.AtomicReferenceArray<?>)
+            field(field(owner, "pending"), "segments");
         List<Object> entries = new ArrayList<>();
-        for (int i = 0; i < buckets.length(); i++) {
-            for (var p = (CompletionOwner.Bucket) buckets.get(i); p != null; p = p.next()) {
-                Object entry = p.entry();
+        for (int i = 0; i < segments.length(); i++) {
+            var segment = (java.util.concurrent.atomic.AtomicReferenceArray<?>) segments.get(i);
+            if (segment == null)
+                continue;
+            for (int j = 0; j < segment.length(); j++) {
+                Object entry = segment.get(j);
                 if (entry != null)
                     entries.add(entry);
             }
