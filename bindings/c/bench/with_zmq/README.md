@@ -155,7 +155,10 @@ libzmq는 소켓 단위의 쓰기 가능 상태를 보고하므로, ROUTER에서
 STREAM은 양쪽에서 C perf raw client를 사용한다. 연결 준비 뒤 runner가
 server의 준비 응답을 확인하고 client를 시작한다. libzmq STREAM server는
 TCP 조각을 routing ID별로 모아 완성된 패킷을 에코한다. zlink STREAM server는
-Core 연결 준비를 확인한 뒤 auto-HWM을 다시 계산한다.
+Core 연결 준비를 확인한 뒤 auto-HWM을 다시 계산한다. libzmq는
+`ZMQ_STREAM_NOTIFY`의 빈 연결 알림으로 접속 수를 확인한 뒤 준비를 알린다.
+송신이 막히면 현재 패킷만 보관하고 `ZMQ_POLLOUT`을 기다린다.
+이미 보낸 routing ID는 다시 보내지 않는다.
 
 ### 제외 범위
 

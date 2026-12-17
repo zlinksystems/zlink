@@ -4,7 +4,9 @@
 #include "../../../../perf/multi/common/perf_multi_handshake.hpp"
 #include "perf_stream_frame_reassembly.hpp"
 
+#include <chrono>
 #include <csignal>
+#include <set>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
@@ -46,21 +48,62 @@ inline void start_control_stdin_watcher ()
     stdin_watcher.detach ();
 }
 
+bool wait_for_connections (void *server, const bench_settings_t &settings)
+{
+    using clock = std::chrono::steady_clock;
+    const auto deadline = clock::now () + std::chrono::milliseconds (settings.connect_ready_timeout_ms);
+    std::set<std::string> connected;
+    while (connected.size () < settings.clients) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds> (
+          deadline - clock::now ());
+        if (left.count () <= 0)
+            return false;
+        zmq_pollitem_t poll = {server, 0, ZMQ_POLLIN, 0};
+        if (zmq_poll (&poll, 1, static_cast<long> (left.count ())) <= 0) {
+            if (zmq_errno () == EINTR)
+                continue;
+            return false;
+        }
+        zlink_routing_id_t id = {};
+        zlink_msg_t *parts = nullptr;
+        size_t count = 0;
+        if (zlink_std_compat_recv (server, &id, &parts, &count, ZMQ_DONTWAIT) != 0)
+            return false;
+        const bool notification = id.size && count == 1 && zmq_msg_size (parts) == 0;
+        zlink_multipart_close (parts, count);
+        if (!notification)
+            return false;
+        const std::string route (reinterpret_cast<const char *> (id.data), id.size);
+        if (!connected.insert (route).second)
+            connected.erase (route);
+    }
+    return true;
+}
+
+bool send_frame (void *server, const void *data, size_t size, int flags)
+{
+    while (!perf_stop_requested ().load (std::memory_order_acquire)) {
+        if (zmq_send (server, data, size, flags | ZMQ_DONTWAIT) >= 0)
+            return true;
+        if (zmq_errno () != EAGAIN)
+            return false;
+        zmq_pollitem_t poll = {server, 0, ZMQ_POLLOUT, 0};
+        if (zmq_poll (&poll, 1, perf_aux_poll_wait_ms ()) < 0 && zmq_errno () != EINTR)
+            return false;
+    }
+    return false;
+}
+
 bool echo_packets (void *server,
                    const zlink_routing_id_t &source,
                    perf_stream_frame::buffer_t &buffer)
 {
     perf_stream_frame::frame_view_t frame;
     while (perf_stream_frame::try_peek (&buffer, &frame)) {
-        zmq_msg_t packet;
-        if (zmq_msg_init_size (&packet, frame.size) != 0)
-            return false;
-        std::memcpy (zmq_msg_data (&packet), frame.data, frame.size);
-        const int result = zlink_std_compat_send_rid (server, &source, &packet, 1, 0);
-        const int error = zmq_errno ();
-        zmq_msg_close (&packet);
-        if (result != 0)
-            return error == EHOSTUNREACH;
+        // Keep one packet in the reassembly buffer until both frames are accepted.
+        if (!send_frame (server, source.data, source.size, ZMQ_SNDMORE)
+            || !send_frame (server, frame.data, frame.size, 0))
+            return perf_stop_requested ().load () || zmq_errno () == EHOSTUNREACH;
         perf_stream_frame::consume (&buffer, frame);
     }
     perf_stream_frame::compact (&buffer);
@@ -186,9 +229,11 @@ int main (int argc, char **argv)
     set_sockopt_int (server, ZLINK_OPT_LINGER, 0, "ZLINK_OPT_LINGER");
     apply_benchmark_hwm (server, settings.hwm);
 
-    const int io_timeout_ms = resolve_bench_count ("PERF_STREAM_TIMEOUT_MS", 5000);
-    set_sockopt_int (server, ZLINK_OPT_SNDTIMEO, io_timeout_ms, "ZLINK_OPT_SNDTIMEO");
-    set_sockopt_int (server, ZLINK_OPT_RCVTIMEO, io_timeout_ms, "ZLINK_OPT_RCVTIMEO");
+    const int notify = 1;
+    if (zmq_setsockopt (server, ZMQ_STREAM_NOTIFY, &notify, sizeof (notify)) != 0) {
+        zlink_close (server);
+        return 1;
+    }
 
     if (!setup_tls_server (server, transport)) {
         if (bench_debug_enabled ()) {
@@ -214,7 +259,8 @@ int main (int argc, char **argv)
     install_signal_handlers ();
     std::cout << "READY," << endpoint << std::endl;
     const size_t msg_size = sizes.front ();
-    if (!perf_multi_handshake::wait_for_start_from_stdin (msg_size)) {
+    if (!perf_multi_handshake::wait_for_start_from_stdin (msg_size)
+        || !wait_for_connections (server, settings)) {
         zlink_close (server);
         return 1;
     }
