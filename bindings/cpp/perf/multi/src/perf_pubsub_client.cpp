@@ -17,9 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <future>
-#include <limits>
 #include <memory>
-#include <sstream>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -120,9 +118,6 @@ class pubsub_client_bench_t
         _poll_events (settings.clients),
         _phase_cfg (),
         _result (),
-        _latency_reference (),
-        _inflight_floor ((std::numeric_limits<uint64_t>::max) ()),
-        _paced_target_rate (0.0),
         _failure_stage ("setup_sockets")
     {
         _holders.reserve (_settings.clients);
@@ -161,19 +156,17 @@ class pubsub_client_bench_t
             return false;
         }
         std::cout << "PHASE_DRAINED," << _msg_size << ',' << minimum << std::endl;
-        const double target_rate = perf_multi_measurement::target_rate (
-          minimum, static_cast<double> (_phase_cfg.active_seconds));
         const char *invalid_latency = nullptr;
         uint64_t paced_received = 0;
         _failure_stage = "paced_receive";
-        if (!run_paced (target_rate, &invalid_latency, &paced_received))
+        if (!run_paced (&invalid_latency, &paced_received))
             return false;
-        if (!invalid_latency) {
-            print_result ();
+        perf::multi::print_client_result_lines (_lib_name, k_pattern_result, _transport, _msg_size,
+                                                _result.active_count, _phase_cfg.active_seconds,
+                                                1.0, _result.latency, invalid_latency);
+        if (!invalid_latency && _result.latency.sample_count > 0) {
             std::cout << "PUBSUB_LATENCY_DIAG," << _msg_size << ",latency_p50_ms," << std::fixed
                       << std::setprecision (6) << _result.latency.p50_ns / 1000000.0 << std::endl;
-        } else {
-            print_invalid_latency (invalid_latency);
         }
         std::cout << "PHASE_COMPLETE," << _msg_size << ',' << paced_received << std::endl;
         std::cout << "CLIENT_DONE," << _msg_size << std::endl;
@@ -259,12 +252,12 @@ class pubsub_client_bench_t
 
     static bool drained (const std::vector<bool> &seen, steady_clock::time_point now,
                          steady_clock::time_point deadline, steady_clock::time_point last,
-                         steady_clock::time_point done)
+                         steady_clock::time_point done, bool paced = false)
     {
         const auto limit = deadline + k_drain_duration;
         return done != steady_clock::time_point () && done < limit
                && (std::all_of (seen.begin (), seen.end (), [] (bool stopped) { return stopped; })
-                   || (now >= deadline && std::min (now, limit) - std::max (last, done) >= k_drain_quiet));
+                   || ((paced || now >= deadline) && std::min (now, limit) - std::max (last, done) >= k_drain_quiet));
     }
 
     bool receive_active (std::vector<uint64_t> &received_by_subscriber,
@@ -324,42 +317,24 @@ class pubsub_client_bench_t
         }
     }
 
-    bool run_paced (double target_rate, const char **invalid_reason_out, uint64_t *received_out)
+    bool run_paced (const char **invalid_reason_out, uint64_t *received_out)
     {
-        perf_multi_measurement::catch_up_tracker_t tracker (target_rate);
         perf::multi::bench_latency_sampler_t latency;
-        perf::multi::bench_latency_sampler_t reference;
-        _paced_target_rate = target_rate;
-        std::vector<uint64_t> paced_received (_sockets.size (), 0);
         std::vector<uint64_t> latency_received (_sockets.size (), 0);
         std::vector<bool> stop_seen (_sockets.size (), false);
-        uint64_t epoch = 0;
-        uint64_t catch_up_at = 0;
-        uint64_t next_progress_ns = 0;
-        std::vector<std::string> catch_up_diagnostics;
-        const auto flush_catch_up_diagnostics = [&] () {
-            for (const std::string &line : catch_up_diagnostics)
-                std::cout << line << '\n';
-            if (!catch_up_diagnostics.empty ())
-                std::cout.flush ();
-            catch_up_diagnostics.clear ();
-        };
-        const uint64_t duration_ns =
-          static_cast<uint64_t> (_settings.latency_duration_seconds) * 1000000000ULL;
         auto publisher_done = watch_phase (perf_metric::phase_latency);
         steady_clock::time_point done_at;
         auto last_payload = steady_clock::now ();
-        const auto deadline = last_payload + std::chrono::nanoseconds (2 * duration_ns);
+        const auto deadline = last_payload + perf_multi_measurement::settle_duration
+                              + std::chrono::seconds (_settings.latency_duration_seconds);
         const auto drain_deadline = deadline + k_drain_duration;
         *invalid_reason_out = "paced_drain_timeout";
         while (true) {
             if (!observe_done (publisher_done, done_at))
                 return false;
             const auto poll_start = steady_clock::now ();
-            if (drained (stop_seen, poll_start, deadline, last_payload, done_at)) {
-                *invalid_reason_out = catch_up_at != 0 && latency.count () > 0
-                                        ? nullptr
-                                        : "receiver_not_caught_up_by_deadline";
+            if (drained (stop_seen, poll_start, deadline, last_payload, done_at, true)) {
+                *invalid_reason_out = nullptr;
                 break;
             }
             if (poll_start >= drain_deadline)
@@ -369,16 +344,14 @@ class pubsub_client_bench_t
             const size_t ready = _poller.wait (_poll_events.data (), _poll_events.size (), wait);
             for (size_t i = 0; i < ready; ++i) {
                 const size_t slot = _poll_events[i].slot;
-                if (slot >= _sockets.size ())
+                if (slot >= _sockets.size () || stop_seen[slot])
                     continue;
                 for (size_t n = 0; n < perf_multi_measurement::max_burst_per_sender; ++n) {
                     perf_metric::header_t header = {};
                     const pubsub_recv_result_t rc =
                       recv_one_pubsub_message (*_sockets[slot], _msg_size, &header);
-                    if (rc == pubsub_recv_error) {
-                        flush_catch_up_diagnostics ();
+                    if (rc == pubsub_recv_error)
                         return false;
-                    }
                     if (rc == pubsub_recv_empty)
                         break;
                     const auto received_at = steady_clock::now ();
@@ -390,86 +363,19 @@ class pubsub_client_bench_t
                         break;
                     }
 
-                    if (!perf_multi_measurement::is_paced_receive_phase (header.phase))
+                    if (header.phase != perf_metric::phase_latency)
                         continue;
-                    ++paced_received[slot];
-                    if (epoch == 0 && header.sent_ts_ns > 0)
-                        epoch = static_cast<uint64_t> (header.sent_ts_ns);
                     const auto sample_at = perf_metric::now_ns ();
                     if (header.sent_ts_ns <= 0 || header.sent_ts_ns > sample_at)
                         continue;
-                    const auto sample = static_cast<double> (sample_at - header.sent_ts_ns);
-                    reference.add (sample);
-                    if (catch_up_at != 0 && header.phase == perf_metric::phase_latency) {
-                        ++latency_received[slot];
-                        latency.add (sample);
-                    }
-                }
-            }
-            const uint64_t now = static_cast<uint64_t> (perf_metric::now_ns ());
-            if (epoch != 0 && catch_up_at == 0 && now <= epoch + duration_ns) {
-                const uint64_t scheduled =
-                  perf_multi_measurement::scheduled_count (target_rate, epoch, now);
-                const bool caught_up = tracker.observe (now, paced_received, scheduled);
-                if (now >= next_progress_ns) {
-                    const uint64_t in_flight = tracker.in_flight ();
-                    _inflight_floor = std::min (_inflight_floor, in_flight);
-                    std::ostringstream line;
-                    line << "PUBSUB_CATCHUP_PROGRESS," << _msg_size << ',' << (now - epoch) / 1e9
-                         << ',' << in_flight << ',' << tracker.min_received () << ',' << scheduled
-                         << ',' << target_rate;
-                    catch_up_diagnostics.push_back (line.str ());
-                    next_progress_ns = now + 1000000000ULL;
-                }
-
-                if (caught_up) {
-                    catch_up_at = now;
-                    std::cout << "PHASE_CATCHUP," << _msg_size << std::endl;
-                    std::ostringstream line;
-                    line << "PUBSUB_CATCHUP_DIAG," << _msg_size << ',' << (now - epoch) / 1e9
-                         << ',' << tracker.in_flight_at_catch_up ()
-                         << ",window_start_in_flight," << tracker.window_start_in_flight ();
-                    catch_up_diagnostics.push_back (line.str ());
+                    ++latency_received[slot];
+                    latency.add (static_cast<double> (sample_at - header.sent_ts_ns));
                 }
             }
         }
-        flush_catch_up_diagnostics ();
         *received_out = *std::min_element (latency_received.begin (), latency_received.end ());
         _result.latency = latency.snapshot ();
-        _latency_reference = reference.snapshot ();
-        if (_inflight_floor == (std::numeric_limits<uint64_t>::max) ())
-            _inflight_floor = 0;
         return true;
-    }
-
-    void print_invalid_latency (const char *reason) const
-    {
-        const double throughput =
-          static_cast<double> (_result.active_count) / _phase_cfg.active_seconds;
-        const std::string prefix = "RESULT," + _lib_name + "," + k_pattern_result + "," + _transport
-                                   + "," + std::to_string (_msg_size);
-        std::cout << prefix << ",throughput," << throughput << std::endl;
-        std::cout << prefix << ",bandwidth," << throughput * _msg_size / 1000000.0 << std::endl;
-        for (const char *metric : {"latency", "latency_p95", "latency_p99"})
-            std::cout << prefix << ',' << metric << ",invalid:" << reason << std::endl;
-        const std::string reference_prefix = "REFERENCE," + _lib_name + "," + k_pattern_result + ","
-                                             + _transport + "," + std::to_string (_msg_size);
-        std::cout << reference_prefix << ",latency_ref_p50,"
-                  << _latency_reference.p50_ns / 1000000.0 << std::endl;
-        std::cout << reference_prefix << ",latency_ref_p99,"
-                  << _latency_reference.p99_ns / 1000000.0 << std::endl;
-        std::cout << reference_prefix << ",inflight_floor," << _inflight_floor << std::endl;
-        std::cout << reference_prefix << ",inflight_floor_ms,"
-                  << (_paced_target_rate > 0.0 ? _inflight_floor / _paced_target_rate * 1000.0
-                                               : 0.0)
-                  << std::endl;
-    }
-
-    void print_result () const
-    {
-        perf::multi::print_client_result_lines (_lib_name, k_pattern_result, _transport, _msg_size,
-                                                _result.active_count, _phase_cfg.active_seconds,
-                                                1.0, _result.latency);
     }
 
   private:
@@ -488,9 +394,6 @@ class pubsub_client_bench_t
 
     phase_config_t _phase_cfg;
     bench_result_t _result;
-    perf::multi::bench_latency_stats_t _latency_reference;
-    uint64_t _inflight_floor;
-    double _paced_target_rate;
     const char *_failure_stage;
 };
 

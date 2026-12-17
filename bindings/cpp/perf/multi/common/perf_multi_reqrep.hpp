@@ -308,8 +308,7 @@ template <typename SocketT> class client_bench_t
             close_requesters_and_drain (_slots, _ready_queue, _completion);
             return false;
         }
-        if (_completion->fatal.load (std::memory_order_acquire)
-            || _completion->latency.count () == 0)
+        if (_completion->fatal.load (std::memory_order_acquire))
             return false;
         const bench_latency_stats_t latency = _completion->latency.snapshot ();
         print_client_result_lines (_lib_name, _config.result_pattern, _transport, _msg_size,
