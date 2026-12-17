@@ -1870,7 +1870,7 @@ static PyObject *entry_capture (PyObject *, PyObject *);
 static PyObject *entry_capture_impl (PyObject *, zlink_completion_t *, PyObject *,
                                       PyObject *, PyObject *, PyObject *, PyObject *);
 static PyObject *py_completion_messages (PyObject *, PyObject *);
-static PyObject *completion_messages_record (zlink_completion_t *, PyTypeObject *, PyObject *);
+static PyObject *completion_messages_record (zlink_completion_t *, PyTypeObject *, PyObject *, int);
 static PyMethodDef entry_capture_def = {"capture", entry_capture, METH_O, NULL};
 
 static int install_static_method (PyObject *type, PyMethodDef *method)
@@ -3418,8 +3418,12 @@ static void discard_failed_request (PyObject *owner, PyObject *entry)
     PyErr_Restore (type, error, tb);
 }
 
-static PyObject *start_request_impl (PyObject *owner, PyObject *target, PyObject *payload,
-                                     PyObject *timeout_ms, PyObject *loop)
+static PyObject *start_request_impl (PyObject *owner,
+                                     PyObject *target,
+                                     PyObject *payload,
+                                     PyObject *timeout_ms,
+                                     PyObject *loop,
+                                     PyObject **entry_out)
 {
     int shutdown = entry_truth (owner, hp__shutdown);
     PyObject *public_owner = shutdown == 0 ? PyObject_GetAttr (owner, hp__public_owner) : NULL;
@@ -3463,18 +3467,14 @@ static PyObject *start_request_impl (PyObject *owner, PyObject *target, PyObject
         Py_DECREF (entry);
         return NULL;
     }
-    /* Allocate the carrier before submission can hand a token to Core. */
-    PyObject *result = PyTuple_New (2);
-    PyObject *submitted = result ? PyObject_CallMethodOneArg (owner, hp__attempt_request, entry) : NULL;
-    if (submitted) {
-        PyTuple_SET_ITEM (result, 0, submitted);
-        PyTuple_SET_ITEM (result, 1, Py_NewRef (entry));
-    } else {
+    PyObject *submitted = PyObject_CallMethodOneArg (owner, hp__attempt_request, entry);
+    if (submitted)
+        *entry_out = entry;
+    else {
         discard_failed_request (owner, entry);
-        Py_CLEAR (result);
+        Py_DECREF (entry);
     }
-    Py_DECREF (entry);
-    return result;
+    return submitted;
 }
 
 static PyObject *py_start_request (PyObject *self, PyObject *args)
@@ -3483,7 +3483,18 @@ static PyObject *py_start_request (PyObject *self, PyObject *args)
     (void) self;
     if (!PyArg_ParseTuple (args, "OOOOO", &owner, &target, &payload, &timeout_ms, &loop))
         return NULL;
-    return start_request_impl (owner, target, payload, timeout_ms, loop);
+    /* Allocate the Python result before submission can hand a token to Core. */
+    PyObject *result = PyTuple_New (2);
+    PyObject *entry;
+    PyObject *submitted =
+      result ? start_request_impl (owner, target, payload, timeout_ms, loop, &entry) : NULL;
+    if (!submitted) {
+        Py_XDECREF (result);
+        return NULL;
+    }
+    PyTuple_SET_ITEM (result, 0, submitted);
+    PyTuple_SET_ITEM (result, 1, entry);
+    return result;
 }
 
 /* Types the request lifetime needs, resolved on first use and never changed
@@ -4100,14 +4111,15 @@ static PyObject *owner_submit_request (PyObject *owner, PyObject *args)
     if (!loop)
         return NULL;
     PyObject *triple = PyTuple_New (3);
-    PyObject *started = triple ? start_request_impl (owner, target, payload, timeout_ms, loop) : NULL;
+    PyObject *entry;
+    PyObject *submitted =
+      triple ? start_request_impl (owner, target, payload, timeout_ms, loop, &entry) : NULL;
     Py_DECREF (loop);
-    if (!started) {
+    if (!submitted) {
         Py_XDECREF (triple);
         return NULL;
     }
-    PyObject *entry = PyTuple_GET_ITEM (started, 1);
-    PyObject *result = finish_initial_submit_impl (owner, entry, payload, PyTuple_GET_ITEM (started, 0));
+    PyObject *result = finish_initial_submit_impl (owner, entry, payload, submitted);
     PyObject *admitted = result ? PyObject_GetAttr (entry, hp_admitted) : NULL;
     PyObject *future = admitted ? PyObject_GetAttr (entry, hp_future) : NULL;
     if (future) {
@@ -4121,7 +4133,8 @@ static PyObject *owner_submit_request (PyObject *owner, PyObject *args)
         Py_XDECREF (admitted);
         Py_CLEAR (triple);
     }
-    Py_DECREF (started);
+    Py_DECREF (entry);
+    Py_DECREF (submitted);
     return triple;
 }
 
@@ -4219,8 +4232,11 @@ static PyObject *py_install_owner_methods (PyObject *self, PyObject *type)
     Py_RETURN_NONE;
 }
 
-/* Clones the reply parts of one completion record into Message objects. */
-static PyObject *completion_messages_record (zlink_completion_t *completion, PyTypeObject *message_type, PyObject *storage_type)
+/* A record pulled directly by the owner can give up its parts before close. */
+static PyObject *completion_messages_record (zlink_completion_t *completion,
+                                             PyTypeObject *message_type,
+                                             PyObject *storage_type,
+                                             int adopt)
 {
     if (completion->reply_part_count > PY_SSIZE_T_MAX)
         return PyErr_NoMemory ();
@@ -4243,14 +4259,19 @@ static PyObject *completion_messages_record (zlink_completion_t *completion, PyT
             goto fail;
         }
         int err = 0;
-        int rc = dst.len == sizeof (zlink_msg_t)
-          ? init_cloned_message ((zlink_msg_t *) dst.buf, &completion->reply_parts[i], &err) : -1;
-        if (rc != 0) {
+        int failed = 1;
+        if (dst.len == sizeof (zlink_msg_t)) {
+            zlink_msg_t *source = &completion->reply_parts[i];
+            zlink_msg_t *destination = (zlink_msg_t *) dst.buf;
+            failed = adopt ? zlink_msg_adopt (destination, source) != ZLINK_CONFIG_OK
+                           : init_cloned_message (destination, source, &err) != 0;
+        }
+        if (failed) {
             PyBuffer_Release (&dst);
             Py_DECREF (message);
             Py_DECREF (storage);
             if (!PyErr_Occurred ())
-                PyErr_SetString (PyExc_RuntimeError, "cannot clone completion message");
+                PyErr_SetString (PyExc_RuntimeError, "cannot materialize completion message");
             goto fail;
         }
         setattrofunc set = interned_setter (message);
@@ -4296,7 +4317,8 @@ static PyObject *py_completion_messages (PyObject *self, PyObject *args)
         PyErr_SetString (PyExc_ValueError, "invalid completion storage");
         return NULL;
     }
-    PyObject *messages = completion_messages_record ((zlink_completion_t *) view.buf, message_type, storage_type);
+    PyObject *messages =
+      completion_messages_record ((zlink_completion_t *) view.buf, message_type, storage_type, 0);
     PyBuffer_Release (&view);
     return messages;
 }
@@ -4694,7 +4716,8 @@ static void request_record_values (const request_record_t *input, int correlatio
             if (clone && !completion && PyCFunction_Check (clone)
                 && PyCFunction_GET_FUNCTION (clone) == py_completion_messages
                 && PyType_Check (message_type))
-                messages = completion_messages_record (rec, (PyTypeObject *) message_type, storage_type);
+                messages =
+                  completion_messages_record (rec, (PyTypeObject *) message_type, storage_type, 1);
             else if (clone) {
                 PyObject *own = completion ? Py_NewRef (completion)
                   : completion_object_from_record (module, rec);
@@ -4710,7 +4733,7 @@ static void request_record_values (const request_record_t *input, int correlatio
             Py_SETREF (value, messages);
         else {
             /* Preserve capture's typed INTERNAL_ERROR boundary, including
-             * cleanup failures from cloning a Core-owned reply array. */
+             * cleanup failures from materializing a Core-owned reply array. */
             PyErr_Clear ();
             Py_SETREF (failure, request_failure (module, ZLINK_REQUEST_INTERNAL_ERROR, EIO));
         }

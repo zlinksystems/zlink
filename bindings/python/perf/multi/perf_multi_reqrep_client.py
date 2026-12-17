@@ -125,8 +125,9 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                     )
                     send_deadline = time.monotonic() + duration
 
-                    def admit():
+                    def admit(index):
                         nonlocal accepted
+                        seqs[index] += 1
                         when = time.monotonic()
                         if schedule is not None:
                             schedule.admit(when)
@@ -165,7 +166,7 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                         if admission is not None and admission.done():
                             admission.result()
                             admissions[index] = None
-                            admit()
+                            admit(index)
 
                     next_sender = 0
                     drain_deadline = None
@@ -194,7 +195,6 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                                     payload = stamp_payload(
                                         payloads[index], phase=phase, run_id=run_id, seq=seqs[index]
                                     )
-                                    seqs[index] += 1
                                     submission = submit_managed_request(
                                         sockets[index], payload,
                                         routing_id=b"SERVER" if routed_request else None,
@@ -207,7 +207,7 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                                         admissions[index] = submission.admitted
                                     else:
                                         progressed = True
-                                        admit()
+                                        admit(index)
                                 if schedule and not schedule.due(time.monotonic()):
                                     until = min(until, schedule.next())
 

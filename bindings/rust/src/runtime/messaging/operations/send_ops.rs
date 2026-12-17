@@ -145,10 +145,9 @@ impl<Target: SendTarget> SendOpStorage<Target> {
         live_handle(&op)?;
 
         let owner = Arc::clone(&op.completion_owner);
-        let context = owner.next_context();
         // The entry exists before the native call, so a WRITABLE record pulled by
         // the drain before the submit returns joins the token inside the entry.
-        let entry = owner.register_send(context)?;
+        let (entry, context) = owner.register_send()?;
         match submit_send_attempt(&mut op, context) {
             Ok(SendAttempt::Admitted) => {
                 // core/doc/spec/core/socket/README.ko.md:1113-1119

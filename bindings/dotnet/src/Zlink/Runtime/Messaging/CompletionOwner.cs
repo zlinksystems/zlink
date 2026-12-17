@@ -172,6 +172,7 @@ internal sealed class CompletionOwner
                 {
                     // Core retains only the token. Snapshot the request only
                     // after refusal so the admitted path remains unchanged.
+                    entry.PrepareAdmissionWait();
                     retained = RequestReplySupport.CloneParts(parts);
                     RequestReplySupport.ConsumeParts(parts);
                     entry.Arm(attempt.CompletionId, retained);
@@ -1345,8 +1346,9 @@ internal sealed class CompletionOwner
 
     private sealed class RequestCompletionEntry : CompletionEntry
     {
+        private static readonly TaskCompletionSource CompletedAdmission = CreateCompletedAdmission();
         private readonly uint _timeoutMs;
-        private readonly TaskCompletionSource? _admitted;
+        private TaskCompletionSource? _admitted;
         private readonly TaskCompletionSource<IReadOnlyList<Message>> _reply = new(
             TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1359,7 +1361,23 @@ internal sealed class CompletionOwner
             uint timeoutMs, CancellationToken cancellation) : base(owner, target, cancellation)
         {
             _timeoutMs = timeoutMs;
-            _admitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            // Cancellation in Calling can cancel Admitted before admission is published.
+            _admitted = cancellation.CanBeCanceled
+                ? new(TaskCreationOptions.RunContinuationsAsynchronously)
+                : CompletedAdmission;
+        }
+
+        private static TaskCompletionSource CreateCompletedAdmission()
+        {
+            var admission = new TaskCompletionSource();
+            admission.SetResult();
+            return admission;
+        }
+
+        internal void PrepareAdmissionWait()
+        {
+            if (ReferenceEquals(_admitted, CompletedAdmission))
+                _admitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
         internal Task Admitted => _admitted!.Task;
@@ -1385,7 +1403,11 @@ internal sealed class CompletionOwner
                 turn.Wake(false);
         }
 
-        protected override void Admit() => _admitted?.TrySetResult();
+        protected override void Admit()
+        {
+            if (_admitted is { Task.IsCompleted: false })
+                _admitted.TrySetResult();
+        }
 
         protected override void Settle(Exception? failure, bool cancelled,
             IReadOnlyList<Message>? parts, ReplyBatch replies)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import test from 'node:test';
+import { mockCompletionDrain } from './completion_poller';
 import assert from 'node:assert/strict';
 import { constants } from 'node:os';
 
@@ -47,10 +48,10 @@ for (const kind of ['send', 'request']) {
           assert.equal(flags, 1);
           return submit(rid, token);
         },
-        socketCompletionRecv: (_handle: unknown, flags: number) => {
+        socketCompletionDrain: mockCompletionDrain((_handle: unknown, flags: number) => {
           assert.equal(flags, 1);
           return completions.shift() ?? null;
-        },
+        }),
       };
       try {
         const submission = kind === 'send'

@@ -98,14 +98,14 @@ test('Node requests and writable send retries use pull completion without callba
     'zlink_completion_close',
     'socket_submit_send',
     'socket_submit_request',
-    'socket_completion_recv',
+    'socket_completion_drain',
   ]) assert.ok(nativeBridge.includes(symbol), symbol);
   for (const removed of [
     'zlink_send_async',
     'zlink_send_complete_handler',
     'napi_create_threadsafe_function',
   ]) assert.equal(nativeBridge.includes(removed), false, removed);
-  assert.ok(socketBinding.includes('socketCompletionRecv'));
+  assert.ok(socketBinding.includes('socketCompletionDrain'));
   assert.ok(socketBinding.includes('socketSubmitSend'));
   assert.ok(completionOwner.includes('class CompletionEntry'));
   assert.ok(completionOwner.includes('byToken'));

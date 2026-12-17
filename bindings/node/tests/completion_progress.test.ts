@@ -167,9 +167,15 @@ test('native completion callbacks retain async context and run Promise continuat
         try {
           assert.equal(scope.getStore(), 'request-owner');
           assert.equal(status, 0);
-          const completion = native.socketCompletionRecv(dealer._native, zlink.RecvFlags.DontWait, Buffer.allocUnsafe, createNativeCompletion);
-          if (!completion) return;
-          assert.equal(completion.requestResult, zlink.RequestResult.Ok);
+          const processed = native.socketCompletionDrain(
+            dealer._native, Buffer.allocUnsafe,
+            (...args: Parameters<typeof createNativeCompletion>) => {
+              assert.equal(createNativeCompletion(...args).requestResult, zlink.RequestResult.Ok);
+              return dealer._native;
+            }
+          );
+          if (!processed) return;
+          assert.equal(processed, 1);
           native.socketReadableWatchStop(watch);
           watch = null;
           const order: string[] = [];

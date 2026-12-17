@@ -92,7 +92,10 @@ fn close_before_publication_preserves_captured_reply() {
     let (captured, ready) = mpsc::channel();
     let (resume, latch) = mpsc::channel();
     let submitter = thread::spawn(move || {
-        entry.capture_outcome(CompletionOutcome::Request(Ok(Vec::new())));
+        entry.capture_outcome(CompletionOutcome::Request {
+            completion_id: 52,
+            result: Ok(Vec::new()),
+        });
         captured.send(()).unwrap();
         latch.recv().unwrap();
         entry.publish_request(52);
@@ -125,8 +128,7 @@ fn submission_and_registration_do_not_park_during_owner_release() {
     let next = Arc::clone(&owner);
     let producer = thread::spawn(move || {
         next.acquire_public_with(2, || Ok(())).unwrap();
-        let context = next.next_context();
-        let entry = next.register_send(context).unwrap();
+        let (entry, _context) = next.register_send().unwrap();
         next.publish_send_token(&entry, 63).unwrap();
         submitted.send(()).unwrap();
     });
@@ -193,12 +195,14 @@ fn paused_consumer_does_not_block_submit_cancel_drain_or_close() {
 }
 
 #[test]
-fn bucket_collisions_keep_distinct_contexts_until_shutdown() {
+fn multi_segment_registrations_keep_distinct_contexts_until_shutdown() {
     let owner = CompletionOwner::new(std::ptr::null_mut());
-    let entries: Vec<_> = (0..3 * owner.buckets.len())
+    // Span across the first three segments (64 + 128 + 256).
+    let count = 3 * FIRST_SEGMENT as usize + 16;
+    let entries: Vec<_> = (0..count)
         .map(|_| owner.register_request().unwrap())
         .collect();
-    let mid = owner.buckets.len();
+    let mid = FIRST_SEGMENT as usize;
     owner.unregister(entries[mid].1);
     for (i, (entry, key)) in entries.iter().enumerate() {
         if i == mid {
@@ -248,15 +252,15 @@ fn removal_keeps_the_registry_reference_until_the_last_visit_ends() {
     let (release, resume) = mpsc::channel();
     let reader = owner.clone();
     let visit = thread::spawn(move || {
-        reader
-            .bucket(key)
-            .visit(|entry, _| {
-                entered.send(()).unwrap();
-                resume.recv_timeout(LIMIT).unwrap();
-                assert_eq!(entry.key.load(SeqCst), 0);
-                Some(())
-            })
-            .unwrap();
+        let slot = reader.slot_for_key(key).unwrap();
+        assert!(slot.pin());
+        let _guard = PinGuard {
+            owner: &reader,
+            slot,
+        };
+        entered.send(()).unwrap();
+        resume.recv_timeout(LIMIT).unwrap();
+        assert_eq!(slot.refs.load(SeqCst) & CompletionSlot::LIVE, 0);
     });
     ready.recv_timeout(LIMIT).unwrap();
     owner.unregister(context);
@@ -319,7 +323,10 @@ fn satisfied_observer_preserves_the_registered_waiter() {
     BEFORE_ENTRY_NOTIFY.with(|hook| {
         hook.set(Some(Box::new(move || notified.send(()).unwrap())));
     });
-    entry.capture_outcome(CompletionOutcome::Request(Ok(Vec::new())));
+    entry.capture_outcome(CompletionOutcome::Request {
+        completion_id: 31,
+        result: Ok(Vec::new()),
+    });
     resume.send(()).unwrap();
     assert!(waiter.join().unwrap().is_empty());
     assert_eq!(signal.try_recv(), Ok(()));

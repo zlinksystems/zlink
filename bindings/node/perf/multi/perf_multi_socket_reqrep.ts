@@ -3,6 +3,7 @@
 'use strict';
 
 const readline = require('node:readline');
+const { constants: { errno } } = require('node:os');
 const zlink = require('@zlink-systems/zlink');
 const {
   createMetricCollector,
@@ -288,7 +289,8 @@ function tryReply(request) {
     reply.submit();
     return true;
   } catch (error) {
-    if (error instanceof zlink.SubmitError && error.result === zlink.SubmitResult.Backpressured) {
+    if (error instanceof zlink.SubmitError && error.result === zlink.SubmitResult.Backpressured
+        && (error.nativeErrno === errno.EAGAIN || error.nativeErrno === errno.EWOULDBLOCK)) {
       return false;
     }
     throw error;

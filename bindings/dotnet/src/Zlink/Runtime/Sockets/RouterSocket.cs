@@ -71,7 +71,7 @@ internal sealed class RouterSocket : RoutedReceivingSocketBase, IRouterSocket
         if (!replyToken.IsOwnedBy(Kernel.ReplyTokenOwner))
             throw new ZlinkSubmitException(SubmitResult.InvalidArgument,
                 (int)ErrorCode.EInval);
-        return new RouterPeerReplyOperation(this, rid, replyToken);
+        return new RouterReplyOperation(Kernel, rid, replyToken);
     }
 
     internal RequestSubmission RequestCore(RoutingId peerRid,
@@ -87,12 +87,4 @@ internal sealed class RouterSocket : RoutedReceivingSocketBase, IRouterSocket
         var timeoutMs = RequestReplySupport.NormalizeTimeout(timeout);
         return Kernel.Request(peerRid, parts, timeoutMs);
     }
-
-    internal void ReplyCore(RoutingId peerRid, ReplyToken replyToken,
-        IReadOnlyList<Message> parts)
-    {
-        RequestReplySupport.EnsureParts(parts, nameof(parts));
-        Kernel.SendReplyCore(peerRid, replyToken, parts);
-    }
-
 }

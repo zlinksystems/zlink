@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { EventEmitter } = require('node:events');
+const { constants } = require('node:os');
 const { readFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const { runInThisContext } = require('node:vm');
@@ -614,7 +615,13 @@ async function checkDealerDealerReceiveWindow(drainTimeout) {
     }
 }
 
-test('REQREP retains a rejected reply until POLLOUT and rotates it on repeated pressure', async () => {
+test('REQREP retains a rejected reply until POLLOUT and rotates it on repeated pressure',
+  () => checkReplyBackpressure(constants.errno.EAGAIN));
+
+test('REQREP fails a reply refusal with a non-retryable errno',
+  () => checkReplyBackpressure(constants.errno.EINVAL));
+
+async function checkReplyBackpressure(nativeErrno) {
   const binding = require('@zlink-systems/zlink');
   const control = new EventEmitter();
   control.close = () => {};
@@ -647,7 +654,7 @@ test('REQREP retains a rejected reply until POLLOUT and rotates it on repeated p
             submit() {
               attempts.push(id);
               if (id === 1 && attempts.length <= 3) {
-                throw new binding.SubmitError(binding.SubmitResult.Backpressured);
+                throw new binding.SubmitError(binding.SubmitResult.Backpressured, nativeErrno);
               }
             }
           };
@@ -672,11 +679,18 @@ test('REQREP retains a rejected reply until POLLOUT and rotates it on repeated p
       }
     }
   };
-  await loadRunner('../../../dist-tools/perf/multi/perf_multi_socket_reqrep', mock,
+  const running = loadRunner('../../../dist-tools/perf/multi/perf_multi_socket_reqrep', mock,
     "runSocketReqRepServer({msgSize:64}, 'DEALER_ROUTER_REQREP', false)", { log() {} });
+  if (nativeErrno === constants.errno.EINVAL) {
+    await assert.rejects(running, { nativeErrno });
+    assert.deepEqual(attempts, [1]);
+    assert.deepEqual(interests, []);
+    return;
+  }
+  await running;
   assert.deepEqual(attempts, [1, 3, 1, 2, 1]);
   assert.deepEqual(interests, [[1, 2], [1]]);
-});
+}
 
 test('STREAM uses the raw completion budget and resolves role before stream and shared IO', () => {
   const { buildClientSpawn } = require('../../../dist-tools/perf/multi/perf_multi_orchestrator');

@@ -19,6 +19,7 @@ import { normalizeRoutingId } from '../core/routing_id';
 import { configCall, submitNativeError } from '../errors/native_errors';
 import { getNativeHandle } from '../handles/native_handle';
 import { completionOwnerOf, consumeSubmittedMessages } from '../messaging/completion_owner';
+import { consumeAcceptedNativeMessage } from '../messaging/message_snapshot';
 import { requireNative } from '../native/native';
 import type { OperationPayloadValue } from '../messaging/send_operation_base';
 import {
@@ -111,7 +112,7 @@ export class RouterSocket extends RoutedMessageSocket {
     } catch (error) {
       throw submitNativeError(error, 'reply failed');
     }
-    consumeSubmittedMessages(payload);
+    consumeSubmittedMessages(payload, consumeAcceptedNativeMessage);
   }
 
   private validateReplyToken(token: ReplyToken): void {
