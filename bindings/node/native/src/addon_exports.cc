@@ -93,7 +93,6 @@ void define_core_exports (napi_env env, napi_value exports)
       ZLINK_SOCKET_METHOD ("socketSubmitSend", socket_submit_send),
       ZLINK_SOCKET_METHOD ("socketSubmitRequest", socket_submit_request),
       ZLINK_SOCKET_METHOD ("socketRequestSync", socket_request_sync),
-      ZLINK_SOCKET_METHOD ("socketCompletionRecv", socket_completion_recv),
       ZLINK_SOCKET_METHOD ("socketCompletionDrain", socket_completion_drain),
       ZLINK_METHOD ("socketReadableWatchStart", socket_readable_watch_start),
       ZLINK_METHOD ("socketReadableWatchStop", socket_readable_watch_stop),

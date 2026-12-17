@@ -15,7 +15,7 @@ import type {
   NativeSubmitResult,
   NativeSyncRequestResult,
 } from '../messaging/completion_owner';
-import type { createNativeCompletion, NativeCompletion } from '../messaging/native_completion';
+import type { createNativeCompletion } from '../messaging/native_completion';
 
 export interface SocketNativeBinding {
   socketSubmitSend: (
@@ -41,12 +41,6 @@ export interface SocketNativeBinding {
     allocator: typeof Buffer.allocUnsafe,
     createCompletion: typeof createNativeCompletion
   ) => NativeSyncRequestResult;
-  socketCompletionRecv: (
-    socket: NativeHandle,
-    flags: number,
-    allocator: typeof Buffer.allocUnsafe,
-    createCompletion: typeof createNativeCompletion
-  ) => NativeCompletion | null;
   socketCompletionDrain: (
     socket: NativeHandle,
     allocator: typeof Buffer.allocUnsafe,

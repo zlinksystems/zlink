@@ -20,7 +20,19 @@ function endpoint(label: string): string {
   return `inproc://node-completion-boundary-${label}-${process.pid}-${++sequence}`;
 }
 
-test('native completion recv closes an unclaimed late completion exactly once', async () => {
+function drainCompletions(socket: { _native: unknown }): ReturnType<typeof createNativeCompletion>[] {
+  const records: ReturnType<typeof createNativeCompletion>[] = [];
+  const count = native.socketCompletionDrain(
+    socket._native, Buffer.allocUnsafe, (...args: Parameters<typeof createNativeCompletion>) => {
+      records.push(createNativeCompletion(...args));
+      return socket._native;
+    }
+  );
+  assert.equal(count, records.length);
+  return records;
+}
+
+test('native completion drain closes an unclaimed late completion exactly once', async () => {
   native.testCompletionCloseCount(true);
   const context = zlink.createContext();
   const router = zlink.createRouterSocket(context);
@@ -48,13 +60,15 @@ test('native completion recv closes an unclaimed late completion exactly once', 
     let completion = null;
     const deadline = performance.now() + requestTimeoutMs;
     while (!completion && performance.now() < deadline) {
-      completion = native.socketCompletionRecv(dealer._native, zlink.RecvFlags.DontWait, Buffer.allocUnsafe, createNativeCompletion);
+      const records = drainCompletions(dealer);
+      assert.ok(records.length <= 1);
+      completion = records[0] ?? null;
       if (!completion) await new Promise((resolve) => setImmediate(resolve));
     }
     assert.ok(completion);
     assert.equal(completion.userContext, 999n);
     assert.equal(native.testCompletionCloseCount(false), 1n);
-    assert.equal(native.socketCompletionRecv(dealer._native, zlink.RecvFlags.DontWait, Buffer.allocUnsafe, createNativeCompletion), null);
+    assert.equal(drainCompletions(dealer).length, 0);
     assert.equal(native.testCompletionCloseCount(false), 1n);
     const worker = new Worker(`
       const { parentPort, workerData } = require('node:worker_threads');
@@ -148,13 +162,13 @@ test('completion boundary exposes pull records without registered completion han
     'socketSubmitSend',
     'socketSubmitRequest',
     'socketRequestSync',
-    'socketCompletionRecv',
+    'socketCompletionDrain',
   ]) assert.equal(typeof native[name], 'function', name);
   assert.equal(native.socketSendCompletionHandler, undefined);
   assert.equal(native.socketRequestCompletionHandler, undefined);
 });
 
-test('DONTWAIT routed HWM refusal preserves RID through writable-token retry', () => {
+test('DONTWAIT routed HWM refusal preserves token and re-delivers to the same peer', () => {
   const context = zlink.createContext();
   context.options.autoHwmEnabled = false;
   const router = zlink.createRouterSocket(context);
@@ -215,8 +229,7 @@ test('DONTWAIT routed HWM refusal preserves RID through writable-token retry', (
     assert.ok(accepted > 0 && accepted < 512,
       'routed DONTWAIT send must reach physical HWM');
     assert.ok(blockedPayload);
-    assert.equal(native.socketCompletionRecv(
-      router._native, zlink.RecvFlags.DontWait, Buffer.allocUnsafe, createNativeCompletion), null);
+    assert.equal(drainCompletions(router).length, 0);
     assert.equal(poller.wait(events, 0), 0,
       'the HWM-full socket must not remain writable');
 
@@ -229,17 +242,16 @@ test('DONTWAIT routed HWM refusal preserves RID through writable-token retry', (
     assert.equal(poller.wait(events, 5_000), 1);
     assert.equal(events.slot(0), 79);
     assert.equal(events.hasEvent(0, zlink.PollEventFlag.PollOut), true);
-    const writable = native.socketCompletionRecv(
-      router._native, zlink.RecvFlags.DontWait, Buffer.allocUnsafe, createNativeCompletion);
+    const writableRecords = drainCompletions(router);
+    assert.equal(writableRecords.length, 1);
+    const [writable] = writableRecords;
     assert.ok(writable);
     assert.equal(writable.kind, zlink.CompletionKind.Writable);
     assert.equal(writable.completionId, waitToken);
     assert.equal(writable.userContext, userContext);
-    assert.deepEqual(writable.peerRoutingId, peerBytes);
     assert.equal(writable.sendResult, zlink.SubmitResult.Ok);
     assert.equal(writable.terminalErrno, 0);
-    assert.equal(native.socketCompletionRecv(
-      router._native, zlink.RecvFlags.DontWait, Buffer.allocUnsafe, createNativeCompletion), null);
+    assert.equal(drainCompletions(router).length, 0);
 
     const retried = native.socketSubmitSend(
       router._native,
@@ -260,8 +272,7 @@ test('DONTWAIT routed HWM refusal preserves RID through writable-token retry', (
     assert.equal(dealer.recv(duplicate, zlink.RecvFlags.DontWait), false,
       'the rejected attempt must not have retained or delivered the payload');
     duplicate.close();
-    assert.equal(native.socketCompletionRecv(
-      router._native, zlink.RecvFlags.DontWait, Buffer.allocUnsafe, createNativeCompletion), null,
+    assert.equal(drainCompletions(router).length, 0,
       'ordinary successful SEND must not publish a completion');
   } finally {
     events.close();

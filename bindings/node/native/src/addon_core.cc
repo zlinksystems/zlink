@@ -2274,33 +2274,6 @@ static zlink_recv_result_t read_completion (
     return zlink_completion_recv (socket, completion, flags);
 }
 
-napi_value socket_completion_recv (napi_env env, napi_callback_info info)
-{
-    napi_value argv[4];
-    size_t argc = 4;
-    napi_get_cb_info (env, info, &argc, argv, NULL, NULL);
-    if (argc < 4) {
-        napi_throw_type_error (
-          env, NULL, "socketCompletionRecv requires (socket, flags, allocator, createCompletion)");
-        return NULL;
-    }
-    void *socket = NULL;
-    napi_get_value_external (env, argv[0], &socket);
-    int32_t flags = 0;
-    napi_get_value_int32 (env, argv[1], &flags);
-    zlink_completion_t completion;
-    const int result = read_completion (
-      socket, &completion, static_cast<zlink_recv_flags_t> (flags));
-    if (result == ZLINK_RECV_NO_DATA) {
-        napi_value null_value;
-        napi_get_null (env, &null_value);
-        return null_value;
-    }
-    if (result != ZLINK_RECV_OK)
-        return throw_result_error (env, "completion recv failed", result);
-    return create_completion_value (env, &completion, argv[2], argv[3]);
-}
-
 napi_value socket_completion_drain (napi_env env, napi_callback_info info)
 {
     napi_value argv[3];
