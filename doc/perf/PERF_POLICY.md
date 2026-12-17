@@ -94,6 +94,8 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
   subscriber가 목표 송신률을 따라잡았는지는 판정하지 않는다 — 따라가지 못해 큐가 쌓인 칸은 그 대기 시간이
   지연 값에 그대로 들어간다(2026-12-17 사용자 결정: 지연도 처리량처럼 받은 메시지 기준으로만 잰다).
   그래서 `invalid:receiver_not_caught_up_by_deadline`과 그 참고값(`REFERENCE,` latency_ref·inflight_floor)은 없다.
+- 표본 구간에서 받은 메시지가 0건이면 지연 값이 없으므로 latency·p95·p99를 0으로 쓰지 않고
+  `invalid:no_latency_samples`로 기록한다(모든 multi 패턴 같음 — 받은 메시지 기준이라 받은 것이 없으면 값이 없다).
 - paced 단계 drain 상한(60초)에 도달하면 latency만 `invalid:paced_drain_timeout`으로 기록한다(멈춤 방지 상한,
   [Multi 정책 §5.1](PERF_MULTI_TEST_POLICY.md#51-phase-순서)). 이 경우 gate는 그 cell만 판정에서 제외하고
   사유를 표시하며, 같은 행의 다른 cell은 계속 판정한다.
