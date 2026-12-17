@@ -17,13 +17,22 @@ IS_WINDOWS = os.name == "nt"
 EXE_SUFFIX = ".exe" if IS_WINDOWS else ""
 
 SCRIPT_DIR = os.path.abspath(os.path.dirname(__file__))
+sys.path.insert(0, os.path.join(SCRIPT_DIR, "..", "common"))
+from bench_profile import (
+    DEFAULT_MSG_SIZES,
+    RESULT_METRICS,
+    print_cell,
+    print_completion,
+    special_status,
+    print_transport_header,
+)
+
 BENCH_ZMQ_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, ".."))
 ROOT_DIR = os.path.abspath(os.path.join(BENCH_ZMQ_ROOT, "..", "..", "..", ".."))
 BUILD_CONFIG_DIRS = ("Release", "Debug", "RelWithDebInfo", "MinSizeRel")
 
 DEFAULT_RESULTS_DIR = os.path.join(BENCH_ZMQ_ROOT, "results")
 DEFAULT_MAX_RESULT_FILES = 100
-DEFAULT_MSG_SIZES = [64, 256, 1024, 65536, 131072, 262144]
 DEFAULT_PATTERNS = [
     "PAIR",
     "PUBSUB",
@@ -43,7 +52,7 @@ PATTERN_COMPARISONS: List[Tuple[str, str, str]] = [
 if IS_WINDOWS:
     DEFAULT_TRANSPORTS = ["tcp", "inproc"]
 else:
-    DEFAULT_TRANSPORTS = ["tcp", "ipc", "inproc"]
+    DEFAULT_TRANSPORTS = ["tcp", "ws", "ipc", "inproc"]
 
 
 @dataclass
@@ -94,7 +103,7 @@ def detect_platform_tag() -> str:
 
 def build_result_filename(tag: str) -> str:
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    name = f"perf_{detect_platform_tag()}_{ts}"
+    name = f"perf_c_single_{detect_platform_tag()}_{ts}"
     clean_tag = (tag or "").strip()
     if clean_tag:
         name += f"_{clean_tag}"
@@ -125,52 +134,6 @@ def enforce_file_retention(dir_path: str, max_files: int = DEFAULT_MAX_RESULT_FI
             os.remove(os.path.join(dir_path, name))
         except OSError:
             pass
-
-
-def resolve_linux_paths() -> Tuple[str, str, str]:
-    platform_tag, arch_tag = platform_arch_tag()
-    if platform_tag == "windows":
-        platform_tag = "linux"
-
-    possible_paths = [
-        os.path.join(ROOT_DIR, "core", "build", f"{platform_tag}-{arch_tag}", "bin"),
-        os.path.join(
-            ROOT_DIR,
-            "core",
-            "build",
-            f"{platform_tag}-{arch_tag}",
-            "bin",
-            "Release",
-        ),
-        os.path.join(ROOT_DIR, "core", "build", "bin"),
-    ]
-    build_dir = next((p for p in possible_paths if os.path.exists(p)), possible_paths[0])
-
-    linux_dist_dir = os.path.join(
-        BENCH_ZMQ_ROOT,
-        "libzmq",
-        "libzmq_dist",
-        "linux-x64",
-        "lib",
-    )
-    default_dist_dir = os.path.join(BENCH_ZMQ_ROOT, "libzmq", "libzmq_dist", "lib")
-    libzmq_lib_dir = os.path.abspath(
-        linux_dist_dir if os.path.exists(linux_dist_dir) else default_dist_dir
-    )
-    env_libzmq_dir = os.environ.get("BENCH_LIBZMQ_LIB_DIR")
-    if env_libzmq_dir:
-        libzmq_lib_dir = os.path.abspath(env_libzmq_dir)
-
-    build_root = build_dir
-    base = os.path.basename(build_root)
-    if base in BUILD_CONFIG_DIRS:
-        bin_root = os.path.dirname(build_root)
-        if os.path.basename(bin_root) == "bin":
-            build_root = os.path.dirname(bin_root)
-    elif base == "bin":
-        build_root = os.path.dirname(build_root)
-    zlink_lib_dir = os.path.abspath(os.path.join(build_root, "lib"))
-    return build_dir, libzmq_lib_dir, zlink_lib_dir
 
 
 def runtime_bin_dir_from_cmake_dir(cmake_build_dir: str) -> str:
@@ -449,130 +412,6 @@ def validate_transports(transports: Sequence[str]) -> List[str]:
     return ordered
 
 
-def format_throughput(msgs_per_sec: float) -> str:
-    return f"{msgs_per_sec/1e3:6.2f} Kmsg/s"
-
-
-def metric_or_none(metric_map: Dict[str, float], key: str):
-    if key not in metric_map:
-        return None
-    try:
-        return float(metric_map[key])
-    except Exception:
-        return None
-
-
-def format_queue_metric(value: Optional[float]) -> str:
-    if value is None:
-        return "N/A"
-    return f"{value:8.2f}"
-
-
-def build_transport_report_header_lines(transport: str) -> List[str]:
-    size_w = 6
-    metric_w = 10
-    val_w = 16
-    diff_w = 9
-    return [
-        f"### Transport: {transport}",
-        (
-            f"| {'Size':<{size_w}} | {'Metric':<{metric_w}} | {'Standard libzmq':>{val_w}} | "
-            f"{'zlink':>{val_w}} | {'Diff (%)':>{diff_w}} |"
-        ),
-        (
-            f"|{'-' * (size_w + 2)}|{'-' * (metric_w + 2)}|{'-' * (val_w + 2)}|"
-            f"{'-' * (val_w + 2)}|{'-' * (diff_w + 2)}|"
-        ),
-    ]
-
-
-def build_size_report_lines(
-    std_data: Dict[str, float],
-    zlk_data: Dict[str, float],
-    transport: str,
-    size: int,
-) -> List[str]:
-    size_w = 6
-    metric_w = 10
-    val_w = 16
-    diff_w = 9
-
-    k_t = f"{transport}|{size}|throughput"
-    k_l = f"{transport}|{size}|latency"
-
-    std_t = metric_or_none(std_data, k_t)
-    std_l = metric_or_none(std_data, k_l)
-    zlk_t = metric_or_none(zlk_data, k_t)
-    zlk_l = metric_or_none(zlk_data, k_l)
-
-    std_t_s = format_throughput(std_t) if std_t is not None else "N/A"
-    std_l_s = f"{std_l/1e3:8.2f} ms" if std_l is not None else "N/A"
-    zlk_t_s = format_throughput(zlk_t) if zlk_t is not None else "N/A"
-    zlk_l_s = f"{zlk_l/1e3:8.2f} ms" if zlk_l is not None else "N/A"
-
-    if std_t is not None and zlk_t is not None and std_t > 0:
-        t_diff = (zlk_t - std_t) / std_t * 100.0
-        t_diff_s = f"{t_diff:>+7.2f}%"
-    else:
-        t_diff_s = "N/A"
-
-    if std_l is not None and zlk_l is not None and std_l > 0:
-        l_diff = (std_l - zlk_l) / std_l * 100.0
-        l_diff_s = f"{l_diff:>+7.2f}%"
-    else:
-        l_diff_s = "N/A"
-
-    lines = [
-        (
-            f"| {f'{size}B':<{size_w}} | {'Throughput':<{metric_w}} | {std_t_s:>{val_w}} | "
-            f"{zlk_t_s:>{val_w}} | {t_diff_s:>{diff_w}} |"
-        ),
-        (
-            f"| {f'{size}B':<{size_w}} | {'Latency':<{metric_w}} | {std_l_s:>{val_w}} | "
-            f"{zlk_l_s:>{val_w}} | {l_diff_s:>{diff_w}} |"
-        ),
-    ]
-
-    queue_metric_specs = [
-        ("snd_pending_max", "SndPending"),
-        ("rcv_pending_max", "RcvPending"),
-        ("rcv_pending_end", "RcvEnd"),
-    ]
-    for metric_key, metric_label in queue_metric_specs:
-        std_metric = metric_or_none(std_data, f"{transport}|{size}|{metric_key}")
-        zlk_metric = metric_or_none(zlk_data, f"{transport}|{size}|{metric_key}")
-        if std_metric is None and zlk_metric is None:
-            continue
-        lines.append(
-            (
-                f"| {f'{size}B':<{size_w}} | {metric_label:<{metric_w}} | "
-                f"{format_queue_metric(std_metric):>{val_w}} | "
-                f"{format_queue_metric(zlk_metric):>{val_w}} | {'N/A':>{diff_w}} |"
-            )
-        )
-
-    return lines
-
-
-def build_pattern_report_lines(
-    std_data: Dict[str, float],
-    zlk_data: Dict[str, float],
-    transports: Sequence[str],
-    msg_sizes: Sequence[int],
-) -> List[str]:
-    lines: List[str] = []
-    for tr in transports:
-        lines.extend(build_transport_report_header_lines(tr))
-        for sz in msg_sizes:
-            lines.extend(build_size_report_lines(std_data, zlk_data, tr, sz))
-
-        lines.append("")
-
-    while lines and lines[-1] == "":
-        lines.pop()
-    return lines
-
-
 def get_env_for_lib(lib_name: str, base_env: Dict[str, str], libzmq_lib_dir: str, zlink_lib_dir: str):
     env = base_env.copy()
     if IS_WINDOWS:
@@ -580,7 +419,7 @@ def get_env_for_lib(lib_name: str, base_env: Dict[str, str], libzmq_lib_dir: str
     else:
         if lib_name == "zlink":
             env["LD_LIBRARY_PATH"] = f"{zlink_lib_dir}:{env.get('LD_LIBRARY_PATH', '')}"
-        else:
+        elif libzmq_lib_dir:
             env["LD_LIBRARY_PATH"] = f"{libzmq_lib_dir}:{env.get('LD_LIBRARY_PATH', '')}"
     return env
 
@@ -601,7 +440,7 @@ def parse_result_line(line: str, transport: str, expected_size: int):
     except ValueError:
         return None
 
-    if line_transport != transport or line_size != expected_size:
+    if line_transport != transport or line_size != expected_size or metric not in RESULT_METRICS:
         return None
     return line_transport, line_size, metric, value
 
@@ -638,8 +477,12 @@ def run_single_test(
             timeout=timeout_sec,
         )
 
+        if result.returncode != 0 and env.get("PERF_DEBUG") and result.stderr:
+            print(result.stderr, end="", file=sys.stderr)
         parsed: Dict[str, float] = {}
         for line in result.stdout.splitlines():
+            if special_status(line):
+                return RunOutcome({}, False, result.returncode, special_status(line))
             parsed_line = parse_result_line(line, transport, size)
             if not parsed_line:
                 continue
@@ -690,8 +533,6 @@ def collect_data(
                 print(f"    Testing {tr} | {sz}B: ", end="", flush=True)
             metric_buckets: Dict[str, List[float]] = {}
             failed_runs = 0
-            expected_throughput = f"{tr}|{sz}|throughput"
-            expected_latency = f"{tr}|{sz}|latency"
 
             for i in range(num_runs):
                 if show_progress:
@@ -728,11 +569,7 @@ def collect_data(
                     failures.append((pattern_name, lib_name, tr, sz, reason))
                     continue
 
-                missing: List[str] = []
-                if expected_throughput not in results:
-                    missing.append("throughput")
-                if expected_latency not in results:
-                    missing.append("latency")
+                missing = [metric for metric in RESULT_METRICS if f"{tr}|{sz}|{metric}" not in results]
                 if missing:
                     failed_runs += 1
                     suffix = (
@@ -840,13 +677,13 @@ def build_effective_option_items(
     build_dir: str,
 ) -> List[Tuple[str, str]]:
     duration = parse_env_int_any(["PERF_SINGLE_DURATION_SECONDS"], 5)
-    latency_duration = parse_env_int_any(["PERF_SINGLE_LATENCY_SECONDS"], duration)
+    latency_duration = duration
     timeout_sec = max(60, parse_env_int_any(["BENCH_SINGLE_TIMEOUT_SECONDS"], 120))
     sndtimeo = parse_env_int_any(["PERF_SINGLE_SNDTIMEO_MS"], 200)
     recvtimeo = parse_env_int_any(
         ["PERF_SINGLE_RCVTIMEO_MS", "PERF_SINGLE_PUBSUB_RCVTIMEO_MS"], 200
     )
-    hwm = parse_env_int_any(["PERF_SINGLE_HWM"], 1000)
+    hwm = parse_env_int_any(["PERF_SINGLE_HWM"], 0)
     sndhwm = parse_env_int_any(["PERF_SINGLE_SNDHWM"], hwm)
     rcvhwm = parse_env_int_any(["PERF_SINGLE_RCVHWM"], hwm)
     io_threads = parse_env_int_any(["PERF_IO_THREADS", "BENCH_IO_THREADS"], 1)
@@ -874,14 +711,6 @@ def build_effective_option_items(
 
 def main() -> int:
     if IS_WINDOWS:
-        default_build_dir = os.path.join(
-            ROOT_DIR,
-            "core",
-            "build",
-            "windows-x64",
-            "bin",
-            "Release",
-        )
         libzmq_lib_dir = os.path.join(
             BENCH_ZMQ_ROOT,
             "libzmq",
@@ -893,7 +722,7 @@ def main() -> int:
         if env_libzmq_dir:
             libzmq_lib_dir = os.path.abspath(env_libzmq_dir)
     else:
-        default_build_dir, libzmq_lib_dir, _ = resolve_linux_paths()
+        libzmq_lib_dir = os.environ.get("BENCH_LIBZMQ_LIB_DIR", "")
 
     args = parse_args()
 
@@ -909,10 +738,21 @@ def main() -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    if args.build_dir:
-        build_dir = normalize_build_dir(args.build_dir)
-    else:
-        build_dir = normalize_build_dir(default_build_dir)
+    default_build_dir = os.path.join(ROOT_DIR, "bindings", "c", "build-bench-zmq")
+    if IS_WINDOWS:
+        default_build_dir = os.path.join(default_build_dir, "windows-x64")
+    requested_build_dir = os.path.normcase(os.path.realpath(args.build_dir or default_build_dir))
+    perf_build_dir = os.path.normcase(
+        os.path.realpath(os.path.join(ROOT_DIR, "bindings", "c", "build"))
+    )
+    if (
+        requested_build_dir == perf_build_dir
+        or requested_build_dir.startswith(perf_build_dir + os.sep)
+        or perf_build_dir.startswith(requested_build_dir + os.sep)
+    ):
+        print("Error: the C perf build directory is reserved", file=sys.stderr)
+        return 1
+    build_dir = normalize_build_dir(requested_build_dir)
 
     zlink_lib_dir = derive_zlink_lib_dir(build_dir)
     base_env = os.environ.copy()
@@ -1001,30 +841,27 @@ def main() -> int:
     sys.stdout = TeeStream(orig_stdout, result_log_fh)
     sys.stderr = TeeStream(orig_stderr, result_log_fh)
 
+    result_lines = 0
     all_failures: List[Tuple[str, str, str, int, str]] = []
     any_failure = False
-    print_final_report = (
-        os.environ.get("BENCH_SINGLE_PRINT_FINAL_REPORT", "0") == "1"
-    )
 
     try:
         option_items = build_effective_option_items(
             args, patterns, transports, msg_sizes, build_dir
         )
-        print("\n## Effective Options (single)")
+        print("\n## Effective Options (start)")
         for key, value in option_items:
             print(f"- {key}: {value}")
+
+        print("## Effective Options (end)")
 
         for std_bin, zlk_bin, pattern_name in comparisons:
             print(f"\n## PATTERN: {pattern_name}")
 
             for tr in transports:
-                std_data: Dict[str, float] = {}
-                zlk_data: Dict[str, float] = {}
                 std_fail: List[Tuple[str, str, str, int, str]] = []
                 zlk_fail: List[Tuple[str, str, str, int, str]] = []
-                printed_live_header = False
-                live_rows = 0
+                print_transport_header(tr)
                 announced_std = False
                 announced_zlk = False
 
@@ -1044,7 +881,6 @@ def main() -> int:
                         show_progress=False,
                     )
                     announced_std = True
-                    std_data.update(std_partial)
                     std_fail.extend(std_partial_fail)
 
                     zlk_partial, zlk_partial_fail = collect_data(
@@ -1062,31 +898,19 @@ def main() -> int:
                         show_progress=False,
                     )
                     announced_zlk = True
-                    zlk_data.update(zlk_partial)
                     zlk_fail.extend(zlk_partial_fail)
 
-                    if not printed_live_header:
-                        for line in build_transport_report_header_lines(tr):
-                            print(line)
-                        printed_live_header = True
-                    for line in build_size_report_lines(std_data, zlk_data, tr, sz):
-                        print(line)
-                    live_rows += 1
-
-                if print_final_report or live_rows == 0:
-                    transport_block = build_pattern_report_lines(
-                        std_data, zlk_data, [tr], msg_sizes
-                    )
-                    for line in transport_block:
-                        print(line)
+                    result_lines += print_cell(pattern_name, tr, sz, "libzmq", std_partial, std_fail)
+                    result_lines += print_cell(pattern_name, tr, sz, "zlink", zlk_partial, zlk_fail)
 
                 all_failures.extend(std_fail)
                 all_failures.extend(zlk_fail)
-                if std_fail or zlk_fail:
-                    any_failure = True
 
+        any_failure = print_completion(
+            2 * len(comparisons) * len(transports) * len(msg_sizes), all_failures, result_lines
+        )
         if all_failures:
-            print("\n## Failures")
+            print("\n## Non-success cells")
             for pattern, lib_name, tr, sz, reason in all_failures:
                 print(f"- {pattern} {lib_name} {tr} {sz}B: {reason}")
 
