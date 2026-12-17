@@ -316,10 +316,8 @@ final class CompletionOwner implements AutoCloseable {
                 ? idOut.get(ValueLayout.JAVA_LONG, 0) : 0L;
             return id == 0 ? IMMEDIATE_OK : new SubmitAttempt(SubmitResult.OK, 0, id);
         } finally {
-            for (int index = submitted ? initialized : 0;
-                 index < initialized; index++) {
-                NativeMessage.messageClose(nativeParts.asSlice(
-                    partSize * index, partSize));
+            if (!submitted && initialized != 0) {
+                NativeMessage.multipartClose(nativeParts, initialized);
             }
         }
     }

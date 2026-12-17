@@ -5,11 +5,31 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.Opcode;
+import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.classfile.instruction.NewObjectInstruction;
 import java.util.Objects;
 import org.junit.jupiter.api.Test;
 
 class CompletionAllocationContractTest {
+    @Test
+    void submitClosesTheStagedPrefixThroughOneNativeCall() throws Exception {
+        try (var bytes = Objects.requireNonNull(
+                CompletionOwner.class.getResourceAsStream("CompletionOwner.class"))) {
+            var closeCalls = ClassFile.of().parse(bytes.readAllBytes()).methods().stream()
+                    .filter(method -> method.methodName().equalsString("submitPartsAttempt"))
+                    .flatMap(method -> method.code().stream())
+                    .flatMap(code -> code.elementStream())
+                    .filter(InvokeInstruction.class::isInstance)
+                    .map(InvokeInstruction.class::cast)
+                    .filter(call -> call.owner().asInternalName().endsWith("/NativeMessage"))
+                    .map(call -> call.name().stringValue())
+                    .filter(name -> name.endsWith("Close"))
+                    .distinct()
+                    .toList();
+            assertEquals(java.util.List.of("multipartClose"), closeCalls);
+        }
+    }
+
     @Test
     void replyDrainDoesNotAllocateAnIntermediateCompletionRecord() throws Exception {
         assertEquals(0, allocations("CompletionOwner", "$RequestCompletion", null),
