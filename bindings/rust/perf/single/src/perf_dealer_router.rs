@@ -11,30 +11,13 @@ fn main() {
     let sender = ctx.create_dealer_socket().expect("sender");
 
     sender
-        .set_routing_id(&zlink::RoutingId::from(b"perf-sender"))
+        .set_routing_id(&zlink::RoutingId::from(common::SENDER_ID))
         .expect("sender routing ID");
-    receiver
-        .router_options()
-        .set_mandatory(true)
-        .expect("receiver mandatory routing");
 
     if !common::connect_pair(pattern, &config, &receiver, &sender, true) {
         return;
     }
 
-    common::check_route(
-        |message| {
-            sender
-                .send()
-                .message(message)
-                .submit_sync()
-                .expect("routing check send")
-        },
-        &receiver,
-        |reply, flags| sender.recv(reply, flags),
-    );
-
-    let mut received = zlink::Received::empty();
     let mut batch_receiver = common::BatchReceiver::new(&receiver, false);
     let stats = common::run_one_way(
         &config,
@@ -43,9 +26,17 @@ fn main() {
                 .expect("submit measurement")
         },
         |first, metrics| {
+            let mut received = zlink::Received::empty();
             batch_receiver.receive(first, metrics.active_deadline(), |flags| {
                 receiver.recv(&mut received, flags)
             });
+            assert!(
+                received
+                    .routing_id()
+                    .is_some_and(|id| id.as_bytes() == common::SENDER_ID)
+                    && received.reply_token().is_none(),
+                "invalid ROUTER metadata"
+            );
             metrics.record(received.parts());
         },
     );

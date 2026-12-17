@@ -6,21 +6,19 @@
 namespace perf::single
 {
 
-inline void check_router_route (zlink::router_socket_t &sender, zlink::router_socket_t &receiver,
-                                const zlink::routing_id_t &target)
+inline const auto sender_id = zlink::routing_id_t::from (std::string ("SENDER"));
+inline const auto receiver_id = zlink::routing_id_t::from (std::string ("RECEIVER"));
+
+inline void configure_route (zlink::dealer_socket_t &sender, zlink::router_socket_t &)
 {
-    zlink::received_t message;
-    sender.send (target).message (zlink::message_t::from ("PING")).submit ();
-    check_receive (receiver.recv (message, zlink::recv_flags_t::none));
-    require (message.routing_id () && message.parts ().size () == 1
-               && message.parts ().front ().to_string () == "PING",
-             "invalid routing self-check PING");
-    receiver.send (*message.routing_id ()).message (zlink::message_t::from ("PONG")).submit ();
-    message.close ();
-    check_receive (sender.recv (message, zlink::recv_flags_t::none));
-    require (message.routing_id () && *message.routing_id () == target && message.parts ().size () == 1
-               && message.parts ().front ().to_string () == "PONG",
-             "invalid routing self-check PONG");
+    sender.set_routing_id (sender_id);
+}
+
+inline void configure_route (zlink::router_socket_t &sender, zlink::router_socket_t &receiver)
+{
+    sender.set_routing_id (sender_id);
+    receiver.set_routing_id (receiver_id);
+    sender.options ().mandatory (true);
 }
 
 } // namespace perf::single

@@ -3,59 +3,79 @@
 package systems.zlink.perf.multi;
 
 import java.time.Duration;
-import java.util.ArrayDeque;
-import java.util.Objects;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.Predicate;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.SendSubmission;
+import systems.zlink.contracts.sockets.SubmitResult;
+import systems.zlink.perf.PerfErrno;
 
-/**
- * Pending routed replies whose single sender awaits the preceding admission.
- *
- * <p>The C relay couples receive and send inside one turn: it keeps receiving
- * while a reply is backpressured, holds that reply as an immutable snapshot in
- * a FIFO, and retries it when the wait token reports WRITABLE
- * ({@code bindings/c/perf/multi/common/perf_multi_relay_server.hpp:331-431}).
- * This is the same shape on the public asynchronous submit, where the binding
- * owns the WRITABLE retry behind the returned stage.</p>
- *
- * <p>There is no application-side inflight window. The FIFO is unbounded and
- * Core admission alone paces it, so this adds no measurement cap (D-BP15).
- * One submit is outstanding at a time only because the next reply must not be
- * offered before the previous one has been admitted, exactly as in C.</p>
- */
-final class PerfMultiRoutedReplyQueue<T> {
-    private final Object lock = new Object();
-    private final ArrayDeque<T> pending = new ArrayDeque<>();
+/** The poller owns the single reply for which Core issued no reservation. */
+final class PerfMultiRoutedReplyQueue<T> implements AutoCloseable {
+    private final AtomicInteger completed = new AtomicInteger();
     private final AtomicReference<Throwable> failure = new AtomicReference<>();
     private final Submitter<T> submitter;
     private final Consumer<T> disposer;
     private final Predicate<Throwable> ignorable;
-    private boolean sending;
-    private boolean pumping;
+    private int inFlight;
+    private T unreserved;
 
-    PerfMultiRoutedReplyQueue(Submitter<T> submitter,
-                              Consumer<T> disposer,
+    PerfMultiRoutedReplyQueue(Submitter<T> submitter, Consumer<T> disposer,
                               Predicate<Throwable> ignorable) {
-        this.submitter = Objects.requireNonNull(submitter, "submitter");
-        this.disposer = Objects.requireNonNull(disposer, "disposer");
-        this.ignorable = Objects.requireNonNull(ignorable, "ignorable");
+        this.submitter = submitter;
+        this.disposer = disposer;
+        this.ignorable = ignorable;
     }
 
     @FunctionalInterface
     interface Submitter<T> {
-        /** Submits one reply; the submit consumes the reply it is given. */
         SendSubmission submit(T reply);
     }
 
-    void enqueue(T reply) {
-        Objects.requireNonNull(reply, "reply");
-        synchronized (lock) {
-            pending.addLast(reply);
-            pump();
+    /** True if the relay still owns the envelope and cannot reuse it. */
+    boolean submit(T reply) {
+        SendSubmission submission;
+        try {
+            submission = submitter.submit(reply);
+        } catch (RuntimeException error) {
+            if (error instanceof ZlinkSubmitException rejected
+                    && rejected.getResult() == SubmitResult.BACKPRESSURED
+                    && (rejected.getNativeErrno() == PerfErrno.EAGAIN
+                        || rejected.getNativeErrno() == PerfErrno.EWOULDBLOCK_WIN)) {
+                unreserved = reply;
+                return true;
+            }
+            disposer.accept(reply);
+            recordFailure(error);
+            return false;
         }
+        if (PerfMultiAsyncSendLoop.isBackpressured(submission)) {
+            inFlight++;
+            submission.admitted().whenComplete((ignored, error) -> {
+                if (error != null) {
+                    recordFailure(error);
+                }
+                completed.incrementAndGet();
+            });
+        }
+        return false;
+    }
+
+    void resume() {
+        int settled = completed.getAndSet(0);
+        inFlight -= settled;
+        if (settled != 0 && unreserved != null && !hasFailure()) {
+            T reply = unreserved;
+            unreserved = null;
+            submit(reply);
+        }
+    }
+
+    boolean reservationFull() {
+        return unreserved != null;
     }
 
     boolean hasFailure() {
@@ -67,115 +87,39 @@ final class PerfMultiRoutedReplyQueue<T> {
     }
 
     int pendingCount() {
-        synchronized (lock) {
-            return pending.size();
-        }
+        return inFlight + (reservationFull() ? 1 : 0);
     }
 
     boolean sending() {
-        synchronized (lock) {
-            return sending;
-        }
+        return pendingCount() != 0;
     }
 
-    /**
-     * Waits for the outstanding admissions within a bounded window and then
-     * releases whatever the window did not admit.
-     *
-     * <p>The C relay admits its retained reply after STOP before socket
-     * teardown and keeps that window bounded
-     * ({@code perf_multi_relay_server.hpp:527-600}).</p>
-     *
-     * @return true when the FIFO emptied before the deadline
-     */
     boolean drain(Duration timeout, IntConsumer completionPoller) {
-        Objects.requireNonNull(timeout, "timeout");
-        Objects.requireNonNull(completionPoller, "completionPoller");
-        long deadlineNanos = System.nanoTime() + timeout.toNanos();
-        synchronized (lock) {
-            pump();
-        }
-        while (!hasFailure() && hasPendingWork()) {
-            long remainingNanos = deadlineNanos - System.nanoTime();
-            if (remainingNanos <= 0L) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        resume();
+        while (!hasFailure() && sending()) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
                 break;
             }
-            completionPoller.accept((int) Math.min(50L,
-                Math.max(1L, remainingNanos / 1_000_000L)));
+            completionPoller.accept((int) Math.min(50, Math.max(1, remaining / 1_000_000L)));
+            resume();
         }
-        synchronized (lock) {
-            boolean drained = !sending && pending.isEmpty();
-            releasePendingLocked();
-            return drained;
-        }
+        return !sending() && !hasFailure();
     }
 
-    private boolean hasPendingWork() {
-        synchronized (lock) {
-            return sending || !pending.isEmpty();
-        }
-    }
-
-    /** Releases every reply the FIFO still owns. Caller holds {@code lock}. */
-    private void releasePendingLocked() {
-        for (T reply : pending) {
-            disposer.accept(reply);
-        }
-        pending.clear();
-    }
-
-    // Caller holds `lock`. Only a BACKPRESSURED admission suspends this pump;
-    // OK continues the FIFO inline. The re-entrancy guard keeps the admission
-    // callback from recursively growing the stack.
-    private void pump() {
-        if (pumping) {
-            return;
-        }
-        pumping = true;
-        try {
-            while (!sending && !hasFailure() && !pending.isEmpty()) {
-                T reply = pending.pollFirst();
-                sending = true;
-                SendSubmission submission;
-                try {
-                    submission = Objects.requireNonNull(submitter.submit(reply),
-                        "async send submission");
-                } catch (Throwable error) {
-                    sending = false;
-                    disposer.accept(reply);
-                    // An ignorable failure (a route that went away) drops this
-                    // reply and keeps the FIFO head moving, as the C relay does.
-                    recordFailure(error);
-                    continue;
-                }
-                if (!PerfMultiAsyncSendLoop.isBackpressured(submission)) {
-                    sending = false;
-                    continue;
-                }
-                Objects.requireNonNull(submission.admitted(),
-                    "backpressured admission stage").whenComplete(
-                    (ignored, error) -> {
-                        synchronized (lock) {
-                            sending = false;
-                            if (error != null) {
-                                recordFailure(error);
-                            }
-                            lock.notifyAll();
-                            pump();
-                        }
-                    });
-            }
-        } finally {
-            pumping = false;
-            lock.notifyAll();
+    @Override
+    public void close() {
+        if (unreserved != null) {
+            disposer.accept(unreserved);
+            unreserved = null;
         }
     }
 
     private void recordFailure(Throwable error) {
         Throwable cause = PerfMultiAsyncSendLoop.completionCause(error);
-        if (ignorable.test(cause)) {
-            return;
+        if (!ignorable.test(cause)) {
+            failure.compareAndSet(null, cause);
         }
-        failure.compareAndSet(null, cause);
     }
 }

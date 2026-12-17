@@ -43,7 +43,7 @@ for CLI names, defaults, result file naming, and the
   - default transports: `tcp,tls,ws,wss`
   - default clients: `100` for all multi patterns, including `STREAM`
   - default sizes: `64,256,1024,4096,16384,65536`
-  - stream default sizes: `64,256,1024,65536`
+  - stream default sizes: `64,256,1024,4096,16384,65536`
   - runner behavior: the client is pointed at the server's emitted `READY,<endpoint>` value so the measured path matches the actual bind endpoint
   - `STREAM` keeps a single canonical pattern surface in the runner and report output
 

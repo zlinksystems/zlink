@@ -82,12 +82,8 @@ DURATION="${PERF_MULTI_DURATION_SECONDS:-5}"
 unset LATENCY_DURATION
 PART_COUNT="${PERF_PART_COUNT:-2}"
 MSG_SIZES="${PERF_MSG_SIZES:-64,256,1024,4096,16384,65536}"
-if [[ "$(uname -s)" == Linux* || "$(uname -s)" == Darwin* ]]; then
-    DEFAULT_TRANSPORTS="tcp,tls,ws,wss,ipc"
-else
-    DEFAULT_TRANSPORTS="tcp,tls,ws,wss"
-fi
-TRANSPORTS="${PERF_TRANSPORTS:-${DEFAULT_TRANSPORTS}}"
+# Same default as the C multi runner (PERF_MULTI_TEST_POLICY.md §8.3 shell entrypoint default).
+TRANSPORTS="${PERF_TRANSPORTS:-tcp,tls,ws,wss}"
 RUNS="1"
 EFFECTIVE_DEFAULT_CLIENTS="${PERF_MULTI_DEFAULT_CLIENTS:-${PERF_DEFAULT_CLIENTS:-100}}"
 EFFECTIVE_DEFAULT_STREAM_CLIENTS="${PERF_MULTI_DEFAULT_STREAM_CLIENTS:-${PERF_STREAM_DEFAULT_CLIENTS:-100}}"
@@ -101,8 +97,8 @@ PIN_CPU=0
 BUILD_DIR=""
 EXPLICIT_MSG_SIZES=0
 COMMON_IO_THREADS="${PERF_IO_THREADS:-}"
-SERVER_IO_THREADS=""
-CLIENT_IO_THREADS=""
+SERVER_IO_THREADS="${PERF_MULTI_SERVER_IO_THREADS:-${PERF_SERVER_IO_THREADS:-}}"
+CLIENT_IO_THREADS="${PERF_MULTI_CLIENT_IO_THREADS:-${PERF_CLIENT_IO_THREADS:-}}"
 HWM=""
 SEND_HWM=""
 RECV_HWM=""
@@ -120,10 +116,8 @@ CONNECT_READY_TIMEOUT_MS="${PERF_MULTI_CONNECT_READY_TIMEOUT_MS:-${PERF_CONNECT_
 MONITOR_HWM_BYTES="${PERF_MULTI_MONITOR_HWM_BYTES:-${PERF_MONITOR_HWM_BYTES:-4096000}}"
 SERVER_BIND_PORT="0"
 ENV_PERF_IO_THREADS="${PERF_IO_THREADS:-}"
-ENV_MULTI_SERVER_IO_THREADS="${PERF_MULTI_SERVER_IO_THREADS:-}"
-ENV_MULTI_CLIENT_IO_THREADS="${PERF_MULTI_CLIENT_IO_THREADS:-}"
-ENV_MULTI_STREAM_SERVER_IO_THREADS="${PERF_MULTI_STREAM_SERVER_IO_THREADS:-}"
-ENV_MULTI_STREAM_CLIENT_IO_THREADS="${PERF_MULTI_STREAM_CLIENT_IO_THREADS:-}"
+ENV_MULTI_STREAM_SERVER_IO_THREADS="${PERF_MULTI_STREAM_SERVER_IO_THREADS:-${PERF_STREAM_SERVER_IO_THREADS:-}}"
+ENV_MULTI_STREAM_CLIENT_IO_THREADS="${PERF_MULTI_STREAM_CLIENT_IO_THREADS:-${PERF_STREAM_CLIENT_IO_THREADS:-}}"
 ENV_MULTI_HWM="${PERF_MULTI_HWM:-}"
 ENV_MULTI_SNDHWM="${PERF_MULTI_SNDHWM:-}"
 ENV_MULTI_RCVHWM="${PERF_MULTI_RCVHWM:-}"
@@ -437,26 +431,6 @@ resolve_memory_max_clients() {
     printf '%s\n' "${max_clients}"
 }
 
-cap_default_clients_for_memory() {
-    local clients="${1:-}"
-    if [[ "${EXPLICIT_CLIENTS}" -eq 1 ]]; then
-        printf '%s\n' "${clients}"
-        return
-    fi
-
-    local max_clients
-    max_clients="$(resolve_memory_max_clients)"
-    if ! is_uint "${clients}" || ! is_uint "${max_clients}"; then
-        printf '%s\n' "${clients}"
-        return
-    fi
-    if (( clients > max_clients )); then
-        printf '%s\n' "${max_clients}"
-        return
-    fi
-    printf '%s\n' "${clients}"
-}
-
 ensure_memory_budget() {
     local clients="${1:-}"
     MEMORY_SKIP_REASON=""
@@ -544,7 +518,7 @@ default_msg_sizes_for_pattern() {
     fi
     case "${pattern}" in
         STREAM)
-            printf '%s' "${PERF_MULTI_STREAM_MSG_SIZES:-${PERF_STREAM_MSG_SIZES:-64,256,1024,65536}}"
+            printf '%s' "${PERF_MULTI_STREAM_MSG_SIZES:-${PERF_STREAM_MSG_SIZES:-64,256,1024,4096,16384,65536}}"
             ;;
         *)
             printf '%s' "${MSG_SIZES}"
@@ -553,7 +527,7 @@ default_msg_sizes_for_pattern() {
 }
 
 default_io_threads_for_pattern() {
-    local pattern="$1"
+    if [[ "$1" == STREAM ]]; then printf 4; return; fi
     printf '%s' "${PERF_MULTI_DEFAULT_IO_THREADS:-${PERF_DEFAULT_IO_THREADS:-4}}"
 }
 
@@ -703,15 +677,16 @@ shutdown_server() {
         write_control "${control_fd}" 'STOP\n'
     fi
     exec {control_fd}>&- || true
-    if wait_for_pid "${pid}" "${SERVER_SHUTDOWN_TIMEOUT_SECONDS}"; then
-        return
+    if ! wait_for_pid "${pid}" "${SERVER_SHUTDOWN_TIMEOUT_SECONDS}"; then
+        kill "${pid}" 2>/dev/null || true
+        wait_for_pid "${pid}" 2 || kill -9 "${pid}" 2>/dev/null || true
+        wait "${pid}" 2>/dev/null || true
+        case_status="fail"
+        case_reason="server_shutdown_timeout"
+    elif ! wait "${pid}" && [[ "${case_status}" == "success" ]]; then
+        case_status="fail"
+        case_reason="server_exit"
     fi
-    kill "${pid}" 2>/dev/null || true
-    if wait_for_pid "${pid}" 2; then
-        return
-    fi
-    kill -9 "${pid}" 2>/dev/null || true
-    wait "${pid}" 2>/dev/null || true
 }
 
 wait_for_file_line() {
@@ -751,7 +726,7 @@ forward_one_way_phases() {
     local pattern="$1" size="$2" deadline="$3"
     local receiver_file="${SRV_OUT}" receiver_fd="${SERVER_CONTROL_FD}"
     local sender_file="${CLIENT_OUT}" sender_fd="${CLIENT_CONTROL_FD}"
-    local line count done=0 catchup=0
+    local line count
     if [[ "${pattern}" == PUBSUB ]]; then
         receiver_file="${CLIENT_OUT}"
         receiver_fd="${CLIENT_CONTROL_FD}"
@@ -765,19 +740,8 @@ forward_one_way_phases() {
     [[ "${count}" =~ ^[1-9][0-9]*$ ]] || return 1
     write_control "${sender_fd}" 'PHASE_PACED,%s,%s\n' "${size}" "${count}"
     if [[ "${pattern}" == PUBSUB ]]; then
-        while (( SECONDS < deadline && !done )); do
-            if (( !catchup )) && grep -Fxq "PHASE_CATCHUP,${size}" "${receiver_file}"; then
-                write_control "${sender_fd}" 'PHASE_CATCHUP,%s\n' "${size}"
-                catchup=1
-            fi
-            if grep -Fxq "PHASE_DONE,${size},3" "${sender_file}"; then
-                write_control "${receiver_fd}" 'PHASE_DONE,%s,3\n' "${size}"
-                done=1
-            else
-                sleep 0.01
-            fi
-        done
-        (( done )) || return 1
+        line="$(wait_for_file_prefix "${sender_file}" "PHASE_DONE,${size},3" "$((deadline - SECONDS))")" || return 1
+        write_control "${receiver_fd}" '%s\n' "${line}"
     fi
     line="$(wait_for_file_prefix "${receiver_file}" "PHASE_COMPLETE,${size}," "$((deadline - SECONDS))")" || return 1
     count="${line##*,}"
@@ -824,7 +788,7 @@ resolve_client_timeout_seconds() {
     local paced=$((2 * 10#${LATENCY_DURATION}))
     if [[ "${pattern}" == "PUBSUB" ]]; then
       # PERF_MULTI_TEST_POLICY.md §5.1: allow both receive drains.
-      paced=$((paced + 120))
+      paced=$((10#${LATENCY_DURATION} + 1 + 120))
     fi
     if [[ "${pattern}" == "STREAM" ]]; then
         timeout_seconds=$(( duration * 3 + paced + 20 ))
@@ -872,7 +836,6 @@ for run in $(seq 1 "${RUNS}"); do
                 PATTERN_CLIENTS="${EFFECTIVE_DEFAULT_CLIENTS}"
             fi
         fi
-        PATTERN_CLIENTS="$(cap_default_clients_for_memory "${PATTERN_CLIENTS}")"
         SERVER_BIN=""
         CLIENT_BIN=""
         case "${pat}" in
@@ -929,7 +892,7 @@ for run in $(seq 1 "${RUNS}"); do
                     break
                 fi
                 CASE_CLIENTS="${PATTERN_CLIENTS}"
-                if [[ "${pat}" == "STREAM" && "${transport}" != "tcp" ]]; then
+                if [[ "${EXPLICIT_CLIENTS}" == 0 && "${pat}" == "STREAM" && "${transport}" != "tcp" ]]; then
                     STREAM_NON_TCP_CLIENTS_MAX="${PERF_STREAM_NON_TCP_CLIENTS_MAX:-${PERF_MULTI_STREAM_NON_TCP_CLIENTS_MAX:-10000}}"
                     if [[ "${CASE_CLIENTS}" =~ ^[0-9]+$ && "${STREAM_NON_TCP_CLIENTS_MAX}" =~ ^[0-9]+$ \
                           && "${CASE_CLIENTS}" -gt "${STREAM_NON_TCP_CLIENTS_MAX}" ]]; then
@@ -950,15 +913,15 @@ for run in $(seq 1 "${RUNS}"); do
                 CLIENT_TIMEOUT_SECONDS="$(resolve_client_timeout_seconds "${pat}" "${transport}" "${size}" "${DURATION}")"
                 export PERF_MULTI_CLIENTS="${CASE_CLIENTS}"
                 pattern_default_io_threads="$(default_io_threads_for_pattern "${pat}")"
+                stream_server_io=""
+                stream_client_io=""
                 if [[ "${pat}" == "STREAM" ]]; then
-                    pattern_server_io_threads="${ENV_MULTI_STREAM_SERVER_IO_THREADS:-${ENV_MULTI_SERVER_IO_THREADS:-${pattern_default_io_threads}}}"
-                    pattern_client_io_threads="${ENV_MULTI_STREAM_CLIENT_IO_THREADS:-${ENV_MULTI_CLIENT_IO_THREADS:-${pattern_default_io_threads}}}"
-                else
-                    pattern_server_io_threads="${ENV_MULTI_SERVER_IO_THREADS:-${pattern_default_io_threads}}"
-                    pattern_client_io_threads="${ENV_MULTI_CLIENT_IO_THREADS:-${pattern_default_io_threads}}"
+                    stream_server_io="${ENV_MULTI_STREAM_SERVER_IO_THREADS}"
+                    stream_client_io="${ENV_MULTI_STREAM_CLIENT_IO_THREADS}"
                 fi
-                export PERF_MULTI_SERVER_IO_THREADS="${SERVER_IO_THREADS:-${COMMON_IO_THREADS:-${ENV_PERF_IO_THREADS:-${pattern_server_io_threads}}}}"
-                export PERF_MULTI_CLIENT_IO_THREADS="${CLIENT_IO_THREADS:-${COMMON_IO_THREADS:-${ENV_PERF_IO_THREADS:-${pattern_client_io_threads}}}}"
+                fallback_io="${COMMON_IO_THREADS:-${pattern_default_io_threads}}"
+                export PERF_MULTI_SERVER_IO_THREADS="${SERVER_IO_THREADS:-${stream_server_io:-${fallback_io}}}"
+                export PERF_MULTI_CLIENT_IO_THREADS="${CLIENT_IO_THREADS:-${stream_client_io:-${fallback_io}}}"
                 unset PERF_MULTI_HWM PERF_MULTI_SNDHWM PERF_MULTI_RCVHWM
                 if [[ -n "${HWM}" || -n "${ENV_MULTI_HWM}" ]]; then
                     export PERF_MULTI_HWM="${HWM:-${ENV_MULTI_HWM}}"
@@ -1068,6 +1031,10 @@ for run in $(seq 1 "${RUNS}"); do
                             case_status="fail"
                             case_reason="receiver_exit"
                         fi
+                        if [[ "${case_reason}" != receiver_exit_timeout ]]; then
+                            exec {SERVER_CONTROL_FD}>&- || true
+                            SERVER_STOPPED=1
+                        fi
                     fi
 
                     exec {CLIENT_CONTROL_FD}>&- || true
@@ -1093,7 +1060,7 @@ for run in $(seq 1 "${RUNS}"); do
                         --sizes "${size}" \
                         --runs 1 \
                         --duration "${DURATION}" \
-                        --completion-wait-ms "${PERF_MULTI_STREAM_COMPLETION_WAIT_MS:-${PERF_STREAM_COMPLETION_WAIT_MS:-${SERVER_SHUTDOWN_TIMEOUT_MS}}}" \
+                        --completion-wait-ms "${PERF_MULTI_STREAM_COMPLETION_WAIT_MS:-${PERF_STREAM_COMPLETION_WAIT_MS:-500}}" \
                         --ccu "${CASE_CLIENTS}" \
                         --io-threads "${PERF_MULTI_CLIENT_IO_THREADS}" \
                         --print-perf-result 1 \
@@ -1172,7 +1139,7 @@ for run in $(seq 1 "${RUNS}"); do
                         case_reason="client_done_timeout_or_invalid"
                     fi
                     shutdown_server "${SERVER_PID}" "${SERVER_CONTROL_FD}"
-                    REQREP_SERVER_STOPPED=1
+                    SERVER_STOPPED=1
                     write_control "${CLIENT_CONTROL_FD}" 'STOP\n'
                     exec {CLIENT_CONTROL_FD}>&- || true
                     if ! wait_for_pid "${CLIENT_PID}" "${SERVER_SHUTDOWN_TIMEOUT_SECONDS}"; then
@@ -1203,10 +1170,10 @@ for run in $(seq 1 "${RUNS}"); do
                     fi
                 fi
 
-                if [[ "${REQREP_SERVER_STOPPED:-0}" != "1" ]]; then
+                if [[ "${SERVER_STOPPED:-0}" != "1" ]]; then
                     shutdown_server "${SERVER_PID}" "${SERVER_CONTROL_FD}"
                 fi
-                REQREP_SERVER_STOPPED=0
+                SERVER_STOPPED=0
                 SERVER_OUTPUT=""
                 if [[ -f "${SRV_OUT}" ]]; then
                     SERVER_OUTPUT="$(cat "${SRV_OUT}")"
@@ -1237,10 +1204,10 @@ for run in $(seq 1 "${RUNS}"); do
                     fi
                 fi
                 case_reason="${case_reason//,/;}"
-                printf '%s\n' "${OUTPUT}" | awk '/^(BENCH_DIAG|PUBSUB_CATCHUP_PROGRESS|PUBSUB_CATCHUP_DIAG|PUBSUB_LATENCY_DIAG|REFERENCE),/'
+                printf '%s\n' "${OUTPUT}" | awk '/^(BENCH_DIAG|PUBSUB_LATENCY_DIAG|REFERENCE),/'
                 printf '%s\n' "${OUTPUT}" | awk '/^AUTO_HWM_DETAIL,/ { print }' >> "${TMP_AUTO_HWM}"
                 while IFS= read -r line; do
-                    [[ "${line}" == RESULT,* ]] || continue
+                    [[ "${case_status}" == success && "${line}" == RESULT,* ]] || continue
                     IFS=',' read -r tag lib result_pattern result_transport result_size metric value <<< "${line}"
                     [[ "${metric}" =~ ${METRICS_REGEX} ]] || continue
                     printf '%s,%s,%s,%s,%s,%s\n' \

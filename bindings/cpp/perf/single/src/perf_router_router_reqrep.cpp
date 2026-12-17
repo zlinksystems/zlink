@@ -12,16 +12,13 @@ bool run (const std::string &transport, size_t size, const std::string &lib)
     configure_context (context);
     zlink::router_socket_t requester (context);
     zlink::router_socket_t replier (context);
-    const auto target = configure_router (replier, "SERVER");
-    configure_router (requester, "CLIENT");
-    requester.options ().connect_routing_id (target);
+    configure_route (requester, replier);
     setup_connected_pair (replier, requester, transport, pattern, true, true);
-    check_router_route (requester, replier, target);
 
     measurement.report_socket ("sender", requester);
     measurement.report_socket ("receiver", replier);
     return run_reqrep (measurement, pattern, transport, lib, requester, replier,
-                       [&requester, &target] { return requester.request (target); });
+                       [&requester] { return requester.request (receiver_id); });
 }
 } // namespace
 

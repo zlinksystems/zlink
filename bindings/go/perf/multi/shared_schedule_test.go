@@ -8,8 +8,13 @@ import (
 func TestSharedScheduleUsesEpochAndFloorsWait(t *testing.T) {
 	epoch := time.Now()
 	schedule := newMultiSchedule(epoch, 100, 2*time.Second)
-	if schedule.rate != 40 || schedule.due(epoch.Add(-time.Nanosecond)) || !schedule.reserve().Equal(epoch) ||
-		!schedule.reserve().Equal(epoch.Add(25*time.Millisecond)) || !schedule.next().Equal(epoch.Add(50*time.Millisecond)) {
+	if schedule.rate != 40 || schedule.due(epoch.Add(-time.Nanosecond)) || !schedule.next().Equal(epoch) {
+		t.Fatal("first send must be due at epoch")
+	}
+	schedule.admit(epoch)
+	second := schedule.next()
+	schedule.admit(second)
+	if !second.Equal(epoch.Add(25*time.Millisecond)) || !schedule.next().Equal(epoch.Add(50*time.Millisecond)) {
 		t.Fatal("sends must be scheduled from epoch at 80% of the active receive rate")
 	}
 	for _, entry := range []struct{ remaining, wait time.Duration }{

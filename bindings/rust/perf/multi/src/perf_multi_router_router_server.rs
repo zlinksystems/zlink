@@ -13,7 +13,7 @@ fn main() {
     let settings = common::MultiSettings::from_env();
     let ctx = common::perf_server_context();
     let router = ctx.create_router_socket().expect("router");
-    let rid = RoutingId::from(b"perf-rr-server");
+    let rid = RoutingId::from(b"SERVER");
     router.set_routing_id(&rid).expect("set rid");
     // C parity: numeric HWM remains behind the manual-override gate.
     common::apply_multi_hwm(&router, &settings);
@@ -59,5 +59,5 @@ fn main() {
             }
         }
     });
-    common::run_routed_relay(&router, &ctx, &args, &stop, settings.send_timeout_ms);
+    common::run_routed_relay(&router, &ctx, &args, &stop);
 }

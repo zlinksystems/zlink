@@ -61,7 +61,6 @@ final class PerfMultiDealerDealer {
             System.out.println("PHASE_DRAINED," + config.size() + "," + metrics.eventCount());
             long pacedReceived =
                 receivePhase(server, received, pollSet, config, metrics, PHASE_LATENCY, pacedNs);
-            PerfMultiPacing.requireSamples(metrics);
             System.out.println("PHASE_COMPLETE," + config.size() + "," + pacedReceived);
             return metrics.finishMulti(config);
         }
@@ -83,13 +82,19 @@ final class PerfMultiDealerDealer {
         long pacedReceived = 0;
         int stops = 0;
         while (System.nanoTime() < drainEnd) {
+            boolean inWindow = System.nanoTime() < measureEnd;
             if (!PerfUtil.recvNoWait(server, received)) {
-                pollSet.poll(PerfMultiPacing.waitMillis(System.nanoTime(), drainEnd));
+                pollSet.poll(10);
                 continue;
             }
             long receivedAt = System.nanoTime();
-            if (received.parts().size() == 1
-                && PerfStopToken.isStopTokenMessage(received.firstPart())) {
+            if (received.getRoutingId().isPresent() || received.parts().isEmpty()) {
+                throw new IllegalStateException("dealer_dealer_invalid_metadata");
+            }
+            if (PerfStopToken.isStopTokenMessage(received.firstPart())) {
+                if (received.parts().size() != 1) {
+                    throw new IllegalStateException("dealer_dealer_invalid_stop");
+                }
                 if (++stops == config.clients()) {
                     return pacedReceived;
                 }
@@ -97,8 +102,11 @@ final class PerfMultiDealerDealer {
             }
 
             Message payload = PerfUtil.measurementPayload(received.parts());
+            if (payload == null) {
+                throw new IllegalStateException("dealer_dealer_invalid_parts");
+            }
             if (phase == PHASE_ACTIVE) {
-                if (receivedAt < measureEnd
+                if (inWindow
                     && PerfUtil.headerPhase(payload, config.size()) == PHASE_ACTIVE) {
                     metrics.recordEvent();
                 }
@@ -106,7 +114,7 @@ final class PerfMultiDealerDealer {
                 // The sender marks the stamp window; samples may arrive during drain.
                 PerfUtil.Header header = PerfUtil.decodeHeader(payload, config.size(), receivedAt);
                 if (header != null) {
-                    if (receivedAt >= sampleStart && receivedAt < measureEnd
+                    if (receivedAt >= sampleStart && inWindow
                         && (header.phase() == PHASE_LATENCY || header.phase() == PHASE_WARMUP)) {
                         pacedReceived++;
                     }

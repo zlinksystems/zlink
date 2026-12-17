@@ -40,10 +40,11 @@ internal static class PerfMultiPubSubServer
 
         const uint runId = 1;
         ulong seq = 1;
-        int payloadSize = Math.Max(size, PerfMetricHeaderSize);
+        var payload = new byte[Math.Max(size, PerfMetricHeaderSize)];
+        Array.Fill(payload, (byte)'s');
         long activeSends = 0;
 
-        if (!RunPublishPhase(server, payloadSize,
+        if (!RunPublishPhase(server, payload,
                 runId, size, ref seq, PerfPhase.Active, durationSeconds,
                 controlState, ref activeSends)
             || !PublishStopToken(server, size, runId,
@@ -63,68 +64,71 @@ internal static class PerfMultiPubSubServer
             return 2;
         }
 
+        using var idleTimer = Zlink.CreateTimer();
         var schedule = new MultiPacedSchedule(
             MultiTargetRate(activeReceived, durationSeconds));
-        ulong catchupDeadlineNs = schedule.EpochNs
-            + (ulong)latencyDurationSeconds * 1_000_000_000UL;
-        ulong phaseDeadlineNs = catchupDeadlineNs
-            + (ulong)latencyDurationSeconds * 1_000_000_000UL;
-        ulong caughtUpNs = 0;
-        while (!controlState.StopRequested && EpochNs() < phaseDeadlineNs)
+        ulong endNs = schedule.EndNs(latencyDurationSeconds);
+        while (!controlState.StopRequested)
         {
             ulong nowNs = EpochNs();
-            if (caughtUpNs == 0
-                && controlState.TryGetPhase("PHASE_CATCHUP",
-                    out ulong receiptNs)
-                && receiptNs <= catchupDeadlineNs)
-                caughtUpNs = receiptNs;
-            ulong endNs = caughtUpNs != 0
-                ? caughtUpNs + (ulong)latencyDurationSeconds
-                    * 1_000_000_000UL : phaseDeadlineNs;
             if (nowNs >= endNs)
                 break;
             if (!schedule.Due(nowNs))
             {
                 int waitMs = schedule.WaitMilliseconds(nowNs, endNs);
                 if (waitMs > 0)
-                    schedule.Sleep(waitMs);
+                {
+                    long waitStart = Stopwatch.GetTimestamp();
+                    idleTimer.Start(TimeSpan.FromMilliseconds(waitMs), 1);
+                    _ = idleTimer.Recv();
+                    schedule.RecordPollWait(waitMs, waitStart);
+                }
                 continue;
             }
-            using Message message = Message.Allocate(payloadSize);
-            StampMetricHeader(message.AsSpan(), runId,
-                caughtUpNs != 0 && nowNs >= caughtUpNs
+            StampMetricHeader(payload, runId,
+                MultiLatencySample(nowNs, schedule.EpochNs, latencyDurationSeconds)
                     ? PerfPhase.Latency : PerfPhase.Warmup,
                 size, seq++, nowNs);
-            if (!TryPublish(server, message))
+            if (!PublishMeasurement(server, payload, controlState))
                 return 2;
-            schedule.Accepted(EpochNs(), schedule.Submitted());
+            schedule.Accepted(EpochNs());
         }
         if (!PublishStopToken(server, size, runId,
                 PerfPhase.Latency, controlState))
             return 2;
         WriteStdoutLine($"PHASE_DONE,{size},3");
         if (!controlState.WaitForPhase("PHASE_COMPLETE",
-                phaseWaitMs + latencyDurationSeconds * 1000,
+                phaseWaitMs,
                 out long pacedReceived))
             return 2;
+        if (schedule.LateCount > 0)
+            WriteStdoutLine($"REFERENCE,dotnet,PUBSUB,{options.Transport},{size},sender_late,{schedule.LateCount}");
         PrintMultiBenchDiag("PUBSUB", size, activeSends, durationSeconds,
-            schedule, activeReceived,
-            pacedReceived / (double)latencyDurationSeconds,
-            caughtUpNs != 0,
-            caughtUpNs != 0
-                ? (caughtUpNs - schedule.EpochNs) / 1_000_000_000.0
-                : -1.0);
+            schedule, activeReceived, pacedReceived / (double)latencyDurationSeconds);
         return 0;
     }
 
-    private static bool TryPublish(IPubSocket server, Message message)
+    private static bool PublishMeasurement(IPubSocket server, byte[] payload,
+        RunnerControlState control)
     {
-        using Message? tail = PerfSocketIo.MeasurementPartCount == 2
-            ? Message.Allocate(0) : null;
-        var submit = server.TryPublish(Topic).Message(message);
-        if (tail != null)
-            submit = submit.Message(tail);
-        return submit.Submit();
+        if (PerfSocketIo.PublishMeasurement(server, Topic, payload, SendFlags.DontWait) > 0)
+            return true;
+
+        // Synchronous publish has no writable token. Keep the same stamp and
+        // let the public blocking terminal wait for subscriber capacity.
+        while (!control.StopRequested)
+        {
+            try
+            {
+                return PerfSocketIo.PublishMeasurement(server, Topic, payload) > 0;
+            }
+            catch (ZlinkSubmitException ex) when (ex.Result == ZlinkSubmitException.ErrorCode.Backpressured
+                || IsWouldBlock(ex.NativeErrno))
+            {
+                // The socket send timeout allows STOP to interrupt a blocked publish.
+            }
+        }
+        return false;
     }
 
     private static bool PublishStopToken(IPubSocket server, int size,
@@ -158,7 +162,7 @@ internal static class PerfMultiPubSubServer
         return false;
     }
 
-    private static bool RunPublishPhase(IPubSocket server, int payloadSize,
+    private static bool RunPublishPhase(IPubSocket server, byte[] payload,
         uint runId, int size,
         ref ulong seq, PerfPhase phase, int durationSeconds,
         RunnerControlState controlState, ref long sendCount)
@@ -168,10 +172,9 @@ internal static class PerfMultiPubSubServer
         while (!controlState.StopRequested
                && Stopwatch.GetTimestamp() < deadlineTicks)
         {
-            using Message message = Message.Allocate(payloadSize);
-            StampMetricHeader(message.AsSpan(), runId, phase, size, seq++,
+            StampMetricHeader(payload, runId, phase, size, seq++,
                 EpochNs());
-            if (!TryPublish(server, message))
+            if (!PublishMeasurement(server, payload, controlState))
                 return false;
             if (Stopwatch.GetTimestamp() < deadlineTicks)
                 sendCount++;

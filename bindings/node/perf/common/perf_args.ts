@@ -8,7 +8,7 @@ const SINGLE_WARMUP_MS = 1_000;
 // doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2.
 const SINGLE_SOCKET_TIMEOUT_MS = 200;
 const STANDARD_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536];
-const STREAM_MSG_SIZES = [64, 256, 1024, 65536];
+const STREAM_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536];
 const MULTI_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536];
 const DEFAULT_SINGLE_TRANSPORTS = ['tcp', 'tls', 'ws', 'wss', 'inproc', 'ipc'];
 const DEFAULT_MULTI_TRANSPORTS = ['tcp', 'tls', 'ws', 'wss'];
@@ -30,6 +30,13 @@ function integerEnv(name, fallback) {
   }
   const parsed = Number(raw);
   return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
+}
+
+function singleDurationSeconds(value: number) {
+  if (!Number.isInteger(value) || value < 1 || value > 0x7fff_ffff) {
+    throw new Error('--duration must be a positive integer in seconds');
+  }
+  return value;
 }
 
 function singleSocketTimeoutMs(name: string, fallback = SINGLE_SOCKET_TIMEOUT_MS): number {
@@ -346,5 +353,6 @@ module.exports = {
   resolveMultiConnectReadyTimeoutMs,
   resolveMultiPatternNames,
   resolveSinglePatternNames,
+  singleDurationSeconds,
   singleSocketTimeoutMs
 };

@@ -136,6 +136,77 @@ class CompletionStrandContractTest {
     }
 
     @Test
+    @Timeout(10)
+    void singleThreadPollPublishesEveryDrainedReplyWhileContinuationIsBusy() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            var entered = new CompletableFuture<Void>();
+            var release = new CompletableFuture<Void>();
+            var busy = request(fixture.a, "warmup").thenAccept(parts -> {
+                Message.closeAll(parts);
+                entered.complete(null);
+                release.join();
+            });
+            fixture.echo("warmup");
+            fixture.waitFor(1);
+            var replies = new ArrayList<CompletableFuture<List<Message>>>();
+            try {
+                await(entered);
+                var drained = new AtomicInteger();
+                owner(fixture.a).observer = new CompletionOwner.Observer() {
+                    @Override
+                    public void recordClosed() {
+                        drained.incrementAndGet();
+                    }
+                };
+                for (int i = 0; i < 8; i++)
+                    replies.add(request(fixture.a, Integer.toString(i)));
+                for (int i = 0; i < replies.size(); i++)
+                    fixture.echo(Integer.toString(i));
+                int checked = 0;
+                while (checked < replies.size()) {
+                    fixture.waitFor(1);
+                    assertTrue(drained.get() > checked);
+                    while (checked < drained.get()) {
+                        var reply = replies.get(checked);
+                        assertTrue(reply.isDone(), "poll returned before reply " + checked);
+                        assertEquals(Integer.toString(checked),
+                            reply.getNow(null).getFirst().toUtf8String());
+                        checked++;
+                    }
+                }
+            } finally {
+                release.complete(null);
+                for (var reply : replies) {
+                    if (reply.isDone())
+                        Message.closeAll(reply.join());
+                    else
+                        reply.thenAccept(Message::closeAll);
+                }
+            }
+            await(busy);
+        }
+    }
+
+    @Test
+    void aggregateAndDirectExecutorRunOffPollerThread() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            var reply = request(fixture.a, "aggregate");
+            var all = CompletableFuture.allOf(reply).thenApply(v -> Thread.currentThread());
+            var any = CompletableFuture.anyOf(reply).thenApply(v -> Thread.currentThread());
+            var direct = reply.thenApplyAsync(v -> Thread.currentThread(), Runnable::run);
+            fixture.echo("aggregate");
+            fixture.waitFor(1);
+            assertTrue(reply.isDone());
+            try {
+                for (var callback : List.of(all, any, direct))
+                    assertNotSame(Thread.currentThread(), await(callback));
+            } finally {
+                Message.closeAll(reply.getNow(null));
+            }
+        }
+    }
+
+    @Test
     void continuationRunsOffPollerThread() throws Exception {
         try (Fixture fixture = new Fixture()) {
             var thread = request(fixture.a, "A").thenApply(parts -> {
@@ -330,7 +401,7 @@ class CompletionStrandContractTest {
                     all.add(first);
                     completedAt = CompletableFuture.allOf(all.toArray(CompletableFuture[]::new))
                         .thenApply(ignored -> System.nanoTime());
-                    owner(fixture.a).wrapQueuedSettlements(settlement -> {
+                    wrapQueuedSettlements(fixture.a, settlement -> {
                         var invocations = new AtomicInteger();
                         calls.add(invocations);
                         return () -> {
@@ -454,7 +525,7 @@ class CompletionStrandContractTest {
                 });
                 fixture.echo("failing");
                 fixture.waitFor(1);
-                owner(fixture.a).wrapQueuedSettlements(settlement -> () -> {
+                wrapQueuedSettlements(fixture.a, settlement -> () -> {
                     settlement.run();
                     throw injected;
                 });
@@ -531,6 +602,19 @@ class CompletionStrandContractTest {
         fixture.echo("warm-up");
         fixture.waitFor(1);
         await(reply);
+    }
+
+    // The preceding callback holds the runner while the test instruments
+    // the queued notifications. Production tasks need no test wrapper.
+    private static void wrapQueuedSettlements(DealerSocket socket,
+            java.util.function.UnaryOperator<Runnable> wrap) throws ReflectiveOperationException {
+        var strand = strand(socket);
+        var field = strand.getClass().getDeclaredField("queue");
+        field.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var queue = (java.util.Queue<Runnable>) field.get(strand);
+        for (int i = queue.size(); i > 0; i--)
+            queue.add(wrap.apply(queue.remove()));
     }
 
     private static Object strand(DealerSocket socket) throws ReflectiveOperationException {

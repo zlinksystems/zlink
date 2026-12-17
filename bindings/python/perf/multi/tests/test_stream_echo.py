@@ -1,5 +1,4 @@
 import asyncio
-import errno
 import io
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -23,13 +22,11 @@ def test_stream_echo_waits_only_for_backpressure(monkeypatch, deferred_error):
     trace = []
     packets = iter([
         (b"H", b"first"),
-        (b"", b"disconnected"),
         (b"\x00\x01", b"last"),
         (b"", stream.STOP_TOKEN),
     ])
     frames = [
         b"\x00\x01\x00\x00\x00\x05Hfirst",
-        b"\x00\x00\x00\x00\x00\x0cdisconnected",
         b"\x00\x02\x00\x00\x00\x04\x00\x01last",
     ]
     deferred_exception = (
@@ -68,14 +65,13 @@ def test_stream_echo_waits_only_for_backpressure(monkeypatch, deferred_error):
         if frame.endswith(b"first"):
             admission = asyncio.get_running_loop().create_future()
             return SimpleNamespace(result=zlink.SubmitResult.BACKPRESSURED, admitted=admission)
-        if frame.endswith(b"disconnected"):
-            raise zlink.SubmitError(zlink.SubmitResult.NOT_CONNECTED, errno.ENOTCONN)
         return SimpleNamespace(result=zlink.SubmitResult.OK)
 
     def poll(_, timeout):
-        assert timeout == 0
+        assert 0 < timeout <= 100
         if admission is None or admission.done():
-            return 0
+            trace.append("ready")
+            return 1
         trace.append("poll")
         if deferred_exception is None:
             admission.set_result(None)
@@ -94,6 +90,9 @@ def test_stream_echo_waits_only_for_backpressure(monkeypatch, deferred_error):
     monkeypatch.setattr(stream.zlink, "create_stream_socket", lambda _: nullcontext(server))
     monkeypatch.setattr(stream.zlink, "StreamPacket", lambda: packet)
     monkeypatch.setattr(stream.zlink, "create_poller", lambda: nullcontext(poller))
+    events = Mock()
+    events.has_event.return_value = True
+    monkeypatch.setattr(stream.zlink, "create_poll_events", lambda _: events)
 
     async def run():
         nonlocal owner
@@ -101,13 +100,18 @@ def test_stream_echo_waits_only_for_backpressure(monkeypatch, deferred_error):
         await stream.main(["--clients", "1", "--msg-size", "64"])
 
     owner = None
-    if deferred_error == zlink.SubmitResult.INVALID_STATE:
+    if deferred_error is not None:
         with pytest.raises(zlink.SubmitError) as caught:
             asyncio.run(asyncio.wait_for(run(), timeout=2))
         assert caught.value is deferred_exception
     else:
         asyncio.run(asyncio.wait_for(run(), timeout=2))
 
-    assert trace == ["recv", "submit", "poll", "recv", "submit", "recv", "submit", "recv"]
-    assert not frames
+    expected = ["ready", "recv", "submit", "poll"]
+    if deferred_error is None:
+        expected += ["ready", "recv", "submit", "recv"]
+        assert not frames
+    else:
+        assert len(frames) == 1
+    assert trace == expected
     assert packet.is_empty

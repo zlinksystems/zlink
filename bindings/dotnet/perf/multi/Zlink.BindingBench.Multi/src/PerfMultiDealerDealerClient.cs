@@ -51,7 +51,6 @@ internal static class PerfMultiDealerDealerClient
             DisposeAllQuietly(monitors);
             monitors.Clear();
 
-            for (int i = 0; i < clients.Count; i++)
             RecalculateAutoHwm(ctx);
             if (clients.Count > 0)
                 PrintAutoHwmSnapshot(clients[0], "endpoint",
@@ -137,15 +136,15 @@ internal static class PerfMultiDealerDealerClient
         ref long seq)
     {
         const uint runId = 1;
-        int payloadSize = Math.Max(msgSize, PerfMetricHeaderSize);
-        var admissions = new (Task? Admission, ulong DueNs)[sockets.Count];
+        var payload = new byte[Math.Max(msgSize, PerfMetricHeaderSize)];
+        var admissions = new Task?[sockets.Count];
         int pending = 0;
         long accepted = 0;
         var rotation = new MultiSenderRotation(sockets.Count);
 
-        void RecordAccepted(ulong nowNs, ulong dueNs)
+        void RecordAccepted(ulong nowNs)
         {
-            schedule?.Accepted(nowNs, dueNs);
+            schedule?.Accepted(nowNs);
             if (nowNs < endNs)
                 accepted++;
         }
@@ -159,13 +158,15 @@ internal static class PerfMultiDealerDealerClient
             if (waitStart != 0)
                 schedule!.RecordPollWait(waitMs, waitStart);
 
+            if (pending == 0)
+                return;
             for (int i = 0; i < admissions.Length; i++)
             {
-                var (admission, dueNs) = admissions[i];
+                var admission = admissions[i];
                 if (admission is not { IsCompleted: true })
                     continue;
                 admission.GetAwaiter().GetResult();
-                RecordAccepted(EpochNs(), dueNs);
+                RecordAccepted(EpochNs());
                 admissions[i] = default;
                 pending--;
             }
@@ -180,27 +181,25 @@ internal static class PerfMultiDealerDealerClient
                  && !stopRequested();)
             {
                 int index = rotation.Index;
-                if (admissions[index].Admission != null)
+                if (admissions[index] != null)
                 {
                     rotation.Advance();
                     visited++;
                     continue;
                 }
 
-                using Message message = Message.Allocate(payloadSize);
-                StampMetricHeader(message.AsSpan(), runId,
+                StampMetricHeader(payload, runId,
                     schedule == null ? PerfPhase.Active
                         : MultiLatencySample(nowNs, schedule.EpochNs,
                             latencyDurationSeconds)
                             ? PerfPhase.Latency : PerfPhase.Warmup,
                     msgSize, unchecked((ulong)++seq), nowNs);
                 SendSubmission submission = PerfSocketIo.SendMeasurementAsync(
-                    (IDealerSocket)sockets[index], message, SendFlags.None);
-                ulong dueNs = schedule?.Submitted() ?? 0;
+                    (IDealerSocket)sockets[index], payload, SendFlags.None);
                 nowNs = EpochNs();
                 if (submission.Result == SubmitResult.Backpressured)
                 {
-                    admissions[index] = (submission.Admitted, dueNs);
+                    admissions[index] = submission.Admitted;
                     pending++;
                     rotation.Advance();
                     visited++;
@@ -208,23 +207,27 @@ internal static class PerfMultiDealerDealerClient
                 }
 
                 submitted = true;
-                RecordAccepted(nowNs, dueNs);
+                RecordAccepted(nowNs);
                 if (rotation.Accepted())
                     visited++;
             }
 
-            int waitMs = schedule?.PollWaitMilliseconds(nowNs, endNs, pending == sockets.Count)
+            int waitMs = schedule?.WaitMilliseconds(nowNs, endNs)
                 ?? (submitted ? 0 : MultiPacedSchedule.MillisecondsUntil(nowNs, endNs));
-            if (pending > 0)
-                ProgressAdmissions(waitMs);
-            else if (waitMs > 0)
-                schedule!.Sleep(waitMs);
+            ProgressAdmissions(waitMs);
 
             nowNs = EpochNs();
         }
 
+        ulong drainEndNs = EpochNs() + (ulong)ResolveMultiSendDrainTimeoutMs() * 1_000_000UL;
         while (pending > 0)
-            ProgressAdmissions(50, measureWait: false);
+        {
+            nowNs = EpochNs();
+            if (nowNs >= drainEndNs || stopRequested())
+                throw new TimeoutException("DEALER_DEALER admissions did not drain.");
+            ProgressAdmissions(MultiPacedSchedule.MillisecondsUntil(nowNs, drainEndNs),
+                measureWait: false);
+        }
         return accepted;
     }
 

@@ -97,7 +97,10 @@ run_external_stream_client() {
   local endpoint="$5"
   local client_out="$6"
   local client_err="$7"
-  local stream_client_io_threads="${CLIENT_IO_THREADS:-${PERF_MULTI_CLIENT_IO_THREADS:-${IO_THREADS:-${PERF_IO_THREADS:-${PERF_MULTI_DEFAULT_IO_THREADS:-${PERF_DEFAULT_IO_THREADS:-4}}}}}}"
+  local stream_client_io_threads="${PERF_MULTI_CLIENT_IO_THREADS:-${PERF_CLIENT_IO_THREADS:-}}"
+  if [[ -z "${stream_client_io_threads}" ]]; then
+    stream_client_io_threads="${PERF_MULTI_STREAM_CLIENT_IO_THREADS:-${PERF_STREAM_CLIENT_IO_THREADS:-${PERF_IO_THREADS:-${PERF_MULTI_DEFAULT_IO_THREADS:-${PERF_DEFAULT_IO_THREADS:-4}}}}}"
+  fi
   local stream_clients="${clients}"
   local non_tcp_max="${PERF_STREAM_NON_TCP_CLIENTS_MAX:-${PERF_MULTI_STREAM_NON_TCP_CLIENTS_MAX:-10000}}"
   if [[ "${transport}" != "tcp" && "${stream_clients}" =~ ^[0-9]+$ \
@@ -112,7 +115,7 @@ run_external_stream_client() {
     "${STREAM_CLIENT}" --transport "${transport}" --pattern STREAM \
     --sizes "${size}" --runs 1 --duration "${duration}" \
     --ccu "${stream_clients}" --io-threads "${stream_client_io_threads}" \
-    --completion-wait-ms "${PERF_MULTI_STREAM_COMPLETION_WAIT_MS:-${PERF_STREAM_COMPLETION_WAIT_MS:-${SERVER_SHUTDOWN_TIMEOUT_MS:-${PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS:-${PERF_SERVER_SHUTDOWN_TIMEOUT_MS:-5000}}}}}" \
+    --completion-wait-ms "${PERF_MULTI_STREAM_COMPLETION_WAIT_MS:-${PERF_STREAM_COMPLETION_WAIT_MS:-500}}" \
     --send-stop-token 0 --start-gate 1 --endpoint "${endpoint}" \
     > "${client_out}" 2> "${client_err}"
 }
@@ -671,6 +674,9 @@ prepare_core_runtime() {
   fi
   echo "Go package runtime: ${runtime}"
   echo "Go package runtime sha256: ${runtime_sha}"
+  # The cgo directive links against bindings/go/native/<platform>; a release runtime selected
+  # with --core-version lives elsewhere, so the linker gets the same directory (as the single runner does).
+  export LIBRARY_PATH="${native_dir}${LIBRARY_PATH:+:${LIBRARY_PATH}}"
   export LD_LIBRARY_PATH="${native_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 }
 
@@ -738,7 +744,7 @@ pattern_msg_sizes() {
     elif [[ -n "${PERF_MSG_SIZES:-}" ]]; then
       echo "${PERF_MSG_SIZES}"
     else
-      echo "64,256,1024,65536"
+      echo "64,256,1024,4096,16384,65536"
     fi
     return
   fi
@@ -1110,7 +1116,7 @@ forward_one_way_phases() {
     local pattern="$1" size="$2" deadline="$3"
     local receiver_file="${srv_out}" receiver_fd="${server_control_fd}"
     local sender_file="${client_out}" sender_fd="${client_control_fd}"
-    local line count done=0 catchup=0
+    local line count
     if [[ "${pattern}" == PUBSUB ]]; then
         receiver_file="${client_out}"
         receiver_fd="${client_control_fd}"
@@ -1124,19 +1130,8 @@ forward_one_way_phases() {
     [[ "${count}" =~ ^[1-9][0-9]*$ ]] || return 1
     printf 'PHASE_PACED,%s,%s\n' "${size}" "${count}" >&"${sender_fd}" || return 1
     if [[ "${pattern}" == PUBSUB ]]; then
-        while (( SECONDS < deadline && !done )); do
-            if (( !catchup )) && grep -Fxq "PHASE_CATCHUP,${size}" "${receiver_file}"; then
-                printf 'PHASE_CATCHUP,%s\n' "${size}" >&"${sender_fd}" || return 1
-                catchup=1
-            fi
-            if grep -Fxq "PHASE_DONE,${size},3" "${sender_file}"; then
-                printf 'PHASE_DONE,%s,3\n' "${size}" >&"${receiver_fd}" || return 1
-                done=1
-            else
-                sleep 0.01
-            fi
-        done
-        (( done )) || return 1
+        line="$(wait_for_file_prefix "${sender_file}" "PHASE_DONE,${size},3" "$((deadline - SECONDS))")" || return 1
+        printf '%s\n' "${line}" >&"${receiver_fd}" || return 1
     fi
     line="$(wait_for_file_prefix "${receiver_file}" "PHASE_COMPLETE,${size}," "$((deadline - SECONDS))")" || return 1
     count="${line##*,}"
@@ -1240,7 +1235,7 @@ resolve_client_timeout_seconds() {
   local paced=$((2 * 10#${LATENCY_DURATION}))
   if [[ "${pattern}" == "PUBSUB" ]]; then
     # PERF_MULTI_TEST_POLICY.md §5.1: allow both receive drains.
-    paced=$((paced + 120))
+    paced=$((10#${LATENCY_DURATION} + 1 + 120))
   fi
   if [[ "${pattern}" == "STREAM" ]]; then
     local stream_timeout=$((duration * 3 + paced + 20))
@@ -1750,9 +1745,9 @@ fi
       --suite multi --runs "${RUNS}"
   fi
   echo
-  if grep -Eq '^(BENCH_DIAG|PUBSUB_CATCHUP_PROGRESS|PUBSUB_CATCHUP_DIAG|PUBSUB_LATENCY_DIAG|REFERENCE),' "${RAW_RESULTS_FILE}"; then
+  if grep -Eq '^(BENCH_DIAG|PUBSUB_LATENCY_DIAG|REFERENCE),' "${RAW_RESULTS_FILE}"; then
     echo "## Diagnostics"
-    awk '/^(BENCH_DIAG|PUBSUB_CATCHUP_PROGRESS|PUBSUB_CATCHUP_DIAG|PUBSUB_LATENCY_DIAG|REFERENCE),/' "${RAW_RESULTS_FILE}"
+    awk '/^(BENCH_DIAG|PUBSUB_LATENCY_DIAG|REFERENCE),/' "${RAW_RESULTS_FILE}"
     echo
   fi
   echo "## Completion"

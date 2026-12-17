@@ -1,6 +1,7 @@
 import importlib
 import math
 import os
+import select
 import platform
 import socket
 import struct
@@ -476,6 +477,18 @@ def _require_zlink():
     if _zlink is None:
         _zlink = importlib.import_module("zlink")
     return _zlink
+
+
+def idle_wait_ms(timeout_ms):
+    """Match an empty socket poll without driving socket completions."""
+    if timeout_ms > 0:
+        if hasattr(select, "poll"):
+            select.poll().poll(timeout_ms)
+        else:
+            # Windows select requires a socket even for a timer-only wait.
+            import threading
+
+            threading.Event().wait(timeout_ms / 1000)
 
 
 def safe_poll(poller, events, timeout_ms):

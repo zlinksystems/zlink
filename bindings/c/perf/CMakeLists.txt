@@ -162,6 +162,15 @@ endif()
     add_current_bench_multi(perf_reqrep_reply_progress_test
                            tests/test_reqrep_reply_progress.cpp)
     if(ZLINK_C_REGISTER_CTEST)
+        if(UNIX)
+            find_package(Python3 REQUIRED COMPONENTS Interpreter)
+            add_test(NAME perf_c_pubsub_received_latency
+                COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/multi/tests/test_pubsub_received_latency.py"
+                    "$<TARGET_FILE:${ZLINK_C_CORE_TARGET}>" "$<TARGET_FILE:comp_src_pubsub_client>")
+            set_tests_properties(perf_c_pubsub_received_latency PROPERTIES
+                LABELS "perf-regression" TIMEOUT 25)
+        endif()
         add_current_bench_single(perf_single_batch_policy_test single/tests/test_perf_single_batch_policy.cpp)
         add_test(NAME perf_single_batch_policy_test COMMAND perf_single_batch_policy_test)
         set_tests_properties(perf_single_batch_policy_test PROPERTIES

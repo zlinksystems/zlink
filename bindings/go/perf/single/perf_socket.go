@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -33,14 +32,20 @@ func connectSockets(cfg benchmarkConfig, binder, connector singleSocket, binderR
 
 	perfcommon.Must(perfcommon.ConfigureTLSServer(binder, cfg.Transport))
 	perfcommon.Must(perfcommon.ConfigureTLSClient(connector, cfg.Transport))
+	endpoint := perfcommon.BindAndResolveEndpoint(binder, cfg.Transport, "perf-single")
 	boundMonitor := perfcommon.OpenMonitor(binder)
 	defer boundMonitor.Close()
 	connectedMonitor := perfcommon.OpenMonitor(connector)
 	defer connectedMonitor.Close()
 
-	endpoint := perfcommon.BindAndResolveEndpoint(binder, cfg.Transport, "perf-single")
 	perfcommon.Must(connector.Connect(endpoint))
-	perfcommon.Must(waitReady([2]*zlink.SocketMonitor{boundMonitor, connectedMonitor}, activity))
+	for index, monitor := range []*zlink.SocketMonitor{boundMonitor, connectedMonitor} {
+		var socket zlink.SocketTarget
+		if index < len(activity) {
+			socket = activity[index]
+		}
+		perfcommon.Must(perfcommon.WaitReady(monitor, socket, 1, time.Now().Add(perfcommon.SingleReadyTimeout())))
+	}
 
 	connectorRole := "sender"
 	if binderRole == "sender" {
@@ -69,56 +74,6 @@ func (cfg benchmarkConfig) checkHWM(snd, rcv uint64) error {
 		return fmt.Errorf("socket HWM readback: SNDHWM=%d RCVHWM=%d, want SNDHWM=%d RCVHWM=%d", snd, rcv, wantSnd, wantRcv)
 	}
 	return nil
-}
-
-func waitReady(monitors [2]*zlink.SocketMonitor, activity []zlink.SocketTarget) error {
-	poller, err := zlink.NewPoller()
-	if err != nil {
-		return err
-	}
-	defer poller.Close()
-	for i, monitor := range monitors {
-		perfcommon.Must(poller.AddMonitor(monitor, zlink.PollIn, uintptr(i)))
-	}
-	// Poll routed sockets alongside the monitors so Core processes the
-	// connection commands that publish CONNECTION_READY.
-	for _, socket := range activity {
-		perfcommon.Must(poller.AddSocket(socket, zlink.PollIn, uintptr(len(monitors))))
-	}
-
-	deadline := time.Now().Add(perfcommon.SingleReadyTimeout())
-	events := make([]zlink.PollEvent, len(monitors)+len(activity))
-	remaining := len(monitors)
-	for remaining > 0 {
-		timeout := time.Until(deadline)
-		if timeout <= 0 {
-			return fmt.Errorf("connection did not become ready")
-		}
-		count, err := poller.Wait(events, timeout)
-		if err != nil {
-			return err
-		}
-		for _, ev := range events[:count] {
-			if ev.Slot >= uintptr(len(monitors)) {
-				continue
-			}
-			monitor := monitors[ev.Slot]
-			event, err := monitor.Recv(zlink.RecvFlagsDontWait)
-			if err != nil && !isNoData(err) {
-				return err
-			}
-			if event != nil && event.IsConnectionReady() {
-				perfcommon.Must(poller.RemoveMonitor(monitor))
-				remaining--
-			}
-		}
-	}
-	return nil
-}
-
-func isNoData(err error) bool {
-	var recvErr *zlink.RecvError
-	return errors.As(err, &recvErr) && recvErr.Result == zlink.RecvNoData
 }
 
 func requireReceived(ok bool, err error) {

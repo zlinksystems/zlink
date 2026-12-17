@@ -43,54 +43,60 @@ fn main() {
 
     let active_duration = Duration::from_secs(settings.duration_seconds.max(1));
     let deadline = common::now_ns() + active_duration.as_nanos() as u64;
-    let drain_limit = if args.msg_size >= 65_536 {
-        (active_duration * 2).max(Duration::from_secs(10))
-    } else {
-        active_duration.max(Duration::from_secs(2))
+    let drain_limit = |active_duration: Duration| {
+        if args.msg_size >= 65_536 {
+            (active_duration * 2).max(Duration::from_secs(10))
+        } else {
+            active_duration.max(Duration::from_secs(2))
+        }
     };
     let mut received = Received::empty();
     let poller = Poller::new().expect("poller");
     poller.add_socket(&server, POLLIN, 0).expect("poller add");
     let mut events = [PollEvent::default()];
     let mut receive_phase =
-        |deadline, drain_end, sample_start, stats: &mut common::LatencyStats| {
+        |deadline, drain_end, sample_start: Option<u64>, stats: &mut common::LatencyStats| {
             let mut remaining_senders = settings.clients;
             let mut paced_received = 0;
             while remaining_senders > 0 {
-                assert!(common::now_ns() < drain_end, "receive drain timed out");
+                let before = common::now_ns();
+                assert!(before < drain_end, "receive drain timed out");
                 match server.recv(&mut received, RecvFlags::DONT_WAIT) {
                     Ok(true) => {
+                        assert!(received.routing_id().is_none(), "unexpected dealer source");
                         let observed = common::now_ns();
                         if common::is_stop_message(received.parts()) {
                             remaining_senders -= 1;
                             continue;
                         }
                         let data = common::message_payload(received.parts());
-                        paced_received += u64::from(common::record_measurement_receive(
-                            data,
-                            args.msg_size,
-                            observed,
-                            deadline,
-                            sample_start,
-                            1.0,
-                            stats,
-                        ));
+                        assert!(!data.is_empty(), "invalid measurement parts");
+                        paced_received += u64::from(
+                            common::record_measurement_receive(
+                                data,
+                                args.msg_size,
+                                observed,
+                                deadline,
+                                sample_start,
+                                common::ReceivePath::OneWay { before },
+                                stats,
+                            )
+                            .unwrap_or(false),
+                        );
+                        continue;
                     }
-                    Ok(false) => {
-                        poller.wait(&mut events, 10).expect("poller wait");
-                    }
-                    Err(err) if err.code() == RecvResult::NoData => {
-                        poller.wait(&mut events, 10).expect("poller wait");
-                    }
+                    Ok(false) => {}
+                    Err(err) if err.code() == RecvResult::NoData => {}
                     Err(err) => panic!("recv failed: {err}"),
                 }
+                poller.wait(&mut events, -1).expect("poller wait");
             }
             paced_received
         };
     let mut active = common::LatencyStats::new();
     receive_phase(
         deadline,
-        deadline + drain_limit.as_nanos() as u64,
+        deadline + drain_limit(active_duration).as_nanos() as u64,
         None,
         &mut active,
     );
@@ -104,12 +110,13 @@ fn main() {
     let mut latency = common::LatencyStats::new();
     let paced_received = receive_phase(
         paced_end,
-        paced_end + drain_limit.as_nanos() as u64,
+        paced_end
+            + drain_limit(Duration::from_secs(latency_seconds) + Duration::from_millis(500))
+                .as_nanos() as u64,
         Some(sample_start),
         &mut latency,
     );
     let mut final_stats = latency.finish();
-    println!("PHASE_COMPLETE,{},{}", args.msg_size, paced_received);
     final_stats.count = active_count;
     common::print_multi_auto_hwm_detail(
         &server,
@@ -125,4 +132,5 @@ fn main() {
         settings.duration_seconds,
         &final_stats,
     );
+    println!("PHASE_COMPLETE,{},{}", args.msg_size, paced_received);
 }

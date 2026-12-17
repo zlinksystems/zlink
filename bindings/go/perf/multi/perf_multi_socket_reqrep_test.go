@@ -56,6 +56,23 @@ func (s *barrierSubmission) Reply(context.Context) ([]*zlink.Message, error) {
 	return []*zlink.Message{body, tail}, nil
 }
 
+type barrierPoller struct {
+	release <-chan struct{}
+	wait    chan time.Duration
+}
+
+func (p barrierPoller) Wait(events []zlink.PollEvent, timeout time.Duration) (int, error) {
+	select {
+	case p.wait <- timeout:
+	default:
+	}
+	<-p.release
+	for index := range events {
+		events[index] = zlink.PollEvent{Slot: uintptr(index), Revents: zlink.PollCompletion}
+	}
+	return len(events), nil
+}
+
 func TestReqRepSocketsSubmitConcurrentlyAndExcludeLateReplies(t *testing.T) {
 	t.Setenv("PERF_PART_COUNT", "2")
 	const count = 8
@@ -63,17 +80,17 @@ func TestReqRepSocketsSubmitConcurrentlyAndExcludeLateReplies(t *testing.T) {
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	defer releaseOnce.Do(func() { close(release) })
-	clients := make([]multiReqRepClient, count)
-	payloads := make([][]byte, count)
+	clients := make([]requestSlot, count)
+	poller := barrierPoller{release, make(chan time.Duration, 1)}
 	for i := range clients {
 		clients[i].request = func() zlink.RequestOp { return &barrierRequest{arrived: arrived, release: release} }
-		payloads[i] = perfcommon.PreparePayload(64)
+		clients[i].payload = perfcommon.PreparePayload(64)
 	}
 	cfg := multiConfig{pattern: "DEALER_ROUTER_REQREP", transport: "tcp", clients: count, msgSize: 64, duration: 100 * time.Millisecond}
-	window := activeDeadline(cfg.duration)
+
 	done := make(chan perfcommon.Result, 1)
 	go func() {
-		_, _, result := runMultiReqRepWindow(cfg, clients, payloads, window, time.Second, nil)
+		_, _, result := runMultiReqRepWindow(cfg, clients, poller, time.Second, nil)
 		done <- result
 	}()
 	deadline := time.NewTimer(5 * time.Second)
@@ -87,9 +104,15 @@ func TestReqRepSocketsSubmitConcurrentlyAndExcludeLateReplies(t *testing.T) {
 	}
 	// All terminals are in flight. Return their replies after the measurement
 	// deadline; a completed request in the drain must not inflate throughput.
-	if wait := time.Until(window.StopAt); wait > 0 {
-		time.Sleep(wait)
+	select {
+	case wait := <-poller.wait:
+		if wait <= 0 {
+			t.Fatal("blocked submissions must not select poll(0)")
+		}
+	case <-deadline.C:
+		t.Fatal("missing completion wait")
 	}
+	time.Sleep(cfg.duration)
 	releaseOnce.Do(func() { close(release) })
 	select {
 	case result := <-done:

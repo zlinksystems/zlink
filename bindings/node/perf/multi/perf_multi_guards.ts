@@ -3,8 +3,8 @@
 'use strict';
 
 const fs = require('node:fs');
+const { resolveMultiStreamClientCount } = require('./perf_multi_common');
 const {
-  positiveIntegerEnv,
   defaultClientsForPattern
 } = require('./perf_multi_policy');
 
@@ -64,9 +64,9 @@ function resolveMemoryMaxClients() {
   if (!Number.isFinite(availableKb) || availableKb <= 0) {
     return null;
   }
-  const budgetPct = Number(process.env.PERF_MULTI_MEMORY_BUDGET_PCT || 70);
-  const baseMb = Number(process.env.PERF_MULTI_MEMORY_BASE_MB || 512);
-  const perClientKb = Number(process.env.PERF_MULTI_MEMORY_PER_CLIENT_KB || 1024);
+  const budgetPct = Number(process.env.PERF_MULTI_MEMORY_BUDGET_PCT || process.env.PERF_MEMORY_BUDGET_PCT || 70);
+  const baseMb = Number(process.env.PERF_MULTI_MEMORY_BASE_MB || process.env.PERF_MEMORY_BASE_MB || 512);
+  const perClientKb = Number(process.env.PERF_MULTI_MEMORY_PER_CLIENT_KB || process.env.PERF_MEMORY_PER_CLIENT_KB || 1024);
   if (!Number.isFinite(budgetPct) || budgetPct < 1 || budgetPct > 95) {
     return null;
   }
@@ -88,7 +88,7 @@ function resolvePatternClients(patternName, options, clientSource) {
   const requested = clientSource === 'policy'
     ? defaultClientsForPattern(patternName)
     : options.clients;
-  let effectiveClients = requested;
+  const effectiveClients = requested;
 
   if (!Number.isFinite(requested) || requested <= 0) {
     throw new Error(`invalid multi clients for ${patternName}: ${requested}`);
@@ -97,12 +97,10 @@ function resolvePatternClients(patternName, options, clientSource) {
   if (process.env.PERF_SKIP_MEMORY_CHECK !== '1') {
     const maxClients = resolveMemoryMaxClients();
     if (Number.isFinite(maxClients) && maxClients > 0) {
-      if (clientSource === 'policy') {
-        effectiveClients = Math.min(requested, maxClients);
-      } else if (requested > maxClients) {
+      if (requested > maxClients) {
         return {
           clients: requested,
-          skipReason: `memory_guard_clients=${requested},max_clients=${maxClients},mem_available_kb=${memoryAvailableKb()},budget_pct=${process.env.PERF_MULTI_MEMORY_BUDGET_PCT || 70},base_mb=${process.env.PERF_MULTI_MEMORY_BASE_MB || 512},per_client_kb=${process.env.PERF_MULTI_MEMORY_PER_CLIENT_KB || 1024}`
+          skipReason: `memory_guard_clients=${requested},max_clients=${maxClients},mem_available_kb=${memoryAvailableKb()},budget_pct=${process.env.PERF_MULTI_MEMORY_BUDGET_PCT || process.env.PERF_MEMORY_BUDGET_PCT || 70},base_mb=${process.env.PERF_MULTI_MEMORY_BASE_MB || process.env.PERF_MEMORY_BASE_MB || 512},per_client_kb=${process.env.PERF_MULTI_MEMORY_PER_CLIENT_KB || process.env.PERF_MEMORY_PER_CLIENT_KB || 1024}`
         };
       }
     }
@@ -125,12 +123,9 @@ function resolvePatternClients(patternName, options, clientSource) {
   };
 }
 
-function resolveTransportClients(patternName, transport, clients) {
-  if (patternName !== 'STREAM' || transport === 'tcp') {
-    return clients;
-  }
-  const nonTcpMax = positiveIntegerEnv('PERF_STREAM_NON_TCP_CLIENTS_MAX', 'PERF_MULTI_STREAM_NON_TCP_CLIENTS_MAX') ?? 10000;
-  return Math.min(clients, nonTcpMax);
+function resolveTransportClients(patternName, transport, clients, source) {
+  return patternName === 'STREAM' && source === 'policy'
+    ? resolveMultiStreamClientCount(clients, transport) : clients;
 }
 
 module.exports = {

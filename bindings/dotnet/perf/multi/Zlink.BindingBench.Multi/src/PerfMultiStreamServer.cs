@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,7 +21,7 @@ internal static class PerfMultiStreamServer
                 "transport_not_supported");
         }
 
-        int drainTimeoutMs = ResolveDrainTimeoutMs();
+        int drainTimeoutMs = ResolveReplierDrainTimeoutMs();
         int readyTimeoutMs = ResolveMultiConnectReadyTimeoutMs(options);
         int clientCount = ResolveMultiClients(options);
         ulong monitorHwmBytes = ResolveMultiMonitorHwmBytes();
@@ -109,15 +108,6 @@ internal static class PerfMultiStreamServer
         }
 
         return 0;
-    }
-
-    private static int ResolveDrainTimeoutMs()
-    {
-        using var reader = new StreamReader(typeof(PerfMultiStreamServer).Assembly
-            .GetManifestResourceStream("stream_drain_timeout_ms.txt")!);
-        int limit = int.Parse(reader.ReadToEnd(), CultureInfo.InvariantCulture);
-        return Math.Min(limit, PerfEnv.ReadNonNegative(
-            "PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS", limit));
     }
 
     private static void StartControlWatcher(ControlState control, int size)
@@ -228,32 +218,26 @@ internal static class PerfMultiStreamServer
                 if (!packets.TryPeek(out var packet))
                     continue;
 
-                try
+                SendSubmission submission = server.Send(packet.Route)
+                    .Message(packet.Payload).Async(cancellationToken);
+                if (submission.Result == SubmitResult.Backpressured)
                 {
-                    SendSubmission submission = server.Send(packet.Route)
-                        .Message(packet.Payload).Async(cancellationToken);
-                    if (submission.Result == SubmitResult.Backpressured)
+                    // The binding drains WRITABLE and retries the retained send.
+                    while (!submission.Admitted.IsCompleted && CanReceive())
                     {
-                        // The binding drains WRITABLE and retries the retained send.
-                        while (!submission.Admitted.IsCompleted && CanReceive())
-                        {
-                            inputReady = await Task.Run(waitForInput)
-                                .ConfigureAwait(false);
-                            DrainInput();
-                        }
-                        if (!submission.Admitted.IsCompleted)
-                        {
-                            poller.Modify(server, PollEventFlags.PollCompletion);
-                            while (!submission.Admitted.IsCompleted)
-                                await Task.Run(waitForInput).ConfigureAwait(false);
-                            poller.Modify(server, inputEvents);
-                        }
+                        inputReady = await Task.Run(waitForInput)
+                            .ConfigureAwait(false);
+                        DrainInput();
                     }
-                    await submission.Admitted.ConfigureAwait(false);
+                    if (!submission.Admitted.IsCompleted)
+                    {
+                        poller.Modify(server, PollEventFlags.PollCompletion);
+                        while (!submission.Admitted.IsCompleted)
+                            await Task.Run(waitForInput).ConfigureAwait(false);
+                        poller.Modify(server, inputEvents);
+                    }
                 }
-                catch (ZlinkSubmitException ex) when (IsStaleRoute(ex))
-                {
-                }
+                await submission.Admitted.ConfigureAwait(false);
 
                 packets.Dequeue().Payload.Dispose();
             }
@@ -303,12 +287,6 @@ internal static class PerfMultiStreamServer
                 + $"errno={zlinkError.NativeErrno}: {error}");
         else
             Console.Error.WriteLine($"{Pattern} {operation} failed: {error}");
-    }
-
-    private static bool IsStaleRoute(ZlinkSubmitException error)
-    {
-        return error.Result == ZlinkSubmitException.ErrorCode.NotConnected
-            || error.Result == ZlinkSubmitException.ErrorCode.NotFound;
     }
 
     private sealed class ControlState

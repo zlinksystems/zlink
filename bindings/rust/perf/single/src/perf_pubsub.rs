@@ -3,6 +3,8 @@
 use zlink_perf_single as common;
 use zlink_perf_single::perf_terminal;
 
+const TOPIC: &str = "bench";
+
 fn main() {
     let config = common::PerfConfig::from_env_and_args(common::BatchKind::OneWay);
     let pattern = "PUBSUB";
@@ -20,18 +22,22 @@ fn main() {
         return;
     }
 
-    let mut received = zlink::TopicMessage::empty();
     let mut batch_receiver = common::BatchReceiver::new(&receiver, true);
     let stats = common::run_one_way(
         &config,
         |message| {
-            perf_terminal!(sender.publish("P"), message, submit, config.part_count)
+            perf_terminal!(sender.publish(TOPIC), message, submit, config.part_count)
                 .expect("submit measurement")
         },
         |first, metrics| {
+            let mut received = zlink::TopicMessage::empty();
             batch_receiver.receive(first, metrics.active_deadline(), |flags| {
                 receiver.subscribe(&mut received, flags)
             });
+            assert!(
+                received.routing_id().is_none() && received.topic() == TOPIC,
+                "invalid PUBSUB metadata"
+            );
             metrics.record(received.parts());
         },
     );
