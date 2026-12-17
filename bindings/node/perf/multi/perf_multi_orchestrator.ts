@@ -11,7 +11,7 @@ const path = require('node:path');
 const {
   benchmarkEndpoint,
   resolveMultiMonitorHwm,
-  resolveMultiStreamClientCount
+  resolveMultiIoThreads
 } = require('./perf_multi_common');
 const { monotonicMs } = require('../common/perf_metrics');
 const {
@@ -149,18 +149,16 @@ function isControlLine(line) {
 const PHASE_SOURCE = {
   PHASE_DRAINED: { PUBSUB: 'client', DEALER_DEALER: 'server' },
   PHASE_COMPLETE: { PUBSUB: 'client', DEALER_DEALER: 'server' },
-  PHASE_DONE: { PUBSUB: 'server' },
-  PHASE_CATCHUP: { PUBSUB: 'client' }
+  PHASE_DONE: { PUBSUB: 'server' }
 };
 
 function forwardMultiPhase(line, source, args, server, client) {
-  const match = /^(PHASE_DRAINED|PHASE_COMPLETE|PHASE_DONE|PHASE_CATCHUP),([0-9]+)(?:,([0-9]+))?$/.exec(line);
+  const match = /^(PHASE_DRAINED|PHASE_COMPLETE|PHASE_DONE),([0-9]+)(?:,([0-9]+))?$/.exec(line);
   if (!match || Number(match[2]) !== args.msgSize) return false;
   const [, token, , count] = match;
   if (PHASE_SOURCE[token][args.pattern] !== source) return false;
   if ((token === 'PHASE_DRAINED' || token === 'PHASE_COMPLETE') && count === undefined) return false;
   if (token === 'PHASE_DRAINED' && Number(count) === 0) return false;
-  if (token === 'PHASE_CATCHUP' && count !== undefined) return false;
   if (token === 'PHASE_DONE' && count !== String(PHASE_ACTIVE) && count !== String(PHASE_LATENCY)) {
     return false;
   }
@@ -592,7 +590,8 @@ function resolveSharedStreamClientBinary() {
   }
   let cursor = __dirname;
   for (let i = 0; i < 8; i += 1) {
-    const candidate = path.join(cursor, 'bindings', 'c', 'build', 'perf', 'perf_stream_client');
+    const binary = process.platform === 'win32' ? 'perf_stream_client.exe' : 'perf_stream_client';
+    const candidate = path.join(cursor, 'bindings', 'c', 'build', 'perf', binary);
     if (require('node:fs').existsSync(candidate)) {
       return candidate;
     }
@@ -609,19 +608,16 @@ function buildClientSpawn(clientPath, clientArgs, args) {
   if (args.pattern !== 'STREAM') {
     return buildPinnedSpawn(process.execPath, [clientPath, ...clientArgs], args);
   }
-  const streamClients = resolveMultiStreamClientCount(args.clients, args.transport);
-  const streamCompletionWaitMs = process.env.PERF_MULTI_STREAM_COMPLETION_WAIT_MS
-    || process.env.PERF_STREAM_COMPLETION_WAIT_MS
-    || (Number.isFinite(args.serverShutdownTimeoutMs)
-      ? String(Math.max(0, Math.trunc(args.serverShutdownTimeoutMs)))
-      : process.env.PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS
-        || process.env.PERF_SERVER_SHUTDOWN_TIMEOUT_MS
-        || '5000');
+  const env = childEnv(args, 'client');
+  const streamCompletionWaitMs = env.PERF_MULTI_STREAM_COMPLETION_WAIT_MS
+    || env.PERF_STREAM_COMPLETION_WAIT_MS || '500';
   const streamClientArgs = [
     '--endpoint', clientArgs[1],
     '--transport', args.transport,
     '--pattern', 'STREAM',
-    '--ccu', String(streamClients),
+    '--ccu', String(args.clients),
+    '--io-threads', String(resolveMultiIoThreads('client', args.pattern, env)),
+    '--print-perf-result', '1',
     '--sizes', String(args.msgSize),
     '--runs', '1',
     '--duration', String(args.duration),
@@ -629,12 +625,6 @@ function buildClientSpawn(clientPath, clientArgs, args) {
     '--send-stop-token', '0',
     '--start-gate', '1'
   ];
-  const ioThreads = Number.isFinite(args.clientIoThreads)
-    ? args.clientIoThreads
-    : args.ioThreads;
-  if (Number.isFinite(ioThreads) && ioThreads > 0) {
-    streamClientArgs.push('--io-threads', String(ioThreads));
-  }
   return buildPinnedSpawn(resolveSharedStreamClientBinary(), streamClientArgs, args);
 }
 

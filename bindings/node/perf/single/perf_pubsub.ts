@@ -19,7 +19,11 @@ export function runPubSubBenchmark(msgSize: number, options: SingleOptions) {
     try {
       return await runOneWay(msgSize, options, sender, receiver, message,
         payload => appendMeasurement(sender.publish(TOPIC), payload).submit(),
-        flags => receiver.subscribe(message, flags), true);
+        flags => {
+          if (!receiver.subscribe(message, flags)) return false;
+          if (message.topic !== TOPIC) throw new Error('unexpected subscription topic');
+          return true;
+        }, true);
     } finally {
       message.close();
     }

@@ -259,7 +259,7 @@ Options:
   --msg-sizes LIST       Comma-separated message sizes
                          (default: 64,256,1024,4096,16384,65536).
   --part-count N         Application frame count per measured message (1 or 2; default: 2).
-                         STREAM uses 64,256,1024,65536 by default;
+                         STREAM uses the same sizes by default;
                          override it with PERF_MULTI_STREAM_MSG_SIZES.
   --transports LIST      Comma-separated transports.
   --duration N           Optional override for multi duration seconds (default 5).
@@ -501,7 +501,7 @@ CONNECT_CONCURRENCY="${PERF_MULTI_CONNECT_CONCURRENCY:-${PERF_CONNECT_CONCURRENC
 SERVICE_CLIENTS="${PERF_MULTI_SERVICE_CLIENTS:-${PERF_SERVICE_CLIENTS:-}}"
 LATENCY_SAMPLE_CAP="${PERF_MULTI_LATENCY_SAMPLE_CAP:-}"
 TIMEOUT_SECONDS="${PERF_MULTI_TIMEOUT_SECONDS:-${PERF_TIMEOUT_SECONDS:-}}"
-STREAM_MSG_SIZES="${PERF_MULTI_STREAM_MSG_SIZES:-${PERF_STREAM_MSG_SIZES:-64,256,1024,65536}}"
+STREAM_MSG_SIZES="${PERF_MULTI_STREAM_MSG_SIZES:-${PERF_STREAM_MSG_SIZES:-64,256,1024,4096,16384,65536}}"
 PUBSUB_XPUB_NODROP="${PERF_MULTI_PUBSUB_XPUB_NODROP:-${PERF_PUBSUB_XPUB_NODROP:-}}"
 RUN_COOLDOWN_MS="${PERF_MULTI_RUN_COOLDOWN_MS:-${PERF_RUN_COOLDOWN_MS:-3000}}"
 TRANSPORT_TRANSITION_MS="${PERF_MULTI_TRANSPORT_TRANSITION_MS:-${PERF_TRANSPORT_TRANSITION_MS:-3000}}"
@@ -1103,28 +1103,6 @@ elif command -v python >/dev/null 2>&1; then
 else
   echo "Python not found. Install Python 3 or ensure it is on PATH." >&2
   exit 1
-fi
-
-if [[ -z "${CLIENTS}" ]]; then
-  memory_max_clients="$(resolve_memory_max_clients)"
-  if is_uint "${memory_max_clients}"; then
-    default_clients_before="${EFFECTIVE_DEFAULT_CLIENTS}"
-    default_stream_clients_before="${EFFECTIVE_DEFAULT_STREAM_CLIENTS}"
-    if is_uint "${EFFECTIVE_DEFAULT_CLIENTS}" && (( EFFECTIVE_DEFAULT_CLIENTS > memory_max_clients )); then
-      EFFECTIVE_DEFAULT_CLIENTS="${memory_max_clients}"
-    fi
-    if is_uint "${EFFECTIVE_DEFAULT_STREAM_CLIENTS}" && (( EFFECTIVE_DEFAULT_STREAM_CLIENTS > memory_max_clients )); then
-      EFFECTIVE_DEFAULT_STREAM_CLIENTS="${memory_max_clients}"
-    fi
-    if [[ "${EFFECTIVE_DEFAULT_CLIENTS}" != "${default_clients_before}" || "${EFFECTIVE_DEFAULT_STREAM_CLIENTS}" != "${default_stream_clients_before}" ]]; then
-      mem_kb_now="$(memory_available_kb)"
-      mem_mb_now=""
-      if is_uint "${mem_kb_now}"; then
-        mem_mb_now="$(( mem_kb_now / 1024 ))"
-      fi
-      echo "Info: memory guard capped default clients (general ${default_clients_before}->${EFFECTIVE_DEFAULT_CLIENTS}, stream ${default_stream_clients_before}->${EFFECTIVE_DEFAULT_STREAM_CLIENTS}, mem_available_mb=${mem_mb_now:-unknown})."
-    fi
-  fi
 fi
 
 PATTERNS=("${PATTERN_LIST[@]}")

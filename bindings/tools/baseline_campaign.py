@@ -26,7 +26,7 @@ DEFAULT_TRANSPORTS = ['tcp', 'ws', 'wss', 'tls', 'inproc', 'ipc']
 MULTI_PATTERNS = ['DEALER_DEALER', 'DEALER_ROUTER_SENDSEND', 'ROUTER_ROUTER_SENDSEND',
                   'DEALER_ROUTER_REQREP', 'ROUTER_ROUTER_REQREP', 'PUBSUB', 'STREAM']
 MULTI_SIZES = [64, 256, 1024, 4096, 16384, 65536]
-MULTI_STREAM_SIZES = [64, 256, 1024, 65536]
+MULTI_STREAM_SIZES = list(MULTI_SIZES)
 MULTI_TRANSPORTS = ['tcp', 'tls', 'ws', 'wss']
 DEFAULT_LANGS = ['cpp', 'java', 'node', 'dotnet', 'python', 'go', 'rust']
 # Shared Multi STREAM client (doc/perf/PERF_POLICY.md §3). base_cmd hands these runners the client in the
@@ -251,7 +251,7 @@ def case_timeout_seconds(args, pattern, transport, size, env):
         return 300
     duration = max(1, args.duration)
     latency = max(1, env_int(env, 'PERF_MULTI_LATENCY_DURATION_SECONDS', duration))
-    paced = 2 * latency
+    paced = latency + 0.5
     # C/C++ budget for one size, including both 60s drains.
     secure_large = transport in ('tls', 'wss') and size >= 131072
     native = (max(240, 12 * duration + 60) if secure_large else max(45, 3 * duration + 20))
@@ -262,11 +262,11 @@ def case_timeout_seconds(args, pattern, transport, size, env):
     connect_ms = env_int(env, 'PERF_MULTI_CONNECT_READY_TIMEOUT_MS',
                          env_int(env, 'PERF_CONNECT_READY_TIMEOUT_MS', 10000))
     java = duration + paced + 120 + (connect_ms + 999) // 1000
-    # .NET can spend six phase waits, one catch-up wait, and one result wait in sequence.
+    # .NET can spend six phase waits and one result wait in sequence.
     multi_override = env_int(env, 'PERF_MULTI_TIMEOUT_SECONDS', 0)
     dotnet_result = (multi_override or 60) + paced
     dotnet_phase = dotnet_result if multi_override else duration + paced + 75
-    dotnet = 6 * dotnet_phase + latency + dotnet_result
+    dotnet = 6 * dotnet_phase + dotnet_result
     ready_ms = max(env_int(env, 'PERF_MULTI_SERVER_READY_TIMEOUT_MS', 10000),
                    env_int(env, 'PERF_SERVER_READY_TIMEOUT_MS', 10000))
     shutdown_ms = max(env_int(env, 'PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS', 5000),
@@ -321,7 +321,7 @@ def parse(log, rc=0):
         if line.startswith('RESULT,'):
             cols = line.split(',')
             if len(cols) == 7:
-                if cols[2] in ('PUBSUB', 'MULTI_PUBSUB') and cols[5] == 'latency':
+                if cols[5] == 'latency':
                     invalid_latency = cols[6] if cols[6].startswith('invalid:') else None
                 try:
                     values[cols[5]] = float(cols[6])

@@ -32,7 +32,7 @@ const { resolveMultiMonitorHwm } = require('./perf_multi_common');
 const {
   MULTI_PATTERN_RUNNERS,
   POLICY_TRANSPORTS,
-  patternMsgSizes,
+  policyMsgSizes,
   defaultClientsForPattern
 } = require('./perf_multi_policy');
 const {
@@ -303,7 +303,7 @@ async function main() {
     }
 
     emit(`  > Benchmarking current for ${patternName}...`);
-    const msgSizes = patternMsgSizes(patternName, options.msgSizes);
+    const msgSizes = policyMsgSizes(options.msgSizes);
     const showRunLabels = options.runs > 1;
 
     for (let transportIdx = 0; transportIdx < transports.length; transportIdx += 1) {
@@ -347,7 +347,7 @@ async function main() {
             pattern: patternName,
             transport,
             msgSize,
-            clients: resolveTransportClients(patternName, transport, clients)
+            clients: resolveTransportClients(patternName, transport, clients, clientSource)
           };
           try {
             const { lines, metrics: activeMetrics } =

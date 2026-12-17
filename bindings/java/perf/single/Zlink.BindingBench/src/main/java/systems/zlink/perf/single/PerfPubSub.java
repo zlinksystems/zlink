@@ -34,7 +34,15 @@ final class PerfPubSub {
                         publish.message(tail).submit();
                     }
                 }
-            }, flags -> subscriber.subscribe(received, flags), received::parts, received::close);
+            }, flags -> {
+                if (!subscriber.subscribe(received, flags)) {
+                    return false;
+                }
+                if (received.getRoutingId().isPresent() || !TOPIC.equals(received.topic())) {
+                    throw new IllegalStateException("invalid single PUBSUB metadata");
+                }
+                return true;
+            }, received::parts, received::close);
         }
     }
 

@@ -4,6 +4,7 @@
 
 const zlink = require('@zlink-systems/zlink');
 const readline = require('node:readline');
+const { EINTR, EAGAIN, EWOULDBLOCK, ETIMEDOUT } = require('node:os').constants.errno;
 const { MonitorEventType, RecvFlags, RecvResult } = zlink;
 const {
   applyAutoHwmProfile,
@@ -14,7 +15,7 @@ const {
 const POLLIN = 1;
 const POLLCOMPLETION = zlink.PollEventFlag.PollCompletion;
 const { emitMultiSocketHwmDetail } = require('./perf_multi_auto_hwm');
-const { resolveMultiMonitorHwm } = require('./perf_multi_common');
+const { resolveMultiMonitorHwm, resolveMultiIoThreads } = require('./perf_multi_common');
 // Buffer inputs are copied into a zlink_msg_t during the public native call.
 // A zero-length tail therefore has no mutable payload ownership to transfer
 // and can be shared by every prebuilt measurement record in this process.
@@ -157,34 +158,6 @@ function applySocketPolicy(
   }
 }
 
-function resolveMultiIoThreads(role, pattern) {
-  const normalizedRole = String(role || '').trim().toLowerCase();
-  const roleKey = normalizedRole === 'server' ? 'SERVER' : 'CLIENT';
-  const isStream = pattern === 'STREAM';
-  const envNames = isStream
-    ? [`PERF_MULTI_STREAM_${roleKey}_IO_THREADS`, `PERF_MULTI_${roleKey}_IO_THREADS`]
-    : [`PERF_MULTI_${roleKey}_IO_THREADS`];
-
-  for (const name of envNames) {
-    const value = integerEnv(name, NaN);
-    if (Number.isFinite(value) && value >= 0) {
-      return value;
-    }
-  }
-
-  const shared = integerEnv('PERF_IO_THREADS', NaN);
-  if (Number.isFinite(shared) && shared >= 0) {
-    return shared;
-  }
-
-  const fallback = integerEnv('PERF_MULTI_DEFAULT_IO_THREADS', integerEnv('PERF_DEFAULT_IO_THREADS', NaN));
-  if (Number.isFinite(fallback) && fallback >= 0) {
-    return fallback;
-  }
-
-  return 4;
-}
-
 function applyContextPolicy(ctx, role, pattern) {
   ctx.options.ioThreads = resolveMultiIoThreads(role, pattern);
   const maxSockets = integerEnv('PERF_MAX_SOCKETS', NaN);
@@ -226,47 +199,42 @@ async function waitForConnectionReadyCount(
   connectFn = null,
   timeoutMs = integerEnvPair('PERF_MULTI_CONNECT_READY_TIMEOUT_MS', 'PERF_CONNECT_READY_TIMEOUT_MS', 10000)
 ) {
-  const monitor = socket.monitorOpen(
-    [MonitorEventType.ConnectionReady],
-    BigInt(resolveMultiMonitorHwm())
-  );
+  return waitForReady([socket], expectedCount, connectFn, timeoutMs);
+}
+
+async function connectClients(sockets, endpoint) {
+  const timeoutMs = integerEnvPair('PERF_MULTI_CONNECT_READY_TIMEOUT_MS', 'PERF_CONNECT_READY_TIMEOUT_MS', 10000);
+  return waitForReady(sockets, 1, socket => socket.connect(endpoint), timeoutMs);
+}
+
+async function waitForReady(sockets, expectedCount, connect, timeoutMs) {
+  const monitors = [];
   try {
-    if (typeof connectFn === 'function') {
-      await connectFn();
+    for (const socket of sockets) {
+      monitors.push(socket.monitorOpen(
+        [MonitorEventType.ConnectionReady], BigInt(resolveMultiMonitorHwm())
+      ));
+      connect?.(socket);
     }
-    const targetCount = Math.max(1, Math.trunc(expectedCount || 1));
-    let readyCount = 0;
     const deadline = monotonicMs() + timeoutMs;
-    while (monotonicMs() < deadline) {
-      let drained = false;
-      try {
-        while (true) {
-          const event = monitor.recv(RecvFlags.DontWait);
-          if (!event) {
-            break;
-          }
-          drained = true;
-          if (event.event === MonitorEventType.ConnectionReady) {
-            readyCount = Number(event.value);
-            if (readyCount >= targetCount) {
-              return;
-            }
-          }
+    for (const monitor of monitors) {
+      let readyCount = 0;
+      while (readyCount < expectedCount) {
+        if (monotonicMs() >= deadline) {
+          throw new Error(`connection ready timeout after ${timeoutMs}ms (${readyCount}/${expectedCount})`);
         }
-      } catch (error) {
-        if (!(error instanceof zlink.RecvError && error.result === RecvResult.NoData)) {
-          throw error;
+        let event;
+        try {
+          event = monitor.recv(RecvFlags.DontWait);
+        } catch (error) {
+          if (!(error instanceof zlink.RecvError && error.result === RecvResult.NoData)) throw error;
         }
-      }
-      if (!drained) {
-        await sleepMs(1);
+        if (!event) await sleepMs(1);
+        else if (event.event === MonitorEventType.ConnectionReady) readyCount = Number(event.value);
       }
     }
-    throw new Error(
-      `connection ready timeout after ${timeoutMs}ms (${readyCount}/${targetCount})`
-    );
   } finally {
-    monitor.close();
+    for (const monitor of monitors) monitor.close();
   }
 }
 
@@ -285,14 +253,19 @@ function sendRouted(socket, ...args) {
   return op.submit();
 }
 
-// PERF_MULTI_TEST_POLICY § 1.3.1: emit the wire-level stop token once at
-// phase end. Callers pass a closure that performs the actual send (e.g.
-// router.send(routingId, ...)); a failed sentinel is a benchmark failure.
-async function sendStopTokenOnce(_socket, sendFn) {
-  const stopBytes = require('../perf_stop_token').STOP_TOKEN_BYTES;
-  if (!(await sendFn(stopBytes))) {
-    throw new Error('stop token send failed');
+// perf_common.hpp:66-96 bounds the blocking phase marker on each socket.
+function sendStopTokenOnce(socket, submit) {
+  socket.options.sendTimeout = 2000;
+  for (let attempt = 0; attempt < 5; ++attempt) {
+    try {
+      if (submit()) return;
+    } catch (error) {
+      if (!(error instanceof zlink.SubmitError)
+          || (error.result !== zlink.SubmitResult.Backpressured
+            && ![EINTR, EAGAIN, EWOULDBLOCK, ETIMEDOUT].includes(error.nativeErrno))) throw error;
+    }
   }
+  throw new Error('stop token send timed out');
 }
 
 function trySocketPublish(socket, topic, payload) {
@@ -356,6 +329,7 @@ module.exports = {
   appendMeasurement,
   measurementParts,
   measurementPayload,
+  connectClients,
   waitForRunnerStart,
   waitForConnectionReadyCount,
   waitForConnectionReady

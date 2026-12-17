@@ -15,11 +15,22 @@ internal static class PerfPubSub
 
         int settleMs = PerfEnv.ReadNonNegative("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", 1000);
         if (settleMs > 0)
-            Thread.Sleep(settleMs);
+        {
+            using var timer = Zlink.CreateTimer();
+            timer.Start(TimeSpan.FromMilliseconds(settleMs), 1);
+            _ = timer.Recv();
+        }
 
         using var received = new TopicMessage();
         return new SingleBatch(options).RunOneWay(sender, receiver,
             payload => PerfSocketIo.PublishMeasurement(sender, Topic, payload),
-            flags => receiver.Subscribe(received, flags) ? received.Parts : null);
+            flags =>
+            {
+                if (!receiver.Subscribe(received, flags))
+                    return null;
+                if (received.RoutingId != null || received.Topic != Topic)
+                    throw new InvalidOperationException("Invalid PUBSUB receive metadata.");
+                return received.Parts;
+            });
     }
 }

@@ -12,7 +12,7 @@ bool run (const std::string &transport, size_t size, const std::string &lib)
     configure_context (context);
     zlink::dealer_socket_t requester (context);
     zlink::router_socket_t replier (context);
-    configure_router (replier, "SERVER");
+    configure_route (requester, replier);
     setup_connected_pair (replier, requester, transport, pattern, true);
 
     measurement.report_socket ("sender", requester);

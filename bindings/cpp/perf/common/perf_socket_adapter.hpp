@@ -66,8 +66,8 @@ class application_ready_queue_t
     class schedule_awaiter_t
     {
       public:
-        explicit schedule_awaiter_t (application_ready_queue_t &queue_) noexcept :
-            _queue (queue_)
+        explicit schedule_awaiter_t (application_ready_queue_t &queue_, bool keep_turn_) noexcept :
+            _queue (queue_), _keep_turn (keep_turn_)
         {
         }
 
@@ -81,16 +81,21 @@ class application_ready_queue_t
                           }) {
                 continuation_.promise ().zlink_bind_continuation_scheduler (_queue);
             }
-            _queue.enqueue (continuation_);
+            if (_keep_turn)
+                _queue._ready.push_front (continuation_);
+            else
+                _queue.enqueue (continuation_);
         }
 
         void await_resume () const noexcept {}
 
       private:
         application_ready_queue_t &_queue;
+        bool _keep_turn;
     };
 
-    schedule_awaiter_t schedule () noexcept { return schedule_awaiter_t (*this); }
+    schedule_awaiter_t schedule () noexcept { return schedule_awaiter_t (*this, false); }
+    schedule_awaiter_t keep_turn () noexcept { return schedule_awaiter_t (*this, true); }
 
     size_t local_size () const noexcept { return _ready.size (); }
 
@@ -243,11 +248,11 @@ class application_poller_coordinator_t
 
     template <typename TTask, typename TDispatch>
     bool run_until_senders_drained (const std::chrono::steady_clock::time_point &active_deadline_,
-                                    const std::chrono::steady_clock::time_point &drain_deadline_,
+                                    std::chrono::steady_clock::duration drain_timeout_,
                                     const std::vector<TTask> &senders_,
                                     TDispatch &&dispatch_,
                                     perf_multi_measurement::schedule_t *pace_ = NULL,
-                                    bool receives_replies_ = false)
+                                    const std::function<bool ()> &drained_ = {})
     {
         const auto all_senders_done = [&senders_] {
             return std::all_of (
@@ -262,6 +267,7 @@ class application_poller_coordinator_t
               .count ();
         };
 
+        auto drain_deadline = clock_t::time_point::max ();
         for (;;) {
             const auto now = clock_t::now ();
             const bool sending = now < active_deadline_;
@@ -272,24 +278,23 @@ class application_poller_coordinator_t
                 submit_due (*pace_);
 
             const auto current = clock_t::now ();
-            if (current >= active_deadline_ && all_senders_done ())
-                return true;
-            if (current >= drain_deadline_)
+            if (current >= active_deadline_) {
+                if (drain_deadline == clock_t::time_point::max ())
+                    drain_deadline = current + drain_timeout_;
+                if (all_senders_done () && (!drained_ || drained_ ()))
+                    return true;
+            }
+            if (current >= drain_deadline)
                 return false;
 
             if (sending && current >= active_deadline_ && _ready.local_size () != 0)
                 continue;
-            const auto wake = ns (current < active_deadline_ ? active_deadline_ : drain_deadline_);
+            const auto wake = ns (current < active_deadline_ ? active_deadline_ : drain_deadline);
             auto wait = schedule_t::wait_ms (ns (current), wake);
             if (pace_ && current < active_deadline_ && _ready.local_size () != 0)
                 wait = pace_->wait_until_due_ms (ns (current), wake);
             else if (!pace_ && resumed != 0)
                 wait = std::chrono::milliseconds::zero ();
-            if (pace_ && !receives_replies_ && _ready.local_size () == senders_.size ()) {
-                if (wait.count () != 0)
-                    std::this_thread::sleep_for (wait);
-                continue;
-            }
             const size_t ready_count =
               _poller.wait (_events.data (), _events.size (), wait);
             if (ready_count != 0

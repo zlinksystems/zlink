@@ -691,7 +691,7 @@ def select_transports(pattern_name):
 _env_sizes = parse_env_list("PERF_MSG_SIZES", int)
 DEFAULT_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536]
 DEFAULT_MULTI_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536]
-DEFAULT_MULTI_STREAM_MSG_SIZES = [64, 256, 1024, 65536]
+DEFAULT_MULTI_STREAM_MSG_SIZES = list(DEFAULT_MULTI_MSG_SIZES)
 if _env_sizes:
     MSG_SIZES = _env_sizes
 elif ALLOW_MULTI:
@@ -918,7 +918,7 @@ def emit_benchmark_diag_line(line):
     stripped = (line or "").strip()
     if stripped.startswith((
         "MATCHED_DIAG,", "PACED_DIAG,", "BENCH_DIAG,", "REFERENCE,",
-        "PUBSUB_CATCHUP_DIAG,", "PUBSUB_CATCHUP_PROGRESS,", "PUBSUB_LATENCY_DIAG,",
+        "PUBSUB_LATENCY_DIAG,",
     )):
         print(stripped, flush=True)
 
@@ -929,7 +929,7 @@ def forward_multi_phase(line, source, pattern, server, client, expected_sizes):
         return False
     token, separator, size_text = line.strip().partition(",")
     if not separator or token not in (
-        "PHASE_DRAINED", "PHASE_COMPLETE", "PHASE_DONE", "PHASE_CATCHUP"
+        "PHASE_DRAINED", "PHASE_COMPLETE", "PHASE_DONE"
     ):
         return False
     if token in ("PHASE_DRAINED", "PHASE_COMPLETE"):
@@ -978,7 +978,7 @@ def forward_multi_phase(line, source, pattern, server, client, expected_sizes):
 
 def multi_latency_phase_seconds(duration_seconds):
     latency_duration = parse_env_int("PERF_MULTI_LATENCY_DURATION_SECONDS", duration_seconds)
-    return 2 * max(1, latency_duration)
+    return max(1, latency_duration) + 0.5
 
 
 def emit_auto_hwm_detail_line(line):

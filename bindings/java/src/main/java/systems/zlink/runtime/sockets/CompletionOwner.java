@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.RecursiveAction;
 import java.util.concurrent.atomic.AtomicLong;
@@ -103,8 +104,6 @@ final class CompletionOwner implements AutoCloseable {
     private final AtomicInteger consumer = new AtomicInteger();
     private final ConcurrentLinkedQueue<Thread> waiters = new ConcurrentLinkedQueue<>();
     private final CompletionStrand strand = new CompletionStrand();
-    private PublicSettlement publicSettlementHead;
-    private PublicSettlement publicSettlementTail;
 
     // Install before starting the consumer. The default observer has no
     // per-record counters, allocations or conditional callbacks.
@@ -128,7 +127,7 @@ final class CompletionOwner implements AutoCloseable {
     SendSubmission submitSend(RoutingId target, List<Message> parts) {
         MemorySegment handle = core.submitHandle();
         boolean hasPublicOwner = hasPublicOwner();
-        Pending<Void> state = register(PendingKind.RETRY_SEND, target, 0, false);
+        Pending<Void> state = register(PendingKind.RETRY_SEND, target, 0);
         try {
             SubmitAttempt attempt = submitPartsAttempt(handle, target, parts,
                 SendFlags.DONT_WAIT.value(), 0, state.context(), true, false, 0L);
@@ -165,7 +164,7 @@ final class CompletionOwner implements AutoCloseable {
         ensurePublicOwner();
         int timeoutMs = timeoutMillis(timeout);
         Pending<List<Message>> state = register(PendingKind.REQUEST, target,
-            timeoutMs, false);
+            timeoutMs);
         try {
             SubmitAttempt attempt = submitPartsAttempt(handle, target, parts,
                 SendFlags.DONT_WAIT.value(), timeoutMs, state.context(), true, true, 0L);
@@ -194,7 +193,7 @@ final class CompletionOwner implements AutoCloseable {
             CompletionStrand active = CompletionStrand.ACTIVE.get();
             boolean crossStrand = active != null && active != strand;
             Pending<List<Message>> state = submitRequestWithFlags(handle, target, parts,
-                timeout, SendFlags.NONE.value(), active != null);
+                timeout, SendFlags.NONE.value());
             drainInline(state, crossStrand);
             return state.future.join();
         } catch (java.util.concurrent.CompletionException failure) {
@@ -207,10 +206,10 @@ final class CompletionOwner implements AutoCloseable {
 
     private Pending<List<Message>> submitRequestWithFlags(
             MemorySegment handle, RoutingId target, List<Message> parts,
-            Duration timeout, int flags, boolean privateReply) {
+            Duration timeout, int flags) {
         Pending<List<Message>> state = null;
         try {
-            state = register(PendingKind.REQUEST, null, 0, privateReply);
+            state = register(PendingKind.REQUEST, null, 0);
             SubmitAttempt attempt;
             attempt = submitPartsAttempt(handle, target, parts,
                 flags, timeoutMillis(timeout), state.context(), true,
@@ -358,8 +357,8 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     private <T> Pending<T> register(PendingKind kind, RoutingId target,
-                                    int timeoutMs, boolean privateReply) {
-        Pending<T> entry = new Pending<>(nextContextToken(), kind, target, timeoutMs, privateReply);
+                                    int timeoutMs) {
+        Pending<T> entry = new Pending<>(nextContextToken(), kind, target, timeoutMs);
         pending.add(entry);
         if (core.isClosed() || consumer.get() == ENDED) {
             var failure = closedSubmit();
@@ -440,11 +439,11 @@ final class CompletionOwner implements AutoCloseable {
             }
         }
 
-        void seal(boolean asynchronous) {
+        void seal() {
             for (int i = 0; i < buckets.length(); i++) {
                 Bucket head = buckets.getAndSet(i, SEALED);
                 for (Bucket p = head; p != null && p != SEALED; p = p.next())
-                    p.entry().terminate(asynchronous);
+                    p.entry().terminate();
             }
         }
     }
@@ -459,36 +458,9 @@ final class CompletionOwner implements AutoCloseable {
         try {
             return drainAvailable();
         } finally {
-            try {
-                handoff();
-            } finally {
-                if (consumer.updateAndGet(value -> value & ~DRAINING) == 0)
-                    wakeWaiters();
-            }
+            if (consumer.updateAndGet(value -> value & ~DRAINING) == 0)
+                wakeWaiters();
         }
-    }
-
-    private void handoff() {
-        if (publicSettlementHead == null)
-            return;
-        observer.beforeHandoff();
-        strand.post(detachPublicSettlements());
-    }
-
-    private void enqueuePublicSettlement(PublicSettlement state) {
-        if (publicSettlementTail == null) {
-            publicSettlementHead = state;
-        } else {
-            publicSettlementTail.next = state;
-        }
-        publicSettlementTail = state;
-    }
-
-    private PublicSettlement detachPublicSettlements() {
-        PublicSettlement head = publicSettlementHead;
-        publicSettlementHead = null;
-        publicSettlementTail = null;
-        return head;
     }
 
     // Only blocking callers and a registration racing an inline receive
@@ -540,12 +512,8 @@ final class CompletionOwner implements AutoCloseable {
                         target.finish(null, failure, true);
                         throw failure;
                     } finally {
-                        try {
-                            handoff();
-                        } finally {
-                            consumer.compareAndSet(INLINE, 0);
-                            wakeWaiters();
-                        }
+                        consumer.compareAndSet(INLINE, 0);
+                        wakeWaiters();
                     }
                 } finally {
                     if (!crossStrand)
@@ -708,20 +676,16 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     void shutdown() {
-        end(true);
+        if (consumer.getAndSet(ENDED) != ENDED) {
+            pending.seal();
+            wakeWaiters();
+        }
     }
 
     @Override
     public void close() {
-        end(false);
+        shutdown();
         strand.close();
-    }
-
-    private void end(boolean asynchronous) {
-        if (consumer.getAndSet(ENDED) != ENDED) {
-            pending.seal(asynchronous);
-            wakeWaiters();
-        }
     }
 
     private static SubmitAttempt classifyFailure(SubmitResult result, int errno,
@@ -791,43 +755,37 @@ final class CompletionOwner implements AutoCloseable {
 
     private record SendSubmissionValue(
             SubmitResult result,
-            CompletionStage<Void> admitted) implements SendSubmission {
+            CompletionStage<Void> admission) implements SendSubmission {
+        @Override
+        public CompletionStage<Void> admitted() {
+            return admission instanceof Stage<Void> stage ? stage.expose() : admission;
+        }
     }
 
     private record RequestSubmissionValue(
             SubmitResult result,
-            CompletionStage<Void> admitted,
-            CompletionStage<List<Message>> reply)
+            Stage<Void> admission, Stage<List<Message>> response)
             implements RequestSubmission {
-    }
+        @Override
+        public CompletionStage<Void> admitted() {
+            return admission.expose();
+        }
 
-    // The fixture pauses the runner inside the preceding callback.
-    void wrapQueuedSettlements(java.util.function.UnaryOperator<Runnable> wrap) {
-        for (PublicSettlement batch : strand.queue) {
-            for (PublicSettlement p = batch; p != null; p = p.next)
-                p.observer = wrap.apply(p::complete);
+        @Override
+        public CompletionStage<List<Message>> reply() {
+            return response.expose();
         }
     }
 
-    private final class CompletionStrand {
+    private final class CompletionStrand implements Executor {
         private static final ThreadLocal<CompletionStrand> ACTIVE = new ThreadLocal<>();
-        private final ConcurrentLinkedQueue<PublicSettlement> queue = new ConcurrentLinkedQueue<>();
+        private final ConcurrentLinkedQueue<Runnable> queue = new ConcurrentLinkedQueue<>();
         private final AtomicReference<Object> runner = new AtomicReference<>();
-        // Only the runner touches the unconsumed suffix, including on reentry.
-        private PublicSettlement head;
 
-        void post(PublicSettlement batch) {
-            queue.add(batch);
+        @Override
+        public void execute(Runnable action) {
+            queue.add(action);
             schedule();
-        }
-
-        void settleOnClose(PublicSettlement settlement) {
-            if (enterInline()) {
-                queue.add(settlement);
-                completeQueued(true);
-            } else {
-                post(settlement);
-            }
         }
 
         private void schedule() {
@@ -839,7 +797,7 @@ final class CompletionOwner implements AutoCloseable {
         }
 
         boolean hasQueued() {
-            return head != null || !queue.isEmpty();
+            return !queue.isEmpty();
         }
 
         boolean isCurrent() {
@@ -864,24 +822,17 @@ final class CompletionOwner implements AutoCloseable {
             CompletionStrand previous = ACTIVE.get();
             ACTIVE.set(this);
             try {
-                while (head != null || (head = queue.poll()) != null) {
-                    PublicSettlement current = head;
-                    head = current.next;
-                    current.next = null;
-                    if (current.observer != null)
-                        current.observer.run();
-                    else
-                        current.complete();
-                }
+                Runnable task;
+                while ((task = queue.poll()) != null)
+                    task.run();
             } finally {
                 if (previous == null)
                     ACTIVE.remove();
                 else
                     ACTIVE.set(previous);
                 if (release) {
-                    boolean remaining = head != null;
                     runner.set(null);
-                    if (remaining || !queue.isEmpty())
+                    if (!queue.isEmpty())
                         schedule();
                     wakeWaiters();
                 }
@@ -911,14 +862,6 @@ final class CompletionOwner implements AutoCloseable {
         }
     }
 
-    private abstract static class PublicSettlement {
-        private PublicSettlement next;
-        private Runnable observer;
-
-        abstract void complete();
-    }
-
-    private enum Delivery { CALLER, DRAIN, ASYNC, CLOSE }
     private enum Phase { CALL, PUBLISHING, WRITABLE, READY, REPLY, DONE }
     private static final int CANCEL_ADMISSION = 1;
     private static final int CANCEL_REPLY = 2;
@@ -939,9 +882,11 @@ final class CompletionOwner implements AutoCloseable {
     private static final AttemptState DONE = new AttemptState(Phase.DONE, 0, 0);
     private static final AttemptState FAILED = new AttemptState(Phase.DONE, 0, CLOSING);
     private static final VarHandle STATE;
+    private static final VarHandle VIEW;
 
     static {
         try {
+            VIEW = MethodHandles.lookup().findVarHandle(Stage.class, "view", CompletableFuture.class);
             STATE = MethodHandles.lookup().findVarHandle(Pending.class, "state", AttemptState.class);
         } catch (ReflectiveOperationException failure) {
             throw new ExceptionInInitializerError(failure);
@@ -949,12 +894,31 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     private static final class Stage<V> extends CompletableFuture<V> {
+        private volatile CompletableFuture<V> view;
         private volatile Pending<?> entry;
         private final int bit;
 
         Stage(Pending<?> entry, int bit) {
             this.entry = entry;
             this.bit = bit;
+        }
+
+        // Only expose the actual terminal when it can no longer fire a
+        // previously registered dependent on the thread publishing the result.
+        CompletableFuture<V> expose() {
+            CompletableFuture<V> exposed = view;
+            if (exposed != null)
+                return exposed;
+            Pending<?> pending = entry;
+            var candidate = pending == null || isDone() ? null : new CompletionFuture<>(this);
+            CompletableFuture<V> selected = candidate == null ? this : candidate;
+            @SuppressWarnings("unchecked")
+            var previous = (CompletableFuture<V>) VIEW.compareAndExchange(this, null, selected);
+            if (previous != null)
+                return previous;
+            if (candidate != null)
+                whenCompleteAsync(candidate::notifyDependents, pending.strand());
+            return selected;
         }
 
         @Override
@@ -975,35 +939,37 @@ final class CompletionOwner implements AutoCloseable {
             }
         }
 
-        void cancelOnStrand() {
-            if (!isDone())
+        boolean settle(V value, Throwable failure, int claims) {
+            if ((claims & bit) != 0) {
                 super.cancel(false);
+                return false;
+            }
+            return failure == null ? complete(value) : completeExceptionally(failure);
         }
     }
 
-    private final class Pending<T> extends PublicSettlement implements Bucket {
+    private final class Pending<T> implements Bucket {
         private final long token;
         private final RoutingId target;
         private final int requestTimeoutMs;
-        private final boolean privateReply;
         private volatile AttemptState state = FIRST;
         private volatile Thread joiner;
         private List<Message> retained = List.of();
         private final Stage<T> future;
         private Stage<Void> admitted;
-        private Object terminalValue;
-        private Throwable terminalFailure;
-        private int cancellations;
 
         Pending(long token, PendingKind kind, RoutingId target,
-                int requestTimeoutMs, boolean privateReply) {
+                int requestTimeoutMs) {
             this.token = token;
             this.target = target;
             this.requestTimeoutMs = requestTimeoutMs;
-            this.privateReply = privateReply;
             future = kind == PendingKind.REQUEST ? new Stage<>(this, CANCEL_REPLY) : null;
             if (future != null)
                 admitted = new Stage<>(this, CANCEL_ADMISSION);
+        }
+
+        CompletionStrand strand() {
+            return strand;
         }
 
         @Override
@@ -1046,21 +1012,10 @@ final class CompletionOwner implements AutoCloseable {
                 } while (!STATE.compareAndSet(this, current, publishing));
                 if (phase == Phase.REPLY)
                     releaseRetained();
-                int claims = publishing.claims;
-                if (phase == Phase.REPLY || (claims & ~CLOSING) != 0) {
-                    enqueuePublicSettlement(new PublicSettlement() {
-                        @Override
-                        void complete() {
-                            if ((claims & CANCEL_ADMISSION) != 0)
-                                admitted.cancelOnStrand();
-                            else if (phase == Phase.REPLY)
-                                admitted.complete(null);
-                            if ((claims & CANCEL_REPLY) != 0)
-                                future.cancelOnStrand();
-                        }
-                    });
-                    handoff();
-                }
+                if (phase == Phase.REPLY || (publishing.claims & CANCEL_ADMISSION) != 0)
+                    admitted.settle(null, null, publishing.claims);
+                if ((publishing.claims & CANCEL_REPLY) != 0)
+                    future.settle(null, null, publishing.claims);
             } else if (phase == Phase.REPLY) {
                 admitted.complete(null);
             }
@@ -1188,14 +1143,13 @@ final class CompletionOwner implements AutoCloseable {
                 : closedSubmit();
         }
 
-        void terminate(boolean asynchronous) {
+        void terminate() {
             while (true) {
                 AttemptState current = state;
                 if (current.phase == Phase.DONE || current.closing())
                     return;
                 if (current.phase != Phase.CALL && current.phase != Phase.PUBLISHING) {
-                    Delivery delivery = asynchronous ? Delivery.ASYNC : Delivery.CLOSE;
-                    if (finishFrom(current, null, terminated(), delivery))
+                    if (finishFrom(current, null, terminated(), false))
                         return;
                 } else if (STATE.compareAndSet(this, current, current.claim(CLOSING))) {
                     return;
@@ -1210,78 +1164,51 @@ final class CompletionOwner implements AutoCloseable {
                     closeCapturedValue(value);
                     return;
                 }
-                if (finishFrom(current, value, failure, drain ? Delivery.DRAIN : Delivery.CALLER))
+                if (finishFrom(current, value, failure, drain))
                     return;
             }
         }
 
         private boolean finishFrom(AttemptState current, Object value, Throwable failure,
-                                   Delivery delivery) {
+                                   boolean drain) {
             if (!STATE.compareAndSet(this, current, failure == null ? DONE : FAILED))
                 return false;
             signalPublication();
             pending.remove(this);
-            terminalValue = value;
-            terminalFailure = failure;
-            if (current.phase != Phase.CALL || failure == null)
-                cancellations = current.claims;
+            int cancellations = current.phase != Phase.CALL || failure == null ? current.claims : 0;
             try {
                 releaseRetained();
             } catch (RuntimeException | Error closeFailure) {
-                if (terminalFailure == null) {
-                    terminalFailure = closeFailure;
-                    closeCapturedValue(terminalValue);
-                    terminalValue = null;
-                } else if (terminalFailure != closeFailure) {
-                    terminalFailure.addSuppressed(closeFailure);
+                if (failure == null) {
+                    failure = closeFailure;
+                    closeCapturedValue(value);
+                    value = null;
+                } else if (failure != closeFailure) {
+                    failure.addSuppressed(closeFailure);
                 }
             }
             if (admitted == null)
                 return true;
-            switch (delivery) {
-                case DRAIN -> {
-                    if (privateReply)
-                        complete();
-                    else
-                        enqueuePublicSettlement(this);
-                }
-                case ASYNC -> strand.post(this);
-                case CLOSE -> strand.settleOnClose(this);
-                case CALLER -> complete();
-            }
+            if (drain)
+                observer.beforeHandoff();
+            complete(value, failure, cancellations);
             return true;
         }
 
-        private void cancelStages(int claims) {
-            if ((claims & CANCEL_ADMISSION) != 0)
-                admitted.cancelOnStrand();
-            if ((claims & CANCEL_REPLY) != 0)
-                future.cancelOnStrand();
-        }
-
-        @Override
-        void complete() {
+        private void complete(Object value, Throwable failure, int cancellations) {
             try {
-                cancelStages(cancellations);
-                if (terminalFailure != null) {
-                    if (!admitted.isDone())
-                        admitted.completeExceptionally(terminalFailure);
-                    if (future != null)
-                        future.completeExceptionally(terminalFailure);
-                } else {
-                    if (!admitted.isDone())
-                        admitted.complete(null);
+                if (!admitted.isDone())
+                    admitted.settle(null, failure, cancellations);
+                if (future != null) {
                     @SuppressWarnings("unchecked")
-                    T typed = (T) terminalValue;
-                    if (future != null && !future.complete(typed))
+                    T typed = (T) value;
+                    if (!future.settle(typed, failure, cancellations))
                         closeCapturedValue(typed);
                 }
             } finally {
                 admitted.entry = null;
                 if (future != null)
                     future.entry = null;
-                terminalValue = null;
-                terminalFailure = null;
                 if (future != null && !waiters.isEmpty())
                     wakeWaiters();
             }

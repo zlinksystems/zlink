@@ -7,12 +7,13 @@ internal static class PerfDealerRouter
         using var context = SingleSockets.CreateContext(options);
         using var receiver = context.CreateRouterSocket();
         using var sender = context.CreateDealerSocket();
-        sender.SetRoutingId(RoutingId.From("CLIENT"u8));
+        sender.SetRoutingId(SingleBatch.SenderId);
         SingleSockets.Connect(options, receiver, sender);
 
         using var received = Received.Create();
         return new SingleBatch(options).RunOneWay(sender, receiver,
             payload => PerfSocketIo.SendMeasurement(sender, payload),
-            flags => receiver.Recv(received, flags) ? received.Parts : null);
+            flags => receiver.Recv(received, flags)
+                ? SingleBatch.CheckEnvelope(received, SingleBatch.SenderId) : null);
     }
 }
