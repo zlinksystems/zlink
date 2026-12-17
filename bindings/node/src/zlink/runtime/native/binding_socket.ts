@@ -44,7 +44,8 @@ export interface SocketNativeBinding {
   socketCompletionDrain: (
     socket: NativeHandle,
     allocator: typeof Buffer.allocUnsafe,
-    capture: (...args: Parameters<typeof createNativeCompletion>) => unknown
+    // Return the current socket handle for the next pull, or null if capture closed it.
+    captureAndGetNextHandle: (...args: Parameters<typeof createNativeCompletion>) => NativeHandle | null
   ) => number;
   socketReadableWatchStart: (
     socket: NativeHandle,
