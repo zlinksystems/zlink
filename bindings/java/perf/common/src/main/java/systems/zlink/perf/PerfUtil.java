@@ -214,6 +214,11 @@ public final class PerfUtil {
         PerfMeasurement.writePayload(payload, size, phase, sentNanoTime);
     }
 
+    public static void writePayload(Message payload, int size, byte phase,
+                                    long sequence, long sentNanoTime) {
+        PerfMeasurement.writePayload(payload, size, phase, sequence, sentNanoTime);
+    }
+
     public static Header decodeHeader(Message message, int expectedSize) {
         return PerfMetricHeader.decode(message, expectedSize);
     }

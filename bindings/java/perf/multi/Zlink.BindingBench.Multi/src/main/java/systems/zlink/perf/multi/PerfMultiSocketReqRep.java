@@ -313,6 +313,7 @@ final class PerfMultiSocketReqRep {
                             payloadTemplates.copyForSubmit(i), timeout, outstanding, callback);
                         SubmitResult result = submission.result();
                         if (result == SubmitResult.OK) {
+                            payloadTemplates.accepted(i);
                             admissions.record();
                             accepted = true;
                             continue;
@@ -327,6 +328,7 @@ final class PerfMultiSocketReqRep {
                         }
                         submission.admitted().whenComplete((ignored, error) -> {
                             if (error == null) {
+                                payloadTemplates.accepted(i);
                                 admissions.record();
                             } else if (System.nanoTime() < end) {
                                 failure.compareAndSet(null,
@@ -646,22 +648,29 @@ final class PerfMultiSocketReqRep {
     }
 
     /** One native template per requester supplies independently owned submits. */
-    private static final class RequestPayloadTemplates implements AutoCloseable {
+    static final class RequestPayloadTemplates implements AutoCloseable {
         private final Message[] templates;
+        private final long[] nextSequence;
 
-        private RequestPayloadTemplates(int size, int clientCount) {
+        RequestPayloadTemplates(int size, int clientCount) {
             templates = new Message[clientCount];
+            nextSequence = new long[clientCount];
             for (int index = 0; index < clientCount; index++) {
                 templates[index] = PerfUtil.payloadTemplate(size);
             }
         }
 
-        private void prepare(int index, byte phase, long sentNanoTime) {
+        void prepare(int index, byte phase, long sentNanoTime) {
             PerfUtil.writePayload(templates[index], templates[index].size(),
-                phase, sentNanoTime);
+                phase, nextSequence[index], sentNanoTime);
         }
 
-        private Message copyForSubmit(int index) {
+        void accepted(int index) {
+            // Deferred admission advances before the callback releases this requester.
+            nextSequence[index]++;
+        }
+
+        Message copyForSubmit(int index) {
             // The binding may retain this clone through WRITABLE admission;
             // it must not alias a later template rewrite.
             return Message.from(templates[index]);
