@@ -1,6 +1,7 @@
 #include "perf_common.hpp"
 #include "perf_common_multi.hpp"
 #include "bench_multi_resource.hpp"
+#include "../../../../perf/multi/common/perf_multi_handshake.hpp"
 #include "perf_stream_frame_reassembly.hpp"
 
 #include <csignal>
@@ -233,9 +234,14 @@ int main (int argc, char **argv)
 
     perf_stop_requested ().store (false, std::memory_order_release);
     install_signal_handlers ();
-    start_control_stdin_watcher ();
-
     std::cout << "READY," << endpoint << std::endl;
+    const size_t msg_size = sizes.front ();
+    if (!perf_multi_handshake::wait_for_start_from_stdin (msg_size)) {
+        zlink_close (server);
+        return 1;
+    }
+    start_control_stdin_watcher ();
+    std::cout << "SERVER_START_READY," << msg_size << std::endl;
 
     const int rc = run_server_event_loop (server);
 

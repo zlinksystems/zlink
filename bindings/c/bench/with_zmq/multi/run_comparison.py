@@ -532,7 +532,9 @@ def run_split_server_client_test(
 
     server_cmd = [server_binary_path, lib_name, transport, str(fallback_size), "--server-only"]
     client_cmd = [client_binary_path, lib_name, transport, str(fallback_size)]
+    is_stream = pattern_name == "MULTI_STREAM"
     server_proc = None
+    proc = None
     selector = None
 
     try:
@@ -587,6 +589,7 @@ def run_split_server_client_test(
         proc = subprocess.Popen(
             cmd,
             env=env,
+            stdin=subprocess.PIPE if is_stream else None,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -597,6 +600,8 @@ def run_split_server_client_test(
         selector = selectors.DefaultSelector()
         if proc.stdout is not None:
             selector.register(proc.stdout, selectors.EVENT_READ)
+        if is_stream:
+            selector.register(server_proc.stdout, selectors.EVENT_READ)
 
         timed_out = False
         process_done = False
@@ -616,6 +621,19 @@ def run_split_server_client_test(
 
             for key, _ in events:
                 line = key.fileobj.readline()
+                if key.fileobj is server_proc.stdout:
+                    if line.strip() == f"SERVER_START_READY,{fallback_size}":
+                        proc.stdin.write(f"START,{fallback_size}\n")
+                        proc.stdin.flush()
+                        selector.unregister(server_proc.stdout)
+                    elif not line:
+                        outcome["error"] = "stream_server_exited_before_start"
+                        proc.terminate()
+                        process_done = True
+                        break
+                    elif env.get("PERF_DEBUG"):
+                        print(line, end="", file=sys.stderr)
+                    continue
                 if not line:
                     if proc.poll() is not None:
                         process_done = True
@@ -623,6 +641,15 @@ def run_split_server_client_test(
                     continue
                 client_ready_size = parse_client_ready_size(line)
                 if client_ready_size is not None:
+                    if is_stream:
+                        if client_ready_size != fallback_size:
+                            outcome["error"] = f"unexpected_stream_ready_size_{client_ready_size}"
+                            proc.terminate()
+                            process_done = True
+                            break
+                        server_proc.stdin.write(f"START,{client_ready_size}\n")
+                        server_proc.stdin.flush()
+                        continue
                     if (
                         client_ready_size in expected_sizes
                         and server_proc is not None
@@ -638,6 +665,8 @@ def run_split_server_client_test(
                 if prep_line and progress_cb is not None:
                     line_size, connect_ms, ready_ms = prep_line
                     progress_cb(line_size, connect_ms, ready_ms)
+                if env.get("PERF_DEBUG") and line.startswith("perf_stream_client: case_failed"):
+                    print(line, end="", file=sys.stderr)
                 parsed_line = parse_result_line(line, transport, expected_sizes)
                 if not parsed_line:
                     continue
@@ -699,6 +728,11 @@ def run_split_server_client_test(
     finally:
         if selector is not None:
             selector.close()
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if proc is not None and proc.stdin is not None:
+            proc.stdin.close()
         _stop_server_process(server_proc, server_shutdown_timeout_ms)
         if server_proc is not None and server_proc.stdout is not None:
             try:
@@ -754,7 +788,7 @@ def run_single_test(
         # Message patterns pad small payloads to the 29-byte metric header.
         frame_bytes = fallback_size + 17 if stream else max(fallback_size, 29)
         hwm = hwm_messages * (frame_bytes + 64)
-        env["PERF_CTX_AUTO_HWM_ENABLE"] = "0"
+        env["PERF_CTX_AUTO_HWM_ENABLE"] = "1" if stream else "0"
         env["PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES"] = "1"
         env["PERF_MULTI_SNDHWM"] = str(hwm)
         env["PERF_MULTI_RCVHWM"] = str(hwm)

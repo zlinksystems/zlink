@@ -183,7 +183,7 @@ if(EXISTS "${ZLINK_INCLUDE_DIR}/zlink.h")
         add_zlink_bench_multi(comp_zlink_multi_stream_server
                         multi/zlink/bench_zlink_multi_stream_server.cpp)
         add_zlink_bench_multi(comp_zlink_multi_stream
-                        multi/zlink/bench_zlink_multi_stream.cpp)
+                        multi/common/bench_multi_stream_client.cpp)
         target_include_directories(comp_zlink_multi_stream PRIVATE "${ZLINK_C_BENCH_BOOST_INCLUDE_DIR}")
         target_link_libraries(comp_zlink_multi_stream PRIVATE OpenSSL::SSL OpenSSL::Crypto)
         if(WIN32)
@@ -223,7 +223,7 @@ if(NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY
     add_std_zmq_bench_multi(comp_std_zmq_multi_stream_server
                       multi/zmq/bench_zmq_multi_stream.cpp)
     add_std_zmq_bench_multi(comp_std_zmq_multi_stream_client
-                      multi/zmq/bench_zmq_multi_stream_client.cpp)
+                      multi/common/bench_multi_stream_client.cpp)
 
     if(ZLINK_C_REGISTER_CTEST)
         add_test(

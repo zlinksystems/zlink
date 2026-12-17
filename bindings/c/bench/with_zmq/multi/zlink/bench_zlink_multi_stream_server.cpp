@@ -1,6 +1,7 @@
 #include "perf_common.hpp"
 #include "perf_common_multi.hpp"
 #include "bench_multi_resource.hpp"
+#include "../../../../perf/multi/common/perf_multi_handshake.hpp"
 #include "../../../../perf/multi/common/perf_multi_stream_session.hpp"
 
 #include <csignal>
@@ -150,7 +151,6 @@ int main (int argc, char **argv)
     const std::vector<size_t> sizes = resolve_bench_msg_sizes (64);
 
     set_sockopt_int (server, ZLINK_OPT_LINGER, 0, "ZLINK_OPT_LINGER");
-    apply_benchmark_hwm (server, settings.hwm);
 
     const int io_timeout_ms = resolve_bench_count ("PERF_STREAM_TIMEOUT_MS", 5000);
     set_sockopt_int (server, ZLINK_OPT_SNDTIMEO, io_timeout_ms, "ZLINK_OPT_SNDTIMEO");
@@ -166,6 +166,11 @@ int main (int argc, char **argv)
         return 1;
     }
 
+    connect_monitor_t monitor;
+    if (!open_connect_monitor (server, monitor)) {
+        zlink_close (server);
+        return 1;
+    }
     const std::string endpoint =
       bind_server_endpoint (server, transport, lib_name + "_stream_server");
     if (endpoint.empty ()) {
@@ -173,6 +178,7 @@ int main (int argc, char **argv)
             std::cerr << "[multi-stream-server] bind endpoint failed errno=" << zlink_errno ()
                       << std::endl;
         }
+        close_connect_monitor (monitor);
         zlink_close (server);
         return 1;
     }
@@ -180,9 +186,31 @@ int main (int argc, char **argv)
     perf_stop_requested ().store (false, std::memory_order_release);
     perf_multi_stream::reset_session (&g_stream_session, server);
     install_signal_handlers ();
-    start_control_stdin_watcher ();
-
     std::cout << "READY," << endpoint << std::endl;
+    const size_t msg_size = sizes.front ();
+    const bool ready = perf_multi_handshake::wait_for_start_from_stdin (msg_size)
+                       && wait_connect_ready_count (
+                         monitor, settings.clients, settings.connect_ready_timeout_ms);
+    const size_t ready_count = poll_connect_ready_count (monitor);
+    close_connect_monitor (monitor);
+    if (!ready) {
+        std::cerr << "[multi-stream-server] START failed ready=" << ready_count
+                  << " expected=" << settings.clients << std::endl;
+        perf_multi_stream::clear_session (&g_stream_session);
+        zlink_close (server);
+        return 1;
+    }
+
+    // Plan connection attachment with auto-HWM, then set the comparison limit.
+    apply_benchmark_hwm (server, settings.hwm);
+    if (zlink_ctx_auto_hwm_recalculate (ctx.get ()) != ZLINK_CONFIG_OK) {
+        perf_multi_stream::clear_session (&g_stream_session);
+        zlink_close (server);
+        return 1;
+    }
+
+    start_control_stdin_watcher ();
+    std::cout << "SERVER_START_READY," << msg_size << std::endl;
 
     const int rc = perf_multi_stream::run_server_event_loop (&g_stream_session, k_stop_token);
 

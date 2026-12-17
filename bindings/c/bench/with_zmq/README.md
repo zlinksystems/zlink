@@ -140,13 +140,14 @@ multi 벤치는 실제 비교에 사용하는 split client/server 경로만 공�
 - `DEALER_DEALER`, `DEALER_ROUTER`, `ROUTER_ROUTER`, `PUBSUB`,
   `STREAM` 의 공식 비교 구현은 `multi/zlink/` 와 `multi/zmq/` 아래 대응 파일이
   직접 소유한다.
-- 각 라이브러리 폴더에는 패턴별 client/server 파일이 모두 존재해야 한다.
+- STREAM client를 제외한 패턴별 client/server 파일은 각 라이브러리 폴더에 둔다.
 - 대응 파일을 열면 각 패턴의 핵심 send/recv 흐름이 직접 보여야 한다.
 - zlink 와 libzmq 의 구현은 파일 배치까지 대칭으로 유지한다.
 - 예외: `STREAM client` 는 raw transport benchmark 이므로
   `bindings/c/perf/common/streamclient/` 구현을 직접 사용하는 것을 규칙으로 한다.
-- 따라서 `STREAM client` 는 local copy runner 를 두지 않고,
-  `perf_stream_bench_client.hpp` / `perf_stream_client_options.hpp` 를 직접 쓴다.
+- 두 STREAM client 타깃은 `multi/common/bench_multi_stream_client.cpp`를 빌드한다.
+  이 진입점은 C perf의 `perf_stream_bench_client.hpp`와
+  `perf_stream_client_options.hpp`를 직접 사용한다.
 - 두 `STREAM server`는 완성된 패킷을 같은 연결로 에코한다.
   libzmq 서버는 TCP에서 받은 조각을 routing ID별로 모아
   공용 STREAM 프레임 길이에 따라 패킷을 복원한다. 두 서버는 같은 연결
@@ -176,15 +177,22 @@ multi 벤치는 실제 비교에 사용하는 split client/server 경로만 공�
   explicit size start gate 다.
 - one-way 패턴은 phase-aware payload (`warmup -> active`) 기준으로 집계한다.
 - echo 패턴은 active window 동안의 request/reply completion 만 집계한다.
+- STREAM은 raw client의 `CLIENT_READY,<size>` 이후 runner가 서버에
+  `START,<size>`를 보낸다. runner는 서버의 `SERVER_START_READY,<size>`를
+  받은 뒤 client를 시작한다. zlink 서버는 모든 Core 연결의 준비를 확인한 뒤
+  비교용 HWM을 적용한다. 처리량 구간 뒤 지연 시간을 전송률 제한 구간에서
+  집계한다. 비교 벤치의 기본 연결 수는 10,000개다. C perf multi의 기본 연결 수와
+  맞춰 실행하려면 `--clients 100`을 지정한다.
 - `with_zmq` multi 는 recv 기반 비교 surface 이다.
   callback 기반 stream/spot 변형은 공식 비교 surface 가 아니다.
 - 따라서 `with_zmq` 결과를 `bindings/c/perf` 와 비교할 때는
   split-process, size-isolated, recv-only 계약이 동일하다고 가정한다.
 
 multi는 양쪽에 같은 명목 메시지 수를 설정한다. 기본은 방향별 100개,
-STREAM은 10개다. libzmq는 HWM을 메시지 수로 받는다. zlink는 context
-auto-HWM을 끄고 소켓에 `메시지 수 × (프레임 바이트 + sizeof(msg_t))`로
-환산한 SNDHWM과 RCVHWM을 적용한다. C perf multi의 auto-HWM은 전체
+STREAM은 10개다. libzmq는 HWM을 메시지 수로 받는다. zlink는 소켓에
+`메시지 수 × (프레임 바이트 + sizeof(msg_t))`로 환산한 SNDHWM과 RCVHWM을
+적용한다. STREAM zlink는 연결 준비에 auto-HWM을 사용하고, 준비가 끝나면
+두 방향에 비교용 HWM을 적용한다. C perf multi의 auto-HWM은 전체
 context의 연결 수와 바이트 예산을 반영한다. libzmq에는 그 context
 정책에 대응하는 옵션이 없으므로 비교 벤치는 고정 메시지 수를 사용한다.
 
