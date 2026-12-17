@@ -90,8 +90,7 @@ final class CompletionOwner implements AutoCloseable {
 
     private final NativeSocketRuntime socket;
     private final SocketCore core;
-    private final AtomicLong nextUntrackedContext = new AtomicLong();
-    private final Registry pending = new Registry();
+    final Registry pending;
     private final ArrayDeque<Pending<?>> retries = new ArrayDeque<>();
     // Core grants the completion bit to one poller. Its old snapshot may
     // still be draining after a successful destroy and a new registration.
@@ -120,8 +119,13 @@ final class CompletionOwner implements AutoCloseable {
     Observer observer = Observer.NONE;
 
     CompletionOwner(NativeSocketRuntime socket, SocketCore core) {
+        this(socket, core, Registry.MAX_SEGMENT_COUNT);
+    }
+
+    CompletionOwner(NativeSocketRuntime socket, SocketCore core, int maxSegments) {
         this.socket = Objects.requireNonNull(socket, "socket");
         this.core = Objects.requireNonNull(core, "core");
+        this.pending = new Registry(maxSegments);
     }
 
     SendSubmission submitSend(RoutingId target, List<Message> parts) {
@@ -244,11 +248,9 @@ final class CompletionOwner implements AutoCloseable {
     NoWaitAttempt trackNoWaitSend(NoWaitSubmitter submitter) {
         Objects.requireNonNull(submitter, "submitter");
         core.ensureOpenForSubmit();
-        long token = Long.MIN_VALUE | nextUntrackedContext.getAndIncrement();
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment idOut = arena.allocate(ValueLayout.JAVA_LONG);
-            int result = submitter.submit(MemorySegment.ofAddress(token),
-                idOut);
+            int result = submitter.submit(MemorySegment.NULL, idOut);
             int errno = result == SubmitResult.OK.value()
                 ? 0 : Native.errno();
             SubmitResult submitted = SubmitResult.fromValue(result);
@@ -376,107 +378,239 @@ final class CompletionOwner implements AutoCloseable {
         return new ZlinkSubmitException(SubmitResult.TERMINATED, NativeErrno.ESHUTDOWN);
     }
 
-    private static final class Registry {
-        private static final int INDEX_BITS = 30;
-        private static final int INDEX_LIMIT = 1 << INDEX_BITS;
-        private static final long GENERATION_STEP = INDEX_LIMIT;
-        private static final int FIRST_SEGMENT_SIZE = 64;
-        private static final int FIRST_SEGMENT_ZEROS =
-            Integer.numberOfLeadingZeros(FIRST_SEGMENT_SIZE);
-        private final AtomicReferenceArray<AtomicReferenceArray<Pending<?>>> segments =
-            new AtomicReferenceArray<>(1 + segmentIndex(position(INDEX_LIMIT - 1)));
+    // Test-only hooks for deterministic interleaving and allocation failure
+    // probes. In production only NONE is loaded so the JIT eliminates calls.
+    interface RegistryHook {
+        RegistryHook NONE = new RegistryHook() {};
+
+        default void beforePopFreeCas() {}
+        default void afterPopFreeEmpty() {}
+        default void beforeSegmentAllocate(int segment) {}
+    }
+
+    static final class Registry {
+        // Supported platforms are 64-bit only (doc/building/platforms.ko.md).
+        // - Context key: (generation << 24) | index  (generation in [1, 2^40 - 1], never 0)
+        // - Free head:   (tag << 24) | (index + 1)   (low 24 bits == 0 means empty)
+        // Segments 0..17 hold 64 << s slots each, totaling (64 << 18) - 64 = 16,777,152
+        // slots, so every valid (index + 1) fits in 24 bits with 0 reserved for empty.
+        static final int INDEX_BITS = 24;
+        static final int GENERATION_BITS = 64 - INDEX_BITS;
+        static final int TAG_BITS = 64 - INDEX_BITS;
+        static final long INDEX_MASK = (1L << INDEX_BITS) - 1L;
+        static final long GENERATION_MASK = (1L << GENERATION_BITS) - 1L;
+        static final long TAG_STEP = 1L << INDEX_BITS;
+        static final int FIRST_SEGMENT = 64;
+        static final int MAX_SEGMENT_COUNT = 18;
+        private static final int FIRST_SEGMENT_LEADING_ZEROS =
+            Long.numberOfLeadingZeros(FIRST_SEGMENT);
+        private static final VarHandle SLOT_NEXT_FREE;
+        private static final VarHandle SLOT_ENTRY;
+
+        static {
+            if (ValueLayout.ADDRESS.byteSize() != Long.BYTES) {
+                throw new ExceptionInInitializerError(
+                    "zlink Java binding requires a 64-bit platform (doc/building/platforms.ko.md)");
+            }
+            if (slotLimitFor(MAX_SEGMENT_COUNT) > INDEX_MASK) {
+                throw new ExceptionInInitializerError(
+                    "all slot indices + 1 must fit in INDEX_BITS with 0 reserved for empty");
+            }
+            try {
+                MethodHandles.Lookup lookup = MethodHandles.lookup();
+                SLOT_NEXT_FREE = lookup.findVarHandle(Slot.class, "nextFree", int.class);
+                SLOT_ENTRY = lookup.findVarHandle(Slot.class, "entry", Pending.class);
+            } catch (ReflectiveOperationException failure) {
+                throw new ExceptionInInitializerError(failure);
+            }
+        }
+
+        // A slot stays in its segment for the lifetime of the owner so
+        // non-blocking readers can load nextFree or entry without invalidation.
+        static final class Slot {
+            final int index;
+            int nextFree;
+            long generation;
+            volatile Pending<?> entry;
+
+            Slot(int index) {
+                this.index = index;
+            }
+        }
+
+        private final int segmentCount;
+        private final int slotLimit;
+        private final AtomicReferenceArray<Slot[]> segments =
+            new AtomicReferenceArray<>(MAX_SEGMENT_COUNT);
         private final AtomicInteger allocated = new AtomicInteger();
-        private final AtomicReference<FreeSlot> free = new AtomicReference<>();
+        private final AtomicLong free = new AtomicLong();
+        RegistryHook hook = RegistryHook.NONE;
 
-        // Each request prepares its own node before reserving an index.
-        // Once pushed, the node is immutable and cannot be pushed again.
-        private static final class FreeSlot {
-            long token;
-            FreeSlot next;
+        Registry() {
+            this(MAX_SEGMENT_COUNT);
         }
 
-        private long reserve() {
-            FreeSlot head;
-            do {
-                head = free.get();
-                if (head == null)
-                    return GENERATION_STEP | allocateIndex();
-            } while (!free.compareAndSet(head, head.next));
-            return head.token;
+        Registry(int maxSegments) {
+            this.segmentCount = maxSegments <= 0
+                ? 1
+                : Math.min(maxSegments, MAX_SEGMENT_COUNT);
+            this.slotLimit = slotLimitFor(this.segmentCount);
         }
 
-        private int allocateIndex() {
-            int index;
-            do {
-                index = allocated.get();
-                if (index == INDEX_LIMIT)
-                    throw new ZlinkSubmitException(SubmitResult.INTERNAL_ERROR);
-                // Install the backing array before claiming an index in it.
-                int position = position(index);
-                int segment = segmentIndex(position);
-                if (segments.get(segment) == null) {
-                    var storage = new AtomicReferenceArray<Pending<?>>(Integer.highestOneBit(position));
-                    segments.compareAndSet(segment, null, storage);
+        static int slotLimitFor(int segments) {
+            return (FIRST_SEGMENT << segments) - FIRST_SEGMENT;
+        }
+
+        static int segmentOfIndex(int index) {
+            long position = Integer.toUnsignedLong(index) + FIRST_SEGMENT;
+            return FIRST_SEGMENT_LEADING_ZEROS - Long.numberOfLeadingZeros(position);
+        }
+
+        static long nextGeneration(long current) {
+            long next = (current + 1L) & GENERATION_MASK;
+            return next != 0L ? next : 1L;
+        }
+
+        static long encodeKey(long generation, int index) {
+            return (generation << INDEX_BITS) | Integer.toUnsignedLong(index);
+        }
+
+        static int decodeKey(long key, int slotLimit) {
+            if ((key >>> INDEX_BITS) == 0L)
+                return -1;
+            int index = (int) (key & INDEX_MASK);
+            return index < slotLimit ? index : -1;
+        }
+
+        int slotLimit() {
+            return slotLimit;
+        }
+
+        int allocatedCount() {
+            return allocated.get();
+        }
+
+        void advanceFreeTagForTest(long delta) {
+            long head = free.get();
+            while (true) {
+                long next = ((head & ~INDEX_MASK) + (delta << INDEX_BITS)) | (head & INDEX_MASK);
+                long witnessed = free.compareAndExchange(head, next);
+                if (witnessed == head)
+                    return;
+                head = witnessed;
+            }
+        }
+
+        private Slot slotAt(int index) {
+            if (index < 0 || index >= slotLimit)
+                return null;
+            int seg = segmentOfIndex(index);
+            Slot[] base = segments.getAcquire(seg);
+            if (base == null)
+                return null;
+            int segStart = (FIRST_SEGMENT << seg) - FIRST_SEGMENT;
+            return base[index - segStart];
+        }
+
+        private void ensureSegment(int seg) {
+            if (segments.getAcquire(seg) != null)
+                return;
+            hook.beforeSegmentAllocate(seg);
+            int size = FIRST_SEGMENT << seg;
+            int baseIndex = size - FIRST_SEGMENT;
+            Slot[] fresh = new Slot[size];
+            for (int i = 0; i < size; i++)
+                fresh[i] = new Slot(baseIndex + i);
+            segments.compareAndSet(seg, null, fresh);
+        }
+
+        private Slot tryPopFree() {
+            long head = free.get();
+            while (true) {
+                int encoded = (int) (head & INDEX_MASK);
+                if (encoded == 0)
+                    return null;
+                Slot top = slotAt(encoded - 1);
+                int nextEncoded = (int) SLOT_NEXT_FREE.getOpaque(top);
+                long nextHead = ((head & ~INDEX_MASK) + TAG_STEP)
+                    | Integer.toUnsignedLong(nextEncoded);
+                hook.beforePopFreeCas();
+                long witnessed = free.compareAndExchange(head, nextHead);
+                if (witnessed == head)
+                    return top;
+                head = witnessed;
+            }
+        }
+
+        private void pushFree(Slot slot) {
+            long head = free.get();
+            while (true) {
+                SLOT_NEXT_FREE.setOpaque(slot, (int) (head & INDEX_MASK));
+                long nextHead = ((head & ~INDEX_MASK) + TAG_STEP)
+                    | Integer.toUnsignedLong(slot.index + 1);
+                long witnessed = free.compareAndExchange(head, nextHead);
+                if (witnessed == head)
+                    return;
+                head = witnessed;
+            }
+        }
+
+        private Slot reserve() {
+            while (true) {
+                Slot slot = tryPopFree();
+                if (slot != null)
+                    return slot;
+                hook.afterPopFreeEmpty();
+                int index = allocated.get();
+                if (index >= slotLimit) {
+                    slot = tryPopFree();
+                    if (slot != null)
+                        return slot;
+                    throw new ZlinkSubmitException(SubmitResult.OUT_OF_MEMORY, NativeErrno.ENOMEM);
                 }
-            } while (!allocated.compareAndSet(index, index + 1));
-            return index;
-        }
-
-        private static int position(long token) {
-            return ((int) token & (INDEX_LIMIT - 1)) + FIRST_SEGMENT_SIZE;
-        }
-
-        private static int segmentIndex(int position) {
-            return FIRST_SEGMENT_ZEROS - Integer.numberOfLeadingZeros(position);
-        }
-
-        private static int offset(int position) {
-            return position ^ Integer.highestOneBit(position);
+                ensureSegment(segmentOfIndex(index));
+                if (allocated.compareAndSet(index, index + 1))
+                    return slotAt(index);
+            }
         }
 
         void add(Pending<?> entry) {
-            entry.token = reserve();
-            int position = position(entry.token);
-            segments.get(segmentIndex(position)).set(offset(position), entry);
+            Slot slot = reserve();
+            long generation = nextGeneration(slot.generation);
+            slot.generation = generation;
+            entry.token = encodeKey(generation, slot.index);
+            entry.slot = slot;
+            SLOT_ENTRY.setVolatile(slot, entry);
         }
 
         Pending<?> find(long token) {
-            // Negative contexts belong to caller-owned DONT_WAIT sends.
-            if (token <= 0)
+            int index = decodeKey(token, slotLimit);
+            if (index < 0)
                 return null;
-            int position = position(token);
-            var segment = segments.get(segmentIndex(position));
-            if (segment == null)
+            Slot slot = slotAt(index);
+            if (slot == null)
                 return null;
-            Pending<?> entry = segment.get(offset(position));
+            Pending<?> entry = (Pending<?>) SLOT_ENTRY.getAcquire(slot);
             return entry != null && entry.token == token ? entry : null;
         }
 
         void remove(Pending<?> entry) {
-            int position = position(entry.token);
-            var segment = segments.get(segmentIndex(position));
-            if (!segment.compareAndSet(offset(position), entry, null))
+            Slot slot = entry.slot;
+            if (slot == null || !SLOT_ENTRY.compareAndSet(slot, entry, null))
                 return; // Shutdown detached the entry.
-            long nextToken = entry.token + GENERATION_STEP;
-            if (nextToken < 0)
-                return; // Exhausted generations cannot be reused.
-            var slot = entry.recycledSlot;
-            slot.token = nextToken;
-            do {
-                slot.next = free.get();
-            } while (!free.compareAndSet(slot.next, slot));
+            pushFree(slot);
         }
 
         void seal() {
             // ENDED is set before this sweep. A registration missed here
             // observes ENDED in register() after publishing its entry.
             int remaining = allocated.get();
-            for (int i = 0; remaining > 0; i++) {
-                int length = Math.min(remaining, FIRST_SEGMENT_SIZE << i);
-                var segment = segments.get(i);
-                if (segment != null) {
-                    for (int j = 0; j < length; j++) {
-                        Pending<?> entry = segment.getAndSet(j, null);
+            for (int seg = 0; remaining > 0 && seg < segmentCount; seg++) {
+                int length = Math.min(remaining, FIRST_SEGMENT << seg);
+                Slot[] base = segments.get(seg);
+                if (base != null) {
+                    for (int i = 0; i < length; i++) {
+                        Pending<?> entry = (Pending<?>) SLOT_ENTRY.getAndSet(base[i], null);
                         if (entry != null)
                             entry.terminate();
                     }
@@ -921,13 +1055,26 @@ final class CompletionOwner implements AutoCloseable {
     private static final AttemptState FAILED = new AttemptState(Phase.DONE, 0, CLOSING);
     private static final VarHandle STATE;
     private static final VarHandle VIEW;
+    private static final VarHandle JOINERS;
 
     static {
         try {
-            VIEW = MethodHandles.lookup().findVarHandle(Stage.class, "view", CompletableFuture.class);
-            STATE = MethodHandles.lookup().findVarHandle(Pending.class, "state", AttemptState.class);
+            MethodHandles.Lookup lookup = MethodHandles.lookup();
+            VIEW = lookup.findVarHandle(Stage.class, "view", CompletableFuture.class);
+            STATE = lookup.findVarHandle(Pending.class, "state", AttemptState.class);
+            JOINERS = lookup.findVarHandle(Pending.class, "joiners", WaiterNode.class);
         } catch (ReflectiveOperationException failure) {
             throw new ExceptionInInitializerError(failure);
+        }
+    }
+
+    private static final class WaiterNode {
+        final Thread thread;
+        WaiterNode next;
+        volatile boolean drained;
+
+        WaiterNode(Thread thread) {
+            this.thread = thread;
         }
     }
 
@@ -987,12 +1134,12 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     private final class Pending<T> {
-        private final Registry.FreeSlot recycledSlot = new Registry.FreeSlot();
+        private Registry.Slot slot;
         private long token; // Assigned before registry publication.
         private final RoutingId target;
         private final int requestTimeoutMs;
         private volatile AttemptState state = FIRST;
-        private volatile Thread joiner;
+        private volatile WaiterNode joiners;
         private List<Message> retained = List.of();
         private final Stage<T> future;
         private Stage<Void> admitted;
@@ -1061,24 +1208,38 @@ final class CompletionOwner implements AutoCloseable {
             if (current.phase != Phase.CALL && current.phase != Phase.PUBLISHING)
                 return current;
             boolean interrupted = false;
-            joiner = Thread.currentThread();
-            while (true) {
-                current = state;
-                if (current.phase != Phase.CALL && current.phase != Phase.PUBLISHING)
-                    break;
-                LockSupport.park(this);
-                interrupted |= Thread.interrupted();
+            WaiterNode node = null;
+            try {
+                while (true) {
+                    if (node == null || node.drained) {
+                        node = new WaiterNode(Thread.currentThread());
+                        while (true) {
+                            WaiterNode head = joiners;
+                            node.next = head;
+                            if (JOINERS.compareAndSet(this, head, node))
+                                break;
+                        }
+                    }
+                    current = state;
+                    if (current.phase != Phase.CALL && current.phase != Phase.PUBLISHING)
+                        return current;
+                    LockSupport.park(this);
+                    interrupted |= Thread.interrupted();
+                }
+            } finally {
+                if (interrupted)
+                    Thread.currentThread().interrupt();
             }
-            joiner = null;
-            if (interrupted)
-                Thread.currentThread().interrupt();
-            return current;
         }
 
         private void signalPublication() {
-            Thread thread = joiner;
-            if (thread != null)
-                LockSupport.unpark(thread);
+            if (joiners == null)
+                return;
+            WaiterNode head = (WaiterNode) JOINERS.getAndSet(this, null);
+            for (WaiterNode node = head; node != null; node = node.next) {
+                node.drained = true;
+                LockSupport.unpark(node.thread);
+            }
         }
 
         void capture(Object result) {

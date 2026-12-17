@@ -493,14 +493,14 @@ final class CompletionNativeFixture {
     // Inspect only while the submitter or consumer is stopped at a barrier.
     static List<Object> entries(CompletionOwner owner) throws ReflectiveOperationException {
         var segments = (java.util.concurrent.atomic.AtomicReferenceArray<?>)
-            field(field(owner, "pending"), "segments");
+            field(owner.pending, "segments");
         List<Object> entries = new ArrayList<>();
         for (int i = 0; i < segments.length(); i++) {
-            var segment = (java.util.concurrent.atomic.AtomicReferenceArray<?>) segments.get(i);
+            var segment = (CompletionOwner.Registry.Slot[]) segments.get(i);
             if (segment == null)
                 continue;
-            for (int j = 0; j < segment.length(); j++) {
-                Object entry = segment.get(j);
+            for (var slot : segment) {
+                Object entry = slot.entry;
                 if (entry != null)
                     entries.add(entry);
             }
