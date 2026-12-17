@@ -464,7 +464,7 @@ napi_value create_recv_message_value (napi_env env,
             // their payload. Preserve each native frame until Message.data()
             // is requested instead of copying it into a Buffer eagerly.
             napi_create_object (env, &part);
-            napi_value native_message = move_message_to_native_frame_value (
+            napi_value native_message = adopt_message_as_native_frame_value (
               env, &parts[i]);
             if (!native_message)
                 return NULL;
@@ -524,7 +524,7 @@ napi_value create_router_recv_message_value (napi_env env,
         napi_value payload;
         const char *payload_name;
         if (part_count == 1) {
-            payload = move_message_to_native_frame_value (env, &parts[0]);
+            payload = adopt_message_as_native_frame_value (env, &parts[0]);
             if (!payload)
                 return NULL;
             payload_name = "nativeMessage";
@@ -532,7 +532,7 @@ napi_value create_router_recv_message_value (napi_env env,
             if (napi_create_array_with_length (env, part_count, &payload) != napi_ok)
                 return NULL;
             for (size_t i = 0; i < part_count; ++i) {
-                napi_value frame = move_message_to_native_frame_value (env, &parts[i]);
+                napi_value frame = adopt_message_as_native_frame_value (env, &parts[i]);
                 if (!frame
                     || napi_set_element (env, payload, static_cast<uint32_t> (i), frame)
                          != napi_ok)
