@@ -522,7 +522,7 @@ default_msg_sizes_for_pattern() {
     fi
     case "${pattern}" in
         STREAM)
-            printf '%s' "${PERF_MULTI_STREAM_MSG_SIZES:-${PERF_STREAM_MSG_SIZES:-64,256,1024,65536}}"
+            printf '%s' "${PERF_MULTI_STREAM_MSG_SIZES:-${PERF_STREAM_MSG_SIZES:-64,256,1024,4096,16384,65536}}"
             ;;
         *)
             printf '%s' "${MSG_SIZES}"

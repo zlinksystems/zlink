@@ -55,10 +55,8 @@ const POLICY_TRANSPORTS = {
   STREAM: ['tcp', 'tls', 'ws', 'wss']
 };
 
-function patternMsgSizes(patternName, requestedSizes) {
-  const allowed = patternName === 'STREAM'
-    ? [64, 256, 1024, 65536]
-    : [64, 256, 1024, 4096, 16384, 65536];
+function policyMsgSizes(requestedSizes) {
+  const allowed = [64, 256, 1024, 4096, 16384, 65536];
   return requestedSizes.filter((size) => allowed.includes(size));
 }
 
@@ -82,7 +80,7 @@ function defaultClientsForPattern(patternName) {
 module.exports = {
   MULTI_PATTERN_RUNNERS,
   POLICY_TRANSPORTS,
-  patternMsgSizes,
+  policyMsgSizes,
   positiveIntegerEnv,
   defaultClientsForPattern
 };

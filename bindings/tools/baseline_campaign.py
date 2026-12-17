@@ -26,7 +26,7 @@ DEFAULT_TRANSPORTS = ['tcp', 'ws', 'wss', 'tls', 'inproc', 'ipc']
 MULTI_PATTERNS = ['DEALER_DEALER', 'DEALER_ROUTER_SENDSEND', 'ROUTER_ROUTER_SENDSEND',
                   'DEALER_ROUTER_REQREP', 'ROUTER_ROUTER_REQREP', 'PUBSUB', 'STREAM']
 MULTI_SIZES = [64, 256, 1024, 4096, 16384, 65536]
-MULTI_STREAM_SIZES = [64, 256, 1024, 65536]
+MULTI_STREAM_SIZES = list(MULTI_SIZES)
 MULTI_TRANSPORTS = ['tcp', 'tls', 'ws', 'wss']
 DEFAULT_LANGS = ['cpp', 'java', 'node', 'dotnet', 'python', 'go', 'rust']
 # Shared Multi STREAM client (doc/perf/PERF_POLICY.md §3). base_cmd hands these runners the client in the
