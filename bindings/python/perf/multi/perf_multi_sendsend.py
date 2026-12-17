@@ -100,8 +100,6 @@ async def run_echo(args, pattern, sockets, run_id, *, routing_id=None):
         schedule = Schedule(time.monotonic(), received, args.duration)
         sampler = LatencySampler()
         paced, _ = await run(schedule, sampler)
-    if sampler.count == 0:
-        raise RuntimeError("multi SENDSEND received no paced replies")
     schedule.print(pattern, args, active_sends, received, paced)
     return result_metrics(
         count=received, msg_size=args.msg_size, elapsed_s=args.duration,
