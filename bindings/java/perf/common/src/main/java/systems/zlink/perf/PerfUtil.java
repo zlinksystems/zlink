@@ -37,6 +37,10 @@ public final class PerfUtil {
         return MEASUREMENT_PART_COUNT;
     }
 
+    public static long measurementSequence(Message message) {
+        return message.readLongLe(PerfMetricHeader.SEQUENCE_OFFSET);
+    }
+
     public static Message measurementTail() {
         return new Message(0);
     }

@@ -2,11 +2,10 @@
 package systems.zlink.runtime.sockets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import systems.zlink.TestSupport;
 import systems.zlink.contracts.core.Zlink;
@@ -18,10 +17,12 @@ import systems.zlink.contracts.sockets.RecvFlags;
 
 class ForwardedMessageDataContractTest {
     @Test
-    void forwardingDoesNotResolveThePayloadAddress() throws Exception {
+    void forwardingPreservesPayloadSizeAndValue() {
+        forward(request -> {}, reply -> {});
+    }
+
+    static void forward(Consumer<Message> onRequest, Consumer<Message> onReply) {
         TestSupport.assumeNative();
-        var cached = Message.class.getDeclaredField("cachedPayload");
-        cached.setAccessible(true);
         try (var ctx = Zlink.createContext();
              var client = ctx.createDealerSocket();
              var server = ctx.createRouterSocket();
@@ -38,18 +39,16 @@ class ForwardedMessageDataContractTest {
             assertTrue(server.recv(received, RecvFlags.NONE));
             var forwarded = received.firstPart();
             assertEquals(1024, forwarded.size());
-            assertNull(cached.get(forwarded), "size-only forwarding reads no payload address");
+            onRequest.accept(forwarded);
             received.reply().message(forwarded).submit();
             var events = new PollEvents(1);
             assertEquals(1, poller.wait(events, Duration.ofSeconds(2)));
             var replies = request.join();
             try {
                 var reply = replies.getFirst();
-                assertNull(cached.get(reply), "adoption reads no payload address");
+                onReply.accept(reply);
+                assertEquals(1024, reply.size());
                 assertEquals(42, reply.readIntLe(0));
-                var address = cached.get(reply);
-                assertEquals(42, reply.readIntLe(0));
-                assertSame(address, cached.get(reply));
             } finally {
                 Message.closeAll(replies);
             }

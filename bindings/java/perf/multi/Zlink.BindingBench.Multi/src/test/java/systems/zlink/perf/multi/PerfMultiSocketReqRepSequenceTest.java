@@ -4,6 +4,7 @@ package systems.zlink.perf.multi;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import org.junit.jupiter.api.Test;
+import systems.zlink.perf.PerfUtil;
 
 class PerfMultiSocketReqRepSequenceTest {
     @Test
@@ -26,7 +27,7 @@ class PerfMultiSocketReqRepSequenceTest {
             PerfMultiSocketReqRep.RequestPayloadTemplates templates, int index) {
         templates.prepare(index, (byte) 1, System.nanoTime());
         try (var payload = templates.copyForSubmit(index)) {
-            return payload.readLongLe(13); // Metric header sequence field.
+            return PerfUtil.measurementSequence(payload);
         }
     }
 }

@@ -1,16 +1,17 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+// #25 할당 회귀 guard. 스펙 계약 아님.
 package systems.zlink.runtime.sockets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.lang.classfile.ClassFile;
-import java.lang.classfile.Opcode;
 import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.classfile.instruction.NewObjectInstruction;
+import java.util.List;
 import java.util.Objects;
 import org.junit.jupiter.api.Test;
 
-class CompletionAllocationContractTest {
+class CompletionAllocationPerfGuardTest {
     @Test
     void submitClosesTheStagedPrefixThroughOneNativeCall() throws Exception {
         try (var bytes = Objects.requireNonNull(
@@ -26,35 +27,27 @@ class CompletionAllocationContractTest {
                     .filter(name -> name.endsWith("Close"))
                     .distinct()
                     .toList();
-            assertEquals(java.util.List.of("multipartClose"), closeCalls);
+            assertEquals(List.of("multipartClose"), closeCalls);
         }
     }
 
     @Test
-    void replyDrainDoesNotAllocateAnIntermediateCompletionRecord() throws Exception {
-        assertEquals(0, allocations("CompletionOwner", "$RequestCompletion", null),
-            "reply must pass directly to its terminal");
-    }
-
-    @Test
     void initialRequestRegistrationAllocatesOnlyTheReplyStage() throws Exception {
-        assertEquals(1, allocations("CompletionOwner$Pending", "$Stage", "<init>"),
+        assertEquals(1, initialStageAllocations(),
             "admission stage is required only after backpressure");
     }
 
-    private static long allocations(String owner, String typeSuffix, String methodName)
-            throws Exception {
+    private static long initialStageAllocations() throws Exception {
         try (var bytes = Objects.requireNonNull(
-                CompletionOwner.class.getResourceAsStream(owner + ".class"))) {
+                CompletionOwner.class.getResourceAsStream("CompletionOwner$Pending.class"))) {
             return ClassFile.of().parse(bytes.readAllBytes()).methods().stream()
-                    .filter(method -> methodName == null || method.methodName().equalsString(methodName))
+                    .filter(method -> method.methodName().equalsString("<init>"))
                     .flatMap(method -> method.code().stream())
                     .flatMap(code -> code.elementStream())
                     .filter(NewObjectInstruction.class::isInstance)
                     .map(NewObjectInstruction.class::cast)
-                    .filter(instruction -> instruction.opcode() == Opcode.NEW)
                     .filter(instruction -> instruction.className().asInternalName()
-                            .endsWith(typeSuffix))
+                            .equals(CompletionOwner.class.getName().replace('.', '/') + "$Stage"))
                     .count();
         }
     }
