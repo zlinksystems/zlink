@@ -582,7 +582,9 @@ final class CompletionOwner implements AutoCloseable {
                 AttemptState current = entry.awaitPublication();
                 if (current.phase != Phase.DONE) {
                     try {
-                        result = readResult(completion, current.phase == Phase.REPLY);
+                        result = current.phase == Phase.REPLY
+                            ? readReply(completion, current.id)
+                            : readWritable(completion);
                     } catch (RuntimeException failure) {
                         result = failure;
                     }
@@ -596,38 +598,31 @@ final class CompletionOwner implements AutoCloseable {
             entry.capture(result);
     }
 
-    private Object readResult(MemorySegment completion, boolean request) {
-        int kindValue = completion.get(ValueLayout.JAVA_INT,
-            NativeLayouts.COMPLETION_KIND_OFFSET);
-        if (request) {
-            long completionId = completion.get(ValueLayout.JAVA_LONG,
-                NativeLayouts.COMPLETION_ID_OFFSET);
-            Object outcome;
-            if (kindValue != CompletionKind.REQUEST.value()) {
-                outcome = new ZlinkRequestException(
-                    RequestResult.PROTOCOL_ERROR);
-            } else {
-                RequestResult result = RequestResult.fromValue(completion.get(
-                    ValueLayout.JAVA_INT,
-                    NativeLayouts.COMPLETION_REQUEST_RESULT_OFFSET));
-                if (result != RequestResult.OK) {
-                    outcome = new ZlinkRequestException(result);
-                } else {
-                    MemorySegment parts = completion.get(ValueLayout.ADDRESS,
-                        NativeLayouts.COMPLETION_REPLY_PARTS_OFFSET);
-                    long count = completion.get(ValueLayout.JAVA_LONG,
-                        NativeLayouts.COMPLETION_REPLY_COUNT_OFFSET);
-                    Message[] replies = InternalAccess
-                        .messageFromOwnedMessageVectorShared(parts, count);
-                    List<Message> adopted = List.of(replies);
-                    observer.afterAdoption(adopted);
-                    outcome = adopted;
-                }
-            }
-            return new RequestCompletion(completionId, outcome);
+    private List<Message> readReply(MemorySegment completion, long expectedId) {
+        if (completion.get(ValueLayout.JAVA_INT, NativeLayouts.COMPLETION_KIND_OFFSET)
+                != CompletionKind.REQUEST.value()
+            || completion.get(ValueLayout.JAVA_LONG, NativeLayouts.COMPLETION_ID_OFFSET)
+                != expectedId) {
+            throw new ZlinkRequestException(RequestResult.PROTOCOL_ERROR);
         }
+        RequestResult result = RequestResult.fromValue(completion.get(
+            ValueLayout.JAVA_INT, NativeLayouts.COMPLETION_REQUEST_RESULT_OFFSET));
+        if (result != RequestResult.OK) {
+            throw new ZlinkRequestException(result);
+        }
+        MemorySegment parts = completion.get(ValueLayout.ADDRESS,
+            NativeLayouts.COMPLETION_REPLY_PARTS_OFFSET);
+        long count = completion.get(ValueLayout.JAVA_LONG,
+            NativeLayouts.COMPLETION_REPLY_COUNT_OFFSET);
+        List<Message> adopted = List.of(
+            InternalAccess.messageFromOwnedMessageVectorShared(parts, count));
+        observer.afterAdoption(adopted);
+        return adopted;
+    }
 
-        return new WritableCompletion(kindValue,
+    private WritableCompletion readWritable(MemorySegment completion) {
+        return new WritableCompletion(
+            completion.get(ValueLayout.JAVA_INT, NativeLayouts.COMPLETION_KIND_OFFSET),
             completion.get(ValueLayout.JAVA_LONG,
                 NativeLayouts.COMPLETION_ID_OFFSET),
             completion.get(ValueLayout.ADDRESS,
@@ -748,9 +743,6 @@ final class CompletionOwner implements AutoCloseable {
     private record WritableCompletion(int kind, long completionId,
                                       long context,
                                       int sendResult, int terminalErrno) {
-    }
-
-    private record RequestCompletion(long completionId, Object outcome) {
     }
 
     private record SendSubmissionValue(
@@ -1055,22 +1047,12 @@ final class CompletionOwner implements AutoCloseable {
         }
 
         void capture(Object result) {
-            AttemptState current = state;
             if (result instanceof Throwable failure) {
                 finish(null, failure, true);
-            } else if (result instanceof RequestCompletion reply) {
-                if (current.phase == Phase.DONE) {
-                    closeCapturedValue(reply);
-                } else if (reply.completionId != current.id) {
-                    closeCapturedValue(reply);
-                    finish(null, new ZlinkRequestException(RequestResult.PROTOCOL_ERROR), true);
-                } else if (reply.outcome instanceof Throwable failure) {
-                    finish(null, failure, true);
-                } else {
-                    finish(reply.outcome, null, true);
-                }
+            } else if (result instanceof WritableCompletion writable) {
+                captureWritable(writable);
             } else {
-                captureWritable((WritableCompletion) result);
+                finish(result, null, true);
             }
         }
 
@@ -1216,9 +1198,6 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     private static void closeCapturedValue(Object value) {
-        if (value instanceof RequestCompletion completion) {
-            value = completion.outcome();
-        }
         if (!(value instanceof List<?> values)) {
             return;
         }
