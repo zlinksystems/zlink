@@ -134,7 +134,7 @@ func runMultiEcho(cfg multiConfig, sockets []multiEchoSocket, send func(int, []b
 	window := activeDeadline(settle + multiLatencyDuration(cfg.duration))
 	schedule := newMultiSchedule(window.ActiveAt, active.Count, cfg.duration)
 	_, pacedReceived, paced := run(window, schedule)
-	schedule.print(cfg, activeSends, active.Count, pacedReceived, false, -1)
+	schedule.print(cfg, activeSends, active.Count, pacedReceived)
 	paced.Throughput, paced.Bandwidth = active.Throughput, active.Bandwidth
 	return paced
 }

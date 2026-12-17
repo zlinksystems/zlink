@@ -1113,7 +1113,7 @@ forward_one_way_phases() {
     local pattern="$1" size="$2" deadline="$3"
     local receiver_file="${srv_out}" receiver_fd="${server_control_fd}"
     local sender_file="${client_out}" sender_fd="${client_control_fd}"
-    local line count done=0 catchup=0
+    local line count
     if [[ "${pattern}" == PUBSUB ]]; then
         receiver_file="${client_out}"
         receiver_fd="${client_control_fd}"
@@ -1127,19 +1127,8 @@ forward_one_way_phases() {
     [[ "${count}" =~ ^[1-9][0-9]*$ ]] || return 1
     printf 'PHASE_PACED,%s,%s\n' "${size}" "${count}" >&"${sender_fd}" || return 1
     if [[ "${pattern}" == PUBSUB ]]; then
-        while (( SECONDS < deadline && !done )); do
-            if (( !catchup )) && grep -Fxq "PHASE_CATCHUP,${size}" "${receiver_file}"; then
-                printf 'PHASE_CATCHUP,%s\n' "${size}" >&"${sender_fd}" || return 1
-                catchup=1
-            fi
-            if grep -Fxq "PHASE_DONE,${size},3" "${sender_file}"; then
-                printf 'PHASE_DONE,%s,3\n' "${size}" >&"${receiver_fd}" || return 1
-                done=1
-            else
-                sleep 0.01
-            fi
-        done
-        (( done )) || return 1
+        line="$(wait_for_file_prefix "${sender_file}" "PHASE_DONE,${size},3" "$((deadline - SECONDS))")" || return 1
+        printf '%s\n' "${line}" >&"${receiver_fd}" || return 1
     fi
     line="$(wait_for_file_prefix "${receiver_file}" "PHASE_COMPLETE,${size}," "$((deadline - SECONDS))")" || return 1
     count="${line##*,}"
@@ -1243,7 +1232,7 @@ resolve_client_timeout_seconds() {
   local paced=$((2 * 10#${LATENCY_DURATION}))
   if [[ "${pattern}" == "PUBSUB" ]]; then
     # PERF_MULTI_TEST_POLICY.md §5.1: allow both receive drains.
-    paced=$((paced + 120))
+    paced=$((10#${LATENCY_DURATION} + 1 + 120))
   fi
   if [[ "${pattern}" == "STREAM" ]]; then
     local stream_timeout=$((duration * 3 + paced + 20))
@@ -1753,9 +1742,9 @@ fi
       --suite multi --runs "${RUNS}"
   fi
   echo
-  if grep -Eq '^(BENCH_DIAG|PUBSUB_CATCHUP_PROGRESS|PUBSUB_CATCHUP_DIAG|PUBSUB_LATENCY_DIAG|REFERENCE),' "${RAW_RESULTS_FILE}"; then
+  if grep -Eq '^(BENCH_DIAG|PUBSUB_LATENCY_DIAG|REFERENCE),' "${RAW_RESULTS_FILE}"; then
     echo "## Diagnostics"
-    awk '/^(BENCH_DIAG|PUBSUB_CATCHUP_PROGRESS|PUBSUB_CATCHUP_DIAG|PUBSUB_LATENCY_DIAG|REFERENCE),/' "${RAW_RESULTS_FILE}"
+    awk '/^(BENCH_DIAG|PUBSUB_LATENCY_DIAG|REFERENCE),/' "${RAW_RESULTS_FILE}"
     echo
   fi
   echo "## Completion"
