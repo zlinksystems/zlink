@@ -186,6 +186,24 @@ public sealed class test_optimization_guard
     }
 
     [Fact]
+    public void completion_poller_halves_the_registration_range_on_each_comparison()
+    {
+        string file = Path.Combine(BindingRoot(), "src", "Zlink", "Runtime",
+            "Eventing", "Poller.cs");
+        string source = ReadSourceForOrderedChecks(file);
+        Assert.Contains("FindCompletion(items, nativeEvent.Socket)", source);
+        AssertSourceOrder(source, file,
+            "private static CompletionOwner? FindCompletion(",
+            "while (low <= high)",
+            "int middle = low + (high - low) / 2;",
+            "low = middle + 1;",
+            "high = middle - 1;");
+        AssertSourceOrder(source, file,
+            "Array.Sort(next,",
+            "Interlocked.CompareExchange(ref _items, next, current)");
+    }
+
+    [Fact]
     public void async_send_retains_payload_only_after_backpressure()
     {
         string path = Path.Combine(BindingRoot(), "src", "Zlink", "Runtime",
