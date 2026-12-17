@@ -15,6 +15,23 @@ SPEC.loader.exec_module(RC)
 
 
 class RunComparisonPolicyTests(unittest.TestCase):
+    def test_completion_counts_cells_and_excludes_skip_and_unsupported(self):
+        cases = [("PAIR", "libzmq", "tcp", 64, "skip"),
+                 ("PAIR", "zlink", "tcp", 64, "unsupported")]
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertFalse(RC.print_completion(3, cases, 5))
+        self.assertIn("- status: complete", output.getvalue())
+        self.assertIn("- skip: 1", output.getvalue())
+        self.assertIn("- unsupported: 1", output.getvalue())
+        cases.extend([("PAIR", "libzmq", "ws", 64, reason)
+                      for reason in ("missing_latency", "missing_bandwidth")])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertTrue(RC.print_completion(4, cases, 5))
+        self.assertIn("- fail: 1", output.getvalue())
+        self.assertIn("- status: partial", output.getvalue())
+
     def test_stream_pattern_removed(self):
         with self.assertRaises(ValueError):
             RC.parse_pattern_arg("STREAM")
