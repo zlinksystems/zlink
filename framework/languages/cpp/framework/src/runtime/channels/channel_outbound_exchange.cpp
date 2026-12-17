@@ -106,7 +106,7 @@ bool can_wait_for_client_endpoint (const std::shared_ptr<channel_runtime_state_t
     if (!capability->discovery) {
         return false;
     }
-    return state->lane.run_sync ([&] { return state->auto_connect_active; });
+    return state->auto_connect_active.load (std::memory_order_acquire);
 }
 
 std::optional<channel_runtime_state_t::client_server_send_t>
@@ -236,13 +236,10 @@ resolve_channel_wait_timeout (const std::shared_ptr<channel_runtime_state_t> &st
     if (timeout > std::chrono::milliseconds::zero ()) {
         return timeout;
     }
-    return state->lane.run_sync ([&] {
-        const auto found = state->channels.find (channel_name);
-        if (found != state->channels.end () && found->second.default_request_timeout) {
-            return *found->second.default_request_timeout;
-        }
-        return state->default_request_timeout;
-    });
+    const auto found = state->channels.find (channel_name);
+    if (found != state->channels.end () && found->second.default_request_timeout)
+        return *found->second.default_request_timeout;
+    return state->default_request_timeout;
 }
 
 } // namespace
@@ -747,14 +744,6 @@ channel_outbound_exchange_t::channel_outbound_exchange_t (
 namespace
 {
 
-struct channel_request_reservation_guard_t
-{
-    channel_runtime_t &runtime;
-    std::uint64_t sequence;
-
-    ~channel_request_reservation_guard_t () { (void) runtime.cancel_outbound_request (sequence); }
-};
-
 message_flow_result_t request_terminal_result (const std::exception &error) noexcept
 {
     if (detail::is_cancellation_exception (error))
@@ -857,20 +846,17 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
     const auto call_packet_name = std::move (packet_name);
     channel_request_terminal_trace_t terminal_trace (state->dispatch, channel_name,
                                                      call_packet_name);
-    auto reservation = runtime.reserve_outbound_request (channel_name);
-    if (!reservation) {
-        if (reservation.error () != nullptr) {
-            terminal_trace.failed_as (*reservation.error ());
-        } else {
-            terminal_trace.failed_as (framework_exception_t (reservation.error_kind (),
-                                                             "channel request reservation failed"));
-        }
-        co_return reservation.error () != nullptr
-          ? detail::result_access_t::failure<zlink::message_t> (*reservation.error ())
-          : result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                 "channel request failed");
+    try {
+        state->ensure_transport_open ();
+        if (!client || !client->enabled)
+            throw framework_exception_t (
+              framework_error_kind_t::not_configured,
+              "ClientServer Client role is not registered for this channel");
     }
-    channel_request_reservation_guard_t request_reservation{runtime, reservation.value ()};
+    catch (const framework_exception_t &error) {
+        terminal_trace.failed_as (error);
+        co_return detail::result_access_t::failure<zlink::message_t> (error);
+    }
     if (!can_wait_for_client_endpoint (state, client)) {
         const auto error = detail::make_boundary_exception (detail::boundary_error_t::disconnected,
                                                             "channel client is not connected");
@@ -912,13 +898,6 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
                       }
                   });
                 auto reply = co_await std::move (submission.reply);
-                auto completion = runtime.complete_outbound_reply (reservation.value ());
-                if (!completion) {
-                    co_return completion.error () != nullptr
-                      ? detail::result_access_t::failure<zlink::message_t> (*completion.error ())
-                      : result_t<zlink::message_t>::failure (
-                          framework_error_kind_t::internal_failure, "channel request failed");
-                }
                 terminal_trace.succeeded ();
                 co_return reply;
             }
@@ -1002,14 +981,6 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
                   : result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
                                                          "channel reply decode failed");
             }
-            auto completion = runtime.complete_outbound_reply (reservation.value ());
-            if (!completion) {
-                co_return completion.error () != nullptr
-                  ? detail::result_access_t::failure<zlink::message_t> (*completion.error ())
-                  : result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                         "channel request failed");
-            }
-
             auto reply_header = envelope.decode_header_view (native_reply, false);
             if (!reply_header) {
                 co_return result_t<zlink::message_t>::failure (
@@ -1068,7 +1039,7 @@ channel_outbound_exchange_t::submit_send (std::string channel_name,
     auto submit_flow = runtime::flow_context_t::enter_current_or_create (
       flow_origin_t::application, detail::message_flow_tracer_t (state->dispatch).mode ());
     const auto call_packet_name = std::move (packet_name);
-    state->lane.run_sync ([&] { state->ensure_transport_open (); });
+    state->ensure_transport_open ();
     const auto *client = client_capability (*state, channel_name);
     if (client == nullptr || !client->enabled) {
         throw framework_exception_t (framework_error_kind_t::not_configured,

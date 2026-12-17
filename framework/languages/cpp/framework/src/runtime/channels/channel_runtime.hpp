@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
+#include <atomic>
 #include <variant>
 
 #include <boost/asio/awaitable.hpp>
@@ -300,9 +301,9 @@ class channel_runtime_state_t
     std::function<std::pair<bool, bool> ()> runtime_admission;
     void admit_outbound () const;
     void ensure_transport_open () const;
-    bool auto_connect_active = false;
-    bool shutdown = false;
-    bool closed = false;
+    std::atomic_bool auto_connect_active{false};
+    std::atomic_bool shutdown{false};
+    std::atomic_bool closed{false};
 };
 
 task_t<std::optional<runtime::spot_address_t>>
