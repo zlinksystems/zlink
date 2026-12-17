@@ -24,7 +24,8 @@
 namespace
 {
 
-static std::atomic<uint64_t> g_completion_close_count (0);
+// The test hook observes completions consumed by the calling Node thread.
+static thread_local uint64_t completion_close_count = 0;
 
 // The addon has one instance per Node environment. Only environments that
 // request the shared context hold a reference to the process-wide Core handle.
@@ -2211,7 +2212,7 @@ class completion_close_guard_t
     ~completion_close_guard_t ()
     {
         zlink_completion_close (value_);
-        g_completion_close_count.fetch_add (1, std::memory_order_relaxed);
+        ++completion_close_count;
     }
   private:
     zlink_completion_t *value_;
@@ -2637,9 +2638,9 @@ napi_value test_completion_close_count (napi_env env, napi_callback_info info)
     bool reset = false;
     if (argc > 0)
         napi_get_value_bool (env, argv[0], &reset);
-    const uint64_t value = reset
-      ? g_completion_close_count.exchange (0, std::memory_order_relaxed)
-      : g_completion_close_count.load (std::memory_order_relaxed);
+    const uint64_t value = completion_close_count;
+    if (reset)
+        completion_close_count = 0;
     napi_value out;
     napi_create_bigint_uint64 (env, value, &out);
     return out;

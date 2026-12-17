@@ -4,7 +4,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 
 const addonPath = path.resolve(__dirname, '../../build/Release/zlink.node');
 const native = require(addonPath) as Record<string, (...args: any[]) => any>;
@@ -53,6 +55,12 @@ test('native completion recv closes an unclaimed late completion exactly once', 
     assert.equal(native.testCompletionCloseCount(false), 1n);
     assert.equal(native.socketCompletionRecv(dealer._native, zlink.RecvFlags.DontWait, Buffer.allocUnsafe, createNativeCompletion), null);
     assert.equal(native.testCompletionCloseCount(false), 1n);
+    const worker = new Worker(`
+      const { parentPort, workerData } = require('node:worker_threads');
+      parentPort.postMessage(require(workerData).testCompletionCloseCount(false));
+    `, { eval: true, workerData: addonPath });
+    const [workerCount] = await once(worker, 'message');
+    assert.equal(workerCount, 0n, 'a separate Node thread has not closed a completion');
     request.close();
   } finally {
     dealer.close(); router.close(); context.close();
