@@ -21,13 +21,18 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationOutcome;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkTerminationReason;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation.Admission;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.spots.*;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -103,8 +108,13 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
                 };
         logger.addHandler(listener);
         try (var source =
-                        ZLinkFrameworkRuntimeTestAccess.startHost(
-                                options(SOURCE, sourceStore, relocations), sourceBackend);
+                        ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
+                                options(SOURCE, sourceStore, relocations),
+                                sourceBackend,
+                                ZLinkHandlerActivator.reflection(),
+                                null,
+                                new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                        .locationStores(sourceStore.recordAdmissions()));
                 var target =
                         ZLinkFrameworkRuntimeTestAccess.start(
                                 options(TARGET, locations, relocations));
@@ -151,10 +161,14 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
 
             assertTrue(deliveryEntered.await(5, TimeUnit.SECONDS));
             var stopping = source.shutdown(STOP_BUDGET);
-            Instant deadline = source.status().deadline().orElseThrow();
+            assertTrue(source.status().deadline().isPresent());
+            long deadline = ZLinkFrameworkRuntimeTestAccess.stopDeadlineNanos(source);
             sourceStore.releaseForPreserve();
-            Instant preserve = await(sourceStore.drainingRead);
-            assertTrue(preserve.isBefore(deadline), "Preserve entered before the deadline");
+            await(sourceStore.drainingRead);
+            assertTrue(sourceStore.admissions.size() >= 2, "settlement and Preserve admitted");
+            assertTrue(
+                    deadline - sourceStore.admissions.get(1) > 0,
+                    "Preserve admitted before the deadline");
 
             var stopped = await(stopping);
             releaseDelivery.countDown();
@@ -185,8 +199,8 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
                                         callback.completion());
                         assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind());
                         assertEquals(accepted.operationId(), failure.operationId());
-                        assertFalse(
-                                callback.at().isBefore(deadline),
+                        assertTrue(
+                                callback.atNanos() - deadline >= 0,
                                 "source callback before deadline");
                         assertTrue(callback.backlogPending(), "source backlog at settlement");
                     },
@@ -206,10 +220,16 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
                     () ->
                             assertEquals(
                                     List.of(),
-                                    sourceStore.actorCalls.stream()
-                                            .filter(call -> !call.at().isBefore(deadline))
+                                    sourceStore.admissions.stream()
+                                            .filter(at -> at - deadline >= 0)
                                             .toList(),
-                                    "source Actor Store calls after the stop deadline"),
+                                    "source Actor Store admissions at or after the stop deadline"),
+                    () ->
+                            assertEquals(
+                                    java.util.Collections.nCopies(
+                                            sourceStore.admissions.size(), "read"),
+                                    sourceStore.actorCalls,
+                                    "one Actor Store read per admission and no writes"),
                     () ->
                             assertInstanceOf(
                                     ZLinkStoreReadMissing.class,
@@ -311,20 +331,57 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
     }
 
     private record SourceCompletion(
-            ZLinkActorJoinCompletion completion, Instant at, boolean backlogPending) {}
-
-    private record StoreCall(String operation, Instant at) {}
+            ZLinkActorJoinCompletion completion, long atNanos, boolean backlogPending) {}
 
     private static final class SettlementStore implements ZLinkLocationStore {
         private final ZLinkLocationStore delegate;
         final AtomicBoolean holdSettlement = new AtomicBoolean();
         final CompletableFuture<Void> settlementRead = new CompletableFuture<>();
         final CompletableFuture<ZLinkStoreReadResult> settlementGate = new CompletableFuture<>();
-        final CompletableFuture<Instant> drainingRead = new CompletableFuture<>();
-        final List<StoreCall> actorCalls = new CopyOnWriteArrayList<>();
+        final CompletableFuture<Void> drainingRead = new CompletableFuture<>();
+        final List<Long> admissions = new CopyOnWriteArrayList<>();
+        final List<String> actorCalls = new CopyOnWriteArrayList<>();
 
         SettlementStore(ZLinkLocationStore delegate) {
             this.delegate = delegate;
+        }
+
+        ZLinkRegisteredLocationStores recordAdmissions() {
+            var repository =
+                    new ZLinkProviderLocationRepository(
+                            this, System::nanoTime, Duration.ofNanos(1));
+            var observed =
+                    (ZLinkLocationRepository)
+                            Proxy.newProxyInstance(
+                                    ZLinkLocationRepository.class.getClassLoader(),
+                                    new Class<?>[] {ZLinkLocationRepository.class},
+                                    (proxy, method, args) -> {
+                                        if (method.getName().equals("read")
+                                                && holdSettlement.get()
+                                                && args[1] instanceof Admission signal
+                                                && AUTHORITY.equals(
+                                                        ZLinkAuthorityKeyCodec.storeKey(
+                                                                (String) args[0]))) {
+                                            args[1] = observeAdmission(signal);
+                                        }
+                                        try {
+                                            return method.invoke(repository, args);
+                                        } catch (InvocationTargetException failure) {
+                                            throw failure.getCause();
+                                        }
+                                    });
+            return ZLinkRegisteredLocationStores.fromUnified(observed);
+        }
+
+        private Admission observeAdmission(Admission signal) {
+            // The first check admits the read. Failure classification consults the signal again.
+            var checked = new AtomicBoolean();
+            return () -> {
+                long at = System.nanoTime();
+                boolean cancelled = signal.isCancellationRequested();
+                if (!cancelled && checked.compareAndSet(false, true)) admissions.add(at);
+                return cancelled;
+            };
         }
 
         void releaseForPreserve() {
@@ -338,12 +395,11 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
             if (!key.equals(AUTHORITY) || !holdSettlement.get()) {
                 return delegate.read(key, cancellation);
             }
-            actorCalls.add(new StoreCall("read", Instant.now()));
-            settlementRead.complete(null);
-            if (!settlementGate.isDone()) {
+            actorCalls.add("read");
+            if (settlementRead.complete(null)) {
                 return settlementGate;
             }
-            drainingRead.complete(Instant.now());
+            drainingRead.complete(null);
             return CompletableFuture.failedFuture(
                     new IllegalStateException("settlement read failed"));
         }
@@ -356,8 +412,7 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
                                     .anyMatch(mutation -> mutation.key().equals(AUTHORITY))
                             || request.conditions().stream()
                                     .anyMatch(condition -> condition.keys().contains(AUTHORITY)))) {
-                Instant now = Instant.now();
-                actorCalls.add(new StoreCall("write", now));
+                actorCalls.add("write");
             }
             return delegate.write(request, cancellation);
         }
@@ -378,7 +433,9 @@ final class ZLinkDeferredRemoteJoinStopDeadlineTest {
                 var backlog = observations.backlog;
                 observations.source.add(
                         new SourceCompletion(
-                                completion, Instant.now(), backlog != null && !backlog.isDone()));
+                                completion,
+                                System.nanoTime(),
+                                backlog != null && !backlog.isDone()));
             } else {
                 observations.target.complete(completion);
             }
