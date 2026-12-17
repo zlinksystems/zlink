@@ -25,6 +25,7 @@
 #include "runtime/streams/stream_runtime.hpp"
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <set>
@@ -264,20 +265,29 @@ class channel_runtime_state_t
         std::map<std::string, mesh_channel_request_t> mesh_channel_requesters;
         std::map<std::string, client_server_send_t> client_server_senders;
         std::map<std::string, client_server_request_t> client_server_requesters;
+        bool auto_connect_active = false;
+        bool shutdown = false;
+        bool closed = false;
+        void ensure_transport_open () const;
     };
-    std::shared_ptr<const channel_transport_index_t> channel_transports =
-      std::make_shared<const channel_transport_index_t> ();
-    // Runs on the state lane, so changes never race each other; `change` may throw to
-    // leave the published index as it was.
+    // Bind, unbind and lifecycle changes run on the lane. A caller holds the
+    // channel state through reply, so every published callback stays valid
+    // until the state is released. Appending never moves existing snapshots.
+    std::deque<channel_transport_index_t> transport_versions{1};
+    std::atomic<const channel_transport_index_t *> channel_transports{&transport_versions.front ()};
+
+    const channel_transport_index_t &transport_index () const noexcept
+    {
+        return *channel_transports.load (std::memory_order_acquire);
+    }
+
     void
     publish_channel_transports (const std::function<void (channel_transport_index_t &)> &change)
     {
-        auto next = std::make_shared<channel_transport_index_t> (
-          *std::atomic_load_explicit (&channel_transports, std::memory_order_acquire));
-        change (*next);
-        std::atomic_store_explicit (
-          &channel_transports, std::shared_ptr<const channel_transport_index_t> (std::move (next)),
-          std::memory_order_release);
+        auto next = transport_versions.back ();
+        change (next);
+        transport_versions.push_back (std::move (next));
+        channel_transports.store (&transport_versions.back (), std::memory_order_release);
     }
     std::map<std::string, fanout_publish_t> fanout_publishers;
     std::map<std::string, spot_mesh_request_t> spot_mesh_requesters;
@@ -300,10 +310,13 @@ class channel_runtime_state_t
     // immutable afterwards, so callers read it without a lock.
     std::function<std::pair<bool, bool> ()> runtime_admission;
     void admit_outbound () const;
-    void ensure_transport_open () const;
-    std::atomic_bool auto_connect_active{false};
-    std::atomic_bool shutdown{false};
-    std::atomic_bool closed{false};
+    std::chrono::milliseconds request_timeout (const std::string &channel_name) const
+    {
+        const auto found = channels.find (channel_name);
+        if (found != channels.end () && found->second.default_request_timeout)
+            return *found->second.default_request_timeout;
+        return default_request_timeout;
+    }
 };
 
 task_t<std::optional<runtime::spot_address_t>>

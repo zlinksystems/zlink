@@ -52,7 +52,7 @@ resolve_request_spot_address (const std::shared_ptr<channel_runtime_state_t> &st
       std::make_shared<task_t<std::optional<runtime::spot_address_t>>> (std::move (resolved));
     return state->lane.run_task ([state, pending_resolution, deadline, wait_owner] () mutable {
         using address_t = std::optional<runtime::spot_address_t>;
-        state->ensure_transport_open ();
+        state->transport_index ().ensure_transport_open ();
         auto completion = std::make_shared<task_completion_source_t<address_t>> ();
         auto pending = completion->task ();
         const auto operations = state->resolver_operations;
@@ -130,9 +130,8 @@ auto resolve_route_client_channel_transport (const std::shared_ptr<channel_runti
                                              const std::string &channel_name,
                                              TSelectTransports select)
 {
-    const auto index =
-      std::atomic_load_explicit (&state->channel_transports, std::memory_order_acquire);
-    const auto &[client_server_transports, route_mesh_transports] = select (*index);
+    const auto &[client_server_transports, route_mesh_transports] =
+      select (state->transport_index ());
     using route_client_channel_transport_t =
       std::variant<typename std::decay_t<decltype (client_server_transports)>::mapped_type,
                    typename std::decay_t<decltype (route_mesh_transports)>::mapped_type>;
@@ -315,7 +314,7 @@ class outbound_request_controller_t
     channel_runtime_state_t &_state;
 };
 
-void channel_runtime_state_t::ensure_transport_open () const
+void channel_runtime_state_t::channel_transport_index_t::ensure_transport_open () const
 {
     if (shutdown)
         throw detail::make_boundary_exception (detail::boundary_error_t::shutdown,
@@ -605,7 +604,7 @@ result_t<std::uint64_t> channel_runtime_t::reserve_outbound_request (std::string
     return _state->lane
       .run_checked ([&] {
           try {
-              _state->ensure_transport_open ();
+              _state->transport_index ().ensure_transport_open ();
           }
           catch (...) {
               return detail::current_exception_result<std::uint64_t> ();
@@ -644,7 +643,9 @@ result_t<void> channel_runtime_t::cancel_outbound_request (std::uint64_t request
 void channel_runtime_t::close ()
 {
     close_native_channel_transports (_state);
-    _state->lane.run_checked ([&] { _state->closed = true; }).get ();
+    _state->lane.run_checked ([&] {
+        _state->publish_channel_transports ([] (auto &index) { index.closed = true; });
+    }).get ();
     drain ();
 }
 
@@ -653,7 +654,7 @@ void channel_runtime_t::shutdown ()
     std::vector<std::shared_ptr<route_channel_runtime_t>> route_channels;
     _state->lane
       .run_checked ([&] {
-          _state->shutdown = true;
+          _state->publish_channel_transports ([] (auto &index) { index.shutdown = true; });
           for (auto &[_, route_channel] : _state->route_channels) {
               if (route_channel) {
                   route_channels.push_back (route_channel);
@@ -873,7 +874,9 @@ dispatch_options_t channel_runtime_t::dispatch_options () const
 
 void channel_runtime_t::mark_auto_connect_active ()
 {
-    _state->lane.run_checked ([&] { _state->auto_connect_active = true; }).get ();
+    _state->lane.run_checked ([&] {
+        _state->publish_channel_transports ([] (auto &index) { index.auto_connect_active = true; });
+    }).get ();
 }
 
 void channel_runtime_t::drain () noexcept
