@@ -893,8 +893,8 @@ int main ()
       "E2E-CP-33", "RL-D4 has no decoded errorMessage assertion");
 
     /* IMP-CP-06 — recovery connects new targets immediately and defers missing-target removal by owner lease TTL. */
-    const auto complete_recovery_snapshot =
-      location_auto_connect.find ("auto polled = co_await observe_until (");
+    const auto complete_recovery_snapshot = location_auto_connect.find (
+      "co_await _live_store->poll_mesh_sources (loop.mesh_name, deadline, stopped)");
     const auto recovery_owner_check =
       location_auto_connect.find ("owner_lease_usable ()", complete_recovery_snapshot);
     const auto recovery_republish =
@@ -922,9 +922,6 @@ int main ()
       location_auto_connect.find ("auto desired = select_endpoint_winners", recovery_invalidation);
     gate.require (
       complete_recovery_snapshot != std::string::npos
-        && location_auto_connect.find ("poll_mesh_sources (loop.mesh_name, deadline, stopped)",
-                                       complete_recovery_snapshot)
-             < recovery_owner_check
         && location_auto_connect.find ("co_await republish_after_store_recovery (intent)")
              != std::string::npos
         && live_location_reader.find ("} while (page.continuation_token);") != std::string::npos

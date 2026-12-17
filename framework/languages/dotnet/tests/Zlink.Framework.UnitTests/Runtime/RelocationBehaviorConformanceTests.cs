@@ -4864,7 +4864,11 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
                     provider.GetRequiredService<ZLinkLocationOptions>(),
                     provider.GetService<IZLinkLocationWatchStore>(),
                     leaseTracker: provider.GetRequiredService<ZLinkOwnerLeaseTracker>(),
-                    store: provider.GetRequiredService<IZLinkLocationRepository>()
+                    store: provider.GetRequiredService<IZLinkLocationRepository>(),
+                    discoveryAdmission: provider.GetRequiredService<ZLinkDrainAdmissionGate>(),
+                    discoveryDeadline: provider
+                        .GetRequiredService<ZLinkFrameworkRegistration>()
+                        .Locations.ShutdownDeadline.Token
                 );
                 provider
                     .GetService<ZLinkLocationStoreInstanceOwner>()

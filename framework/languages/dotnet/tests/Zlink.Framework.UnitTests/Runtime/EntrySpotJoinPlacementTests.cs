@@ -14,7 +14,7 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData(true)]
     public async Task EntryJoinPlacement_WaitsForExactPeerAdmissionWithinDeadline(bool expire)
     {
-        await using var fixture = await EntryJoinPlacementFixture.StartAsync();
+        await using var fixture = await EntryJoinPlacementFixture.StartAsync(this);
         await PublishAcceptingNodeAsync(fixture.Runtime, fixture.Store);
         AdmitAcceptingPeer(fixture.Node);
         var peer = Assert.Single(fixture.Node.AdmittedMeshPeers);
@@ -66,7 +66,7 @@ public sealed partial class EntrySpotActorDispatchTests
     [Fact]
     public async Task EntryJoinPlacement_NoCandidateRefreshesOnceBeforeUnavailable()
     {
-        await using var fixture = await EntryJoinPlacementFixture.StartAsync();
+        await using var fixture = await EntryJoinPlacementFixture.StartAsync(this);
         var unavailable = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
             fixture.JoinAsync()
         );
@@ -79,7 +79,7 @@ public sealed partial class EntrySpotActorDispatchTests
     [Fact]
     public async Task EntryJoinPlacement_SelectsCandidatePublishedSinceLastObservation()
     {
-        await using var fixture = await EntryJoinPlacementFixture.StartAsync();
+        await using var fixture = await EntryJoinPlacementFixture.StartAsync(this);
         await fixture.SetLocalPlacementWeightAsync(1);
         fixture.MeshScans.Reset();
 
@@ -519,12 +519,14 @@ public sealed partial class EntrySpotActorDispatchTests
             runtime.GetOrCreateActorState(actor.Context.ActorId).LiveActivation;
         internal IZLinkLocationRepository Store => RequireLocationStore(runtime);
 
-        internal static async Task<EntryJoinPlacementFixture> StartAsync()
+        internal static async Task<EntryJoinPlacementFixture> StartAsync(
+            EntrySpotActorDispatchTests owner
+        )
         {
             var node = new CapturingSpotNode();
             var time = new ControllableTimeProvider();
             EntryJoinMeshScanCounter scans = null!;
-            var (runtime, actorRef) = await CreateStartedRuntimeAsync(
+            var (runtime, actorRef) = await owner.CreateStartedRuntimeAsync(
                 node,
                 entrySpotType: typeof(AcceptingProbeEntrySpot),
                 joinTimeProvider: time,

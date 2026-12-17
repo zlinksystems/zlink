@@ -25,7 +25,11 @@ class delay_owner_t
 {
   public:
     explicit delay_owner_t (std::mutex &mutex) : _mutex (mutex) {}
-    ~delay_owner_t () { stop_and_join (); }
+    ~delay_owner_t ()
+    {
+        stop_and_join ();
+        finish_shutdown_deadline ();
+    }
 
     delay_owner_t (const delay_owner_t &) = delete;
     delay_owner_t &operator= (const delay_owner_t &) = delete;
@@ -69,18 +73,22 @@ class delay_owner_t
     }
 
     void request_stop (
-      std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now ())
+      std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now (),
+      std::stop_source cleanup = std::stop_source (std::nostopstate))
     {
         std::lock_guard lock (_mutex);
         if (_stop_at)
             return;
-        if (deadline <= std::chrono::steady_clock::now ()) {
+        if (deadline <= std::chrono::steady_clock::now () && !cleanup.stop_possible ()) {
             _relocation_stop.request_stop ();
         } else {
             auto wake = std::make_shared<deadline_state_t> ();
             deadline_scheduler_t::instance ().schedule (
-              deadline, wake, [source = _relocation_stop] () mutable { source.request_stop (); });
-            _relocation_stop_wake = std::move (wake);
+              deadline, wake, [relocation = _relocation_stop, cleanup = std::move (cleanup)] () {
+                  cleanup.request_stop ();
+                  relocation.request_stop ();
+              });
+            _shutdown_deadline_wake = std::move (wake);
         }
         _stop_at = deadline;
         wake_workers_locked ();
@@ -126,15 +134,21 @@ class delay_owner_t
             _stop_at = _stop_at ? std::min (*_stop_at, now) : now;
             wake_workers_locked ();
             workers.swap (_workers);
-            if (_relocation_stop_wake) {
-                _relocation_stop_wake->cancelled.store (true, std::memory_order_release);
-                deadline_scheduler_t::instance ().wake ();
-                _relocation_stop_wake.reset ();
-            }
         }
         _relocation_stop.request_stop ();
         for (auto &worker : workers)
             worker->thread.join ();
+    }
+
+    // Store cleanup can still use the SPI after the host joins the delay workers.
+    void finish_shutdown_deadline () noexcept
+    {
+        std::lock_guard lock (_mutex);
+        if (_shutdown_deadline_wake) {
+            _shutdown_deadline_wake->cancelled.store (true, std::memory_order_release);
+            deadline_scheduler_t::instance ().wake ();
+            _shutdown_deadline_wake.reset ();
+        }
     }
 
   private:
@@ -267,7 +281,7 @@ class delay_owner_t
     std::optional<std::chrono::steady_clock::time_point> _stop_at;
     std::vector<std::shared_ptr<worker_t>> _workers;
     std::stop_source _relocation_stop;
-    std::shared_ptr<deadline_state_t> _relocation_stop_wake;
+    std::shared_ptr<deadline_state_t> _shutdown_deadline_wake;
 };
 
 inline task_t<void>

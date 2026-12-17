@@ -4,6 +4,7 @@ import systems.zlink.contracts.errors.ZlinkConnectException;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeerResolver;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -54,11 +55,12 @@ final class ZLinkAutoConnectReconciler {
     }
 
     CompletionStage<Void> tick() {
-        return tick(Runnable::run);
+        return tick(Runnable::run, () -> false);
     }
 
-    CompletionStage<Void> tick(Executor continuationExecutor) {
-        return peers.listPeers(local.type(), local.meshName(), null)
+    CompletionStage<Void> tick(
+            Executor continuationExecutor, ZLinkStoreCancellation.Admission cancellation) {
+        return peers.listPeers(local.type(), local.meshName(), null, cancellation)
                 .handleAsync(
                         (rows, failure) -> {
                             if (failure != null) {

@@ -21,9 +21,11 @@ internal sealed partial class ZLinkProviderLocationRepository
         ZLinkStoreScanCursor? cursor = request.ContinuationToken is { } continuationToken
             ? DecodeContinuationToken(prefix, continuationToken)
             : null;
+        cancellationToken.ThrowIfCancellationRequested();
         var result = await _provider
             .ScanAsync(new ZLinkStoreScanRequest(prefix, cursor, pageSize), cancellationToken)
             .ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         if (result is ZLinkStoreScanResult.Expired)
         {
             throw new ZLinkLocationSnapshotExpiredException();

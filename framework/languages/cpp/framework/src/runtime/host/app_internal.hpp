@@ -162,6 +162,8 @@ class app_state_t
         std::vector<std::shared_ptr<termination_waiter_t>> waiters;
         std::thread worker;
         std::stop_source cleanup_cancellation;
+        std::shared_ptr<std::atomic_bool> store_calls_handed_off =
+          std::make_shared<std::atomic_bool> (false);
 
         ~termination_operation_t ()
         {
@@ -218,6 +220,7 @@ class app_state_t
     };
 
     void wait_relocation_cleanup ();
+    std::exception_ptr release_termination_stores () noexcept;
     void complete_termination (termination_result_t terminal);
 
     service_collection_t services;

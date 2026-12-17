@@ -10,7 +10,9 @@ export async function listAllMeshNodeDescriptors(
   const rows: ZLinkMeshNodeDescriptor[] = [];
   let continuationToken: string | undefined;
   do {
+    signal?.throwIfAborted();
     const result = await store.listMeshNodes(meshName, { pageSize, continuationToken }, signal);
+    signal?.throwIfAborted();
     rows.push(...result.items);
     continuationToken = result.continuationToken;
   } while (continuationToken !== undefined);

@@ -99,7 +99,7 @@ internal static class ZLinkFrameworkServiceRegistrar
         ZLinkFrameworkRegistration registration
     )
     {
-        services.AddSingleton(registration);
+        services.AddSingleton(_ => registration.CreateHostRegistration());
         services.TryAddSingleton<IZLinkBackendAdapterFactory, ZLinkDotNetBackendAdapterFactory>();
         services.TryAddSingleton<ZLinkMessageFlowLogger>(provider =>
         {
@@ -430,31 +430,23 @@ internal static class ZLinkFrameworkServiceRegistrar
         services.AddSingleton(locations.Options);
         if (locations.StoreInstance is { } store)
         {
-            services.AddSingleton(
-                new ZLinkLocationStoreInstanceOwner(store, locations.RelocationStoreInstance)
-            );
+            services.AddSingleton(static provider => new ZLinkLocationStoreInstanceOwner(
+                provider.GetRequiredService<ZLinkFrameworkRegistration>().Locations
+            ));
             services.AddSingleton<IHostedService>(static provider =>
                 provider.GetRequiredService<ZLinkLocationStoreInstanceOwner>()
             );
             services.AddSingleton<IZLinkLocationStore>(store);
             if (locations.RelocationStoreInstance is { } relocationStore)
                 services.AddSingleton<IZLinkRelocationStore>(relocationStore);
-            services.AddSingleton(locations.ResolveStore()!);
-        }
-        else if (locations.UseInMemoryStores)
-        {
-            services.AddSingleton(locations.ResolveStore()!);
-        }
-        else if (locations.ResolveStore() is { } repository)
-        {
-            services.AddSingleton(repository);
-        }
-        else
-        {
-            return services;
         }
 
-        services.AddSingleton(new ZLinkLocationStoreHealth(registration.TimeProvider));
+        services.AddSingleton(static provider =>
+            provider.GetRequiredService<ZLinkFrameworkRegistration>().Locations.ResolveStore()!
+        );
+        services.AddSingleton(static provider => new ZLinkLocationStoreHealth(
+            provider.GetRequiredService<ZLinkFrameworkRegistration>().TimeProvider
+        ));
         services.AddSingleton(provider => new ZLinkOwnerLeaseTracker(
             provider.GetRequiredService<IZLinkLocationRepository>(),
             provider.GetRequiredService<ZLinkLocationOptions>(),
@@ -558,7 +550,11 @@ internal static class ZLinkFrameworkServiceRegistrar
                 provider.GetRequiredService<ZLinkLocationOptions>(),
                 provider.GetService<IZLinkLocationWatchStore>(),
                 leaseTracker: provider.GetRequiredService<ZLinkOwnerLeaseTracker>(),
-                store: provider.GetRequiredService<IZLinkLocationRepository>()
+                store: provider.GetRequiredService<IZLinkLocationRepository>(),
+                discoveryAdmission: provider.GetRequiredService<ZLinkDrainAdmissionGate>(),
+                discoveryDeadline: provider
+                    .GetRequiredService<ZLinkFrameworkRegistration>()
+                    .Locations.ShutdownDeadline.Token
             );
             // The store owner enforces this dependency even when host startup
             // fails and the DI container starts disposing services concurrently.
@@ -572,25 +568,17 @@ internal static class ZLinkFrameworkServiceRegistrar
     }
 }
 
-internal sealed class ZLinkLocationStoreInstanceOwner(
-    IZLinkLocationStore store,
-    IZLinkRelocationStore? relocationStore = null
-) : IHostedService, IAsyncDisposable
+internal sealed class ZLinkLocationStoreInstanceOwner(ZLinkLocationRegistration registration)
+    : IHostedService,
+        IAsyncDisposable
 {
-    private readonly object _disposeGate = new();
-    private readonly List<IAsyncDisposable> _beforeStoreDispose = [];
-    private Task? _disposeTask;
-
-    public IZLinkLocationStore Store { get; } = store;
-
-    private IReadOnlyList<object> Stores { get; } =
-        relocationStore is null || ReferenceEquals(store, relocationStore)
-            ? [store]
-            : [store, relocationStore];
-
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    private readonly object _disposeGate = new();
+    private readonly List<IAsyncDisposable> _beforeStoreDispose = [];
+    private Task? _disposeTask;
 
     internal void RegisterBeforeStoreDispose(IAsyncDisposable dependent)
     {
@@ -637,19 +625,13 @@ internal sealed class ZLinkLocationStoreInstanceOwner(
             }
         }
 
-        foreach (var storeInstance in Stores)
+        try
         {
-            try
-            {
-                if (storeInstance is IAsyncDisposable asyncDisposable)
-                    await asyncDisposable.DisposeAsync().ConfigureAwait(false);
-                else if (storeInstance is IDisposable disposable)
-                    disposable.Dispose();
-            }
-            catch (Exception exception)
-            {
-                (failures ??= []).Add(exception);
-            }
+            await registration.CloseStoresAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            (failures ??= []).Add(exception);
         }
 
         if (failures is { Count: 1 })

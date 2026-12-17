@@ -1,6 +1,7 @@
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
@@ -309,18 +310,27 @@ internal sealed class ZLinkAutoConnectReconciler
         _reconcileGate.Release();
     }
 
-    internal ValueTask TickAsync(CancellationToken cancellationToken = default) =>
-        ReconcileAsync(null, cancellationToken);
+    internal ValueTask TickAsync(
+        CancellationToken cancellationToken = default,
+        ZLinkDrainAdmissionGate? discoveryAdmission = null
+    ) => ReconcileAsync(null, cancellationToken, discoveryAdmission);
 
-    internal ValueTask ReconcilePeerAsync(RoutingId peer, CancellationToken cancellationToken) =>
-        ReconcileAsync(peer, cancellationToken);
+    internal ValueTask ReconcilePeerAsync(
+        RoutingId peer,
+        CancellationToken cancellationToken,
+        ZLinkDrainAdmissionGate? discoveryAdmission = null
+    ) => ReconcileAsync(peer, cancellationToken, discoveryAdmission);
 
-    private async ValueTask ReconcileAsync(RoutingId? peer, CancellationToken cancellationToken)
+    private async ValueTask ReconcileAsync(
+        RoutingId? peer,
+        CancellationToken cancellationToken,
+        ZLinkDrainAdmissionGate? discoveryAdmission = null
+    )
     {
         await _reconcileGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await TickCoreAsync(peer, cancellationToken).ConfigureAwait(false);
+            await TickCoreAsync(peer, cancellationToken, discoveryAdmission).ConfigureAwait(false);
         }
         finally
         {
@@ -341,9 +351,16 @@ internal sealed class ZLinkAutoConnectReconciler
         }
     }
 
-    private async ValueTask TickCoreAsync(RoutingId? peer, CancellationToken cancellationToken)
+    private async ValueTask TickCoreAsync(
+        RoutingId? peer,
+        CancellationToken cancellationToken,
+        ZLinkDrainAdmissionGate? discoveryAdmission
+    )
     {
-        if (Volatile.Read(ref _ownerCleanupStarted) != 0)
+        if (
+            discoveryAdmission?.IsSealedForShutdown == true
+            || Volatile.Read(ref _ownerCleanupStarted) != 0
+        )
             return;
         // A read that began before a store outage can complete after Redis
         // resumes without ever throwing. The owner heartbeat is the shared
@@ -432,13 +449,17 @@ internal sealed class ZLinkAutoConnectReconciler
                 timeout.Token
             );
             var published = await PublishLocalAsync(deadline.Token).ConfigureAwait(false);
-            if (Volatile.Read(ref _ownerCleanupStarted) != 0)
+            if (
+                discoveryAdmission?.IsSealedForShutdown == true
+                || Volatile.Read(ref _ownerCleanupStarted) != 0
+            )
                 return;
             if (!published)
             {
                 await _lane.RunAsync(EnterStoreFailure).ConfigureAwait(false);
                 return;
             }
+            deadline.Token.ThrowIfCancellationRequested();
             rows = (
                 await _peers
                     .ListLiveMeshNodesAsync(_local.MeshName.Value, deadline.Token)

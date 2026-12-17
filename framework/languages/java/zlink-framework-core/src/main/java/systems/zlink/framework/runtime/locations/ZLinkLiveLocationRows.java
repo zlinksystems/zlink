@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.locations;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 
 import java.time.Duration;
 import java.util.List;
@@ -33,8 +34,16 @@ public final class ZLinkLiveLocationRows {
     }
 
     CompletionStage<List<ZLinkMeshNodeDescriptor>> meshNodes(List<ZLinkMeshNodeDescriptor> rows) {
+        return meshNodes(rows, () -> false);
+    }
+
+    CompletionStage<List<ZLinkMeshNodeDescriptor>> meshNodes(
+            List<ZLinkMeshNodeDescriptor> rows, ZLinkStoreCancellation.Admission cancellation) {
         return live(
-                rows, ZLinkMeshNodeDescriptor::ownerId, ZLinkMeshNodeDescriptor::leaseGeneration);
+                rows,
+                ZLinkMeshNodeDescriptor::ownerId,
+                ZLinkMeshNodeDescriptor::leaseGeneration,
+                cancellation);
     }
 
     public CompletionStage<List<ZLinkClientServerServerDescriptor>> clientServers(
@@ -42,18 +51,24 @@ public final class ZLinkLiveLocationRows {
         return live(
                 rows,
                 ZLinkClientServerServerDescriptor::ownerId,
-                ZLinkClientServerServerDescriptor::leaseGeneration);
+                ZLinkClientServerServerDescriptor::leaseGeneration,
+                () -> false);
     }
 
     private <T> CompletionStage<List<T>> live(
-            List<T> rows, Function<T, String> ownerId, ToLongFunction<T> generation) {
+            List<T> rows,
+            Function<T, String> ownerId,
+            ToLongFunction<T> generation,
+            ZLinkStoreCancellation.Admission cancellation) {
         List<CompletableFuture<Boolean>> liveness =
                 rows.stream()
                         .map(
                                 row ->
-                                        ownerLeaseRemaining(
+                                        leaseTracker
+                                                .remainingAdmissionLifetime(
                                                         ownerId.apply(row),
-                                                        generation.applyAsLong(row))
+                                                        generation.applyAsLong(row),
+                                                        cancellation)
                                                 .thenApply(remaining -> remaining != null)
                                                 .toCompletableFuture())
                         .toList();

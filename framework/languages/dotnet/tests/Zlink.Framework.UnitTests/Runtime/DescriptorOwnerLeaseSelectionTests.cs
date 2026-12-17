@@ -68,7 +68,7 @@ public sealed partial class EntrySpotActorDispatchTests
     public Task ColdActivation_SelectsLiveOwnerDescriptor() =>
         SelectLiveOwnerDescriptorAsync(asynchronousStore: false);
 
-    private static async Task SelectLiveOwnerDescriptorAsync(bool asynchronousStore)
+    private async Task SelectLiveOwnerDescriptorAsync(bool asynchronousStore)
     {
         using var flow = CreateOwnerLeaseFlowListener();
         var time = new ManualTimeProvider();
@@ -688,7 +688,7 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    private static async Task AssertRemoteCreationTerminalReconciledAsync(bool responseLost)
+    private async Task AssertRemoteCreationTerminalReconciledAsync(bool responseLost)
     {
         const string actorId = "response-loss-actor";
         const string actorType = "response-loss-probe";
@@ -926,7 +926,7 @@ public sealed partial class EntrySpotActorDispatchTests
     ) =>
         Assert.IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key)).Snapshot;
 
-    private static async Task<ReadyAuthorityFixture> CreateReadyAuthorityFixtureAsync(
+    private async Task<ReadyAuthorityFixture> CreateReadyAuthorityFixtureAsync(
         string ownerId,
         RoutingId ownerNodeRid,
         TimeSpan leaseTtl,

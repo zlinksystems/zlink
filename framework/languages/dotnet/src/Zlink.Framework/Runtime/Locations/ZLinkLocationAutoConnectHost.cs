@@ -54,6 +54,14 @@ internal sealed class ZLinkLocationAutoConnectHost
     private DeferredStart? _deferredStart;
     private int _disposed;
     private Task? _disposeTask;
+    private readonly ZLinkDrainAdmissionGate? _discoveryAdmission;
+    private readonly CancellationToken _discoveryDeadline;
+
+    internal void WakeDiscoveryForShutdown()
+    {
+        foreach (var loop in _localLoops.Values)
+            loop.Wake();
+    }
 
     internal ZLinkLocationAutoConnectHost(
         ZLinkLocationRuntime runtime,
@@ -62,7 +70,9 @@ internal sealed class ZLinkLocationAutoConnectHost
         IZLinkLocationWatchStore? watchStore = null,
         TimeProvider? timeProvider = null,
         ZLinkOwnerLeaseTracker? leaseTracker = null,
-        IZLinkLocationRepository? store = null
+        IZLinkLocationRepository? store = null,
+        ZLinkDrainAdmissionGate? discoveryAdmission = null,
+        CancellationToken discoveryDeadline = default
     )
     {
         _runtime = runtime;
@@ -72,6 +82,8 @@ internal sealed class ZLinkLocationAutoConnectHost
         _watchStore = watchStore;
         _leaseTracker = leaseTracker;
         _time = timeProvider ?? TimeProvider.System;
+        _discoveryAdmission = discoveryAdmission;
+        _discoveryDeadline = discoveryDeadline;
         _runtime.OwnerLeaseRenewed += OnOwnerLeaseRenewed;
     }
 
@@ -638,7 +650,9 @@ internal sealed class ZLinkLocationAutoConnectHost
             _store,
             _watchStore,
             _time,
-            _leaseTracker
+            _leaseTracker,
+            _discoveryAdmission,
+            _discoveryDeadline
         );
         _loops.Add(loop);
         _localLoops[(type, meshName, role)] = loop;
@@ -656,16 +670,23 @@ internal sealed class ZLinkLocationAutoConnectHost
             : null;
     }
 
-    internal ValueTask ReconcilePeerAsync(
+    internal async ValueTask ReconcilePeerAsync(
         string meshName,
         RoutingId peer,
         CancellationToken cancellationToken
     )
     {
         var meshKey = ZLinkMeshName.FromBoundary(meshName, nameof(meshName));
-        return _routeMeshReconcilers.TryGetValue(meshKey, out var reconciler)
-            ? reconciler.ReconcilePeerAsync(peer, cancellationToken)
-            : ValueTask.CompletedTask;
+        if (_routeMeshReconcilers.TryGetValue(meshKey, out var reconciler))
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                _discoveryDeadline
+            );
+            await reconciler
+                .ReconcilePeerAsync(peer, deadline.Token, _discoveryAdmission)
+                .ConfigureAwait(false);
+        }
     }
 
     public ZLinkRouteMeshTargetClassification ClassifyRouteMeshTarget(

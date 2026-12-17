@@ -8,4 +8,12 @@ import java.util.concurrent.CompletionStage;
 public interface ZLinkAutoConnectPeerResolver {
     CompletionStage<List<ZLinkAutoConnectPeer>> listPeers(
             ZLinkAutoConnectType type, String meshName, ZLinkLocationRole role);
+
+    default CompletionStage<List<ZLinkAutoConnectPeer>> listPeers(
+            ZLinkAutoConnectType type,
+            String meshName,
+            ZLinkLocationRole role,
+            ZLinkStoreCancellation.Admission cancellation) {
+        return listPeers(type, meshName, role);
+    }
 }

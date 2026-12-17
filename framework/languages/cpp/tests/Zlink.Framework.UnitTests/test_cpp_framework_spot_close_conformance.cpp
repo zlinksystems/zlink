@@ -390,11 +390,12 @@ TEST (ZLinkFrameworkSpotCloseConformance, ShutdownCloseJoinUsesDrainDeadline)
                                   {"given", {{"authority", "Ready"}, {"deadlineExpires", true}}},
                                   {"act", "shutdownDuringClose"},
                                   {"expect",
-                                   {{"completedBeforeRelease", false},
+                                   {{"completedBeforeRelease", true},
                                     {"authorityBeforeRelease", "Ready"},
                                     {"ownerDeletedBeforeRelease", false},
-                                    {"closeSucceeded", true},
-                                    {"deadlineExceeded", true},
+                                    {"closeSucceeded", false},
+                                    {"teardownFailed", true},
+                                    {"onClosingCalls", 0},
                                     {"descriptorsAfterShutdown", 1},
                                     {"stopped", false}}}});
 }

@@ -242,7 +242,7 @@ public final class ZLinkFrameworkRegistration {
         }
         relocationStore =
                 new systems.zlink.framework.runtime.internal.locations
-                        .ZLinkProviderRelocationRepository(store);
+                        .ZLinkProviderRelocationRepository(store, locations.lifetime(store));
     }
 
     void useVirtualThreadHandlers() {

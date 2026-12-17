@@ -25,6 +25,7 @@ const {
 const { ReceiveKind } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 const flowContext = require('../../packages/framework/dist/runtime/diagnostics/flow-context');
 const { BoundedReplayMap } = require('../../packages/framework/dist/runtime/host/bounded-replay-map');
+const { StoreHandoffError } = require('../../packages/framework/dist/runtime/locations/store-provider-lifetime');
 const detachedTaskRunner = new ZLinkRuntimeTaskRunner(
   new ZLinkRuntimeTaskErrorSink(),
   new AbortController().signal
@@ -42,7 +43,7 @@ for (const scenario of [
   'after deadline with success',
   'started by host drain with a later deadline'
 ]) {
-  test(`Host shutdown waits for owner cleanup ${scenario}`, { timeout: 5000 }, async (t) => {
+  test(`Host shutdown handles owner cleanup ${scenario}`, { timeout: 5000 }, async (t) => {
     mockHostTimers(t);
     const drainFirst = scenario === 'started by host drain with a later deadline';
     // Keep both deadlines in the drain scenario within one discovery polling interval.
@@ -180,7 +181,7 @@ for (const scenario of [
         ? framework.ZLinkFrameworkTerminationOutcome.ForceStopped
         : framework.ZLinkFrameworkTerminationOutcome.Stopped,
       reason: timedOut
-        ? framework.ZLinkFrameworkTerminationReason.DeadlineExceeded
+        ? framework.ZLinkFrameworkTerminationReason.TeardownFailed
         : framework.ZLinkFrameworkTerminationReason.None
     };
     assert.deepEqual(result, expected);
@@ -195,11 +196,15 @@ for (const scenario of [
       spiAfterDeadline,
       callbacksAfterReturn: runtimeEvents.slice(shutdownReturnIndex)
     }, {
-      beforeScanSettlement: { disposalCount: 0, terminals: 0, shutdownReturnIndex: undefined },
+      beforeScanSettlement: {
+        disposalCount: 0,
+        terminals: timedOut ? 1 : 0,
+        shutdownReturnIndex: timedOut ? shutdownReturnIndex : undefined
+      },
       cleanupBeforeDisposal: true,
       cleanupBeforePublication: true,
       spiAfterDeadline: [],
-      callbacksAfterReturn: []
+      callbacksAfterReturn: timedOut ? ['store.scan.terminal', 'store.dispose'] : []
     });
   });
 }
@@ -316,7 +321,8 @@ for (const drainFirst of [false, true]) {
         await nextEventLoopTurn();
         assert.equal(cleanupSignal.reason?.name, 'DeadlineExceededError');
         assert.equal(cleanupTerminalCount, 0);
-        assert.equal(terminals.length, 0);
+        assert.equal(terminals.length, 1);
+        assert.equal(storeCalls.filter(({ op }) => op === 'dispose').length, 0);
         const atDeadline = storeCalls.length;
         t.mock.timers.tick(900);
         await nextEventLoopTurn();
@@ -324,10 +330,11 @@ for (const drainFirst of [false, true]) {
       } finally {
         releaseCleanup.resolve();
         await Promise.all([shutdown, drain]);
+        await nextEventLoopTurn();
       }
       const expected = {
         outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
-        reason: framework.ZLinkFrameworkTerminationReason.DeadlineExceeded
+        reason: framework.ZLinkFrameworkTerminationReason.TeardownFailed
       };
       assert.deepEqual(await shutdown, expected);
       assert.deepEqual(terminals, [expected]);
@@ -442,6 +449,55 @@ test(
     }
   }
 );
+
+test('Host hands an unresponsive Store scan to a lifetime keeper at the Shutdown deadline', { timeout: 5000 }, async (t) => {
+  const scanEntered = deferred();
+  const releaseScan = deferred();
+  const scanReturned = deferred();
+  let polling = false;
+  let scanSignal;
+  const pages = [];
+  const { host, callbacks, storeCalls, terminals } = createPollingHost(t, {
+    scan(request, signal) {
+      if (!polling || request.prefix !== 'mesh-node\0play\0') return undefined;
+      pages.push(request.cursor?.value);
+      if (scanSignal !== undefined) return undefined;
+      scanSignal = signal;
+      scanEntered.resolve();
+      return releaseScan.promise.then(() => {
+        scanReturned.resolve();
+        return { kind: 'page', value: { items: [], storeNow: new Date(), nextCursor: { value: 'late-page' } } };
+      });
+    }
+  });
+  await host.start();
+  polling = true;
+  t.mock.timers.tick(1000);
+  await scanEntered.promise;
+  const shutdown = host.shutdown({ deadlineMs: 100 });
+  try {
+    t.mock.timers.tick(100);
+    assert.deepEqual(await shutdown, {
+      outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
+      reason: framework.ZLinkFrameworkTerminationReason.TeardownFailed
+    });
+    assert.equal(terminals.length, 1);
+    assert.equal(storeCalls.filter(({ op }) => op === 'dispose').length, 0);
+    const storeCallCount = storeCalls.length;
+    assert.equal(scanSignal.aborted, true);
+    const callbackCount = callbacks.length;
+    releaseScan.resolve();
+    await scanReturned.promise;
+    await nextEventLoopTurn();
+    assert.deepEqual(pages, [undefined]);
+    assert.equal(callbacks.length, callbackCount);
+    assert.deepEqual(storeCalls.slice(storeCallCount), [{ op: 'dispose' }]);
+    assert.equal(terminals.length, 1);
+  } finally {
+    releaseScan.resolve();
+    await shutdown;
+  }
+});
 
 for (const emptyFirstPage of [true, false]) {
   test(`Actor discovery consumes continuation after ${emptyFirstPage ? 'empty page' : 'candidate and preserves Store failure'}`, async () => {
@@ -854,11 +910,18 @@ test('direct host stop uses one existing default deadline for a pending provider
   let settled = false;
   observedStop.then(() => { settled = true; });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(settled, false);
-  finishScan();
+  try {
+    assert.equal(settled, true);
+  } finally {
+    finishScan();
+  }
   const error = await observedStop;
-  assert(error instanceof framework.ZLinkOwnerCleanupError);
-  assert.equal(error.cause?.name, 'DeadlineExceededError');
+  assert.equal(error?.name, 'ZLinkOwnerCleanupError');
+  assert.ok(error.cause instanceof StoreHandoffError);
+  assert.deepEqual(host.status.terminationResult, {
+    outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
+    reason: framework.ZLinkFrameworkTerminationReason.TeardownFailed
+  });
   assert.equal(cleanupSignal.aborted, true);
   assert.equal(host.isStarted, false);
   assert.equal(host.status.deadline, undefined);

@@ -63,7 +63,7 @@ class Program {
                 .setCommandTimeout(Duration.ofMillis(500))
         )
 
-    @Bean(destroyMethod = "close")
+    @Bean
     fun relocationStore(topology: SampleTopology) =
         ZLinkRedisRelocationStore(
             ZLinkRedisRelocationOptions()

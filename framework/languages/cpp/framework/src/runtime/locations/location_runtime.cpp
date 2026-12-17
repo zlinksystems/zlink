@@ -876,14 +876,10 @@ bool location_runtime_t::cleanup_owner_records (
                     throw detail::make_boundary_exception (detail::boundary_error_t::timed_out,
                                                            "owner lease cleanup timed out");
                 auto pending = request ();
-                const auto completed = detail::observe_task_result_for (
-                  pending, remaining_until (deadline_at), std::stop_token{});
-                if (!completed) {
-                    detail::task_result_access_t::read (pending).value ();
+                detail::task_result_access_t::read (pending).value ();
+                if (remaining_until (deadline_at) <= std::chrono::milliseconds::zero ())
                     throw detail::make_boundary_exception (detail::boundary_error_t::timed_out,
                                                            "owner lease cleanup timed out");
-                }
-                completed->value ();
             };
             await_cleanup ([&] { return _store->remove_all_by_owner (*token, deadline_at); });
             await_cleanup ([&] { return _store->release_owner_lease (*token, deadline_at); });

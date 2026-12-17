@@ -22,7 +22,7 @@ const scenario = join(__dirname, 'fixtures/telemetry-worker-case.cjs');
 const hostPath = join(root, 'packages/framework/src/runtime/host/index.ts');
 const hostSource = ts.createSourceFile(hostPath, readFileSync(hostPath, 'utf8'), ts.ScriptTarget.Latest, true);
 const hostClass = hostSource.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'ZLinkFrameworkRuntimeHost');
-const stopMethods = hostClass.members.filter(node => ['stop', 'teardownRuntime', 'teardown'].includes(node.name?.getText(hostSource)));
+const stopMethods = hostClass.members.filter(node => ['stop', 'teardownRuntime', 'teardown', 'hasStoreHandoff'].includes(node.name?.getText(hostSource)));
 const defaultsPath = join(root, 'packages/framework/src/contracts/Configuration/InternalDefaults.ts');
 const defaultsSource = ts.createSourceFile(defaultsPath, readFileSync(defaultsPath, 'utf8'), ts.ScriptTarget.Latest, true);
 const timeoutConstant = defaultsSource.statements.find(node => ts.isVariableStatement(node)
