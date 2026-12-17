@@ -654,7 +654,7 @@ def run_split_server_client_test(
                         proc.terminate()
                         process_done = True
                         break
-                    elif env.get("PERF_DEBUG"):
+                    elif env.get("PERF_DEBUG") or line.startswith("[multi-stream-server]"):
                         print(line, end="", file=sys.stderr)
                     continue
                 if not line:

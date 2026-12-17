@@ -182,8 +182,8 @@ multi 벤치는 실제 비교에 사용하는 split client/server 경로만 공�
 - echo 패턴은 active window 동안의 request/reply completion 만 집계한다.
 - STREAM은 raw client의 `CLIENT_READY,<size>` 이후 runner가 서버에
   `START,<size>`를 보낸다. runner는 서버의 `SERVER_START_READY,<size>`를
-  받은 뒤 client를 시작한다. zlink 서버는 모든 Core 연결의 준비를 확인한 뒤
-  비교용 HWM을 적용한다. 처리량 구간 뒤 지연 시간을 전송률 제한 구간에서
+  받은 뒤 client를 시작한다. zlink 서버는 연결 중 monitor를 읽고, 모든 Core 연결의 준비를
+  확인한 뒤 비교용 HWM을 적용한다. 처리량 구간 뒤 지연 시간을 전송률 제한 구간에서
   집계한다. 비교 벤치의 기본 연결 수는 10,000개다. C perf multi의 기본 연결 수와
   맞춰 실행하려면 `--clients 100`을 지정한다.
 - `with_zmq` multi 는 recv 기반 비교 surface 이다.

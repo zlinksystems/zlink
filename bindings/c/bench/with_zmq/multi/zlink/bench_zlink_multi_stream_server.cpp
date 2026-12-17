@@ -4,8 +4,10 @@
 #include "../../../../perf/multi/common/perf_multi_handshake.hpp"
 #include "../../../../perf/multi/common/perf_multi_stream_session.hpp"
 
+#include <chrono>
 #include <csignal>
 #include <cstring>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <string>
@@ -188,14 +190,32 @@ int main (int argc, char **argv)
     install_signal_handlers ();
     std::cout << "READY," << endpoint << std::endl;
     const size_t msg_size = sizes.front ();
-    const bool ready = perf_multi_handshake::wait_for_start_from_stdin (msg_size)
+    // Drain the bounded monitor during connection, as the C perf STREAM server does.
+    auto start = std::async (std::launch::async, [msg_size] {
+        return perf_multi_handshake::wait_for_start_from_stdin (msg_size);
+    });
+    bool monitor_ok = true;
+    while (start.wait_for (std::chrono::milliseconds (0)) != std::future_status::ready) {
+        if (poll_connect_ready_count (monitor) >= static_cast<int> (settings.clients)
+            || monitor.state->error_code != 0)
+            break;
+        zlink_pollitem_t item = {monitor.monitor, 0, ZLINK_POLLIN, 0};
+        if (perf_socket_poll (&item, 1, 50) < 0 && zlink_errno () != EINTR) {
+            monitor_ok = false;
+            break;
+        }
+    }
+
+    const bool ready = start.get () && monitor_ok
                        && wait_connect_ready_count (
                          monitor, settings.clients, settings.connect_ready_timeout_ms);
     const size_t ready_count = poll_connect_ready_count (monitor);
+    const int monitor_error = monitor.state->error_code;
     close_connect_monitor (monitor);
     if (!ready) {
         std::cerr << "[multi-stream-server] START failed ready=" << ready_count
-                  << " expected=" << settings.clients << std::endl;
+                  << " expected=" << settings.clients << " monitor_error=" << monitor_error
+                  << std::endl;
         perf_multi_stream::clear_session (&g_stream_session);
         zlink_close (server);
         return 1;
@@ -204,6 +224,8 @@ int main (int argc, char **argv)
     // Plan connection attachment with auto-HWM, then set the comparison limit.
     apply_benchmark_hwm (server, settings.hwm);
     if (zlink_ctx_auto_hwm_recalculate (ctx.get ()) != ZLINK_CONFIG_OK) {
+        std::cerr << "[multi-stream-server] HWM recalculation failed errno=" << zlink_errno ()
+                  << std::endl;
         perf_multi_stream::clear_session (&g_stream_session);
         zlink_close (server);
         return 1;
