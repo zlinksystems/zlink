@@ -2668,9 +2668,7 @@ napi_value socket_request_sync (napi_env env, napi_callback_info info)
     bool found = false;
     while (!found) {
         zlink_completion_t completion;
-        memset (&completion, 0, sizeof (completion));
-        completion.struct_size = sizeof (completion);
-        const int recv_result = zlink_completion_recv (
+        const int recv_result = read_completion (
           socket, &completion, ZLINK_RECV_FLAGS_NONE);
         if (recv_result == ZLINK_RECV_NO_DATA)
             continue;
