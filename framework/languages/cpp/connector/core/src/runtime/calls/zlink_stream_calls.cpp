@@ -383,12 +383,13 @@ decode_packet (connector_state_t &state,
     return decoded_packet_t::success (std::move (envelope));
 }
 
-result_t<std::vector<std::uint8_t>>
-encode_packet_header (message_kind_t kind,
-                      const packet_t &packet,
-                      std::optional<std::uint64_t> request_seq,
-                      const std::optional<actor_binding_ref_t> &actor_binding,
-                      std::string_view correlation_id)
+result_t<std::vector<std::uint8_t>> encode_packet_header (
+  message_kind_t kind,
+  const packet_t &packet,
+  std::optional<std::uint64_t> request_seq,
+  const std::optional<actor_binding_ref_t> &actor_binding,
+  std::string_view correlation_id,
+  std::optional<zlink::detail::stream_wire::unreliable_fields_t> unreliable = std::nullopt)
 {
     header_flags_t flags = header_flags_t::none;
     if (packet.compressed) {
@@ -404,6 +405,7 @@ encode_packet_header (message_kind_t kind,
         }
         header_data.actor_slot = actor_binding->slot;
     }
+    header_data.unreliable = unreliable;
     if (kind == message_kind_t::request) {
         /* correlation_id links a request to its terminal reply. */
         header_data.correlation_id = correlation_id;
@@ -1687,7 +1689,9 @@ void start_next_async_write (std::shared_ptr<connector_state_t> state)
         std::lock_guard<std::mutex> lock (state->transport_mutex);
         /* stream-connector §7: once close is requested no write starts; the close
      * work fails the writes still queued without writing them. */
-        if (state->active_write || state->write_queue.empty () || !state->write_queue.front ().ready
+        const bool reliable_ready =
+          !state->write_queue.empty () && state->write_queue.front ().ready;
+        if (state->active_write || (!reliable_ready && state->unreliable_writes.empty ())
             || state->read_state == read_state_t::ending
             || state->close_requested.load (std::memory_order_acquire)) {
             trace_connector_write (*state, "write-start-skip", [&] {
@@ -1697,8 +1701,22 @@ void start_next_async_write (std::shared_ptr<connector_state_t> state)
             });
             return;
         }
-        state->active_write = std::move (state->write_queue.front ());
-        state->write_queue.pop_front ();
+        const bool unreliable =
+          !state->unreliable_writes.empty () && (state->prefer_unreliable_write || !reliable_ready);
+        if (unreliable) {
+            auto pending = state->unreliable_writes.lower_bound (state->next_unreliable_channel);
+            if (pending == state->unreliable_writes.end ())
+                pending = state->unreliable_writes.begin ();
+            state->active_write.emplace ();
+            state->active_write->write_id = state->next_write_id++;
+            state->active_write->frame = std::move (pending->second);
+            state->next_unreliable_channel = static_cast<std::uint8_t> (pending->first + 1);
+            state->unreliable_writes.erase (pending);
+        } else {
+            state->active_write = std::move (state->write_queue.front ());
+            state->write_queue.pop_front ();
+        }
+        state->prefer_unreliable_write = !unreliable;
         write_id = state->active_write->write_id;
         if (!is_transport_connected (*state)) {
             immediate_failure = result_t<void>::failure (error_code_t::disconnected,
@@ -1866,6 +1884,9 @@ connection_operations_t take_connection_operations_locked (connector_state_t &st
         }
     }
     state.write_queue.clear ();
+    state.unreliable_writes.clear ();
+    state.next_unreliable_channel = 0;
+    state.prefer_unreliable_write = false;
     state.state_changed.notify_all ();
     return operations;
 }
@@ -1968,6 +1989,40 @@ void submit_request_async (std::shared_ptr<void> state_handle,
 namespace
 {
 
+// The caller holds transport_mutex through encoding and acceptance. This path
+// handles bounded, uncompressed frames and does not invoke application codecs.
+result_t<void> enqueue_unreliable_locked (connector_state_t &state,
+                                          const packet_t &packet,
+                                          const std::optional<actor_binding_ref_t> &actor_binding,
+                                          std::uint8_t channel)
+{
+    std::uint16_t generation = 0;
+    if (actor_binding) {
+        const std::lock_guard lock (state.lifecycle_mutex);
+        const auto actor =
+          std::find_if (state.actors_by_slot.begin (), state.actors_by_slot.end (),
+                        [&] (const auto &entry) { return entry.slot == actor_binding->slot; });
+        if (actor != state.actors_by_slot.end ())
+            generation = actor->generation;
+    }
+    auto header =
+      encode_packet_header (message_kind_t::send, packet, std::nullopt, actor_binding, {},
+                            zlink::detail::stream_wire::unreliable_fields_t{channel, generation});
+    if (!header)
+        return result_t<void>::failure (header.error ()->code, header.error ()->message);
+    if (header.value ().size () > max_unreliable_body_size
+        || packet.payload.size () > max_unreliable_body_size - header.value ().size ()) {
+        return result_t<void>::failure (error_code_t::validation_failed,
+                                        "Unreliable header and payload exceed the body limit.");
+    }
+    auto frame = frame_codec_t::encode (header.value (), packet.payload);
+    if (!frame)
+        return result_t<void>::failure (frame.error ()->code, frame.error ()->message);
+
+    state.unreliable_writes.insert_or_assign (channel, std::move (frame.value ()));
+    return result_t<void>::success ();
+}
+
 /* The one Send path (stream-connector §5.2, §9): acceptance, validation,
  * encoding and the write each end the operation with one result, handed to
  * `complete` where it is decided. The two public forms differ only in what
@@ -1975,8 +2030,14 @@ namespace
 void submit_send_with (std::shared_ptr<connector_state_t> state,
                        packet_t packet,
                        std::function<void (result_t<void>)> complete,
-                       std::optional<actor_binding_ref_t> actor_binding)
+                       std::optional<actor_binding_ref_t> actor_binding,
+                       std::optional<std::uint8_t> unreliable_channel = std::nullopt)
 {
+    if (unreliable_channel && packet.compressed) {
+        complete (result_t<void>::failure (error_code_t::validation_failed,
+                                           "An unreliable message must not be compressed."));
+        return;
+    }
     auto outbound = std::make_shared<packet_t> (std::move (packet));
     std::optional<result_t<void>> immediate_result;
     std::uint64_t write_id = 0;
@@ -1990,6 +2051,9 @@ void submit_send_with (std::shared_ptr<connector_state_t> state,
                                                         "stream connector is not connected");
         } else if (auto validation = validate_packet_limits (*state, *outbound); !validation) {
             immediate_result = validation;
+        } else if (unreliable_channel) {
+            immediate_result =
+              enqueue_unreliable_locked (*state, *outbound, actor_binding, *unreliable_channel);
         } else {
             write_id = reserve_write_locked (
               *state, [state, outbound, complete] (result_t<void> result) mutable {
@@ -2004,6 +2068,8 @@ void submit_send_with (std::shared_ptr<connector_state_t> state,
         }
     }
     if (immediate_result) {
+        if (*immediate_result)
+            kick_async_write (state, "unreliable");
         complete (std::move (*immediate_result));
         return;
     }
@@ -2020,7 +2086,8 @@ void submit_send_with (std::shared_ptr<connector_state_t> state,
  * error events. */
 void submit_send (std::shared_ptr<connector_state_t> state,
                   packet_t packet,
-                  std::optional<actor_binding_ref_t> actor_binding)
+                  std::optional<actor_binding_ref_t> actor_binding,
+                  std::optional<std::uint8_t> unreliable_channel)
 {
     auto error_target = state;
     submit_send_with (
@@ -2030,7 +2097,7 @@ void submit_send (std::shared_ptr<connector_state_t> state,
               publish_error (*state, *result.error ());
           }
       },
-      std::move (actor_binding));
+      std::move (actor_binding), unreliable_channel);
 }
 
 /* The Send with a callback delivers its result like every other callback. */
