@@ -109,7 +109,6 @@ fn main() {
         (active_sends, received, active_seconds),
         paced_received,
         latency_seconds,
-        None,
     );
     if let Some(socket) = sockets.first() {
         common::print_multi_auto_hwm_detail(

@@ -69,164 +69,111 @@ fn main() {
 
     let active_seconds = settings.duration_seconds;
     let latency_seconds = common::latency_seconds(active_seconds);
-    let mut tracker = common::CatchUp::default();
-    let mut catch_up = None;
-    let mut paced_epoch = None;
     let mut active_counts = vec![0u64; sockets.len()];
-    let mut paced_counts = vec![0u64; sockets.len()];
     let mut sample_counts = vec![0u64; sockets.len()];
     let mut latency = common::LatencyStats::new();
-    let mut reference = common::LatencyStats::new();
-    let mut inflight_floor = None;
-    let mut next_progress = 0;
-    let mut diagnostics = Vec::new();
     let mut topic_msg = TopicMessage::empty();
 
-    let mut receive_phase =
-        |phase, seconds, schedule: Option<&common::Schedule>, active_counts: &mut [u64]| {
-            let mut last_payload = common::now_ns();
-            let deadline = last_payload + seconds * common::SECOND_NS;
-            let drain_deadline = deadline + common::PUBSUB_DRAIN_LIMIT.as_nanos() as u64;
-            let mut stopped = HashSet::with_capacity(sockets.len());
-            let mut done = None;
-            loop {
-                let now = common::now_ns();
-                if let Ok((finished, when)) = done_rx.try_recv() {
-                    assert_eq!(finished, phase);
-                    if when < drain_deadline {
-                        done = Some(when);
-                    }
+    let mut receive_phase = |phase, duration_ns, active_counts: &mut [u64]| {
+        let mut last_payload = common::now_ns();
+        let deadline = last_payload + duration_ns;
+        let drain_deadline = deadline + common::PUBSUB_DRAIN_LIMIT.as_nanos() as u64;
+        let mut stopped = HashSet::with_capacity(sockets.len());
+        let mut done = None;
+        loop {
+            let now = common::now_ns();
+            if let Ok((finished, when)) = done_rx.try_recv() {
+                assert_eq!(finished, phase);
+                if when < drain_deadline {
+                    done = Some(when);
                 }
-                if let Some(done_at) = done {
-                    if stopped.len() == sockets.len()
-                        || now >= deadline
-                            && now
-                                .min(drain_deadline)
-                                .saturating_sub(last_payload.max(done_at))
-                                >= DRAIN_QUIET_NS
-                    {
-                        return true;
-                    }
+            }
+            if let Some(done_at) = done {
+                if stopped.len() == sockets.len()
+                    || (phase == common::PHASE_LATENCY || now >= deadline)
+                        && now
+                            .min(drain_deadline)
+                            .saturating_sub(last_payload.max(done_at))
+                            >= DRAIN_QUIET_NS
+                {
+                    return true;
                 }
-                if now >= drain_deadline {
-                    return false;
+            }
+            if now >= drain_deadline {
+                return false;
+            }
+            let until = if phase == common::PHASE_ACTIVE && now < deadline {
+                deadline
+            } else if let Some(done_at) = done {
+                (last_payload.max(done_at) + DRAIN_QUIET_NS).min(drain_deadline)
+            } else {
+                drain_deadline
+            };
+            let wait = (until - now).div_ceil(1_000_000).min(100) as i64;
+            let n = match poller.wait(&mut events, wait) {
+                Ok(n) => n,
+                Err(error) if matches!(error.internal_errno(), libc::EINTR | libc::EAGAIN) => {
+                    continue;
                 }
-                let until = if now < deadline {
-                    deadline
-                } else if let Some(done_at) = done {
-                    (last_payload.max(done_at) + DRAIN_QUIET_NS).min(drain_deadline)
-                } else {
-                    drain_deadline
-                };
-                let wait = (until - now).div_ceil(1_000_000).min(100) as i64;
-                let n = match poller.wait(&mut events, wait) {
-                    Ok(n) => n,
-                    Err(error) if matches!(error.internal_errno(), libc::EINTR | libc::EAGAIN) => {
-                        continue;
-                    }
-                    Err(error) => panic!("subscriber poll: {error}"),
-                };
-                for event in &events[..n] {
-                    if event.revents & POLLIN == 0 || event.slot >= sockets.len() {
-                        continue;
-                    }
-                    let slot = event.slot;
-                    for _ in 0..common::MAX_BURST_PER_SENDER {
-                        match sockets[slot].subscribe(&mut topic_msg, RecvFlags::DONT_WAIT) {
-                            Ok(true) => {}
-                            Ok(false) => break,
-                            Err(err)
-                                if err.code == RecvResult::NoData
-                                    || err.internal_errno() == libc::EINTR =>
-                            {
-                                break;
-                            }
-                            Err(err) => panic!("recv failed: {err}"),
-                        }
-                        let now = common::now_ns();
-                        if now >= drain_deadline {
+                Err(error) => panic!("subscriber poll: {error}"),
+            };
+            for event in &events[..n] {
+                if event.revents & POLLIN == 0 || event.slot >= sockets.len() {
+                    continue;
+                }
+                let slot = event.slot;
+                for _ in 0..common::MAX_BURST_PER_SENDER {
+                    match sockets[slot].subscribe(&mut topic_msg, RecvFlags::DONT_WAIT) {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(err)
+                            if err.code == RecvResult::NoData
+                                || err.internal_errno() == libc::EINTR =>
+                        {
                             break;
                         }
-                        last_payload = now;
-                        if topic_msg.topic().len() != common::PUBSUB_TOPIC.len()
-                            || topic_msg.routing_id().is_some()
-                        {
-                            continue;
-                        }
-                        let data = common::message_payload(topic_msg.parts());
-                        assert!(!data.is_empty(), "invalid publish parts");
-                        if common::is_stop_token(data) {
-                            stopped.insert(slot);
-                            continue;
-                        }
-                        if !common::is_valid_message(data, msg_size) {
-                            continue;
-                        }
-                        match common::decode_phase(data) {
-                            common::PHASE_ACTIVE
-                                if schedule.is_none() && common::active_receive(now, deadline) =>
-                            {
-                                active_counts[slot] += 1;
-                            }
-                            received_phase @ (common::PHASE_WARMUP | common::PHASE_LATENCY)
-                                if schedule.is_some() =>
-                            {
-                                paced_counts[slot] += 1;
-                                let sent = common::decode_sent_ts_ns(data);
-                                if sent <= 0 || sent as u64 > now {
-                                    continue;
-                                }
-                                let sent = sent as u64;
-                                paced_epoch.get_or_insert(sent);
-                                let ns = (now - sent) as f64;
-                                reference.record_ns(ns);
-                                if catch_up.is_some() && received_phase == common::PHASE_LATENCY {
-                                    latency.record_ns(ns);
-                                    sample_counts[slot] += 1;
-                                }
-                            }
-                            _ => {}
-                        }
+                        Err(err) => panic!("recv failed: {err}"),
                     }
-                }
-                if let (Some(schedule), Some(epoch), None) = (schedule, paced_epoch, catch_up) {
                     let now = common::now_ns();
-                    let elapsed = now.saturating_sub(epoch);
-                    let scheduled = schedule.scheduled(elapsed);
-                    if now >= next_progress {
-                        let minimum = *paced_counts.iter().min().expect("subscribers");
-                        let floor = scheduled.saturating_sub(minimum);
-                        inflight_floor =
-                            Some(inflight_floor.map_or(floor, |prior: u64| prior.min(floor)));
-                        let seconds = elapsed as f64 / common::SECOND_NS as f64;
-                        diagnostics.push(format!(
-                        "PUBSUB_CATCHUP_PROGRESS,{msg_size},{},{floor},{minimum},{scheduled},{}",
-                        common::diagnostic_number(seconds, 6),
-                        common::diagnostic_number(schedule.rate, 6)
-                    ));
-                        next_progress = now + common::SECOND_NS;
+                    if now >= drain_deadline {
+                        break;
                     }
-                    if elapsed <= latency_seconds * common::SECOND_NS
-                        && tracker.observe(now, &paced_counts, scheduled, schedule.rate)
+                    last_payload = now;
+                    if topic_msg.topic().len() != common::PUBSUB_TOPIC.len()
+                        || topic_msg.routing_id().is_some()
                     {
-                        let seconds = elapsed as f64 / common::SECOND_NS as f64;
-                        catch_up = Some(seconds);
-                        println!("PHASE_CATCHUP,{msg_size}");
-                        diagnostics.push(format!(
-                            "PUBSUB_CATCHUP_DIAG,{msg_size},{},{},window_start_in_flight,{}",
-                            common::diagnostic_number(seconds, 6),
-                            tracker.in_flight,
-                            tracker.start_in_flight
-                        ));
+                        continue;
+                    }
+                    let data = common::message_payload(topic_msg.parts());
+                    assert!(!data.is_empty(), "invalid publish parts");
+                    if common::is_stop_token(data) {
+                        stopped.insert(slot);
+                        continue;
+                    }
+                    if !common::is_valid_message(data, msg_size) {
+                        continue;
+                    }
+                    let received_phase = common::decode_phase(data);
+                    if phase == common::PHASE_ACTIVE {
+                        if received_phase == phase && common::active_receive(now, deadline) {
+                            active_counts[slot] += 1;
+                        }
+                    } else if common::record_one_way_sample(
+                        &mut latency,
+                        received_phase,
+                        common::decode_sent_ts_ns(data),
+                        now,
+                    ) {
+                        sample_counts[slot] += 1;
                     }
                 }
             }
-        };
+        }
+    };
     assert!(
         receive_phase(
             common::PHASE_ACTIVE,
-            active_seconds,
-            None,
+            active_seconds * common::SECOND_NS,
             &mut active_counts
         ),
         "pubsub receive drain timed out"
@@ -236,20 +183,15 @@ fn main() {
     let min_received = *active_counts.iter().min().expect("subscribers");
     assert!(min_received > 0, "subscriber received no active messages");
     println!("PHASE_DRAINED,{msg_size},{min_received}");
-    let schedule = common::Schedule::new(0, min_received, active_seconds);
     let paced_drained = receive_phase(
         common::PHASE_LATENCY,
-        2 * latency_seconds,
-        Some(&schedule),
+        common::SETTLE_NS + latency_seconds * common::SECOND_NS,
         &mut active_counts,
     );
     println!(
         "PHASE_COMPLETE,{msg_size},{}",
         sample_counts.iter().min().unwrap()
     );
-    for line in diagnostics {
-        println!("{line}");
-    }
     let mut final_stats = latency.finish();
     final_stats.count = active_counts.iter().sum();
     if let Some(socket) = sockets.first() {
@@ -261,11 +203,7 @@ fn main() {
             "sub",
         );
     }
-    if paced_drained && final_stats.latency_count > 0 {
-        println!(
-            "PUBSUB_LATENCY_DIAG,{msg_size},latency_p50_ms,{:.6}",
-            final_stats.p50_ns / 1e6
-        );
+    if paced_drained {
         common::print_result(
             "PUBSUB",
             &args.transport,
@@ -276,26 +214,83 @@ fn main() {
     } else {
         let key = format!("RESULT,current,PUBSUB,{},{msg_size}", args.transport);
         let phase = common::build_phase_result("PUBSUB", msg_size, active_seconds, &final_stats);
-        println!("{key},throughput,{:.3}", phase.throughput);
-        println!("{key},bandwidth,{:.3}", phase.bandwidth);
-        let reason = if paced_drained {
-            "receiver_not_caught_up_by_deadline"
-        } else {
-            "paced_drain_timeout"
-        };
-        for metric in ["latency", "latency_p95", "latency_p99"] {
-            println!("{key},{metric},invalid:{reason}");
-        }
-        let key = format!("REFERENCE,current,PUBSUB,{},{msg_size}", args.transport);
-        let reference = reference.finish();
-        let floor = inflight_floor.unwrap_or(0);
-        println!("{key},latency_ref_p50,{:.6}", reference.p50_ns / 1e6);
-        println!("{key},latency_ref_p99,{:.6}", reference.p99_ns / 1e6);
-        println!("{key},inflight_floor,{floor}");
-        println!(
-            "{key},inflight_floor_ms,{:.6}",
-            floor as f64 / schedule.rate * 1_000.0
-        );
+        common::print_invalid_latency(&key, &phase, "paced_drain_timeout");
     }
     println!("CLIENT_DONE,{msg_size}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pubsub_samples_slow_subscriber() {
+        let mut latency = common::LatencyStats::new();
+        // Only two of the scheduled 80 samples arrive, both during drain.
+        let epoch = 100;
+        let start = epoch + common::SETTLE_NS;
+        let end = start + common::SECOND_NS;
+        for (sent, delay) in [
+            (start - 1, 1_200_000_000),
+            (start, 1_200_000_000),
+            (end - 1, 1_400_000_000),
+        ] {
+            common::record_one_way_sample(
+                &mut latency,
+                common::one_way_phase(sent, epoch),
+                sent as i64,
+                sent + delay,
+            );
+        }
+        let mut stats = latency.finish();
+        stats.count = 100;
+        assert!(stats.is_valid(), "slow subscriber latency must be valid");
+        assert_eq!(stats.latency_count, 2);
+        assert_eq!(stats.mean_ns, 1_300_000_000.0);
+    }
+
+    #[test]
+    fn multi_no_latency_samples() {
+        const CHILD: &str = "ZLINK_TEST_EMPTY_PACED";
+        if std::env::var_os(CHILD).is_some() {
+            let mut stats = common::LatencyStats::new().finish();
+            stats.count = 100;
+            for pattern in [
+                "PUBSUB",
+                "DEALER_DEALER",
+                "DEALER_ROUTER_SENDSEND",
+                "ROUTER_ROUTER_REQREP",
+            ] {
+                common::print_result(pattern, "tcp", 64, 1, &stats);
+            }
+            return;
+        }
+
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::multi_no_latency_samples", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        let output = String::from_utf8(child.stdout).unwrap();
+        for metric in [
+            "throughput,100.000",
+            "latency,invalid:no_latency_samples",
+            "latency_p95,invalid:no_latency_samples",
+            "latency_p99,invalid:no_latency_samples",
+        ] {
+            assert_eq!(
+                output
+                    .lines()
+                    .filter(|line| line.ends_with(&format!(",64,{metric}")))
+                    .count(),
+                4,
+                "{output}"
+            );
+        }
+    }
 }

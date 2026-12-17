@@ -1,7 +1,7 @@
 use super::{
     ConcurrentTasks, HEADER_SIZE, LatencyStats, MultiArgs, PHASE_ACTIVE, PHASE_LATENCY,
-    PHASE_WARMUP, ReceivePath, SETTLE_NS, Schedule, SenderRotation, encode_header_at,
-    message_payload, now_ns, record_measurement_receive, reply_turn, wait_ms,
+    ReceivePath, SETTLE_NS, Schedule, SenderRotation, encode_header_at, message_payload, now_ns,
+    one_way_phase, record_measurement_receive, reply_turn, wait_ms,
 };
 use zlink::{Message, POLLIN, PollEvent, Poller, Received, SendSubmission, SubmitResult};
 
@@ -19,7 +19,7 @@ impl SendPhase<'_> {
     fn phase(&self, now: u64) -> u8 {
         match &self.schedule {
             None => PHASE_ACTIVE,
-            Some(schedule) if !self.echo && now < schedule.epoch + SETTLE_NS => PHASE_WARMUP,
+            Some(schedule) if !self.echo => one_way_phase(now, schedule.epoch),
             Some(_) => PHASE_LATENCY,
         }
     }
