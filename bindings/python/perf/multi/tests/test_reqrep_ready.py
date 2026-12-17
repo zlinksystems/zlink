@@ -1,5 +1,6 @@
 import asyncio
 import errno
+import sys
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -44,12 +45,12 @@ def test_request_sequence_advances_on_admission(monkeypatch):
         def submit(*args, **kwargs):
             if len(stamped) == 2:
                 raise PhaseObserved
-            return SimpleNamespace(result=zlink.SubmitResult.BACKPRESSURED,
-                                   admitted=admission, reply=reply)
+            return SimpleNamespace(
+                result=zlink.SubmitResult.BACKPRESSURED, admitted=admission, reply=reply
+            )
 
         def wait(events, timeout):
             # Inspect the sequence before the binding signals admission.
-            import sys
             pending_at_poll.append(sys._getframe(1).f_locals["seqs"][0])
             if len(pending_at_poll) == 1:
                 return 0
@@ -60,15 +61,17 @@ def test_request_sequence_advances_on_admission(monkeypatch):
             stamped.append(seq)
             return payload
 
-        monkeypatch.setattr(client, "parse_client_args", lambda *a, **k:
-                            SimpleNamespace(clients=1, msg_size=64, duration=10, transport="tcp",
-                                            endpoint="tcp://test"))
-        monkeypatch.setattr(client, "time", SimpleNamespace(monotonic=lambda: 1.0,
-                                                            monotonic_ns=lambda: 10**9))
+        args = SimpleNamespace(
+            clients=1, msg_size=64, duration=10, transport="tcp", endpoint="tcp://test"
+        )
+        monkeypatch.setattr(client, "parse_client_args", lambda *a, **k: args)
+        monkeypatch.setattr(
+            client, "time", SimpleNamespace(monotonic=lambda: 1.0, monotonic_ns=lambda: 10**9)
+        )
         monkeypatch.setattr(client, "perf_client_context", lambda: nullcontext(Mock()))
         monkeypatch.setattr(zlink, "create_dealer_socket", lambda ctx: sock)
-        monkeypatch.setattr(zlink, "create_poll_events", lambda capacity:
-                            SimpleNamespace(slot=lambda index: 0))
+        events = SimpleNamespace(slot=lambda index: 0)
+        monkeypatch.setattr(zlink, "create_poll_events", lambda capacity: events)
         monkeypatch.setattr(zlink, "create_poller", lambda: nullcontext(poller))
         monkeypatch.setattr(client, "configure_multi_tls_client", Mock())
         monkeypatch.setattr(client, "apply_multi_socket_options", Mock())

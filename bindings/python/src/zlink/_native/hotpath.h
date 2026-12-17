@@ -3418,8 +3418,12 @@ static void discard_failed_request (PyObject *owner, PyObject *entry)
     PyErr_Restore (type, error, tb);
 }
 
-static PyObject *start_request_impl (PyObject *owner, PyObject *target, PyObject *payload,
-                                     PyObject *timeout_ms, PyObject *loop, PyObject **entry_out)
+static PyObject *start_request_impl (PyObject *owner,
+                                     PyObject *target,
+                                     PyObject *payload,
+                                     PyObject *timeout_ms,
+                                     PyObject *loop,
+                                     PyObject **entry_out)
 {
     int shutdown = entry_truth (owner, hp__shutdown);
     PyObject *public_owner = shutdown == 0 ? PyObject_GetAttr (owner, hp__public_owner) : NULL;
@@ -3482,9 +3486,8 @@ static PyObject *py_start_request (PyObject *self, PyObject *args)
     /* Allocate the Python result before submission can hand a token to Core. */
     PyObject *result = PyTuple_New (2);
     PyObject *entry;
-    PyObject *submitted = result
-      ? start_request_impl (owner, target, payload, timeout_ms, loop, &entry)
-      : NULL;
+    PyObject *submitted =
+      result ? start_request_impl (owner, target, payload, timeout_ms, loop, &entry) : NULL;
     if (!submitted) {
         Py_XDECREF (result);
         return NULL;
@@ -4109,9 +4112,8 @@ static PyObject *owner_submit_request (PyObject *owner, PyObject *args)
         return NULL;
     PyObject *triple = PyTuple_New (3);
     PyObject *entry;
-    PyObject *submitted = triple
-      ? start_request_impl (owner, target, payload, timeout_ms, loop, &entry)
-      : NULL;
+    PyObject *submitted =
+      triple ? start_request_impl (owner, target, payload, timeout_ms, loop, &entry) : NULL;
     Py_DECREF (loop);
     if (!submitted) {
         Py_XDECREF (triple);
@@ -4233,7 +4235,8 @@ static PyObject *py_install_owner_methods (PyObject *self, PyObject *type)
 /* A record pulled directly by the owner can give up its parts before close. */
 static PyObject *completion_messages_record (zlink_completion_t *completion,
                                              PyTypeObject *message_type,
-                                             PyObject *storage_type, int adopt)
+                                             PyObject *storage_type,
+                                             int adopt)
 {
     if (completion->reply_part_count > PY_SSIZE_T_MAX)
         return PyErr_NoMemory ();
@@ -4314,8 +4317,8 @@ static PyObject *py_completion_messages (PyObject *self, PyObject *args)
         PyErr_SetString (PyExc_ValueError, "invalid completion storage");
         return NULL;
     }
-    PyObject *messages = completion_messages_record ((zlink_completion_t *) view.buf,
-                                                     message_type, storage_type, 0);
+    PyObject *messages =
+      completion_messages_record ((zlink_completion_t *) view.buf, message_type, storage_type, 0);
     PyBuffer_Release (&view);
     return messages;
 }
@@ -4713,8 +4716,8 @@ static void request_record_values (const request_record_t *input, int correlatio
             if (clone && !completion && PyCFunction_Check (clone)
                 && PyCFunction_GET_FUNCTION (clone) == py_completion_messages
                 && PyType_Check (message_type))
-                messages = completion_messages_record (rec, (PyTypeObject *) message_type,
-                                                       storage_type, 1);
+                messages =
+                  completion_messages_record (rec, (PyTypeObject *) message_type, storage_type, 1);
             else if (clone) {
                 PyObject *own = completion ? Py_NewRef (completion)
                   : completion_object_from_record (module, rec);
