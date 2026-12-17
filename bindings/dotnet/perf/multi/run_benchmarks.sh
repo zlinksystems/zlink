@@ -715,7 +715,7 @@ while time.monotonic() < deadline:
     if path.exists():
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             if line == expected or line.startswith(expected + ","):
-                if expected.startswith(("PHASE_DONE,", "PHASE_CATCHUP,")) \
+                if expected.startswith("PHASE_DONE,") \
                         and line != expected:
                     continue
                 if expected.startswith(("PHASE_DRAINED,", "PHASE_COMPLETE,")):
@@ -740,7 +740,7 @@ forward_one_way_phases() {
   if [[ "${pattern}" == "PUBSUB" ]]; then
     if [[ -z "${PERF_MULTI_TIMEOUT_SECONDS:-}" ]]; then
       # PERF_MULTI_TEST_POLICY.md §5.1: allow a 60s drain plus control forwarding.
-      phase_timeout_ms=$(( (DURATION + 2 * LATENCY_DURATION + 75) * 1000 ))
+      phase_timeout_ms=$(( (DURATION + LATENCY_DURATION + 75) * 1000 + 500 ))
     fi
     phase_line="$(wait_for_phase_token "${server_log}" "PHASE_DONE,${size},1" "${phase_timeout_ms}")" || return 1
     write_control_line "${client_control_fd}" '%s\n' "${phase_line}"
@@ -749,9 +749,6 @@ forward_one_way_phases() {
   if [[ "${pattern}" == "PUBSUB" ]]; then
     phase_line="$(wait_for_phase_token "${client_log}" "PHASE_DRAINED,${size}" "${phase_timeout_ms}")" || return 1
     write_control_line "${server_control_fd}" 'PHASE_PACED,%s,%s\n' "${size}" "${phase_line##*,}"
-    if phase_line="$(wait_for_phase_token "${client_log}" "PHASE_CATCHUP,${size}" "$(( LATENCY_DURATION * 1000 ))")"; then
-      write_control_line "${server_control_fd}" '%s\n' "${phase_line}"
-    fi
     phase_line="$(wait_for_phase_token "${server_log}" "PHASE_DONE,${size},3" "${phase_timeout_ms}")" || return 1
     write_control_line "${client_control_fd}" '%s\n' "${phase_line}"
     phase_line="$(wait_for_phase_token "${client_log}" "PHASE_COMPLETE,${size}" "${phase_timeout_ms}")" || return 1
@@ -915,8 +912,9 @@ if missing:
 
 values = {}
 for metric in required:
-    if (expected == "PUBSUB" and metric.startswith("latency")
-            and merged[metric][6].startswith("invalid:")):
+    if metric.startswith("latency") and (
+            merged[metric][6] == "invalid:no_latency_samples"
+            or (expected == "PUBSUB" and merged[metric][6] == "invalid:paced_drain_timeout")):
         values[metric] = merged[metric][6]
         continue
     try:
@@ -2288,7 +2286,6 @@ for filename in sys.argv[1:]:
     for line in pathlib.Path(filename).read_text(
             encoding="utf-8", errors="replace").splitlines():
         if line.startswith(("BENCH_DIAG,", "PACED_DIAG,", "REFERENCE,",
-                            "PUBSUB_CATCHUP_PROGRESS,", "PUBSUB_CATCHUP_DIAG,",
                             "PUBSUB_LATENCY_DIAG,")):
             print(line)
 PY

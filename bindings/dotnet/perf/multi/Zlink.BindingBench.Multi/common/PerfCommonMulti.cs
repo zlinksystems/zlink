@@ -197,10 +197,9 @@ internal static partial class PerfRunner
 
     internal static void PrintMultiBenchDiag(string pattern, int msgSize,
         long activeSends, int activeSeconds, MultiPacedSchedule schedule,
-        long activeReceived, double pacedReceivedRate, bool caughtUp = false,
-        double catchUpSeconds = -1.0)
+        long activeReceived, double pacedReceivedRate)
     {
-        WriteStdoutLine(FormattableString.Invariant($"BENCH_DIAG,{pattern},{msgSize},active_sender_rate,{activeSends / (double)activeSeconds:G12},target_sender_rate,{schedule.Rate:G12},latency_sends,{schedule.AcceptedCount},late_sends_gt_1ms,{schedule.LateCount},received_rate,{activeReceived / (double)activeSeconds:G12},paced_received_rate,{pacedReceivedRate:G12},caught_up,{(caughtUp ? "yes" : "no")},catch_up_seconds,{catchUpSeconds:G12}"));
+        WriteStdoutLine(FormattableString.Invariant($"BENCH_DIAG,{pattern},{msgSize},active_sender_rate,{activeSends / (double)activeSeconds:G12},target_sender_rate,{schedule.Rate:G12},latency_sends,{schedule.AcceptedCount},late_sends_gt_1ms,{schedule.LateCount},received_rate,{activeReceived / (double)activeSeconds:G12},paced_received_rate,{pacedReceivedRate:G12}"));
         schedule.PrintTimingDiag(pattern, msgSize);
     }
 

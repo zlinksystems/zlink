@@ -5,9 +5,11 @@ using static PerfRunner;
 
 CheckRotation();
 CheckReplyTurn();
-CheckCatchUp();
-ZeroRateCheck.Run();
+CheckLaggingSubscriberLatency();
 CheckSchedule();
+CheckLatencyResults();
+await PubSubReceiveCheck.Run(false);
+await PubSubReceiveCheck.Run(true);
 
 const int Size = 64;
 const int ExpectedHealthy = 4;
@@ -163,25 +165,57 @@ static void CheckReplyTurn()
     Console.WriteLine("PASS 4 paced submission on replies 64 and 128 and poll turn reset");
 }
 
-static void CheckCatchUp()
+static void CheckLaggingSubscriberLatency()
 {
-    const ulong start = 1_000_000_000;
-    var tracker = new PerfMultiPubSubClient.CatchUpTracker(2);
-    Require(!tracker.Observe(start, [90, 100], 100, 20.0), "initial observation caught up");
-    Require(!tracker.Observe(start + 500_000_000, [150, 140], 150, 20.0),
-        "a change in the slowest subscriber concealed its deficit");
-    Require(tracker.Observe(start + 1_000_000_000, [199, 190], 200, 20.0),
-        "one message of observation quantization blocked catch-up");
+    const ulong start = 1_500_000_000;
+    const ulong end = 2_500_000_000;
+    var samples = new List<double>();
+    long seen = 0;
+    double sum = 0;
+    uint rng = 1;
+    bool Record(ulong sent, ulong received)
+    {
+        PerfPhase phase = MultiLatencySample(sent, start - MultiSettleNs, 1)
+            ? PerfPhase.Latency : PerfPhase.Warmup;
+        var header = new PerfMetricHeader(0, 1, (uint)phase, 64, 1, sent);
+        return PerfMultiPubSubClient.TryRecordPacedLatency(samples, ref seen, ref sum,
+            128, ref rng, header, received);
+    }
 
-    tracker = new PerfMultiPubSubClient.CatchUpTracker(2);
-    Require(!tracker.Observe(start, [90, 100], 100, 20.0), "initial observation caught up");
-    Require(!tracker.Observe(start + 200_000_000, [100, 140], 120, 20.0),
-        "in-flight growth caught up");
-    Require(!tracker.Observe(start + 500_000_000, [140, 160], 150, 20.0),
-        "window was not restarted after in-flight growth");
-    Require(tracker.Observe(start + 700_000_000, [150, 190], 170, 20.0)
-        && tracker.WindowStartInFlight == 20, "stable nonzero in-flight did not catch up");
-    Console.WriteLine("PASS 5 lagging subscriber, in-flight restart, and one-message tolerance");
+    Require(!Record(start - 1, end) && !Record(end, end + 1), "a send outside the window entered the sample");
+    Require(Record(start, end + 1) &&
+        Record(end - 1, end + 500_000_000),
+        "lagging subscriber samples were rejected after the send window");
+    var latency = ComputeMultiLatencyStats(samples, seen, sum);
+    Require(seen == 2 && latency.mean == 750_000_001,
+        "latency did not include both received samples and their queue time");
+    Console.WriteLine("PASS 5 lagging subscriber contributes received latency samples");
+}
+
+static void CheckLatencyResults()
+{
+    var original = Console.Out;
+    using var output = new StringWriter();
+    try
+    {
+        Console.SetOut(output);
+        PrintResult("DEALER_ROUTER_REQREP", "tcp", 64, 1000, 0, 0, 0, 0);
+        PrintResult("PUBSUB", "tcp", 64, 1000, 0, 0, 0, 0, "paced_drain_timeout");
+        PrintResult("DEALER_DEALER", "tcp", 64, 1000, 0, 0, 0, 1);
+    }
+    finally
+    {
+        Console.SetOut(original);
+    }
+    string report = output.ToString();
+    Require(report.Contains("DEALER_ROUTER_REQREP,tcp,64,bandwidth,0.128"), report);
+    foreach (string metric in new[] { "latency", "latency_p95", "latency_p99" })
+    {
+        Require(report.Contains($"DEALER_ROUTER_REQREP,tcp,64,{metric},invalid:no_latency_samples"), report);
+        Require(report.Contains($"PUBSUB,tcp,64,{metric},invalid:paced_drain_timeout"), report);
+        Require(report.Contains($"DEALER_DEALER,tcp,64,{metric},0.000000"), report);
+    }
+    Console.WriteLine("PASS missing samples, drain timeout precedence and measured zero");
 }
 
 static void CheckSchedule()

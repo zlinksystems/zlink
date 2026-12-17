@@ -233,14 +233,12 @@ internal static class PerfMultiSocketReqRep
             PrintMultiBenchDiag(options.Pattern, size, active.accepted,
                 durationSeconds, schedule, active.completed,
                 paced.pacedReceived / (double)latencySeconds);
-            if (paced.latencyCount <= 0)
-                return 2;
 
             var latency = ComputeMultiLatencyStats(paced.latencySamples,
                 paced.latencyCount, paced.latencySum);
             double throughput = active.completed / (double)Math.Max(1, durationSeconds);
             PrintResult(options.Pattern, options.Transport, size, throughput,
-                latency.mean, latency.p95, latency.p99);
+                latency.mean, latency.p95, latency.p99, paced.latencyCount);
             // PERF_MULTI_TEST_POLICY.md:379,386-388 / PERF_POLICY.md:483-486 —
             // emit CLIENT_DONE, keep the request completion target sockets
             // open, and close them only after the runner has stopped the
