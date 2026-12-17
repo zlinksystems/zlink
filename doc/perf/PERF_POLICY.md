@@ -89,27 +89,16 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
   [Multi 정책 §5.1](PERF_MULTI_TEST_POLICY.md#51-phase-순서)을 따른다.
   paced 단계 상한에 도달하면 latency만 무효(`invalid:paced_drain_timeout`)로 기록하고 throughput은 유지한다.
   case 전체 `fail`은 active 단계 상한뿐이다.
-- catch-up은 적체가 더 늘지 않는 상태로 판정한다. paced 시작 뒤 0.5초 창에서 추정 in-flight의
-  최댓값이 그 창 시작 값 이하이고, 그 창에서 최소 수신 subscriber의 수신율이 목표 송신률 이상이면
-  그 창의 끝을 catch-up 시각으로 본다. 추정 in-flight는 목표 송신 일정의 누적 수에서 최소 수신
-  subscriber의 누적 수를 뺀 값이며, 음수는 0으로 취급한다. 전송 중인 메시지도 in-flight에 들어가므로
-  정상 상태의 in-flight는 목표율 × 단방향 지연이다. 그래서 in-flight의 절대 크기로 판정하지 않는다
-  (그렇게 하면 지연 상한을 묻게 되어 fanout이 큰 작은 메시지에서 항상 실패한다). 지연은 catch-up 뒤
-  표본으로 따로 보고한다. 판정은 C `perf_multi_measurement`의 catch-up tracker 한 곳이 소유한다.
-  수신율은 같은 창에서 목표 일정이 예정한 송신 개수와 개수로 비교한다(목표율 × 경과 시간을 실수로 비교하지 않는다).
-  관측 시점이 두 도착 사이에 걸릴 수 있으므로 subscriber마다 1건 부족까지는 목표 이상으로 본다. 이 허용값은
-  tracker의 상수 하나(`receive_quantum`)가 소유한다.
-  catch-up은 기존 latency duration 동안 허용하고, 도달 뒤 같은 시간만큼 표본을 수집한다.
-  deadline까지 도달하지 못하면 `latency`, `latency_p95`, `latency_p99`를
-  `invalid:<reason>`으로 기록하고 throughput은 유효한 측정값을 유지한다.
-- PUBSUB multi latency가 invalid면 gate는 그 cell만 판정에서 제외하고 사유를 표시한다.
-  같은 행의 throughput을 포함한 다른 cell은 계속 판정한다.
+- latency 표본은 다른 multi 패턴과 같은 규칙이다: 송신 시각이 paced 표본 구간
+  `[epoch + 0.5 s, epoch + 0.5 s + latency duration)`인 메시지 중 subscriber가 실제로 받은 것 전부다.
+  subscriber가 목표 송신률을 따라잡았는지는 판정하지 않는다 — 따라가지 못해 큐가 쌓인 칸은 그 대기 시간이
+  지연 값에 그대로 들어간다(2026-12-17 사용자 결정: 지연도 처리량처럼 받은 메시지 기준으로만 잰다).
+  그래서 `invalid:receiver_not_caught_up_by_deadline`과 그 참고값(`REFERENCE,` latency_ref·inflight_floor)은 없다.
+- paced 단계 drain 상한(60초)에 도달하면 latency만 `invalid:paced_drain_timeout`으로 기록한다(멈춤 방지 상한,
+  [Multi 정책 §5.1](PERF_MULTI_TEST_POLICY.md#51-phase-순서)). 이 경우 gate는 그 cell만 판정에서 제외하고
+  사유를 표시하며, 같은 행의 다른 cell은 계속 판정한다.
 - 반복 측정 중 한 회라도 invalid인 cell은 median을 내지 않고 invalid로 기록하며, 첫 invalid 사유를 쓴다.
-- **판정 외 참고값.** latency가 invalid이면 관측 latency 표본의
-  `latency_ref_p50`, `latency_ref_p99`, progress tick에서 최소 subscriber
-  in-flight의 최솟값 `inflight_floor`, 그리고 `inflight_floor_ms`(floor ÷ target rate, ms)를
-  `REFERENCE,` 접두어로 판정에 쓰지 않는 참고값으로 기록한다. `sender_late`도 같은
-  접두어를 쓴다.
+- `sender_late`는 판정에 쓰지 않는 참고값으로 `REFERENCE,` 접두어를 쓴다.
 
 - `bindings/c/perf`는 `doc/guide` 및 `doc/spec/core` 문서에 기술된 public C API만 사용한다.
   내부 헤더나 내부 함수를 직접 호출하지 않는다.
