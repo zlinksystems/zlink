@@ -40,6 +40,10 @@ final class PerfMultiRoutedRelay {
              PerfSocketPollSet pollSet = PerfSocketPollSet.fromSockets(List.of(server),
                  PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION)) {
             while (!stopRequested.get() && !replies.hasFailure()) {
+                replies.resume();
+                if (replies.hasFailure()) {
+                    break;
+                }
                 if (replies.reservationFull()) {
                     pollSet.setEvents(0, PollEventFlags.POLLCOMPLETION);
                 } else {
@@ -55,7 +59,7 @@ final class PerfMultiRoutedRelay {
                     if (received.replyToken().isPresent() || received.parts().isEmpty()) {
                         throw new IllegalStateException("invalid relay request");
                     }
-                    if (replies.enqueue(received.getRoutingId().orElseThrow(), received)) {
+                    if (replies.submit(received)) {
                         received = new Received();
                     }
                 }
