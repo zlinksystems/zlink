@@ -506,28 +506,17 @@ final class CompletionNativeFixture {
         return owner;
     }
 
-    static void nextContext(CompletionOwner owner, long token) throws ReflectiveOperationException {
-        ((java.util.concurrent.atomic.AtomicLong) field(owner, "nextContext")).set(token);
-    }
-
-    static int occupiedBuckets(CompletionOwner owner) throws ReflectiveOperationException {
-        var buckets = (java.util.concurrent.atomic.AtomicReferenceArray<?>)
-            field(field(owner, "pending"), "buckets");
-        int count = 0;
-        for (int i = 0; i < buckets.length(); i++)
-            if (buckets.get(i) != null)
-                count++;
-        return count;
-    }
-
     // Inspect only while the submitter or consumer is stopped at a barrier.
     static List<Object> entries(CompletionOwner owner) throws ReflectiveOperationException {
-        Object registry = field(owner, "pending");
-        var buckets = (java.util.concurrent.atomic.AtomicReferenceArray<?>) field(registry, "buckets");
+        var segments = (java.util.concurrent.atomic.AtomicReferenceArray<?>)
+            field(owner.pending, "segments");
         List<Object> entries = new ArrayList<>();
-        for (int i = 0; i < buckets.length(); i++) {
-            for (var p = (CompletionOwner.Bucket) buckets.get(i); p != null; p = p.next()) {
-                Object entry = p.entry();
+        for (int i = 0; i < segments.length(); i++) {
+            var segment = (CompletionOwner.Registry.Slot[]) segments.get(i);
+            if (segment == null)
+                continue;
+            for (var slot : segment) {
+                Object entry = slot.entry;
                 if (entry != null)
                     entries.add(entry);
             }
@@ -547,11 +536,14 @@ final class CompletionNativeFixture {
         return exception.getCause();
     }
 
-    static void runProbe(Class<?> probe) throws Exception {
+    static void runProbe(Class<?> probe, String... vmArgs) throws Exception {
         Path java = Path.of(System.getProperty("java.home"), "bin", "java");
-        Process process = new ProcessBuilder(java.toString(),
-            "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
-            probe.getName()).start();
+        var command = new ArrayList<String>();
+        command.add(java.toString());
+        command.addAll(List.of(vmArgs));
+        command.addAll(List.of("--enable-native-access=ALL-UNNAMED",
+            "-cp", System.getProperty("java.class.path"), probe.getName()));
+        Process process = new ProcessBuilder(command).start();
         CompletableFuture<byte[]> stdout = CompletableFuture.supplyAsync(() -> readOutput(process.getInputStream()));
         CompletableFuture<byte[]> stderr = CompletableFuture.supplyAsync(() -> readOutput(process.getErrorStream()));
         long started = System.nanoTime();
