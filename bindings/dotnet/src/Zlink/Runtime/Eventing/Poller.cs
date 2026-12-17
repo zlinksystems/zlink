@@ -182,16 +182,11 @@ internal sealed class Poller : IPoller
                 var nativeEvent = events[i];
                 const PollEventFlags progress = PollEventFlags.PollCompletion |
                     PollEventFlags.PollOut | PollEventFlags.PollErr;
-                if ((nativeEvent.Events & (short)progress) != 0)
+                if ((nativeEvent.Events & (short)progress) != 0
+                    && FindCompletion(items, nativeEvent.Socket) is { } completion
+                    && completion.Drain(state, replies).TotalCount == 0)
                 {
-                    foreach (var item in items)
-                    {
-                        if (item.Handle != nativeEvent.Socket || item.Completion is null)
-                            continue;
-                        if (item.Completion.Drain(state, replies).TotalCount == 0)
-                            nativeEvent.Events &= unchecked((short)~(short)PollEventFlags.PollCompletion);
-                        break;
-                    }
+                    nativeEvent.Events &= unchecked((short)~(short)PollEventFlags.PollCompletion);
                 }
                 if (nativeEvent.Events != 0)
                     destination[written++] = MapEvent(nativeEvent);
@@ -208,6 +203,26 @@ internal sealed class Poller : IPoller
                 timeoutMs = (int)Math.Min(remaining, int.MaxValue);
             }
         }
+    }
+
+    private static CompletionOwner? FindCompletion(PollItem[] items, IntPtr handle)
+    {
+        int low = 0;
+        int high = items.Length - 1;
+        long key = handle.ToInt64();
+        while (low <= high)
+        {
+            int middle = low + (high - low) / 2;
+            PollItem item = items[middle];
+            long candidate = item.Handle.ToInt64();
+            if (candidate == key)
+                return item.Completion;
+            if (candidate < key)
+                low = middle + 1;
+            else
+                high = middle - 1;
+        }
+        return null;
     }
 
     public void Dispose()
@@ -356,6 +371,9 @@ internal sealed class Poller : IPoller
                 if (prior is not null)
                     Array.Copy(current, index + 1, next, replacement is null ? index : index + 1,
                         current.Length - index - 1);
+                if (replacement is not null && prior?.Handle != replacement.Handle)
+                    Array.Sort(next, static (left, right) =>
+                        left.Handle.ToInt64().CompareTo(right.Handle.ToInt64()));
                 if (Interlocked.CompareExchange(ref _items, next, current) != current)
                     continue;
                 prior?.Completion?.ReleasePublic(this);

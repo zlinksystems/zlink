@@ -37,6 +37,10 @@ public final class PerfUtil {
         return MEASUREMENT_PART_COUNT;
     }
 
+    public static long measurementSequence(Message message) {
+        return message.readLongLe(PerfMetricHeader.SEQUENCE_OFFSET);
+    }
+
     public static Message measurementTail() {
         return new Message(0);
     }
@@ -212,6 +216,11 @@ public final class PerfUtil {
     public static void writePayload(Message payload, int size, byte phase,
                                     long sentNanoTime) {
         PerfMeasurement.writePayload(payload, size, phase, sentNanoTime);
+    }
+
+    public static void writePayload(Message payload, int size, byte phase,
+                                    long sequence, long sentNanoTime) {
+        PerfMeasurement.writePayload(payload, size, phase, sequence, sentNanoTime);
     }
 
     public static Header decodeHeader(Message message, int expectedSize) {

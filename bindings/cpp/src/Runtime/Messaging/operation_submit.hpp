@@ -168,7 +168,7 @@ inline bool submit_raw_request_state (operation_state_t &state_,
         raw_result = submit_message_parts (state_.message.parts, submit_record);
     }
 
-    const int submit_errno = zlink_errno ();
+    const int submit_errno = raw_result == ZLINK_SUBMIT_OK ? 0 : zlink_errno ();
     const submit_result_t result = static_cast<submit_result_t> (raw_result);
     if (result == submit_result_t::ok) {
         if (*completion_id_out_ == 0) {

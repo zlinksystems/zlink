@@ -43,8 +43,12 @@ final class PerfMeasurement {
     }
 
     static void writePayload(Message payload, int size, byte phase, long sentNanoTime) {
-        PerfMetricHeader.write(payload, size, phase, SEQ.getAndIncrement(),
-            sentNanoTime);
+        writePayload(payload, size, phase, nextSequence(), sentNanoTime);
+    }
+
+    static void writePayload(Message payload, int size, byte phase, long sequence,
+                             long sentNanoTime) {
+        PerfMetricHeader.write(payload, size, phase, sequence, sentNanoTime);
     }
 
     static long nextSequence() {

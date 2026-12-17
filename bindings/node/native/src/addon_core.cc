@@ -24,7 +24,8 @@
 namespace
 {
 
-static std::atomic<uint64_t> g_completion_close_count (0);
+// The test hook observes completions consumed by the calling Node thread.
+static thread_local uint64_t completion_close_count = 0;
 
 // The addon has one instance per Node environment. Only environments that
 // request the shared context hold a reference to the process-wide Core handle.
@@ -463,7 +464,7 @@ napi_value create_recv_message_value (napi_env env,
             // their payload. Preserve each native frame until Message.data()
             // is requested instead of copying it into a Buffer eagerly.
             napi_create_object (env, &part);
-            napi_value native_message = move_message_to_native_frame_value (
+            napi_value native_message = adopt_message_as_native_frame_value (
               env, &parts[i]);
             if (!native_message)
                 return NULL;
@@ -523,7 +524,7 @@ napi_value create_router_recv_message_value (napi_env env,
         napi_value payload;
         const char *payload_name;
         if (part_count == 1) {
-            payload = move_message_to_native_frame_value (env, &parts[0]);
+            payload = adopt_message_as_native_frame_value (env, &parts[0]);
             if (!payload)
                 return NULL;
             payload_name = "nativeMessage";
@@ -531,7 +532,7 @@ napi_value create_router_recv_message_value (napi_env env,
             if (napi_create_array_with_length (env, part_count, &payload) != napi_ok)
                 return NULL;
             for (size_t i = 0; i < part_count; ++i) {
-                napi_value frame = move_message_to_native_frame_value (env, &parts[i]);
+                napi_value frame = adopt_message_as_native_frame_value (env, &parts[i]);
                 if (!frame
                     || napi_set_element (env, payload, static_cast<uint32_t> (i), frame)
                          != napi_ok)
@@ -2186,8 +2187,8 @@ napi_value socket_submit_request (napi_env env, napi_callback_info info)
         return NULL;
     }
     small_msg_storage_t parts;
-    bool contains_native_frame;
-    if (!build_msg_vector_or_single (env, argv[2], &parts, &contains_native_frame))
+    send_source_frames_t sources;
+    if (!build_msg_vector_or_single (env, argv[2], &parts, NULL, &sources))
         return NULL;
     zlink_completion_id_t completion_id = 0;
     void *user_context = token == 0
@@ -2198,8 +2199,8 @@ napi_value socket_submit_request (napi_env env, napi_callback_info info)
       static_cast<uint32_t> (timeout_ms), user_context, &completion_id);
     const int native_errno = result == ZLINK_SUBMIT_OK ? 0 : zlink_errno ();
     parts.release ();
-    if (result == ZLINK_SUBMIT_OK && contains_native_frame)
-        consume_native_message_value (env, argv[2]);
+    if (result == ZLINK_SUBMIT_OK)
+        sources.consume (env);
     return create_completion_submit_result (
       env, result, native_errno, completion_id);
 }
@@ -2211,28 +2212,25 @@ class completion_close_guard_t
     ~completion_close_guard_t ()
     {
         zlink_completion_close (value_);
-        g_completion_close_count.fetch_add (1, std::memory_order_relaxed);
+        ++completion_close_count;
     }
   private:
     zlink_completion_t *value_;
 };
 
-static napi_value create_completion_value (
+static bool project_completion (
   napi_env env, zlink_completion_t *completion, napi_value allocator,
-  napi_value create_value)
+  napi_value receiver, napi_value *args, bool include_peer)
 {
     completion_close_guard_t guard (completion);
-    napi_value receiver;
-    napi_get_undefined (env, &receiver);
-    napi_value args[8];
     napi_create_int64 (env, completion->kind, &args[0]);
     napi_create_bigint_uint64 (env, completion->completion_id, &args[1]);
     napi_create_bigint_uint64 (
       env, static_cast<uint64_t> (
         reinterpret_cast<uintptr_t> (completion->user_context)), &args[2]);
-    args[3] = create_routing_id_value (env, completion->peer_rid);
+    args[3] = include_peer ? create_routing_id_value (env, completion->peer_rid) : receiver;
     if (!args[3])
-        return NULL;
+        return false;
     napi_create_int64 (env, completion->send_result, &args[4]);
     napi_create_int64 (env, completion->send_terminal_errno, &args[5]);
     napi_create_int64 (env, completion->request_result, &args[6]);
@@ -2245,44 +2243,78 @@ static napi_value create_completion_value (
             napi_value part = create_received_message_buffer (
               env, &completion->reply_parts[index], allocator);
             if (!part)
-                return NULL;
+                return false;
             napi_set_element (
               env, args[7], static_cast<uint32_t> (index), part);
         }
     }
+    return true;
+}
+
+static napi_value create_completion_value (
+  napi_env env, zlink_completion_t *completion, napi_value allocator,
+  napi_value create_value, bool include_peer = true)
+{
+    napi_value receiver;
+    napi_get_undefined (env, &receiver);
+    napi_value args[8];
+    if (!project_completion (env, completion, allocator, receiver, args, include_peer))
+        return NULL;
     napi_value out;
     if (napi_call_function (env, receiver, create_value, 8, args, &out) != napi_ok)
         return NULL;
     return out;
 }
 
-napi_value socket_completion_recv (napi_env env, napi_callback_info info)
+static zlink_recv_result_t read_completion (
+  void *socket, zlink_completion_t *completion, zlink_recv_flags_t flags)
 {
-    napi_value argv[4];
-    size_t argc = 4;
+    memset (completion, 0, sizeof (*completion));
+    completion->struct_size = sizeof (*completion);
+    return zlink_completion_recv (socket, completion, flags);
+}
+
+napi_value socket_completion_drain (napi_env env, napi_callback_info info)
+{
+    napi_value argv[3];
+    size_t argc = 3;
     napi_get_cb_info (env, info, &argc, argv, NULL, NULL);
-    if (argc < 4) {
+    if (argc < 3) {
         napi_throw_type_error (
-          env, NULL, "socketCompletionRecv requires (socket, flags, allocator, createCompletion)");
+          env, NULL, "socketCompletionDrain requires (socket, allocator, capture)");
         return NULL;
     }
     void *socket = NULL;
     napi_get_value_external (env, argv[0], &socket);
-    int32_t flags = 0;
-    napi_get_value_int32 (env, argv[1], &flags);
-    zlink_completion_t completion;
-    memset (&completion, 0, sizeof (completion));
-    completion.struct_size = sizeof (completion);
-    const int result = zlink_completion_recv (
-      socket, &completion, static_cast<zlink_recv_flags_t> (flags));
-    if (result == ZLINK_RECV_NO_DATA) {
-        napi_value null_value;
-        napi_get_null (env, &null_value);
-        return null_value;
+    size_t processed = 0;
+    for (;;) {
+        zlink_completion_t completion;
+        const int result = read_completion (socket, &completion, ZLINK_RECV_FLAGS_DONTWAIT);
+        if (result == ZLINK_RECV_NO_DATA)
+            break;
+        if (result != ZLINK_RECV_OK)
+            return throw_result_error (env, "completion recv failed", result);
+        napi_handle_scope scope;
+        if (napi_open_handle_scope (env, &scope) != napi_ok) {
+            completion_close_guard_t guard (&completion);
+            napi_throw_error (env, NULL, "completion drain handle scope failed");
+            return NULL;
+        }
+        const napi_value next_handle = create_completion_value (
+          env, &completion, argv[1], argv[2], false);
+        // Promise settlement may enter JS. Re-read the owner's handle before
+        // the next Core pull, just as the single-record drain did.
+        socket = NULL;
+        if (next_handle)
+            napi_get_value_external (env, next_handle, &socket);
+        napi_close_handle_scope (env, scope);
+        if (!next_handle)
+            return NULL;
+        ++processed;
     }
-    if (result != ZLINK_RECV_OK)
-        return throw_result_error (env, "completion recv failed", result);
-    return create_completion_value (env, &completion, argv[2], argv[3]);
+    napi_value count;
+    napi_create_double (env, static_cast<double> (processed), &count);
+    return count;
 }
 
 namespace
@@ -2579,9 +2611,9 @@ napi_value test_completion_close_count (napi_env env, napi_callback_info info)
     bool reset = false;
     if (argc > 0)
         napi_get_value_bool (env, argv[0], &reset);
-    const uint64_t value = reset
-      ? g_completion_close_count.exchange (0, std::memory_order_relaxed)
-      : g_completion_close_count.load (std::memory_order_relaxed);
+    const uint64_t value = completion_close_count;
+    if (reset)
+        completion_close_count = 0;
     napi_value out;
     napi_create_bigint_uint64 (env, value, &out);
     return out;
@@ -2636,9 +2668,7 @@ napi_value socket_request_sync (napi_env env, napi_callback_info info)
     bool found = false;
     while (!found) {
         zlink_completion_t completion;
-        memset (&completion, 0, sizeof (completion));
-        completion.struct_size = sizeof (completion);
-        const int recv_result = zlink_completion_recv (
+        const int recv_result = read_completion (
           socket, &completion, ZLINK_RECV_FLAGS_NONE);
         if (recv_result == ZLINK_RECV_NO_DATA)
             continue;
@@ -3410,16 +3440,15 @@ napi_value socket_reply (napi_env env, napi_callback_info info)
         return NULL;
     }
     small_msg_storage_t parts;
-    bool contains_native_frame;
-    if (!build_msg_vector_or_single (env, argv[3], &parts, &contains_native_frame))
+    send_source_frames_t sources;
+    if (!build_msg_vector_or_single (env, argv[3], &parts, NULL, &sources))
         return NULL;
     const int result = zlink_reply (
       router, &source_rid, reply_token, parts.data (), parts.size ());
     parts.release ();
     if (result != ZLINK_SUBMIT_OK)
         return throw_result_error (env, "reply failed", result);
-    if (contains_native_frame)
-        consume_native_message_value (env, argv[3]);
+    sources.consume (env);
     napi_value out;
     napi_get_undefined (env, &out);
     return out;

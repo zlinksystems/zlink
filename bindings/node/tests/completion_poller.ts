@@ -2,6 +2,19 @@
 
 const zlink = require('@zlink-systems/zlink');
 
+export function mockCompletionDrain(receive: (handle: unknown, flags: number) => any) {
+  return (handle: unknown, _allocator: unknown, capture: (...args: any[]) => unknown): number => {
+    let count = 0;
+    for (;;) {
+      const value = receive(handle, 1);
+      if (value === null) return count;
+      handle = capture(value.kind, value.completionId, value.userContext, null,
+        value.sendResult, value.terminalErrno, value.requestResult, value.parts);
+      count++;
+    }
+  };
+}
+
 /** Caller-owned public completion poller used by async binding contract tests. */
 export class CompletionPollerDriver {
   private readonly poller: any;
