@@ -216,7 +216,7 @@ class stopwatch_t
     std::chrono::steady_clock::time_point _start;
 };
 
-inline int parse_positive_env (const char *name_, int default_value_)
+inline int parse_positive_env (const char *name_, int default_value_, int min_value_ = 1)
 {
     if (!name_)
         return default_value_;
@@ -228,7 +228,7 @@ inline int parse_positive_env (const char *name_, int default_value_)
     errno = 0;
     char *end = NULL;
     const long parsed = std::strtol (env, &end, 10);
-    if (errno != 0 || end == env || parsed <= 0)
+    if (errno != 0 || end == env || *end != '\0' || parsed < min_value_)
         return default_value_;
 
     if (parsed > INT_MAX)
@@ -730,9 +730,9 @@ inline int resolve_single_pubsub_recv_timeout_ms ()
 
 inline int resolve_single_socket_hwm (bool send_)
 {
-    const int base_hwm = parse_positive_env ("PERF_SINGLE_HWM", 1000);
-    return send_ ? parse_positive_env ("PERF_SINGLE_SNDHWM", base_hwm)
-                 : parse_positive_env ("PERF_SINGLE_RCVHWM", base_hwm);
+    const int base_hwm = parse_positive_env ("PERF_SINGLE_HWM", 0, 0);
+    return send_ ? parse_positive_env ("PERF_SINGLE_SNDHWM", base_hwm, 0)
+                 : parse_positive_env ("PERF_SINGLE_RCVHWM", base_hwm, 0);
 }
 
 inline int resolve_single_queue_sample_ms ()

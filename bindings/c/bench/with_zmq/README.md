@@ -61,6 +61,17 @@ bash bindings/c/bench/with_zmq/run_benchmarks_multi.sh
 - `PUBSUB` payload 역시 `msg_t` 로 다룬다.
 - single 벤치에서는 callback recv dispatch 를 허용하지 않는다.
 
+single의 기본 SNDHWM과 RCVHWM은 양쪽 모두 0이다. zlink context의
+auto-HWM도 끈다. C perf의 역압 해제 정책(`doc/perf/PERF_POLICY.md:185–189`)을 따른다.
+`--hwm`, `--send-hwm`, `--recv-hwm`의 단위는 메시지다. 양수는 zlink에서
+실제 payload 크기와 메시지 메타데이터 크기의 합에 곱한다.
+
+| 항목 | with_zmq / libzmq·zlink | C perf single |
+|---|---|---|
+| 애플리케이션 스레드 | 송신 1개, 수신 1개 | 송수신 1개 |
+| 송수신 묶음 | 연속 송신, 첫 수신 이후 DONTWAIT로 대기열 비우기 | 크기별 한 묶음 송신 후 같은 수 수신 |
+| 기본 HWM | 0 | 0 |
+
 ## 패턴별 기준
 
 ### `PAIR`
@@ -169,6 +180,21 @@ multi 벤치는 실제 비교에 사용하는 split client/server 경로만 공�
   callback 기반 stream/spot 변형은 공식 비교 surface 가 아니다.
 - 따라서 `with_zmq` 결과를 `bindings/c/perf` 와 비교할 때는
   split-process, size-isolated, recv-only 계약이 동일하다고 가정한다.
+
+multi는 양쪽에 같은 명목 메시지 수를 설정한다. 기본은 방향별 100개,
+STREAM은 10개다. libzmq는 HWM을 메시지 수로 받는다. zlink는 context
+auto-HWM을 끄고 소켓에 `메시지 수 × (프레임 바이트 + sizeof(msg_t))`로
+환산한 SNDHWM과 RCVHWM을 적용한다. C perf multi의 auto-HWM은 전체
+context의 연결 수와 바이트 예산을 반영한다. libzmq에는 그 context
+정책에 대응하는 옵션이 없으므로 비교 벤치는 고정 메시지 수를 사용한다.
+
+Core는 frame마다 메타데이터 64 B를 계산한다
+(`core/src/runtime/core/pipe_write.cpp:1145`, `core/src/runtime/core/msg.hpp:223`).
+STREAM 송신 frame에는 6 B 길이 접두사와 11 B `stream.echo` 헤더가 포함된다
+(`bindings/c/perf/common/streamclient/perf_stream_common.hpp:95`).
+STREAM 수신 대기열은 TCP 조각마다 회계하므로 명목 메시지 수는 완성된 패킷
+크기 기준이다. STREAM raw 클라이언트에는 소켓 메시지 HWM이 없으며 양쪽
+비교에서 동일한 클라이언트 구현을 사용한다.
 
 ## perf 정합성
 

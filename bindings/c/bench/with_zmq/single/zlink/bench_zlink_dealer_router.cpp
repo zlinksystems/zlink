@@ -53,13 +53,14 @@ inline int recv_router_header_flags (void *router,
 inline bool setup_dealer_router_session (void *router,
                                          void *dealer,
                                          const std::string &transport,
-                                         const std::string &pair_id)
+                                         const std::string &pair_id,
+                                         size_t msg_size)
 {
     if (!router || !dealer)
         return false;
 
     zlink_set_routing_id (dealer, "CLIENT", 6);
-    if (!setup_connected_pair (router, dealer, transport, pair_id))
+    if (!setup_connected_pair (router, dealer, transport, pair_id, msg_size))
         return false;
 
     const int timeout_ms = resolve_single_recv_timeout_ms ();
@@ -249,7 +250,7 @@ bool run_dealer_router (const std::string &transport, size_t msg_size, const std
     }
 
     if (!setup_dealer_router_session (router.get (), dealer.get (), transport,
-                                      lib_name + "_dealer_router")) {
+                                      lib_name + "_dealer_router", msg_size)) {
         return false;
     }
 

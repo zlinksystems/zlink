@@ -122,7 +122,7 @@ Options:
   --results-tag NAME          Optional tag in saved result filename.
   --runs N                    Iterations per pattern/transport/size (default: 1).
   --duration N                Override single duration seconds (default: 5).
-  --hwm N                     Override PERF_SINGLE_HWM (default: 1000 in binary).
+  --hwm N                     Set the HWM in messages (default: 0, unlimited).
   --send-hwm N                Override PERF_SINGLE_SNDHWM (fallback: --hwm).
   --recv-hwm N                Override PERF_SINGLE_RCVHWM (fallback: --hwm).
   --sndtimeo N                Override PERF_SINGLE_SNDTIMEO_MS (default: 200).
@@ -356,16 +356,16 @@ if [[ -n "${SINGLE_DURATION_SECONDS}" && ( ! "${SINGLE_DURATION_SECONDS}" =~ ^[0
   echo "duration must be a positive integer." >&2
   exit 1
 fi
-if [[ -n "${SINGLE_HWM}" && ( ! "${SINGLE_HWM}" =~ ^[0-9]+$ || "${SINGLE_HWM}" -lt 1 ) ]]; then
-  echo "hwm must be a positive integer." >&2
+if [[ -n "${SINGLE_HWM}" && ! "${SINGLE_HWM}" =~ ^[0-9]+$ ]]; then
+  echo "hwm must be a non-negative integer." >&2
   exit 1
 fi
-if [[ -n "${SINGLE_SNDHWM}" && ( ! "${SINGLE_SNDHWM}" =~ ^[0-9]+$ || "${SINGLE_SNDHWM}" -lt 1 ) ]]; then
-  echo "send-hwm must be a positive integer." >&2
+if [[ -n "${SINGLE_SNDHWM}" && ! "${SINGLE_SNDHWM}" =~ ^[0-9]+$ ]]; then
+  echo "send-hwm must be a non-negative integer." >&2
   exit 1
 fi
-if [[ -n "${SINGLE_RCVHWM}" && ( ! "${SINGLE_RCVHWM}" =~ ^[0-9]+$ || "${SINGLE_RCVHWM}" -lt 1 ) ]]; then
-  echo "recv-hwm must be a positive integer." >&2
+if [[ -n "${SINGLE_RCVHWM}" && ! "${SINGLE_RCVHWM}" =~ ^[0-9]+$ ]]; then
+  echo "recv-hwm must be a non-negative integer." >&2
   exit 1
 fi
 if [[ -n "${SINGLE_SNDTIMEO_MS}" && ( ! "${SINGLE_SNDTIMEO_MS}" =~ ^[0-9]+$ || "${SINGLE_SNDTIMEO_MS}" -lt 1 ) ]]; then

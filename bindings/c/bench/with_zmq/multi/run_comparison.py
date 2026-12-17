@@ -744,6 +744,23 @@ def run_single_test(
     env["PERF_MSG_SIZES"] = size_csv
 
     fallback_size = size_list[0]
+    stream = pattern_name == "MULTI_STREAM"
+    default_hwm = 10 if stream else 100
+    hwm_messages = parse_nonnegative_int_env("BENCH_MULTI_HWM", default_hwm) or default_hwm
+    hwm_messages = min(hwm_messages, 2**31 - 1)
+    if lib_name == "zlink":
+        # Core charges payload bytes plus 64 bytes per internal msg_t.
+        # STREAM echoes a single raw frame with a 6-byte prefix and an 11-byte header.
+        # Message patterns pad small payloads to the 29-byte metric header.
+        frame_bytes = fallback_size + 17 if stream else max(fallback_size, 29)
+        hwm = hwm_messages * (frame_bytes + 64)
+        env["PERF_CTX_AUTO_HWM_ENABLE"] = "0"
+        env["PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES"] = "1"
+        env["PERF_MULTI_SNDHWM"] = str(hwm)
+        env["PERF_MULTI_RCVHWM"] = str(hwm)
+    else:
+        hwm = hwm_messages
+    env["PERF_MULTI_HWM"] = str(hwm)
     timeout_override = parse_nonnegative_int_env("BENCH_MULTI_TIMEOUT_SECONDS", 0)
     duration_seconds = 5
     warmup_seconds = 3

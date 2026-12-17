@@ -575,7 +575,6 @@ if [[ "${PATTERN_INTERNAL}" == "MULTI_STREAM" ]]; then
       export PERF_MULTI_STREAM_CONNECT_BATCH="256"
     fi
   fi
-  export BENCH_STREAM_HWM="${effective_hwm}"
 fi
 
 EXTRA_ARGS=(--runs "${RUNS}")

@@ -24,7 +24,7 @@ static const std::vector<std::string> STREAM_TRANSPORTS = {"tcp", "tls", "ws", "
 static const size_t MAX_SOCKET_STRING = 256;
 static const int SETTLE_TIME_MS = 300;
 
-inline int parse_positive_env (const char *name_, int default_value_)
+inline int parse_positive_env (const char *name_, int default_value_, int min_value_ = 1)
 {
     if (!name_)
         return default_value_;
@@ -36,7 +36,7 @@ inline int parse_positive_env (const char *name_, int default_value_)
     errno = 0;
     char *end = NULL;
     const long parsed = std::strtol (env, &end, 10);
-    if (errno != 0 || end == env || parsed <= 0)
+    if (errno != 0 || end == env || *end != '\0' || parsed < min_value_)
         return default_value_;
 
     if (parsed > INT_MAX)
@@ -180,8 +180,10 @@ inline int bench_max_sockets ()
     return static_cast<int> (required);
 }
 
-inline void apply_ctx_options (void *ctx_)
+inline bool apply_ctx_options (void *ctx_)
 {
+    if (zlink_ctx_set (ctx_, ZLINK_CTX_OPT_AUTO_HWM_ENABLE, 0) != ZLINK_CONFIG_OK)
+        return false;
     const bool debug = std::getenv ("PERF_DEBUG") != NULL;
     const int io_threads = bench_io_threads ();
     if (io_threads > 0) {
@@ -200,6 +202,7 @@ inline void apply_ctx_options (void *ctx_)
                       << zlink_strerror (zlink_errno ()) << std::endl;
         }
     }
+    return true;
 }
 
 class ctx_guard_t
@@ -207,8 +210,10 @@ class ctx_guard_t
   public:
     ctx_guard_t () : _ctx (zlink_ctx_new ())
     {
-        if (_ctx)
-            apply_ctx_options (_ctx);
+        if (_ctx && !apply_ctx_options (_ctx)) {
+            zlink_ctx_term (_ctx);
+            _ctx = NULL;
+        }
     }
     ~ctx_guard_t ()
     {
@@ -437,22 +442,23 @@ inline int resolve_single_pubsub_recv_timeout_ms ()
     return resolve_single_recv_timeout_ms ();
 }
 
-inline uint64_t resolve_single_socket_hwm_bytes (bool send_)
+inline uint64_t resolve_single_socket_hwm_bytes (bool send_, size_t msg_size_)
 {
-    const int base_hwm = parse_positive_env ("PERF_SINGLE_HWM", 1000);
-    const int hwm_bytes =
-      send_ ? parse_positive_env ("PERF_SINGLE_SNDHWM", base_hwm)
-            : parse_positive_env ("PERF_SINGLE_RCVHWM", base_hwm);
-    return static_cast<uint64_t> (hwm_bytes);
+    const int base_hwm = parse_positive_env ("PERF_SINGLE_HWM", 0, 0);
+    const int hwm_messages =
+      send_ ? parse_positive_env ("PERF_SINGLE_SNDHWM", base_hwm, 0)
+            : parse_positive_env ("PERF_SINGLE_RCVHWM", base_hwm, 0);
+    const size_t payload_size = std::max (msg_size_, perf_single_metric::header_size ());
+    return static_cast<uint64_t> (hwm_messages) * (payload_size + sizeof (zlink_msg_t));
 }
 
-inline bool apply_single_hwm (void *socket_)
+inline bool apply_single_hwm (void *socket_, size_t msg_size_)
 {
     if (!socket_)
         return false;
 
-    const uint64_t sndhwm = resolve_single_socket_hwm_bytes (true);
-    const uint64_t rcvhwm = resolve_single_socket_hwm_bytes (false);
+    const uint64_t sndhwm = resolve_single_socket_hwm_bytes (true, msg_size_);
+    const uint64_t rcvhwm = resolve_single_socket_hwm_bytes (false, msg_size_);
     return set_sockopt_hwm_bytes (
              socket_, ZLINK_OPT_SNDHWM, sndhwm, "ZLINK_OPT_SNDHWM")
            && set_sockopt_hwm_bytes (
@@ -685,13 +691,14 @@ inline bool connect_checked (void *socket_, const std::string &endpoint)
 inline bool setup_connected_pair (void *bind_socket_,
                                   void *connect_socket_,
                                   const std::string &transport_,
-                                  const std::string &id_)
+                                  const std::string &id_,
+                                  size_t msg_size_)
 {
     if (!setup_tls_server (bind_socket_, transport_)
         || !setup_tls_client (connect_socket_, transport_))
         return false;
 
-    if (!apply_single_hwm (bind_socket_) || !apply_single_hwm (connect_socket_))
+    if (!apply_single_hwm (bind_socket_, msg_size_) || !apply_single_hwm (connect_socket_, msg_size_))
         return false;
 
     std::string endpoint = bind_and_resolve_endpoint (bind_socket_, transport_, id_);

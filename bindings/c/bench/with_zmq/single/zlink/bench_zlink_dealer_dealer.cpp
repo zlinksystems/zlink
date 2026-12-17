@@ -191,7 +191,7 @@ bool run_dealer_dealer (const std::string &transport, size_t msg_size, const std
         return false;
     }
 
-    if (!setup_connected_pair (s1.get (), s2.get (), transport, lib_name + "_dealer_dealer")) {
+    if (!setup_connected_pair (s1.get (), s2.get (), transport, lib_name + "_dealer_dealer", msg_size)) {
         return false;
     }
 

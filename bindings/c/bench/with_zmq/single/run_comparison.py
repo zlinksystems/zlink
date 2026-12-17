@@ -800,7 +800,7 @@ def build_effective_option_items(
     recvtimeo = parse_env_int_any(
         ["PERF_SINGLE_RCVTIMEO_MS", "PERF_SINGLE_PUBSUB_RCVTIMEO_MS"], 200
     )
-    hwm = parse_env_int_any(["PERF_SINGLE_HWM"], 1000)
+    hwm = parse_env_int_any(["PERF_SINGLE_HWM"], 0)
     sndhwm = parse_env_int_any(["PERF_SINGLE_SNDHWM"], hwm)
     rcvhwm = parse_env_int_any(["PERF_SINGLE_RCVHWM"], hwm)
     io_threads = parse_env_int_any(["PERF_IO_THREADS", "BENCH_IO_THREADS"], 1)

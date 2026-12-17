@@ -196,7 +196,8 @@ inline int recv_router_header_flags (void *socket,
 inline bool setup_router_router_session (void *router1,
                                          void *router2,
                                          const std::string &transport,
-                                         const std::string &pair_id)
+                                         const std::string &pair_id,
+                                         size_t msg_size)
 {
     if (!router1 || !router2)
         return false;
@@ -207,7 +208,7 @@ inline bool setup_router_router_session (void *router1,
     zlink_set_router_option (router1, ZLINK_ROUTER_OPT_MANDATORY, &mandatory, sizeof (mandatory));
     zlink_set_router_option (router2, ZLINK_ROUTER_OPT_MANDATORY, &mandatory, sizeof (mandatory));
 
-    if (!setup_connected_pair (router1, router2, transport, pair_id)
+    if (!setup_connected_pair (router1, router2, transport, pair_id, msg_size)
         || !perform_router_router_handshake (router1, router2)) {
         return false;
     }
@@ -416,7 +417,7 @@ bool run_router_router (const std::string &transport, size_t msg_size, const std
     }
 
     if (!setup_router_router_session (router1.get (), router2.get (), transport,
-                                      lib_name + "_router_router")) {
+                                      lib_name + "_router_router", msg_size)) {
         debug_router_router ("session setup failed");
         return false;
     }

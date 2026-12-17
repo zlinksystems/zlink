@@ -99,7 +99,8 @@ inline bool wait_for_pubsub_monitor_event (void *monitor_, uint64_t success_even
 inline bool setup_connected_pubsub_pair (void *pub_socket_,
                                          void *sub_socket_,
                                          const std::string &transport_,
-                                         const std::string &id_)
+                                         const std::string &id_,
+                                          size_t msg_size)
 {
     if (!pub_socket_ || !sub_socket_)
         return false;
@@ -109,8 +110,8 @@ inline bool setup_connected_pubsub_pair (void *pub_socket_,
         return false;
     }
 
-    apply_single_hwm (pub_socket_);
-    apply_single_hwm (sub_socket_);
+    if (!apply_single_hwm (pub_socket_, msg_size) || !apply_single_hwm (sub_socket_, msg_size))
+        return false;
 
     if (zlink_set_subscription (sub_socket_, "") != ZLINK_CONFIG_OK)
         return false;
@@ -406,7 +407,7 @@ bool run_pubsub (const std::string &transport, size_t msg_size, const std::strin
     const int xpub_nodrop_opt = resolve_pubsub_xpub_nodrop_opt ();
     set_pub_opt_int (pub.get (), ZLINK_PUB_OPT_NODROP, xpub_nodrop_opt, "ZLINK_PUB_OPT_NODROP");
 
-    if (!setup_connected_pubsub_pair (pub.get (), sub.get (), transport, lib_name + "_pubsub")) {
+    if (!setup_connected_pubsub_pair (pub.get (), sub.get (), transport, lib_name + "_pubsub", msg_size)) {
         return false;
     }
 

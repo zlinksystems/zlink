@@ -195,7 +195,7 @@ bool run_pair (const std::string &transport, size_t msg_size, const std::string 
     set_sockopt_int (s_bind.get (), ZLINK_OPT_TCP_NODELAY, nodelay, "ZLINK_OPT_TCP_NODELAY");
     set_sockopt_int (s_conn.get (), ZLINK_OPT_TCP_NODELAY, nodelay, "ZLINK_OPT_TCP_NODELAY");
 
-    if (!setup_connected_pair (s_bind.get (), s_conn.get (), transport, lib_name + "_pair")) {
+    if (!setup_connected_pair (s_bind.get (), s_conn.get (), transport, lib_name + "_pair", msg_size)) {
         return false;
     }
 
