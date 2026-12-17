@@ -344,7 +344,6 @@ void verify_writable_request_timeout_remains_deadline_exceeded ()
            && std::chrono::steady_clock::now () < deadline) {
         zlink::poll_event_t event;
         (void) source_poller.wait (&event, 1, raw_route_fixture_poll_interval);
-        port.expire_requests (std::chrono::steady_clock::now ()).result ().value ();
     }
     assert (pending.await_ready ());
     assert (!pending.result ());
@@ -742,7 +741,6 @@ void verify_backpressured_send_waits_for_admission ()
     while (std::chrono::steady_clock::now () < held_until) {
         zlink::poll_event_t event;
         (void) source_poller.wait (&event, 1, raw_route_fixture_poll_interval);
-        source_port.expire_requests (std::chrono::steady_clock::now ()).result ().value ();
     }
     assert (request.await_ready ());
     observed.get ();

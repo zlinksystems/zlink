@@ -251,12 +251,11 @@ class channel_native_client_t
                              const channel_capability_snapshot_t &client,
                              channel_runtime_t runtime,
                              std::shared_ptr<zlink::context_t> core_context,
-                             detail::channel_runtime_bundle_t &connections,
-                             runtime::state_lane_t &owner) :
+                             detail::channel_runtime_bundle_t &connections) :
         _channel_name (std::move (channel_name)),
         _runtime (std::move (runtime)),
         _connections (connections),
-        _transport (std::make_shared<transport_t> (client, std::move (core_context), owner))
+        _transport (std::make_shared<transport_t> (client, std::move (core_context)))
     {
         const std::weak_ptr<transport_t> transport = _transport;
         _connections.attach_manual_connections (
@@ -274,7 +273,7 @@ class channel_native_client_t
                       current->socket->disconnect (endpoint);
               }
           });
-        _transport->start_monitoring (_runtime, _channel_name, owner);
+        _transport->start_monitoring (_runtime, _channel_name);
     }
 
     ~channel_native_client_t () { close (); }
@@ -405,10 +404,9 @@ class channel_native_client_t
     struct transport_t
     {
         transport_t (const channel_capability_snapshot_t &client,
-                     std::shared_ptr<zlink::context_t> context,
-                     runtime::state_lane_t &owner) :
+                     std::shared_ptr<zlink::context_t> context) :
             context (std::move (context)),
-            socket (std::make_unique<zlink::dealer_socket_t> (*this->context))
+            socket (std::make_shared<zlink::dealer_socket_t> (*this->context))
         {
             apply_weighted_channel_socket_options (*socket, client);
             if (client.routing_id) {
@@ -421,7 +419,7 @@ class channel_native_client_t
             monitor_poller.add (monitor, zlink::poll_event_flag_t::pollin, 1);
             wake.attach (monitor_poller);
             port = std::make_shared<detail::backend::raw_dealer_port_t> (
-              *socket, mutex, &monitor_poller, 2, &owner, [this] { wake.signal (); });
+              socket, mutex, &monitor_poller, 2);
             monitor_poller.modify (*socket, zlink::poll_event_flag_t::pollout
                                               | zlink::poll_event_flag_t::pollcompletion);
         }
@@ -430,27 +428,13 @@ class channel_native_client_t
 
         // The one poller of this DEALER: waiting on it drains the binding
         // completions; monitor events are diagnostics only (server 05 §5).
-        void start_monitoring (channel_runtime_t runtime,
-                               std::string channel_name,
-                               runtime::state_lane_t &owner)
+        void start_monitoring (channel_runtime_t runtime, std::string channel_name)
         {
-            monitor_thread = std::thread ([this, &owner, runtime = std::move (runtime),
+            monitor_thread = std::thread ([this, runtime = std::move (runtime),
                                            channel_name = std::move (channel_name)] () mutable {
                 while (!monitor_stop.load (std::memory_order_acquire)) {
                     try {
-                        const auto now = std::chrono::steady_clock::now ();
-                        if (const auto visit = port->next_request_deadline ();
-                            visit && *visit <= now) {
-                            if (!owner.try_post (
-                                  [port = port, now] { (void) port->expire_requests (now); }))
-                                break;
-                        }
-                        auto wait = std::chrono::milliseconds (50);
-                        if (const auto visit = port->next_request_deadline ())
-                            wait = std::min (
-                              wait, std::max (std::chrono::milliseconds::zero (),
-                                              std::chrono::ceil<std::chrono::milliseconds> (
-                                                *visit - std::chrono::steady_clock::now ())));
+                        const auto wait = std::chrono::milliseconds (50);
                         zlink::poll_event_t poll_event;
                         const auto count = monitor_poller.wait (&poll_event, 1, wait);
                         if (count == 1 && wake.is_event (poll_event)) {
@@ -499,7 +483,7 @@ class channel_native_client_t
         }
 
         std::shared_ptr<zlink::context_t> context;
-        std::unique_ptr<zlink::dealer_socket_t> socket;
+        std::shared_ptr<zlink::dealer_socket_t> socket;
         zlink::socket_monitor_t monitor;
         zlink::poller_t monitor_poller;
         runtime::eventing::runtime_wake_timer_t wake;
@@ -959,8 +943,7 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
                     slot = std::make_shared<channel_native_client_t> (
                       channel_name, *client, runtime, state->core_context,
                       detail::channel_runtime_manager_t (state).get_or_create_client_bundle (
-                        channel_name),
-                      state->lane);
+                        channel_name));
                 }
                 return result_t<std::shared_ptr<channel_native_client_t>>::success (slot);
             });
@@ -1109,8 +1092,7 @@ channel_outbound_exchange_t::submit_send (std::string channel_name,
                     slot = std::make_shared<channel_native_client_t> (
                       channel_name, *client, channel_runtime_t (state), state->core_context,
                       detail::channel_runtime_manager_t (state).get_or_create_client_bundle (
-                        channel_name),
-                      state->lane);
+                        channel_name));
                 }
                 return slot;
             });
