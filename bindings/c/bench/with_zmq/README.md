@@ -149,8 +149,6 @@ libzmq는 비교 벤치의 호환 헤더를 통해 같은 측정 절차를 사�
 DEALER_DEALER는 client가 보내고 server가 수신한다. PUBSUB는 server가
 발행하고 client가 수신한다. 두 방향성 패턴은 수신 측과 송신 측이 단계 종료
 신호를 교환한다. 두 SENDSEND 패턴은 client와 ROUTER server 사이를 왕복한다.
-libzmq는 소켓 단위의 쓰기 가능 상태를 보고하므로, ROUTER에서 특정 peer의
-송신 가능 여부는 실제 routed send로 확인한다.
 
 STREAM은 양쪽에서 C perf raw client를 사용한다. 연결 준비 뒤 runner가
 server의 준비 응답을 확인하고 client를 시작한다. libzmq STREAM server는
@@ -159,6 +157,16 @@ Core 연결 준비를 확인한 뒤 auto-HWM을 다시 계산한다. libzmq는
 `ZMQ_STREAM_NOTIFY`의 빈 연결 알림으로 접속 수를 확인한 뒤 준비를 알린다.
 송신이 막히면 현재 패킷만 보관하고 `ZMQ_POLLOUT`을 기다린다.
 이미 보낸 routing ID는 다시 보내지 않는다.
+
+### 조건 차이
+
+zlink ROUTER는 경로별 완료를 알린다. libzmq의 ZMQ_POLLOUT은 소켓 전체에 대한
+알림이다. 다른 경로가 열려 있어도 원래 경로로 재시도하면 EAGAIN이 날 수 있다.
+호환 계층은 소켓당 대기 토큰 하나를 보관한다(std_compat/zlink.h:208–226,721–752).
+두 번째 응답도 막히면 C perf 서버가 수신을 멈출 수 있다
+(bindings/c/perf/multi/common/perf_multi_relay_server.hpp:229,313–319,440).
+test_router_backpressure.cpp는 두 경로 중 하나를 막고, 재시도 뒤 순서와
+수신 횟수를 검사한다. STREAM도 한 경로가 막히면 다른 경로의 처리가 지연될 수 있다.
 
 ### 제외 범위
 

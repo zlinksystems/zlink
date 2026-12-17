@@ -223,6 +223,10 @@ if(NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY
                       multi/common/bench_multi_stream_client.cpp)
 
     if(ZLINK_C_REGISTER_CTEST)
+        add_std_zmq_bench_multi(test_with_zmq_router_backpressure
+                                multi/tests/test_router_backpressure.cpp)
+        add_test(NAME test_with_zmq_router_backpressure COMMAND test_with_zmq_router_backpressure)
+        set_tests_properties(test_with_zmq_router_backpressure PROPERTIES LABELS "contract" TIMEOUT 10)
         add_test(
             NAME test_with_zmq_unsupported_transport_exit
             COMMAND ${CMAKE_COMMAND}
