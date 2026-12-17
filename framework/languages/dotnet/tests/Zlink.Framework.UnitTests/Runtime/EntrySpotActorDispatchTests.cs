@@ -6707,11 +6707,13 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     [InlineData(0, 1, true, 0)]
     [InlineData(1, 0, true, 1)]
     [InlineData(2, 2, false, 0)]
+    [InlineData(0, 1, true, 0, true)]
     public async Task Spot_retire_scheduler_reconciles_uncertain_stage_boundary(
         int publishModeValue,
         int expectedKnowledgeValue,
         bool expectedSourceTerminalized,
-        int expectedAbortCalls
+        int expectedAbortCalls,
+        bool stageReturnsWithoutCutover = false
     )
     {
         var publishMode = (SchedulerProbePublishMode)publishModeValue;
@@ -6726,8 +6728,22 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     "The scheduler probe authority store is not initialized."
                 ),
             relocationRepository,
-            publishMode
+            publishMode,
+            stageReturnsWithoutCutover
         );
+        var interruptionSamples = new ConcurrentQueue<double>();
+        using var metrics = new MeterListener
+        {
+            InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Name == "zlink.relocation.interruption")
+                    listener.EnableMeasurementEvents(instrument);
+            },
+        };
+        metrics.SetMeasurementEventCallback<double>(
+            (_, value, _, _) => interruptionSamples.Enqueue(value)
+        );
+        metrics.Start();
         var node = new CapturingSpotNode();
         var (runtime, _) = await CreateStartedRuntimeAsync(
             node,
@@ -6796,6 +6812,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             Assert.Equal(1, target.StageCalls);
             Assert.Equal(1, target.PublishCalls);
             Assert.Equal(expectedAbortCalls, target.AbortCalls);
+            Assert.Empty(interruptionSamples);
         }
         finally
         {
@@ -14990,7 +15007,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     private sealed class SchedulerProbeTarget(
         Func<IZLinkLocationRepository> authorityStore,
         IZLinkRelocationRepository relocationStore,
-        SchedulerProbePublishMode publishMode
+        SchedulerProbePublishMode publishMode,
+        bool stageReturnsWithoutCutover = false
     ) : IZLinkSpotRetireTarget
     {
         private ZLinkPreparedSpotRetireStaging? _staging;
@@ -15030,6 +15048,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             ZLinkSpotRetireReservation reservation,
             ZLinkPreparedSpotRetireStaging relocation,
             Func<ValueTask<IReadOnlyList<ZLinkRelocationQueuedJob>>> freezeBoundary,
+            Action cutoverTerminal,
             DateTimeOffset deadline,
             CancellationToken cancellationToken
         )
@@ -15038,9 +15057,9 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             await freezeBoundary();
             _staging = relocation;
             StageCalls++;
-            // The command boundary is already published by the scheduler. The
-            // missing response must therefore enter reconciliation, even when
-            // the transport reports cancellation.
+            if (stageReturnsWithoutCutover)
+                return;
+            // An indeterminate Stage result requires authority reconciliation.
             throw new OperationCanceledException(
                 "The Stage acknowledgement was not observed.",
                 cancellationToken
