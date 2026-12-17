@@ -121,8 +121,8 @@ struct pending_request_t
  * transport_mutex; std::mutex is not recursive, so such a call deadlocks. The
  * runtime therefore copies the handler list (or the candidate predicates)
  * under the lock, releases it, and only then runs the user callable.
- * Compression and frame encoding stay outside transport_mutex for the same
- * reason in reverse: they are slow, and the read pump needs that lock. */
+ * Compression and encoding of reliable frames stay outside transport_mutex
+ * so the read pump can run during expensive work. */
 
 /* Handler registrations carry an id so a subscription_t can remove exactly its
  * own registration (stream-connector §7). */
@@ -217,6 +217,9 @@ class connector_state_t : public std::enable_shared_from_this<connector_state_t>
      * started, in acceptance order. One write runs at a time (active_write);
      * the next starts when it completes. */
     std::deque<pending_write_t> write_queue;
+    std::map<std::uint8_t, std::vector<std::uint8_t>> unreliable_writes;
+    std::uint8_t next_unreliable_channel = 0;
+    bool prefer_unreliable_write = false;
     std::optional<pending_write_t> active_write;
     std::vector<std::uint8_t> inbound_buffer;
     std::deque<dispatch_envelope_t> dispatch_queue;
@@ -399,7 +402,8 @@ class connector_runtime_t
 
 void submit_send (std::shared_ptr<connector_state_t> state,
                   packet_t packet,
-                  std::optional<actor_binding_ref_t> actor_binding = std::nullopt);
+                  std::optional<actor_binding_ref_t> actor_binding = std::nullopt,
+                  std::optional<std::uint8_t> unreliable_channel = std::nullopt);
 void submit_send_async (std::shared_ptr<connector_state_t> state,
                         packet_t packet,
                         std::function<void (result_t<void>)> callback,
