@@ -153,7 +153,7 @@ bool completion_entry_t::submit_request_attempt (bool initial_)
 void completion_entry_t::finish () noexcept
 {
     _attempt.store (terminal, std::memory_order_release);
-    if (_result.exchange (complete) == sleeping)
+    if (!_reply && !_send && _result.exchange (complete) == sleeping)
         _result.notify_one ();
 }
 
@@ -285,6 +285,8 @@ bool completion_entry_t::retry () noexcept
 
 void completion_entry_t::wake_caller () noexcept
 {
+    if (_reply || _send)
+        return;
     auto state = sleeping;
     if (_result.compare_exchange_strong (state, pending))
         _result.notify_one ();
@@ -310,9 +312,11 @@ void (*after_pop_free_empty) () = nullptr;
 } // namespace completion_test_hooks
 #endif
 
-// A slot never leaves its segment. A published slot has one registry
-// reference and one reference for each reader. Removing the registry reference
-// prevents new readers. The last reader returns the slot to the free stack.
+// A slot never leaves its segment. The `live` bit represents registry
+// ownership and gates new readers; the low bits hold one sentinel plus one
+// count per active publisher/reader pin. Clearing `live` prevents new readers,
+// and the thread that observes `live == 0` with only the sentinel remaining
+// returns the slot to the free stack.
 struct completion_owner_t::slot_t
 {
     static constexpr unsigned live = 1u << 31;
@@ -326,15 +330,15 @@ struct completion_owner_t::slot_t
     };
     std::atomic<phase_t> _phase{submitting};
     uint32_t index = 0;
-    uint64_t generation = 0;
     void *key = nullptr;
     std::shared_ptr<completion_entry_t> entry;
 
     bool pin () noexcept
     {
-        auto n = refs.load ();
+        auto n = refs.load (std::memory_order_relaxed);
         while (n & live)
-            if (refs.compare_exchange_weak (n, n + 1))
+            if (refs.compare_exchange_weak (n, n + 1, std::memory_order_acquire,
+                                            std::memory_order_relaxed))
                 return true;
         return false;
     }
@@ -347,6 +351,33 @@ struct completion_owner_t::slot_t
         entry.reset ();
         refs.store (0, std::memory_order_relaxed);
         return true;
+    }
+
+    // Clears registry ownership without releasing a reader pin.
+    bool retire_only () noexcept
+    {
+        if (refs.fetch_and (~live, std::memory_order_acq_rel) != (live | 1))
+            return false;
+        entry.reset ();
+        refs.store (0, std::memory_order_relaxed);
+        return true;
+    }
+
+    // Atomically clears registry ownership and drops one held pin in one RMW.
+    bool retire_and_unpin () noexcept
+    {
+        unsigned n = refs.load (std::memory_order_relaxed);
+        for (;;) {
+            const unsigned next = (n & ~live) - 1;
+            if (refs.compare_exchange_weak (n, next, std::memory_order_acq_rel,
+                                            std::memory_order_relaxed)) {
+                if (next != 1)
+                    return false;
+                entry.reset ();
+                refs.store (0, std::memory_order_relaxed);
+                return true;
+            }
+        }
     }
 
     void join () noexcept
@@ -374,6 +405,7 @@ completion_owner_t::completion_owner_t (std::shared_ptr<socket_handle_t> socket_
 completion_owner_t::~completion_owner_t ()
 {
     shutdown ();
+    _retries.clear ();
     for (auto &segment : _segments)
         delete[] segment.load (std::memory_order_relaxed);
 }
@@ -390,8 +422,12 @@ void completion_owner_t::advance_free_tag_for_test (uint64_t delta_) noexcept
 }
 #endif
 
-completion_owner_t::slot_t *completion_owner_t::slot_at (uint32_t index_) const noexcept
+inline completion_owner_t::slot_t *completion_owner_t::slot_at (uint32_t index_) const noexcept
 {
+    if (index_ < first_segment) [[likely]] {
+        auto *base = _segments[0].load (std::memory_order_acquire);
+        return base ? base + index_ : nullptr;
+    }
     if (index_ >= _slot_limit)
         return nullptr;
     const unsigned seg = segment_of_index (index_);
@@ -407,19 +443,24 @@ void completion_owner_t::ensure_segment (unsigned seg_)
     const uint32_t size = first_segment << seg_;
     const uint32_t base_index = size - first_segment;
     auto fresh = std::make_unique<slot_t[]> (size);
-    for (uint32_t i = 0; i < size; ++i)
-        fresh[i].index = base_index + i;
+    for (uint32_t i = 0; i < size; ++i) {
+        const uint32_t idx = base_index + i;
+        fresh[i].index = idx;
+        fresh[i].key = reinterpret_cast<void *> (static_cast<uintptr_t> (idx));
+    }
     slot_t *expected = nullptr;
     if (_segments[seg_].compare_exchange_strong (expected, fresh.get (), std::memory_order_seq_cst,
                                                  std::memory_order_acquire))
         fresh.release ();
 }
 
-completion_owner_t::slot_t *completion_owner_t::try_pop_free () noexcept
+inline completion_owner_t::slot_t *completion_owner_t::try_pop_free () noexcept
 {
-    uint64_t head = _free.load (std::memory_order_seq_cst);
+    uint64_t head = _free.load (std::memory_order_acquire);
     while (const uint32_t encoded = static_cast<uint32_t> (head & index_mask)) {
         slot_t *const top = slot_at (encoded - 1);
+        if (!top) [[unlikely]]
+            return nullptr;
         const uint32_t next_encoded = top->next_free.load (std::memory_order_relaxed);
         const uint64_t next_head = ((head & ~index_mask) + tag_step) | uint64_t{next_encoded};
 #ifdef ZLINK_CPP_COMPLETION_TEST_HOOKS
@@ -427,13 +468,13 @@ completion_owner_t::slot_t *completion_owner_t::try_pop_free () noexcept
             completion_test_hooks::before_pop_free_cas ();
 #endif
         if (_free.compare_exchange_weak (head, next_head, std::memory_order_seq_cst,
-                                         std::memory_order_seq_cst))
+                                         std::memory_order_acquire))
             return top;
     }
     return nullptr;
 }
 
-void completion_owner_t::push_free (slot_t *slot_) noexcept
+inline void completion_owner_t::push_free (slot_t *slot_) noexcept
 {
     uint64_t head = _free.load (std::memory_order_acquire);
     uint64_t next_head = 0;
@@ -445,17 +486,22 @@ void completion_owner_t::push_free (slot_t *slot_) noexcept
                                            std::memory_order_acquire));
 }
 
-void completion_owner_t::release (slot_t *slot_) noexcept
+inline void completion_owner_t::release (slot_t *slot_) noexcept
 {
-    if (!slot_->unpin ())
-        return;
-    push_free (slot_);
+    if (slot_->unpin ())
+        push_free (slot_);
 }
 
-void completion_owner_t::retire (slot_t *slot_) noexcept
+inline void completion_owner_t::retire (slot_t *slot_) noexcept
 {
-    if (slot_->refs.fetch_and (~slot_t::live) & slot_t::live)
-        release (slot_);
+    if (slot_->retire_only ())
+        push_free (slot_);
+}
+
+inline void completion_owner_t::retire_and_release (slot_t *slot_) noexcept
+{
+    if (slot_->retire_and_unpin ())
+        push_free (slot_);
 }
 
 completion_owner_t::slot_t *completion_owner_t::reserve ()
@@ -484,17 +530,41 @@ completion_owner_t::slot_t *completion_owner_t::reserve ()
             break;
         }
     }
-    slot->generation = next_generation (slot->generation);
-    slot->key = reinterpret_cast<void *> (encode_key (slot->generation, slot->index));
+    uintptr_t next_key = reinterpret_cast<uintptr_t> (slot->key) + tag_step;
+    if (!(next_key >> index_bits)) [[unlikely]]
+        next_key += tag_step;
+    slot->key = reinterpret_cast<void *> (next_key);
     slot->_phase.store (slot_t::submitting, std::memory_order_relaxed);
-    // One sentinel protects final cleanup, plus registry and publisher.
-    slot->refs.store (slot_t::live | 3, std::memory_order_seq_cst);
-    if (_shutdown.load (std::memory_order_seq_cst)) {
-        retire (slot);
-        release (slot);
+    // Live bit owns the registry reference; low bits hold sentinel + publisher pin.
+    slot->refs.store (slot_t::live | 2, std::memory_order_seq_cst);
+    if (_shutdown.load (std::memory_order_seq_cst)) [[unlikely]] {
+        retire_and_release (slot);
         require_submit_open (false);
     }
     return slot;
+}
+
+inline void completion_owner_t::abort_slot (slot_t *slot_) noexcept
+{
+    if (slot_->_phase.exchange (slot_t::published) == slot_t::joining)
+        slot_->_phase.notify_all ();
+    retire_and_release (slot_);
+}
+
+inline void completion_owner_t::publish_slot (slot_t *slot_,
+                                              std::shared_ptr<completion_entry_t> entry_) noexcept
+{
+    slot_->entry = std::move (entry_);
+    if (slot_->_phase.exchange (slot_t::published) == slot_t::joining)
+        slot_->_phase.notify_all ();
+    const int error = _shutdown.load ();
+    if (!slot_->entry || error) [[unlikely]] {
+        if (error && slot_->entry)
+            slot_->entry->terminate (error);
+        retire_and_release (slot_);
+        return;
+    }
+    release (slot_);
 }
 
 completion_owner_t::registration_t::registration_t (completion_owner_t &owner_) :
@@ -504,8 +574,8 @@ completion_owner_t::registration_t::registration_t (completion_owner_t &owner_) 
 
 completion_owner_t::registration_t::~registration_t ()
 {
-    if (_slot)
-        publish ({});
+    if (auto *slot = std::exchange (_slot, nullptr))
+        _owner.abort_slot (slot);
 }
 
 void *completion_owner_t::registration_t::context () const noexcept
@@ -516,16 +586,7 @@ void *completion_owner_t::registration_t::context () const noexcept
 void completion_owner_t::registration_t::publish (
   std::shared_ptr<completion_entry_t> entry_) noexcept
 {
-    auto *slot = std::exchange (_slot, nullptr);
-    slot->entry = std::move (entry_);
-    if (slot->_phase.exchange (slot_t::published) == slot_t::joining)
-        slot->_phase.notify_all ();
-    const int error = _owner._shutdown.load ();
-    if (error && slot->entry)
-        slot->entry->terminate (error);
-    if (!slot->entry || error)
-        _owner.retire (slot);
-    _owner.release (slot);
+    _owner.publish_slot (std::exchange (_slot, nullptr), std::move (entry_));
 }
 
 completion_owner_t::pinned_slot_t::~pinned_slot_t ()
@@ -558,31 +619,40 @@ void completion_owner_t::pinned_slot_t::retire () const noexcept
         _owner->retire (_slot);
 }
 
-completion_owner_t::pinned_slot_t completion_owner_t::find (void *context_) noexcept
+inline completion_owner_t::slot_t *completion_owner_t::find_slot (void *context_) noexcept
 {
     uint32_t index = 0;
     if (!decode_key (reinterpret_cast<uintptr_t> (context_), _slot_limit, index))
-        return {};
+        return nullptr;
     auto *slot = slot_at (index);
     if (!slot || !slot->pin ())
-        return {};
+        return nullptr;
     if (slot->key == context_) {
         slot->join ();
         if (slot->entry)
-            return pinned_slot_t (*this, slot);
+            return slot;
     }
     release (slot);
-    return {};
+    return nullptr;
+}
+
+completion_owner_t::pinned_slot_t completion_owner_t::find (void *context_) noexcept
+{
+    auto *slot = find_slot (context_);
+    return slot ? pinned_slot_t (*this, slot) : pinned_slot_t ();
 }
 
 template <typename Visit> void completion_owner_t::for_each_live (Visit visit_) noexcept
 {
-    for (unsigned seg = 0; seg < _segment_count; ++seg) {
+    uint32_t remaining = _allocated.load (std::memory_order_seq_cst);
+    for (unsigned seg = 0; seg < _segment_count && remaining > 0; ++seg) {
+        const uint32_t size = first_segment << seg;
+        const uint32_t count = remaining < size ? remaining : size;
+        remaining -= count;
         auto *base = _segments[seg].load (std::memory_order_seq_cst);
         if (!base)
             continue;
-        const uint32_t size = first_segment << seg;
-        for (uint32_t i = 0; i < size; ++i) {
+        for (uint32_t i = 0; i < count; ++i) {
             auto *slot = &base[i];
             if (!slot->pin ())
                 continue;
@@ -594,17 +664,24 @@ template <typename Visit> void completion_owner_t::for_each_live (Visit visit_) 
 
 void completion_owner_t::require_public () const
 {
-    require_submit_open (!_shutdown.load ());
-    if (!_public_owner.load ())
+    require_submit_open (!_shutdown.load (std::memory_order_acquire));
+    if (!_public_owner.load (std::memory_order_acquire))
         throw submit_error_t (submit_result_t::invalid_state, EBUSY);
 }
 
 bool completion_owner_t::start_async_request (std::shared_ptr<completion_entry_t> entry_)
 {
     require_public ();
-    registration_t registration (*this);
-    const bool admitted = entry_->start_request (registration.context ());
-    registration.publish (std::move (entry_));
+    slot_t *slot = reserve ();
+    bool admitted = false;
+    try {
+        admitted = entry_->start_request (slot->key);
+    }
+    catch (...) {
+        abort_slot (slot);
+        throw;
+    }
+    publish_slot (slot, std::move (entry_));
     return admitted;
 }
 
@@ -674,21 +751,34 @@ void completion_owner_t::drain_inline (const std::shared_ptr<completion_entry_t>
 size_t completion_owner_t::drain_impl (completion_entry_t *inline_target_)
 {
     size_t processed = 0;
-    std::vector<pinned_slot_t> retries;
+    struct retries_guard_t
+    {
+        completion_owner_t &owner;
+        ~retries_guard_t () noexcept
+        {
+            for (slot_t *slot : owner._retries) {
+                if (slot)
+                    owner.release (slot);
+            }
+            owner._retries.clear ();
+        }
+    } retries_guard{*this};
     bool blocking_receive = inline_target_ != nullptr;
-    while (!_shutdown.load ()) {
+    // zlink_completion_close() zeroes the record and restores struct_size,
+    // and NO_DATA leaves it untouched, so initialize once per drain call.
+    zlink_completion_t completion{};
+    completion.struct_size = sizeof (completion);
+    while (!_shutdown.load (std::memory_order_acquire)) {
         std::optional<socket_call_t> call;
         try {
             // A public drain can leave unread readiness to Core during
             // close. A consumed WRITABLE still belongs to this batch until
             // NO_DATA, including when Core rejects the concurrent close.
-            call.emplace (*_socket, inline_target_ || !retries.empty ());
+            call.emplace (*_socket, inline_target_ || !_retries.empty ());
         }
         catch (const submit_error_t &) {
             break;
         }
-        zlink_completion_t completion{};
-        completion.struct_size = sizeof (completion);
         const zlink_recv_result_t rc = zlink_completion_recv (
           call->handle (), &completion,
           static_cast<zlink_recv_flags_t> (blocking_receive ? ZLINK_RECV_FLAGS_NONE
@@ -698,13 +788,16 @@ size_t completion_owner_t::drain_impl (completion_entry_t *inline_target_)
         call.reset ();
         blocking_receive = false;
         if (rc == ZLINK_RECV_NO_DATA) {
-            for (const auto &slot : retries) {
-                if (_shutdown.load ())
+            for (slot_t *&slot_ref : _retries) {
+                if (_shutdown.load (std::memory_order_acquire))
                     return processed;
-                if (slot.entry ()->retry ())
-                    slot.retire ();
+                slot_t *const slot = std::exchange (slot_ref, nullptr);
+                if (slot->entry->retry ())
+                    retire_and_release (slot);
+                else
+                    release (slot);
             }
-            retries.clear ();
+            _retries.clear ();
             if (inline_target_ && !inline_target_->settled () && !_public_owner.load ()) {
                 blocking_receive = true;
                 continue;
@@ -712,19 +805,23 @@ size_t completion_owner_t::drain_impl (completion_entry_t *inline_target_)
             break;
         }
         if (rc != ZLINK_RECV_OK) {
-            for (const auto &slot : retries) {
-                slot.entry ()->terminate (receive_errno);
-                slot.retire ();
+            for (slot_t *&slot_ref : _retries) {
+                slot_t *const slot = std::exchange (slot_ref, nullptr);
+                slot->entry->terminate (receive_errno);
+                retire_and_release (slot);
             }
+            _retries.clear ();
             throw recv_error_t (static_cast<recv_result_t> (rc), receive_errno);
         }
 
-        if (auto slot = find (completion.user_context)) {
-            const auto result = slot.entry ()->capture (completion);
+        if (slot_t *const slot = find_slot (completion.user_context)) {
+            const auto result = slot->entry->capture (completion);
             if (result == completion_entry_t::capture_result_t::terminal)
-                slot.retire ();
+                retire_and_release (slot);
             else if (result == completion_entry_t::capture_result_t::retry)
-                retries.push_back (std::move (slot));
+                _retries.push_back (slot);
+            else
+                release (slot);
         } else {
             zlink_completion_close (&completion);
         }

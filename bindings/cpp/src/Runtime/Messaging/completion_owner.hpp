@@ -220,8 +220,12 @@ class completion_owner_t
     void ensure_segment (unsigned seg_);
     slot_t *try_pop_free () noexcept;
     void push_free (slot_t *slot_) noexcept;
+    slot_t *find_slot (void *context_) noexcept;
+    void publish_slot (slot_t *slot_, std::shared_ptr<completion_entry_t> entry_) noexcept;
+    void abort_slot (slot_t *slot_) noexcept;
     void release (slot_t *slot_) noexcept;
     void retire (slot_t *slot_) noexcept;
+    void retire_and_release (slot_t *slot_) noexcept;
     template <typename Visit> void for_each_live (Visit visit_) noexcept;
     size_t drain_impl (completion_entry_t *inline_target_);
     void release_consumer () noexcept;
@@ -232,14 +236,16 @@ class completion_owner_t
     // Segment s holds first_segment << s slots and is never moved or freed
     // before the owner, so a slot address stays valid for every reader.
     std::array<std::atomic<slot_t *>, max_segment_count> _segments{};
-    // Monotonic bump counter for never-used slots in [0, _slot_limit].
-    std::atomic<uint32_t> _allocated{};
-    // Lock-free free stack: (40-bit tag << 24) | (index + 1); low 24 bits == 0 is empty.
-    std::atomic<uint64_t> _free{};
     std::atomic<int> _shutdown{};
     std::atomic<const void *> _public_owner{};
-    std::atomic<bool> _draining{};
+    // Lock-free free stack: (40-bit tag << 24) | (index + 1); low 24 bits == 0 is empty.
+    alignas (64) std::atomic<uint64_t> _free{};
+    // Monotonic bump counter for never-used slots in [0, _slot_limit].
+    std::atomic<uint32_t> _allocated{};
+    // Exclusive consumer state for drain() / drain_inline().
+    alignas (64) std::atomic<bool> _draining{};
     std::atomic<unsigned> _blocking{};
+    std::vector<slot_t *> _retries;
 };
 
 static_assert (completion_owner_t::slot_limit_for (completion_owner_t::max_segment_count)
