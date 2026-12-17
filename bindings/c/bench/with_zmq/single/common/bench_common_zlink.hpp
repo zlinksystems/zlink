@@ -488,7 +488,7 @@ inline bool apply_single_hwm (void *socket_,
         return false;
 
     const size_t payload_size = std::max (msg_size_, perf_single_metric::header_size ());
-    const uint64_t record_bytes = payload_size + sizeof (zlink_msg_t) + extra_accounted_bytes_;
+    const uint64_t record_bytes = payload_size + 2 * sizeof (zlink_msg_t) + extra_accounted_bytes_;
     const uint64_t sndhwm = resolve_single_socket_hwm (true) * record_bytes;
     const uint64_t rcvhwm = resolve_single_socket_hwm (false) * record_bytes;
     return set_sockopt_hwm_bytes (

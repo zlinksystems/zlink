@@ -61,7 +61,7 @@ bash bindings/c/bench/with_zmq/run_benchmarks_multi.sh
 single의 기본 SNDHWM과 RCVHWM은 양쪽 모두 0이다. zlink context의
 auto-HWM도 끈다. C perf의 역압 해제 정책(`doc/perf/PERF_POLICY.md:185–189`)을 따른다.
 `--hwm`, `--send-hwm`, `--recv-hwm`의 단위는 메시지다. 양수는 zlink에서
-실제 payload 크기와 메시지 메타데이터 크기의 합에 곱한다.
+payload 길이와 두 part의 메타데이터 크기를 합하고 PUBSUB은 topic 프레임도 더해 곱한다.
 
 | 항목 | with_zmq / libzmq·zlink | C perf single |
 |---|---|---|
