@@ -4259,14 +4259,14 @@ static PyObject *completion_messages_record (zlink_completion_t *completion,
             goto fail;
         }
         int err = 0;
-        int rc = -1;
+        int failed = 1;
         if (dst.len == sizeof (zlink_msg_t)) {
             zlink_msg_t *source = &completion->reply_parts[i];
             zlink_msg_t *destination = (zlink_msg_t *) dst.buf;
-            rc = adopt ? (int) zlink_msg_adopt (destination, source)
-                       : init_cloned_message (destination, source, &err);
+            failed = adopt ? zlink_msg_adopt (destination, source) != ZLINK_CONFIG_OK
+                           : init_cloned_message (destination, source, &err) != 0;
         }
-        if (rc != 0) {
+        if (failed) {
             PyBuffer_Release (&dst);
             Py_DECREF (message);
             Py_DECREF (storage);
