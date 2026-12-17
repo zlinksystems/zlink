@@ -10,7 +10,7 @@
 namespace
 {
 
-inline int recv_single_part_header_flags (void *socket,
+inline int recv_multipart_header_flags (void *socket,
                                           size_t expected_size,
                                           int flags,
                                           perf_single_metric::header_t *header_out,
@@ -26,7 +26,7 @@ inline int recv_single_part_header_flags (void *socket,
     if (zlink_msg_init (&msg) != 0)
         return -1;
 
-    const int rc = bench_recv_single_part (socket, &msg, flags);
+    const int rc = bench_recv_multipart (socket, &msg, flags);
     if (rc < 0) {
         const int err = zlink_errno ();
         zlink_msg_close (&msg);
@@ -37,10 +37,9 @@ inline int recv_single_part_header_flags (void *socket,
 
     const size_t actual_size = zlink_msg_size (&msg);
     const bool size_ok = actual_size == expected_size;
-    const bool has_more = zlink_msg_more (&msg) != 0;
     bool header_ok = false;
 
-    if (size_ok && !has_more) {
+    if (size_ok) {
         if (header_out) {
             header_ok = perf_single_metric::decode_payload_header (zlink_msg_data (&msg),
                                                                    actual_size, header_out);
@@ -51,7 +50,7 @@ inline int recv_single_part_header_flags (void *socket,
 
     zlink_msg_close (&msg);
 
-    if (!size_ok || has_more)
+    if (!size_ok)
         return -1;
 
     if (header_ok_out)
@@ -87,7 +86,7 @@ inline bool run_oneway_phase (void *sender,
         zlink_msg_t part;
         if (bench_msg_init_copy (&part, payload->data (), payload_size) != 0)
             return false;
-        if (bench_send_single_part (sender, &part, 0) < 0) {
+        if (bench_send_multipart (sender, &part, 0) < 0) {
             zlink_msg_close (&part);
             return false;
         }
@@ -96,7 +95,7 @@ inline bool run_oneway_phase (void *sender,
         return true;
     };
     auto receive = [&] (perf_single_metric::header_t *header, bool *valid) {
-        const int rc = recv_single_part_header_flags (receiver, payload_size, 0, header, valid);
+        const int rc = recv_multipart_header_flags (receiver, payload_size, 0, header, valid);
         if (rc > 0 && probe)
             probe->sample_recv_if_due ();
         return rc;

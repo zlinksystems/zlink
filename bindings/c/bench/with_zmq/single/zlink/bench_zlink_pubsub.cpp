@@ -183,12 +183,12 @@ inline int recv_pubsub_header_flags (void *socket,
     if (header_ok_out)
         *header_ok_out = false;
 
-    zlink_msg_t part;
+    zlink_msg_t part, parts[2];
     size_t part_count = 0;
     char topic_id[256];
     size_t topic_len = 0;
     const zlink_recv_result_t rc = ::zlink_subscribe (socket, NULL, topic_id, sizeof (topic_id), &topic_len,
-                                      &part, 1, &part_count,
+                                      parts, 2, &part_count,
                                       static_cast<zlink_recv_flags_t> (flags));
     if (rc != ZLINK_RECV_OK) {
         const int err = zlink_errno ();
@@ -198,6 +198,8 @@ inline int recv_pubsub_header_flags (void *socket,
     }
     const bool topic_ok = topic_len == std::strlen (k_pubsub_topic)
                           && std::memcmp (topic_id, k_pubsub_topic, topic_len) == 0;
+    if (!bench_take_payload (&part, parts, part_count))
+        return -1;
     const size_t actual_size = zlink_msg_size (&part);
     const bool size_ok = actual_size == expected_size;
     bool header_ok = false;
@@ -243,7 +245,9 @@ inline bool run_oneway_phase (void *pub_socket,
         zlink_msg_t part;
         if (bench_msg_init_copy (&part, payload->data (), payload_size) != 0)
             return false;
-        return ::zlink_publish (pub_socket, k_pubsub_topic, &part, 1, ZLINK_SEND_FLAGS_NONE) == ZLINK_SUBMIT_OK;
+        return bench_send_parts (&part, [&] (zlink_msg_t *parts) {
+            return ::zlink_publish (pub_socket, k_pubsub_topic, parts, 2, ZLINK_SEND_FLAGS_NONE);
+        }) == 0;
     };
     auto receive = [&] (perf_single_metric::header_t *header, bool *valid) {
         return recv_pubsub_header_flags (sub_socket, payload_size, 0, header, valid);

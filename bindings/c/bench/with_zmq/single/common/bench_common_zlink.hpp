@@ -370,31 +370,58 @@ inline int bench_msg_init_copy (zlink_msg_t *msg_, const void *data_, size_t siz
     return 0;
 }
 
-inline int bench_send_single_part (void *socket_, zlink_msg_t *msg_, zlink_send_flags_t flags_)
+template <typename Submit>
+inline int bench_send_parts (zlink_msg_t *payload, Submit submit)
 {
-    return ::zlink_send (socket_, msg_, 1, flags_, NULL, NULL) == ZLINK_SUBMIT_OK ? 0 : -1;
+    zlink_msg_t parts[2];
+    if (zlink_msg_adopt (&parts[0], payload) != 0)
+        return -1;
+    if (zlink_msg_init (&parts[1]) != 0) {
+        zlink_msg_close (&parts[0]);
+        return -1;
+    }
+    if (submit (parts) == ZLINK_SUBMIT_OK)
+        return 0;
+    zlink_msg_close (&parts[0]);
+    zlink_msg_close (&parts[1]);
+    return -1;
 }
 
-inline int bench_send_single_part_routed (void *socket_,
-                                          const zlink_routing_id_t *target_rid_,
-                                          zlink_msg_t *msg_,
-                                          zlink_send_flags_t flags_)
+inline int bench_send_multipart (void *socket, zlink_msg_t *msg, zlink_send_flags_t flags)
 {
-    return ::zlink_send_rid (socket_, target_rid_, msg_, 1, flags_, NULL, NULL) == ZLINK_SUBMIT_OK
-             ? 0
-             : -1;
+    return bench_send_parts (msg, [&] (zlink_msg_t *parts) {
+        return ::zlink_send (socket, parts, 2, flags, NULL, NULL);
+    });
 }
 
-inline int bench_recv_single_part (void *socket_, zlink_msg_t *part_, int flags_)
+inline int bench_send_multipart_routed (void *socket, const zlink_routing_id_t *rid,
+                                          zlink_msg_t *msg, zlink_send_flags_t flags)
 {
-    size_t part_count = 0;
-    const zlink_recv_result_t rc =
-      ::zlink_recv (socket_, NULL, part_, 1, &part_count,
-                    static_cast<zlink_recv_flags_t> (flags_));
-    return rc == ZLINK_RECV_OK ? 0 : -1;
+    return bench_send_parts (msg, [&] (zlink_msg_t *parts) {
+        return ::zlink_send_rid (socket, rid, parts, 2, flags, NULL, NULL);
+    });
 }
 
-inline int recv_single_part_header_flags (void *socket_,
+inline bool bench_take_payload (zlink_msg_t *payload, zlink_msg_t *parts, size_t count)
+{
+    const bool ok = count == 2 && zlink_msg_size (&parts[1]) == 0
+                    && zlink_msg_adopt (payload, parts) == 0;
+    for (size_t i = 0; i < count; ++i)
+        zlink_msg_close (&parts[i]);
+    if (!ok)
+        errno = EPROTO;
+    return ok;
+}
+
+inline int bench_recv_multipart (void *socket, zlink_msg_t *part, int flags)
+{
+    size_t count = 0;
+    zlink_msg_t parts[2];
+    return ::zlink_recv (socket, NULL, parts, 2, &count, static_cast<zlink_recv_flags_t> (flags))
+               == ZLINK_RECV_OK && bench_take_payload (part, parts, count) ? 0 : -1;
+}
+
+inline int recv_multipart_header_flags (void *socket_,
                                           size_t expected_size_,
                                           int flags_,
                                           perf_single_metric::header_t *header_,
@@ -404,7 +431,7 @@ inline int recv_single_part_header_flags (void *socket_,
         *header_ok_ = false;
 
     zlink_msg_t part;
-    if (bench_recv_single_part (socket_, &part, flags_) < 0) {
+    if (bench_recv_multipart (socket_, &part, flags_) < 0) {
         const int err = zlink_errno ();
         return err == EAGAIN || err == EINTR ? 0 : -1;
     }
@@ -418,18 +445,19 @@ inline int recv_single_part_header_flags (void *socket_,
     return size == expected_size_ ? 1 : -1;
 }
 
-inline int bench_recv_single_part_routed (void *socket_,
+inline int bench_recv_multipart_routed (void *socket_,
                                           zlink_msg_t *part_,
                                           zlink_routing_id_t *source_rid_out_,
                                           int flags_)
 {
+    zlink_msg_t parts[2];
     size_t part_count = 0;
     const zlink_routing_id_t *source = NULL;
     zlink_reply_token_t reply_token = 0;
     const zlink_recv_result_t rc =
-      ::zlink_router_recv (socket_, &source, &reply_token, part_, 1, &part_count,
+      ::zlink_router_recv (socket_, &source, &reply_token, parts, 2, &part_count,
                            static_cast<zlink_recv_flags_t> (flags_));
-    if (rc != ZLINK_RECV_OK)
+    if (rc != ZLINK_RECV_OK || !bench_take_payload (part_, parts, part_count))
         return -1;
     if (!source || source->size == 0 || reply_token != 0) {
         ::zlink_msg_close (part_);

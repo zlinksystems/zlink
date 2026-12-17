@@ -36,7 +36,7 @@ inline bool perform_router_router_handshake (void *router1, void *router2)
         if (bench_msg_init_copy (&ping_msg, "PING", 4) != 0)
             return false;
         const int send_rc =
-          bench_send_single_part_routed (router2, &target_rid, &ping_msg, ZLINK_DONTWAIT);
+          bench_send_multipart_routed (router2, &target_rid, &ping_msg, ZLINK_DONTWAIT);
         if (send_rc < 0) {
             zlink_msg_close (&ping_msg);
             const int err = zlink_errno ();
@@ -47,7 +47,7 @@ inline bool perform_router_router_handshake (void *router1, void *router2)
             if (zlink_msg_init (&pong_msg) != 0)
                 return false;
             const int recv_rc =
-              bench_recv_single_part_routed (router1, &pong_msg, &source_rid, ZLINK_DONTWAIT);
+              bench_recv_multipart_routed (router1, &pong_msg, &source_rid, ZLINK_DONTWAIT);
             if (recv_rc >= 0) {
                 const bool payload_ok = zlink_msg_size (&pong_msg) == 4
                                         && std::memcmp (zlink_msg_data (&pong_msg), "PING", 4) == 0;
@@ -73,7 +73,7 @@ inline bool perform_router_router_handshake (void *router1, void *router2)
     if (bench_msg_init_copy (&pong_msg, "PONG", 4) != 0)
         return false;
     assign_routing_id (&target_rid, "ROUTER2", 7);
-    if (bench_send_single_part_routed (router1, &target_rid, &pong_msg, 0) < 0) {
+    if (bench_send_multipart_routed (router1, &target_rid, &pong_msg, 0) < 0) {
         zlink_msg_close (&pong_msg);
         return false;
     }
@@ -81,7 +81,7 @@ inline bool perform_router_router_handshake (void *router1, void *router2)
     zlink_msg_t recv_msg;
     if (zlink_msg_init (&recv_msg) != 0)
         return false;
-    const int recv_rc = bench_recv_single_part_routed (router2, &recv_msg, &source_rid, 0);
+    const int recv_rc = bench_recv_multipart_routed (router2, &recv_msg, &source_rid, 0);
     if (recv_rc < 0) {
         zlink_msg_close (&recv_msg);
         return false;
@@ -113,7 +113,7 @@ inline int recv_router_header_flags (void *socket,
 
     zlink_routing_id_t source_rid;
     source_rid.size = 0;
-    const int id_rc = bench_recv_single_part_routed (socket, &payload, &source_rid, flags);
+    const int id_rc = bench_recv_multipart_routed (socket, &payload, &source_rid, flags);
     if (id_rc < 0) {
         const int err = zlink_errno ();
         zlink_msg_close (&payload);
@@ -129,10 +129,9 @@ inline int recv_router_header_flags (void *socket,
 
     const size_t actual_size = zlink_msg_size (&payload);
     const bool size_ok = actual_size == payload_size;
-    const bool has_more = bench_msg_has_more (payload);
     bool header_ok = false;
 
-    if (size_ok && !has_more) {
+    if (size_ok) {
         if (header_out) {
             header_ok = perf_single_metric::decode_payload_header (zlink_msg_data (&payload),
                                                                    actual_size, header_out);
@@ -143,8 +142,6 @@ inline int recv_router_header_flags (void *socket,
 
     zlink_msg_close (&payload);
 
-    if (has_more)
-        return -1;
 
     if (header_ok_out)
         *header_ok_out = header_ok;
@@ -208,7 +205,7 @@ inline bool run_oneway_phase (void *router1,
         zlink_routing_id_t target_rid;
         target_rid.size = 7;
         std::memcpy (target_rid.data, "ROUTER1", 7);
-        if (bench_send_single_part_routed (router2, &target_rid, &part, 0) < 0) {
+        if (bench_send_multipart_routed (router2, &target_rid, &part, 0) < 0) {
             zlink_msg_close (&part);
             return false;
         }

@@ -41,7 +41,7 @@ inline bool perform_router_router_handshake (void *router1, void *router2)
         zlink_msg_t ping_msg;
         if (bench_msg_init_copy (&ping_msg, "PING", 4) != 0)
             return false;
-        const int send_rc = bench_send_single_part_routed (
+        const int send_rc = bench_send_multipart_routed (
           router2, &target_rid, &ping_msg, static_cast<zlink_send_flags_t> (ZLINK_DONTWAIT));
         if (send_rc < 0) {
             const int err = zlink_errno ();
@@ -49,7 +49,7 @@ inline bool perform_router_router_handshake (void *router1, void *router2)
                 return false;
         } else {
             zlink_msg_t recv_msg;
-            const int recv_rc = bench_recv_single_part_routed (
+            const int recv_rc = bench_recv_multipart_routed (
               router1, &recv_msg, &source_rid, ZLINK_RECV_FLAGS_DONTWAIT);
             if (recv_rc >= 0) {
                 const bool payload_ok =
@@ -76,14 +76,14 @@ inline bool perform_router_router_handshake (void *router1, void *router2)
     zlink_msg_t pong_msg;
     if (bench_msg_init_copy (&pong_msg, "PONG", 4) != 0)
         return false;
-    if (bench_send_single_part_routed (router1, &target_rid, &pong_msg,
+    if (bench_send_multipart_routed (router1, &target_rid, &pong_msg,
                                        static_cast<zlink_send_flags_t> (0))
         < 0) {
         return false;
     }
 
     zlink_msg_t recv_msg;
-    const int recv_rc = bench_recv_single_part_routed (router2, &recv_msg, &source_rid,
+    const int recv_rc = bench_recv_multipart_routed (router2, &recv_msg, &source_rid,
                                                        ZLINK_RECV_FLAGS_NONE);
     if (recv_rc < 0)
         return false;
@@ -104,7 +104,7 @@ inline void drain_router_socket (void *socket_)
         source_rid.size = 0;
         zlink_msg_t msg;
 
-        const int rc = bench_recv_single_part_routed (
+        const int rc = bench_recv_multipart_routed (
           socket_, &msg, &source_rid, ZLINK_RECV_FLAGS_DONTWAIT);
         if (rc < 0)
             return;
@@ -122,7 +122,7 @@ inline bool send_router_payload_flags (
     zlink_routing_id_t routing_id;
     assign_routing_id (&routing_id, target_rid, target_rid_size);
 
-    const int rc = bench_send_single_part_routed (socket, &routing_id, msg,
+    const int rc = bench_send_multipart_routed (socket, &routing_id, msg,
                                                   static_cast<zlink_send_flags_t> (flags));
     return rc == 0;
 }
@@ -156,7 +156,7 @@ inline int recv_router_header_flags (void *socket,
     source_rid.size = 0;
     zlink_msg_t payload;
 
-    const int id_rc = bench_recv_single_part_routed (socket, &payload, &source_rid,
+    const int id_rc = bench_recv_multipart_routed (socket, &payload, &source_rid,
                                                      flags);
     if (id_rc < 0) {
         const int err = zlink_errno ();

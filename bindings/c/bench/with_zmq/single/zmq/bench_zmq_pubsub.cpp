@@ -27,7 +27,7 @@ inline int resolve_pubsub_xpub_nodrop_opt ()
     return 1;
 }
 
-inline int recv_single_part_header_flags (void *socket,
+inline int recv_multipart_header_flags (void *socket,
                                           size_t expected_size,
                                           int flags,
                                           perf_single_metric::header_t *header_out,
@@ -45,7 +45,7 @@ inline int recv_single_part_header_flags (void *socket,
 
     char topic_id[256];
     size_t topic_len = 0;
-    const int rc = bench_recv_pubsub_single_part (socket, &msg, topic_id, &topic_len, flags);
+    const int rc = bench_recv_pubsub_multipart (socket, &msg, topic_id, &topic_len, flags);
     if (rc < 0) {
         const int err = zlink_errno ();
         zlink_msg_close (&msg);
@@ -57,10 +57,9 @@ inline int recv_single_part_header_flags (void *socket,
     const bool topic_ok = topic_len == 5 && std::memcmp (topic_id, "bench", topic_len) == 0;
     const size_t actual_size = zlink_msg_size (&msg);
     const bool size_ok = actual_size == expected_size;
-    const bool has_more = bench_msg_has_more (msg);
     bool header_ok = false;
 
-    if (topic_ok && size_ok && !has_more) {
+    if (topic_ok && size_ok) {
         if (header_out) {
             header_ok = perf_single_metric::decode_payload_header (zlink_msg_data (&msg),
                                                                    actual_size, header_out);
@@ -71,7 +70,7 @@ inline int recv_single_part_header_flags (void *socket,
 
     zlink_msg_close (&msg);
 
-    if (!topic_ok || !size_ok || has_more)
+    if (!topic_ok || !size_ok)
         return -1;
 
     if (header_ok_out)
@@ -107,7 +106,7 @@ inline bool run_oneway_phase (void *pub_socket,
         zlink_msg_t part;
         if (bench_msg_init_copy (&part, payload->data (), payload_size) != 0)
             return false;
-        if (bench_send_pubsub_single_part (pub_socket, "bench", &part, 0) < 0) {
+        if (bench_send_pubsub_multipart (pub_socket, "bench", &part, 0) < 0) {
             zlink_msg_close (&part);
             return false;
         }
@@ -116,7 +115,7 @@ inline bool run_oneway_phase (void *pub_socket,
         return true;
     };
     auto receive = [&] (perf_single_metric::header_t *header, bool *valid) {
-        const int rc = recv_single_part_header_flags (sub_socket, payload_size, 0, header, valid);
+        const int rc = recv_multipart_header_flags (sub_socket, payload_size, 0, header, valid);
         if (rc > 0 && probe)
             probe->sample_recv_if_due ();
         return rc;

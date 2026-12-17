@@ -20,7 +20,7 @@ inline int recv_router_header_flags (void *router,
 
     zlink_routing_id_t source_rid;
     zlink_msg_t part;
-    if (bench_recv_single_part_routed (router, &part, &source_rid, flags) < 0) {
+    if (bench_recv_multipart_routed (router, &part, &source_rid, flags) < 0) {
         const int err = zlink_errno ();
         return err == EAGAIN || err == EINTR ? 0 : -1;
     }
@@ -89,7 +89,7 @@ inline bool run_oneway_phase (void *dealer,
         zlink_msg_t part;
         if (bench_msg_init_copy (&part, payload->data (), payload_size) != 0)
             return false;
-        return bench_send_single_part (dealer, &part, ZLINK_SEND_FLAGS_NONE) >= 0;
+        return bench_send_multipart (dealer, &part, ZLINK_SEND_FLAGS_NONE) >= 0;
     };
     auto receive = [&] (perf_single_metric::header_t *header, bool *valid) {
         return recv_router_header_flags (router, payload_size, 0, header, valid);

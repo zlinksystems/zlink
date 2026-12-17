@@ -581,25 +581,37 @@ inline int bench_msg_init_copy (zlink_msg_t *msg_, const void *data_, size_t siz
     return 0;
 }
 
-inline int bench_send_single_part (void *socket_, zlink_msg_t *msg_, int flags_)
+inline int bench_send_multipart (void *socket_, zlink_msg_t *msg_, int flags_)
 {
     if (!socket_ || !msg_) {
         errno = EFAULT;
         return -1;
     }
-    return zmq_msg_send (msg_, socket_, flags_);
+    if (zmq_msg_send (msg_, socket_, flags_ | ZMQ_SNDMORE) < 0)
+        return -1;
+    return zmq_send (socket_, nullptr, 0, flags_);
 }
 
-inline int bench_recv_single_part (void *socket_, zlink_msg_t *msg_, int flags_)
+inline int bench_recv_multipart (void *socket_, zlink_msg_t *msg_, int flags_)
 {
     if (!socket_ || !msg_) {
         errno = EFAULT;
         return -1;
     }
-    return zmq_msg_recv (msg_, socket_, flags_);
+    const int size = zmq_msg_recv (msg_, socket_, flags_);
+    if (size < 0)
+        return -1;
+    int more = 0;
+    size_t len = sizeof (more);
+    if (!bench_msg_has_more (*msg_) || zmq_recv (socket_, nullptr, 0, 0) != 0
+        || zmq_getsockopt (socket_, ZMQ_RCVMORE, &more, &len) != 0 || more) {
+        errno = EPROTO;
+        return -1;
+    }
+    return size;
 }
 
-inline int bench_send_single_part_routed (void *socket_,
+inline int bench_send_multipart_routed (void *socket_,
                                           const zlink_routing_id_t *target_rid_,
                                           zlink_msg_t *msg_,
                                           int flags_)
@@ -619,10 +631,10 @@ inline int bench_send_single_part_routed (void *socket_,
         zlink_msg_close (&rid_msg);
         return -1;
     }
-    return zmq_msg_send (msg_, socket_, flags_);
+    return bench_send_multipart (socket_, msg_, flags_);
 }
 
-inline int bench_recv_single_part_routed (void *socket_,
+inline int bench_recv_multipart_routed (void *socket_,
                                           zlink_msg_t *msg_,
                                           zlink_routing_id_t *source_rid_out_,
                                           int flags_)
@@ -657,11 +669,11 @@ inline int bench_recv_single_part_routed (void *socket_,
     }
 
     zlink_msg_close (&rid_msg);
-    return zmq_msg_recv (msg_, socket_, 0);
+    return bench_recv_multipart (socket_, msg_, 0);
 }
 
 inline int
-bench_send_pubsub_single_part (void *socket_, const char *topic_, zlink_msg_t *msg_, int flags_)
+bench_send_pubsub_multipart (void *socket_, const char *topic_, zlink_msg_t *msg_, int flags_)
 {
     if (!socket_ || !msg_) {
         errno = EFAULT;
@@ -678,10 +690,10 @@ bench_send_pubsub_single_part (void *socket_, const char *topic_, zlink_msg_t *m
         zlink_msg_close (&topic_msg);
         return -1;
     }
-    return zmq_msg_send (msg_, socket_, flags_);
+    return bench_send_multipart (socket_, msg_, flags_);
 }
 
-inline int bench_recv_pubsub_single_part (
+inline int bench_recv_pubsub_multipart (
   void *socket_, zlink_msg_t *msg_, char *topic_out_, size_t *topic_len_out_, int flags_)
 {
     if (!socket_ || !msg_) {
@@ -712,7 +724,7 @@ inline int bench_recv_pubsub_single_part (
     }
 
     zlink_msg_close (&topic_msg);
-    return zmq_msg_recv (msg_, socket_, 0);
+    return bench_recv_multipart (socket_, msg_, 0);
 }
 
 inline int resolve_single_send_timeout_ms ()

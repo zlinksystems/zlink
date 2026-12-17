@@ -27,10 +27,10 @@ inline bool run_oneway_phase (void *sender,
         zlink_msg_t part;
         if (bench_msg_init_copy (&part, payload->data (), payload_size) != 0)
             return false;
-        return bench_send_single_part (sender, &part, ZLINK_SEND_FLAGS_NONE) >= 0;
+        return bench_send_multipart (sender, &part, ZLINK_SEND_FLAGS_NONE) >= 0;
     };
     auto receive = [&] (perf_single_metric::header_t *header, bool *valid) {
-        return recv_single_part_header_flags (receiver, payload_size, 0, header, valid);
+        return recv_multipart_header_flags (receiver, payload_size, 0, header, valid);
     };
     const size_t batch_size = single_batch_size (
       payload_size, resolve_single_socket_hwm (true), resolve_single_socket_hwm (false));

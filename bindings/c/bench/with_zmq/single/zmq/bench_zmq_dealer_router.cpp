@@ -24,7 +24,7 @@ inline int recv_router_header_flags (void *router,
 
     zlink_routing_id_t source_rid;
     source_rid.size = 0;
-    const int id_rc = bench_recv_single_part_routed (router, &payload, &source_rid, flags);
+    const int id_rc = bench_recv_multipart_routed (router, &payload, &source_rid, flags);
     if (id_rc < 0) {
         const int err = zlink_errno ();
         zlink_msg_close (&payload);
@@ -40,10 +40,9 @@ inline int recv_router_header_flags (void *router,
 
     const size_t actual_size = zlink_msg_size (&payload);
     const bool size_ok = actual_size == payload_size;
-    const bool has_more = bench_msg_has_more (payload);
     bool header_ok = false;
 
-    if (size_ok && !has_more) {
+    if (size_ok) {
         if (header_out) {
             header_ok = perf_single_metric::decode_payload_header (zlink_msg_data (&payload),
                                                                    actual_size, header_out);
@@ -54,7 +53,7 @@ inline int recv_router_header_flags (void *router,
 
     zlink_msg_close (&payload);
 
-    if (!size_ok || has_more)
+    if (!size_ok)
         return -1;
 
     if (header_ok_out)
@@ -108,7 +107,7 @@ inline bool run_oneway_phase (void *dealer,
         zlink_msg_t part;
         if (bench_msg_init_copy (&part, payload->data (), payload_size) != 0)
             return false;
-        if (bench_send_single_part (dealer, &part, 0) < 0) {
+        if (bench_send_multipart (dealer, &part, 0) < 0) {
             zlink_msg_close (&part);
             return false;
         }
