@@ -69,7 +69,6 @@ inline bool run_oneway_phase (void *sender,
                               perf_single_metric::phase_t phase,
                               int warmup_s,
                               int duration_s,
-                              queue_probe_t *queue_probe,
                               unsigned long long *out_received,
                               latency_stats_t *out_latency)
 {
@@ -77,11 +76,6 @@ inline bool run_oneway_phase (void *sender,
         return false;
 
     const bool active_phase = phase == perf_single_metric::phase_active;
-    queue_probe_t *probe = active_phase ? queue_probe : nullptr;
-    if (probe) {
-        probe->force_sample_send ();
-        probe->force_sample_recv ();
-    }
     auto send = [&] {
         zlink_msg_t part;
         if (bench_msg_init_copy (&part, payload->data (), payload_size) != 0)
@@ -90,14 +84,10 @@ inline bool run_oneway_phase (void *sender,
             zlink_msg_close (&part);
             return false;
         }
-        if (probe)
-            probe->sample_send_if_due ();
         return true;
     };
     auto receive = [&] (perf_single_metric::header_t *header, bool *valid) {
         const int rc = recv_multipart_header_flags (receiver, payload_size, 0, header, valid);
-        if (rc > 0 && probe)
-            probe->sample_recv_if_due ();
         return rc;
     };
     const size_t batch_size = single_batch_size (
@@ -105,10 +95,6 @@ inline bool run_oneway_phase (void *sender,
     const bool ok = run_bench_oneway_window<latency_stats_builder_t> (
       *payload, msg_size, run_id, *seq, phase, active_phase ? duration_s : warmup_s,
       batch_size, send, receive, *out_received, out_latency);
-    if (probe) {
-        probe->force_sample_send ();
-        probe->force_sample_recv ();
-    }
     return ok;
 }
 
@@ -119,20 +105,14 @@ bool run_pair (const std::string &transport, size_t msg_size, const std::string 
     if (!transport_available (transport))
         return false;
 
-    auto print_fail_no_queue = [&] () {
-        print_fail_result (lib_name, "PAIR", transport, msg_size);
-    };
-
     ctx_guard_t ctx;
     if (!ctx.valid ()) {
-        print_fail_no_queue ();
         return false;
     }
 
     socket_guard_t s_bind (ctx.get (), ZLINK_SOCKET_PAIR);
     socket_guard_t s_conn (ctx.get (), ZLINK_SOCKET_PAIR);
     if (!s_bind.valid () || !s_conn.valid ()) {
-        print_fail_no_queue ();
         return false;
     }
 
@@ -141,7 +121,6 @@ bool run_pair (const std::string &transport, size_t msg_size, const std::string 
     set_sockopt_int (s_conn.get (), ZLINK_TCP_NODELAY, nodelay, "ZLINK_TCP_NODELAY");
 
     if (!setup_connected_pair (s_bind.get (), s_conn.get (), transport, lib_name + "_pair")) {
-        print_fail_no_queue ();
         return false;
     }
 
@@ -151,11 +130,6 @@ bool run_pair (const std::string &transport, size_t msg_size, const std::string 
 
     const size_t payload_size = std::max<size_t> (msg_size, perf_single_metric::header_size ());
     std::vector<char> payload (payload_size, 'a');
-    queue_probe_t queue_probe (s_conn.get (), s_bind.get ());
-
-    auto print_fail_with_queue = [&] () {
-        print_fail_result (lib_name, "PAIR", transport, msg_size, &queue_probe);
-    };
 
     const uint32_t run_id = static_cast<uint32_t> (perf_single_metric::now_ns ());
     uint64_t seq = 1;
@@ -164,8 +138,7 @@ bool run_pair (const std::string &transport, size_t msg_size, const std::string 
     const int warmup_s = resolve_single_warmup_seconds ();
     if (!run_oneway_phase (s_conn.get (), s_bind.get (), &payload, payload_size, msg_size, run_id,
                            &seq, perf_single_metric::phase_warmup, warmup_s, 0,
-                           NULL, &warmup_received, NULL)) {
-        print_fail_with_queue ();
+                           &warmup_received, NULL)) {
         return false;
     }
 
@@ -174,16 +147,14 @@ bool run_pair (const std::string &transport, size_t msg_size, const std::string 
     latency_stats_t latency_stats;
     if (!run_oneway_phase (s_conn.get (), s_bind.get (), &payload, payload_size, msg_size, run_id,
                            &seq, perf_single_metric::phase_active, 0, duration_s,
-                           &queue_probe, &received, &latency_stats)) {
-        print_fail_with_queue ();
+                           &received, &latency_stats)) {
         return false;
     }
 
     const double throughput = static_cast<double> (received) / static_cast<double> (duration_s);
-    const queue_stats_t queue_stats = queue_probe.snapshot ();
 
     print_result (lib_name, "PAIR", transport, msg_size, throughput, latency_stats.mean_us,
-                  latency_stats.p95_us, latency_stats.p99_us, queue_stats);
+                  latency_stats.p95_us, latency_stats.p99_us);
     return true;
 }
 
