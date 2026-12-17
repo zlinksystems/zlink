@@ -1870,7 +1870,7 @@ static PyObject *entry_capture (PyObject *, PyObject *);
 static PyObject *entry_capture_impl (PyObject *, zlink_completion_t *, PyObject *,
                                       PyObject *, PyObject *, PyObject *, PyObject *);
 static PyObject *py_completion_messages (PyObject *, PyObject *);
-static PyObject *completion_messages_record (zlink_completion_t *, PyTypeObject *, PyObject *);
+static PyObject *completion_messages_record (zlink_completion_t *, PyTypeObject *, PyObject *, int);
 static PyMethodDef entry_capture_def = {"capture", entry_capture, METH_O, NULL};
 
 static int install_static_method (PyObject *type, PyMethodDef *method)
@@ -4219,8 +4219,10 @@ static PyObject *py_install_owner_methods (PyObject *self, PyObject *type)
     Py_RETURN_NONE;
 }
 
-/* Clones the reply parts of one completion record into Message objects. */
-static PyObject *completion_messages_record (zlink_completion_t *completion, PyTypeObject *message_type, PyObject *storage_type)
+/* A record pulled directly by the owner can give up its parts before close. */
+static PyObject *completion_messages_record (zlink_completion_t *completion,
+                                             PyTypeObject *message_type,
+                                             PyObject *storage_type, int adopt)
 {
     if (completion->reply_part_count > PY_SSIZE_T_MAX)
         return PyErr_NoMemory ();
@@ -4243,14 +4245,19 @@ static PyObject *completion_messages_record (zlink_completion_t *completion, PyT
             goto fail;
         }
         int err = 0;
-        int rc = dst.len == sizeof (zlink_msg_t)
-          ? init_cloned_message ((zlink_msg_t *) dst.buf, &completion->reply_parts[i], &err) : -1;
+        int rc = -1;
+        if (dst.len == sizeof (zlink_msg_t)) {
+            zlink_msg_t *source = &completion->reply_parts[i];
+            zlink_msg_t *destination = (zlink_msg_t *) dst.buf;
+            rc = adopt ? (int) zlink_msg_adopt (destination, source)
+                       : init_cloned_message (destination, source, &err);
+        }
         if (rc != 0) {
             PyBuffer_Release (&dst);
             Py_DECREF (message);
             Py_DECREF (storage);
             if (!PyErr_Occurred ())
-                PyErr_SetString (PyExc_RuntimeError, "cannot clone completion message");
+                PyErr_SetString (PyExc_RuntimeError, "cannot materialize completion message");
             goto fail;
         }
         setattrofunc set = interned_setter (message);
@@ -4296,7 +4303,8 @@ static PyObject *py_completion_messages (PyObject *self, PyObject *args)
         PyErr_SetString (PyExc_ValueError, "invalid completion storage");
         return NULL;
     }
-    PyObject *messages = completion_messages_record ((zlink_completion_t *) view.buf, message_type, storage_type);
+    PyObject *messages = completion_messages_record ((zlink_completion_t *) view.buf,
+                                                     message_type, storage_type, 0);
     PyBuffer_Release (&view);
     return messages;
 }
@@ -4694,7 +4702,8 @@ static void request_record_values (const request_record_t *input, int correlatio
             if (clone && !completion && PyCFunction_Check (clone)
                 && PyCFunction_GET_FUNCTION (clone) == py_completion_messages
                 && PyType_Check (message_type))
-                messages = completion_messages_record (rec, (PyTypeObject *) message_type, storage_type);
+                messages = completion_messages_record (rec, (PyTypeObject *) message_type,
+                                                       storage_type, 1);
             else if (clone) {
                 PyObject *own = completion ? Py_NewRef (completion)
                   : completion_object_from_record (module, rec);
@@ -4710,7 +4719,7 @@ static void request_record_values (const request_record_t *input, int correlatio
             Py_SETREF (value, messages);
         else {
             /* Preserve capture's typed INTERNAL_ERROR boundary, including
-             * cleanup failures from cloning a Core-owned reply array. */
+             * cleanup failures from materializing a Core-owned reply array. */
             PyErr_Clear ();
             Py_SETREF (failure, request_failure (module, ZLINK_REQUEST_INTERNAL_ERROR, EIO));
         }
