@@ -2217,22 +2217,19 @@ class completion_close_guard_t
     zlink_completion_t *value_;
 };
 
-static napi_value create_completion_value (
+static bool project_completion (
   napi_env env, zlink_completion_t *completion, napi_value allocator,
-  napi_value create_value)
+  napi_value receiver, napi_value *args, bool include_peer)
 {
     completion_close_guard_t guard (completion);
-    napi_value receiver;
-    napi_get_undefined (env, &receiver);
-    napi_value args[8];
     napi_create_int64 (env, completion->kind, &args[0]);
     napi_create_bigint_uint64 (env, completion->completion_id, &args[1]);
     napi_create_bigint_uint64 (
       env, static_cast<uint64_t> (
         reinterpret_cast<uintptr_t> (completion->user_context)), &args[2]);
-    args[3] = create_routing_id_value (env, completion->peer_rid);
+    args[3] = include_peer ? create_routing_id_value (env, completion->peer_rid) : receiver;
     if (!args[3])
-        return NULL;
+        return false;
     napi_create_int64 (env, completion->send_result, &args[4]);
     napi_create_int64 (env, completion->send_terminal_errno, &args[5]);
     napi_create_int64 (env, completion->request_result, &args[6]);
@@ -2245,15 +2242,35 @@ static napi_value create_completion_value (
             napi_value part = create_received_message_buffer (
               env, &completion->reply_parts[index], allocator);
             if (!part)
-                return NULL;
+                return false;
             napi_set_element (
               env, args[7], static_cast<uint32_t> (index), part);
         }
     }
+    return true;
+}
+
+static napi_value create_completion_value (
+  napi_env env, zlink_completion_t *completion, napi_value allocator,
+  napi_value create_value, bool include_peer = true)
+{
+    napi_value receiver;
+    napi_get_undefined (env, &receiver);
+    napi_value args[8];
+    if (!project_completion (env, completion, allocator, receiver, args, include_peer))
+        return NULL;
     napi_value out;
     if (napi_call_function (env, receiver, create_value, 8, args, &out) != napi_ok)
         return NULL;
     return out;
+}
+
+static zlink_recv_result_t read_completion (
+  void *socket, zlink_completion_t *completion, zlink_recv_flags_t flags)
+{
+    memset (completion, 0, sizeof (*completion));
+    completion->struct_size = sizeof (*completion);
+    return zlink_completion_recv (socket, completion, flags);
 }
 
 napi_value socket_completion_recv (napi_env env, napi_callback_info info)
@@ -2271,9 +2288,7 @@ napi_value socket_completion_recv (napi_env env, napi_callback_info info)
     int32_t flags = 0;
     napi_get_value_int32 (env, argv[1], &flags);
     zlink_completion_t completion;
-    memset (&completion, 0, sizeof (completion));
-    completion.struct_size = sizeof (completion);
-    const int result = zlink_completion_recv (
+    const int result = read_completion (
       socket, &completion, static_cast<zlink_recv_flags_t> (flags));
     if (result == ZLINK_RECV_NO_DATA) {
         napi_value null_value;
@@ -2283,6 +2298,49 @@ napi_value socket_completion_recv (napi_env env, napi_callback_info info)
     if (result != ZLINK_RECV_OK)
         return throw_result_error (env, "completion recv failed", result);
     return create_completion_value (env, &completion, argv[2], argv[3]);
+}
+
+napi_value socket_completion_drain (napi_env env, napi_callback_info info)
+{
+    napi_value argv[3];
+    size_t argc = 3;
+    napi_get_cb_info (env, info, &argc, argv, NULL, NULL);
+    if (argc < 3) {
+        napi_throw_type_error (
+          env, NULL, "socketCompletionDrain requires (socket, allocator, capture)");
+        return NULL;
+    }
+    void *socket = NULL;
+    napi_get_value_external (env, argv[0], &socket);
+    size_t processed = 0;
+    for (;;) {
+        zlink_completion_t completion;
+        const int result = read_completion (socket, &completion, ZLINK_RECV_FLAGS_DONTWAIT);
+        if (result == ZLINK_RECV_NO_DATA)
+            break;
+        if (result != ZLINK_RECV_OK)
+            return throw_result_error (env, "completion recv failed", result);
+        napi_handle_scope scope;
+        if (napi_open_handle_scope (env, &scope) != napi_ok) {
+            completion_close_guard_t guard (&completion);
+            napi_throw_error (env, NULL, "completion drain handle scope failed");
+            return NULL;
+        }
+        const napi_value next_handle = create_completion_value (
+          env, &completion, argv[1], argv[2], false);
+        // Promise settlement may enter JS. Re-read the owner's handle before
+        // the next Core pull, just as the single-record drain did.
+        socket = NULL;
+        if (next_handle)
+            napi_get_value_external (env, next_handle, &socket);
+        napi_close_handle_scope (env, scope);
+        if (!next_handle)
+            return NULL;
+        ++processed;
+    }
+    napi_value count;
+    napi_create_double (env, static_cast<double> (processed), &count);
+    return count;
 }
 
 namespace

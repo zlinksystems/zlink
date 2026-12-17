@@ -47,6 +47,11 @@ export interface SocketNativeBinding {
     allocator: typeof Buffer.allocUnsafe,
     createCompletion: typeof createNativeCompletion
   ) => NativeCompletion | null;
+  socketCompletionDrain: (
+    socket: NativeHandle,
+    allocator: typeof Buffer.allocUnsafe,
+    capture: (...args: Parameters<typeof createNativeCompletion>) => unknown
+  ) => number;
   socketReadableWatchStart: (
     socket: NativeHandle,
     callback: (status: number, nativeErrno?: number) => void

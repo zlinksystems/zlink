@@ -65,6 +65,7 @@ napi_value socket_submit_send (napi_env env, napi_callback_info info);
 napi_value socket_submit_request (napi_env env, napi_callback_info info);
 napi_value socket_request_sync (napi_env env, napi_callback_info info);
 napi_value socket_completion_recv (napi_env env, napi_callback_info info);
+napi_value socket_completion_drain (napi_env env, napi_callback_info info);
 napi_value test_completion_close_count (napi_env env, napi_callback_info info);
 napi_value socket_reply (napi_env env, napi_callback_info info);
 napi_value router_recv_message (napi_env env, napi_callback_info info);

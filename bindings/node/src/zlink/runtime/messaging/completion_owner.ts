@@ -520,15 +520,9 @@ export class CompletionOwner {
 
   drain(caller?: object): number {
     if (this.publicOwner !== null && this.publicOwner !== caller) return 0;
-    let processed = 0;
-    for (;;) {
-      const completion = this.native.socketCompletionRecv(
-        this.handle, DONTWAIT, Buffer.allocUnsafe, createNativeCompletion
-      ) as NativeCompletion | null;
-      if (!completion) break;
-      this.capture(completion);
-      processed += 1;
-    }
+    const processed = this.native.socketCompletionDrain(
+      this.handle, Buffer.allocUnsafe, this.captureDrained
+    );
     // Resubmission can enqueue another WRITABLE immediately. It belongs to
     // the next drain, after this queue has reached NO_DATA.
     try {
@@ -538,6 +532,16 @@ export class CompletionOwner {
     }
     return processed;
   }
+
+  private readonly captureDrained = (
+    kind: number, completionId: bigint, userContext: bigint, _peer: Buffer | null | undefined,
+    sendResult: number, terminalErrno: number, requestResult: number, parts?: Buffer[]
+  ): unknown => {
+    this.capture(createNativeCompletion(
+      kind, completionId, userContext, null, sendResult, terminalErrno, requestResult, parts
+    ));
+    return this.handle;
+  };
 
   hasManagedWritableWait(): boolean {
     return this.managedWritableWaitCount !== 0;
