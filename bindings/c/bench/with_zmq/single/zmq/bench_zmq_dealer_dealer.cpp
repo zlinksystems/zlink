@@ -129,7 +129,7 @@ bool run_dealer_dealer (const std::string &transport, size_t msg_size, const std
     unsigned long long warmup_received = 0;
     const int warmup_s = resolve_single_warmup_seconds ();
     if (!run_oneway_phase (s2.get (), s1.get (), &payload, payload_size, msg_size, run_id, &seq,
-                           perf_single_metric::phase_warmup, warmup_s, 0, NULL,
+                           perf_single_metric::phase_warmup, warmup_s, 0,
                            &warmup_received, NULL)) {
         return false;
     }
