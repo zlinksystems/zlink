@@ -165,7 +165,7 @@ class channel_runtime_state_t
       std::function<request_task_t<zlink::message_t> (std::string,
                                                       std::string,
                                                       zlink::message_t,
-                                                      std::chrono::milliseconds,
+                                                      std::chrono::steady_clock::time_point,
                                                       std::map<std::string, std::string>)>;
     using fanout_publish_t = std::function<task_t<void> (
       std::string, std::string, std::string, zlink::message_t, std::chrono::milliseconds)>;

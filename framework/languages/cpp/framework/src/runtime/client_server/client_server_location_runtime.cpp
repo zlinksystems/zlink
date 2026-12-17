@@ -566,17 +566,16 @@ void client_server_location_runtime_t::start_client (const channel_snapshot_t &c
     _clients.emplace (channel.name, entry);
     _channel_runtime.bind_client_server_transport (
       channel.name,
-      [this, entry] (std::string packet_name, std::string content_type,
-                                   zlink::message_t message,
-                                   std::map<std::string, std::string> metadata) {
-          return send (*entry, std::move (packet_name), std::move (content_type), std::move (message),
-                       std::move (metadata));
+      [this, entry] (std::string packet_name, std::string content_type, zlink::message_t message,
+                     std::map<std::string, std::string> metadata) {
+          return send (*entry, std::move (packet_name), std::move (content_type),
+                       std::move (message), std::move (metadata));
       },
-      [this, entry] (std::string packet_name, std::string content_type,
-                                   zlink::message_t message, std::chrono::milliseconds timeout,
-                                   std::map<std::string, std::string> metadata) {
+      [this, entry] (std::string packet_name, std::string content_type, zlink::message_t message,
+                     std::chrono::steady_clock::time_point deadline,
+                     std::map<std::string, std::string> metadata) {
           return request (*entry, std::move (packet_name), std::move (content_type),
-                          std::move (message), timeout, std::move (metadata));
+                          std::move (message), deadline, std::move (metadata));
       });
 }
 
@@ -694,12 +693,9 @@ client_server_location_runtime_t::request (client_channel_t &channel,
                                            std::string packet_name,
                                            std::string content_type,
                                            zlink::message_t message,
-                                           std::chrono::milliseconds timeout,
+                                           std::chrono::steady_clock::time_point deadline,
                                            std::map<std::string, std::string> metadata)
 {
-    const auto effective =
-      timeout > std::chrono::milliseconds::zero () ? timeout : std::chrono::seconds (30);
-    const auto deadline = std::chrono::steady_clock::now () + effective;
     const target_t *selected;
     try {
         selected = co_await select_ready (channel, deadline);
@@ -707,14 +703,9 @@ client_server_location_runtime_t::request (client_channel_t &channel,
     catch (const framework_exception_t &error) {
         co_return detail::result_access_t::failure<zlink::message_t> (error);
     }
-    const auto remaining =
-      std::chrono::ceil<std::chrono::milliseconds> (deadline - std::chrono::steady_clock::now ());
-    if (remaining <= std::chrono::milliseconds::zero ())
-        co_return result_t<zlink::message_t>::failure (framework_error_kind_t::deadline_exceeded,
-                                                       "ClientServer request deadline expired");
     auto completion = co_await detail::request_submission (
       selected->owner->request (selected->route, std::move (packet_name), std::move (content_type),
-                                std::move (message), remaining, std::move (metadata)));
+                                std::move (message), deadline, std::move (metadata)));
     if (completion.terminal != foundation::operation_terminal_t::completed) {
         co_return detail::result_access_t::failure<zlink::message_t> (
           client_server_operation_exception (completion.terminal, "ClientServer request"));

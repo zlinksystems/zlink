@@ -119,23 +119,6 @@ liveness_connection_identity (const protocol::client_server_server_admission_t &
     return {server.advertised_endpoint.begin (), server.advertised_endpoint.end ()};
 }
 
-class pending_request_guard_t
-{
-  public:
-    explicit pending_request_guard_t (std::atomic_size_t &pending) : _pending (&pending)
-    {
-        _pending->fetch_add (1, std::memory_order_relaxed);
-    }
-
-    ~pending_request_guard_t () { _pending->fetch_sub (1, std::memory_order_relaxed); }
-
-    pending_request_guard_t (const pending_request_guard_t &) = delete;
-    pending_request_guard_t &operator= (const pending_request_guard_t &) = delete;
-
-  private:
-    std::atomic_size_t *_pending;
-};
-
 // A request that ends before Core admission is a failure, not a completion
 // record: request_task_t then ends `admitted` and the reply with this cause.
 result_t<client_server_request_completion_t>
@@ -1628,6 +1611,9 @@ raw_client_server_client_t::request (const protocol::application_payload_t &payl
                                      std::chrono::milliseconds timeout,
                                      std::map<std::string, std::string> metadata)
 {
+    if (timeout <= std::chrono::milliseconds::zero ())
+        throw std::invalid_argument ("ClientServer request timeout must be positive");
+    const auto deadline = std::chrono::steady_clock::now () + timeout;
     auto packet_name = payload.packet_name ();
     auto content_type = payload.content_type ();
     auto body = zlink::message_t::from (payload.payload_bytes ());
@@ -1637,7 +1623,7 @@ raw_client_server_client_t::request (const protocol::application_payload_t &payl
           foundation::operation_terminal_t::transport_failed);
     co_return co_await detail::request_submission (
       request (status.route, std::move (packet_name), std::move (content_type), std::move (body),
-               timeout, std::move (metadata)));
+               deadline, std::move (metadata)));
 }
 
 request_task_t<client_server_request_completion_t>
@@ -1645,13 +1631,13 @@ raw_client_server_client_t::request (const route_t &route,
                                      std::string packet_name,
                                      std::string content_type,
                                      zlink::message_t body,
-                                     std::chrono::milliseconds timeout,
+                                     std::chrono::steady_clock::time_point deadline,
                                      std::map<std::string, std::string> metadata)
 {
-    if (timeout <= std::chrono::milliseconds::zero ()) {
-        throw std::invalid_argument ("ClientServer request timeout must be positive");
-    }
-    const auto deadline = std::chrono::steady_clock::now () + timeout;
+    const auto timeout =
+      std::chrono::ceil<std::chrono::milliseconds> (deadline - std::chrono::steady_clock::now ());
+    if (timeout <= std::chrono::milliseconds::zero ())
+        co_return request_failed_before_admission (foundation::operation_terminal_t::timed_out);
     const auto &channel = _options.admission.channel_name;
     //  A ClientServer request rides the channel envelope as a Request
     //  record with a required correlation id; the deadline mirrors the
@@ -1673,14 +1659,9 @@ raw_client_server_client_t::request (const route_t &route,
                + " payload_bytes=" + std::to_string (wire[1].size ())
                + " wire_bytes=" + std::to_string (raw_message_bytes (wire));
     });
-    pending_request_guard_t pending_request (_pending_requests);
-    const auto remaining =
-      std::chrono::ceil<std::chrono::milliseconds> (deadline - std::chrono::steady_clock::now ());
-    if (remaining <= std::chrono::milliseconds::zero ())
-        co_return request_failed_before_admission (foundation::operation_terminal_t::timed_out);
     auto admitted = co_await detail::request_admission_source_t{};
     auto completion =
-      co_await route.port->request (std::move (wire), remaining, route.admission, admitted, deadline);
+      co_await route.port->request (std::move (wire), timeout, route.admission, admitted, deadline);
     trace_client_server_lazy ("client-request-complete", [&] {
         return "channel=" + channel + " correlation=" + correlation_id
                + " result=" + std::to_string (static_cast<int> (completion.terminal))
@@ -1727,11 +1708,6 @@ raw_client_server_client_t::request (const route_t &route,
     success.content_type = reply.content_type;
     success.payload = std::move (parts[1]);
     co_return success;
-}
-
-std::size_t raw_client_server_client_t::pending_request_count () const noexcept
-{
-    return _pending_requests.load (std::memory_order_relaxed);
 }
 
 task_t<std::size_t> raw_client_server_client_t::last_pump_bytes_task () const

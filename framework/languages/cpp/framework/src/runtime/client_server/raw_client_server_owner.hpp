@@ -299,9 +299,8 @@ class raw_client_server_client_t
              std::string packet_name,
              std::string content_type,
              zlink::message_t body,
-             std::chrono::milliseconds timeout,
+             std::chrono::steady_clock::time_point deadline,
              std::map<std::string, std::string> metadata = {});
-    std::size_t pending_request_count () const noexcept;
 
   private:
     struct control_reply_state_t;
@@ -328,7 +327,6 @@ class raw_client_server_client_t
     zlink::poller_t *_monitor_poller = nullptr;
     std::shared_ptr<detail::backend::raw_dealer_port_t> _port;
     std::shared_ptr<control_reply_state_t> _control_replies;
-    std::atomic_size_t _pending_requests{0};
     mesh::service_liveness_registry_t _liveness;
     std::vector<std::uint8_t> _connection_id;
     mesh::service_liveness_registry_t::connection_t _liveness_connection;

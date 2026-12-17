@@ -145,7 +145,7 @@ class client_server_location_runtime_t final : public client_server_runtime_t
                                               std::string packet_name,
                                               std::string content_type,
                                               zlink::message_t message,
-                                              std::chrono::milliseconds timeout,
+                                              std::chrono::steady_clock::time_point deadline,
                                               std::map<std::string, std::string> metadata);
     task_t<const target_t *>
     select_ready (client_channel_t &channel,

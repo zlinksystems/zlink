@@ -197,7 +197,7 @@ int verify_outbound_submission (
           return zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
       },
       [&] (std::string packet_name, std::string content_type, zlink::message_t payload,
-           std::chrono::milliseconds, std::map<std::string, std::string>) {
+           std::chrono::steady_clock::time_point, std::map<std::string, std::string>) {
           observed_protobuf_packet_name = std::move (packet_name);
           observed_protobuf_content_type = content_type;
           observed_protobuf_payload = payload.to_string ();
@@ -247,7 +247,7 @@ int verify_outbound_submission (
           return zlink::framework::task_t<void> (
             zlink::framework::detail::result_access_t::failure<void> (cancellation));
       },
-      [cancellation] (std::string, std::string, zlink::message_t, std::chrono::milliseconds,
+      [cancellation] (std::string, std::string, zlink::message_t, std::chrono::steady_clock::time_point,
                       std::map<std::string, std::string>) {
           return zlink::framework::request_task_t<zlink::message_t> (
             zlink::framework::detail::result_access_t::failure<zlink::message_t> (cancellation));

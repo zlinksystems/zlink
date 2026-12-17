@@ -1522,6 +1522,7 @@ request_task_t<zlink::message_t> route_client_t::submit_channel_request_reply_me
   std::map<std::string, std::string> metadata)
 try {
     // The reply owns this copy: the referenced state lives in the call closure.
+    const auto started = std::chrono::steady_clock::now ();
     const auto state = state_ref;
     auto submit_flow = runtime::flow_context_t::enter_current_or_create (
       flow_origin_t::application,
@@ -1563,7 +1564,7 @@ try {
             }
             auto selected = (*client_server) (packet_name, std::move (serialized.content_type),
                                               detail::encoded_payload_to_raw (serialized.payload),
-                                              effective_timeout, std::move (metadata));
+                                              started + effective_timeout, std::move (metadata));
             // The selected callable stays owned until its terminal.
             return detail::project_request_reply<zlink::message_t> (
               selected, [transport = std::move (*channel_transport)] (

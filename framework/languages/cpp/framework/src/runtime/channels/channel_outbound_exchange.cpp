@@ -827,11 +827,9 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
                       framework_error_kind_t::internal_failure,
                       "channel message exceeds configured max message size");
                 }
-                const auto effective_timeout = std::chrono::ceil<std::chrono::milliseconds> (
-                  deadline - std::chrono::steady_clock::now ());
                 auto submission = detail::request_submission (
                   requester->second (call_packet_name, std::move (serialized.content_type),
-                                std::move (payload), effective_timeout, metadata));
+                                     std::move (payload), deadline, metadata));
                 // Classify admission before publishing it, while retaining the
                 // request frame until the physical reply finishes cleanup.
                 detail::observe_task_terminal (
