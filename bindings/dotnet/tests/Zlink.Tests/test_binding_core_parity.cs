@@ -138,7 +138,7 @@ public sealed class test_binding_core_parity
             System.Reflection.BindingFlags.NonPublic)!;
         object entry = CompletionOwnerTestAccess.Create(entryType, owner,
             null, cancellation.Token);
-        CompletionOwnerTestAccess.Invoke(owner, "Register", entry, IntPtr.Zero);
+        CompletionOwnerTestAccess.Invoke(owner, "Register", entry);
         Message abandoned = Message.From("abandoned");
         CompletionOwnerTestAccess.Invoke(entry, "Arm", 73UL,
             new[] { abandoned });
