@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -50,13 +51,17 @@ class StreamStartTests(unittest.TestCase):
                 "tcp|64|latency": 1.0,
             })
 
-    def test_one_way_phase_feedback_and_invalid_latency(self):
+    @patch.object(comparison, "read_layout", return_value=("test", 8, 20, 3, 9))
+    def test_one_way_phase_feedback_and_invalid_latency(self, _layout):
         with tempfile.TemporaryDirectory() as root:
             server = Path(root) / "server"
             client = Path(root) / "client"
             server.write_text(
                 f"#!{sys.executable}\n"
                 "import sys\n"
+                "import os\n"
+                "assert os.environ['PERF_MULTI_SNDHWM'] == '2'\n"
+                "assert os.environ['PERF_MULTI_RCVHWM'] == '3'\n"
                 "print('READY,tcp://127.0.0.1:12345', flush=True)\n"
                 "assert sys.stdin.readline() == 'START,64\\n'\n"
                 "print('PHASE_DRAINED,64,100', flush=True)\n"
@@ -71,6 +76,9 @@ class StreamStartTests(unittest.TestCase):
             client.write_text(
                 f"#!{sys.executable}\n"
                 "import sys\n"
+                "import os\n"
+                "assert os.environ['PERF_MULTI_SNDHWM'] == '4'\n"
+                "assert os.environ['PERF_MULTI_RCVHWM'] == '5'\n"
                 "print('CLIENT_READY,64', flush=True)\n"
                 "assert sys.stdin.readline() == 'START,64\\n'\n"
                 "assert sys.stdin.readline() == 'PHASE_PACED,64,100\\n'\n"
@@ -84,6 +92,7 @@ class StreamStartTests(unittest.TestCase):
             outcome = comparison.run_split_server_client_test(
                 str(server), str(client), "libzmq", "tcp", "MULTI_DEALER_DEALER",
                 64, {64}, 2.0, 2000, 2000,
+                limits={"server": [161, 249], "client": [320, 479]},
             )
             self.assertEqual(outcome["error"], "", outcome)
             self.assertFalse(outcome["timed_out"], outcome)
