@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/backend/raw_route_port.hpp"
+#include "runtime/backend/received_activity.hpp"
 #include "runtime/foundation/operation_registry.hpp"
 
 #include <zlink/Contracts/Messaging/message.hpp>
@@ -185,8 +186,7 @@ inline binding_completion_observer_t observe_request_completion (
         }
         auto reply = co_await std::move (stages.reply);
         if (admission)
-            admission->record_received (
-              runtime::mesh::service_liveness_registry_t::clock_t::now ());
+            received_activity_t::record (admission);
         if (admission_error)
             std::rethrow_exception (admission_error);
         finish (result_t<raw_request_completion_t>::success (

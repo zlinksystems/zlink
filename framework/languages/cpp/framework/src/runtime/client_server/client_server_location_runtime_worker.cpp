@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "client_server_location_runtime_worker.hpp"
+#include "runtime/backend/received_activity.hpp"
 #include "runtime/client_server/client_server_location_runtime.hpp"
 
 #include "runtime/execution/task_result.hpp"
@@ -295,6 +296,7 @@ void client_server_location_runtime_t::run ()
         if (wake_at <= after_pump || !_transport_poller)
             continue;
         try {
+            detail::backend::received_activity_t activity;
             zlink::poll_event_t readiness;
             const auto count = _transport_poller->wait (
               &readiness, 1, std::chrono::ceil<std::chrono::milliseconds> (wake_at - after_pump));
