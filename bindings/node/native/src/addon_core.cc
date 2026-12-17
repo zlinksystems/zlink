@@ -2186,8 +2186,8 @@ napi_value socket_submit_request (napi_env env, napi_callback_info info)
         return NULL;
     }
     small_msg_storage_t parts;
-    bool contains_native_frame;
-    if (!build_msg_vector_or_single (env, argv[2], &parts, &contains_native_frame))
+    send_source_frames_t sources;
+    if (!build_msg_vector_or_single (env, argv[2], &parts, NULL, &sources))
         return NULL;
     zlink_completion_id_t completion_id = 0;
     void *user_context = token == 0
@@ -2198,8 +2198,8 @@ napi_value socket_submit_request (napi_env env, napi_callback_info info)
       static_cast<uint32_t> (timeout_ms), user_context, &completion_id);
     const int native_errno = result == ZLINK_SUBMIT_OK ? 0 : zlink_errno ();
     parts.release ();
-    if (result == ZLINK_SUBMIT_OK && contains_native_frame)
-        consume_native_message_value (env, argv[2]);
+    if (result == ZLINK_SUBMIT_OK)
+        sources.consume (env);
     return create_completion_submit_result (
       env, result, native_errno, completion_id);
 }
@@ -3468,16 +3468,15 @@ napi_value socket_reply (napi_env env, napi_callback_info info)
         return NULL;
     }
     small_msg_storage_t parts;
-    bool contains_native_frame;
-    if (!build_msg_vector_or_single (env, argv[3], &parts, &contains_native_frame))
+    send_source_frames_t sources;
+    if (!build_msg_vector_or_single (env, argv[3], &parts, NULL, &sources))
         return NULL;
     const int result = zlink_reply (
       router, &source_rid, reply_token, parts.data (), parts.size ());
     parts.release ();
     if (result != ZLINK_SUBMIT_OK)
         return throw_result_error (env, "reply failed", result);
-    if (contains_native_frame)
-        consume_native_message_value (env, argv[3]);
+    sources.consume (env);
     napi_value out;
     napi_get_undefined (env, &out);
     return out;

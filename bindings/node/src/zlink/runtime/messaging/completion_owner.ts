@@ -19,7 +19,7 @@ import type {
   SendSubmission,
 } from '../../contracts/messaging/operations';
 import { normalizeOperationPayload } from '../buffers/message_conversion';
-import { consumeAcceptedSendMessage } from './message_snapshot';
+import { consumeAcceptedNativeMessage } from './message_snapshot';
 import { createError } from '../errors/error_mapping';
 import { withRuntimeErrorMessage } from '../errors/error_state';
 import { constants } from 'node:os';
@@ -312,7 +312,7 @@ export class CompletionOwner {
     }
 
     if (result.result === SubmitResult.Ok) {
-      consumeSubmittedMessages(payload, consumeAcceptedSendMessage);
+      consumeSubmittedMessages(payload, consumeAcceptedNativeMessage);
       if (result.completionId !== 0n) {
         throw submitError(
           SubmitResult.InternalError,
@@ -403,7 +403,7 @@ export class CompletionOwner {
           'successful request returned no completion id'
         );
       }
-      consumeSubmittedMessages(payload);
+      consumeSubmittedMessages(payload, consumeAcceptedNativeMessage);
       const entry = this.createEntry<Message[]>('request', token, true, 'admitted');
       this.publish(entry, result.completionId);
       return {
@@ -494,7 +494,7 @@ export class CompletionOwner {
     if (result.result !== SubmitResult.Ok) {
       throw submitError(result.result, result.nativeErrno, 'send failed');
     }
-    consumeSubmittedMessages(payload, consumeAcceptedSendMessage);
+    consumeSubmittedMessages(payload, consumeAcceptedNativeMessage);
     if (result.completionId !== 0n) {
       throw submitError(
         SubmitResult.InternalError,

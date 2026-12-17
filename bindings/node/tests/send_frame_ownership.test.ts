@@ -186,3 +186,40 @@ test('accepted two-part ROUTER echo makes no JS-to-native frame close calls', ()
     assert.equal(closes, 0, 'redundant native frame close calls after SEND');
   });
 });
+
+test('accepted multipart REQUEST and REPLY make no JS-to-native frame close calls', async () => {
+  const context = z.createContext();
+  const router = z.createRouterSocket(context);
+  const dealer = z.createDealerSocket(context);
+  const poller = z.createPoller();
+  const events = z.createPollEvents(1);
+  const incoming = new z.Received();
+  const body = z.Message.from(Buffer.alloc(1024, 0x44));
+  const tail = z.Message.from(Buffer.alloc(0));
+  try {
+    router.bind('inproc://request-reply-frame-close-count');
+    dealer.connect(router.options.lastEndpoint);
+    poller.add(dealer, [z.PollEventFlag.PollCompletion], 0);
+
+    const beforeRequest = nativeCloses;
+    const submission = dealer.request().message(body).message(tail).timeout(1000).submit();
+    const requestCloses = nativeCloses - beforeRequest;
+    assert.equal(submission.result, z.SubmitResult.Ok);
+    assert.equal(router.recv(incoming), true);
+
+    const beforeReply = nativeCloses;
+    incoming.reply().message(incoming.parts[0]!).message(incoming.parts[1]!).submit();
+    const replyCloses = nativeCloses - beforeReply;
+    assert.ok(poller.wait(events, 1000) > 0);
+    const reply = await submission.reply;
+    try {
+      assert.deepEqual(reply.map(part => part.data()), [Buffer.alloc(1024, 0x44), Buffer.alloc(0)]);
+      assert.deepEqual({ requestCloses, replyCloses }, { requestCloses: 0, replyCloses: 0 });
+    } finally {
+      reply.forEach(part => part.close());
+    }
+  } finally {
+    body.close(); tail.close(); incoming.close();
+    events.close(); poller.close(); dealer.close(); router.close(); context.close();
+  }
+});
