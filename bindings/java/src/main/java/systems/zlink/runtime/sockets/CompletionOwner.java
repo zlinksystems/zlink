@@ -360,7 +360,9 @@ final class CompletionOwner implements AutoCloseable {
     private <T> Pending<T> register(PendingKind kind, RoutingId target,
                                     int timeoutMs) {
         core.ensureOpenForSubmit();
-        Pending<T> entry = new Pending<>(pending.reserve(), kind, target, timeoutMs);
+        if (consumer.get() == ENDED)
+            throw closedSubmit();
+        Pending<T> entry = new Pending<>(kind, target, timeoutMs);
         pending.add(entry);
         if (core.isClosed() || consumer.get() == ENDED) {
             var failure = closedSubmit();
@@ -386,18 +388,14 @@ final class CompletionOwner implements AutoCloseable {
         private final AtomicInteger allocated = new AtomicInteger();
         private final AtomicReference<FreeSlot> free = new AtomicReference<>();
 
-        // A fresh node represents each release. Once pushed, its link is
-        // immutable and its identity cannot reappear at the head during a pop.
+        // Each request prepares its own node before reserving an index.
+        // Once pushed, the node is immutable and cannot be pushed again.
         private static final class FreeSlot {
-            final long token;
+            long token;
             FreeSlot next;
-
-            FreeSlot(long token) {
-                this.token = token;
-            }
         }
 
-        long reserve() {
+        private long reserve() {
             FreeSlot head;
             do {
                 head = free.get();
@@ -413,6 +411,13 @@ final class CompletionOwner implements AutoCloseable {
                 index = allocated.get();
                 if (index == INDEX_LIMIT)
                     throw new ZlinkSubmitException(SubmitResult.INTERNAL_ERROR);
+                // Install the backing array before claiming an index in it.
+                int position = position(index);
+                int segment = segmentIndex(position);
+                if (segments.get(segment) == null) {
+                    var storage = new AtomicReferenceArray<Pending<?>>(Integer.highestOneBit(position));
+                    segments.compareAndSet(segment, null, storage);
+                }
             } while (!allocated.compareAndSet(index, index + 1));
             return index;
         }
@@ -430,16 +435,9 @@ final class CompletionOwner implements AutoCloseable {
         }
 
         void add(Pending<?> entry) {
+            entry.token = reserve();
             int position = position(entry.token);
-            int index = segmentIndex(position);
-            var segment = segments.get(index);
-            if (segment == null) {
-                segment = new AtomicReferenceArray<>(Integer.highestOneBit(position));
-                var installed = segments.compareAndExchange(index, null, segment);
-                if (installed != null)
-                    segment = installed;
-            }
-            segment.set(offset(position), entry);
+            segments.get(segmentIndex(position)).set(offset(position), entry);
         }
 
         Pending<?> find(long token) {
@@ -462,7 +460,8 @@ final class CompletionOwner implements AutoCloseable {
             long nextToken = entry.token + GENERATION_STEP;
             if (nextToken < 0)
                 return; // Exhausted generations cannot be reused.
-            var slot = new FreeSlot(nextToken);
+            var slot = entry.recycledSlot;
+            slot.token = nextToken;
             do {
                 slot.next = free.get();
             } while (!free.compareAndSet(slot.next, slot));
@@ -988,7 +987,8 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     private final class Pending<T> {
-        private final long token;
+        private final Registry.FreeSlot recycledSlot = new Registry.FreeSlot();
+        private long token; // Assigned before registry publication.
         private final RoutingId target;
         private final int requestTimeoutMs;
         private volatile AttemptState state = FIRST;
@@ -997,9 +997,7 @@ final class CompletionOwner implements AutoCloseable {
         private final Stage<T> future;
         private Stage<Void> admitted;
 
-        Pending(long token, PendingKind kind, RoutingId target,
-                int requestTimeoutMs) {
-            this.token = token;
+        Pending(PendingKind kind, RoutingId target, int requestTimeoutMs) {
             this.target = target;
             this.requestTimeoutMs = requestTimeoutMs;
             future = kind == PendingKind.REQUEST ? new Stage<>(this, CANCEL_REPLY) : null;

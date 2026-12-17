@@ -520,11 +520,14 @@ final class CompletionNativeFixture {
         return exception.getCause();
     }
 
-    static void runProbe(Class<?> probe) throws Exception {
+    static void runProbe(Class<?> probe, String... vmArgs) throws Exception {
         Path java = Path.of(System.getProperty("java.home"), "bin", "java");
-        Process process = new ProcessBuilder(java.toString(),
-            "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
-            probe.getName()).start();
+        var command = new ArrayList<String>();
+        command.add(java.toString());
+        command.addAll(List.of(vmArgs));
+        command.addAll(List.of("--enable-native-access=ALL-UNNAMED",
+            "-cp", System.getProperty("java.class.path"), probe.getName()));
+        Process process = new ProcessBuilder(command).start();
         CompletableFuture<byte[]> stdout = CompletableFuture.supplyAsync(() -> readOutput(process.getInputStream()));
         CompletableFuture<byte[]> stderr = CompletableFuture.supplyAsync(() -> readOutput(process.getErrorStream()));
         long started = System.nanoTime();

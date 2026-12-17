@@ -10,7 +10,10 @@ import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -18,6 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import systems.zlink.TestSupport;
 import systems.zlink.contracts.core.Zlink;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.contracts.sockets.SocketType;
@@ -109,6 +113,7 @@ final class CompletionLookupContractTest {
         public static void main(String[] args) throws Throwable {
             int producers = 4;
             int perProducer = 128;
+            int initialPerProducer = 24;
             int total = producers * perProducer;
             var core = new CompletionNativeFixture();
             for (int id = 1; id <= total; id++)
@@ -117,20 +122,32 @@ final class CompletionLookupContractTest {
             try (var context = Zlink.createContext(); var socket = context.createDealerSocket();
                  var executor = Executors.newFixedThreadPool(producers)) {
                 var owner = CompletionNativeFixture.claim((NativeSocketBase) socket);
-                var start = new CountDownLatch(1);
+                var firstSegmentFull = new CyclicBarrier(producers);
+                var submittedInitialBatch = new CountDownLatch(producers);
                 var workers = new ArrayList<Future<?>>();
                 for (int i = 0; i < producers; i++) {
                     workers.add(executor.submit(() -> {
-                        start.await();
+                        var replies = new ArrayList<CompletableFuture<List<Message>>>();
                         for (int j = 0; j < perProducer; j++) {
+                            if (j == 64 / producers)
+                                firstSegmentFull.await(5, TimeUnit.SECONDS);
+                            if (j == initialPerProducer) {
+                                submittedInitialBatch.countDown();
+                                for (var reply : replies)
+                                    Message.closeAll(reply.get(5, TimeUnit.SECONDS));
+                            }
                             var reply = socket.request().message(Message.from("request"))
-                                .timeout(Duration.ofSeconds(5)).submit().reply();
-                            Message.closeAll(reply.toCompletableFuture().get(5, TimeUnit.SECONDS));
+                                .timeout(Duration.ofSeconds(5)).submit().reply().toCompletableFuture();
+                            if (j < initialPerProducer)
+                                replies.add(reply);
+                            else
+                                Message.closeAll(reply.get(5, TimeUnit.SECONDS));
                         }
                         return null;
                     }));
                 }
-                start.countDown();
+                assertTrue(submittedInitialBatch.await(5, TimeUnit.SECONDS));
+                assertEquals(producers * initialPerProducer, CompletionNativeFixture.entries(owner).size());
                 int completed = 0;
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                 while (completed < total && System.nanoTime() < deadline) {
@@ -147,9 +164,55 @@ final class CompletionLookupContractTest {
                 for (var worker : workers)
                     worker.get(1, TimeUnit.SECONDS);
                 assertEquals(total, completed);
+                var registry = CompletionNativeFixture.field(owner, "pending");
+                var highWater = (AtomicInteger) CompletionNativeFixture.field(registry, "allocated");
+                assertTrue(highWater.get() > 64, () -> "only " + highWater.get() + " slots allocated");
                 assertTrue(CompletionNativeFixture.entries(owner).isEmpty());
                 core.verify(total);
             }
+        }
+    }
+
+    @Test
+    void failedSegmentAllocationDoesNotConsumeIndex() throws Exception {
+        CompletionNativeFixture.runProbe(FailedSegmentAllocation.class, "-Xmx64m");
+    }
+
+    static class FailedSegmentAllocation {
+        public static void main(String[] args) throws Throwable {
+            try (var context = Zlink.createContext(); var socket = context.createDealerSocket();
+                 var message = Message.from("allocation failure")) {
+                var owner = CompletionNativeFixture.claim((NativeSocketBase) socket);
+                var registry = CompletionNativeFixture.field(owner, "pending");
+                var allocated = (AtomicInteger) CompletionNativeFixture.field(registry, "allocated");
+                // This segment's reference array exceeds the probe heap by itself.
+                int index = 1 << 25;
+                allocated.set(index);
+                try {
+                    assertThrows(OutOfMemoryError.class, () -> socket.request().message(message)
+                        .timeout(Duration.ofSeconds(2)).submit());
+                    assertEquals(index, allocated.get(), "failed allocation consumed an index");
+                } finally {
+                    allocated.set(0);
+                }
+            }
+        }
+    }
+
+    @Test
+    void submitAfterContextShutdownDoesNotReserveSlot() throws Throwable {
+        TestSupport.assumeNative();
+        try (var context = Zlink.createContext(); var socket = context.createDealerSocket();
+             var message = Message.from("shutdown")) {
+            var owner = ((NativeSocketBase) socket).runtime().completionOwner();
+            context.shutdown();
+            var failure = assertThrows(ZlinkSubmitException.class, () ->
+                socket.request().message(message).timeout(Duration.ofSeconds(2)).submit_sync());
+            assertEquals(SubmitResult.TERMINATED, failure.getResult());
+            var registry = CompletionNativeFixture.field(owner, "pending");
+            var allocated = (AtomicInteger) CompletionNativeFixture.field(registry, "allocated");
+            assertEquals(0, allocated.get());
+            assertTrue(CompletionNativeFixture.entries(owner).isEmpty());
         }
     }
 
