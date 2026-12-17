@@ -150,6 +150,14 @@ static void CheckMalformedMessages(PerfOptions options, ISocket sender, ISocket 
         }
 
         using var valid = Message.From(stamped);
+        using var validWithGap = Message.From(stamped);
+        StampMetricHeader(validWithGap.AsSpan(), header.RunId, header.Phase,
+            options.Size, header.Seq + 1000, header.SentTsNs);
+        using var beforeStart = Message.From(stamped);
+        StampMetricHeader(beforeStart.AsSpan(), header.RunId, header.Phase,
+            options.Size, header.Seq, 1);
+        using var zero = Message.From(stamped);
+        StampMetricHeader(zero.AsSpan(), header.RunId, header.Phase, options.Size, header.Seq, 0);
         using var validWithFutureTimestamp = Message.From(stamped);
         StampMetricHeader(validWithFutureTimestamp.AsSpan(), header.RunId, header.Phase,
             options.Size, header.Seq + 1000, header.SentTsNs + 60_000_000_000UL);
@@ -175,6 +183,9 @@ static void CheckMalformedMessages(PerfOptions options, ISocket sender, ISocket 
         batch.Record([wrongMagic, empty], receivedAt);
         batch.Record([wrongTimestamp, empty], receivedAt);
         batch.Record([valid, empty], receivedAt);
+        batch.Record([validWithGap, empty], receivedAt);
+        batch.Record([beforeStart, empty], receivedAt);
+        batch.Record([zero, empty], receivedAt);
         batch.Record([validWithFutureTimestamp, empty], receivedAt);
         submitted = true;
     }

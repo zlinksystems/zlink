@@ -129,23 +129,25 @@ return `PollCompletion` progress before that join and settlement or cleanup fini
 Blocking send and reply have no completion to join.
 
 **A binding whose language result object runs registered follow-up code on the completing thread
-(Java `CompletableFuture`) hands settlement to a per-socket completion strand so that user follow-up
-code does not run on the poller's `wait()` thread.** This keeps one user follow-up from blocking the
-progress of other sockets on the same poller (#25). In such a binding the following replaces the
-settlement rule of the paragraph above.
+(Java `CompletableFuture`) also follows the settlement rule above**: when `wait()` returns
+`PollCompletion` progress, the terminal result of that completion is decided
+(`toCompletableFuture().isDone()` is true and the result or error is observable at once). Such a
+binding instead separates deciding the result from running registered follow-up code, so that one user
+follow-up does not block the progress of other sockets on the same poller (#25). Models that progress
+by polling on one thread (PERF_POLICY.md single) must behave with the same meaning as in the other
+languages (user decision 2026-12-17).
 
-- `wait()` joins each dequeued completion with its submit result, hands it to that socket's strand,
-  and then returns `PollCompletion` progress. The terminal may not be settled yet when `wait()`
-  returns. The rules against returning before the join and the cleanup rules still apply.
-- Terminals of one socket settle one at a time, each exactly once, in the order they were handed to
-  the strand. Strands of different sockets may run concurrently. The binding chooses what runs a strand.
-- A terminal handed to a strand already has its result, so it is not a live waiter. A later socket
-  close or context termination does not change that result into a lifecycle error (§7). Close may
-  return without waiting for the strand's runner to settle the remaining entries; when the thread that
-  calls close is that strand's runner, it settles them before returning.
-- When the in-line drain of a blocking terminal (§4) dequeues another terminal's completion, it keeps
-  that socket's strand order: the entries handed over earlier settle first, then the calling thread
-  settles it.
+- Registered dependent stages (`thenApply`, `allOf`, and so on) are notified on a per-socket completion
+  strand. The poller's `wait()` thread neither runs user follow-up code nor waits for it to finish.
+- Terminals of one socket are decided in the order they were dequeued, each exactly once, and the strand
+  processes the notifications it receives in that order. Strands of different sockets may run
+  concurrently. The binding chooses what runs a strand.
+- A terminal whose result is decided is not a live waiter. A later socket close or context termination
+  does not change that result into a lifecycle error (§7). Close may return before the strand processes
+  the remaining notifications; when the thread that calls close is that strand's runner, it processes
+  them before returning.
+- When the in-line drain of a blocking terminal (§4) dequeues another terminal's completion, the calling
+  thread decides that result, and the follow-up notification keeps that socket's strand order.
 
 The result object returned by async terminals exposes this join as two stages. `result` is a snapshot
 taken at terminal return (`OK`|`BACKPRESSURED`) and does not change; any later resubmission result is

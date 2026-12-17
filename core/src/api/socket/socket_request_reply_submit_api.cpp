@@ -538,9 +538,6 @@ int send_public_router_reply_with_wait (
         const std::chrono::steady_clock::time_point now =
           std::chrono::steady_clock::now ();
         if (!infinite && (timeout_ms_ == 0 || now >= deadline)) {
-            // BACKPRESSURED ending: raise POLLOUT when this RID's credit
-            // recovers (07-router.ko.md section 10). No token, no completion.
-            socket_->arm_send_recovery_after_backpressure (peer_rid_);
             errno = EAGAIN;
             return -1;
         }
@@ -595,10 +592,16 @@ zlink_submit_result_t public_router_reply_submit (
           target.wire_request_seq) != 0)
         return zlink::submit_result_internal::from_errno (errno);
     if (send_public_router_reply_with_wait (
-          handle_.socket, *complete_scope, request_state, target,
-          peer_rid_, reply_token_, parts_, part_count_ - 1,
-          &parts_[part_count_ - 1], reply_timeout_ms, reply_started_at) != 0)
-        return zlink::submit_result_internal::from_errno (errno);
+          handle_.socket, *complete_scope, request_state, target, peer_rid_, reply_token_, parts_,
+          part_count_ - 1, &parts_[part_count_ - 1], reply_timeout_ms, reply_started_at)
+        != 0) {
+        const int send_errno = errno;
+        // Reply backpressure raises POLLOUT when the source RID regains credit.
+        if (send_errno == EAGAIN)
+            handle_.socket->arm_send_recovery_after_backpressure (peer_rid_);
+        errno = send_errno;
+        return zlink::submit_result_internal::from_errno (send_errno);
+    }
     complete_scope.reset ();
     reply_context.commit ();
     handle_.socket->recheck_send_writable_after_admission (peer_rid_);

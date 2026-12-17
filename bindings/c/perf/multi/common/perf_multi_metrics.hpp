@@ -8,10 +8,12 @@
 #include <iomanip>
 #include <iostream>
 #include <string>
+#include <vector>
 
 struct bench_latency_stats_t
 {
     bench_latency_stats_t () : mean_ns (0.0), p50_ns (0.0), p95_ns (0.0), p99_ns (0.0) {}
+    uint64_t sample_count = 0;
     union
     {
         double mean_ns;
@@ -56,7 +58,8 @@ class bench_latency_sampler_t
     bench_latency_stats_t snapshot () const
     {
         bench_latency_stats_t out;
-        if (_histogram.count () == 0)
+        out.sample_count = _histogram.count ();
+        if (out.sample_count == 0)
             return out;
         out.mean_ns = _histogram.sum_ns () / static_cast<double> (_histogram.count ());
         out.p50_ns = _histogram.percentile (0.50);
@@ -112,65 +115,26 @@ inline void print_result (const std::string &lib_type,
                           const std::string &transport,
                           size_t size,
                           double throughput,
-                          double latency_ns,
-                          double latency_p95_ns,
-                          double latency_p99_ns)
+                          const bench_latency_stats_t &latency,
+                          const char *invalid_reason = nullptr)
 {
-    std::string normalized_pattern = pattern;
-    if (normalized_pattern == "DEALER_ROUTER")
-        normalized_pattern = "DEALER_ROUTER_SENDSEND";
-    else if (normalized_pattern == "ROUTER_ROUTER")
-        normalized_pattern = "ROUTER_ROUTER_SENDSEND";
-
-    const double bandwidth_mb_s =
-      bandwidth_mb_per_second (normalized_pattern, size, throughput);
-    const double latency_ms = latency_ns / 1000000.0;
-    const double latency_p95_ms = latency_p95_ns / 1000000.0;
-    const double latency_p99_ms = latency_p99_ns / 1000000.0;
-    std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-              << ",throughput," << std::fixed << std::setprecision (3) << throughput << std::endl;
-    std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-              << ",bandwidth," << std::fixed << std::setprecision (3) << bandwidth_mb_s
-              << std::endl;
-    std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-              << ",latency," << std::fixed << std::setprecision (6) << latency_ms << std::endl;
-    std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-              << ",latency_p95," << std::fixed << std::setprecision (6) << latency_p95_ms
-              << std::endl;
-    std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-              << ",latency_p99," << std::fixed << std::setprecision (6) << latency_p99_ms
-              << std::endl;
-}
-
-inline void print_invalid_latency_result (const std::string &lib_type,
-                                          const std::string &pattern,
-                                          const std::string &transport,
-                                          size_t size,
-                                          double throughput,
-                                          const bench_latency_stats_t &reference,
-                                          uint64_t inflight_floor,
-                                          double target_rate,
-                                          const char *reason)
-{
+    const std::string prefix =
+      "RESULT," + lib_type + "," + pattern + "," + transport + "," + std::to_string (size);
     const double bandwidth = bandwidth_mb_per_second (pattern, size, throughput);
-    std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-              << ",throughput," << std::fixed << std::setprecision (3) << throughput << std::endl;
-    std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-              << ",bandwidth," << std::fixed << std::setprecision (3) << bandwidth << std::endl;
-    for (const char *metric : {"latency", "latency_p95", "latency_p99"})
-        std::cout << "RESULT," << lib_type << "," << pattern << "," << transport << "," << size
-                  << "," << metric << ",invalid:" << reason << std::endl;
-    std::cout << "REFERENCE," << lib_type << ',' << pattern << ',' << transport << ',' << size
-              << ",latency_ref_p50," << std::fixed << std::setprecision (6)
-              << reference.p50_ns / 1000000.0 << std::endl;
-    std::cout << "REFERENCE," << lib_type << ',' << pattern << ',' << transport << ',' << size
-              << ",latency_ref_p99," << std::fixed << std::setprecision (6)
-              << reference.p99_ns / 1000000.0 << std::endl;
-    std::cout << "REFERENCE," << lib_type << ',' << pattern << ',' << transport << ',' << size
-              << ",inflight_floor," << inflight_floor << std::endl;
-    std::cout << "REFERENCE," << lib_type << ',' << pattern << ',' << transport << ',' << size
-              << ",inflight_floor_ms," << std::fixed << std::setprecision (6)
-              << (target_rate > 0.0 ? inflight_floor / target_rate * 1000.0 : 0.0) << std::endl;
+    std::cout << prefix << ",throughput," << std::fixed << std::setprecision (3) << throughput
+              << std::endl;
+    std::cout << prefix << ",bandwidth," << bandwidth << std::endl;
+    if (!invalid_reason && latency.sample_count == 0)
+        invalid_reason = "no_latency_samples";
+    if (invalid_reason) {
+        for (const char *metric : {"latency", "latency_p95", "latency_p99"})
+            std::cout << prefix << ',' << metric << ",invalid:" << invalid_reason << std::endl;
+        return;
+    }
+    std::cout << prefix << ",latency," << std::setprecision (6) << latency.mean_ns / 1000000.0
+              << std::endl;
+    std::cout << prefix << ",latency_p95," << latency.p95_ns / 1000000.0 << std::endl;
+    std::cout << prefix << ",latency_p99," << latency.p99_ns / 1000000.0 << std::endl;
 }
 
 inline void print_sender_late_result (const std::string &lib_type,
@@ -197,16 +161,6 @@ inline void print_server_metrics_for_sizes (const std::string &lib_type,
     (void) transport;
     (void) sizes;
     (void) metrics;
-}
-
-inline void print_result (const std::string &lib_type,
-                          const std::string &pattern,
-                          const std::string &transport,
-                          size_t size,
-                          double throughput,
-                          double latency)
-{
-    print_result (lib_type, pattern, transport, size, throughput, latency, latency, latency);
 }
 
 #endif

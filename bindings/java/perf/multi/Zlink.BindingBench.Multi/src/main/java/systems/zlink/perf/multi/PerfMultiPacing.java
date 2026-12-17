@@ -51,6 +51,13 @@ final class PerfMultiPacing {
         }
     }
 
+    // A phase or drain wait blocks for at least 1 ms. Only a paced tick
+    // uses zero for a positive sub-millisecond remainder.
+    static int pollWaitMillis(long deadline, int limit) {
+        long remaining = deadline - System.nanoTime();
+        return remaining <= 0 ? 0 : (int) Math.min(limit, Math.max(1L, remaining / NS_PER_MS));
+    }
+
     static int waitMillis(long now, long deadline) {
         return (int) Math.min(MAX_WAIT_MS, Math.max(0, (deadline - now) / NS_PER_MS));
     }
@@ -68,18 +75,10 @@ final class PerfMultiPacing {
         System.out.printf(Locale.ROOT,
             "BENCH_DIAG,%s,%d,active_sender_rate,%.12g,target_sender_rate,%.12g"
                 + ",latency_sends,%d,late_sends_gt_1ms,%d,received_rate,%.12g"
-                + ",paced_received_rate,%.12g,caught_up,no,catch_up_seconds,-1%n",
+                + ",paced_received_rate,%.12g%n",
             config.pattern(), config.size(), activeAccepted / activeSeconds,
             targetRate, pacedAccepted, late, activeReceived / activeSeconds, pacedReceivedRate);
     }
-
-    static void requireSamples(PerfUtil.Metrics metrics) {
-        if (metrics.latencySampleCount() == 0) {
-            throw new NoLatencySamples();
-        }
-    }
-
-    static final class NoLatencySamples extends RuntimeException {}
 
     record Signal(String pattern, String name, long value, long atNs) {
         void require(String expected) {

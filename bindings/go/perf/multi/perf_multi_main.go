@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"syscall"
 	"time"
 
 	zlink "zlink.systems/zlink"
@@ -19,6 +20,12 @@ type multiConfig struct {
 	msgSize   int
 	duration  time.Duration
 	clients   int
+}
+
+func submitBlocked(err error) bool {
+	var e *zlink.SubmitError
+	return errors.As(err, &e) && e.Result == zlink.SubmitBackpressured &&
+		(e.InternalErrno() == int(syscall.EAGAIN) || e.InternalErrno() == int(syscall.EWOULDBLOCK))
 }
 
 func multiSendDrainTimeout() time.Duration {
@@ -39,13 +46,12 @@ type multiSendTurnCoordinator struct {
 	next     int
 	burst    int
 	schedule *multiSchedule
-	due      []time.Time
 	accepted uint64
 	stopAt   time.Time
 }
 
 func newMultiSendTurnCoordinator(socketCount int) *multiSendTurnCoordinator {
-	return &multiSendTurnCoordinator{pending: make([]zlink.SendSubmission, socketCount), due: make([]time.Time, socketCount)}
+	return &multiSendTurnCoordinator{pending: make([]zlink.SendSubmission, socketCount)}
 }
 
 func (c *multiSendTurnCoordinator) submitRound(
@@ -78,12 +84,9 @@ func (c *multiSendTurnCoordinator) submitRound(
 		if submission == nil {
 			return submitted, fmt.Errorf("multi send returned no submission")
 		}
-		if c.schedule != nil {
-			c.due[index] = c.schedule.reserve()
-		}
 		switch submission.Result() {
 		case zlink.SubmitOK:
-			c.recordAdmission(index)
+			c.recordAdmission()
 		case zlink.SubmitBackpressured:
 			c.pending[index] = submission
 			c.count++
@@ -94,10 +97,10 @@ func (c *multiSendTurnCoordinator) submitRound(
 	return submitted, nil
 }
 
-func (c *multiSendTurnCoordinator) recordAdmission(index int) {
+func (c *multiSendTurnCoordinator) recordAdmission() {
 	now := time.Now()
 	if c.schedule != nil {
-		c.schedule.admit(c.due[index], now)
+		c.schedule.admit(now)
 	} else if now.Before(c.stopAt) {
 		c.accepted++
 	}
@@ -122,7 +125,7 @@ func (c *multiSendTurnCoordinator) resumeReady() (bool, error) {
 		if err != nil {
 			return progressed, err
 		}
-		c.recordAdmission(index)
+		c.recordAdmission()
 	}
 	return progressed, nil
 }
@@ -171,21 +174,18 @@ func runMultiSendTurns(
 	label string,
 	submit func(int) (zlink.SendSubmission, error),
 	progress func(time.Duration, func() error) error,
-	onSubmitted func(int),
 	hasDrainWork func() bool,
 ) (uint64, error) {
 	coordinator := newMultiSendTurnCoordinator(socketCount)
 	coordinator.schedule = schedule
 	submitDue := func() (bool, error) {
-		resumed, err := coordinator.resumeReady()
+		_, err := coordinator.resumeReady()
 		if err != nil {
 			return false, err
 		}
+		blocked := coordinator.count
 		n, err := coordinator.submitRound(window.StopAt, submit)
-		if onSubmitted != nil {
-			onSubmitted(n)
-		}
-		return resumed || n > 0, err
+		return n > coordinator.count-blocked, err
 	}
 	interleave := func() error {
 		_, err := submitDue()
@@ -202,16 +202,20 @@ func runMultiSendTurns(
 			until = schedule.next()
 		}
 		wait := multiWait(now, until)
-		if progressed {
+		if schedule != nil && hasDrainWork == nil {
+			if schedule.due(now) {
+				wait = 0
+			}
+		} else if progressed {
 			wait = 0
 		}
 		if err := progress(wait, interleave); err != nil {
 			return 0, err
 		}
 	}
-	drainWindow := multiSendDrainTimeout()
+	drainWindow := 5 * time.Second
 	if hasDrainWork != nil {
-		drainWindow = max(drainWindow, 3*window.StopAt.Sub(window.ActiveAt))
+		drainWindow = max(multiSendDrainTimeout(), 3*window.StopAt.Sub(window.ActiveAt))
 	}
 	deadline := time.Now().Add(drainWindow)
 	for coordinator.count > 0 || (hasDrainWork != nil && hasDrainWork()) {
@@ -314,6 +318,7 @@ func runMultiClientRole(cfg multiConfig, endpoint string) {
 	case "PUBSUB":
 		result := runMultiPubSubClient(cfg, endpoint)
 		printMultiResult(cfg, result)
+		flushControlLine("CLIENT_DONE,%d", cfg.msgSize)
 	case "DEALER_DEALER":
 		runMultiDealerDealerClient(cfg, endpoint)
 	case "DEALER_ROUTER_SENDSEND":
@@ -335,15 +340,18 @@ func runMultiClientRole(cfg multiConfig, endpoint string) {
 }
 
 func printMultiResult(cfg multiConfig, result perfcommon.Result) {
-	// perf_multi_client_helpers.hpp run_one_way_duration /
-	// run_echo_duration / run_recv_duration: recv==0 or lat_count==0
-	// returns false -> FAIL (no RESULT line, nonzero exit).
-	if !result.Valid && result.LatencyInvalid == "" {
+	if result.Throughput <= 0 {
 		perfcommon.PrintFail(cfg.pattern, cfg.transport, cfg.msgSize)
 		os.Exit(1)
 	}
+	if !result.Valid && result.LatencyInvalid == "" {
+		result.LatencyInvalid = "no_latency_samples"
+	}
 	result = perfcommon.FinalizeResult(perfcommon.SuiteMulti, cfg.pattern, cfg.msgSize, result)
 	perfcommon.PrintResult(cfg.pattern, cfg.transport, cfg.msgSize, result)
+	if cfg.pattern == "PUBSUB" && result.LatencyInvalid == "" {
+		flushControlLine("PUBSUB_LATENCY_DIAG,%d,latency_p50_ms,%.6f", cfg.msgSize, result.LatencyP50Ns/1e6)
+	}
 }
 
 func flushControlLine(format string, args ...interface{}) {

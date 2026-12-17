@@ -210,6 +210,7 @@ inline bool wait_for_start_from_stdin (size_t msg_size_)
 inline bool
 wait_for_size_count_from_stdin (size_t msg_size_, const char *prefix_, size_t *count_out_)
 {
+    const bool allow_zero = std::strcmp (prefix_, "PHASE_COMPLETE,") == 0;
     std::string line;
     while (std::getline (std::cin, line)) {
         if (line == "STOP" || line == "QUIT") {
@@ -218,7 +219,8 @@ wait_for_size_count_from_stdin (size_t msg_size_, const char *prefix_, size_t *c
         }
         size_t size = 0;
         size_t count = 0;
-        if (parse_size_count_command_line (line, prefix_, &size, &count) && size == msg_size_) {
+        if (parse_size_count_command_line (line, prefix_, &size, &count, allow_zero)
+            && size == msg_size_) {
             *count_out_ = count;
             return true;
         }

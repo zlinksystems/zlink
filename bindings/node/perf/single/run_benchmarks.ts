@@ -16,6 +16,7 @@ const {
   parseCommonArgs,
   parseSingleBatch,
   resolveSinglePatternNames,
+  singleDurationSeconds,
   singleSocketTimeoutMs,
   sleepMillis
 } = require('../common/perf_metrics');
@@ -100,9 +101,9 @@ function errorText(error) {
   return String(error && error.message ? error.message : error);
 }
 
-function requireNumber(value: number, label: string, minimum: number, integer = true) {
-  if (!Number.isFinite(value) || value < minimum || (integer && !Number.isSafeInteger(value))) {
-    throw new Error(`${label} must be ${integer ? 'an integer' : 'a number'} >= ${minimum}`);
+function requireNumber(value: number, label: string, minimum: number) {
+  if (!Number.isSafeInteger(value) || value < minimum) {
+    throw new Error(`${label} must be an integer >= ${minimum}`);
   }
   return value;
 }
@@ -221,7 +222,7 @@ async function main() {
   options.transports = [...new Set<string>(options.transports)];
   options.transports = options.transports.filter((transport) => DEFAULT_SINGLE_TRANSPORTS.includes(transport));
   requireNumber(options.runs, '--runs', 1);
-  requireNumber(options.duration, '--duration', Number.MIN_VALUE, false);
+  singleDurationSeconds(options.duration);
   for (const size of options.msgSizes) {
     requireNumber(size, '--msg-sizes', MIN_MSG_SIZE);
   }

@@ -18,6 +18,7 @@ def main(argv=None):
         zlink.create_dealer_socket(ctx) as dealer,
         zlink.create_received() as storage,
     ):
+        dealer.set_routing_id(b"SENDER")
         connect_pair(router, dealer, args, "dealer-router")
 
         def submit(parts):
@@ -25,7 +26,7 @@ def main(argv=None):
 
         run_one_way(
             "DEALER_ROUTER", args, submit, router.recv_into, storage, router.options,
-            routing_probe=True,
+            sender_id=b"SENDER",
         )
 
 

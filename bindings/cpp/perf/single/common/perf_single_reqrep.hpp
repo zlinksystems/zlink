@@ -5,6 +5,7 @@
 
 #include <coroutine>
 #include <exception>
+#include <utility>
 
 namespace perf::single
 {
@@ -30,21 +31,21 @@ class reply_collector_t
 
     reply_collector_t (const reply_collector_t &) = delete;
     reply_collector_t &operator= (const reply_collector_t &) = delete;
-    ~reply_collector_t () { handle.destroy (); }
-
-    void collect (const measurement_t &measurement, zlink::poller_t &completions,
-                  std::chrono::milliseconds timeout, bool &pending)
+    reply_collector_t (reply_collector_t &&other) noexcept :
+        handle (std::exchange (other.handle, {}))
     {
-        pending = true;
-        handle.resume ();
-        while (pending && !handle.done ()) {
-            zlink::poll_event_t event;
-            const auto active_wait = measurement.active_wait_timeout ();
-            if (completions.wait (&event, 1, active_wait) || active_wait != 0ms)
-                continue;
-            if (!measurement.wait_for_batch_finish_input (completions, timeout))
-                throw std::runtime_error ("reply completion timed out during batch finish");
-        }
+    }
+
+    ~reply_collector_t ()
+    {
+        if (handle)
+            handle.destroy ();
+    }
+
+    void start () { handle.resume (); }
+
+    void check () const
+    {
         if (handle.promise ().error)
             std::rethrow_exception (handle.promise ().error);
     }
@@ -55,16 +56,22 @@ class reply_collector_t
     handle_t handle;
 };
 
-inline reply_collector_t collect_replies (measurement_t &measurement,
-                                          std::vector<reply_result_t> &replies, bool &pending)
+// Each slot registers a continuation before the first poll. The public
+// poller then records each result in completion order on this thread.
+inline reply_collector_t collect_reply (measurement_t &measurement,
+                                        std::vector<reply_result_t> &replies,
+                                        size_t slot, size_t &pending)
 {
     for (;;) {
-        for (auto &result : replies) {
-            auto parts = co_await std::move (result);
+        try {
+            auto parts = co_await std::move (replies[slot]);
             measurement.record (parts, metric::now_ns ());
         }
-        // The caller starts the next batch after the poller's drain returns.
-        pending = false;
+        catch (...) {
+            --pending;
+            throw;
+        }
+        --pending;
         co_await std::suspend_always{};
     }
 }
@@ -76,13 +83,14 @@ bool run_reqrep (measurement_t &measurement, const char *pattern, const std::str
 {
     zlink::poller_t completions;
     completions.add (requester, zlink::poll_event_flag_t::pollcompletion, 0);
-    zlink::poller_t incoming;
-    incoming.add (replier, zlink::poll_event_flag_t::pollin, 0);
     std::vector<reply_result_t> replies;
     replies.reserve (measurement.batch_size);
     const auto timeout = batch_receive_timeout ();
-    bool replies_pending = false;
-    auto collector = collect_replies (measurement, replies, replies_pending);
+    size_t pending = 0;
+    std::vector<reply_collector_t> collectors;
+    collectors.reserve (measurement.batch_size);
+    for (size_t i = 0; i < measurement.batch_size; ++i)
+        collectors.push_back (collect_reply (measurement, replies, i, pending));
     zlink::received_t request;
     auto receive = [&replier] (zlink::received_t &message, zlink::recv_flags_t flags) {
         return replier.recv (message, flags);
@@ -101,9 +109,10 @@ bool run_reqrep (measurement_t &measurement, const char *pattern, const std::str
         }
 
         for (size_t i = 0; i < measurement.batch_size; ++i) {
-            receive_batch_message (request, receive, measurement, incoming, timeout, i == 0);
+            receive_batch_message (request, receive, measurement, replier, timeout, i == 0);
             require (request.reply_token ().has_value (), "REQREP message has no reply token");
 
+            require (request.routing_id () == sender_id, "invalid ROUTER request source");
             auto &parts = request.parts ();
             auto reply = request.reply ().message (parts.front ());
             for (size_t part = 1; part < parts.size (); ++part)
@@ -112,7 +121,18 @@ bool run_reqrep (measurement_t &measurement, const char *pattern, const std::str
             request.close ();
         }
 
-        collector.collect (measurement, completions, timeout, replies_pending);
+        pending = replies.size ();
+        for (auto &collector : collectors)
+            collector.start ();
+        while (pending) {
+            zlink::poll_event_t event;
+            const auto wait = measurement.remaining_wait (timeout);
+            completions.wait (&event, 1, wait);
+            if (pending && wait == 0ms)
+                throw std::runtime_error ("reply completion timed out during batch finish");
+        }
+        for (const auto &collector : collectors)
+            collector.check ();
         replies.clear ();
     });
 }

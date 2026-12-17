@@ -1,4 +1,4 @@
-#include "../common/perf_single_common.hpp"
+#include "../common/perf_single_router.hpp"
 
 namespace
 {
@@ -11,7 +11,7 @@ bool run (const std::string &transport, size_t size, const std::string &lib)
     configure_context (context);
     zlink::dealer_socket_t sender (context);
     zlink::router_socket_t receiver (context);
-    configure_router (receiver, "ROUTER1");
+    configure_route (sender, receiver);
     setup_connected_pair (receiver, sender, transport, pattern, true);
 
     measurement_t measurement (size);
@@ -24,7 +24,7 @@ bool run (const std::string &transport, size_t size, const std::string &lib)
       },
       [&receiver] (zlink::received_t &message, zlink::recv_flags_t flags) {
           return receiver.recv (message, flags);
-      });
+      }, &sender_id);
 }
 } // namespace
 

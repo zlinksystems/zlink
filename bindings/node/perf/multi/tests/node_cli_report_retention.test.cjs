@@ -31,7 +31,7 @@ for (const suite of ['single', 'multi']) {
     const cli = path.join(nodeRoot, 'dist-tools', 'perf', suite, 'run_benchmarks.js');
     const args = suite === 'single'
       ? ['--pattern', 'PAIR', '--transports', 'inproc', '--msg-sizes', '64',
-          '--runs', '2', '--duration', '0.1', '--batch', '2', '--output', 'report-copy.txt']
+          '--runs', '2', '--duration', '1', '--batch', '2', '--output', 'report-copy.txt']
       : ['--pattern', ' '];
     const result = spawnSync(process.execPath, [cli, ...args], {
       cwd: root,

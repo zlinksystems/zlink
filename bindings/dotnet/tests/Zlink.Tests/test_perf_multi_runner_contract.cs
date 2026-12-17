@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using Xunit;
 
 namespace Systems.Zlink.Tests;
@@ -184,36 +185,37 @@ public sealed class test_perf_multi_runner_contract
     }
 
     [Fact]
-    public void reqrep_reply_result_is_not_changed_by_graceful_teardown()
+    public void reqrep_reply_only_ignores_disconnect_during_shutdown()
     {
         string source = ReadSource(ReqRepSourcePath());
         int replyStart = source.IndexOf(
-            "private static bool ReplyReceived(Received received)",
+            "private static bool ReplyReceived(Received received, RunnerControlState control)",
             StringComparison.Ordinal);
+        Assert.True(replyStart >= 0);
         int replyEnd = source.IndexOf(
-            "private static bool IsStaleRoute", replyStart,
+            "private static bool TryReceiveNoWait", replyStart,
             StringComparison.Ordinal);
 
-        Assert.True(replyStart >= 0);
         Assert.True(replyEnd > replyStart);
         string replyBody = source[replyStart..replyEnd];
+        // Keep the same reply classification on first delivery and retry.
+        Assert.Equal(2, Regex.Matches(source, @"\bReplyReceived\((?:received|reply), control\)").Count);
         Assert.DoesNotContain("CancellationToken", replyBody,
             StringComparison.Ordinal);
         Assert.DoesNotContain("IsCancellationRequested", replyBody,
             StringComparison.Ordinal);
-        Assert.Contains("received.Reply()", replyBody,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "catch (ZlinkSubmitException ex) when (IsStaleRoute(ex))",
-            replyBody, StringComparison.Ordinal);
-        Assert.EndsWith("return true;\n    }\n\n    ", replyBody,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "error.Result == ZlinkSubmitException.ErrorCode.NotConnected",
-            source, StringComparison.Ordinal);
-        Assert.Contains(
-            "error.Result == ZlinkSubmitException.ErrorCode.NotFound",
-            source, StringComparison.Ordinal);
+        Assert.Matches(@"received\.Reply\(\)[\s\S]*?reply\.Submit\(\);\s*return true;",
+            replyBody);
+        Assert.Matches(
+            @"catch \(ZlinkSubmitException ex\) when \(ex\.Result == ZlinkSubmitException\.ErrorCode\.Backpressured\s*"
+            + @"&& IsWouldBlock\(ex\.NativeErrno\)\)\s*\{\s*return false;\s*\}",
+            replyBody);
+        Assert.Matches(
+            @"catch \(ZlinkSubmitException ex\) when \(control\.StopRequested\s*"
+            + @"&& ex\.Result == ZlinkSubmitException\.ErrorCode\.NotConnected\)\s*\{\s*return true;\s*\}",
+            replyBody);
+        // Any other exception must escape, including NotConnected during active work.
+        Assert.Equal(2, Regex.Matches(replyBody, @"\bcatch\b").Count);
     }
 
     /// <summary>

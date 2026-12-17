@@ -1,7 +1,6 @@
 import asyncio
 import sys
 import threading
-import errno
 import time
 from struct import pack
 
@@ -17,7 +16,7 @@ from perf_multi_common import (
     resolve_multi_monitor_hwm_bytes,
     resolve_multi_connect_ready_timeout_ms,
     safe_poll,
-    wait_for_backpressured_admission,
+    PERF_MULTI_AUX_POLL_WAIT_MS,
     wait_monitor_event,
 )
 from perf_stop_token import STOP_TOKEN
@@ -50,7 +49,6 @@ def wait_connection_ready_count(monitor, expected, timeout_ms):
 async def main(argv=None):
     args = parse_server_args(argv or sys.argv[1:])
     endpoint = benchmark_endpoint(args.transport, "multi-stream")
-    send_errors = []
     loop = asyncio.get_running_loop()
     async_stop = asyncio.Event()
     start_requested = asyncio.Event()
@@ -81,9 +79,9 @@ async def main(argv=None):
             )
             server.bind(endpoint)
             completion_events = zlink.create_poll_events(1)
-            completion_poller.add_socket(
-                server, zlink.PollEventFlag.POLLCOMPLETION, 0
-            )
+            flags = zlink.PollEventFlag
+            receive_events = flags.POLLIN | flags.POLLCOMPLETION
+            completion_poller.add_socket(server, receive_events, 0)
 
             print(f"READY,{endpoint}", flush=True)
 
@@ -119,43 +117,45 @@ async def main(argv=None):
             print(f"SERVER_START_READY,{args.msg_size}", flush=True)
 
             packet = zlink.StreamPacket()
+            admission = None
+            drain_deadline = None
             try:
-                while not async_stop.is_set():
-                    if not server.recv_packet_into(
+                while not async_stop.is_set() or admission is not None:
+                    timeout = PERF_MULTI_AUX_POLL_WAIT_MS
+                    if async_stop.is_set():
+                        now = time.monotonic()
+                        if drain_deadline is None:
+                            drain_deadline = now + 10
+                        if now >= drain_deadline:
+                            raise TimeoutError("STREAM packet admission drain timed out")
+                        timeout = min(timeout, max(1, int((drain_deadline - now) * 1000)))
+                    ready = safe_poll(completion_poller, completion_events, timeout)
+                    await asyncio.sleep(0)
+                    if admission is not None:
+                        if admission.done():
+                            admission.result()
+                            admission = None
+                            completion_poller.modify_socket(server, receive_events)
+                        continue
+                    if not ready or not completion_events.has_event(0, flags.POLLIN):
+                        continue
+                    while not async_stop.is_set() and server.recv_packet_into(
                         packet, flags=zlink.RecvFlags.DONT_WAIT
                     ):
-                        safe_poll(completion_poller, completion_events, 0)
-                        await asyncio.sleep(0)
-                        continue
-
-                    body_view = packet.body.data
-                    if len(body_view) == len(STOP_TOKEN) and body_view == STOP_TOKEN:
-                        async_stop.set()
-                        break
-                    frame = build_packet_frame(packet.header.data, body_view)
-                    routing_id = packet.routing_id
-                    packet.close()
-
-                    try:
+                        body = packet.body.data
+                        if len(body) == len(STOP_TOKEN) and body == STOP_TOKEN:
+                            async_stop.set()
+                            break
+                        frame = build_packet_frame(packet.header.data, body)
+                        routing_id = packet.routing_id
+                        packet.close()
                         submission = server.send(routing_id).message(frame).submit()
                         if submission.result == zlink.SubmitResult.BACKPRESSURED:
-                            # Keep the single socket in submission order. Its completion
-                            # owner holds the payload until admission settles.
-                            await wait_for_backpressured_admission(
-                                submission, completion_poller, completion_events
-                            )
-                    except zlink.SubmitError as exc:
-                        if exc.result not in {
-                            zlink.SubmitResult.NOT_CONNECTED,
-                            zlink.SubmitResult.NOT_FOUND,
-                        } and exc.internal_errno not in {
-                            errno.EHOSTUNREACH, errno.ENOTCONN
-                        }:
-                            send_errors.append(exc)
+                            admission = submission.admitted
+                            completion_poller.modify_socket(server, flags.POLLCOMPLETION)
+                            break
             finally:
                 packet.close()
-            if send_errors:
-                raise send_errors[0]
 
 
 def build_packet_frame(header_view, body_view):

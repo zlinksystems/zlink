@@ -28,13 +28,6 @@ reply_interleave() {
     grep -qF 'replyTurn?.Received()' "$multi/src/PerfMultiRouterRouterClient.cs"
 }
 
-catch_up() {
-  grep -qF 'InFlight <= WindowStartInFlight' "$multi/src/PerfMultiPubSubClient.cs" &&
-    grep -qF 'minimumDelta + ReceiveQuantum >= scheduled - _windowScheduled' "$multi/src/PerfMultiPubSubClient.cs" &&
-    grep -qF 'catchUp.Observe(' "$multi/src/PerfMultiPubSubClient.cs"
-}
-
 check '1 sender rotation' sender_rotation
 check '4 paced reply interleave' reply_interleave
-check '5 PUBSUB catch-up' catch_up
 exit "$status"

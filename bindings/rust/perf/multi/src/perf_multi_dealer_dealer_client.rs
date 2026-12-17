@@ -4,7 +4,7 @@
 mod common;
 
 use std::io::{self, BufRead, Write};
-use zlink::{DealerSocket, Message, POLLCOMPLETION, PollEvent, Poller, RoutingId, SocketMonitor};
+use zlink::{DealerSocket, Message, POLLCOMPLETION, Poller, RoutingId, SocketMonitor};
 
 fn main() {
     let args = common::MultiArgs::parse();
@@ -33,10 +33,7 @@ fn main() {
         monitors.push(mon);
     }
 
-    let ready_timeout = common::resolve_multi_connect_ready_timeout();
-    for monitor in &mut monitors {
-        common::wait_monitor_ready(monitor, ready_timeout, "multi dealer-dealer client");
-    }
+    common::wait_monitors_ready(&mut monitors, 1, "multi dealer-dealer client");
 
     println!("CLIENT_READY,{}", args.msg_size);
     io::stdout().flush().ok();
@@ -64,7 +61,6 @@ fn main() {
             .add_socket(socket, POLLCOMPLETION, index)
             .expect("poller add");
     }
-    let mut poll_events = vec![PollEvent::default(); sockets.len().max(1)];
 
     let active_seconds = settings.duration_seconds;
     let latency_seconds = common::latency_seconds(active_seconds);
@@ -87,7 +83,7 @@ fn main() {
         |_, _| false,
         &mut unused,
     );
-    send_stop(&sockets, &poller, &mut poll_events);
+    send_stop(&sockets);
     let received = common::read_phase_count("PHASE_PACED", args.msg_size);
     let mut schedule = common::Schedule::new(common::now_ns(), received, active_seconds);
     let end = schedule.epoch + common::SETTLE_NS + latency_seconds * common::SECOND_NS;
@@ -105,7 +101,7 @@ fn main() {
         |_, _| false,
         &mut unused,
     );
-    send_stop(&sockets, &poller, &mut poll_events);
+    send_stop(&sockets);
     let paced_received = common::read_phase_count("PHASE_COMPLETE", args.msg_size);
     schedule.print(
         "DEALER_DEALER",
@@ -113,7 +109,6 @@ fn main() {
         (active_sends, received, active_seconds),
         paced_received,
         latency_seconds,
-        None,
     );
     if let Some(socket) = sockets.first() {
         common::print_multi_auto_hwm_detail(
@@ -128,25 +123,16 @@ fn main() {
     io::stdout().flush().ok();
 }
 
-fn send_stop(sockets: &[DealerSocket], poller: &Poller, poll_events: &mut [PollEvent]) {
-    let mut tasks = common::ConcurrentTasks::new(sockets.len());
-    for (slot, socket) in sockets.iter().enumerate() {
-        let submission = socket
+fn send_stop(sockets: &[DealerSocket]) {
+    for socket in sockets {
+        socket
+            .common_options()
+            .set_send_timeout(Some(common::STOP_TIMEOUT))
+            .expect("stop timeout");
+        socket
             .send()
             .message(Message::try_from(common::STOP_TOKEN).expect("stop token"))
-            .submit()
-            .unwrap_or_else(|err| panic!("stop token submit failed: {err}"));
-        tasks.insert(slot, submission.admitted);
-    }
-    while tasks.any_pending() {
-        let ready = tasks.poll_ready();
-        for (_, result) in ready {
-            result.unwrap_or_else(|err| panic!("stop token send failed: {err}"));
-        }
-        if tasks.any_pending() {
-            poller
-                .wait(poll_events, -1)
-                .unwrap_or_else(|err| panic!("poller wait failed: {err}"));
-        }
+            .submit_sync()
+            .expect("stop token admission");
     }
 }

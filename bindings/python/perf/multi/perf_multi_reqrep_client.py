@@ -21,16 +21,14 @@ from perf_multi_common import (
     resolve_multi_reqrep_drain_timeout_ms,
     resolve_multi_reqrep_timeout_ms,
     result_metrics,
-    scoped_relay_eager_task_factory,
     stamp_payload,
     wait_monitor_event,
 )
 
 from perf_multi_measurement import (
-    NS_PER_SECOND, PHASE_ACTIVE, SETTLE_SECONDS, Schedule,
+    NS_PER_SECOND, PHASE_ACTIVE, PHASE_LATENCY, SETTLE_SECONDS, Schedule,
     latency_duration, record_receive, wait_ms,
 )
-from perf_metrics import HEADER_SIZE
 
 
 def submit_managed_request(sock, payload, *, routing_id=None, timeout_s):
@@ -67,7 +65,6 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
     args = parse_client_args(argv, pattern=pattern.lower())
     run_id = benchmark_run_id()
     payloads = [new_payload(args.msg_size) for _ in range(args.clients)]
-    seqs = [1 for _ in range(args.clients)]
     timeout_s = max(0.001, resolve_multi_reqrep_timeout_ms() / 1000.0)
     drain_timeout_s = max(
         0.001, resolve_multi_reqrep_drain_timeout_ms() / 1000.0
@@ -104,239 +101,141 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
             # auto-HWM sizing, not the earlier socket-construction point.
             ctx.recalculate_auto_hwm()
 
-            async def run_phase(active_deadline, schedule=None, sampler=None):
-                expected_part_count = measurement_part_count()
-                completed = 0
-                accepted = 0
-                replies = [[] for _ in sockets]
-                failures = []
-                deadline_ns = int(active_deadline * NS_PER_SECOND)
-                sample_start = (
-                    None
-                    if schedule is None
-                    else int((schedule.epoch + SETTLE_SECONDS) * NS_PER_SECOND)
-                )
-                now = time.monotonic
+            with zlink.create_poller() as completion_poller:
+                events = zlink.create_poll_events(len(sockets))
+                for index, sock in enumerate(sockets):
+                    completion_poller.add_socket(sock, zlink.PollEventFlag.POLLCOMPLETION, index)
 
-                def observe_admission(due):
-                    nonlocal accepted
-                    when = now()
-                    if schedule is not None:
-                        schedule.admit(due, when)
-                    elif when < active_deadline:
-                        accepted += 1
-
-                def receive_reply(index, reply):
-                    nonlocal completed
-                    reply_parts = None
-
-                    try:
-                        try:
-                            reply_parts = reply.result()
-                        except zlink.RequestError:
-                            # Mirrors the C callback contract: a timed-out or
-                            # otherwise terminal request is drained but is not an
-                            # active completion or a process-fatal submit error.
-                            return index, None
-
-                        observed = time.monotonic_ns()
-                        if len(reply_parts) != expected_part_count:
-                            return index, None
-                        if expected_part_count == 2 and len(reply_parts[1].data) != 0:
-                            return index, None
-                        data = reply_parts[0].data
-                        if len(data) != args.msg_size:
-                            return index, None
-                        if record_receive(
-                            data,
-                            args.msg_size,
-                            run_id,
-                            observed,
-                            deadline_ns,
-                            sampler,
-                            2,
-                            sample_start=sample_start,
-                        ):
-                            completed += 1
-                        return index, None
-                    finally:
-                        _close_reply_parts(reply_parts)
-
-                def settle_admission(index):
-                    admission = admissions[index]
-                    if admission is not None and admission[0].done():
-                        terminal, due = admission
-                        terminal.result()
-                        admissions[index] = None
-                        observe_admission(due)
-
-                def settle_replies(index):
-                    waiting = replies[index]
-                    if not waiting:
-                        return
-                    unfinished = []
-                    for reply in waiting:
-                        if not reply.done():
-                            unfinished.append(reply)
-                            continue
-                        if reply.cancelled():
-                            continue
-                        try:
-                            receive_reply(index, reply)
-                        except Exception as exc:
-                            failures.append(exc)
-                    replies[index] = unfinished
-
-                # G4 keeps submission stages separate, but the harness still owns
-                # their progress. One completion-only public poller transfers both
-                # admission and reply completions on this event-loop thread.
-                with zlink.create_poller() as completion_poller:
-                    completion_events = zlink.create_poll_events(
-                        max(1, len(sockets))
+                async def run_phase(schedule=None, sampler=None):
+                    completed = accepted = failed = 0
+                    failures = []
+                    pending = set()
+                    admissions = [None] * len(sockets)
+                    seqs = [1] * len(sockets)
+                    phase = PHASE_ACTIVE if schedule is None else PHASE_LATENCY
+                    duration = args.duration if schedule is None else (
+                        SETTLE_SECONDS + latency_duration(args.duration)
                     )
-                    registered_sockets = []
-                    admissions = [None for _ in sockets]
+                    sample_start = None if schedule is None else int(
+                        (schedule.epoch + SETTLE_SECONDS) * NS_PER_SECOND
+                    )
+                    deadline_ns = (
+                        time.monotonic_ns() + int(duration * NS_PER_SECOND)
+                        if schedule is None else sample_start + latency_duration(args.duration) * NS_PER_SECOND
+                    )
+                    send_deadline = time.monotonic() + duration
 
+                    def admit():
+                        nonlocal accepted
+                        when = time.monotonic()
+                        if schedule is not None:
+                            schedule.admit(when)
+                        elif when * NS_PER_SECOND < deadline_ns:
+                            accepted += 1
+
+                    def receive_reply(reply):
+                        nonlocal completed, failed
+                        pending.remove(reply)
+                        if reply.cancelled():
+                            return
+                        parts = None
+                        try:
+                            parts = reply.result()
+                            if len(parts) != measurement_part_count() or (
+                                len(parts) == 2 and len(parts[1].data)
+                            ):
+                                return
+                            if record_receive(
+                                parts[0].data, args.msg_size, run_id, time.monotonic_ns(),
+                                deadline_ns, sampler, 2, sample_start=sample_start,
+                            ):
+                                completed += 1
+                        except zlink.RequestError as exc:
+                            failed += 1
+                            if exc.result not in (zlink.RequestResult.TIMED_OUT, zlink.RequestResult.TERMINATED):
+                                failures.append(exc)
+                        except Exception as exc:
+                            # Propagate callback errors on the owning loop after cleanup.
+                            failures.append(exc)
+                        finally:
+                            _close_reply_parts(parts)
+
+                    def settle_admission(index):
+                        admission = admissions[index]
+                        if admission is not None and admission.done():
+                            admission.result()
+                            admissions[index] = None
+                            admit()
+
+                    next_sender = 0
+                    drain_deadline = None
                     try:
-                        for index, sock in enumerate(sockets):
-                            completion_poller.add_socket(
-                                sock,
-                                zlink.PollEventFlag.POLLCOMPLETION,
-                                index,
-                            )
-                            registered_sockets.append(sock)
-
-                        with scoped_relay_eager_task_factory():
-                            next_sender = 0
-                            submit_count = len(sockets)
-                            while now() < active_deadline and not failures:
-                                submitted_any = False
-                                for _ in range(submit_count):
-                                    current = now()
-                                    if current >= active_deadline or (
-                                        schedule is not None and not schedule.due(current)
-                                    ):
+                        while not failures:
+                            now = time.monotonic()
+                            if drain_deadline is None and now >= send_deadline:
+                                drain_deadline = now + drain_timeout_s
+                            progressed = False
+                            if drain_deadline is not None:
+                                if not pending and not any(admissions):
+                                    break
+                                if now >= drain_deadline:
+                                    raise TimeoutError("request completion drain timed out")
+                                until = drain_deadline
+                            else:
+                                until = send_deadline
+                                for _ in sockets:
+                                    now = time.monotonic()
+                                    if now >= send_deadline or (schedule and not schedule.due(now)):
                                         break
                                     index = next_sender
-                                    next_sender = (next_sender + 1) % len(sockets)
-                                    settle_admission(index)
-                                    if failures:
-                                        break
-                                    sock = sockets[index]
+                                    next_sender = (index + 1) % len(sockets)
                                     if admissions[index] is not None:
                                         continue
-                                    stamped = bytes(
-                                        stamp_payload(
-                                            payloads[index],
-                                            phase=PHASE_ACTIVE
-                                            if schedule is None
-                                            else schedule.phase(current),
-                                            run_id=run_id,
-                                            seq=seqs[index],
-                                        )
+                                    payload = stamp_payload(
+                                        payloads[index], phase=phase, run_id=run_id, seq=seqs[index]
                                     )
                                     seqs[index] += 1
-                                    due = (
-                                        schedule.reserve()
-                                        if schedule is not None
-                                        else None
-                                    )
                                     submission = submit_managed_request(
-                                        sock,
-                                        stamped,
-                                        routing_id=(
-                                            b"SERVER" if routed_request else None
-                                        ),
+                                        sockets[index], payload,
+                                        routing_id=b"SERVER" if routed_request else None,
                                         timeout_s=timeout_s,
                                     )
-                                    replies[index].append(submission.reply)
-                                    submitted_any = True
-                                    if (
-                                        submission.result
-                                        == zlink.SubmitResult.BACKPRESSURED
-                                    ):
-                                        admissions[index] = submission.admitted, due
+                                    reply = submission.reply
+                                    pending.add(reply)
+                                    reply.add_done_callback(receive_reply)
+                                    if submission.result == zlink.SubmitResult.BACKPRESSURED:
+                                        admissions[index] = submission.admitted
                                     else:
-                                        observe_admission(due)
-
-                                current = now()
-                                until = active_deadline
-                                if schedule is not None and not schedule.due(current):
+                                        progressed = True
+                                        admit()
+                                if schedule and not schedule.due(time.monotonic()):
                                     until = min(until, schedule.next())
-                                ready_count = completion_poller.wait(
-                                    completion_events,
-                                    0 if submitted_any else wait_ms(current, until),
-                                )
-                                for offset in range(ready_count):
-                                    if completion_events.has_event(
-                                        offset, zlink.PollEventFlag.POLLCOMPLETION
-                                    ):
-                                        settle_admission(completion_events.slot(offset))
-                                        settle_replies(completion_events.slot(offset))
-                                # doc/perf/PERF_MULTI_TEST_POLICY.md:285-288: one wait(0) per turn,
-                                # then a zero-delay cooperative yield for awaitable continuations.
-                                await asyncio.sleep(0)
 
-                        drain_deadline = now() + drain_timeout_s
-                        while (
-                            (any(replies) or any(admissions))
-                            and now() < drain_deadline
-                            and not failures
-                        ):
-                            if not any(replies) and not any(admissions):
-                                break
-                            ready_count = completion_poller.wait(
-                                completion_events, wait_ms(now(), drain_deadline)
+                            ready = completion_poller.wait(
+                                events, 0 if progressed else wait_ms(time.monotonic(), until)
                             )
-                            for offset in range(ready_count):
-                                if completion_events.has_event(
-                                    offset, zlink.PollEventFlag.POLLCOMPLETION
-                                ):
-                                    settle_admission(completion_events.slot(offset))
-                                    settle_replies(completion_events.slot(offset))
+                            for offset in range(ready):
+                                settle_admission(events.slot(offset))
                             await asyncio.sleep(0)
-
-                        if any(replies) or any(admissions):
-                            still_pending = tuple(
-                                reply for slot_replies in replies for reply in slot_replies
-                            )
-                            for reply in still_pending:
-                                reply.cancel()
-                            await asyncio.gather(
-                                *still_pending, return_exceptions=True
-                            )
-                            if not failures:
-                                raise RuntimeError(
-                                    "request completion drain timed out"
-                                )
+                        if failures:
+                            raise failures[0]
                     finally:
-                        for sock in registered_sockets:
-                            try:
-                                completion_poller.remove_socket(sock)
-                            except Exception as exc:
-                                print(
-                                    f"[perf] completion poller remove failed: {exc}",
-                                    file=sys.stderr,
-                                )
+                        if pending:
+                            remaining = tuple(pending)
+                            for reply in remaining:
+                                reply.cancel()
+                            await asyncio.gather(*remaining, return_exceptions=True)
+                        if failed:
+                            print(f"[perf] {pattern} failed completions={failed}", file=sys.stderr)
+                    return completed, accepted
 
-                if failures:
-                    raise failures[0]
-                return completed, accepted
-
-            completed, active_sends = await run_phase(time.monotonic() + args.duration)
-            if completed == 0:
-                raise RuntimeError(f"{pattern.lower()} benchmark completed no active replies")
-            schedule = Schedule(time.monotonic(), completed, args.duration)
-            latency_sampler = LatencySampler()
-            paced, _ = await run_phase(
-                schedule.epoch + SETTLE_SECONDS + latency_duration(args.duration),
-                schedule, latency_sampler,
-            )
+                completed, active_sends = await run_phase()
+                if not completed or not active_sends:
+                    raise RuntimeError(f"{pattern.lower()} benchmark completed no active replies")
+                latency_sampler = LatencySampler()
+                schedule = Schedule(time.monotonic(), completed, args.duration)
+                paced, _ = await run_phase(schedule, latency_sampler)
             schedule.print(pattern, args, active_sends, completed, paced)
-            if latency_sampler.count == 0:
-                raise RuntimeError(
-                    f"{pattern.lower()} benchmark completed without latency samples"
-                )
             metrics = result_metrics(
                 count=completed,
                 msg_size=args.msg_size,

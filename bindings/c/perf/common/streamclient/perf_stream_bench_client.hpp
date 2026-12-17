@@ -250,22 +250,7 @@ class bench_client_t : public bench_client_iface_t
                 if (m.pass) {
                     const double throughput =
                       size > 0 ? (m.throughput_bps / static_cast<double> (size)) : 0.0;
-                    const double bandwidth = (m.throughput_bps * 2.0) / 1000000.0;
-                    const double latency_mean_ns = m.mean_ns > 0.0 ? m.mean_ns : m.p50_ns;
-                    const double latency_p95_ns = m.p95_ns > 0.0 ? m.p95_ns : latency_mean_ns;
-                    const double latency_p99_ns = m.p99_ns > 0.0 ? m.p99_ns : latency_p95_ns;
-                    std::printf ("RESULT,current,%s,%s,%zu,throughput,%.3f\n", opt.pattern.c_str (),
-                                 opt.transport.c_str (), size, throughput);
-                    std::printf ("RESULT,current,%s,%s,%zu,bandwidth,%.3f\n", opt.pattern.c_str (),
-                                 opt.transport.c_str (), size, bandwidth);
-                    std::printf ("RESULT,current,%s,%s,%zu,latency,%.6f\n", opt.pattern.c_str (),
-                                 opt.transport.c_str (), size, latency_mean_ns / 1000000.0);
-                    std::printf ("RESULT,current,%s,%s,%zu,latency_p95,%.6f\n",
-                                 opt.pattern.c_str (), opt.transport.c_str (), size,
-                                 latency_p95_ns / 1000000.0);
-                    std::printf ("RESULT,current,%s,%s,%zu,latency_p99,%.6f\n",
-                                 opt.pattern.c_str (), opt.transport.c_str (), size,
-                                 latency_p99_ns / 1000000.0);
+                    print_result ("current", opt.pattern, opt.transport, size, throughput, m.latency);
                 }
                 std::fflush (stdout);
                 if (!m.pass) {
@@ -803,14 +788,20 @@ class bench_client_t : public bench_client_iface_t
                   decode_double_bits (rtt_samples_bits[i].load (std::memory_order_acquire)));
             }
             std::sort (snapshot.begin (), snapshot.end ());
-            out.p50_ns = perf_stream_common::percentile_from_sorted (snapshot, 0.50);
-            out.p95_ns = perf_stream_common::percentile_from_sorted (snapshot, 0.95);
-            out.p99_ns = perf_stream_common::percentile_from_sorted (snapshot, 0.99);
+            out.latency.p50_ns = perf_stream_common::percentile_from_sorted (snapshot, 0.50);
+            out.latency.p95_ns = perf_stream_common::percentile_from_sorted (snapshot, 0.95);
+            out.latency.p99_ns = perf_stream_common::percentile_from_sorted (snapshot, 0.99);
         }
 
-        out.mean_ns = perf_stream_common::perf_stream_echo_mean_ns (
-          latency_rtt_sum_ns_measure.load (std::memory_order_relaxed),
-          static_cast<uint64_t> (latency_count_measure.load (std::memory_order_relaxed)));
+        out.latency.sample_count = latency_count_measure.load (std::memory_order_relaxed);
+        out.latency.mean_ns = perf_stream_common::perf_stream_echo_mean_ns (
+          latency_rtt_sum_ns_measure.load (std::memory_order_relaxed), out.latency.sample_count);
+        if (out.latency.mean_ns <= 0.0)
+            out.latency.mean_ns = out.latency.p50_ns;
+        if (out.latency.p95_ns <= 0.0)
+            out.latency.p95_ns = out.latency.mean_ns;
+        if (out.latency.p99_ns <= 0.0)
+            out.latency.p99_ns = out.latency.p95_ns;
 
         out.send_error = send_error_measure.load (std::memory_order_relaxed);
         out.recv_error = recv_error_measure.load (std::memory_order_relaxed);

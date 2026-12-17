@@ -74,7 +74,9 @@ final class PerfMetricsCollector {
     }
 
     PerfUtil.Result finishMulti(PerfUtil.Config config) {
-        return finish(config, 1_000_000.0d);
+        PerfUtil.Result result = finish(config, 1_000_000.0d);
+        return "ok".equals(result.status()) && latencySampleCount() == 0
+            ? result.withInvalidLatency("no_latency_samples") : result;
     }
 
     private PerfUtil.Result finish(PerfUtil.Config config, double latencyDivisor) {

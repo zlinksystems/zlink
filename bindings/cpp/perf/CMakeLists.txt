@@ -190,7 +190,14 @@ if(ZLINK_CPP_REGISTER_CTEST AND UNIX AND NOT WIN32)
   add_test(NAME perf_cpp_paced_admission COMMAND perf_cpp_paced_admission)
   set_tests_properties(perf_cpp_paced_admission PROPERTIES LABELS "perf-regression" TIMEOUT 10)
 
-  foreach(regression IN ITEMS catch_up_tracker paced_wait dealer_dealer_receive)
+  add_test(NAME perf_cpp_pubsub_received_latency
+    COMMAND "${Python3_EXECUTABLE}"
+      "${PERF_ROOT_DIR}/../../c/perf/multi/tests/test_pubsub_received_latency.py"
+      "$<TARGET_FILE:${ZLINK_CPP_CORE_TARGET}>" "$<TARGET_FILE:cpp_comp_src_pubsub_client>")
+  set_tests_properties(perf_cpp_pubsub_received_latency PROPERTIES
+    LABELS "perf-regression" TIMEOUT 25)
+
+  foreach(regression IN ITEMS paced_wait dealer_dealer_receive)
     set(target_name "perf_cpp_${regression}")
     add_executable(${target_name} "${PERF_ROOT_DIR}/multi/tests/perf_${regression}.cpp")
     configure_perf_target(${target_name} "multi")

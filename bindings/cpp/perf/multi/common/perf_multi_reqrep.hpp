@@ -11,6 +11,8 @@
 #include <atomic>
 #include <csignal>
 #include <exception>
+#include <deque>
+#include <unordered_map>
 #include <memory>
 #include <type_traits>
 
@@ -219,14 +221,15 @@ template <typename SocketT> class client_bench_t
             return false;
 
         const int duration_s = std::max (1, _settings.duration_seconds);
-        const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (duration_s);
+        const auto count_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (duration_s);
         _completion->deadline_ns.store (
           static_cast<uint64_t> (
             std::chrono::duration_cast<std::chrono::nanoseconds> (
-              deadline.time_since_epoch ())
+              count_deadline.time_since_epoch ())
               .count ()),
           std::memory_order_release);
 
+        const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (duration_s);
         size_t submit_cursor = 0;
         const size_t submit_count = _slots.size ();
         while (std::chrono::steady_clock::now () < deadline
@@ -236,7 +239,8 @@ template <typename SocketT> class client_bench_t
                 break;
         }
 
-        const int drain_timeout_ms = std::max (1, _settings.send_drain_timeout_ms);
+        const auto drain_timeout_ms =
+          std::max<int64_t> (_settings.send_drain_timeout_ms, 4LL * request_timeout_ms ());
         const auto drain_deadline =
           std::chrono::steady_clock::now () + std::chrono::milliseconds (drain_timeout_ms);
         while (_completion->outstanding.load (std::memory_order_acquire) != 0
@@ -261,7 +265,7 @@ template <typename SocketT> class client_bench_t
           _completion->completed.load (std::memory_order_acquire);
         if (_completion->fatal.load (std::memory_order_acquire)
             || _completion->outstanding.load (std::memory_order_acquire) != 0
-            || completed == 0)
+            || completed == 0 || _completion->active_sends == 0)
             return false;
         const unsigned long long active_completed = completed;
         const uint64_t epoch = static_cast<uint64_t> (perf_metric::now_ns ());
@@ -270,24 +274,26 @@ template <typename SocketT> class client_bench_t
         const uint64_t paced_deadline_ns =
           epoch + perf_multi_measurement::settle_ns
           + static_cast<uint64_t> (_settings.latency_duration_seconds) * 1000000000ULL;
-        const auto paced_deadline =
-          std::chrono::steady_clock::time_point (std::chrono::nanoseconds (paced_deadline_ns));
         _completion->completed.store (0, std::memory_order_release);
         _completion->latency.reset ();
         _completion->sample_start_ns.store (epoch + perf_multi_measurement::settle_ns,
                                             std::memory_order_release);
         _completion->deadline_ns.store (paced_deadline_ns, std::memory_order_release);
+        submit_cursor = 0;
+        for (auto &slot : _slots)
+            slot->next_seq = 1;
+        const auto paced_deadline = std::chrono::steady_clock::now ()
+                                    + std::chrono::nanoseconds (paced_deadline_ns - epoch);
         while (std::chrono::steady_clock::now () < paced_deadline
                && !_completion->fatal.load (std::memory_order_acquire)) {
             const auto [ok, submitted] = submit_round (submit_cursor, submit_count, &schedule);
             if (!ok)
                 break;
             const auto now = static_cast<uint64_t> (perf_metric::now_ns ());
-            const auto wake_ns = schedule.due (now)
-                                   ? paced_deadline_ns
-                                   : std::min (paced_deadline_ns, schedule.next_ns ());
-            const auto wake_deadline =
-              std::chrono::steady_clock::time_point (std::chrono::nanoseconds (wake_ns));
+            const auto wake_deadline = schedule.due (now)
+              ? paced_deadline
+              : std::min (paced_deadline, std::chrono::steady_clock::time_point (
+                                           std::chrono::nanoseconds (schedule.next_ns ())));
             if (!progress_once (wake_deadline, !submitted))
                 break;
         }
@@ -302,8 +308,7 @@ template <typename SocketT> class client_bench_t
             close_requesters_and_drain (_slots, _ready_queue, _completion);
             return false;
         }
-        if (_completion->fatal.load (std::memory_order_acquire)
-            || _completion->latency.count () == 0)
+        if (_completion->fatal.load (std::memory_order_acquire))
             return false;
         const bench_latency_stats_t latency = _completion->latency.snapshot ();
         print_client_result_lines (_lib_name, _config.result_pattern, _transport, _msg_size,
@@ -346,7 +351,7 @@ template <typename SocketT> class client_bench_t
                                            _monitors.back ()))
                     return false;
                 slot->socket->connect (_endpoint);
-                slot->logical.payload.assign (payload_size, 'q');
+                slot->logical.payload.assign (payload_size, 'c');
                 _slots.push_back (std::move (slot));
             }
             const bool ready = wait_connect_ready_all (_monitors, _settings.connect_ready_timeout_ms);
@@ -374,24 +379,18 @@ template <typename SocketT> class client_bench_t
         bool submitted = false;
         for (size_t offset = 0; offset < count_; ++offset) {
             const auto now = perf_metric::now_ns ();
-            auto phase = perf_metric::phase_active;
-            if (schedule_) {
-                if (!schedule_->due (now))
-                    break;
-                phase = perf_multi_measurement::latency_sample (now, schedule_->epoch_ns,
-                                                                _settings.latency_duration_seconds)
-                          ? perf_metric::phase_latency
-                          : perf_metric::phase_warmup;
-            }
+            if (schedule_ && !schedule_->due (now))
+                break;
+            const auto phase = schedule_ ? perf_metric::phase_latency : perf_metric::phase_active;
             // As in C REQREP, submit one request per sender visit.
             auto &slot = *_slots[cursor_];
             cursor_ = (cursor_ + 1) % _slots.size ();
-            const auto previous_seq = slot.next_seq;
+
             if (!launch_request (slot, phase, schedule_)) {
                 _completion->fatal.store (true, std::memory_order_release);
                 return {false, submitted};
             }
-            submitted |= slot.next_seq != previous_seq;
+            submitted |= slot.logical.launch.load (std::memory_order_acquire) == logical_launch_t::ready;
         }
         return {true, submitted};
     }
@@ -499,18 +498,23 @@ template <typename SocketT> class client_bench_t
             && perf_metric::is_expected (header, completion_->run_id, phase,
                                          completion_->msg_size)) {
             const uint64_t completion_ns = static_cast<uint64_t> (perf_metric::now_ns ());
+            if (sample_start != 0 && completion_ns >= sample_start
+                && completion_ns < completion_->deadline_ns.load (std::memory_order_acquire))
+                completion_->completed.fetch_add (1, std::memory_order_relaxed);
             const bool in_window =
               phase == perf_metric::phase_active
                 ? completion_ns < completion_->deadline_ns.load (std::memory_order_acquire)
                 : header.sent_ts_ns > 0 && static_cast<uint64_t> (header.sent_ts_ns) >= sample_start
                     && static_cast<uint64_t> (header.sent_ts_ns)
                          < completion_->deadline_ns.load (std::memory_order_acquire);
-            if (in_window) {
+            if (in_window && header.sent_ts_ns > 0
+                && completion_ns >= static_cast<uint64_t> (header.sent_ts_ns)) {
                 if (phase == perf_metric::phase_latency) {
                     completion_->latency.add (
                       perf_metric::elapsed_latency_ns (completion_ns, header.sent_ts_ns) * 0.5);
+                } else {
+                    completion_->completed.fetch_add (1, std::memory_order_relaxed);
                 }
-                completion_->completed.fetch_add (1, std::memory_order_relaxed);
             }
         }
     }
@@ -542,7 +546,6 @@ template <typename SocketT> class client_bench_t
               submission.result == ZLINK_SUBMIT_BACKPRESSURED;
             if (submission.result != ZLINK_SUBMIT_OK && !backpressured)
                 throw std::logic_error ("unexpected request submit result");
-            const uint64_t due_ns = schedule_ ? schedule_->submitted () : 0;
             logical_->launch.store (
               backpressured ? logical_launch_t::waiting_admission
                             : logical_launch_t::ready,
@@ -555,7 +558,7 @@ template <typename SocketT> class client_bench_t
                 }
                 const uint64_t admitted_ns = static_cast<uint64_t> (perf_metric::now_ns ());
                 if (schedule_)
-                    schedule_->accepted (admitted_ns, due_ns);
+                    schedule_->accepted (admitted_ns);
                 else if (admitted_ns < completion_->deadline_ns.load (std::memory_order_acquire))
                     ++completion_->active_sends;
                 std::vector<zlink::message_t> reply =
@@ -563,7 +566,9 @@ template <typename SocketT> class client_bench_t
                 observe_reply (completion_, reply);
             }
             catch (const zlink::request_error_t &err) {
-                if (err.result () != zlink::request_result_t::timed_out)
+                if (err.result () != zlink::request_result_t::timed_out
+                    && static_cast<uint64_t> (perf_metric::now_ns ())
+                         < completion_->deadline_ns.load (std::memory_order_acquire))
                     completion_->fatal.store (true, std::memory_order_release);
             }
             catch (...) {
@@ -608,21 +613,27 @@ inline void server_signal_handler (int)
     server_stop_flag ().store (true, std::memory_order_release);
 }
 
-inline bool submit_router_reply (zlink::received_t &received_,
-                                 zlink::message_t &part_)
+// Preserve the original parts and opaque reply context across failed attempts.
+inline bool submit_router_reply (zlink::received_t &received)
 {
+    auto &parts = received.parts ();
+    auto first = parts.front ().copy ();
     try {
-        if (measurement_part_count () == 2) {
-            zlink::message_t tail = measurement_empty_part ();
-            received_.reply ().message (part_).message (tail).submit ();
+        if (parts.size () == 2) {
+            auto tail = parts[1].copy ();
+            received.reply ().message (first).message (tail).submit ();
         } else {
-            received_.reply ().message (part_).submit ();
+            received.reply ().message (first).submit ();
         }
         return true;
     }
     catch (const zlink::submit_error_t &err) {
-        errno = err.internal_errno ();
-        return false;
+        if (err.result () == zlink::submit_result_t::backpressured
+            && (err.internal_errno () == EAGAIN || err.internal_errno () == EWOULDBLOCK))
+            return false;
+        if (server_stop_flag ().load () && (!err.internal_errno () || err.internal_errno () == ENOTCONN))
+            return true;
+        throw;
     }
 }
 
@@ -667,10 +678,19 @@ inline bool run_server (const config_t &config_,
     print_ready (endpoint);
 
     zlink::poller_t poller;
-    poller.add (server, zlink::poll_event_flag_t::pollin, 0);
+    using flags = zlink::poll_event_flag_t;
+    std::deque<zlink::received_t> pending;
+    std::unordered_map<zlink::routing_id_t, size_t> pending_by_route;
+    auto events = flags::pollin;
+    poller.add (server, events, 0);
     zlink::poll_event_t event;
     while (!server_stop_flag ().load (std::memory_order_acquire)) {
         try {
+            const auto wanted = pending.empty () ? flags::pollin : flags::pollin | flags::pollout;
+            if (wanted != events) {
+                poller.modify (server, wanted);
+                events = wanted;
+            }
             if (poller.wait (&event, 1, std::chrono::milliseconds (100)) == 0)
                 continue;
         }
@@ -679,7 +699,9 @@ inline bool run_server (const config_t &config_,
                 continue;
             return false;
         }
-        for (;;) {
+        if (server_stop_flag ().load ())
+            break;
+        while (perf::poll_event_has (event.revents, flags::pollin)) {
             zlink::received_t received;
             const int rc = server.recv (received, zlink::recv_flags_t::dontwait);
             if (rc != 0) {
@@ -688,14 +710,25 @@ inline bool run_server (const config_t &config_,
                     break;
                 return false;
             }
-            // PERF_POLICY / C parity: the reference server receives and echoes
-            // one native part. Use the public single-part view so the C++ case
-            // does not add vector materialization that is absent from C.
-            if (!measurement_parts_valid (received.parts ()) || !received.reply_token ().has_value ())
-                continue;
-            zlink::message_t &part = received.parts ().front ();
-            if (!submit_router_reply (received, part))
+            if (!measurement_parts_valid (received.parts ()) || !received.reply_token ()
+                || !received.routing_id () || received.routing_id ()->size () == 0)
                 return false;
+            const auto &rid = *received.routing_id ();
+            if (pending_by_route.contains (rid) || !submit_router_reply (received)) {
+                ++pending_by_route[rid];
+                pending.push_back (std::move (received));
+            }
+        }
+        if (!pending.empty () && perf::poll_event_has (event.revents, flags::pollout)) {
+            auto reply = std::move (pending.front ());
+            pending.pop_front ();
+            if (!submit_router_reply (reply)) {
+                pending.push_back (std::move (reply));
+            } else {
+                auto route = pending_by_route.find (*reply.routing_id ());
+                if (--route->second == 0)
+                    pending_by_route.erase (route);
+            }
         }
     }
     return true;

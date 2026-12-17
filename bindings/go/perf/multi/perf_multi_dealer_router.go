@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"time"
 
 	zlink "zlink.systems/zlink"
 	"zlink.systems/zlink/perf/internal/perfcommon"
@@ -31,16 +32,7 @@ func runMultiDealerRouterServer(cfg multiConfig) {
 	perfcommon.Must(serverCtx.RecalculateAutoHwm())
 	flushControlLine("READY,%s", endpoint)
 
-	serverDone := make(chan struct{})
-	stopSignal := waitForStopAsync()
-	go startMultiRouterRouterEchoServer(router, stopSignal, serverDone)
-	select {
-	case <-serverDone:
-	case <-stopSignal:
-		// The echo loop observes the same control signal and leaves its poller
-		// before the deferred socket/context close runs.
-		<-serverDone
-	}
+	perfcommon.Must(runMultiRelay(router, waitForStopAsync()))
 }
 
 // runMultiDealerRouterClient continuously submits until socket HWM applies
@@ -54,17 +46,18 @@ func runMultiDealerRouterClient(cfg multiConfig, endpoint string) perfcommon.Res
 	for i := 0; i < cfg.clients; i++ {
 		dealer, err := clientCtx.DealerSocket()
 		perfcommon.Must(err)
-		dealerMon := perfcommon.OpenMonitor(dealer)
+		dealerMon := perfcommon.OpenMultiMonitor(dealer)
 		perfcommon.Must(perfcommon.ConfigureTLSClient(dealer, cfg.transport))
 		perfcommon.ApplyMultiHWM(dealer, cfg.pattern)
 		perfcommon.ApplyMultiBenchmarkSocketOptions(dealer, cfg.transport)
-		rid := zlink.NewRoutingID([]byte(fmt.Sprintf("dealer-%06d", i)))
+		rid := zlink.NewRoutingID([]byte(fmt.Sprintf("client_%d", i)))
 		perfcommon.Must(dealer.SetRoutingID(rid))
 		perfcommon.Must(dealer.Connect(endpoint))
 		dealers = append(dealers, dealerRouterClient{socket: dealer, monitor: dealerMon})
 	}
+	readyDeadline := time.Now().Add(perfcommon.MultiReadyTimeout())
 	for _, dealer := range dealers {
-		perfcommon.WaitConnectedWithTimeout(perfcommon.MultiReadyTimeout(), dealer.monitor)
+		perfcommon.Must(perfcommon.WaitReady(dealer.monitor, nil, 1, readyDeadline))
 	}
 	// PERF_MULTI_TEST_POLICY § 1.6: recalculate after target connections ready.
 	perfcommon.Must(clientCtx.RecalculateAutoHwm())

@@ -4,11 +4,16 @@ package systems.zlink.perf.multi;
 
 import static systems.zlink.perf.multi.PerfMultiPacing.NS_PER_MS;
 import static systems.zlink.perf.multi.PerfMultiPacing.NS_PER_SECOND;
+import static systems.zlink.perf.multi.PerfMultiPacing.SETTLE_NS;
 import static systems.zlink.perf.PerfUtil.PHASE_ACTIVE;
 import static systems.zlink.perf.PerfUtil.PHASE_LATENCY;
 import static systems.zlink.perf.PerfUtil.PHASE_WARMUP;
 
 import systems.zlink.contracts.core.Context;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.sockets.SendFlags;
+import systems.zlink.perf.PerfErrno;
+import systems.zlink.perf.PerfStopToken;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.eventing.PollEventFlags;
 import systems.zlink.contracts.eventing.SocketMonitor;
@@ -37,8 +42,6 @@ final class PerfMultiPubSub {
     private static final long DRAIN_TIMEOUT_NS = 60 * NS_PER_SECOND;
     private static final long DRAIN_QUIET_NS = 50 * NS_PER_MS;
     private static final int RECEIVE_POLL_MS = 10;
-    private static final long CATCH_UP_WINDOW_NS = 500 * NS_PER_MS;
-    private static final long RECEIVE_QUANTUM = 1;
 
     private PerfMultiPubSub() {}
 
@@ -46,6 +49,11 @@ final class PerfMultiPubSub {
         try (Context ctx = PerfUtil.newContext(config);
                 PubSocket pub = ctx.createPubSocket()) {
             PerfUtil.applySocketOptions(pub, config);
+            int noDrop = PerfUtil.intEnv("PERF_MULTI_PUBSUB_XPUB_NODROP", 0);
+            if (noDrop != 0 && noDrop != 1) {
+                throw new IllegalArgumentException("PERF_MULTI_PUBSUB_XPUB_NODROP must be 0 or 1");
+            }
+            pub.options().noDrop(noDrop == 1);
             PerfUtil.configureServerTls(pub, config.transport());
             byte[] payloadBuffer = PerfUtil.preparePayloadBuffer(config.size());
             pub.bind(config.endpoint());
@@ -68,7 +76,7 @@ final class PerfMultiPubSub {
                         PerfUtil.nextSequence(),
                         PerfUtil.nowNs());
             }
-            finishPublishing(pub, payloadBuffer, config.size(), PHASE_ACTIVE);
+            finishPublishing(pub, config.size(), PHASE_ACTIVE);
             long controlTimeout = config.connectReadyTimeoutMs() * NS_PER_MS + DRAIN_TIMEOUT_NS;
             Signal paced = control.await("PHASE_PACED", controlTimeout);
             if (paced.value() <= 0) {
@@ -83,14 +91,16 @@ final class PerfMultiPubSub {
                             PerfMultiPacing.targetRate(paced.value(), config.durationSeconds()),
                             latencyNs,
                             control);
-            finishPublishing(pub, payloadBuffer, config.size(), PHASE_LATENCY);
-            control.await("PHASE_COMPLETE", controlTimeout + latencyNs);
-            System.out.printf(
-                    Locale.ROOT,
-                    "REFERENCE,current,PUBSUB,%s,%d,sender_late,%d%n",
-                    config.transport(),
-                    config.size(),
-                    late);
+            finishPublishing(pub, config.size(), PHASE_LATENCY);
+            control.await("PHASE_COMPLETE", controlTimeout);
+            if (late > 0) {
+                System.out.printf(
+                        Locale.ROOT,
+                        "REFERENCE,current,PUBSUB,%s,%d,sender_late,%d%n",
+                        config.transport(),
+                        config.size(),
+                        late);
+            }
             return PerfUtil.Result.silent(config);
         }
     }
@@ -149,8 +159,9 @@ final class PerfMultiPubSub {
             monitors.clear();
             long activeNs = config.durationSeconds() * NS_PER_SECOND;
             long latencyNs = PerfMultiPacing.latencyDurationNs(config);
+            long pacedNs = SETTLE_NS + latencyNs;
             long caseBudgetMs =
-                    (activeNs + 2 * latencyNs + 2 * DRAIN_TIMEOUT_NS) / NS_PER_MS
+                    (activeNs + pacedNs + 2 * DRAIN_TIMEOUT_NS) / NS_PER_MS
                             + config.connectReadyTimeoutMs();
             System.out.println("PUBSUB_CASE_BUDGET_MS," + config.size() + "," + caseBudgetMs);
             PerfControl.emitClientReady(config.size());
@@ -171,7 +182,6 @@ final class PerfMultiPubSub {
                         activeEnd,
                         control,
                         metrics,
-                        null,
                         activeReceived)) {
                     throw new IllegalStateException("pubsub_active_drain_timeout");
                 }
@@ -185,8 +195,6 @@ final class PerfMultiPubSub {
                     throw new IllegalStateException("pubsub_subscriber_without_active_samples");
                 }
 
-                double rate = PerfMultiPacing.targetRate(minActive, config.durationSeconds());
-                PacedReceive paced = new PacedReceive(config, latencyNs, rate);
                 System.out.println("PHASE_DRAINED," + config.size() + "," + minActive);
                 long[] latencyReceived = new long[subscribers.size()];
                 boolean pacedDrained =
@@ -196,21 +204,15 @@ final class PerfMultiPubSub {
                                 pollSet,
                                 config.size(),
                                 PHASE_LATENCY,
-                                PerfUtil.nowNs() + 2 * latencyNs,
+                                PerfUtil.nowNs() + pacedNs,
                                 control,
                                 metrics,
-                                paced,
                                 latencyReceived);
                 System.out.println(
                         "PHASE_COMPLETE," + config.size() + "," + minCount(latencyReceived));
 
                 PerfUtil.Result result = metrics.finishMulti(config);
-                if (!pacedDrained || metrics.latencySampleCount() == 0) {
-                    paced.printReference(config);
-                    return result.withInvalidLatency(
-                            pacedDrained ? "receiver_not_caught_up_by_deadline" : "paced_drain_timeout");
-                }
-                return result;
+                return pacedDrained ? result : result.withInvalidLatency("paced_drain_timeout");
             }
         } finally {
             for (TopicMessage received : receivedSlots) {
@@ -241,24 +243,44 @@ final class PerfMultiPubSub {
         }
     }
 
-    private static void publish(PubSocket pub, Message message) {
-        if (PerfUtil.measurementPartCount() == 2) {
-            pub.publish(TOPIC).message(message).message(PerfUtil.measurementTail()).submit();
-        } else {
-            pub.publish(TOPIC).message(message).submit();
-        }
-    }
-
     private static void publishPayload(
             PubSocket pub, byte[] buffer, int size, int phase, long seq, long timestamp) {
-        try (Message message =
-                PerfUtil.resetAndWritePayload(null, buffer, size, (byte) phase, seq, timestamp)) {
-            publish(pub, message);
+        boolean marker = timestamp == 0;
+        for (int attempt = 1; ; attempt++) {
+            try (Message message = PerfUtil.payload(buffer, size, (byte) phase, seq, timestamp);
+                    Message tail = PerfUtil.measurementPartCount() == 2
+                            ? PerfUtil.measurementTail() : null) {
+                var publication = pub.publish(TOPIC).message(message);
+                if (tail != null) {
+                    publication.message(tail);
+                }
+                publication.flags(marker ? SendFlags.NONE : SendFlags.DONT_WAIT).submit();
+                return;
+            } catch (ZlinkSubmitException failure) {
+                int errno = failure.getNativeErrno();
+                boolean blocked = errno == PerfErrno.EAGAIN || errno == PerfErrno.EWOULDBLOCK_WIN;
+                if (marker) {
+                    if (attempt < PerfStopToken.SEND_MAX_ATTEMPTS
+                            && (blocked || errno == PerfErrno.EINTR || errno == PerfErrno.ETIMEDOUT)) {
+                        continue;
+                    }
+                    throw failure;
+                }
+                if (!blocked) {
+                    throw failure;
+                }
+                try (var poller = PerfSocketPollSet.fromSockets(List.of(pub), PollEventFlags.POLLOUT)) {
+                    while (poller.poll(100) == 0) {
+                        // Preserve the original stamp and retry only on POLLOUT.
+                    }
+                }
+            }
         }
     }
 
-    private static void finishPublishing(PubSocket pub, byte[] buffer, int size, int phase) {
-        publishPayload(pub, buffer, size, phase, 0, 0);
+    private static void finishPublishing(PubSocket pub, int size, int phase) {
+        pub.options().sendTimeout(PerfStopToken.SEND_TIMEOUT);
+        publishPayload(pub, new byte[PerfUtil.HEADER_SIZE], size, phase, 0, 0);
         System.out.println("PHASE_DONE," + size + "," + phase);
     }
 
@@ -271,9 +293,8 @@ final class PerfMultiPubSub {
             PhaseControl control) {
         long epoch = PerfUtil.nowNs();
         var schedule = new PerfMultiPacing.Schedule(epoch, rate);
-        long catchUpDeadline = epoch + latencyNs;
-        long end = catchUpDeadline + latencyNs;
-        long caughtUpAt = 0;
+        long sampleStart = epoch + SETTLE_NS;
+        long end = sampleStart + latencyNs;
         long sent = 0;
         long late = 0;
         while (true) {
@@ -283,12 +304,7 @@ final class PerfMultiPubSub {
             }
             Signal signal = control.poll();
             if (signal != null) {
-                signal.require("PHASE_CATCHUP");
-                if (signal.atNs() <= catchUpDeadline) {
-                    caughtUpAt = signal.atNs();
-                    end = caughtUpAt + latencyNs;
-                    continue;
-                }
+                throw new IllegalStateException("pubsub_paced_interrupted_" + signal.name());
             }
             long next = schedule.dueAt(sent);
             if (now < next) {
@@ -298,13 +314,17 @@ final class PerfMultiPubSub {
                 }
                 continue;
             }
-            int phase = caughtUpAt == 0 ? PHASE_WARMUP : PHASE_LATENCY;
-            publishPayload(pub, buffer, size, phase, PerfUtil.nextSequence(), PerfUtil.nowNs());
+            int phase = pacedPhase(now, sampleStart, end);
+            publishPayload(pub, buffer, size, phase, PerfUtil.nextSequence(), now);
             if (PerfMultiPacing.isLate(PerfUtil.nowNs(), next)) {
                 late++;
             }
             sent++;
         }
+    }
+
+    static int pacedPhase(long sentAt, long sampleStart, long sampleEnd) {
+        return sentAt >= sampleStart && sentAt < sampleEnd ? PHASE_LATENCY : PHASE_WARMUP;
     }
 
     private static boolean receivePhase(
@@ -316,7 +336,6 @@ final class PerfMultiPubSub {
             long deadline,
             PhaseControl control,
             PerfUtil.Metrics metrics,
-            PacedReceive paced,
             long[] measured) {
         long drainDeadline = deadline + DRAIN_TIMEOUT_NS;
         boolean[] stopped = new boolean[subscribers.size()];
@@ -338,22 +357,19 @@ final class PerfMultiPubSub {
             if (doneAt != 0 && stoppedCount == subscribers.size()) {
                 return true;
             }
-            // PUB may drop the marker. Confirm the poller is empty after the quiet interval.
+            // A lossy publisher may drop the marker.
             boolean quiet =
                     doneAt != 0
-                            && now >= deadline
+                            && (phase == PHASE_LATENCY || now >= deadline)
                             && Math.min(now, drainDeadline) - Math.max(lastPayloadAt, doneAt)
                                     >= DRAIN_QUIET_NS;
-            int readyCount = quiet ? pollSet.poll(0) : 0;
-            if (quiet && readyCount == 0) {
+            if (quiet) {
                 return true;
             }
             if (now >= drainDeadline) {
                 return false;
             }
-            if (!quiet) {
-                readyCount = pollSet.poll(RECEIVE_POLL_MS);
-            }
+            int readyCount = pollSet.poll(RECEIVE_POLL_MS);
             for (int offset = 0; offset < readyCount; offset++) {
                 if (!pollSet.readyHasEventAt(offset, PollEventFlags.POLLIN)) {
                     continue;
@@ -370,39 +386,33 @@ final class PerfMultiPubSub {
                         break;
                     }
                     lastPayloadAt = receivedAt;
+                    if (message.getRoutingId().isPresent() || !TOPIC.equals(message.topic())) {
+                        continue;
+                    }
                     Message payload = PerfUtil.measurementPayload(message.parts());
                     if (payload == null) {
                         throw new IllegalStateException("pubsub_invalid_measurement_parts");
                     }
-                    PerfUtil.Header header = PerfUtil.decodeHeader(payload, size, receivedAt);
-                    if (header == null) {
-                        continue;
-                    }
-                    if (header.sentTsNanos() == 0) {
-                        if (header.phase() == phase && !stopped[index]) {
+                    if (PerfUtil.isPubSubMarker(payload, size, phase)) {
+                        if (!stopped[index]) {
                             stopped[index] = true;
                             stoppedCount++;
                         }
                         continue;
                     }
-                    if (paced == null) {
+                    PerfUtil.Header header = PerfUtil.decodeHeader(payload, size, receivedAt);
+                    if (header == null || header.sentTsNanos() == 0) {
+                        continue;
+                    }
+                    if (phase == PHASE_ACTIVE) {
                         if (header.phase() == PHASE_ACTIVE && receivedAt < deadline) {
                             measured[index]++;
                             metrics.recordEvent();
                         }
-                    } else if (paced.record(index, header, receivedAt, metrics)) {
+                    } else if (PerfMultiPacing.recordLatencySample(metrics, header, receivedAt)) {
                         measured[index]++;
                     }
                 }
-            }
-            if (paced != null && paced.observe(PerfUtil.nowNs())) {
-                System.out.println("PHASE_CATCHUP," + size);
-                System.out.printf(
-                        Locale.ROOT,
-                        "PUBSUB_CATCHUP_DIAG,%d,%.6f,%d%n",
-                        size,
-                        (PerfUtil.nowNs() - paced.epoch) / (double) NS_PER_SECOND,
-                        paced.windowInFlight);
             }
         }
     }
@@ -413,88 +423,5 @@ final class PerfMultiPubSub {
             min = Math.min(min, count);
         }
         return min;
-    }
-
-    static final class PacedReceive {
-        private final long[] received;
-        private final long[] windowReceived;
-        private final PerfUtil.Metrics reference;
-        private final long latencyNs;
-        private final double rate;
-        private long epoch;
-        private long windowStart;
-        private long windowScheduled;
-        private long windowInFlight;
-        private long nextProgress;
-        private long inflightFloor = Long.MAX_VALUE;
-        private boolean caughtUp;
-
-        PacedReceive(PerfUtil.Config config, long latencyNs, double rate) {
-            received = new long[config.clients()];
-            windowReceived = new long[received.length];
-            reference = new PerfUtil.Metrics(config);
-            this.latencyNs = latencyNs;
-            this.rate = rate;
-        }
-
-        boolean record(
-                int index, PerfUtil.Header header, long receivedAt, PerfUtil.Metrics metrics) {
-            if (header.phase() != PHASE_WARMUP && header.phase() != PHASE_LATENCY) {
-                return false;
-            }
-            received[index]++;
-            long sentAt = header.sentTsNanos();
-            if (!PerfMultiPacing.hasSendTimestamp(header, receivedAt)) {
-                return false;
-            }
-            if (epoch == 0) {
-                epoch = sentAt;
-            }
-            reference.recordLatencySampleNanos(header.latencyNanos());
-            return caughtUp && PerfMultiPacing.recordLatencySample(metrics, header, receivedAt);
-        }
-
-        boolean observe(long now) {
-            if (caughtUp || epoch == 0 || now - epoch > latencyNs) {
-                return false;
-            }
-            long scheduled = (long) (rate * ((now - epoch) / (double) NS_PER_SECOND));
-            long inFlight = Math.max(0L, scheduled - minCount(received));
-            if (now >= nextProgress) {
-                inflightFloor = Math.min(inflightFloor, inFlight);
-                nextProgress = now + NS_PER_SECOND;
-            }
-            if (windowStart != 0 && inFlight <= windowInFlight) {
-                if (now - windowStart < CATCH_UP_WINDOW_NS) {
-                    return false;
-                }
-                long minDelta = Long.MAX_VALUE;
-                for (int index = 0; index < received.length; index++) {
-                    minDelta = Math.min(minDelta, received[index] - windowReceived[index]);
-                }
-                if (minDelta + RECEIVE_QUANTUM >= scheduled - windowScheduled) {
-                    caughtUp = true;
-                    return true;
-                }
-            }
-            windowStart = now;
-            windowInFlight = inFlight;
-            windowScheduled = scheduled;
-            System.arraycopy(received, 0, windowReceived, 0, received.length);
-            return false;
-        }
-
-        void printReference(PerfUtil.Config config) {
-            double[] percentiles = reference.latencyPercentilesNanos(0.50, 0.99);
-            long floor = inflightFloor == Long.MAX_VALUE ? 0 : inflightFloor;
-            String prefix = "REFERENCE,current,PUBSUB," + config.transport() + "," + config.size();
-            System.out.printf(
-                    Locale.ROOT, "%s,latency_ref_p50,%.6f%n", prefix, percentiles[0] / NS_PER_MS);
-            System.out.printf(
-                    Locale.ROOT, "%s,latency_ref_p99,%.6f%n", prefix, percentiles[1] / NS_PER_MS);
-            System.out.println(prefix + ",inflight_floor," + floor);
-            System.out.printf(
-                    Locale.ROOT, "%s,inflight_floor_ms,%.6f%n", prefix, floor / rate * 1000.0);
-        }
     }
 }

@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -28,32 +27,13 @@ static const char *k_pattern = "STREAM";
 static const char k_stop_token[] = "__zlink_perf_stop__";
 static std::atomic<bool> g_stop_requested (false);
 
-struct queued_packet_t
-{
-    zlink::routing_id_t routing_id;
-    zlink::message_t packet;
-
-    queued_packet_t (const zlink::routing_id_t &routing_id_, zlink::message_t &&packet_) :
-        routing_id (routing_id_), packet (std::move (packet_))
-    {
-    }
-
-    queued_packet_t (queued_packet_t &&) = default;
-    queued_packet_t &operator= (queued_packet_t &&) = default;
-};
-
 struct stream_dispatcher_t
 {
     explicit stream_dispatcher_t (zlink::stream_socket_t &server_) : server (server_) {}
 
-    // The pull loop owns the FIFO and drives all admission continuations
-    // through its public POLLCOMPLETION poller.
     zlink::stream_socket_t &server;
-    std::deque<queued_packet_t> pending_packets;
-    size_t sends_in_flight = 0;
+    bool pending = false;
     bool failed = false;
-
-    size_t pending_admissions () const { return pending_packets.size () + sends_in_flight; }
 };
 
 std::chrono::milliseconds stream_drain_timeout ()
@@ -101,12 +81,6 @@ inline bool is_stop_payload (const zlink::message_t &body_)
            && std::memcmp (data, k_stop_token, size) == 0;
 }
 
-inline bool stale_stream_route (const zlink::submit_error_t &error_)
-{
-    return error_.result () == zlink::submit_result_t::not_connected
-           || error_.result () == zlink::submit_result_t::not_found;
-}
-
 inline bool perf_debug_enabled ()
 {
     // Read once per process: PERF_DEBUG is a launch-time knob and this guard
@@ -135,12 +109,6 @@ perf::detached_async_task_t send_packet_async (std::shared_ptr<stream_dispatcher
         else if (submission.result != ZLINK_SUBMIT_OK)
             throw std::logic_error ("unexpected send submit result");
     }
-    catch (const zlink::submit_error_t &error) {
-        if (!stale_stream_route (error)) {
-            debug_send_failure (error.internal_errno ());
-            ctx_->failed = true;
-        }
-    }
     catch (const zlink::binding_error_t &error) {
         debug_send_failure (error.internal_errno ());
         ctx_->failed = true;
@@ -149,10 +117,10 @@ perf::detached_async_task_t send_packet_async (std::shared_ptr<stream_dispatcher
         debug_send_failure (EIO);
         ctx_->failed = true;
     }
-    --ctx_->sends_in_flight;
+    ctx_->pending = false;
 }
 
-void enqueue_packet (stream_dispatcher_t &ctx_, zlink::stream_packet_t &packet_)
+void echo_packet (const std::shared_ptr<stream_dispatcher_t> &ctx_, zlink::stream_packet_t &packet_)
 {
     if (is_stop_payload (packet_.body ())) {
         request_stop ();
@@ -160,16 +128,17 @@ void enqueue_packet (stream_dispatcher_t &ctx_, zlink::stream_packet_t &packet_)
     }
     if (!packet_.routing_id ().has_value () || packet_.routing_id ()->size () == 0) {
         debug_send_failure (EPROTO);
-        ctx_.failed = true;
+        ctx_->failed = true;
         return;
     }
 
     zlink::message_t frame = perf::multi::stream_frame (packet_.header (), packet_.body ());
     if (!frame.valid ()) {
-        ctx_.failed = true;
+        ctx_->failed = true;
         return;
     }
-    ctx_.pending_packets.emplace_back (*packet_.routing_id (), std::move (frame));
+    ctx_->pending = true;
+    send_packet_async (ctx_, *packet_.routing_id (), std::move (frame));
 }
 
 void wait_for_stop_stdin ()
@@ -186,7 +155,6 @@ void wait_for_stop_stdin ()
 }
 
 bool run_server_pull_loop (const std::shared_ptr<stream_dispatcher_t> &ctx_,
-                           size_t capacity_,
                            std::chrono::milliseconds drain_timeout_)
 {
     using clock = std::chrono::steady_clock;
@@ -205,7 +173,7 @@ bool run_server_pull_loop (const std::shared_ptr<stream_dispatcher_t> &ctx_,
             drain_deadline = clock::now () + drain_timeout_;
 
         if (drain_deadline) {
-            if (ctx_->pending_admissions () == 0)
+            if (!ctx_->pending)
                 break;
             if (clock::now () >= *drain_deadline) {
                 // Account for admissions already ready at the deadline.
@@ -219,20 +187,12 @@ bool run_server_pull_loop (const std::shared_ptr<stream_dispatcher_t> &ctx_,
                         return false;
                     }
                 }
-                drain_timed_out = ctx_->pending_admissions () != 0;
+                drain_timed_out = ctx_->pending;
                 break;
             }
         }
 
-        if (!ctx_->pending_packets.empty ()) {
-            auto packet = std::move (ctx_->pending_packets.front ());
-            ctx_->pending_packets.pop_front ();
-            ++ctx_->sends_in_flight;
-            send_packet_async (ctx_, std::move (packet.routing_id), std::move (packet.packet));
-            continue;
-        }
-
-        const auto next_events = drain_deadline || ctx_->pending_admissions () == capacity_
+        const auto next_events = drain_deadline || ctx_->pending
                                    ? poll_event_flag_t::pollcompletion
                                    : active_events;
         if (events != next_events) {
@@ -260,14 +220,14 @@ bool run_server_pull_loop (const std::shared_ptr<stream_dispatcher_t> &ctx_,
                  == 0)
             continue;
 
-        // Queued and submitted-but-unadmitted echoes share the same capacity.
-        while (ctx_->pending_admissions () < capacity_ && !ctx_->failed
+        // Stop pulling until the binding has admitted the current packet.
+        while (!ctx_->pending && !ctx_->failed
                && !g_stop_requested.load (std::memory_order_acquire)) {
             zlink::stream_packet_t packet;
             try {
                 if (!ctx_->server.recv_packet (packet, zlink::recv_flags_t::dontwait))
                     break;
-                enqueue_packet (*ctx_, packet);
+                echo_packet (ctx_, packet);
             }
             catch (const zlink::recv_error_t &error) {
                 const int err = error.internal_errno ();
@@ -396,7 +356,7 @@ bool perf_stream_server (const std::string &lib_name, const std::string &transpo
         stdin_watcher.detach ();
 
         return run_server_pull_loop (std::make_shared<stream_dispatcher_t> (server),
-                                     settings.clients, stream_drain_timeout ());
+                                     stream_drain_timeout ());
     }
     catch (const zlink::binding_error_t &) {
         return false;

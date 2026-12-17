@@ -41,10 +41,13 @@ class CompletionDrainOrderContractTest {
                 Thread drainThread = Thread.currentThread();
                 assertEquals(2, CompletionNativeFixture.drain(owner));
                 assertEquals(List.of("recv:21", "recv:22", "recv:NO_DATA", "submit:" + (request ? 23 : 0)), core.order);
+                assertTrue(second.isDone(), "public drain must settle the terminal completion");
+                assertEquals(java.util.concurrent.Future.State.FAILED, second.state());
+                assertEquals(RequestResult.TIMED_OUT,
+                    assertInstanceOf(ZlinkRequestException.class, second.exceptionNow()).getResult());
                 assertNotSame(drainThread, completionThread.get(
                     TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS),
                     "public completion strand must run off the drain thread");
-                assertTrue(second.isDone(), "public drain must settle the terminal completion");
                 assertEquals(RequestResult.TIMED_OUT,
                     assertInstanceOf(ZlinkRequestException.class, CompletionNativeFixture.failure(second)).getResult());
                 if (request) {
@@ -52,6 +55,7 @@ class CompletionDrainOrderContractTest {
                     core.requestResult(core.submissions.getLast(), RequestResult.OK);
                     assertEquals(1, CompletionNativeFixture.drain(owner));
                 }
+                assertTrue(waiter.isDone());
                 waiter.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             }
             core.attempts.add(new CompletionNativeFixture.Attempt(

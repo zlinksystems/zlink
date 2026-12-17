@@ -128,10 +128,6 @@ class router_router_client_bench_t
             debug_log ("run_phase(active) failed errno=" + std::to_string (errno));
             ok = false;
         }
-        if (ok && _result.active_count == 0) {
-            debug_log ("active_count stayed zero");
-            ok = false;
-        }
 
         unsigned long long paced_received = 0;
         if (ok) {
@@ -233,7 +229,7 @@ class router_router_client_bench_t
 
     perf::async_task_t<bool> run_sender (perf::application_ready_queue_t &ready_queue,
                                          socket_state_t &state,
-                                         perf::multi::echo_reply_drain_t &replies,
+                                         perf::multi::echo_reply_drain_t &replies, size_t slot,
                                          perf_metric::phase_t phase,
                                          std::chrono::steady_clock::time_point deadline,
                                          unsigned long long &count,
@@ -253,24 +249,18 @@ class router_router_client_bench_t
             if (now >= deadline_ns)
                 break;
             if (schedule && !schedule->due (now)) {
-                co_await ready_queue.schedule ();
+                co_await ready_queue.keep_turn ();
                 continue;
             }
             const uint64_t seq = _seq.fetch_add (1, std::memory_order_relaxed);
-            const perf_metric::phase_t message_phase =
-              schedule
-                  && !perf_multi_measurement::latency_sample (now, schedule->epoch_ns,
-                                                              _settings.latency_duration_seconds)
-                ? perf_metric::phase_warmup
-                : phase;
             if (!perf_metric::stamp_payload (request_buffer.data (), state.payload_size, _run_id,
-                                             message_phase, _msg_size, seq, now))
+                                             phase, _msg_size, seq, now))
                 co_return false;
             zlink::message_t request = zlink::message_t::from (
               std::as_bytes (std::span<const char> (request_buffer.data (), state.payload_size)));
             if (!request.valid ())
                 co_return false;
-            replies.submitted ();
+            replies.submitted (slot);
             bool blocked = false;
             try {
                 auto builder = std::move (state.sock->send (_server_rid)).message (request);
@@ -280,23 +270,17 @@ class router_router_client_bench_t
                 blocked = submission.result == ZLINK_SUBMIT_BACKPRESSURED;
                 if (!blocked && submission.result != ZLINK_SUBMIT_OK)
                     co_return false;
-                const uint64_t due_ns = schedule ? schedule->submitted () : 0;
                 if (blocked)
                     co_await std::move (submission.admitted);
                 const auto admitted_ns = perf_metric::now_ns ();
                 if (schedule)
-                    schedule->accepted (admitted_ns, due_ns);
+                    schedule->accepted (admitted_ns);
                 else if (admitted_ns < deadline_ns)
                     ++count;
             }
-            catch (const zlink::submit_error_t &err) {
-                if (!replies.finished ())
-                    co_return false;
-                if (err.result () != zlink::submit_result_t::not_connected
-                    && err.result () != zlink::submit_result_t::not_found
-                    && err.internal_errno () != EINTR)
-                    co_return false;
-                blocked = true;
+            catch (const zlink::submit_error_t &) {
+                replies.finished (slot);
+                co_return false;
             }
             if (blocked || burst.complete ()) {
                 burst.reset ();
@@ -362,14 +346,12 @@ class router_router_client_bench_t
         try {
             perf::multi::bench_latency_sampler_t latency;
             unsigned long long count = 0;
-            perf::multi::echo_reply_drain_t replies;
+            perf::multi::echo_reply_drain_t replies (_socket_states.size ());
             // PERF_MULTI_TEST_POLICY § 1.3.1: the application deadline bounds an
             // otherwise signal-driven wait. POLLIN and public async send
             // progress share this poller, so no periodic wakeup fallback is
             // required.
-            const auto start = schedule ? std::chrono::steady_clock::time_point (
-                                            std::chrono::nanoseconds (schedule->epoch_ns))
-                                        : std::chrono::steady_clock::now ();
+            const auto start = std::chrono::steady_clock::now ();
             const auto deadline =
               start
               + std::chrono::duration_cast<std::chrono::steady_clock::duration> (
@@ -377,11 +359,8 @@ class router_router_client_bench_t
             // C echo client (perf_multi_client_helpers.hpp): the teardown window
             // is max(PERF_MULTI_SEND_DRAIN_TIMEOUT_MS, 3 s per active second)
             // because small messages can fill every per-client Core queue.
-            const auto drain_deadline =
-              deadline
-              + std::chrono::milliseconds (std::max (
-                _settings.send_drain_timeout_ms,
-                std::max (1, _settings.duration_seconds) * 3000));
+            const auto drain_timeout = std::chrono::milliseconds (std::max<int64_t> (
+              _settings.send_drain_timeout_ms, std::max (1, _settings.duration_seconds) * 3000LL));
 
             perf::application_poller_coordinator_t coordinator (
               _poller, _socket_states.size ());
@@ -389,12 +368,13 @@ class router_router_client_bench_t
             senders.reserve (_socket_states.size ());
             for (size_t i = 0; i < _socket_states.size (); ++i)
                 senders.emplace_back (run_sender (coordinator.ready_queue (), _socket_states[i],
-                                                  replies, phase, deadline, active_sends,
+                                                  replies, i, phase, deadline, active_sends,
                                                   schedule));
 
-            const auto dispatch_ready = [this, phase, deadline, lat_out, &latency, &count, &replies,
+            const auto dispatch_ready = [this, phase, deadline, &latency, &count, &replies,
                                          schedule, &coordinator] (const zlink::poll_event_t *events_,
                                                     size_t ready_count) {
+                replies.begin_dispatch ();
                 for (size_t i = 0; i < ready_count; ++i) {
                     const size_t slot_index = events_[i].slot;
                     if (slot_index >= _socket_states.size ())
@@ -424,41 +404,18 @@ class router_router_client_bench_t
                                            + std::to_string (recv_rc));
                                 continue;
                             }
-                            if (schedule
-                                && perf_metric::is_expected (
-                                  header, _run_id, perf_metric::phase_warmup, _msg_size)) {
-                                if (!replies.finished ())
-                                    return false;
-                                continue;
-                            }
-                            if (perf_metric::is_expected (header, _run_id, phase, _msg_size)) {
-                                if (!replies.finished ())
-                                    return false;
-                                if (phase == perf_metric::phase_active
-                                    && std::chrono::steady_clock::now () >= deadline)
-                                    continue;
-                                ++count;
-                                if (lat_out && phase == perf_metric::phase_latency) {
-                                    const int64_t now_ns = perf_metric::now_ns ();
-                                    if (header.sent_ts_ns > 0
-                                        && now_ns >= header.sent_ts_ns) {
-                                        const double latency_ns =
-                                          static_cast<double> (
-                                            now_ns - header.sent_ts_ns)
-                                          * 0.5;
-                                        latency.add (latency_ns);
-                                    }
-                                }
-                            } else {
-                                debug_log ("active header mismatch");
-                            }
+                            if (perf_metric::is_expected (header, _run_id, phase, _msg_size)
+                                && !replies.record_echo (slot_index, header, deadline, schedule,
+                                                         _settings.latency_duration_seconds,
+                                                         count, latency))
+                                return false;
                         }
                     }
                 }
                 return true;
             };
             if (!coordinator.run_until_senders_drained (
-                  deadline, drain_deadline, senders, dispatch_ready, schedule, true))
+                  deadline, drain_timeout, senders, dispatch_ready, schedule, [&] { return replies.empty (); }))
                 co_return false;
 
             for (size_t i = 0; i < senders.size (); ++i) {
@@ -466,14 +423,7 @@ class router_router_client_bench_t
                     co_return false;
             }
 
-            // Match the C echo client: receive admitted echoes before closing,
-            // without extending the deadline or counting teardown traffic.
-            if (!replies.drain (_poller, _socket_states.size (), drain_deadline,
-                                dispatch_ready))
-                co_return false;
-
-            if (count == 0
-                || (lat_out && phase == perf_metric::phase_latency && latency.count () == 0))
+            if (!schedule && (count == 0 || active_sends == 0))
                 co_return false;
 
             if (count_out)

@@ -7,15 +7,16 @@ internal static class PerfRouterRouter
         using var context = SingleSockets.CreateContext(options);
         using var receiver = context.CreateRouterSocket();
         using var sender = context.CreateRouterSocket();
-        RoutingId receiverId = RoutingId.From("ROUTER1"u8);
+        RoutingId receiverId = SingleBatch.ReceiverId;
         receiver.SetRoutingId(receiverId);
-        sender.SetRoutingId(RoutingId.From("ROUTER2"u8));
+        sender.SetRoutingId(SingleBatch.SenderId);
         sender.Options.Mandatory = true;
         SingleSockets.Connect(options, receiver, sender);
 
         using var received = Received.Create();
         return new SingleBatch(options).RunOneWay(sender, receiver,
             payload => PerfSocketIo.SendMeasurement(sender, receiverId, payload),
-            flags => receiver.Recv(received, flags) ? received.Parts : null);
+            flags => receiver.Recv(received, flags)
+                ? SingleBatch.CheckEnvelope(received, SingleBatch.SenderId) : null);
     }
 }
