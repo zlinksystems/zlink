@@ -7,6 +7,7 @@ import statistics
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from datetime import datetime, timezone
 
 IS_WINDOWS = os.name == "nt"
@@ -503,6 +504,29 @@ def _stop_server_process(proc, shutdown_timeout_ms):
                 pass
 
 
+def read_selected_pipe_lines(events, pending):
+    # Read from the descriptor selected by the OS. TextIOWrapper.readline()
+    # can keep a complete control record in its own buffer after select().
+    for key, _ in events:
+        pipe = key.fileobj
+        chunk = os.read(pipe.fileno(), 65536)
+        data = pending.pop(pipe, b"") + chunk
+        if not chunk:
+            if data:
+                yield pipe, data.decode("utf-8", errors="replace")
+            yield pipe, ""
+            continue
+
+        lines = data.split(b"\n")
+        pending[pipe] = lines.pop()
+        for line in lines:
+            yield pipe, (line + b"\n").decode("utf-8", errors="replace")
+
+
+def read_pipe_tail(pipe, pending):
+    return (pending.pop(pipe, b"") + pipe.buffer.read()).decode("utf-8", errors="replace")
+
+
 def run_split_server_client_test(
     server_binary_path,
     client_binary_path,
@@ -536,6 +560,7 @@ def run_split_server_client_test(
     server_proc = None
     proc = None
     selector = None
+    pending = {}
 
     try:
         server_proc = subprocess.Popen(
@@ -561,8 +586,7 @@ def run_split_server_client_test(
             events = selector.select(timeout=min(0.5, ready_deadline - time.monotonic()))
             if not events:
                 continue
-            for key, _ in events:
-                line = key.fileobj.readline()
+            for _, line in read_selected_pipe_lines(events, pending):
                 if not line:
                     continue
                 endpoint = parse_ready_endpoint_line(line)
@@ -619,9 +643,8 @@ def run_split_server_client_test(
                     break
                 continue
 
-            for key, _ in events:
-                line = key.fileobj.readline()
-                if key.fileobj is server_proc.stdout:
+            for pipe, line in read_selected_pipe_lines(events, pending):
+                if pipe is server_proc.stdout:
                     if line.strip() == f"SERVER_START_READY,{fallback_size}":
                         proc.stdin.write(f"START,{fallback_size}\n")
                         proc.stdin.flush()
@@ -699,7 +722,7 @@ def run_split_server_client_test(
 
         selector.close()
         if proc.stdout is not None:
-            tail = proc.stdout.read()
+            tail = read_pipe_tail(proc.stdout, pending)
             if tail:
                 for line in tail.splitlines():
                     prep_line = parse_prep_line(line, transport, expected_sizes)
@@ -731,14 +754,21 @@ def run_split_server_client_test(
         if proc is not None and proc.poll() is None:
             proc.kill()
             proc.wait()
-        if proc is not None and proc.stdin is not None:
-            proc.stdin.close()
+        if proc is not None:
+            if proc.stdin is not None:
+                with suppress(OSError):
+                    proc.stdin.close()
+            if proc.stdout is not None:
+                proc.stdout.close()
         _stop_server_process(server_proc, server_shutdown_timeout_ms)
+        if server_proc is not None and server_proc.stdin is not None:
+            with suppress(OSError):
+                server_proc.stdin.close()
         if server_proc is not None and server_proc.stdout is not None:
-            try:
-                tail = server_proc.stdout.read()
-            except Exception:
+            with server_proc.stdout as stdout:
                 tail = ""
+                with suppress(OSError):
+                    tail = read_pipe_tail(stdout, pending)
             if tail:
                 for line in tail.splitlines():
                     prep_line = parse_prep_line(line, transport, expected_sizes)
