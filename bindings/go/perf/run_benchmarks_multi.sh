@@ -674,6 +674,9 @@ prepare_core_runtime() {
   fi
   echo "Go package runtime: ${runtime}"
   echo "Go package runtime sha256: ${runtime_sha}"
+  # The cgo directive links against bindings/go/native/<platform>; a release runtime selected
+  # with --core-version lives elsewhere, so the linker gets the same directory (as the single runner does).
+  export LIBRARY_PATH="${native_dir}${LIBRARY_PATH:+:${LIBRARY_PATH}}"
   export LD_LIBRARY_PATH="${native_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 }
 
