@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
@@ -13,6 +15,7 @@ import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeerResolver;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
+import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -23,8 +26,70 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 final class ZLinkAutoConnectLoopTest {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void sealStopsQueuedDiscoveryAndPreservesTheInFlightDeadline(boolean completeBeforeStop)
+            throws Exception {
+        var first = new CompletableFuture<List<ZLinkAutoConnectPeer>>();
+        var deadline = new AtomicReference<>(Instant.MAX);
+        var observed = new AtomicReference<ZLinkStoreCancellation.Admission>();
+        var scans = new AtomicInteger();
+        var executor = new RecordingExecutor();
+        var resolver =
+                new ZLinkAutoConnectPeerResolver() {
+                    @Override
+                    public CompletionStage<List<ZLinkAutoConnectPeer>> listPeers(
+                            ZLinkAutoConnectType type, String mesh, ZLinkLocationRole role) {
+                        throw new AssertionError("Missing discovery cancellation");
+                    }
+
+                    @Override
+                    public CompletionStage<List<ZLinkAutoConnectPeer>> listPeers(
+                            ZLinkAutoConnectType type,
+                            String mesh,
+                            ZLinkLocationRole role,
+                            ZLinkStoreCancellation.Admission cancellation) {
+                        scans.incrementAndGet();
+                        observed.set(cancellation);
+                        return first;
+                    }
+                };
+        var options = new ZLinkLocationOptions();
+        var loop =
+                new ZLinkAutoConnectLoop(
+                        reconciler(resolver, executor, options),
+                        options,
+                        () -> CompletableFuture.completedFuture(null),
+                        () -> {
+                            var limit = deadline.get();
+                            return limit == null || !Instant.now().isBefore(limit);
+                        });
+        try {
+            loop.start();
+            loop.reconcileNow();
+            loop.seal();
+            assertFalse(observed.get().isCancellationRequested());
+            deadline.set(Instant.EPOCH);
+            assertTrue(observed.get().isCancellationRequested());
+            if (completeBeforeStop) first.complete(List.of(peer()));
+            var stopping = loop.stop();
+            stopping.toCompletableFuture().get(2, TimeUnit.SECONDS);
+            if (!completeBeforeStop) {
+                assertFalse(first.isDone());
+                first.complete(List.of(peer()));
+            }
+            loop.reconcileNow();
+            assertEquals(1, scans.get());
+            assertEquals(List.of(), executor.operations);
+        } finally {
+            first.complete(List.of());
+            loop.stop().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+    }
+
     @Test
     void immediateReconcileRefreshesAfterInFlightReadWithoutWaitingForPollingPeriod()
             throws Exception {

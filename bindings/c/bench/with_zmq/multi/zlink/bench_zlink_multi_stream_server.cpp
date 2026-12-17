@@ -1,10 +1,13 @@
 #include "perf_common.hpp"
 #include "perf_common_multi.hpp"
 #include "bench_multi_resource.hpp"
+#include "../../../../perf/multi/common/perf_multi_handshake.hpp"
 #include "../../../../perf/multi/common/perf_multi_stream_session.hpp"
 
+#include <chrono>
 #include <csignal>
 #include <cstring>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <string>
@@ -34,37 +37,11 @@ inline void install_signal_handlers ()
 #endif
 }
 
-inline bool parse_queue_probe_command (const std::string &line, size_t *msg_size_out)
-{
-    if (!msg_size_out)
-        return false;
-
-    static const char k_prefix[] = "QUEUE,";
-    if (line.compare (0, sizeof (k_prefix) - 1, k_prefix) != 0)
-        return false;
-
-    const char *value = line.c_str () + (sizeof (k_prefix) - 1);
-    if (!value || *value == '\0')
-        return false;
-
-    errno = 0;
-    char *end = NULL;
-    const unsigned long parsed = std::strtoul (value, &end, 10);
-    if (errno != 0 || end == value || !end || *end != '\0' || parsed == 0)
-        return false;
-
-    *msg_size_out = static_cast<size_t> (parsed);
-    return true;
-}
-
 inline void start_control_stdin_watcher ()
 {
     std::thread stdin_watcher ([] () {
         std::string line;
         while (std::getline (std::cin, line)) {
-            size_t queue_size = 0;
-            if (parse_queue_probe_command (line, &queue_size))
-                continue;
             if (line == "STOP" || line == "QUIT") {
                 perf_stop_requested ().store (true, std::memory_order_release);
                 return;
@@ -147,10 +124,17 @@ int main (int argc, char **argv)
 
     const bench_multi_cpu_sample_t cpu_start = bench_multi_capture_cpu_sample ();
     const bench_settings_t settings = resolve_bench_settings ();
+    apply_benchmark_hwm (server, settings.hwm);
+    int backlog = 0;
+    size_t length = sizeof (backlog);
+    if (zlink_get_option (server, ZLINK_OPT_BACKLOG, &backlog, &length) != ZLINK_CONFIG_OK) {
+        zlink_close (server);
+        return 1;
+    }
+    std::cout << "STREAM_BACKLOG," << backlog << std::endl;
     const std::vector<size_t> sizes = resolve_bench_msg_sizes (64);
 
     set_sockopt_int (server, ZLINK_OPT_LINGER, 0, "ZLINK_OPT_LINGER");
-    apply_benchmark_hwm (server, settings.hwm);
 
     const int io_timeout_ms = resolve_bench_count ("PERF_STREAM_TIMEOUT_MS", 5000);
     set_sockopt_int (server, ZLINK_OPT_SNDTIMEO, io_timeout_ms, "ZLINK_OPT_SNDTIMEO");
@@ -166,6 +150,11 @@ int main (int argc, char **argv)
         return 1;
     }
 
+    connect_monitor_t monitor;
+    if (!open_connect_monitor (server, monitor)) {
+        zlink_close (server);
+        return 1;
+    }
     const std::string endpoint =
       bind_server_endpoint (server, transport, lib_name + "_stream_server");
     if (endpoint.empty ()) {
@@ -173,6 +162,7 @@ int main (int argc, char **argv)
             std::cerr << "[multi-stream-server] bind endpoint failed errno=" << zlink_errno ()
                       << std::endl;
         }
+        close_connect_monitor (monitor);
         zlink_close (server);
         return 1;
     }
@@ -180,9 +170,53 @@ int main (int argc, char **argv)
     perf_stop_requested ().store (false, std::memory_order_release);
     perf_multi_stream::reset_session (&g_stream_session, server);
     install_signal_handlers ();
-    start_control_stdin_watcher ();
-
     std::cout << "READY," << endpoint << std::endl;
+    const size_t msg_size = sizes.front ();
+    // Drain the bounded monitor during connection, as the C perf STREAM server does.
+    auto start = std::async (std::launch::async, [msg_size] {
+        return perf_multi_handshake::wait_for_start_from_stdin (msg_size);
+    });
+    bool monitor_ok = true;
+    while (start.wait_for (std::chrono::milliseconds (0)) != std::future_status::ready) {
+        if (poll_connect_ready_count (monitor) >= static_cast<int> (settings.clients)
+            || monitor.state->error_code != 0)
+            break;
+        zlink_pollitem_t item = {monitor.monitor, 0, ZLINK_POLLIN, 0};
+        if (perf_socket_poll (&item, 1, 50) < 0 && zlink_errno () != EINTR) {
+            monitor_ok = false;
+            break;
+        }
+    }
+
+    const bool ready = start.get () && monitor_ok
+                       && wait_connect_ready_count (
+                         monitor, settings.clients, settings.connect_ready_timeout_ms);
+    const size_t ready_count = poll_connect_ready_count (monitor);
+    const int monitor_error = monitor.state->error_code;
+    close_connect_monitor (monitor);
+    if (!ready) {
+        std::cerr << "[multi-stream-server] START failed ready=" << ready_count
+                  << " expected=" << settings.clients << " monitor_error=" << monitor_error
+                  << std::endl;
+        perf_multi_stream::clear_session (&g_stream_session);
+        zlink_close (server);
+        return 1;
+    }
+
+
+    apply_benchmark_hwm (server, settings.hwm);
+    if (zlink_ctx_auto_hwm_recalculate (ctx.get ()) != ZLINK_CONFIG_OK) {
+        std::cerr << "[multi-stream-server] HWM recalculation failed errno=" << zlink_errno ()
+                  << std::endl;
+        perf_multi_stream::clear_session (&g_stream_session);
+        zlink_close (server);
+        return 1;
+    }
+
+    perf_print_auto_hwm_snapshot (server, false, "server-connected", transport, true,
+                                  msg_size, ZLINK_SOCKET_STREAM);
+    start_control_stdin_watcher ();
+    std::cout << "SERVER_START_READY," << msg_size << std::endl;
 
     const int rc = perf_multi_stream::run_server_event_loop (&g_stream_session, k_stop_token);
 

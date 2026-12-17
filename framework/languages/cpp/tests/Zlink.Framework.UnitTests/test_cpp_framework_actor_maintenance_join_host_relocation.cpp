@@ -5,6 +5,7 @@
 #include "../support/actor_maintenance_join_stream_fixture.hpp"
 #include "../support/host_lifecycle_wait.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include <zlink/framework.hpp>
@@ -29,9 +30,9 @@ TEST (ActorMaintenanceJoin, HostShutdownClosesOccupiedUserSpot)
 {
     auto evidence_owner = std::make_shared<observations_t> ();
     auto &evidence = *evidence_owner;
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     host_t host;
-    configure (host, evidence_owner, first_rid,
-               std::make_shared<fw::runtime::in_memory_location_store_t> (),
+    configure (host, evidence_owner, first_rid, store,
                std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
     host.start ();
     ASSERT_TRUE (ready (host));
@@ -69,7 +70,7 @@ TEST (ActorMaintenanceJoin, HostShutdownClosesOccupiedUserSpot)
       services.get_required<fw::spot_manager_t> ().close (created.value ().spot).result ();
     ASSERT_TRUE (explicit_close);
     EXPECT_FALSE (explicit_close.value ());
-    auto &repository = services.get_required<fw::location_repository_t> ();
+    fw::runtime::provider_location_repository_t repository (*store);
     const auto before =
       repository.read_authority (fw::runtime::actor_authority_key (actor_id)).result ().value ();
     ASSERT_TRUE (std::holds_alternative<fw::authority_snapshot_t> (before));

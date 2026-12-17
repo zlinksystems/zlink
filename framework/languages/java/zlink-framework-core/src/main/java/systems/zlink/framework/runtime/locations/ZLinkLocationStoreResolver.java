@@ -16,6 +16,7 @@ public final class ZLinkLocationStoreResolver {
                 new ZLinkProviderLocationRepository(
                         registration.storeInstance(),
                         ZLinkLocationRuntime.SYSTEM_MONOTONIC_NANOS,
-                        registration.options().ownerLeaseFencingMargin()));
+                        registration.options().ownerLeaseFencingMargin(),
+                        registration.lifetime(registration.storeInstance())));
     }
 }

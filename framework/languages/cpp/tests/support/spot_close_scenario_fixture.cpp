@@ -5,6 +5,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/timers/timer_runtime.hpp"
@@ -255,7 +256,11 @@ class scenario_client_t final : public zf::hosted_service_t
     std::thread _worker;
     std::string authority_state (zf::service_provider_t &services, const std::string &spot_id)
     {
-        auto &locations = services.get_required<zf::location_repository_t> ();
+        return authority_state (services.get_required<zf::location_repository_t> (), spot_id);
+    }
+
+    std::string authority_state (zf::location_repository_t &locations, const std::string &spot_id)
+    {
         const auto read =
           locations.read_authority (zf::runtime::spot_authority_key (spot_id)).result ().value ();
         const auto *snapshot = std::get_if<zf::authority_snapshot_t> (&read);
@@ -837,7 +842,7 @@ class scenario_client_t final : public zf::hosted_service_t
                 store.release_held_commit (false);
                 throw std::runtime_error ("Close did not reach authority release");
             }
-            auto &repository = services.get_required<zf::location_repository_t> ();
+            zf::runtime::provider_location_repository_t repository (store);
             auto shutdown = _app->shutdown (expires ? 100ms : 3s);
             stopping = true;
             if (!expires) {
@@ -857,7 +862,7 @@ class scenario_client_t final : public zf::hosted_service_t
             }
             auto terminal = shutdown.result_for (expires ? 2s : 0ms);
             actual["completedBeforeRelease"] = terminal.has_value ();
-            actual["authorityBeforeRelease"] = authority_state (services, spot_id);
+            actual["authorityBeforeRelease"] = authority_state (repository, spot_id);
             actual["ownerDeletedBeforeRelease"] = store.owner_lease_released.load ();
             store.release_held_commit (false);
             const auto close_result = closing.result ();
@@ -869,6 +874,7 @@ class scenario_client_t final : public zf::hosted_service_t
             const auto result = terminal->value ();
             actual["deadlineExceeded"] =
               result.reason == zf::termination_reason_t::deadline_exceeded;
+            actual["teardownFailed"] = result.reason == zf::termination_reason_t::teardown_failed;
             actual["stopped"] = result.outcome == zf::termination_outcome_t::stopped;
             actual["descriptorsAfterShutdown"] =
               repository.list_mesh_nodes (mesh_name).result ().value ().items.size ();

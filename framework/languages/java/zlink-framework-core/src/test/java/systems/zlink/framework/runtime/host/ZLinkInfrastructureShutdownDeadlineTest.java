@@ -8,22 +8,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkInfrastructureShutdownDeadlineTest {
     private static final long WAIT_SECONDS = 30;
@@ -41,6 +46,164 @@ final class ZLinkInfrastructureShutdownDeadlineTest {
     @Test
     void lateSpotPublisherSettlementReportsForceStopped() throws Exception {
         assertDeadlineOutcome(false, true);
+    }
+
+    @Test
+    void directCloseWithExpiredBudgetAndNoStoreHandoffPublishesDeadlineExceeded() throws Exception {
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                        new DefaultZLinkFrameworkOptions(),
+                        new ZLinkJavaBackendAdapterFactory(),
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        new ZLinkFrameworkRuntimeTestAccess.Construction())) {
+            runtime.startupCompletion().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+            var closing = runtime.closeAsync(Duration.ZERO).toCompletableFuture();
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> closing.get(3, TimeUnit.SECONDS));
+            org.junit.jupiter.api.Assertions.assertInstanceOf(
+                    java.util.concurrent.TimeoutException.class, failure.getCause().getCause());
+            var terminal = runtime.status().terminationResult().orElseThrow();
+            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, terminal.outcome());
+            assertEquals(ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED, terminal.reason());
+        }
+    }
+
+    @Test
+    void closeHandsOffUnresponsiveOwnerCleanupAndPreservesTeardownFailure() throws Exception {
+        var store = new UnresponsiveCleanupStore();
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(store);
+        var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+        var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                        options,
+                        new ZLinkJavaBackendAdapterFactory(),
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                .channelInfrastructureExecutor(failChannelCleanup(executor)));
+        runtime.startupCompletion().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+        store.holdCleanup = true;
+        var closing = runtime.closeAsync(Duration.ofMillis(500)).toCompletableFuture();
+        try {
+            store.entered.get(2, TimeUnit.SECONDS);
+            var failure =
+                    assertThrows(
+                            java.util.concurrent.ExecutionException.class,
+                            () -> closing.get(3, TimeUnit.SECONDS));
+            assertTrue(
+                    java.util.stream.Stream.concat(
+                                    java.util.stream.Stream.of(failure.getCause()),
+                                    java.util.Arrays.stream(failure.getCause().getSuppressed()))
+                            .anyMatch(
+                                    error ->
+                                            error.getCause() != null
+                                                    && "injected executor cleanup failure"
+                                                            .equals(
+                                                                    error.getCause()
+                                                                            .getMessage())));
+            var terminal = runtime.status().terminationResult().orElseThrow();
+            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, terminal.outcome());
+            assertEquals(ZLinkFrameworkTerminationReason.TEARDOWN_FAILED, terminal.reason());
+            assertEquals(0, store.disposals.get());
+            assertEquals(
+                    terminal,
+                    runtime.shutdown(Duration.ofMillis(500))
+                            .toCompletableFuture()
+                            .get(2, TimeUnit.SECONDS));
+        } finally {
+            store.release.complete(
+                    new ZLinkStoreScanPageResult(
+                            new ZLinkStoreScanPage(List.of(), null, Instant.now())));
+        }
+        store.disposed.get(2, TimeUnit.SECONDS);
+        assertEquals(1, store.disposals.get());
+    }
+
+    @Test
+    void shutdownHandsOffUnresponsiveOwnerCleanup() throws Exception {
+        var store = new UnresponsiveCleanupStore();
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(store);
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                        options,
+                        new ZLinkJavaBackendAdapterFactory(),
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        new ZLinkFrameworkRuntimeTestAccess.Construction())) {
+            runtime.startupCompletion().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+            store.holdCleanup = true;
+            var shutdown = runtime.shutdown(Duration.ofMillis(500)).toCompletableFuture();
+            try {
+                store.entered.get(2, TimeUnit.SECONDS);
+                var terminal = shutdown.get(3, TimeUnit.SECONDS);
+                assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, terminal.outcome());
+                assertEquals(ZLinkFrameworkTerminationReason.TEARDOWN_FAILED, terminal.reason());
+                assertEquals(0, store.disposals.get());
+                int calls = store.calls.get();
+                store.release.complete(
+                        new ZLinkStoreScanPageResult(
+                                new ZLinkStoreScanPage(
+                                        List.of(),
+                                        new ZLinkStoreScanCursor("late"),
+                                        Instant.now())));
+                store.disposed.get(2, TimeUnit.SECONDS);
+                assertEquals(calls, store.calls.get());
+                assertEquals(1, store.disposals.get());
+                assertEquals(terminal, runtime.status().terminationResult().orElseThrow());
+            } finally {
+                store.release.complete(
+                        new ZLinkStoreScanPageResult(
+                                new ZLinkStoreScanPage(List.of(), null, Instant.now())));
+            }
+        }
+    }
+
+    private static final class UnresponsiveCleanupStore
+            implements ZLinkLocationStore, AutoCloseable {
+        private final ZLinkInMemoryProviderLocationStore inner =
+                new ZLinkInMemoryProviderLocationStore();
+        private final AtomicInteger calls = new AtomicInteger();
+        private final AtomicInteger disposals = new AtomicInteger();
+        private final CompletableFuture<Void> entered = new CompletableFuture<>();
+        private final CompletableFuture<Void> disposed = new CompletableFuture<>();
+        private final CompletableFuture<ZLinkStoreScanResult> release = new CompletableFuture<>();
+        private volatile boolean holdCleanup;
+
+        @Override
+        public CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey key, ZLinkStoreCancellation cancellation) {
+            calls.incrementAndGet();
+            return inner.read(key, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
+            calls.incrementAndGet();
+            return inner.write(request, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreScanResult> scan(
+                ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
+            calls.incrementAndGet();
+            if (holdCleanup && request.prefix().startsWith("authority")) {
+                entered.complete(null);
+                return release;
+            }
+            return inner.scan(request, cancellation);
+        }
+
+        @Override
+        public void close() {
+            disposals.incrementAndGet();
+            disposed.complete(null);
+        }
     }
 
     @Test

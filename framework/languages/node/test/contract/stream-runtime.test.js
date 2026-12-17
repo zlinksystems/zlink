@@ -4414,6 +4414,7 @@ test('production command 36 is sent by binding identity after owner lifecycle fi
   const actorId = 'actor-command36-sender-lease';
   const wireHeaders = [];
   const ingressResults = [];
+  let reliableParts;
   let serviceIngress;
   const raw = {
     ...sessionBindingControlPorts(),
@@ -4427,6 +4428,7 @@ test('production command 36 is sent by binding identity after owner lifecycle fi
     },
     async sendApplication(targetNodeRid, parts) {
       assert.equal(targetNodeRid, 'session-owner');
+      reliableParts = parts;
       wireHeaders.push(serviceStatefulWire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0])));
       const result = await serviceIngress({
         ...decodeRouteMeshIngress(parts, false),
@@ -4471,13 +4473,13 @@ test('production command 36 is sent by binding identity after owner lifecycle fi
     bindingGeneration: 1n,
     acceptedHighWater: 0n
   });
-  let deliveries = 0;
+  const deliveredChannels = [];
   const bindingResult = await serviceRuntime.bindSession(
     'session',
     serviceActor.ref,
     1000,
-    () => {
-      deliveries += 1;
+    (_sessionRid, _payload, channel) => {
+      deliveredChannels.push(channel);
       return true;
     },
     undefined
@@ -4536,7 +4538,7 @@ test('production command 36 is sent by binding identity after owner lifecycle fi
   assert.equal(wireHeaders[0].expectedBindingGeneration, binding.bindingGeneration);
   assert.deepEqual(serviceSubmitResults, [SubmitResult.Ok]);
   assert.deepEqual(ingressResults, ['application']);
-  assert.equal(deliveries, 1);
+  assert.deepEqual(deliveredChannels, [undefined]);
 
   // Session-Actor binding section 3 item 3: the binding survives an owner
   // lifecycle change, so the source keeps sending by SessionRid and binding
@@ -4548,7 +4550,21 @@ test('production command 36 is sent by binding identity after owner lifecycle fi
     .submit();
   assert.deepEqual(serviceSubmitResults, [SubmitResult.Ok, SubmitResult.Ok]);
   assert.deepEqual(ingressResults, ['application', 'application']);
-  assert.equal(deliveries, 2);
+  assert.deepEqual(deliveredChannels, [undefined, undefined]);
+  for (const channel of [0, 255]) {
+    const head = serviceStatefulWire.encodeBoundSessionSendHeader(
+      wireHeaders[0].actor, binding.bindingGeneration,
+      { packetName: 'RelocationNotice', contentType: 'application/json' }, channel
+    );
+    const parts = [head, reliableParts[1]];
+    assert.equal(await serviceIngress({
+      ...decodeRouteMeshIngress(parts, false),
+      sourceRoutingId: 'actor-node',
+      sourceNodeGeneration: 4n,
+      parts
+    }), 'application');
+  }
+  assert.deepEqual(deliveredChannels, [undefined, undefined, 0, 255]);
   serviceRuntime.close();
 });
 

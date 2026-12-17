@@ -63,11 +63,11 @@ case "$(uname -m)" in
 esac
 
 if [[ "${IS_WINDOWS}" -eq 1 ]]; then
-  BUILD_DIR="${ROOT_DIR}/bindings/c/build/windows-x64"
+  BUILD_DIR="${ROOT_DIR}/bindings/c/build-bench-zmq/windows-x64"
   DEFAULT_TRANSPORTS="tcp,inproc"
 else
-  BUILD_DIR="${ROOT_DIR}/bindings/c/build"
-  DEFAULT_TRANSPORTS="tcp,ipc,inproc"
+  BUILD_DIR="${ROOT_DIR}/bindings/c/build-bench-zmq"
+  DEFAULT_TRANSPORTS="tcp,ws,ipc,inproc"
 fi
 
 STANDARD_PATTERNS="PAIR,PUBSUB,DEALER_DEALER,DEALER_ROUTER,ROUTER_ROUTER"
@@ -114,7 +114,7 @@ Run SINGLE benchmark comparisons (libzmq vs zlink).
 Options:
   -h, --help                  Show this help.
   --pattern NAME              Pattern list (comma-separated) or ALL.
-  --build-dir PATH            Build directory (default: bindings/c/build).
+  --build-dir PATH            Build directory (default: bindings/c/build-bench-zmq).
   --reuse-build               Reuse existing build directory as-is (skip configure/build).
   --clean-build               Remove build directory and do a clean build.
   --output PATH               Tee console logs to a file.
@@ -122,7 +122,7 @@ Options:
   --results-tag NAME          Optional tag in saved result filename.
   --runs N                    Iterations per pattern/transport/size (default: 1).
   --duration N                Override single duration seconds (default: 5).
-  --hwm N                     Override PERF_SINGLE_HWM (default: 1000 in binary).
+  --hwm N                     Set the HWM in messages (default: 0, unlimited).
   --send-hwm N                Override PERF_SINGLE_SNDHWM (fallback: --hwm).
   --recv-hwm N                Override PERF_SINGLE_RCVHWM (fallback: --hwm).
   --sndtimeo N                Override PERF_SINGLE_SNDTIMEO_MS (default: 200).
@@ -356,16 +356,16 @@ if [[ -n "${SINGLE_DURATION_SECONDS}" && ( ! "${SINGLE_DURATION_SECONDS}" =~ ^[0
   echo "duration must be a positive integer." >&2
   exit 1
 fi
-if [[ -n "${SINGLE_HWM}" && ( ! "${SINGLE_HWM}" =~ ^[0-9]+$ || "${SINGLE_HWM}" -lt 1 ) ]]; then
-  echo "hwm must be a positive integer." >&2
+if [[ -n "${SINGLE_HWM}" && ! "${SINGLE_HWM}" =~ ^[0-9]+$ ]]; then
+  echo "hwm must be a non-negative integer." >&2
   exit 1
 fi
-if [[ -n "${SINGLE_SNDHWM}" && ( ! "${SINGLE_SNDHWM}" =~ ^[0-9]+$ || "${SINGLE_SNDHWM}" -lt 1 ) ]]; then
-  echo "send-hwm must be a positive integer." >&2
+if [[ -n "${SINGLE_SNDHWM}" && ! "${SINGLE_SNDHWM}" =~ ^[0-9]+$ ]]; then
+  echo "send-hwm must be a non-negative integer." >&2
   exit 1
 fi
-if [[ -n "${SINGLE_RCVHWM}" && ( ! "${SINGLE_RCVHWM}" =~ ^[0-9]+$ || "${SINGLE_RCVHWM}" -lt 1 ) ]]; then
-  echo "recv-hwm must be a positive integer." >&2
+if [[ -n "${SINGLE_RCVHWM}" && ! "${SINGLE_RCVHWM}" =~ ^[0-9]+$ ]]; then
+  echo "recv-hwm must be a non-negative integer." >&2
   exit 1
 fi
 if [[ -n "${SINGLE_SNDTIMEO_MS}" && ( ! "${SINGLE_SNDTIMEO_MS}" =~ ^[0-9]+$ || "${SINGLE_SNDTIMEO_MS}" -lt 1 ) ]]; then
@@ -392,7 +392,7 @@ IFS=',' read -r -a TRANSPORT_LIST <<< "${TRANSPORTS}"
 for i in "${!TRANSPORT_LIST[@]}"; do
   TRANSPORT_LIST[i]="${TRANSPORT_LIST[i]//[[:space:]]/}"
   case "${TRANSPORT_LIST[i]}" in
-    tcp|inproc)
+    tcp|ws|inproc)
       ;;
     ipc)
       if [[ "${IS_WINDOWS}" -eq 1 ]]; then
@@ -418,6 +418,13 @@ for i in "${!TRANSPORT_LIST[@]}"; do
 done
 
 BUILD_DIR="$(realpath -m "${BUILD_DIR}")"
+
+perf_build_dir="$(realpath -m "${ROOT_DIR}/bindings/c/build")"
+if [[ "${BUILD_DIR}/" == "${perf_build_dir}/"* || "${perf_build_dir}/" == "${BUILD_DIR}/"* ]]; then
+  echo "Error: benchmark build directory overlaps the C perf build: ${BUILD_DIR}" >&2
+  exit 1
+fi
+
 ROOT_DIR="$(realpath -m "${ROOT_DIR}")"
 BENCH_COMPARISON_SCRIPT="$(realpath -m "${BENCH_COMPARISON_SCRIPT}")"
 
@@ -436,7 +443,7 @@ fi
 RESULTS_DIR="$(realpath -m "${RESULTS_DIR}")"
 
 TS="$(date +%Y%m%d_%H%M%S)"
-NAME="perf_${PLATFORM}_${TS}"
+NAME="perf_c_single_${PLATFORM}_${TS}"
 if [[ -n "${RESULTS_TAG}" ]]; then
   NAME="${NAME}_${RESULTS_TAG}"
 fi

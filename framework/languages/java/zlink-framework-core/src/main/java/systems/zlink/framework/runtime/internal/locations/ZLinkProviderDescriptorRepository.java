@@ -184,11 +184,17 @@ public final class ZLinkProviderDescriptorRepository {
 
     CompletionStage<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> listMeshNodes(
             String meshName, ZLinkPageRequest page) {
+        return listMeshNodes(meshName, page, active());
+    }
+
+    CompletionStage<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> listMeshNodes(
+            String meshName, ZLinkPageRequest page, ZLinkStoreCancellation cancellation) {
         return list(
                 meshPrefix(meshName),
                 page,
                 DEFAULT_MESH_PAGE,
-                bytes -> decodeMesh(bytes).descriptor());
+                bytes -> decodeMesh(bytes).descriptor(),
+                cancellation);
     }
 
     CompletionStage<Optional<ZLinkMeshNodeDescriptor>> readMeshNode(
@@ -602,6 +608,15 @@ public final class ZLinkProviderDescriptorRepository {
             ZLinkPageRequest request,
             int defaultPageSize,
             Function<byte[], T> decode) {
+        return list(prefix, request, defaultPageSize, decode, active());
+    }
+
+    private <T> CompletionStage<ZLinkLocationPage<T>> list(
+            String prefix,
+            ZLinkPageRequest request,
+            int defaultPageSize,
+            Function<byte[], T> decode,
+            ZLinkStoreCancellation cancellation) {
         Objects.requireNonNull(request, "request");
         int pageSize = request.pageSize() <= 0 ? defaultPageSize : request.pageSize();
         if (pageSize < 1 || pageSize > MAXIMUM_PAGE_SIZE) {
@@ -612,9 +627,11 @@ public final class ZLinkProviderDescriptorRepository {
                 request.continuationToken() == null
                         ? null
                         : decodeContinuation(prefix, request.continuationToken());
-        return provider.scan(new ZLinkStoreScanRequest(prefix, cursor, pageSize), active())
+        return provider.scan(new ZLinkStoreScanRequest(prefix, cursor, pageSize), cancellation)
                 .thenApply(
                         result -> {
+                            if (cancellation.isCancellationRequested())
+                                throw new java.util.concurrent.CancellationException();
                             if (result instanceof ZLinkStoreScanExpired) {
                                 throw new CompletionException(
                                         new IOException("Location Store snapshot has expired."));

@@ -12,11 +12,11 @@ case "$(uname -s)" in
     ;;
 esac
 
-PATTERNS="DEALER_DEALER,DEALER_ROUTER,ROUTER_ROUTER,PUBSUB,STREAM"
+PATTERNS="DEALER_DEALER,DEALER_ROUTER_SENDSEND,ROUTER_ROUTER_SENDSEND,PUBSUB,STREAM"
 if [[ "${IS_WINDOWS}" -eq 1 ]]; then
   TRANSPORTS_DEFAULT="tcp"
 else
-  TRANSPORTS_DEFAULT="tcp,ipc"
+  TRANSPORTS_DEFAULT="tcp,ws"
 fi
 IFS=',' read -r -a PATTERN_LIST <<< "${PATTERNS}"
 
@@ -103,10 +103,10 @@ default_build_dir() {
   platform="$(detect_platform_tag)"
   arch="$(detect_arch_tag)"
   if [[ "${platform}" == "windows" ]]; then
-    echo "${ROOT_DIR}/bindings/c/build/windows-x64"
+    echo "${ROOT_DIR}/bindings/c/build-bench-zmq/windows-x64"
     return
   fi
-  echo "${ROOT_DIR}/bindings/c/build"
+  echo "${ROOT_DIR}/bindings/c/build-bench-zmq"
 }
 
 default_core_build_dir() {
@@ -304,9 +304,9 @@ Usage: bindings/c/bench/with_zmq/run_benchmarks_multi.sh [options]
 
 Run multi-socket benchmark patterns with libzmq vs zlink comparison.
 Default PATTERN is:
-  DEALER_DEALER,DEALER_ROUTER,ROUTER_ROUTER,PUBSUB,STREAM
-By default, multi-bench keeps warmup at 2s and duration window at 5s.
-By default, multi-bench uses tcp on Windows and tcp,ipc on Linux (override with --transports).
+  DEALER_DEALER,DEALER_ROUTER_SENDSEND,ROUTER_ROUTER_SENDSEND,PUBSUB,STREAM
+The throughput and paced latency windows each default to 5s.
+By default, multi-bench uses tcp on Windows and tcp,ws on Linux (override with --transports).
 
 Options:
   --pattern NAME         Benchmark pattern (default: all patterns above).
@@ -326,10 +326,9 @@ Options:
   --client-io-threads N  Set client io-threads (mapped to common io-threads).
   --msg-sizes LIST       Comma-separated message sizes.
   --transports LIST      Comma-separated transports.
-  --warmup N             Optional override for multi warmup seconds (default 2).
   --duration N           Optional override for multi duration seconds (default 5).
-  --clients N            Override number of client sockets per pattern (default: 100, stream=10000).
-  --hwm N                Override HWM (default: 100, stream=10).
+  --clients N            Override number of client sockets per pattern (default: 100 for every pattern).
+  --hwm N                Override auto-HWM in bytes.
   --sndtimeo N           Override send timeout ms (default: 200).
   --rcvtimeo N           Override recv timeout ms (default: 200).
   --send-timeout-ms N    Alias of --sndtimeo.
@@ -344,7 +343,7 @@ Options:
                          Override BENCH_SERVER_READY_TIMEOUT_MS (default: 10000).
   --connect-ready-timeout-ms N
                          Override connect-ready timeout ms (default: 5000).
-  --monitor-hwm-bytes N  Override monitor HWM bytes (default: 1000).
+  --monitor-hwm-bytes N  Override monitor HWM bytes (default: 4096000).
   --server-shutdown-timeout-ms N
                          Override BENCH_SERVER_SHUTDOWN_TIMEOUT_MS (default: 5000).
   --server-bind-port N
@@ -399,11 +398,11 @@ normalize_with_zmq_pattern() {
     DEALER_DEALER)
       echo "dealer_dealer"
       ;;
-    DEALER_ROUTER)
-      echo "dealer_router"
+    DEALER_ROUTER|DEALER_ROUTER_SENDSEND)
+      echo "dealer_router_sendsend"
       ;;
-    ROUTER_ROUTER)
-      echo "router_router"
+    ROUTER_ROUTER|ROUTER_ROUTER_SENDSEND)
+      echo "router_router_sendsend"
       ;;
     PUBSUB)
       echo "pubsub"
@@ -417,29 +416,11 @@ normalize_with_zmq_pattern() {
   esac
 }
 
-resolve_hwm_value() {
-  local pattern="${1:-}"
-  local explicit_hwm="${2:-}"
-  local default_hwm="${3:-100}"
-  local default_stream_hwm="${4:-10}"
-
-  if [[ -n "${explicit_hwm}" ]]; then
-    echo "${explicit_hwm}"
-    return
-  fi
-
-  if [[ "${pattern}" == "stream" ]]; then
-    echo "${default_stream_hwm}"
-  else
-    echo "${default_hwm}"
-  fi
-}
-
 resolve_clients_value() {
   local pattern="${1:-}"
   local explicit_clients="${2:-}"
   local default_clients="${3:-100}"
-  local default_stream_clients="${4:-10000}"
+  local default_stream_clients="${4:-100}"
 
   if [[ -n "${explicit_clients}" ]]; then
     echo "${explicit_clients}"
@@ -520,8 +501,8 @@ set_build_mode() {
 BUILD_MODE="incremental"
 BUILD_MODE_EXPLICIT=0
 
-WARMUP_SECONDS="${PERF_WARMUP_SECONDS:-2}"
-DURATION_SECONDS="${PERF_DURATION_SECONDS:-5}"
+WARMUP_SECONDS="${PERF_WARMUP_SECONDS:-0}"
+DURATION_SECONDS="${PERF_MULTI_DURATION_SECONDS:-${PERF_DURATION_SECONDS:-5}}"
 RUNS="1"
 TRANSPORTS="${PERF_TRANSPORTS:-${TRANSPORTS_DEFAULT}}"
 MSG_SIZES="${PERF_MSG_SIZES:-}"
@@ -542,14 +523,12 @@ TRANSPORT_TRANSITION_MS="${PERF_TRANSPORT_TRANSITION_MS:-3000}"
 PATTERN_TRANSITION_MS="${PERF_PATTERN_TRANSITION_MS:-3000}"
 SERVER_READY_TIMEOUT_MS="${PERF_SERVER_READY_TIMEOUT_MS:-10000}"
 CONNECT_READY_TIMEOUT_MS="${PERF_CONNECT_READY_TIMEOUT_MS:-5000}"
-MONITOR_HWM_BYTES="${PERF_MONITOR_HWM_BYTES:-1000}"
+MONITOR_HWM_BYTES="${PERF_MONITOR_HWM_BYTES:-4096000}"
 SERVER_SHUTDOWN_TIMEOUT_MS="${PERF_SERVER_SHUTDOWN_TIMEOUT_MS:-5000}"
 SERVER_BIND_PORT="${PERF_SERVER_BIND_PORT:-0}"
 
-EFFECTIVE_DEFAULT_CLIENTS="${PERF_DEFAULT_CLIENTS:-100}"
-EFFECTIVE_DEFAULT_STREAM_CLIENTS="${PERF_DEFAULT_STREAM_CLIENTS:-10000}"
-EFFECTIVE_DEFAULT_HWM="${PERF_DEFAULT_HWM:-100}"
-EFFECTIVE_DEFAULT_STREAM_HWM="${PERF_DEFAULT_STREAM_HWM:-10}"
+EFFECTIVE_DEFAULT_CLIENTS="${PERF_MULTI_DEFAULT_CLIENTS:-${PERF_DEFAULT_CLIENTS:-100}}"
+EFFECTIVE_DEFAULT_STREAM_CLIENTS="${PERF_MULTI_DEFAULT_STREAM_CLIENTS:-${PERF_DEFAULT_STREAM_CLIENTS:-100}}"
 EFFECTIVE_DEFAULT_IO_THREADS="${PERF_DEFAULT_IO_THREADS:-4}"
 EFFECTIVE_DEFAULT_STREAM_IO_THREADS="${PERF_DEFAULT_STREAM_IO_THREADS:-4}"
 SERVER_IO_THREADS="${PERF_SERVER_IO_THREADS:-}"
@@ -808,8 +787,8 @@ if ! is_uint "${RUNS}" || (( RUNS < 1 )); then
   echo "Error: --runs must be a positive integer." >&2
   exit 1
 fi
-if ! is_uint "${WARMUP_SECONDS}"; then
-  echo "Error: --warmup must be a non-negative integer." >&2
+if [[ "${WARMUP_SECONDS}" != "0" ]]; then
+  echo "Error: C perf multi starts measurement after readiness and does not accept a warmup duration." >&2
   exit 1
 fi
 if ! is_uint "${DURATION_SECONDS}" || (( DURATION_SECONDS < 1 )); then
@@ -899,7 +878,7 @@ for raw_pattern in "${SELECTED_PATTERNS[@]}"; do
   mapped="$(normalize_with_zmq_pattern "${raw_pattern}" || true)"
   if [[ -z "${mapped}" ]]; then
     echo "Error: unsupported pattern '${raw_pattern}'." >&2
-    echo "Supported in with_zmq: DEALER_DEALER,DEALER_ROUTER,ROUTER_ROUTER,PUBSUB,STREAM" >&2
+    echo "Supported in with_zmq: DEALER_DEALER,DEALER_ROUTER_SENDSEND,ROUTER_ROUTER_SENDSEND,PUBSUB,STREAM" >&2
     exit 1
   fi
 
@@ -928,7 +907,7 @@ if [[ -n "${RESULT_FILE}" ]]; then
   RESULT_FILE="$(realpath -m "${RESULT_FILE}")"
 else
   TS="$(date +%Y%m%d_%H%M%S)"
-  NAME="perf_$(detect_platform_tag)_${TS}"
+  NAME="perf_c_multi_$(detect_platform_tag)_${TS}"
   if [[ -n "${RESULTS_TAG}" ]]; then
     NAME="${NAME}_${RESULTS_TAG}"
   fi
@@ -950,6 +929,13 @@ if [[ -z "${BUILD_DIR}" ]]; then
   BUILD_DIR="$(default_build_dir)"
 fi
 BUILD_DIR="$(realpath -m "${BUILD_DIR}")"
+
+perf_build_dir="$(realpath -m "${ROOT_DIR}/bindings/c/build")"
+if [[ "${BUILD_DIR}/" == "${perf_build_dir}/"* || "${perf_build_dir}/" == "${BUILD_DIR}/"* ]]; then
+  echo "Error: benchmark build directory overlaps the C perf build: ${BUILD_DIR}" >&2
+  exit 1
+fi
+
 
 if [[ "${BUILD_MODE}" == "reuse" ]]; then
   if [[ ! -d "${BUILD_DIR}" ]]; then
@@ -987,12 +973,10 @@ run_all_patterns() {
   for idx in "${!RUN_PATTERNS[@]}"; do
     local pattern="${RUN_PATTERNS[idx]}"
     local pattern_clients
-    local pattern_hwm
     local pattern_io_threads
     local pattern_connect_concurrency
 
     pattern_clients="$(resolve_clients_value "${pattern}" "${CLIENTS}" "${EFFECTIVE_DEFAULT_CLIENTS}" "${EFFECTIVE_DEFAULT_STREAM_CLIENTS}")"
-    pattern_hwm="$(resolve_hwm_value "${pattern}" "${HWM}" "${EFFECTIVE_DEFAULT_HWM}" "${EFFECTIVE_DEFAULT_STREAM_HWM}")"
     pattern_io_threads="$(resolve_io_threads_value "${pattern}" "${SERVER_IO_THREADS}" "${CLIENT_IO_THREADS}" "${EFFECTIVE_DEFAULT_IO_THREADS}" "${EFFECTIVE_DEFAULT_STREAM_IO_THREADS}")"
     pattern_connect_concurrency="$(resolve_connect_concurrency "${CONNECT_CONCURRENCY}" "${pattern_clients}")"
 
@@ -1003,7 +987,7 @@ run_all_patterns() {
     cmd+=(--warmup "${WARMUP_SECONDS}")
     cmd+=(--duration "${DURATION_SECONDS}")
     cmd+=(--clients "${pattern_clients}")
-    cmd+=(--hwm "${pattern_hwm}")
+    if [[ -n "$HWM" ]]; then cmd+=(--hwm "$HWM"); fi
     cmd+=(--sndtimeo-ms "${SNDTIMEO_MS}")
     cmd+=(--rcvtimeo-ms "${RCVTIMEO_MS}")
     cmd+=(--connect-ready-timeout-ms "${CONNECT_READY_TIMEOUT_MS}")

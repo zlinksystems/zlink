@@ -34,15 +34,31 @@ final class ZLinkOwnerLeaseTracker {
     }
 
     CompletionStage<Duration> remainingAdmissionLifetime(String ownerId, long expectedGeneration) {
-        return admittedLease(ownerId, expectedGeneration, (remaining, sampledAtNanos) -> remaining);
+        return remainingAdmissionLifetime(ownerId, expectedGeneration, () -> false);
+    }
+
+    CompletionStage<Duration> remainingAdmissionLifetime(
+            String ownerId,
+            long expectedGeneration,
+            systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation.Admission
+                    cancellation) {
+        return admittedLease(
+                ownerId,
+                expectedGeneration,
+                (remaining, sampledAtNanos) -> remaining,
+                cancellation);
     }
 
     CompletionStage<LeaseAdmission> leaseAdmission(String ownerId, long expectedGeneration) {
-        return admittedLease(ownerId, expectedGeneration, LeaseAdmission::new);
+        return admittedLease(ownerId, expectedGeneration, LeaseAdmission::new, () -> false);
     }
 
     private <T> CompletionStage<T> admittedLease(
-            String ownerId, long expectedGeneration, LeaseProjection<T> projection) {
+            String ownerId,
+            long expectedGeneration,
+            LeaseProjection<T> projection,
+            systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation.Admission
+                    cancellation) {
         ObservedLease current = observed.get(ownerId);
         long now = nanoTime.getAsLong();
         if (current != null
@@ -50,9 +66,11 @@ final class ZLinkOwnerLeaseTracker {
             return CompletableFuture.completedFuture(
                     current.admit(ownerId, expectedGeneration, now, projection));
         }
-        return store.readOwnerLease(ownerId)
+        return store.readOwnerLease(ownerId, cancellation)
                 .thenApply(
                         result -> {
+                            if (cancellation.isCancellationRequested())
+                                throw new java.util.concurrent.CancellationException();
                             if (result instanceof ZLinkOwnerLeaseFound found) {
                                 long fetchedAt = nanoTime.getAsLong();
                                 ObservedLease refreshed =

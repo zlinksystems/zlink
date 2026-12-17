@@ -20,6 +20,8 @@ import systems.zlink.framework.handlers.ZLinkPacket;
 import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.handlers.ZLinkSpotActorSend;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
+import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
@@ -282,18 +284,19 @@ final class StreamSessionTest {
                             ? release
                             : CompletableFuture.completedFuture(null);
                 };
-        try (var locations =
-                new systems.zlink.framework.locations.redis.ZLinkRedisLocationStore(
-                        new systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions()
-                                .setConnectionString(redisEndpoint)
-                                .setKeyPrefix(
-                                        "zlink:remote-retirement:"
-                                                + java.util.UUID.randomUUID()))) {
+        try {
+            var storeOptions =
+                    new ZLinkRedisLocationOptions()
+                            .setConnectionString(redisEndpoint)
+                            .setKeyPrefix("zlink:remote-retirement:" + java.util.UUID.randomUUID());
             var relocations = new InMemoryRelocationStore();
             var actorOptions =
-                    retirementActorOptions(RETIREMENT_ACTOR_NODE, locations, relocations);
+                    retirementActorOptions(
+                            RETIREMENT_ACTOR_NODE,
+                            new ZLinkRedisLocationStore(storeOptions),
+                            relocations);
             var sessionOptions = new DefaultZLinkFrameworkOptions();
-            sessionOptions.addLocationStore(locations);
+            sessionOptions.addLocationStore(new ZLinkRedisLocationStore(storeOptions));
             var sessionNode = sessionOptions.addRouteMesh("game");
             sessionNode.objects().client();
             sessionNode
@@ -417,7 +420,10 @@ final class StreamSessionTest {
                                                         .toCompletableFuture()
                                                         .join()));
                 var targetOptions =
-                        retirementActorOptions(RETIREMENT_TARGET_NODE, locations, relocations);
+                        retirementActorOptions(
+                                RETIREMENT_TARGET_NODE,
+                                new ZLinkRedisLocationStore(storeOptions),
+                                relocations);
                 try (var target =
                                 RuntimeTestSupport.startFixedRidFramework(
                                         targetOptions, new ZLinkJavaBackendAdapterFactory());

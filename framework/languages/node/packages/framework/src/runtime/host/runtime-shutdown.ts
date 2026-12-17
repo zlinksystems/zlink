@@ -8,7 +8,7 @@ import type { ZLinkSpotNodeRuntimeManager } from '../spots';
 import type { ZLinkStreamRuntimeManager } from '../streams';
 import type { ZLinkLocationRuntimeStopSnapshot } from './location-runtime-owner';
 import { awaitWithAbort, isAbortError } from '../abort';
-import type { RuntimeDisposal } from '../disposal';
+import type { StoreProviderLifetime } from '../locations/store-provider-lifetime';
 
 interface ZLinkRuntimeOwnedStore {
   dispose?(): void | Promise<void>;
@@ -20,7 +20,7 @@ export interface ZLinkRuntimeStartRollbackParts {
   readonly streamRuntime?: ZLinkStreamRuntimeManager;
   readonly spotNodeRuntime?: ZLinkSpotNodeRuntimeManager;
   readonly channelRuntime?: ZLinkChannelRuntimeManager;
-  readonly ownedStores?: ReadonlyMap<ZLinkRuntimeOwnedStore, RuntimeDisposal>;
+  readonly ownedStores?: ReadonlyMap<ZLinkRuntimeOwnedStore, StoreProviderLifetime>;
   readonly shutdownSignal?: AbortSignal;
 }
 
@@ -36,7 +36,7 @@ export interface ZLinkRuntimeStopParts {
     drainActorJoinSources?(): Promise<void>;
     dispose(): Promise<void>;
   };
-  readonly ownedStores?: ReadonlyMap<ZLinkRuntimeOwnedStore, RuntimeDisposal>;
+  readonly ownedStores?: ReadonlyMap<ZLinkRuntimeOwnedStore, StoreProviderLifetime>;
 }
 
 export async function rollbackRuntimeStart(parts: ZLinkRuntimeStartRollbackParts): Promise<void> {
@@ -112,12 +112,12 @@ export async function stopRuntimeParts(parts: ZLinkRuntimeStopParts): Promise<vo
 }
 
 async function disposeOwnedStores(
-  stores: ReadonlyMap<ZLinkRuntimeOwnedStore, RuntimeDisposal> | undefined,
+  stores: ReadonlyMap<ZLinkRuntimeOwnedStore, StoreProviderLifetime> | undefined,
   errors: unknown[],
   stage?: string
 ): Promise<void> {
-  for (const [store, disposal] of stores ?? []) {
-    await runShutdownStep(errors, () => disposal.run(async () => store.dispose?.()), stage);
+  for (const lifetime of stores?.values() ?? []) {
+    await runShutdownStep(errors, () => lifetime.dispose(), stage);
   }
 }
 

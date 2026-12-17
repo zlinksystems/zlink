@@ -90,12 +90,13 @@ final class ZLinkProviderAuthorityRepository {
 
     CompletionStage<Void> refreshCapacityMetrics(ZLinkMeshNodeDescriptorKey descriptor) {
         if (!capacityMetrics.containsKey(descriptor)) return completed(null);
-        return readCapacityProjection(descriptor).thenAccept(ignored -> {});
+        return readCapacityProjection(descriptor, () -> false).thenAccept(ignored -> {});
     }
 
-    CompletionStage<ZLinkMeshNodeDescriptor> projectCapacity(ZLinkMeshNodeDescriptor descriptor) {
+    CompletionStage<ZLinkMeshNodeDescriptor> projectCapacity(
+            ZLinkMeshNodeDescriptor descriptor, ZLinkStoreCancellation.Admission cancellation) {
         var key = new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid());
-        return readCapacityProjection(key)
+        return readCapacityProjection(key, cancellation)
                 .thenApply(
                         counts -> {
                             var configured = descriptor.capacity();
@@ -168,8 +169,9 @@ final class ZLinkProviderAuthorityRepository {
     }
 
     private CompletionStage<Map<ZLinkStoreKey, Long>> readCapacityProjection(
-            ZLinkMeshNodeDescriptorKey key) {
-        return readCapacityPage(ZLinkCapacityCounters.prefix(key), null, new HashMap<>())
+            ZLinkMeshNodeDescriptorKey key, ZLinkStoreCancellation.Admission cancellation) {
+        return readCapacityPage(
+                        ZLinkCapacityCounters.prefix(key), null, new HashMap<>(), cancellation)
                 .thenApply(
                         counts -> {
                             capacityMetrics.computeIfPresent(
@@ -185,19 +187,29 @@ final class ZLinkProviderAuthorityRepository {
     }
 
     private CompletionStage<Map<ZLinkStoreKey, Long>> readCapacityPage(
-            String prefix, ZLinkStoreScanCursor cursor, Map<ZLinkStoreKey, Long> counts) {
+            String prefix,
+            ZLinkStoreScanCursor cursor,
+            Map<ZLinkStoreKey, Long> counts,
+            ZLinkStoreCancellation.Admission cancellation) {
         return provider.scan(
                         new ZLinkStoreScanRequest(
                                 prefix, cursor, ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS),
-                        () -> false)
+                        cancellation)
                 .thenCompose(
                         result -> {
+                            if (cancellation.isCancellationRequested()) {
+                                return CompletableFuture.failedFuture(
+                                        new java.util.concurrent.CancellationException());
+                            }
                             if (result instanceof ZLinkStoreScanExpired) {
                                 return CompletableFuture.completedFuture(null)
                                         .thenComposeAsync(
                                                 ignored ->
                                                         readCapacityPage(
-                                                                prefix, null, new HashMap<>()),
+                                                                prefix,
+                                                                null,
+                                                                new HashMap<>(),
+                                                                cancellation),
                                                 ZLinkExecutionSubmission.infrastructureExecutor());
                             }
                             var page = ((ZLinkStoreScanPageResult) result).value();
@@ -210,7 +222,8 @@ final class ZLinkProviderAuthorityRepository {
                                                                     item.value().bytes())));
                             return page.nextCursor() == null
                                     ? completed(counts)
-                                    : readCapacityPage(prefix, page.nextCursor(), counts);
+                                    : readCapacityPage(
+                                            prefix, page.nextCursor(), counts, cancellation);
                         });
     }
 

@@ -386,6 +386,30 @@ test('stale native bound-session binding falls through to the routed session tar
   );
 });
 
+test('remote Spot fallback rejects unavailable unreliable bound-session delivery', async () => {
+  const session = new ZLinkNativeFallbackBoundSession({
+    runtime: {
+      createJsonFrameMessage: () => assert.fail('Unreliable send entered reliable frame creation')
+    } as never,
+    routedTransport: {} as never,
+    targetProvider: () => ({
+      actorRef: undefined,
+      remoteTarget: { routerChannelId: 'mesh', targetNodeRid: 'node-b', spotId: 'entry' }
+    }),
+    nativeActorNodeProvider: () => undefined,
+    remoteActorPacketTargetProvider: () => undefined,
+    actorId: 'actor-remote',
+    reportError: () => undefined
+  });
+  class SessionNotice {}
+  await assert.rejects(
+    () => session.send(new SessionNotice()).unreliable(3).submit(),
+    (error) =>
+      error instanceof ZLinkFrameworkException &&
+      error.kind === ZLinkFrameworkErrorKind.InvalidOperation
+  );
+});
+
 test('unbound native fallback does not attempt a native bound-session send', async () => {
   let nativeSubmits = 0;
   const session = new ZLinkNativeFallbackBoundSession({

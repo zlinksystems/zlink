@@ -121,7 +121,7 @@ public final class Program {
         return arguments -> System.out.println("supportchat-ready kind=public node=support");
     }
 
-    @Bean(destroyMethod = "close")
+    @Bean
     ZLinkRedisLocationStore locationStore(SampleTopology topology) {
         return SampleLocationStore.create(topology);
     }

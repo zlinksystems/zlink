@@ -93,7 +93,7 @@ public final class Program {
         return new SupportChatReadinessReporter("api", meshes);
     }
 
-    @Bean(destroyMethod = "close")
+    @Bean
     ZLinkRedisLocationStore locationStore(SampleTopology topology) {
         return SampleLocationStore.create(topology);
     }

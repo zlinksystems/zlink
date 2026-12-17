@@ -443,7 +443,9 @@ final class ZLinkPlacementDiscoveryTest {
                 fixture.resolver.close();
                 assertTrue(waiting.isCompletedExceptionally());
                 fixture.state = ZLinkFrameworkRuntimeState.SERVING;
-                fixture.refresh();
+                int scansAtClose = fixture.lists.get();
+                assertThrows(CancellationException.class, fixture::refresh);
+                assertEquals(scansAtClose, fixture.lists.get());
                 assertTrue(fixture.select().isCompletedExceptionally());
             }
             try (var fixture = new Fixture(kind)) {

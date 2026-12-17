@@ -39,7 +39,7 @@ import {
   ApplicationJobQueue,
   resolveApplicationJobQueueConfiguration
 } from '../host/application-job-queue';
-import type { ZLinkSubmitResult } from '../messaging/submission-result';
+import { ZLinkSubmitStatus, type ZLinkSubmitResult } from '../messaging/submission-result';
 import {
   DEFAULT_TERMINAL_RELOCATION_CAPACITY,
   ZLinkActorSessionBindingRegistry,
@@ -396,7 +396,8 @@ export class ZLinkStreamRuntimeManager {
           node.nativeSessionServices.push(service);
           const bindingOwner = actorSessionBindingRuntimeOwner(this.options.bindingRuntime);
           registerServiceSessionBindingIngressPort(service, {
-            actorSlot: (actorId, sessionRid) => bindingOwner.actorSlot(actorId, sessionRid)
+            actorSlot: (actorId, sessionRid) => bindingOwner.actorSlot(actorId, sessionRid),
+            submitUnreliable: bindingOwner.submitUnreliable
           });
           nativeSessionRoutes.set(meshName, {
             service,
@@ -643,6 +644,17 @@ export class ZLinkStreamBindingRuntime {
       clearSessionRelocationResults: () => this.routes.clearSessionRelocationResults(),
       actorSlot: async (actorId, sessionRid) =>
         (await this.routes.routeForSessionBinding(actorId, sessionRid))?.actorSlot,
+      submitUnreliable: async (actorId, sessionRid, frame, channel) => {
+        const route = await this.routes.routeForSessionBinding(actorId, sessionRid);
+        if (route === undefined) return false;
+        return (
+          (
+            await this.routes.submitCurrent(actorId, route.bindingToken, (current) =>
+              current.context.stream.submitUnreliableFrame(frame, channel, current)
+            )
+          )?.status === ZLinkSubmitStatus.Submitted
+        );
+      },
       relocationSnapshot: (actorId, sealId) => this.routes.relocationSnapshot(actorId, sealId),
       applyRelocation: (...args) => this.routes.applyRelocation(...args),
       observeRelocationTerminal: (...args) => this.routes.observeRelocationTerminal(...args),

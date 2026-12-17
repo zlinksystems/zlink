@@ -2,6 +2,7 @@ package systems.zlink.framework.spring;
 
 import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -74,17 +75,37 @@ public class ZLinkFrameworkAutoConfiguration {
         return new ZLinkSpringHandlerFactory(beanFactory);
     }
 
-    @Bean(destroyMethod = "")
+    @Bean(destroyMethod = "destroy")
     @ConditionalOnBean(DefaultZLinkFrameworkOptions.class)
     @ConditionalOnMissingBean
     public ZLinkFrameworkLifecycle zlinkFrameworkLifecycle(
             DefaultZLinkFrameworkOptions options,
             ZLinkBackendAdapterProvider backendAdapterFactory,
-            ZLinkHandlerActivator handlerFactory) {
-        return new ZLinkFrameworkLifecycle(options, backendAdapterFactory, handlerFactory);
+            ZLinkHandlerActivator handlerFactory,
+            DefaultListableBeanFactory beanFactory) {
+        var lifecycle = new ZLinkFrameworkLifecycle(options, backendAdapterFactory, handlerFactory);
+        var registration = options.registration();
+        transferStoreDestruction(beanFactory, registration.locations().storeInstance());
+        transferStoreDestruction(beanFactory, registration.relocationStore());
+        return lifecycle;
     }
 
-    @Bean
+    private static void transferStoreDestruction(
+            DefaultListableBeanFactory beanFactory, Object store) {
+        if (store == null) {
+            return;
+        }
+        for (String name : beanFactory.getSingletonNames()) {
+            if (beanFactory.getSingleton(name) == store
+                    && beanFactory.containsBeanDefinition(name)) {
+                // The singleton was instantiated before ownership transferred to Framework.
+                // Replace the entire adapter, including post-processor and interface callbacks.
+                beanFactory.registerDisposableBean(name, () -> {});
+            }
+        }
+    }
+
+    @Bean(destroyMethod = "")
     @ConditionalOnBean(ZLinkFrameworkLifecycle.class)
     @ConditionalOnMissingBean
     public ZLinkFrameworkRuntime zlinkFrameworkRuntime(ZLinkFrameworkLifecycle lifecycle) {

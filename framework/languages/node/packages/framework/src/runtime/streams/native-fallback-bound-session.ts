@@ -134,26 +134,45 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         (remoteTarget.sessionNodeRid !== undefined &&
           actorRef?.nodeRid !== undefined &&
           routingIdsEqual(remoteTarget.sessionNodeRid, actorRef.nodeRid)));
-    if (sameNodeBinding && this.unreliableChannel !== undefined) {
-      const result = await this.options.runtime.sendBoundSession(
-        this.options.actorId,
-        this.message,
-        packetName,
-        this.selectedMetadata,
-        undefined,
-        this.unreliableChannel
+    if (this.unreliableChannel !== undefined) {
+      if (sameNodeBinding) {
+        const result = await this.options.runtime.sendBoundSession(
+          this.options.actorId,
+          this.message,
+          packetName,
+          this.selectedMetadata,
+          undefined,
+          this.unreliableChannel
+        );
+        this.traceSubmitted(result, packetName);
+        return result;
+      }
+      if (remoteTarget === undefined) {
+        const result = await this.options.runtime.submitLocalBoundSession(
+          this.options.actorId,
+          this.message,
+          packetName,
+          this.selectedMetadata,
+          undefined,
+          this.unreliableChannel
+        );
+        if (result.status !== ZLinkSubmitStatus.TargetNotFound) {
+          this.traceSubmitted(result, packetName);
+          return result;
+        }
+      }
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.InvalidOperation,
+        `Unreliable bound session send for actor '${this.options.actorId}' has no native route.`,
+        true
       );
-      this.traceSubmitted(result, packetName);
-      return result;
     }
     if (!sameNodeBinding && (localActor || remoteTarget === undefined)) {
       const localResult = await this.options.runtime.submitLocalBoundSession(
         this.options.actorId,
         this.message,
         packetName,
-        this.selectedMetadata,
-        undefined,
-        remoteTarget === undefined ? this.unreliableChannel : undefined
+        this.selectedMetadata
       );
       if (localResult.status !== ZLinkSubmitStatus.TargetNotFound) {
         this.traceSubmitted(localResult, packetName);

@@ -104,6 +104,19 @@ test('publication yields the event loop and queued snapshots keep their order', 
   await f.loop.stop();
 });
 
+test('Shutdown seal closes the first discovery scan while publication is pending', async () => {
+  const f = fixture();
+  const starting = f.loop.start();
+  await f.entered.promise;
+  const deadline = new AbortController();
+  const sealed = f.loop.prepareTransportShutdown(deadline.signal);
+  assert.equal(deadline.signal.aborted, false);
+  f.requests[0].resolve(stored);
+  await Promise.all([starting, sealed]);
+  assert.deepEqual(f.snapshots, []);
+  assert.deepEqual(f.scheduled, []);
+});
+
 test('unconfirmed publication times out and the next round republishes', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture();
