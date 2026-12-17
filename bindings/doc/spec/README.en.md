@@ -487,9 +487,10 @@ principles below.
   core into the language's own `Message`-owned object as directly as
   possible, and do not copy the byte buffer again without a decode step
   or an explicit user request.
-- Do not put a global lock, coarse lock, avoidable mutex contention, or a
-  shared-executor serialization point on the hot path. Limit necessary
-  synchronization to the minimum scope that protects per-subject state.
+- Do not put a mutual-exclusion lock (mutex, monitor, `ReentrantLock`, and the like) or a
+  shared-executor serialization point on the hot path. One owner changes the state; other
+  threads hand over through atomic state transitions or lock-free queues
+  ([async execution model §4](async-execution-model.en.md#4-pollers-and-completion-drain)).
 - Do not perform a hidden blocking wait, sleep, busy wait, or thread join
   on the callback, dispatch, poller, timer, or request-completion
   progress path. Only a call explicitly documented as a blocking API may

@@ -40,11 +40,10 @@ def test_rejected_submit_exception_releases_registration(monkeypatch, operation,
                 def fail_projection(*args):
                     raise failure
 
-                name = ("_finish_initial_send" if operation == "send"
-                        else "_finish_rejected_submit_locked")
+                name = "_finish_initial_send" if operation == "send" else "_finish_rejected_submit"
                 monkeypatch.setattr(owner, name, fail_projection)
             else:
-                publish = owner._publish_writable_locked
+                publish = owner._publish_writable
 
                 def fail_after_publication(entry, token):
                     publish(entry, token)
@@ -52,7 +51,7 @@ def test_rejected_submit_exception_releases_registration(monkeypatch, operation,
                     published.append(entry)
                     raise failure
 
-                monkeypatch.setattr(owner, "_publish_writable_locked", fail_after_publication)
+                monkeypatch.setattr(owner, "_publish_writable", fail_after_publication)
 
             monkeypatch.setattr(owner, "_submit_initial_send", reject_initial)
             monkeypatch.setattr(owner, "_submit_parts", reject)

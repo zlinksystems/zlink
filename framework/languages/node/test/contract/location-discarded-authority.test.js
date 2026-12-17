@@ -490,7 +490,18 @@ async function cleanupFixture(
       },
       target,
       capacity: { actors: 0, spots: 1 },
-      creatingPayload: Buffer.from([1])
+      creatingPayload: (kind === 'user_spot'
+        ? encodeServiceUserSpotAuthorityPayload
+        : encodeServiceInstanceAuthorityPayload)({
+        state: kind === 'user_spot' ? 'creating' : 'coldActivating',
+        stableType: 'game',
+        spotId: id,
+        ownerId: originalOwner.ownerId,
+        ownerLeaseGeneration: originalOwner.leaseGeneration,
+        ownerMeshName: 'play',
+        ownerNodeRid: String(rid),
+        ownerNodeGeneration: 1n
+      })
     });
     assert.equal(reserved.kind, 'reserved');
     const committed = await store.commit({
@@ -866,7 +877,16 @@ for (const pendingKind of ['local', 'target-admission'])
       },
       target,
       capacity: { actors: 0, spots: 1 },
-      creatingPayload: Buffer.from([1])
+      creatingPayload: encodeServiceUserSpotAuthorityPayload({
+        state: 'creating',
+        stableType: 'room',
+        spotId: String(created.spotId),
+        ownerId: s.originalOwner.ownerId,
+        ownerLeaseGeneration: s.originalOwner.leaseGeneration,
+        ownerMeshName: 'play',
+        ownerNodeRid: 'recovery-node',
+        ownerNodeGeneration: 1n
+      })
     });
     assert.equal(reserved.kind, 'reserved');
     const committed = await s.store.commit({
@@ -1112,7 +1132,16 @@ for (const pendingPhase of ['local', 'store'])
       },
       target,
       capacity: { actors: 0, spots: 1 },
-      creatingPayload: Buffer.from([1])
+      creatingPayload: encodeServiceUserSpotAuthorityPayload({
+        state: 'creating',
+        stableType: 'game',
+        spotId: otherId,
+        ownerId: s.originalOwner.ownerId,
+        ownerLeaseGeneration: s.originalOwner.leaseGeneration,
+        ownerMeshName: 'play',
+        ownerNodeRid: 'recovery-node',
+        ownerNodeGeneration: 1n
+      })
     });
     assert.equal(reserved.kind, 'reserved');
     const committed = await s.store.commit({

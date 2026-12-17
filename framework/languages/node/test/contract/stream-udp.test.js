@@ -465,7 +465,7 @@ test('TCP binding submits bound, generation 1, and unbound on the reliable path'
   assert.deepEqual(frames[1][1], Buffer.from([1, 0, 1, 0, 1]));
 });
 
-test('cross-node bound session unreliable modifier sends the regular relay payload', async () => {
+test('cross-node Spot fallback rejects unreliable push without sending a reliable frame', async () => {
   const relayed = [];
   const session = new ZLinkNativeFallbackBoundSession({
     runtime: new framework.ZLinkStreamBindingRuntime({ flowCreationEnabled: () => false }),
@@ -491,9 +491,12 @@ test('cross-node bound session unreliable modifier sends the regular relay paylo
     flowCreationEnabled: () => false
   });
   await session.send({ position: 1 }).packetName('Snapshot').submit();
-  await session.send({ position: 1 }).packetName('Snapshot').unreliable(0).submit();
-  assert.equal(relayed.length, 2);
-  assert.deepEqual(relayed[0], relayed[1]);
+  assert.equal(relayed.length, 1);
+  await assert.rejects(
+    () => session.send({ position: 1 }).packetName('Snapshot').unreliable(0).submit(),
+    (error) => error.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
+  );
+  assert.equal(relayed.length, 1);
 });
 
 test('UDP dispatch rejects stale and unknown generations and uses the same handler for both paths', async () => {

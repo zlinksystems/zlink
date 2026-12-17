@@ -1,4 +1,3 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Host;
@@ -7,11 +6,6 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class RemoteJoinerCanonicalReplyTests
 {
-    // service-wire-v1 ActorJoin(28): the ZLJR saved-work `ReplyContentType`
-    // recorded for command-40 recovery must always be the outer
-    // framework-multipart wire profile, regardless of the reply's own
-    // typed content type — see ZLinkRemoteActorAdmissionReply and the
-    // canonical construction site in TryRequestCanonicalAdmissionAsync.
     [Fact]
     public async Task Canonical_admission_records_outer_profile_for_recovery_while_keeping_inner_type_for_decode()
     {
@@ -42,12 +36,8 @@ public sealed class RemoteJoinerCanonicalReplyTests
         // Inner: the actual application content type, still usable to
         // decode the sole raw reply part locally (DecodeAdmissionReplyPayload).
         Assert.Equal("application/json", reply.ReplyContentType);
-        // Outer: the ZLJR/recovery-root profile Java's canonical adapter
-        // fences as a literal wire-format invariant.
-        Assert.Equal(
-            ServiceWireConstants.FrameworkMultipartContentType,
-            reply.RecoveryReplyContentType
-        );
+        // The outer profile is pinned by the shared framework-multipart golden.
+        Assert.Equal("application/x-zlink-multipart", reply.RecoveryReplyContentType);
     }
 
     [Fact]

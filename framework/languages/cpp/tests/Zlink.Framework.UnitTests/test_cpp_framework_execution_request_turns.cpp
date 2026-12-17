@@ -273,6 +273,9 @@ bool verify_spot_wide_yield_retains_actor_claim ()
     // Completes the reply the yielded handler waits for, so the fixture can drain on early returns.
     scope_exit_t release_reply ([&] { (void) reply->complete (result_t<int>::success (7)); });
 
+    if (!fixture->serial.ensure_actor_queue ("actor-a")
+        || !fixture->serial.ensure_actor_queue ("actor-b"))
+        return false;
     const auto first_accepted = fixture->serial.execute_actor (
       "actor-a", "yield-first", [reply, state] (auto complete) mutable {
           auto task =
@@ -575,6 +578,8 @@ bool verify_same_actor_synchronous_reentry_is_immediate ()
     reentry_probe_actor_client_t client;
     serial_test_signal_t completed;
     std::atomic_bool immediate_invalid_operation{false};
+    if (!fixture.serial.ensure_actor_queue ("actor-a"))
+        return false;
     const auto accepted =
       fixture.serial.execute_actor ("actor-a", "same-actor-reentry", [&] (auto complete) {
           actor_execution_scope_t actor_scope ("probe:actor-a", "spot-a");

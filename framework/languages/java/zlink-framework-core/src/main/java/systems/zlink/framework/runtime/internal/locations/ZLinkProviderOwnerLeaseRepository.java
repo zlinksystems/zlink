@@ -8,25 +8,36 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmissi
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 /** Keeps owner generation allocation and lease fencing inside the Framework. */
 final class ZLinkProviderOwnerLeaseRepository {
     private static final String PREFIX = "zlink:v11:";
-    private static final ZLinkStoreKey OWNER_COUNTER = new ZLinkStoreKey(PREFIX + "owner-counter");
+    static final ZLinkStoreKey OWNER_COUNTER = new ZLinkStoreKey(PREFIX + "owner-counter");
     private final ZLinkLocationStore provider;
+    private final ZLinkAuthorityIsolation isolation;
 
     ZLinkProviderOwnerLeaseRepository(ZLinkLocationStore provider) {
         this.provider = Objects.requireNonNull(provider, "provider");
+        this.isolation = new ZLinkAuthorityIsolation(provider);
     }
 
     CompletionStage<ZLinkOwnerLeaseClaimResult> claim(String ownerId, Duration leaseTtl) {
+        return claim(ownerId, leaseTtl, ZLinkProviderOwnerLeaseRepository::noHost);
+    }
+
+    CompletionStage<ZLinkOwnerLeaseClaimResult> claim(
+            String ownerId,
+            Duration leaseTtl,
+            Function<Set<String>, CompletionStage<Void>> discard) {
         requireOwner(ownerId);
         requireRetention(leaseTtl);
-        return claimLoop(ownerId, leaseTtl);
+        return claimLoop(ownerId, leaseTtl, discard);
     }
 
     CompletionStage<ZLinkOwnerLeaseReadResult> read(String ownerId) {
@@ -66,6 +77,13 @@ final class ZLinkProviderOwnerLeaseRepository {
 
     CompletionStage<ZLinkOwnerLeaseRenewResult> renew(
             ZLinkLocationOwnerToken token, Duration leaseTtl) {
+        return renew(token, leaseTtl, ZLinkProviderOwnerLeaseRepository::noHost);
+    }
+
+    CompletionStage<ZLinkOwnerLeaseRenewResult> renew(
+            ZLinkLocationOwnerToken token,
+            Duration leaseTtl,
+            Function<Set<String>, CompletionStage<Void>> discard) {
         Objects.requireNonNull(token, "token");
         requireRetention(leaseTtl);
         ZLinkStoreKey key = ownerKey(token.ownerId());
@@ -73,30 +91,37 @@ final class ZLinkProviderOwnerLeaseRepository {
                 .thenCompose(
                         current -> {
                             if (!(current instanceof ZLinkStoreReadFound found)
-                                    || ZLinkOwnerLeaseRecordCodec.decode(found.value().bytes())
-                                                    .leaseGeneration()
-                                            != token.leaseGeneration()) {
+                                    || !isLive(current, token.ownerId(), token.leaseGeneration())) {
                                 return completed(new ZLinkOwnerLeaseRenewStale());
                             }
-                            return provider.write(
-                                            new ZLinkStoreWriteRequest(
-                                                    List.of(
-                                                            new ZLinkStoreVersionCondition(
-                                                                    key, found.value().version())),
-                                                    List.of(
-                                                            new ZLinkStorePut(
-                                                                    key,
-                                                                    found.value().bytes(),
-                                                                    leaseTtl))),
-                                            active())
-                                    .thenApply(
-                                            result ->
-                                                    result instanceof ZLinkStoreWriteApplied applied
-                                                            ? new ZLinkOwnerLeaseRenewed(
+                            var request =
+                                    new ZLinkStoreWriteRequest(
+                                            List.of(
+                                                    new ZLinkStoreVersionCondition(
+                                                            key, found.value().version())),
+                                            List.of(
+                                                    new ZLinkStorePut(
+                                                            key, found.value().bytes(), leaseTtl)));
+                            return isolation
+                                    .writeLease(request, token, discard, active())
+                                    .thenCompose(
+                                            result -> {
+                                                if (result
+                                                        instanceof ZLinkStoreWriteApplied applied)
+                                                    return completed(
+                                                            new ZLinkOwnerLeaseRenewed(
                                                                     applied.storeNow()
                                                                             .plus(leaseTtl),
-                                                                    applied.storeNow())
-                                                            : new ZLinkOwnerLeaseRenewStale());
+                                                                    applied.storeNow()));
+                                                if (!(result instanceof ZLinkStoreWriteConflict))
+                                                    throw new IllegalStateException(
+                                                            "Invalid owner lease write result");
+                                                // A changed lease or isolation revision requires a
+                                                // fresh
+                                                // exact lease read before re-scanning the isolation
+                                                // set.
+                                                return renew(token, leaseTtl, discard);
+                                            });
                         });
     }
 
@@ -146,7 +171,9 @@ final class ZLinkProviderOwnerLeaseRepository {
     }
 
     private CompletionStage<ZLinkOwnerLeaseClaimResult> claimLoop(
-            String ownerId, Duration leaseTtl) {
+            String ownerId,
+            Duration leaseTtl,
+            Function<Set<String>, CompletionStage<Void>> discard) {
         ZLinkStoreKey ownerKey = ownerKey(ownerId);
         return provider.read(ownerKey, active())
                 .thenCompose(
@@ -201,9 +228,12 @@ final class ZLinkProviderOwnerLeaseRepository {
                                                                                 null)));
                                                 CompletionStage<ZLinkStoreWriteResult> write;
                                                 try {
-                                                    write = provider.write(request, active());
+                                                    write =
+                                                            isolation.writeLease(
+                                                                    request, token, discard,
+                                                                    active());
                                                 } catch (Throwable failure) {
-                                                    return reconcileClaim(ownerKey, token, failure);
+                                                    return reconcileClaim(token, discard, failure);
                                                 }
                                                 CompletionStage<
                                                                 CompletionStage<
@@ -213,8 +243,8 @@ final class ZLinkProviderOwnerLeaseRepository {
                                                                         (result, failure) -> {
                                                                             if (failure != null) {
                                                                                 return reconcileClaim(
-                                                                                        ownerKey,
                                                                                         token,
+                                                                                        discard,
                                                                                         unwrap(
                                                                                                 failure));
                                                                             }
@@ -223,7 +253,8 @@ final class ZLinkProviderOwnerLeaseRepository {
                                                                                     ZLinkStoreWriteConflict) {
                                                                                 return claimLoop(
                                                                                         ownerId,
-                                                                                        leaseTtl);
+                                                                                        leaseTtl,
+                                                                                        discard);
                                                                             }
                                                                             var applied =
                                                                                     (ZLinkStoreWriteApplied)
@@ -243,25 +274,47 @@ final class ZLinkProviderOwnerLeaseRepository {
                         });
     }
 
+    CompletionStage<ZLinkOwnerLeaseReadResult> confirm(
+            String ownerId, Function<Set<String>, CompletionStage<Void>> discard) {
+        var key = ownerKey(ownerId);
+        return provider.read(key, active())
+                .thenCompose(
+                        result -> {
+                            if (!(result instanceof ZLinkStoreReadFound found))
+                                return completed(new ZLinkOwnerLeaseMissing());
+                            var record = ZLinkOwnerLeaseRecordCodec.decode(found.value().bytes());
+                            var token =
+                                    new ZLinkLocationOwnerToken(
+                                            record.ownerId(), record.leaseGeneration());
+                            if (!isLive(result, ownerId, token.leaseGeneration()))
+                                return completed(new ZLinkOwnerLeaseMissing());
+                            return isolation
+                                    .confirmLease(
+                                            key, found.value().version(), token, discard, active())
+                                    .thenApply(
+                                            ignored ->
+                                                    new ZLinkOwnerLeaseFound(
+                                                            token,
+                                                            found.value().expiresAt(),
+                                                            found.value().storeNow()));
+                        });
+    }
+
     private CompletionStage<ZLinkOwnerLeaseClaimResult> reconcileClaim(
-            ZLinkStoreKey key, ZLinkLocationOwnerToken expected, Throwable originalFailure) {
+            ZLinkLocationOwnerToken expected,
+            Function<Set<String>, CompletionStage<Void>> discard,
+            Throwable originalFailure) {
         return ZLinkExecutionSubmission.orTimeout(
-                        provider.read(key, active()).toCompletableFuture(), 5, TimeUnit.SECONDS)
+                        confirm(expected.ownerId(), discard).toCompletableFuture(),
+                        5,
+                        TimeUnit.SECONDS)
                 .handle(
                         (result, failure) -> {
-                            if (failure == null && result instanceof ZLinkStoreReadFound found) {
-                                ZLinkOwnerLeaseRecordCodec.Record record =
-                                        ZLinkOwnerLeaseRecordCodec.decode(found.value().bytes());
-                                if (record.ownerId().equals(expected.ownerId())
-                                        && record.leaseGeneration() == expected.leaseGeneration()
-                                        && found.value().expiresAt() != null) {
-                                    return (ZLinkOwnerLeaseClaimResult)
-                                            new ZLinkOwnerLeaseClaimed(
-                                                    expected,
-                                                    found.value().expiresAt(),
-                                                    found.value().storeNow());
-                                }
-                            }
+                            if (failure == null
+                                    && result instanceof ZLinkOwnerLeaseFound found
+                                    && expected.equals(found.token()))
+                                return new ZLinkOwnerLeaseClaimed(
+                                        expected, found.leaseExpiresAt(), found.storeNow());
                             throw new CompletionException(originalFailure);
                         });
     }
@@ -270,6 +323,13 @@ final class ZLinkProviderOwnerLeaseRepository {
     // (21-location-runtime.md#2.4): "owner-lease\0{OwnerId}".
     private static ZLinkStoreKey ownerKey(String ownerId) {
         return ZLinkOwnerLeaseRecordCodec.key(ownerId);
+    }
+
+    private static CompletionStage<Void> noHost(Set<String> isolated) {
+        if (!isolated.isEmpty())
+            throw new IllegalStateException(
+                    "A host is required to acknowledge isolated authorities");
+        return completed(null);
     }
 
     private static void requireOwner(String ownerId) {

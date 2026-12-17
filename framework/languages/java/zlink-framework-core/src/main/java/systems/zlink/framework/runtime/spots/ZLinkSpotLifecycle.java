@@ -8,6 +8,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.spots.ZLinkSpotIdValidator;
 import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
@@ -286,14 +287,14 @@ final class ZLinkSpotLifecycle {
         return activationFactory.initializeRelocation(prepared.created().activation());
     }
 
-    CompletionStage<ZLinkSerialExecutionQueue.RelocationSeal> beginReservedIngressHold(
+    CompletionStage<ZLinkQueuedWireRecord.Seal> beginReservedIngressHold(
             PreparedUserSpot prepared) {
         requireNewPrepared(prepared);
         return prepared.created().activation().context.relocationPreparationSeal();
     }
 
     CompletionStage<Void> resumeReservedIngress(
-            PreparedUserSpot prepared, ZLinkSerialExecutionQueue.RelocationSeal ingressHold) {
+            PreparedUserSpot prepared, ZLinkQueuedWireRecord.Seal ingressHold) {
         requireNewPrepared(prepared);
         if (ingressHold == null) {
             return CompletableFuture.failedFuture(

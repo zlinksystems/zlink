@@ -1,4 +1,4 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -14,7 +14,7 @@ public sealed class MeshNodeLifecycleStateTests
         node.AddChannel(Mesh);
         const string endpoint = "tcp://127.0.0.1:20005";
         var hello = ZLinkServiceWireCodec.EncodeRouteAdmission(
-            ServiceWireConstants.Command.Hello,
+            WireCommand.Hello,
             Mesh,
             endpoint,
             lifecycleGeneration: 7,
@@ -32,7 +32,7 @@ public sealed class MeshNodeLifecycleStateTests
         node.ProcessAdmission(
             RoutingId.From("late-hello-peer"),
             1UL,
-            ServiceWireConstants.Command.Hello,
+            WireCommand.Hello,
             admission,
             null
         );

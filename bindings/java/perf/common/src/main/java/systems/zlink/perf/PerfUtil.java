@@ -225,28 +225,16 @@ public final class PerfUtil {
     }
 
     public static boolean recordActiveLatency(Metrics metrics, Message message,
-                                              int expectedSize,
-                                              boolean halfRoundTrip) {
-        return PerfMetricHeader.recordActiveLatency(metrics, message,
-            expectedSize, halfRoundTrip);
+                                              int expectedSize, long start, long receivedAt) {
+        return PerfMetricHeader.recordActiveLatency(metrics, message, expectedSize, start, receivedAt);
     }
 
-    public static boolean recordActiveLatency(Metrics metrics, Message message,
-                                              int expectedSize,
-                                              boolean halfRoundTrip,
-                                              long receivedNanoTime) {
-        return PerfMetricHeader.recordActiveLatency(metrics, message,
-            expectedSize, halfRoundTrip, receivedNanoTime);
+    public static boolean isPubSubMarker(Message message, int size, int phase) {
+        return PerfMetricHeader.isPubSubMarker(message, size, phase);
     }
 
     public static int headerPhase(Message message, int expectedSize) {
         return PerfMetricHeader.phase(message, expectedSize);
-    }
-
-    public static int recordOneWayLatency(Metrics metrics, Message message,
-                                          int expectedSize, long activeEnd) {
-        return PerfMetricHeader.recordOneWayLatency(metrics, message,
-            expectedSize, activeEnd);
     }
 
     public static String endpoint(String transport, String token) {

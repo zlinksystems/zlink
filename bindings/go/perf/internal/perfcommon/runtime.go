@@ -31,21 +31,6 @@ func NewBenchmarkWindow(duration time.Duration) BenchmarkWindow {
 	}
 }
 
-func RecordMessageRTTLatency(stats *Stats, activeAtNs int64, stopAtNs int64, msgSize int, part *zlink.Message) {
-	nowNs := MonotonicNowNs()
-	if nowNs < activeAtNs || nowNs >= stopAtNs {
-		return
-	}
-	sentTsNs, ok := SentTimestampNsFromMessagePhase(part, msgSize, PhaseActive)
-	if !ok {
-		return
-	}
-	stats.AddCount()
-	if nowNs >= sentTsNs {
-		stats.AddLatencySampleNs(float64(nowNs-sentTsNs) / 2.0)
-	}
-}
-
 func RecordBytesLatency(stats *Stats, activeAtNs int64, stopAtNs int64, msgSize int, payload []byte) {
 	nowNs := MonotonicNowNs()
 	if nowNs < activeAtNs || nowNs >= stopAtNs {

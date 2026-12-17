@@ -14,7 +14,7 @@ import { ZLinkNodeRawMeshBackend } from '../../packages/framework/src/runtime/ba
 import { ZLinkHostServiceRelocationRuntime } from '../../packages/framework/src/runtime/host/service-relocation-host-runtime';
 import { SubmitResult } from '../../packages/framework/src/runtime/backend/runtime-values';
 import { RequestRuntime } from '../../packages/framework/src/runtime/foundation/request-runtime';
-import { SERVICE_WIRE_REQUIRED_CAPABILITY } from '../../packages/framework/src/runtime/foundation/service-wire-constants.generated';
+import { SERVICE_WIRE_REQUIRED_CAPABILITY } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import { M6aServiceWireCommand } from '../../packages/framework/src/runtime/foundation/service-wire-m6a-codec';
 import type { ServiceNodeDescriptor } from '../../packages/framework/src/runtime/foundation/service-topology-registry';
 import type { ServiceMaintenanceRelocationPrepare } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';

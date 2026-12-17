@@ -14,10 +14,11 @@ namespace Zlink.Framework.Runtime.Locations;
 internal sealed partial class ZLinkProviderLocationRepository(
     IZLinkLocationStore provider,
     TimeProvider? timeProvider = null,
-    TimeSpan? ownerLeaseFencingMargin = null
+    TimeSpan? ownerLeaseFencingMargin = null,
+    ZLinkStoreLifetime? lifetime = null
 ) : IZLinkLocationRepository
 {
-    private readonly ProviderBoundary _provider = new(provider);
+    private readonly ProviderBoundary _provider = new(provider, lifetime);
 
     // Successful authority observations are delivered before returning to the caller.
     public Func<ZLinkAuthorityKey, string?, ValueTask>? AuthorityObservedAsync { get; set; }
@@ -68,8 +69,8 @@ internal sealed partial class ZLinkProviderLocationRepository(
             ZLinkStoreWriteResult result;
             try
             {
-                result = await _provider
-                    .WriteAsync(
+                result = await WriteOwnerLeaseAsync(
+                        token,
                         new ZLinkStoreWriteRequest(
                             [
                                 new ZLinkStoreCondition.Missing(ownerKey),
@@ -133,6 +134,8 @@ internal sealed partial class ZLinkProviderLocationRepository(
                             string.Equals(record.OwnerId, ownerId, StringComparison.Ordinal)
                             && record.LeaseGeneration == token.LeaseGeneration
                             && found.Value.ExpiresAt is { } expiresAt
+                            && await ConfirmIsolationAsync(token, deadline.Token)
+                                .ConfigureAwait(false)
                         )
                         {
                             return new ZLinkOwnerLeaseClaimResult.Claimed(
@@ -225,8 +228,8 @@ internal sealed partial class ZLinkProviderLocationRepository(
         if (DecodeOwner(found.Value.Bytes).LeaseGeneration != token.LeaseGeneration)
             return new ZLinkOwnerLeaseRenewResult.Stale();
 
-        var result = await _provider
-            .WriteAsync(
+        var result = await WriteOwnerLeaseAsync(
+                token,
                 new ZLinkStoreWriteRequest(
                     [new ZLinkStoreCondition.Version(key, found.Value.Version)],
                     [new ZLinkStoreMutation.Put(key, found.Value.Bytes, leaseTtl)]
@@ -344,6 +347,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
         var items = new ZLinkMeshNodeDescriptor[result.Items.Count];
         for (var index = 0; index < items.Length; index++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var descriptor = result.Items[index];
             var scope = CapacityScope(new(descriptor.MeshName, descriptor.Rid));
             var counts = await _provider
@@ -518,9 +522,20 @@ internal sealed partial class ZLinkProviderLocationRepository(
         foreach (var row in rows)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var meta = DecodeAuthorityMeta(row.Value.Bytes);
+            AuthorityMeta? meta;
+            try
+            {
+                meta = await ReadAuthorityMetaAsync(row.Key, row.Value, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (ZLinkFrameworkException error)
+                when (error.Kind == ZLinkFrameworkErrorKind.DataLost)
+            {
+                continue;
+            }
             if (
-                meta.OwnerId != owner.OwnerId
+                meta is null
+                || meta.OwnerId != owner.OwnerId
                 || meta.OwnerLeaseGeneration != owner.LeaseGeneration
                 || meta.AggregateFence is not null
             )
@@ -1117,7 +1132,10 @@ internal sealed partial class ZLinkProviderLocationRepository(
     // generation this repository reports to a caller is derived from the
     // provider's own opaque version instead (see VersionOf above).
     // Decode records after the SPI boundary, so decode failures retain their own meaning.
-    private sealed class ProviderBoundary(IZLinkLocationStore provider) : IZLinkLocationStore
+    private sealed class ProviderBoundary(
+        IZLinkLocationStore provider,
+        ZLinkStoreLifetime? lifetime
+    ) : IZLinkLocationStore
     {
         private readonly System.Collections.Concurrent.ConcurrentDictionary<
             string,
@@ -1183,7 +1201,15 @@ internal sealed partial class ZLinkProviderLocationRepository(
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                result = await provider.ReadAsync(key, cancellationToken).ConfigureAwait(false);
+                result = await (
+                    lifetime is null
+                        ? provider.ReadAsync(key, cancellationToken)
+                        : lifetime.Submit<IZLinkLocationStore, ZLinkStoreKey, ZLinkStoreReadResult>(
+                            key,
+                            static (target, value, token) => target.ReadAsync(value, token),
+                            cancellationToken
+                        )
+                ).ConfigureAwait(false);
             }
             catch (Exception error)
             {
@@ -1202,9 +1228,20 @@ internal sealed partial class ZLinkProviderLocationRepository(
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                result = await provider
-                    .WriteAsync(request, cancellationToken)
-                    .ConfigureAwait(false);
+                request = FenceAuthorityMutations(request);
+                result = await (
+                    lifetime is null
+                        ? provider.WriteAsync(request, cancellationToken)
+                        : lifetime.Submit<
+                            IZLinkLocationStore,
+                            ZLinkStoreWriteRequest,
+                            ZLinkStoreWriteResult
+                        >(
+                            request,
+                            static (target, value, token) => target.WriteAsync(value, token),
+                            cancellationToken
+                        )
+                ).ConfigureAwait(false);
             }
             catch (Exception error)
             {
@@ -1227,7 +1264,19 @@ internal sealed partial class ZLinkProviderLocationRepository(
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                return await provider.ScanAsync(request, cancellationToken).ConfigureAwait(false);
+                return await (
+                    lifetime is null
+                        ? provider.ScanAsync(request, cancellationToken)
+                        : lifetime.Submit<
+                            IZLinkLocationStore,
+                            ZLinkStoreScanRequest,
+                            ZLinkStoreScanResult
+                        >(
+                            request,
+                            static (target, value, token) => target.ScanAsync(value, token),
+                            cancellationToken
+                        )
+                ).ConfigureAwait(false);
             }
             catch (Exception error)
             {
@@ -1236,13 +1285,11 @@ internal sealed partial class ZLinkProviderLocationRepository(
             }
         }
 
-        private static void Rethrow(Exception error, CancellationToken cancellationToken)
+        private void Rethrow(Exception error, CancellationToken cancellationToken)
         {
             if (
                 error is ZLinkFrameworkException or ArgumentException
-                || (
-                    error is OperationCanceledException && cancellationToken.IsCancellationRequested
-                )
+                || ZLinkStoreLifetime.IsCallCancellation(error, cancellationToken)
             )
                 ExceptionDispatchInfo.Capture(error).Throw();
             throw new ZLinkFrameworkException(

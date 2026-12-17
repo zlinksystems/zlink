@@ -29,9 +29,12 @@ import systems.zlink.framework.execution.ZLinkWorkerPool;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget;
 import systems.zlink.framework.runtime.handlers.ZLinkScannedHandlerCatalog;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
+import systems.zlink.framework.runtime.internal.execution.ZLinkQueuedWireRecord;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -1004,7 +1007,9 @@ final class ZLinkDefaultSpotContextTest {
             CompletableFuture<Void> activeStarted = new CompletableFuture<>();
             AtomicReference<ZLinkSerialExecutionQueue.ActiveTurnSealHandle> handle =
                     new AtomicReference<>();
-            byte[] acceptedRecord = new byte[] {7, 8, 9};
+            byte[] acceptedBytes = {7, 8, 9};
+            WireRecord acceptedRecord =
+                    ZLinkCanonicalRelocationProtocolTest.opaqueJournal(acceptedBytes);
 
             CompletionStage<Void> active =
                     context.enqueueActorDispatch(
@@ -1025,7 +1030,7 @@ final class ZLinkDefaultSpotContextTest {
                     context.enqueueActorDispatch(
                             "actor-a",
                             () -> acceptedRecord,
-                            acceptedRecord.length,
+                            acceptedRecord.size(),
                             () -> CompletableFuture.completedFuture(null),
                             () -> {},
                             null,
@@ -1033,15 +1038,18 @@ final class ZLinkDefaultSpotContextTest {
                             null);
 
             ZLinkSerialExecutionQueue queue = context.actorRelocationLane("actor-a");
-            ZLinkSerialExecutionQueue.RelocationSeal seal =
-                    queue.trySealRelocation(handle.get())
+            ZLinkQueuedWireRecord.Seal seal =
+                    ZLinkSpotCloseCallAccess.trySealActiveRelocation(queue, handle.get())
                             .toCompletableFuture()
                             .join()
                             .orElseThrow();
             assertEquals(1, seal.captured().size());
-            assertArrayEquals(acceptedRecord, seal.captured().getFirst().payload());
+            assertArrayEquals(acceptedBytes, seal.captured().getFirst().payload().payload());
 
-            assertTrue(queue.abortRelocation(seal).toCompletableFuture().join());
+            assertTrue(
+                    ZLinkSpotCloseCallAccess.abortRelocation(queue, seal)
+                            .toCompletableFuture()
+                            .join());
             activeRelease.complete(null);
             CompletableFuture.allOf(active.toCompletableFuture(), pending.toCompletableFuture())
                     .get(2, TimeUnit.SECONDS);
@@ -1303,7 +1311,7 @@ final class ZLinkDefaultSpotContextTest {
         CompletionStage<Void> enqueueActorDispatch(
                 ZLinkActorDispatchTarget target,
                 String actorId,
-                Supplier<byte[]> acceptedJournalRecord,
+                Supplier<WireRecord> acceptedJournalRecord,
                 long acceptedJournalRecordSizeHint,
                 Supplier<CompletionStage<Void>> operation,
                 Runnable relocationRelease,

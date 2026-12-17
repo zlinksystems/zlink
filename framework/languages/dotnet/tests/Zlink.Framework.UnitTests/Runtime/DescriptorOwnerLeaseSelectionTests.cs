@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
@@ -8,6 +7,7 @@ using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -68,7 +68,7 @@ public sealed partial class EntrySpotActorDispatchTests
     public Task ColdActivation_SelectsLiveOwnerDescriptor() =>
         SelectLiveOwnerDescriptorAsync(asynchronousStore: false);
 
-    private static async Task SelectLiveOwnerDescriptorAsync(bool asynchronousStore)
+    private async Task SelectLiveOwnerDescriptorAsync(bool asynchronousStore)
     {
         using var flow = CreateOwnerLeaseFlowListener();
         var time = new ManualTimeProvider();
@@ -688,7 +688,7 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    private static async Task AssertRemoteCreationTerminalReconciledAsync(bool responseLost)
+    private async Task AssertRemoteCreationTerminalReconciledAsync(bool responseLost)
     {
         const string actorId = "response-loss-actor";
         const string actorType = "response-loss-probe";
@@ -743,10 +743,9 @@ public sealed partial class EntrySpotActorDispatchTests
                 var envelope = ZLinkActorCreationTerminalCodec.Encode(
                     new ActorCreateOperationTerminal(
                         RequestResult.Ok,
-                        ServiceWireConstants.FrameworkErrorCode.None,
+                        Pb.FrameworkErrorCode.Unspecified,
                         new ActorCreateCompletion(ActorCreateResult.Created, actor)
-                    ),
-                    runtime.Registration.Codecs
+                    )
                 );
                 var reservation = new ZLinkObjectReservation(
                     ZLinkActorAuthorityPayloadCodec.AuthorityKey(submittedActorId),
@@ -927,7 +926,7 @@ public sealed partial class EntrySpotActorDispatchTests
     ) =>
         Assert.IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key)).Snapshot;
 
-    private static async Task<ReadyAuthorityFixture> CreateReadyAuthorityFixtureAsync(
+    private async Task<ReadyAuthorityFixture> CreateReadyAuthorityFixtureAsync(
         string ownerId,
         RoutingId ownerNodeRid,
         TimeSpan leaseTtl,

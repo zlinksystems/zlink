@@ -31,6 +31,13 @@ const {
   resolveLifecycleHandler
 } = require('../../packages/framework/dist/runtime/handlers/handler-instance-scope');
 
+const {
+  RequestResult
+} = require('../../packages/framework/dist/runtime/backend/runtime-values');
+const {
+  ServiceWireFrameworkErrorCode
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+
 const actorId = 'player';
 const actorType = 'Player';
 
@@ -62,7 +69,11 @@ async function fixture({ reject = false, routePresent = false } = {}) {
   const completions = {
     async submit(operation) {
       operation();
-      return { terminalResult: 0, failureErrno: 0, parts: [] };
+      return {
+        terminalResult: RequestResult.Ok,
+        failureCode: ServiceWireFrameworkErrorCode.none,
+        parts: []
+      };
     }
   };
   let manager;
@@ -378,10 +389,16 @@ for (const [operation, invoke] of Object.entries(operations)) {
       bindingGeneration: 2n
     });
 
-    assert.equal(await publicKind(invoke(actor.context.boundSession)), 'Submitted');
-    const submissions = operation === 'disconnect'
-      ? ['native close']
-      : ['local submit', 'routed submit'];
+    const unreliable = operation === 'unreliable';
+    assert.equal(
+      await publicKind(invoke(actor.context.boundSession)),
+      unreliable ? 'InvalidOperation' : 'Submitted'
+    );
+    const submissions = unreliable
+      ? []
+      : operation === 'disconnect'
+        ? ['native close']
+        : ['local submit', 'routed submit'];
     assert.deepEqual(attempts, submissions);
 
     await discard();

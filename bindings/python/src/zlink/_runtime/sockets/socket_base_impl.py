@@ -423,7 +423,6 @@ class _CompletionSocket:
         if owner is not None:
             # Core owns the close/submit race: only a successful close ends the owner.
             owner.shutdown()
-            owner.finish_shutdown()
 
 
 class PairSocket(_SendSocket, _CompletionSocket, _EndpointSocket, _MessageSocket):

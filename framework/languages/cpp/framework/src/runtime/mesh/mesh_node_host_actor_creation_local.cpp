@@ -3,6 +3,7 @@
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 #include "runtime/mesh/mesh_node_host_actor_creation_internal.hpp"
+#include "service-wire-v1.pb.h"
 
 #include "runtime/execution/task_result.hpp"
 #include "runtime/host/runtime_failure_collector.hpp"

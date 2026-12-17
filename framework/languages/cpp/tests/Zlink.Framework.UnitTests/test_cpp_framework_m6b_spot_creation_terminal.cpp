@@ -42,6 +42,8 @@
 #include <variant>
 #include <vector>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace foundation = zlink::framework::runtime::foundation;
 namespace mesh = zlink::framework::runtime::mesh;
 namespace protocol = zlink::framework::runtime::protocol;
@@ -284,13 +286,12 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         target->close ();
         std::cout << "cleanup_started=" << cleanup_started
                   << " pending_before_cleanup=" << pending_before_cleanup
-                  << " pending_after_cleanup=" << pending_after_cleanup
-                  << " rejected=" << (reply.result == protocol::user_spot_create_result_t::rejected)
-                  << std::endl;
+                  << " pending_after_cleanup=" << pending_after_cleanup << " rejected="
+                  << (reply.result == protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED) << std::endl;
         return result && result.value () == 1 && cleanup_started && pending_before_cleanup == 1
                && pending_after_cleanup == 0
                && reply_terminal == foundation::operation_terminal_t::completed
-               && reply.result == protocol::user_spot_create_result_t::rejected;
+               && reply.result == protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED;
     }
     std::size_t instance_activation_count = 0;
     std::size_t instance_prepare_count = 0;
@@ -347,9 +348,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                 .value ();
             const auto *authority_snapshot = std::get_if<authority_snapshot_t> (&authority);
             assert (authority_snapshot);
-            assert (metadata
-                    == std::optional<std::vector<std::uint8_t>> (
-                      {{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'}}));
+            assert ((metadata == std::map<std::string, std::string>{{"trace", "abc"}}));
             assert (application.packet_name () == "quest.start");
             if (activation.target.spot_id == "instance-recover" && fail_recovery_dispatch_once) {
                 fail_recovery_dispatch_once = false;
@@ -378,7 +377,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
             }
             return task_t<host::instance_spot_activation_result_t> (
               result_t<host::instance_spot_activation_result_t>::success (
-                {0, 0,
+                {wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
                  protocol::application_payload_t{"quest.reply", "application/json", {'{', '}'}},
                  std::move (accepted_turn_terminal)}));
         }});
@@ -419,7 +418,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (source
               ->activate_instance_spot_remote (
                 target->status ().routing_id (), std::move (instance_request),
-                std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
+                std::map<std::string, std::string>{{"trace", "abc"}},
                 {"quest.start", "application/json", {'{', '}'}}, 5s,
                 [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
                      std::optional<protocol::application_payload_t> reply_payload) {
@@ -436,7 +435,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         std::this_thread::sleep_for (1ms);
     }
     assert (instance_reply_header);
-    assert (instance_reply_header->terminal_result == 0);
+    assert (instance_reply_header->terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (instance_reply_payload);
     assert (instance_reply_payload->packet_name () == "quest.reply");
     assert (instance_prepare_count == 1);
@@ -503,16 +502,16 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
           }
           auto completion = std::make_shared<task_completion_source_t<zlink::message_t>> ();
           auto output = completion->task ();
+          std::map<std::string, std::string> metadata{{"trace", "abc"}};
           const auto submitted = co_await source->activate_instance_spot_remote (
-            target->status ().routing_id (), std::move (header),
-            std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
+            target->status ().routing_id (), std::move (header), std::move (metadata),
             {"quest.start", "application/json", {'{', '}'}}, timeout,
             [completion] (foundation::operation_terminal_t terminal, protocol::reply_header_t reply,
                           std::optional<protocol::application_payload_t> payload) {
                 if (terminal != foundation::operation_terminal_t::completed) {
                     completion->complete (result_t<zlink::message_t>::failure (
                       framework_error_kind_t::unavailable, "activation transport failed"));
-                } else if (reply.terminal_result != 0) {
+                } else if (reply.terminal_result != wire_pb::REQUEST_TERMINAL_RESULT_OK) {
                     completion->complete (detail::result_access_t::failure<zlink::message_t> (
                       runtime::messaging::request_failure_mapper_t{}.reply_header_exception (
                         reply.terminal_result, reply.failure_code, "Instance Spot request")));
@@ -685,7 +684,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                           runtime::messaging::request_failure_mapper_t{}.target_failure_reply (
                             framework_error_kind_t::unavailable,
                             static_cast<std::uint32_t> (
-                              protocol::framework_error_code::spotMoving));
+                              protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
                         assert (wire);
                         expected_diagnostics.emplace_back (
                           runtime::messaging::request_failure_mapper_t{}
@@ -738,7 +737,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (source
               ->activate_instance_spot_remote (
                 target->status ().routing_id (), replay_instance_request,
-                std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
+                std::map<std::string, std::string>{{"trace", "abc"}},
                 {"quest.start", "application/json", {'{', '}'}}, 5s,
                 [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
                      std::optional<protocol::application_payload_t> reply_payload) {
@@ -754,7 +753,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         (void) source->dispatch_ready (dispatch);
         std::this_thread::sleep_for (1ms);
     }
-    assert (instance_reply_header && instance_reply_header->terminal_result == 0);
+    assert (instance_reply_header
+            && instance_reply_header->terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (instance_reply_payload && instance_reply_payload->packet_name () == "quest.reply");
     assert (instance_prepare_count == 2);
     assert (instance_activation_count == 2);
@@ -764,7 +764,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (source
               ->activate_instance_spot_remote (
                 target->status ().routing_id (), replay_instance_request,
-                std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
+                std::map<std::string, std::string>{{"trace", "abc"}},
                 {"quest.start", "application/json", {'[', ']'}}, 5s,
                 [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
                      std::optional<protocol::application_payload_t> reply_payload) {
@@ -780,7 +780,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         (void) source->dispatch_ready (dispatch);
         std::this_thread::sleep_for (1ms);
     }
-    assert (instance_reply_header && instance_reply_header->terminal_result == 0);
+    assert (instance_reply_header
+            && instance_reply_header->terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (instance_reply_payload && instance_reply_payload->packet_name () == "quest.reply");
     assert (instance_prepare_count == 3);
     assert (instance_activation_count == 3);
@@ -798,7 +799,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (source
               ->activate_instance_spot_remote (
                 target->status ().routing_id (), recovery_request,
-                std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
+                std::map<std::string, std::string>{{"trace", "abc"}},
                 {"quest.start", "application/json", {'{', '}'}}, 5s,
                 [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
                      std::optional<protocol::application_payload_t> reply_payload) {
@@ -814,7 +815,9 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         (void) source->dispatch_ready (dispatch);
         std::this_thread::sleep_for (1ms);
     }
-    assert (instance_reply_header && instance_reply_header->terminal_result == 105);
+    assert (instance_reply_header
+            && instance_reply_header->terminal_result
+                 == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
     assert (instance_relocations->size () == 1);
     assert (instance_prepare_count == 4);
     assert (instance_activation_count == 4);
@@ -876,7 +879,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (source
               ->activate_instance_spot_remote (
                 target->status ().routing_id (), recovery_request,
-                std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
+                std::map<std::string, std::string>{{"trace", "abc"}},
                 {"quest.start", "application/json", {'{', '}'}}, 5s,
                 [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
                      std::optional<protocol::application_payload_t> reply_payload) {
@@ -892,7 +895,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         (void) source->dispatch_ready (dispatch);
         std::this_thread::sleep_for (1ms);
     }
-    assert (instance_reply_header && instance_reply_header->terminal_result == 0);
+    assert (instance_reply_header
+            && instance_reply_header->terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (instance_reply_payload && instance_reply_payload->packet_name () == "quest.reply");
     assert (instance_prepare_count == 7);
     assert (instance_activation_count == 7);
@@ -925,7 +929,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (source
               ->activate_instance_spot_remote (
                 target->status ().routing_id (), closing_instance_request,
-                std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
+                std::map<std::string, std::string>{{"trace", "abc"}},
                 {"quest.start", "application/json", {'{', '}'}}, 5s,
                 [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
                      std::optional<protocol::application_payload_t> reply_payload) {
@@ -941,7 +945,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         (void) source->dispatch_ready (dispatch);
         std::this_thread::sleep_for (1ms);
     }
-    assert (instance_reply_header && instance_reply_header->terminal_result == 0);
+    assert (instance_reply_header
+            && instance_reply_header->terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (instance_reply_payload && instance_reply_payload->packet_name () == "quest.reply");
     assert (std::holds_alternative<authority_missing_t> (
       store->read_authority (zlink::framework::runtime::spot_authority_key ("instance-1"))
@@ -978,20 +983,19 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         request.operation = {123, ready_case_operation++};
         instance_reply_header.reset ();
         instance_reply_payload.reset ();
-        assert (
-          source
-            ->activate_instance_spot_remote (
-              target->status ().routing_id (), request,
-              std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
-              {"quest.start", "application/json", {'{', '}'}}, 5s,
-              [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
-                   std::optional<protocol::application_payload_t> payload) {
-                  assert (terminal == foundation::operation_terminal_t::completed);
-                  instance_reply_header = header;
-                  instance_reply_payload = std::move (payload);
-              })
-            .result ()
-            .value ());
+        assert (source
+                  ->activate_instance_spot_remote (
+                    target->status ().routing_id (), request,
+                    std::map<std::string, std::string>{{"trace", "abc"}},
+                    {"quest.start", "application/json", {'{', '}'}}, 5s,
+                    [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
+                         std::optional<protocol::application_payload_t> payload) {
+                        assert (terminal == foundation::operation_terminal_t::completed);
+                        instance_reply_header = header;
+                        instance_reply_payload = std::move (payload);
+                    })
+                  .result ()
+                  .value ());
         const auto until = std::chrono::steady_clock::now () + 5s;
         while (!instance_reply_header && std::chrono::steady_clock::now () < until) {
             (void) target->dispatch_ready (dispatch);
@@ -1007,7 +1011,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
       static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
                                     std::chrono::system_clock::now ().time_since_epoch () + 5s)
                                     .count ());
-    assert (request_recreated (recreated_request).terminal_result == 0);
+    assert (request_recreated (recreated_request).terminal_result
+            == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     const auto recreated_key = runtime::spot_authority_key (recreated_request.target.spot_id);
     const auto old_read = store->read_authority (recreated_key).result ().value ();
     const auto old_ready = std::get<authority_snapshot_t> (old_read);
@@ -1030,12 +1035,14 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     recreated_request.target.deadline_unix_ms = 0;
     recreated_request.target.instance_intent = true;
     const auto recreated_handlers_before = instance_activation_count;
-    assert (request_recreated (recreated_request).terminal_result == 0);
+    assert (request_recreated (recreated_request).terminal_result
+            == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (instance_activation_count == recreated_handlers_before + 1);
 
     // A direct existing-only call uses the current Ready incarnation as well.
     recreated_request.target.instance_intent = false;
-    assert (request_recreated (recreated_request).terminal_result == 0);
+    assert (request_recreated (recreated_request).terminal_result
+            == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (instance_activation_count == recreated_handlers_before + 2);
     const auto delivered_before_refusals = instance_activation_count;
     enum class route_mismatch_t
@@ -1072,12 +1079,12 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         }
         const auto refusal = request_recreated (refused);
         assert (refusal.terminal_result
-                == static_cast<std::uint32_t> (protocol::request_terminal_result::conflict));
-        assert (
-          refusal.failure_code
-          == static_cast<std::uint32_t> (mismatch == route_mismatch_t::future
-                                           ? protocol::framework_error_code::spotGenerationStale
-                                           : protocol::framework_error_code::spotMoving));
+                == static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT));
+        assert (refusal.failure_code
+                == static_cast<std::uint32_t> (
+                  mismatch == route_mismatch_t::future
+                    ? protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE
+                    : protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
         assert (instance_activation_count == delivered_before_refusals);
     }
     const auto final_recreated_read = store->read_authority (recreated_key).result ().value ();
@@ -1092,7 +1099,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (release_recreated.value ().release ().result ().value ());
     const auto released_refusal = request_recreated (recreated_request);
     assert (released_refusal.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving));
+            == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
     assert (instance_activation_count == delivered_before_refusals);
 
     const auto unix_deadline =
@@ -1198,9 +1205,10 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
           static_cast<std::uint64_t> (fence.target.owner.lease_generation),
           fence.capacity_bundle.spot_slots};
         const auto invalid_reply = send_create_and_wait (invalid_create);
-        assert (invalid_reply.header.terminal_result == 105);
+        assert (invalid_reply.header.terminal_result
+                == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
         assert (invalid_reply.header.failure_code
-                == static_cast<std::uint32_t> (protocol::framework_error_code::spotCreateFailed));
+                == static_cast<std::uint32_t> (wire_pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED));
         assert (materialize_count == 0);
         store->creation_request_read_fault = {};
         const auto stored =
@@ -1212,6 +1220,14 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
             .result ()
             .value ();
         assert (stored);
+        const auto stored_failure =
+          runtime::mesh_node_host_service_detail::decode_user_spot_creation_terminal (
+            stored->terminal_envelope, invalid_create);
+        assert (stored_failure);
+        assert (stored_failure->reply.header.terminal_result
+                == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
+        assert (stored_failure->reply.header.failure_code
+                == wire_pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED);
         assert (std::holds_alternative<authority_missing_t> (
           store->read_authority (runtime::spot_authority_key (invalid_create.spot_id))
             .result ()
@@ -1260,35 +1276,46 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
 
     const auto [throws, thrown_reservation] = prepare_create ("callback-throws", 1);
     const auto thrown = send_create_and_wait (throws);
-    assert (thrown.header.terminal_result == 105);
+    assert (thrown.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
     assert (thrown.header.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::spotCreateFailed));
+            == static_cast<std::uint32_t> (wire_pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED));
     const auto failed_terminal = read_terminal (throws);
     assert (failed_terminal);
+    const auto stored_exception =
+      runtime::mesh_node_host_service_detail::decode_user_spot_creation_terminal (
+        failed_terminal->terminal_envelope, throws);
+    assert (stored_exception);
+    assert (stored_exception->reply.header.terminal_result
+            == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
+    assert (stored_exception->reply.header.failure_code
+            == wire_pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED);
     check_released (throws, thrown_reservation);
     assert (send_create_and_wait (throws).header.failure_code == thrown.header.failure_code);
     assert (exceptional_callback_count == 1);
 
     const auto [rejects, rejected_reservation] = prepare_create ("callback-rejects", 2);
     const auto rejected = send_create_and_wait (rejects);
-    assert (rejected.header.terminal_result == 0);
-    assert (rejected.result == protocol::user_spot_create_result_t::rejected);
+    assert (rejected.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
+    assert (rejected.result == wire_pb::USER_SPOT_CREATE_RESULT_REJECTED);
     const auto rejected_terminal = read_terminal (rejects);
     assert (rejected_terminal);
     const auto decoded_rejection =
       runtime::mesh_node_host_service_detail::decode_user_spot_creation_terminal (
         rejected_terminal->terminal_envelope, rejects);
+    assert (decoded_rejection);
+    assert (decoded_rejection->reply.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
+    assert (decoded_rejection->reply.result == wire_pb::USER_SPOT_CREATE_RESULT_REJECTED);
     assert (decoded_rejection && decoded_rejection->application_reply);
     assert (decoded_rejection->application_reply->payload_bytes ()
             == std::vector<std::uint8_t>{0x52});
     check_released (rejects, rejected_reservation);
-    assert (send_create_and_wait (rejects).result == protocol::user_spot_create_result_t::rejected);
+    assert (send_create_and_wait (rejects).result == wire_pb::USER_SPOT_CREATE_RESULT_REJECTED);
     assert (exceptional_callback_count == 2);
 
     const auto [cancels, cancelled_reservation] = prepare_create ("callback-cancels", 3);
     const auto cancelled = send_create_and_wait (cancels);
     assert (cancelled.header.terminal_result
-            == static_cast<std::uint32_t> (protocol::request_terminal_result::terminated));
+            == static_cast<std::uint32_t> (wire_pb::REQUEST_TERMINAL_RESULT_TERMINATED));
     assert (!read_terminal (cancels));
     check_released (cancels, cancelled_reservation);
     assert (exceptional_callback_count == 3);
@@ -1300,9 +1327,9 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                                     .count ());
     const auto timed_out = send_create_and_wait (expired);
     assert (timed_out.header.terminal_result
-            == static_cast<std::uint32_t> (protocol::request_terminal_result::internalError));
+            == static_cast<std::uint32_t> (wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR));
     assert (timed_out.header.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::workerTimedOut));
+            == static_cast<std::uint32_t> (wire_pb::FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT));
     assert (!read_terminal (expired));
     check_released (expired, expired_reservation);
 
@@ -1315,9 +1342,9 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     const auto store_error_reply = send_create_and_wait (store_error);
     store->creation_request_read_fault = {};
     assert (store_error_reply.header.terminal_result
-            == static_cast<std::uint32_t> (protocol::request_terminal_result::internalError));
+            == static_cast<std::uint32_t> (wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR));
     assert (store_error_reply.header.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed));
+            == static_cast<std::uint32_t> (wire_pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED));
     assert (!read_terminal (store_error));
     check_released (store_error, store_error_reservation);
 
@@ -1333,7 +1360,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
               .has_value ());
     const auto late_spot_reply = send_create_and_wait (late_spot);
     assert (late_spot_reply.header.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::workerTimedOut));
+            == static_cast<std::uint32_t> (wire_pb::FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT));
     assert (late_spot_staged.load ());
     check_released (late_spot, late_spot_reservation);
     late_spot_release.complete (result_t<void>::success ());
@@ -1352,9 +1379,9 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     ++fenced.reservation.object_generation;
     const auto stale_reply = send_create_and_wait (fenced);
     assert (stale_reply.header.terminal_result
-            == static_cast<std::uint32_t> (protocol::request_terminal_result::conflict));
+            == static_cast<std::uint32_t> (wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT));
     assert (stale_reply.header.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving));
+            == static_cast<std::uint32_t> (wire_pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
     assert (!read_terminal (fenced));
     assert (std::holds_alternative<authority_snapshot_t> (
       store->read_authority (runtime::spot_authority_key (fenced.spot_id)).result ().value ()));
@@ -1393,9 +1420,9 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         std::this_thread::sleep_for (1ms);
     }
     assert (mismatch_reply);
-    assert (mismatch_reply->header.terminal_result == 107);
+    assert (mismatch_reply->header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT);
     assert (mismatch_reply->header.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::spotTypeMismatch));
+            == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH));
     std::optional<protocol::user_spot_create_reply_t> replayed_mismatch_reply;
     assert (source
               ->create_user_spot_remote (
@@ -1417,7 +1444,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     }
     assert (replayed_mismatch_reply);
     assert (replayed_mismatch_reply->header.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::spotTypeMismatch));
+            == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH));
     assert (materialize_count == 0);
 
     const auto [moving_create, moving_reservation] = prepare_create ("moving-before-callback", 6);
@@ -1426,9 +1453,9 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (moving_inventory);
     const auto moving_reply = send_create_and_wait (moving_create);
     assert (moving_reply.header.terminal_result
-            == static_cast<std::uint32_t> (protocol::request_terminal_result::conflict));
+            == static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT));
     assert (moving_reply.header.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving));
+            == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
     target->objects ().end_maintenance_inventory ().result ().value ();
     assert (!read_terminal (moving_create));
     check_released (moving_create, moving_reservation);
@@ -1452,9 +1479,9 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                                     .count ());
     const auto joined_reply = send_create_and_wait (joined_create);
     assert (joined_reply.header.terminal_result
-            == static_cast<std::uint32_t> (protocol::request_terminal_result::internalError));
+            == static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR));
     assert (joined_reply.header.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed));
+            == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED));
     assert (target->objects ().abort_create (local_reservation.attempt)
             == stateful::stateful_error_t::none);
     assert (materialize_count == 0);
@@ -1495,8 +1522,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     }
     assert (create_reply);
     assert (create_operation_terminal == foundation::operation_terminal_t::completed);
-    assert (create_reply->header.terminal_result == 0);
-    assert (create_reply->result == protocol::user_spot_create_result_t::created);
+    assert (create_reply->header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
+    assert (create_reply->result == protocol::pb::USER_SPOT_CREATE_RESULT_CREATED);
     assert (create_terminal_count == 1);
     assert (materialize_count == 1);
     assert (zlink::framework::runtime::cleanup_source_created_reservation (store, reserve.key,
@@ -1529,7 +1556,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         std::this_thread::sleep_for (1ms);
     }
     assert (replayed_create_reply);
-    assert (replayed_create_reply->result == protocol::user_spot_create_result_t::created);
+    assert (replayed_create_reply->result == protocol::pb::USER_SPOT_CREATE_RESULT_CREATED);
     assert (materialize_count == 1);
 
     auto distinct_create = create;
@@ -1555,9 +1582,9 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         std::this_thread::sleep_for (1ms);
     }
     assert (distinct_reply);
-    assert (distinct_reply->header.terminal_result == 107);
+    assert (distinct_reply->header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT);
     assert (distinct_reply->header.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving));
+            == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
     assert (materialize_count == 1);
     std::this_thread::sleep_for (200ms);
     auto expired_create = create;
@@ -1588,9 +1615,9 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     }
     assert (expired_reply);
     assert (expired_reply->header.terminal_result
-            == static_cast<std::uint32_t> (protocol::request_terminal_result::conflict));
+            == static_cast<std::uint32_t> (wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT));
     assert (expired_reply->header.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving));
+            == static_cast<std::uint32_t> (wire_pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
     assert (materialize_count == 1);
 
     assert (!read_terminal (create));
@@ -1623,8 +1650,9 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         std::this_thread::sleep_for (1ms);
     }
     const auto ready_replay = send_create_to (replay_source, replay_target, create);
-    assert (ready_replay.header.terminal_result == 0 && ready_replay.header.failure_code == 0);
-    assert (ready_replay.result == protocol::user_spot_create_result_t::created);
+    assert (ready_replay.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK
+            && ready_replay.header.failure_code == 0);
+    assert (ready_replay.result == wire_pb::USER_SPOT_CREATE_RESULT_CREATED);
     assert (ready_replay.spot_id == create.spot_id);
     assert (ready_replay.object_generation == create.reservation.object_generation);
     assert (replay_factory_calls.load () == 0);
@@ -1708,7 +1736,9 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         (void) source->dispatch_ready (dispatch);
         std::this_thread::sleep_for (1ms);
     }
-    assert (expired_close_reply && expired_close_reply->header.terminal_result == 101
+    assert (expired_close_reply
+            && expired_close_reply->header.terminal_result
+                 == wire_pb::REQUEST_TERMINAL_RESULT_TIMED_OUT
             && !expired_close_reply->closed);
     const auto after_expired_close =
       store->read_authority (zlink::framework::runtime::spot_authority_key (spot_id))
@@ -1719,8 +1749,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
             && after_expired_snapshot->store_version == ready->store_version);
 
     // The target classifies each Close request once (§7.1, §9): another
-    // ObjectGeneration is SpotGenerationStale (33, source InvalidOperation);
-    // any other owner fence field is SpotMoving (34, source Unavailable). A
+    // ObjectGeneration is SpotGenerationStale (34, source InvalidOperation);
+    // any other owner fence field is SpotMoving (35, source Unavailable). A
     // wrong target node lifecycle ends at service admission before this step.
     // The authority is unchanged in every case.
     const auto classify_close =
@@ -1751,7 +1781,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
               (void) source->dispatch_ready (dispatch);
               std::this_thread::sleep_for (1ms);
           }
-          assert (reply && !reply->closed && reply->header.terminal_result == 107);
+          assert (reply && !reply->closed
+                  && reply->header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT);
           const auto unchanged =
             store->read_authority (zlink::framework::runtime::spot_authority_key (spot_id))
               .result ()
@@ -1761,21 +1792,21 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
           return reply->header.failure_code;
       };
     const auto stale =
-      static_cast<std::uint32_t> (protocol::framework_error_code::spotGenerationStale);
-    const auto moving = static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving);
-    assert (stale == 33 && moving == 34);
+      static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE);
+    const auto moving = static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING);
+    assert (stale == 34 && moving == 35);
     assert (classify_close (20, [] (auto &fence) { ++fence.object_generation; }) == stale);
     assert (classify_close (21, [] (auto &fence) { fence.expected_store_version += "-other"; })
             == moving);
     assert (classify_close (22, [] (auto &fence) { ++fence.authority_owner_generation; })
             == moving);
-    assert (
-      zlink::framework::runtime::user_spot_terminal::map_user_spot_operation_failure (
-        foundation::operation_terminal_t::completed, protocol::reply_header_t{1, 107, stale}, false)
-      == zlink::framework::framework_error_kind_t::invalid_operation);
     assert (zlink::framework::runtime::user_spot_terminal::map_user_spot_operation_failure (
-              foundation::operation_terminal_t::completed, protocol::reply_header_t{1, 107, moving},
-              false)
+              foundation::operation_terminal_t::completed,
+              protocol::reply_header_t{1, wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT, stale}, false)
+            == zlink::framework::framework_error_kind_t::invalid_operation);
+    assert (zlink::framework::runtime::user_spot_terminal::map_user_spot_operation_failure (
+              foundation::operation_terminal_t::completed,
+              protocol::reply_header_t{1, wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT, moving}, false)
             == zlink::framework::framework_error_kind_t::unavailable);
 
     // The expired cache miss must not create a terminal record. Once the
@@ -1849,8 +1880,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (create_reply);
     assert (!create_has_application_reply);
     assert (create_reply->header.correlation == 0);
-    assert (create_reply->header.terminal_result == 0);
-    assert (create_reply->header.failure_code == 0);
+    assert (create_reply->header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
+    assert (create_reply->header.failure_code == wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
 
     source->close ();
     return true;

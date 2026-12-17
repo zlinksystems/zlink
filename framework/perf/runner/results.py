@@ -412,13 +412,21 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
     return result
 
 
+BINDING_HWM_MINIMUMS = {
+    "sourceSendHwmBytes": 1,
+    "targetSendHwmBytes": 1,
+    "sourceAppliedHwmBytes": 0,
+    "targetAppliedHwmBytes": 0,
+}
+
+
 def read_binding_result(path: Path, language: str, mode: str, workload: dict) -> dict:
-    """Accept one binding STREAM observation only when its comparison conditions and source are explicit."""
+    """Validate the comparison workload and both binding roles before starting the cell."""
     raw = path.read_bytes()
     value = json.loads(raw)
     if not isinstance(value, dict):
         raise ValueError("binding result must be an object")
-    expected = {"transport": "STREAM", "language": language, "mode": mode,
+    expected = {"transport": "DEALER-ROUTER", "language": language, "mode": mode,
                 "payloadSize": workload["payloadSize"], "concurrency": workload["logicalStreams"],
                 "warmupSeconds": workload["warmupSeconds"], "durationSeconds": workload["durationSeconds"],
                 "completionBoundary": "send-admission" if mode == "send" else "typed-echo",
@@ -432,10 +440,22 @@ def read_binding_result(path: Path, language: str, mode: str, workload: dict) ->
     rate = value.get("operationsPerSecond")
     if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
         raise ValueError("binding result operationsPerSecond must be finite and positive")
+    for key, minimum in BINDING_HWM_MINIMUMS.items():
+        if type(value.get(key)) is not int or value[key] < minimum:
+            raise ValueError(f"binding result {key} must be an integer >= {minimum}")
     provenance = value.get("provenance")
-    if not isinstance(provenance, dict) or any(not isinstance(provenance.get(key), str) or not provenance[key]
-                                               for key in ("command", "sourceFile", "artifactSha256")):
-        raise ValueError("binding result requires command, sourceFile and artifactSha256 provenance")
+    if not isinstance(provenance, dict) or not isinstance(provenance.get("command"), str) or not provenance["command"]:
+        raise ValueError("binding result requires command provenance")
+    for name in ("source", "target"):
+        role = provenance.get(name)
+        if not isinstance(role, dict) or not isinstance(role.get("sourceFile"), str) or not role["sourceFile"]:
+            raise ValueError(f"binding result requires {name} sourceFile provenance")
+        for key in ("artifactSha256", "loadedCoreSha256", "loadedBindingSha256"):
+            digest = role.get(key)
+            if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                raise ValueError(f"binding result requires {name} {key} provenance")
+    if provenance["source"]["loadedBindingSha256"] != provenance["target"]["loadedBindingSha256"]:
+        raise ValueError("binding result source and target loadedBindingSha256 differ")
     return {"observation": value, "inputSha256": hashlib.sha256(raw).hexdigest()}
 
 
@@ -446,7 +466,7 @@ def attach_binding_comparison(result: dict, binding: dict) -> dict:
     ratio = (framework_rate * 1000 / baseline["operationsPerSecond"]
              if result["status"] == "valid" and result["baselineEligible"]
              and type(framework_rate) in (int, float) else None)
-    comparison = {"binding": {"transport": "STREAM", "operationsPerSecond": baseline["operationsPerSecond"],
+    comparison = {"binding": {"transport": baseline["transport"], "operationsPerSecond": baseline["operationsPerSecond"],
                                "unit": baseline["unit"], "provenance": baseline["provenance"],
                                "inputSha256": binding["inputSha256"]},
                   "framework": {"topology": "clientserver",
@@ -456,5 +476,6 @@ def attach_binding_comparison(result: dict, binding: dict) -> dict:
                   "completionBoundary": baseline["completionBoundary"],
                   "conditions": {key: baseline[key] for key in
                                  ("language", "mode", "payloadSize", "concurrency", "warmupSeconds", "durationSeconds")}}
+    comparison["binding"].update({key: baseline[key] for key in BINDING_HWM_MINIMUMS})
     result["bindingComparison"] = comparison
     return result

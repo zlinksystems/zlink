@@ -823,32 +823,6 @@ inline bool is_stop_token_message (const zlink::message_t &msg)
     return is_stop_token (msg.data (), msg.size ());
 }
 
-inline void print_result (const std::string &lib,
-                          const std::string &pattern,
-                          const std::string &transport,
-                          size_t size,
-                          double throughput,
-                          double bandwidth,
-                          double latency_ns,
-                          double p95_ns,
-                          double p99_ns)
-{
-    const double latency_ms = latency_ns / 1000000.0;
-    const double p95_ms = p95_ns / 1000000.0;
-    const double p99_ms = p99_ns / 1000000.0;
-
-    std::cout << "RESULT," << lib << "," << pattern << "," << transport << "," << size
-              << ",throughput," << std::fixed << std::setprecision (3) << throughput << std::endl;
-    std::cout << "RESULT," << lib << "," << pattern << "," << transport << "," << size
-              << ",bandwidth," << std::fixed << std::setprecision (3) << bandwidth << std::endl;
-    std::cout << "RESULT," << lib << "," << pattern << "," << transport << "," << size
-              << ",latency," << std::fixed << std::setprecision (6) << latency_ms << std::endl;
-    std::cout << "RESULT," << lib << "," << pattern << "," << transport << "," << size
-              << ",latency_p95," << std::fixed << std::setprecision (6) << p95_ms << std::endl;
-    std::cout << "RESULT," << lib << "," << pattern << "," << transport << "," << size
-              << ",latency_p99," << std::fixed << std::setprecision (6) << p99_ms << std::endl;
-}
-
 inline void print_client_result_lines (const std::string &lib,
                                        const std::string &pattern,
                                        const std::string &transport,
@@ -856,15 +830,30 @@ inline void print_client_result_lines (const std::string &lib,
                                        unsigned long long active_count,
                                        int active_seconds,
                                        double bandwidth_multiplier,
-                                       const bench_latency_stats_t &latency)
+                                       const bench_latency_stats_t &latency,
+                                       const char *invalid_reason = nullptr)
 {
     const double throughput =
       static_cast<double> (active_count) / static_cast<double> (std::max (1, active_seconds));
     const double bandwidth =
       throughput * static_cast<double> (size) * bandwidth_multiplier / 1000000.0;
 
-    print_result (lib, pattern, transport, size, throughput, bandwidth, latency.mean_ns,
-                  latency.p95_ns, latency.p99_ns);
+    const std::string prefix =
+      "RESULT," + lib + "," + pattern + "," + transport + "," + std::to_string (size);
+    std::cout << prefix << ",throughput," << std::fixed << std::setprecision (3) << throughput
+              << std::endl;
+    std::cout << prefix << ",bandwidth," << bandwidth << std::endl;
+    if (!invalid_reason && latency.sample_count == 0)
+        invalid_reason = "no_latency_samples";
+    if (invalid_reason) {
+        for (const char *metric : {"latency", "latency_p95", "latency_p99"})
+            std::cout << prefix << ',' << metric << ",invalid:" << invalid_reason << std::endl;
+        return;
+    }
+    std::cout << prefix << ",latency," << std::setprecision (6) << latency.mean_ns / 1000000.0
+              << std::endl;
+    std::cout << prefix << ",latency_p95," << latency.p95_ns / 1000000.0 << std::endl;
+    std::cout << prefix << ",latency_p99," << latency.p99_ns / 1000000.0 << std::endl;
 }
 
 inline void print_ready (const std::string &endpoint)

@@ -34,7 +34,7 @@ public sealed partial class EntrySpotActorDispatchTests
         ValueTask CloseAsync() =>
             activation.CloseAsync(
                 ZLinkSpotCloseReason.HostShutdown,
-                plan.ClosingDeadline,
+                ZLinkSpotClosingDeadline.FromWallTime(plan.ClosingDeadline, TimeProvider.System),
                 timeout.Token
             );
 

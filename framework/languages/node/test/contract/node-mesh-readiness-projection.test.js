@@ -1,5 +1,6 @@
 'use strict';
 
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist');
@@ -16,7 +17,8 @@ function backendFixture() {
   node.setBind('inproc://source');
   node.configureObjectPlacement({
     role: 'server', placementWeight: 1, activeCapacityLimit: 10, pendingCapacityLimit: 10,
-    objectCapabilities: ['object-type:settings', 'instance-spot-type:settings']
+    statefulCapabilities: [{ objectKind: 'instance_spot', stableType: 'settings', policy: 'disabled' }],
+    spotTypes: ['settings']
   });
   return node;
 }
@@ -64,7 +66,10 @@ test('standalone backend request keeps the original plain Error as its cause', a
       initialMeshName: 'mesh', instanceSpot: true, instanceSpotType: 'settings'
     }), (error) => {
       assert.equal(error.kind, framework.ZLinkFrameworkErrorKind.InternalFailure);
-      assert.match(error.message, /result 105 and service-wire failure code 17/);
+      assert.equal(
+        error.message,
+        `Instance Spot request failed with result 105 and service-wire failure code ${code.requestFailed}.`
+      );
       assert.doesNotMatch(error.message, /errno/);
       assert.ok(error.cause instanceof Error);
       assert.match(error.cause.message, /Instance activation authority is not registered/);

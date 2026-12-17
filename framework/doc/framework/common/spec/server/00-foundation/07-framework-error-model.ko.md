@@ -35,7 +35,7 @@ Framework는 오류와 함께 재시도 여부를 제공하지 않는다. Applic
 | 7 | `ShuttingDown` | Runtime이 신규 operation을 받지 않는다. |
 | 8 | `ProtocolError` | Wire, payload 또는 reply 계약을 처리할 수 없다. |
 | 9 | `InvalidOperation` | 현재 object, session 또는 runtime 상태에서 operation을 실행할 수 없다. |
-| 10 | `DataLost` | 공개된 Relocation payload가 없거나 검증에 실패했다. |
+| 10 | `DataLost` | Framework가 저장한 기록(공개된 Relocation payload, Location Store authority record)이 없거나 읽을 수 없거나 검증에 실패했다. |
 | 11 | `InternalFailure` | 위 분류로 표현할 수 없는 Framework 실패다. |
 
 Generation, owner fence, moving phase, worker queue 상태와 Relocation 처리 단계는 내부
@@ -48,12 +48,12 @@ log와 trace에 기록한다.
 
 ### 2.1 Wire failure code와 ErrorKind
 
-Remote node가 보낸 Framework 실패의 failure code([service wire schema](https://github.com/zlinksystems/zlink-wire/blob/v0.1.0/schema/service-wire-v1.schema.json)의 `framework-error-code` 중
-`none`이 아닌 값) 하나는 `ErrorKind` 하나를 정한다. Terminal result와 함께 온 code(`typedFrameworkFailure`)든,
+Remote node가 보낸 Framework 실패의 failure code([service wire `.proto`](../02-channel-transport/07-service-wire-schema.ko.md#1-규범-파일과-소비자)의 `FrameworkErrorCode` 값 — failure code가 없으면
+필드가 없다) 하나는 `ErrorKind` 하나를 정한다. Terminal result와 함께 온 code(`typedFrameworkFailure`)든,
 relocation 실패(command 53)처럼 code만 온 것이든 수신자는 command나 경로와 관계없이 아래 표로 분류한다.
 `ErrorKind`를 wire로 보낼 때 원인을 나타내는 failure code가 그 kind의 행에 있으면 그 code를 쓰고, 없으면
 대표 code를 쓴다. Terminal result를 담는 reply에서 `ShuttingDown`은 `terminated`, `InvalidOperation`의 대표는
-`invalidState`로 failure code 없이 보내며, 그 조합은 schema의 `terminal-failure-integrity`를 따른다.
+`invalidState`로 failure code 없이 보내며, 그 조합은 생성된 validator의 `terminal-failure-integrity` 규칙을 따른다.
 `NotConfigured`는 wire 표현이 없어 `requestFailed`로 보낸다. Relocation 실패(command 53)처럼 terminal result 없이
 code만 담는 실패에서 `ShuttingDown`은 `routeNotConnected`로 보내고(받는 쪽에서 그 node를 이 operation에 쓸 수 없는
 `Unavailable`이다), 원인 code가 없는 `InvalidOperation`은 `requestFailed`로 보낸다.

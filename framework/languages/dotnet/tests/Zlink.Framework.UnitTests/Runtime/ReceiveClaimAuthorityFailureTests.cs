@@ -6,7 +6,7 @@ using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
-using FailureCode = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireConstants.FrameworkErrorCode;
+using FailureCode = Zlink.Framework.Runtime.Protocol.ServiceWireV1.FrameworkErrorCode;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -66,32 +66,30 @@ public sealed class ReceiveClaimAuthorityFailureTests
         )
             return;
 
-        using var probe = new MessageFinalizerProbe();
+        var node = DispatchProxy.Create<IMeshNode, ClaimedNode>();
+        var source = (ClaimedNode)(object)node;
+        var failures = new Failures();
+        var runner = new ZLinkRuntimeTaskRunner(failures, CancellationToken.None);
         var owner = new PayloadOwner();
-        var finalizers = await probe.CountAsync(async () =>
-        {
-            var node = DispatchProxy.Create<IMeshNode, ClaimedNode>();
-            var source = (ClaimedNode)(object)node;
-            var failures = new Failures();
-            var runner = new ZLinkRuntimeTaskRunner(failures, CancellationToken.None);
-            await using var pump = new ZLinkMeshDispatchPump(node, new ZLinkMeshCompletionTable());
-            pump.SetNodeRouteHandler((_, _) => ValueTask.CompletedTask, runner);
-            var record = InvalidRecord(MeshRecordKind.SpotSend, "sender", (ulong)long.MaxValue + 1);
-            source.FillBatch = batch =>
-                batch.Add(record, [Message.From("header"), Message.From("body")], owner);
-            pump.EnsureStarted();
-            source.Publish();
+        using var header = Message.From("header");
+        using var body = Message.From("body");
+        await using var pump = new ZLinkMeshDispatchPump(node, new ZLinkMeshCompletionTable());
+        pump.SetNodeRouteHandler((_, _) => ValueTask.CompletedTask, runner);
+        var record = InvalidRecord(MeshRecordKind.SpotSend, "sender", (ulong)long.MaxValue + 1);
+        source.FillBatch = batch => batch.Add(record, [header, body], owner);
+        pump.EnsureStarted();
+        source.Publish();
 
-            var failure = await failures.RuntimeError.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await pump.DisposeAsync();
-            await runner.StopAsync();
-            Assert.Equal(
-                ZLinkFrameworkErrorKind.ProtocolError,
-                Assert.IsType<ZLinkFrameworkException>(failure).Kind
-            );
-        });
-
-        Assert.Equal((0L, 1), (finalizers, owner.DisposeCount));
+        var failure = await failures.RuntimeError.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await pump.DisposeAsync();
+        await runner.StopAsync();
+        Assert.Equal(
+            ZLinkFrameworkErrorKind.ProtocolError,
+            Assert.IsType<ZLinkFrameworkException>(failure).Kind
+        );
+        Assert.True(MessageTestAssertions.IsDisposed(header));
+        Assert.True(MessageTestAssertions.IsDisposed(body));
+        Assert.Equal(1, owner.DisposeCount);
     }
 
     private static MeshReceiveRecord InvalidRecord(

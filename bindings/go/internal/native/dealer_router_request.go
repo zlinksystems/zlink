@@ -332,59 +332,6 @@ func (s *requestRetryState) attempt(userContext uintptr) (uint64, error) {
 	return uint64(completionID), err
 }
 
-// abandonSendWait ends the caller's wait while Core still owns the wait token.
-// The entry stays registered until that token's completion is drained.
-func (e *completionEntry) abandonSendWait(err error) {
-	e.mu.Lock()
-	if !e.publicDone {
-		e.err = err
-		e.finishAdmittedLocked(err)
-		e.publicDone = true
-		close(e.done)
-	}
-	e.mu.Unlock()
-}
-
-func (e *completionEntry) attemptSend() bool {
-	if e == nil {
-		return true
-	}
-	e.attemptMu.Lock()
-	defer e.attemptMu.Unlock()
-
-	e.mu.Lock()
-	settled := e.settled
-	e.mu.Unlock()
-	if settled {
-		return true
-	}
-	if e.send == nil {
-		e.finishSend(newSubmitError(SubmitInternalError, int(C.EPROTO)))
-		return true
-	}
-
-	waitID, err := e.send.attempt(e.handleKey)
-	if waitID != 0 {
-		e.send.payload.takeSourceOwnership()
-		e.publishSendWait(waitID)
-		if activateErr := e.setWritableWaiting(true); activateErr != nil {
-			// Core already owns the token. Preserve the entry as a tombstone so
-			// its cgo context cannot be reused before socket shutdown.
-			e.abandonSendWait(activateErr)
-			e.send.payload.close()
-		}
-		return false
-	}
-
-	e.setWritableWaiting(false)
-	if err == nil {
-		e.send.payload.takeSourceOwnership()
-	}
-	e.send.payload.close()
-	e.finishSend(err)
-	return true
-}
-
 // All-Bytes records are prepared inside the admission call. The existing
 // Message path also handles records mixing Message and Bytes.
 func hasSendMessages(parts []sendBuilderPart) bool {
@@ -561,19 +508,6 @@ var stageSendRetry = newSendRetryState
 
 var stageRequestRetry = newRequestRetryState
 
-// publishUnstagedSendWait keeps a wait token whose staging could not be built.
-// Core still owns the token, so the entry is published without a retry state:
-// its WRITABLE settles it through attemptSend's nil-send branch, which never
-// resubmits.
-func publishUnstagedSendWait(owner *completionOwner, key uintptr, waitID uint64, err error) error {
-	entry := newSendCompletionEntry(nil, key)
-	entry.attemptMu.Lock()
-	_ = owner.publishInitialSendWait(entry, waitID)
-	entry.abandonSendWait(err)
-	entry.attemptMu.Unlock()
-	return err
-}
-
 func submitManagedSend(
 	ctx context.Context,
 	core *socketCore,
@@ -602,63 +536,33 @@ func submitManagedSend(
 	}
 	owner := core.completion
 	key := nextCompletionContext()
-	owner.mu.Lock()
-	if owner.shutdown {
-		owner.mu.Unlock()
+	slot := owner.reserve(key)
+	if owner.shutdown.Load() {
+		slot.discard(key)
 		closeInitialSendBytes(parts, native)
 		closeSendSources(parts, true)
 		return newSubmitError(SubmitInvalidState, int(C.ESHUTDOWN))
 	}
-	if owner.inflightSends == nil {
-		owner.inflightSends = make(map[uintptr]*earlyWritableRecord)
-	}
-	owner.inflightSends[key] = nil
-	owner.mu.Unlock()
 	waitID, err := attemptInitialSend(core, target, key, parts, native)
-	return finishManagedSendAttempt(owner, core, target, key, parts, waitID, err, submission)
-}
-
-func finishManagedSendAttempt(
-	owner *completionOwner,
-	core *socketCore,
-	target *RoutingID,
-	key uintptr,
-	parts []sendBuilderPart,
-	waitID uint64,
-	err error,
-	submission *sendSubmission,
-) error {
 	if waitID == 0 {
-		owner.discardInitialSend(key)
-		if err != nil {
-			return err
-		}
+		slot.discard(key)
 		submission.result = SubmitOK
-		submission.entry = nil
-		return nil
+		return err
 	}
-	// Only a native wait token needs a completion entry. Publication joins any
-	// WRITABLE that the public drain received while this call was in flight, so
-	// staging is built before the wait is published.
 	send, err := stageSendRetry(core, target, parts)
+	e := &completionEntry{kind: completionSendRetry, handleKey: key, slot: slot, owner: owner, send: &send, done: make(chan struct{}), admittedDone: make(chan struct{})}
+	if err == nil && owner.publicOwner.Load() == nil {
+		err = newSubmitError(SubmitInvalidState, int(C.EBUSY))
+	}
 	if err != nil {
 		closeSendSources(parts, true)
-		return publishUnstagedSendWait(owner, key, waitID, err)
-	}
-	retry := new(sendRetryState)
-	*retry = send
-	entry := newSendCompletionEntry(retry, key)
-	entry.attemptMu.Lock()
-	if err := owner.publishInitialSendWait(entry, waitID); err != nil {
-		entry.abandonSendWait(err)
-		send.payload.close()
-		entry.attemptMu.Unlock()
+		e.abandon(waitID, err)
 		return err
 	}
 	send.payload.takeSourceOwnership()
-	entry.attemptMu.Unlock()
+	e.publishSendWait(waitID)
 	submission.result = SubmitBackpressured
-	submission.entry = entry
+	submission.entry = e
 	return nil
 }
 
@@ -685,73 +589,42 @@ func submitCompletionRequest(
 
 	entry := newCompletionEntry(completionRequest)
 	owner := core.completion
-	owner.mu.Lock()
-	if registerErr := owner.registerLocked(entry); registerErr != nil {
-		owner.mu.Unlock()
-		entry.failSubmit()
-		return nil, registerErr
-	}
-	if err := contextError(ctx); err != nil {
-		entry.failSubmit()
-		delete(owner.entries, entry.handleKey)
-		owner.mu.Unlock()
+	if err := owner.register(entry); err != nil {
 		return nil, err
 	}
-
-	// WRITABLE capture joins the initial token publication through the same
-	// per-entry attempt lock used for retries. Only the drain owner retries.
-	// The owner lock protects only the entry map, so it is released before the
-	// native call; the entry lock keeps a drain or shutdown from observing the
-	// entry until the token is published.
-	entry.attemptMu.Lock()
-	owner.mu.Unlock()
+	if err := contextError(ctx); err != nil {
+		entry.slot.discard(entry.handleKey)
+		return nil, err
+	}
 	if len(parts) == 0 {
-		entry.attemptMu.Unlock()
-		entry.failSubmit()
-		owner.unregister(entry)
+		entry.slot.discard(entry.handleKey)
 		return nil, configInvalidArgumentError()
 	}
 	var inline [C.ZLINK_GO_SEND_INLINE_PARTS]C.go_send_part_t
 	native, err := prepareSendMessages(parts, inline[:])
 	if err != nil {
-		entry.attemptMu.Unlock()
-		entry.failSubmit()
-		owner.unregister(entry)
+		entry.slot.discard(entry.handleKey)
 		return nil, err
 	}
-	completionID, waiting, err := attemptInitialRequest(core, target, timeoutMillis, entry.handleKey, parts, native)
-	if !waiting && err == nil {
-		entry.finishAdmitted(nil)
-		entry.publish(completionID)
-		entry.attemptMu.Unlock()
+	id, waiting, err := attemptInitialRequest(core, target, timeoutMillis, entry.handleKey, parts, native)
+	if err != nil {
+		entry.slot.discard(entry.handleKey)
+		return nil, err
+	}
+	if !waiting {
+		entry.publish(id)
 		return &requestSubmission{result: SubmitOK, entry: entry}, nil
 	}
-	if waiting {
-		retry, snapshotErr := stageRequestRetry(core, target, timeoutMillis, parts)
-		entry.request = retry
-		entry.publishSendWait(completionID)
-		if snapshotErr == nil {
-			retry.payload.takeSourceOwnership()
-		} else {
-			// Core still owns the token. The abandoned entry settles on its
-			// WRITABLE through attemptRequest's publicDone branch, never resubmitting.
-			closeSendSources(parts, true)
-			retry.payload.close()
-			entry.abandonSendWait(snapshotErr)
-			entry.attemptMu.Unlock()
-			return nil, snapshotErr
-		}
-		owner.mu.Lock()
-		entry.writableWaiting = true
-		owner.mu.Unlock()
-		entry.attemptMu.Unlock()
-		return &requestSubmission{result: SubmitBackpressured, entry: entry}, nil
+	retry, err := stageRequestRetry(core, target, timeoutMillis, parts)
+	entry.request = retry
+	if err != nil {
+		closeSendSources(parts, true)
+		entry.abandon(id, err)
+		return nil, err
 	}
-
-	entry.attemptMu.Unlock()
-	entry.failSubmit()
-	owner.unregister(entry)
-	return nil, err
+	retry.payload.takeSourceOwnership()
+	entry.publishSendWait(id)
+	return &requestSubmission{result: SubmitBackpressured, entry: entry}, nil
 }
 
 func requestTimeoutValue(timeout time.Duration) (uint32, error) {
@@ -772,12 +645,4 @@ func requestTimeoutValue(timeout time.Duration) (uint32, error) {
 		return 1, nil
 	}
 	return uint32(millis), nil
-}
-
-func requestWaitActivationError(err error) error {
-	var submitErr *SubmitError
-	if errors.As(err, &submitErr) && submitErr.Result == SubmitTerminated {
-		return newRequestError(RequestTerminated, submitErr.InternalErrno())
-	}
-	return err
 }

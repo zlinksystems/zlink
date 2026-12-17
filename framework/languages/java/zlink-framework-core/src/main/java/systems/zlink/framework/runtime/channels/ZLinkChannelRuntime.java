@@ -702,6 +702,20 @@ public final class ZLinkChannelRuntime
                                 Collectors.toUnmodifiableMap(
                                         ChannelRegistration::name,
                                         ChannelRegistration::fanoutApplicationTopics));
+        try {
+            startChannels(registration);
+        } catch (RuntimeException | Error failure) {
+            // Until construction returns, the host cannot close the channel runtime.
+            try {
+                close();
+            } catch (RuntimeException | Error closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
+    }
+
+    private void startChannels(ZLinkFrameworkRegistration registration) {
         ZLinkScannedHandlerCatalog handlerCatalog =
                 ZLinkHandlerScanner.scan(registration.handlerPackageMarkers());
         ZLinkChannelHandlerCatalog channelHandlers =
@@ -711,8 +725,8 @@ public final class ZLinkChannelRuntime
                         channelHandlerInvoker::prepare);
         ZLinkChannelRuntimeConfigurator configurator =
                 new ZLinkChannelRuntimeConfigurator(
-                        backend,
-                        this.context,
+                        channelBackend,
+                        context,
                         sockets,
                         dispatchRegistry,
                         channelHandlers,
@@ -1152,12 +1166,12 @@ public final class ZLinkChannelRuntime
             ZLinkChannelSocketRegistry.AdmissionFence fence,
             ZLinkBackendReceived reply) {
         try (reply) {
-            if (reply.result() != ZLinkBackendRequestResult.OK || reply.parts().size() != 1) {
+            if (reply.result() != ZLinkBackendRequestResult.OK) {
                 sockets.restartClientServerAdmission(connectionId, fence);
                 return;
             }
             ZLinkClientServerServiceWire.Control control =
-                    ZLinkClientServerServiceWire.decode(reply.parts().get(0).toByteArray());
+                    ZLinkClientServerServiceWire.decode(reply.parts());
             if (!(control instanceof ZLinkClientServerServiceWire.Admit admit)
                     || !admit.admission().channelName().equals(channelName)
                     || !admit.admission()
@@ -1593,8 +1607,7 @@ public final class ZLinkChannelRuntime
     }
 
     /** Completes the channel teardown using the host's absolute shutdown deadline. */
-    public CompletionStage<Void> closeAsync(Instant deadline) {
-        Objects.requireNonNull(deadline, "deadline");
+    public CompletionStage<Void> closeAsync(long deadline) {
 
         CompletableFuture<Void> completion = new CompletableFuture<>();
         Thread.ofVirtual()
@@ -1611,7 +1624,7 @@ public final class ZLinkChannelRuntime
         return completion;
     }
 
-    private void closeCore(Instant deadline)
+    private void closeCore(Long deadline)
             throws InterruptedException, TimeoutException, ExecutionException {
         beginClose();
         // Location stop removes native connections, so settle their liveness callers first.
@@ -1650,7 +1663,7 @@ public final class ZLinkChannelRuntime
     }
 
     private static void awaitInfrastructureSettlement(
-            String owner, CompletionStage<Void> settlement, Instant deadline)
+            String owner, CompletionStage<Void> settlement, Long deadline)
             throws InterruptedException, TimeoutException {
         try {
             awaitWithinDeadline(settlement, deadline);
@@ -1662,13 +1675,13 @@ public final class ZLinkChannelRuntime
         }
     }
 
-    private static void awaitWithinDeadline(CompletionStage<Void> stage, Instant deadline)
+    private static void awaitWithinDeadline(CompletionStage<Void> stage, Long deadline)
             throws InterruptedException, TimeoutException, ExecutionException {
         if (deadline == null) {
             stage.toCompletableFuture().get();
             return;
         }
-        long remaining = Duration.between(Instant.now(), deadline).toNanos();
+        long remaining = deadline - System.nanoTime();
         if (remaining <= 0L) {
             throw new TimeoutException("host shutdown deadline expired");
         }
@@ -1716,11 +1729,11 @@ public final class ZLinkChannelRuntime
         }
     }
 
-    private static boolean awaitTerminated(ExecutorService executor, Instant deadline)
+    private static boolean awaitTerminated(ExecutorService executor, Long deadline)
             throws InterruptedException {
         boolean withinDeadline = deadline == null || executor.isTerminated();
         if (!withinDeadline) {
-            long remaining = Math.max(0L, Duration.between(Instant.now(), deadline).toNanos());
+            long remaining = Math.max(0L, deadline - System.nanoTime());
             withinDeadline = executor.awaitTermination(remaining, TimeUnit.NANOSECONDS);
         }
         // Expiry determines the host result, but cannot let a later teardown stage destroy
@@ -1781,14 +1794,20 @@ public final class ZLinkChannelRuntime
         receiveLoops.startRequest(
                 router,
                 received -> {
+                    var applicationHeader = messageDispatcher.tryRequestHeader(received);
                     if (sockets.tryHandleClientServerControl(
-                            channelName, router, received, serverPeers)) {
+                            channelName,
+                            router,
+                            received,
+                            serverPeers,
+                            applicationHeader != null)) {
                         return;
                     }
                     if (routeDispatcher.dispatchBridgePacket(channelName, received)) {
                         received.close();
                     } else {
-                        messageDispatcher.dispatchRequest(channelName, router, received);
+                        messageDispatcher.dispatchRequest(
+                                channelName, router, received, applicationHeader);
                     }
                 },
                 error ->

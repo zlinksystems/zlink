@@ -5,7 +5,9 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/location_repository.hpp"
 #include <nlohmann/json.hpp>
+#include "opaque_store_creation_fixture.hpp"
 #include "opaque_store_record_fixture.hpp"
+#include "spot_authority_fixture.hpp"
 
 namespace zlink::framework::test
 {
@@ -14,7 +16,8 @@ using namespace std::chrono_literals;
 class location_aggregate_fixture_t : public testing::Test
 {
   protected:
-    object_creation_target_t publish (location_repository_t &repository, const std::string &node)
+    object_creation_target_t
+    publish (location_repository_t &repository, const std::string &node, int actor_capacity = 2)
     {
         const auto claim = repository.claim_owner_lease (node, 30s).result ().value ();
         const auto token = std::get<owner_lease_claimed_t> (claim).token;
@@ -34,7 +37,7 @@ class location_aggregate_fixture_t : public testing::Test
           {placement_object_kind_t::actor, "player", maintenance_policy_kind_t::recreate, false, 0},
           {placement_object_kind_t::user_spot, "room", maintenance_policy_kind_t::snapshot, true,
            8}};
-        descriptor.capacity.actors.limit = 2;
+        descriptor.capacity.actors.limit = actor_capacity;
         descriptor.capacity.spots.limit = 1;
         descriptor.capacity.spot_types.push_back (
           {placement_object_kind_t::user_spot, "room", {0, 0, 1}});
@@ -46,10 +49,21 @@ class location_aggregate_fixture_t : public testing::Test
         return {descriptor.mesh_name, node_rid_t::from_string (node), 1, token};
     }
 
-    aggregate_prepare_request_t make_request (location_repository_t &repository)
+    static std::vector<std::byte> ready_payload (const object_creation_key_t &key,
+                                                 const object_creation_target_t &placement)
     {
-        source = publish (repository, "source");
-        target = publish (repository, "target");
+        if (key.kind == placement_object_kind_t::user_spot)
+            return spot_authority_fixture (key, "room", placement, false);
+        return opaque_store::ready_actor_record (key.global_id, "player", "entry", placement);
+    }
+
+    aggregate_prepare_request_t
+    make_request (location_repository_t &repository,
+                  std::vector<std::vector<std::byte>> *source_payloads = nullptr,
+                  int actor_capacity = 2)
+    {
+        source = publish (repository, "source", actor_capacity);
+        target = publish (repository, "target", actor_capacity);
         aggregate_prepare_request_t request;
         request.aggregate_id.value[6] = std::byte{0x40};
         request.aggregate_id.value[8] = std::byte{0x80};
@@ -70,18 +84,22 @@ class location_aggregate_fixture_t : public testing::Test
             reserve.capacity_bundle =
               spot ? placement_capacity_bundle_t{0, 1, request.capacity_bundle.spot_type}
                    : placement_capacity_bundle_t{1, 0, {}};
+            if (spot)
+                reserve.creating_payload = spot_authority_fixture (reserve, true);
             const auto reserved = repository.reserve (reserve).result ().value ();
             const auto fence = std::get<object_reserved_t> (reserved).fence;
-            const auto result =
-              repository.commit ({reserve.key, fence, opaque_store::bytes ("before")})
-                .result ()
-                .value ();
+            auto source_payload = ready_payload (reserve.key, source);
+            if (source_payloads)
+                source_payloads->push_back (source_payload);
+            const auto result = repository.commit ({reserve.key, fence, std::move (source_payload)})
+                                  .result ()
+                                  .value ();
             const auto snapshot = std::get<object_committed_t> (result).ready;
             request.participants.push_back (
               {spot ? runtime::spot_authority_key (id) : runtime::actor_authority_key (id),
                snapshot.store_version,
                authority_generation_transition_t::new_owner,
-               opaque_store::bytes ("after"),
+               ready_payload (reserve.key, target),
                {}});
         }
         return request;

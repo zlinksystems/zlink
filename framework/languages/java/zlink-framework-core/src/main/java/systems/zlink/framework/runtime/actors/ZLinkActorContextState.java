@@ -217,9 +217,8 @@ final class ZLinkActorContextState {
         return systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin.framework(
                 ZLinkFrameworkErrorKind.INVALID_OPERATION,
                 "actor has no bound session: " + actorId,
-                (int)
-                        systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                .FRAMEWORK_ERROR_ACTOR_SESSION_NOT_BOUND);
+                zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode
+                        .FRAMEWORK_ERROR_CODE_ACTOR_SESSION_NOT_BOUND_VALUE);
     }
 
     void endAuthority(AuthorityEnd end) {

@@ -5,12 +5,10 @@ using static PerfRunner;
 
 internal static class PerfMultiRouterRouterServer
 {
-    internal static async Task<int> Run(PerfOptions options)
+    internal static Task<int> Run(PerfOptions options)
     {
         int size = Math.Max(1, options.Size);
-        int sndTimeoutMs = ResolveMultiSndTimeoutMs(options);
         int rcvTimeoutMs = ResolveMultiRcvTimeoutMs(options);
-        int pollTimeoutMs = ResolveMultiClientPollTimeoutMs(options);
         string endpoint = MultiEndpointFor(options.Transport,
             "multi-router-router", options);
 
@@ -33,8 +31,6 @@ internal static class PerfMultiRouterRouterServer
         PrintAutoHwmSnapshot(server, "server", options.Transport, size);
         WriteStdoutLine($"READY,{endpoint}");
 
-        return await PerfMultiRoutedRelayServer.RunAsync(server,
-            pollManager, pollTimeoutMs, Math.Max(1000, sndTimeoutMs * 4))
-            .ConfigureAwait(false);
+        return Task.FromResult(PerfMultiRoutedRelayServer.Run(server, pollManager, size));
     }
 }

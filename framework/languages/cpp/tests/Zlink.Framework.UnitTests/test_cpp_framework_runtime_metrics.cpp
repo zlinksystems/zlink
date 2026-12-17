@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/spot_authority_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/runtime_metric_contract.hpp"
 #include "runtime/diagnostics/runtime_metrics.hpp"
@@ -418,6 +419,7 @@ void capacity_transitions ()
              "remote host changed local cache without poll");
     request.key = {placement_object_kind_t::user_spot, "metrics-remote-room"};
     request.intent.stable_type = "room";
+    request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
     request.capacity_bundle = {
       0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
     (void) std::get<object_reserved_t> (remote.reserve (request).result ().value ());

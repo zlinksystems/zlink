@@ -1,9 +1,9 @@
 using System.Runtime.InteropServices;
 using Systems.Zlink;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Messaging;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Service;
 
@@ -21,6 +21,14 @@ internal enum MeshNodeState
     Draining,
     Stopped,
     Error,
+}
+
+internal enum ZLinkRelocationRole
+{
+    Unspecified,
+    Source,
+    Target,
+    Coordinator,
 }
 
 internal enum MeshPeerSource
@@ -327,9 +335,9 @@ internal sealed record ActorCreateCompletion(ActorCreateResult Result, ActorRef 
 
 internal sealed record ActorCreateOperationTerminal(
     RequestResult Result,
-    ServiceWireConstants.FrameworkErrorCode FailureCode,
+    Pb.FrameworkErrorCode FailureCode,
     ActorCreateCompletion? Completion = null,
-    IReadOnlyList<ReadOnlyMemory<byte>>? ReplyParts = null
+    (Pb.PayloadDescriptor Descriptor, Google.Protobuf.ByteString Bytes)? Reply = null
 );
 
 internal interface IActorCreateOperationTarget
@@ -374,20 +382,14 @@ internal readonly record struct ActorMessageFollowIngress(
     Func<IReadOnlyList<Message>, SubmitResult>? Reply
 )
 {
-    // A stale Actor route is admitted by the follow target before the payload is
-    // materialized. The adapter decodes this envelope only after it accepts the
-    // follow, while the existing Parts property remains available to internal
-    // callers that already own materialized messages.
-    internal ReadOnlyMemory<byte> EncodedPayload { get; init; }
-
-    // The received metadata message remains owned by the synchronous ingress
-    // call. Copy it only after admission so a rejected stale route does not
-    // allocate an application-metadata snapshot.
-    internal Message? ApplicationMetadataSource { get; init; }
-    internal EarlyActorRequestAdmission? EarlyAdmission { get; init; }
+    // The receive turn owns the payload; the follow adapter retains parts after admission.
+    internal ZLinkMultipartPayloadView? PayloadView { get; init; }
+    internal Pb.MetadataFrame? WireMetadata { get; init; }
+    internal EarlyActorIngressAdmission? EarlyAdmission { get; init; }
+    internal Protocol.ServiceWireV1.BoundSessionTail? BoundSession { get; init; }
 }
 
-internal sealed record EarlyActorRequestAdmission(
+internal sealed record EarlyActorIngressAdmission(
     Func<bool> IsCurrent,
     Action Reject,
     Action? OnAccepted,
@@ -428,7 +430,7 @@ internal readonly record struct InstanceSpotActivationOperation(
 
 internal sealed record InstanceSpotActivationTerminal(
     RequestResult Result,
-    ServiceWireConstants.FrameworkErrorCode FailureCode,
+    Pb.FrameworkErrorCode FailureCode,
     IReadOnlyList<ReadOnlyMemory<byte>> ReplyParts
 );
 
@@ -436,7 +438,7 @@ internal interface IInstanceSpotActivationTarget
 {
     ValueTask<InstanceSpotActivationTerminal> ActivateAsync(
         InstanceSpotActivationOperation operation,
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
         CancellationToken cancellationToken
     );
@@ -444,7 +446,7 @@ internal interface IInstanceSpotActivationTarget
 
 internal sealed record UserSpotOperationTerminal(
     RequestResult Result,
-    ServiceWireConstants.FrameworkErrorCode FailureCode,
+    Pb.FrameworkErrorCode FailureCode,
     MeshRecordPayload? Completion = null,
     IReadOnlyList<ReadOnlyMemory<byte>>? ReplyParts = null
 );
@@ -510,7 +512,7 @@ internal sealed record SpotTargetAdmission(
     Func<Task<bool>> Confirm,
     Action Reject,
     ZLinkRequestAdmission? Admission = null,
-    ServiceWireCodec.InstanceRouteV1Case0? ReadyInstanceRoute = null
+    Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute = null
 ) : MeshRecordPayload;
 
 internal interface ICanonicalRelocationTarget
@@ -520,7 +522,7 @@ internal interface ICanonicalRelocationTarget
     bool TrySubmitSourceMembershipLeave(
         RoutingId sender,
         ulong senderGeneration,
-        ServiceWireCodec.ActorLeft29 command
+        Pb.ActorLeft command
     );
 
     Func<Task<bool>>? ConfirmSpotIngress(
@@ -927,7 +929,7 @@ internal struct MeshReceiveRecord
         MeshOperationKind operationKind,
         string? channelName,
         string? topic,
-        byte[]? applicationMetadata,
+        Pb.MetadataFrame? applicationMetadata,
         int partOffset,
         int partCount,
         int terminalResult,
@@ -944,9 +946,10 @@ internal struct MeshReceiveRecord
         Func<RequestResult, uint, SubmitResult>? terminalReply = null,
         ZLinkMultipartPayloadView? applicationPayloadView = null,
         bool instanceIntent = false,
-        ServiceWireCodec.InstanceRouteV1Case0? readyInstanceRoute = null,
+        Pb.InstanceRouteV1.Types.Case1? readyInstanceRoute = null,
         ZlinkSubmitException? submitFailure = null,
-        ZLinkManagedMeshNode.NativeApplicationReply? nativeApplicationReply = null
+        ZLinkManagedMeshNode.NativeApplicationReply? nativeApplicationReply = null,
+        Google.Protobuf.IMessage? actorPacket = null
     )
     {
         Kind = kind;
@@ -964,7 +967,7 @@ internal struct MeshReceiveRecord
         PartCount = partCount;
         TerminalResult = terminalResult;
         FailureErrno = failureErrno;
-        _kindData = readyInstanceRoute ?? (object?)kindData;
+        _kindData = readyInstanceRoute ?? (object?)actorPacket ?? kindData;
         InstanceIntent = instanceIntent;
         _replyRoute = reply ?? (object?)nativeApplicationReply;
         _terminalReply = terminalReply;
@@ -989,7 +992,7 @@ internal struct MeshReceiveRecord
     public MeshOperationKind OperationKind { get; }
     public string? ChannelName { get; }
     public string? Topic { get; }
-    public byte[]? ApplicationMetadata { get; }
+    internal Pb.MetadataFrame? ApplicationMetadata { get; }
     public int PartOffset { get; }
     public int PartCount { get; }
     public int TerminalResult { get; }
@@ -1002,15 +1005,15 @@ internal struct MeshReceiveRecord
     public ulong ReplyRouteId { get; }
     public ulong DeadlineUnixMs { get; }
     internal bool InstanceIntent { get; }
-    internal ServiceWireCodec.InstanceRouteV1Case0? ReadyInstanceRoute =>
-        _kindData as ServiceWireCodec.InstanceRouteV1Case0
-        ?? SpotTargetAdmission?.ReadyInstanceRoute;
+    internal Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute =>
+        _kindData as Pb.InstanceRouteV1.Types.Case1 ?? SpotTargetAdmission?.ReadyInstanceRoute;
     public MeshRecordPayload? KindData => _kindData as MeshRecordPayload;
     internal ZLinkMultipartPayloadView? ApplicationPayloadView { get; }
 
     // Ingress records carry the payload size once it is known. This keeps the
     // mailbox and dispatch pump from rediscovering envelope boundaries.
     internal ulong? ApplicationPayloadBytes { get; set; }
+    internal Google.Protobuf.IMessage? ActorPacket => _kindData as Google.Protobuf.IMessage;
     internal SpotTargetAdmission? SpotTargetAdmission => KindData as SpotTargetAdmission;
 
     public ActorControlRecord? ActorControl => KindData as ActorControlRecord;
@@ -1166,7 +1169,7 @@ internal interface IMeshNode : IDisposable, IAsyncDisposable
         RoutingId targetRid,
         IReadOnlyList<Message> parts,
         SendFlags flags = SendFlags.None,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     );
     SubmitResult RequestToNode(
         RoutingId targetRid,
@@ -1174,7 +1177,7 @@ internal interface IMeshNode : IDisposable, IAsyncDisposable
         out MeshOperationId operationId,
         TimeSpan timeout = default,
         SendFlags flags = SendFlags.None,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     );
     SubmitResult RequestToNode(
         RoutingId targetRid,
@@ -1182,7 +1185,7 @@ internal interface IMeshNode : IDisposable, IAsyncDisposable
         ZLinkBackendRequestCallback callback,
         TimeSpan timeout = default,
         SendFlags flags = SendFlags.None,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     );
     SubmitResult SendToActor(
         ActorRef actor,
@@ -1226,7 +1229,7 @@ internal interface IMeshNode : IDisposable, IAsyncDisposable
     );
     ValueTask SendCanonicalActorLeftAsync(
         RoutingId targetNodeRid,
-        ServiceWireCodec.ActorLeft29 command,
+        Pb.ActorLeft command,
         CancellationToken cancellationToken
     );
     ValueTask SendCanonicalRelocationDataAsync(
@@ -1259,7 +1262,7 @@ internal interface IMeshNode : IDisposable, IAsyncDisposable
         ulong deadlineUnixMs,
         TimeSpan timeout = default,
         SendFlags flags = SendFlags.None,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     );
     SubmitResult CreateUserSpot(
         RoutingId targetNodeRid,
@@ -1300,7 +1303,7 @@ internal interface ISpot : IDisposable, IAsyncDisposable
         string channelName,
         IReadOnlyList<Message> parts,
         SendFlags flags = SendFlags.None,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     );
     SubmitResult RequestToChannel(
         string channelName,
@@ -1308,7 +1311,7 @@ internal interface ISpot : IDisposable, IAsyncDisposable
         out MeshOperationId operationId,
         TimeSpan timeout = default,
         SendFlags flags = SendFlags.None,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     );
     SubmitResult RequestToChannel(
         string channelName,
@@ -1316,14 +1319,14 @@ internal interface ISpot : IDisposable, IAsyncDisposable
         ZLinkBackendRequestCallback callback,
         TimeSpan timeout = default,
         SendFlags flags = SendFlags.None,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     );
     void Publish(
         string channelName,
         string topic,
         IReadOnlyList<Message> parts,
         SendFlags flags = SendFlags.None,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     );
     SubmitResult SendToSpot(
         RoutingId targetNodeRid,
@@ -1331,7 +1334,7 @@ internal interface ISpot : IDisposable, IAsyncDisposable
         ulong targetSpotGeneration,
         IReadOnlyList<Message> parts,
         SendFlags flags = SendFlags.None,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     );
     SubmitResult RequestToSpot(
         RoutingId targetNodeRid,
@@ -1341,7 +1344,7 @@ internal interface ISpot : IDisposable, IAsyncDisposable
         out MeshOperationId operationId,
         TimeSpan timeout = default,
         SendFlags flags = SendFlags.None,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     );
     SubmitResult RequestToSpot(
         RoutingId targetNodeRid,
@@ -1351,7 +1354,7 @@ internal interface ISpot : IDisposable, IAsyncDisposable
         MeshOperationId correlationId,
         TimeSpan timeout = default,
         SendFlags flags = SendFlags.None,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     );
 }
 

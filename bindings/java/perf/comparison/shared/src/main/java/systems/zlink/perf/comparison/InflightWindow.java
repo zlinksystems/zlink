@@ -2,7 +2,10 @@ package systems.zlink.perf.comparison;
 
 import java.util.Map;
 
-/** Tracks logical operations at the submission and terminal boundaries on the runner's owner thread. */
+/**
+ * Tracks logical operations at the submission and terminal boundaries within one measurement
+ * window.
+ */
 final class InflightWindow {
     private final long start;
     private final long end;
@@ -25,9 +28,15 @@ final class InflightWindow {
         current += delta;
     }
 
+    int peak() {
+        return peak;
+    }
+
     Map<String, Object> metrics() {
         return Map.of(
-                "load.inflight.max", Integer.toString(peak),
-                "load.inflight.mean", area / (end - start));
+                "load.inflight.max",
+                Integer.toString(peak),
+                "load.inflight.mean",
+                area / (end - start));
     }
 }

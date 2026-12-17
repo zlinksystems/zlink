@@ -68,34 +68,33 @@ final class CompletionOwnershipContractTest {
     @Test
     void cancelledWaitStillClosesOneLateNativeCompletion() throws Exception {
         TestSupport.assumeNative();
-        long before = CompletionOwner.closedCompletionCount();
+        var records = new CompletionNativeFixture.RecordCounter();
         try (Context context = Zlink.createContext();
              DealerSocket dealer = context.createDealerSocket();
              RouterSocket router = context.createRouterSocket();
-             Received request = new Received();
-             CompletionPollerDriver completions =
-                 new CompletionPollerDriver(dealer)) {
-            String endpoint = TestSupport.inprocEndpoint(
-                "late-completion-cleanup");
-            router.bind(endpoint);
-            dealer.connect(endpoint);
-            var stage = dealer.request().message(Message.from("timeout"))
-                .timeout(Duration.ofMillis(20)).submit().reply().toCompletableFuture();
-            router.recv(request, RecvFlags.NONE);
-            assertFalse(stage.isDone());
-            stage.cancel(false);
+             Received request = new Received()) {
+            ((NativeSocketBase) dealer).runtime().completionOwner().observer = records;
+            try (var completions = new CompletionPollerDriver(dealer)) {
+                String endpoint = TestSupport.inprocEndpoint(
+                    "late-completion-cleanup");
+                router.bind(endpoint);
+                dealer.connect(endpoint);
+                var stage = dealer.request().message(Message.from("timeout"))
+                    .timeout(Duration.ofMillis(20)).submit().reply().toCompletableFuture();
+                router.recv(request, RecvFlags.NONE);
+                assertFalse(stage.isDone());
+                stage.cancel(false);
 
-            long deadline = System.nanoTime()
-                + TimeUnit.SECONDS.toNanos(2);
-            while (CompletionOwner.closedCompletionCount() == before
-                    && System.nanoTime() < deadline) {
-                Thread.sleep(1L);
+                long deadline = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(2);
+                while (records.count() == 0
+                        && System.nanoTime() < deadline) {
+                    Thread.sleep(1L);
+                }
+                assertEquals(1, records.count());
+                Thread.sleep(25L);
+                assertEquals(1, records.count());
             }
-            assertEquals(before + 1,
-                CompletionOwner.closedCompletionCount());
-            Thread.sleep(25L);
-            assertEquals(before + 1,
-                CompletionOwner.closedCompletionCount());
         }
     }
 

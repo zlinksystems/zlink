@@ -41,6 +41,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -419,6 +420,7 @@ class spot_node_builder_state_t
         actor_ref_t source_actor;
         std::uint64_t completion_operation_id_high = 0;
         std::uint64_t completion_operation_id_low = 0;
+        bool completion_requested = false;
         std::vector<std::uint8_t> admission_reply;
         std::uint64_t source_spot_generation = 0;
         std::chrono::steady_clock::time_point deadline;
@@ -449,12 +451,14 @@ class spot_node_builder_state_t
 #endif
     std::shared_ptr<runtime::stateful::relocation_store_port_t> relocation_store;
     std::shared_ptr<runtime::stateful::authority_relocation_port_t> relocation_authority;
-    /* Address → (type, id) lookup for instance-identity public surfaces
-     * (destroy_actor). Never dereferenced — resolution only compares
-     * addresses — and maintained alongside every registration/erasure, so
-     * a freed instance can at worst leave an entry that no longer resolves
-     * to a live registration. */
+    // Address to (type, id) lookup for instance-identity public surfaces.
     std::map<const void *, std::pair<std::string, std::string>> actor_instance_index;
+
+    // The node lane installs and removes the instance and its address together.
+    void set_actor_instance (const std::string &key,
+                             const actor_ref_t &actor,
+                             std::shared_ptr<void> instance);
+    void erase_actor_instance (const std::string &key);
     std::map<std::string, spot_route_t> actor_routes;
     std::map<std::string, std::unique_ptr<service::actor_t>> native_actors;
     std::unordered_set<std::string> mesh_runtime_owned_native_actor_ids;
@@ -502,43 +506,6 @@ void report_logical_multicast_failure (const std::shared_ptr<spot_node_builder_s
                                        std::string_view topic,
                                        std::string_view target_rid,
                                        dispatch_error_reason_t reason) noexcept;
-
-/* actor_instance_index maintenance (caller runs on the node state lane). A record
- * replaces any prior address for the same actor, so a re-registered actor
- * never leaves an older address that would resolve to the live actor. */
-inline void erase_actor_instance_index_unlocked (spot_node_builder_state_t &node,
-                                                 std::string_view actor_type,
-                                                 std::string_view actor_id)
-{
-    for (auto it = node.actor_instance_index.begin (); it != node.actor_instance_index.end ();) {
-        if (it->second.first == actor_type && it->second.second == actor_id) {
-            it = node.actor_instance_index.erase (it);
-        } else {
-            ++it;
-        }
-    }
-}
-
-inline void record_actor_instance_index_unlocked (spot_node_builder_state_t &node,
-                                                  const actor_ref_t &actor_ref,
-                                                  const void *instance)
-{
-    if (instance == nullptr) {
-        return;
-    }
-    erase_actor_instance_index_unlocked (
-      node, ::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref),
-      actor_ref.actor_id ().value ());
-    const auto actor_type =
-      std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (actor_ref));
-    const auto actor_id = std::string (actor_ref.actor_id ().value ());
-    node.actor_instance_index[instance] = {actor_type, actor_id};
-    // Internal Actor packets contain the logical Actor id but not its stable
-    // type. Keep the type index when an instance is installed so a recreated
-    // Actor can accept its first bind packet before the new authority snapshot
-    // becomes visible through the Location Store reader.
-    node.actor_types_by_id[actor_id] = actor_type;
-}
 
 struct entry_spot_domain_t final
 {
@@ -598,8 +565,7 @@ class spot_lifecycle_domain_t final
 };
 
 /* Owns the application queues for one Spot. The containing node state lane
- * owns mutations of the name maps; readers use the published Actor snapshot
- * so dispatch need not re-enter that lane. */
+ * owns the name maps. A lookup retains the selected queue for its caller. */
 class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_executor_t>
 {
   public:
@@ -607,7 +573,6 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
     using queue_ptr_t = std::shared_ptr<queue_t>;
     using actor_executor_t = runtime::actor_serial_executor_t;
     using actor_executor_ptr_t = std::shared_ptr<actor_executor_t>;
-    using actor_executor_map_t = std::map<std::string, actor_executor_ptr_t>;
     struct actor_queue_submission_t
     {
         queue_ptr_t queue;
@@ -685,13 +650,7 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
                  runtime::serial_work_options_t{runtime::serial_work_lane_t::lifecycle});
     }
 
-    actor_executor_ptr_t actor_executor (const std::string &actor_id)
-    {
-        if (!_state_lane || _state_lane->is_on_lane ())
-            return actor_executor_on_lane (actor_id);
-        return _state_lane->run ([this, &actor_id] { return actor_executor_on_lane (actor_id); })
-          .get ();
-    }
+    actor_executor_ptr_t actor_executor (const std::string &actor_id);
 
     actor_executor_ptr_t find_actor_executor (const std::string &actor_id) const;
 
@@ -699,10 +658,7 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
 
     void replace_actor_queue (std::string actor_id, queue_ptr_t queue);
 
-    std::shared_ptr<const actor_executor_map_t> actor_executor_snapshot () const noexcept
-    {
-        return std::atomic_load_explicit (&_actor_executor_snapshot, std::memory_order_acquire);
-    }
+    std::vector<queue_ptr_t> actor_queues () const;
 
     queue_ptr_t timer_queue (const std::string &timer_name)
     {
@@ -723,12 +679,6 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
 
     bool uses_spot_execution_gate () const noexcept { return _spot_policy.allows_turn_yield (); }
 
-    actor_executor_ptr_t prepare_actor_executor (const std::string &actor_id)
-    {
-        auto executor = find_actor_executor_snapshot (actor_id);
-        return executor ? executor : actor_executor (actor_id);
-    }
-
     bool execute_actor (const std::string &actor_id,
                         std::string name,
                         queue_t::async_work_t work,
@@ -748,24 +698,18 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
                                   queue_t::async_work_t work,
                                   std::function<void ()> rejected);
 
-    bool actor_queue_closed (const std::string &actor_id) const noexcept
-    {
-        const auto executor = find_actor_executor_snapshot (actor_id);
-        return !executor || executor->closed ();
-    }
-
     bool ensure_actor_queue (const std::string &actor_id)
     {
         return static_cast<bool> (actor_executor (actor_id));
     }
 
-    const void *actor_queue_identity (const std::string &actor_id) const noexcept
+    const void *actor_queue_identity (const std::string &actor_id) const
     {
-        const auto executor = find_actor_executor_snapshot (actor_id);
+        const auto executor = find_actor_executor (actor_id);
         return executor ? executor->queue_identity () : nullptr;
     }
 
-    bool actor_queue_matches (const std::string &actor_id, const void *identity) const noexcept
+    bool actor_queue_matches (const std::string &actor_id, const void *identity) const
     {
         return actor_queue_identity (actor_id) == identity;
     }
@@ -799,23 +743,8 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
 
     actor_executor_ptr_t actor_executor_on_lane (const std::string &actor_id);
 
-    actor_executor_ptr_t find_actor_executor_snapshot (const std::string &actor_id) const noexcept;
-
-    actor_executor_ptr_t find_actor_executor_on_lane (const std::string &actor_id) const
-    {
-        assert_on_lane ();
-        const auto found = _actor_executors.find (actor_id);
-        return found == _actor_executors.end () ? actor_executor_ptr_t{} : found->second;
-    }
-
-    void erase_actor_queue_on_lane (const std::string &actor_id)
-    {
-        assert_on_lane ();
-        _actor_executors.erase (actor_id);
-        publish_actor_executor_snapshot ();
-    }
-
-    void replace_actor_queue_on_lane (std::string actor_id, queue_ptr_t queue);
+    void erase_actor_queue_on_lane (const std::string &actor_id);
+    actor_executor_ptr_t replace_actor_queue_on_lane (std::string actor_id, queue_ptr_t queue);
 
     queue_ptr_t timer_queue_on_lane (const std::string &timer_name);
 
@@ -823,25 +752,17 @@ class spot_serial_executor_t : public std::enable_shared_from_this<spot_serial_e
 
     std::vector<queue_ptr_t> close_on_lane ();
 
-  private:
-    void publish_actor_executor_snapshot ()
-    {
-        auto snapshot = std::make_shared<actor_executor_map_t> (_actor_executors);
-        std::shared_ptr<const actor_executor_map_t> published = std::move (snapshot);
-        std::atomic_store_explicit (&_actor_executor_snapshot, std::move (published),
-                                    std::memory_order_release);
-    }
-
     std::shared_ptr<runtime::offload_executor_t> _worker_executor;
     runtime::state_lane_t *_state_lane = nullptr;
     runtime::serial_lane_policy_t _spot_policy;
     queue_ptr_t _spot_queue;
     queue_t::execution_admission_t _execution_admission;
     std::shared_ptr<preparation_t> _preparation;
-    actor_executor_map_t _actor_executors;
+    // The node lane owns writes. Dispatch retains an executor under the map
+    // lock and releases the lock before calling the queue.
+    mutable std::shared_mutex _actor_executors_mutex;
+    std::map<std::string, actor_executor_ptr_t> _actor_executors;
     std::map<std::string, queue_ptr_t> _timer_queues;
-    std::shared_ptr<const actor_executor_map_t> _actor_executor_snapshot =
-      std::make_shared<actor_executor_map_t> ();
 };
 
 class spot_timer_registry_t
@@ -1415,7 +1336,8 @@ class spot_node_runtime_t
     void bind_location_lifecycle (runtime::location_lifecycle_t &lifecycle);
     void resume_location_execution ();
     task_t<void> request_location_execution_discard (
-      runtime::serial_execution_queue_t::execution_admission_t allowed);
+      runtime::serial_execution_queue_t::execution_admission_t allowed,
+      isolated_authorities_t isolated = {});
     void observe_location_authority (authority_key_t key,
                                      authority_snapshot_t snapshot,
                                      std::string expected_owner);
@@ -2078,7 +2000,8 @@ class spot_node_runtime_t
       std::function<void (result_t<void>)> completed,
       std::function<void (result_t<void>, std::function<void (result_t<void>)>)> settle_delivery =
         {},
-      const char *stop_deadline_message = nullptr);
+      const char *stop_deadline_message = nullptr,
+      bool completion_requested = true);
     void enqueue_actor_handoff_replay (const actor_ref_t &actor_ref,
                                        std::vector<handoff_packet_t> backlog,
                                        service_provider_t &services,

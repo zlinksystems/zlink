@@ -22,11 +22,12 @@ from perf_multi_measurement import (
     Schedule,
     latency_duration,
     record_receive,
-    wait_ms,
+    metric_header,
+    PHASE_LATENCY,
 )
 
 
-async def run_echo(args, pattern, sockets, run_id, active_deadline, *, routing_id=None):
+async def run_echo(args, pattern, sockets, run_id, *, routing_id=None):
     payloads = [new_payload(args.msg_size) for _ in sockets]
     stores = [zlink.create_received() for _ in sockets]
     with zlink.create_poller() as poller:
@@ -36,15 +37,23 @@ async def run_echo(args, pattern, sockets, run_id, active_deadline, *, routing_i
                 sock, zlink.PollEventFlag.POLLIN | zlink.PollEventFlag.POLLCOMPLETION, index
             )
 
-        async def run(deadline, schedule=None, sampler=None):
+        async def run(schedule=None, sampler=None):
             received = 0
             replies = RelaySchedulerQuantum(MAX_BURST_PER_SENDER)
-            deadline_ns = int(deadline * NS_PER_SECOND)
-            sample_start = None if schedule is None else int((schedule.epoch + SETTLE_SECONDS) * NS_PER_SECOND)
+            outstanding = [0] * len(sockets)
             coordinator = MultiSendTurnCoordinator(poller, events, len(sockets))
+            phase = PHASE_ACTIVE if schedule is None else PHASE_LATENCY
+            if schedule is None:
+                sample_start = None
+                deadline = time.monotonic() + args.duration
+            else:
+                start = schedule.epoch + SETTLE_SECONDS
+                sample_start = int(start * NS_PER_SECOND)
+                deadline = start + latency_duration(args.duration)
+            deadline_ns = int(deadline * NS_PER_SECOND)
 
             def submit(index):
-                phase = PHASE_ACTIVE if schedule is None else schedule.phase(time.monotonic())
+                outstanding[index] += 1
                 return submit_routed(
                     sockets[index],
                     stamp_payload(payloads[index], phase=phase, run_id=run_id),
@@ -57,16 +66,22 @@ async def run_echo(args, pattern, sockets, run_id, active_deadline, *, routing_i
                     index = events.slot(offset)
                     if index >= len(sockets) or not events.revents(offset) & int(zlink.PollEventFlag.POLLIN):
                         continue
-                    for _ in range(MAX_BURST_PER_SENDER):
+                    while True:
                         msg = recv_nonblocking(sockets[index], storage=stores[index])
                         if msg is None:
                             break
                         observed = time.monotonic_ns()
                         with msg:
                             data = received_metric_payload(msg, expected_size=args.msg_size)
-                            if data and record_receive(
+                            header = metric_header(data, args.msg_size, run_id)
+                            if header is None or header[0] != phase:
+                                continue
+                            if not outstanding[index]:
+                                raise RuntimeError("unexpected SENDSEND echo")
+                            outstanding[index] -= 1
+                            if record_receive(
                                 data, args.msg_size, run_id, observed, deadline_ns, sampler, 2,
-                                sample_start=sample_start,
+                                sample_start=sample_start, header=header,
                             ):
                                 received += 1
                         if schedule is not None and replies.received():
@@ -75,28 +90,16 @@ async def run_echo(args, pattern, sockets, run_id, active_deadline, *, routing_i
             drain_timeout_ms = max(resolve_multi_send_drain_timeout_ms(), args.duration * 3000)
             active_sends = await coordinator.run(
                 deadline, submit, dispatch=drain, schedule=schedule,
-                drain_timeout_ms=drain_timeout_ms,
+                drain_timeout_ms=drain_timeout_ms, outstanding=lambda: any(outstanding),
             )
-            # Admission completion and receipt of the last reply are separate.
-            # Keep polling the same sockets until the reply stream is quiet.
-            drain_end = deadline + drain_timeout_ms / 1000
-            quiet_end = time.monotonic() + 0.05
-            while (now := time.monotonic()) < min(drain_end, quiet_end):
-                timeout = wait_ms(now, min(drain_end, quiet_end))
-                if coordinator.poll_once(drain, timeout):
-                    quiet_end = time.monotonic() + 0.05
             return received, active_sends
 
-        received, active_sends = await run(active_deadline)
+        received, active_sends = await run()
         if received == 0:
             raise RuntimeError("multi SENDSEND received no active replies")
         schedule = Schedule(time.monotonic(), received, args.duration)
         sampler = LatencySampler()
-        paced, _ = await run(
-            schedule.epoch + SETTLE_SECONDS + latency_duration(args.duration), schedule, sampler
-        )
-    if sampler.count == 0:
-        raise RuntimeError("multi SENDSEND received no paced replies")
+        paced, _ = await run(schedule, sampler)
     schedule.print(pattern, args, active_sends, received, paced)
     return result_metrics(
         count=received, msg_size=args.msg_size, elapsed_s=args.duration,

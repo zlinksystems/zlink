@@ -14,7 +14,8 @@ import systems.zlink.internal.NativeErrorCodes;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
-import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Owns one native zlink frame and exposes canonical copy factories for Java
@@ -1047,8 +1048,10 @@ public final class Message implements AutoCloseable {
         private static final ThreadLocal<Pool> POOL =
             ThreadLocal.withInitial(Pool::new);
         private static final int SHARED_CAPACITY = 4096;
-        private static final ArrayBlockingQueue<NativeMessageSlot> SHARED =
-            new ArrayBlockingQueue<>(SHARED_CAPACITY);
+        private static final ConcurrentLinkedQueue<NativeMessageSlot> SHARED =
+            new ConcurrentLinkedQueue<>();
+        // Include producers that reserved capacity but have not published yet.
+        private static final AtomicInteger SHARED_SLOTS = new AtomicInteger();
 
         private MessageSlotPool() {
         }
@@ -1058,6 +1061,8 @@ public final class Message implements AutoCloseable {
                 Thread.currentThread().isVirtual() ? null : POOL.get().acquire();
             if (slot == null) {
                 slot = SHARED.poll();
+                if (slot != null)
+                    SHARED_SLOTS.decrementAndGet();
             }
             if (slot == null) {
                 slot = new NativeMessageSlot();
@@ -1078,10 +1083,11 @@ public final class Message implements AutoCloseable {
                 && POOL.get().release(slot)) {
                 return;
             }
-            if (SHARED.offer(slot)) {
-                return;
-            }
-            NATIVE_ACCESS.closeMessageScope(slot.scope);
+            int previous = SHARED_SLOTS.getAndUpdate(n -> n < SHARED_CAPACITY ? n + 1 : n);
+            if (previous < SHARED_CAPACITY)
+                SHARED.offer(slot);
+            else
+                NATIVE_ACCESS.closeMessageScope(slot.scope);
         }
 
         private static final class Pool {

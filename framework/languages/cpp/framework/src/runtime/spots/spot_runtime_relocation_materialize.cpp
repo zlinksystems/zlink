@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace
 {
 using detail::actor_request_dedup_prefix;
@@ -315,7 +313,7 @@ task_t<bool> spot_node_runtime_t::materialize_actor_relocation_state (
                                       .run ([&] {
                                           return context->node
                                                    ? context->node->native_node.lock ()
-                                                   : std::shared_ptr<service::mesh_node_t>{};
+                                                   : std::shared_ptr<runtime::host::mesh_node_t>{};
                                       })
                                       .get ();
     const auto target_node_generation =
@@ -338,9 +336,7 @@ task_t<bool> spot_node_runtime_t::materialize_actor_relocation_state (
                     if (route == _state->actor_routes.end ()
                         || route->second.node_rid.value () != frozen.owner.node_id)
                         return false;
-                    detail::erase_actor_instance_index_unlocked (*_state, frozen.stable_type,
-                                                                 target.key);
-                    _state->actor_instances.erase (existing_actor);
+                    _state->erase_actor_instance (key);
                 }
                 erase_actor_route_unlocked (*_state, key);
             }
@@ -353,9 +349,7 @@ task_t<bool> spot_node_runtime_t::materialize_actor_relocation_state (
             const auto found_admission = context->actor_admissions.find (factory.actor_type);
             if (found_admission == context->actor_admissions.end ())
                 return false;
-            detail::record_actor_instance_index_unlocked (*_state, committed, actor.get ());
-            _state->actor_instances.emplace (key, actor);
-            _state->actor_types_by_id.insert_or_assign (target.key, frozen.stable_type);
+            _state->set_actor_instance (key, committed, actor);
             _state->actor_cleanups.erase (key);
             detail::record_actor_context_route_unlocked (*_state, key, target.node_id, *context,
                                                          committed.object_generation ());

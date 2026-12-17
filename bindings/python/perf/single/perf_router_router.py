@@ -18,19 +18,17 @@ def main(argv=None):
         zlink.create_router_socket(ctx) as sender,
         zlink.create_received() as storage,
     ):
-        receiver.set_routing_id(b"SERVER")
-        sender.set_routing_id(b"CLIENT")
-        sender.router_options.connect_routing_id = b"SERVER"
+        receiver.set_routing_id(b"RECEIVER")
+        sender.set_routing_id(b"SENDER")
         sender.router_options.mandatory = True
-        receiver.router_options.mandatory = True
         connect_pair(receiver, sender, args, "router-router")
 
         def submit(parts):
-            sender.send(b"SERVER").messages(*parts).submit_sync()
+            sender.send(b"RECEIVER").messages(*parts).submit_sync()
 
         run_one_way(
             "ROUTER_ROUTER", args, submit, receiver.recv_into, storage, receiver.options,
-            routing_probe=True,
+            sender_id=b"SENDER",
         )
 
 

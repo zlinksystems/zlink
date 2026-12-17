@@ -9,7 +9,7 @@ use crate::contracts::errors::errors::{CloseError, ConfigError, ZlinkError};
 use crate::contracts::eventing::poller::{
     POLLCOMPLETION, PollEvent, PollItem, PollSourceKind, Pollable, Poller,
 };
-use crate::internal::{PollerSocketRegistration, PollerStorage};
+use crate::internal::PollerStorage;
 use crate::runtime::errors::native_errors::{
     check_close_rc, check_config_rc, config_result_from_native, last_errno,
 };
@@ -28,8 +28,8 @@ impl PollerStorage {
         Ok(Poller {
             inner: Box::new(PollerStorage {
                 handle,
-                sockets: std::sync::Mutex::new(std::collections::HashMap::new()),
-                raw_events: std::cell::UnsafeCell::new(Vec::new()),
+                sockets: Default::default(),
+                raw_events: std::cell::Cell::new(Vec::new()),
             }),
         })
     }
@@ -40,18 +40,9 @@ impl PollerStorage {
         }
         check_close_rc(unsafe { ffi::zlink_poller_destroy(&mut self.handle) })?;
         let owner = self as *const Self as usize;
-        for registration in self
-            .sockets
-            .get_mut()
-            .expect("poller sockets")
-            .drain()
-            .map(|(_, value)| value)
-        {
-            if registration.events & POLLCOMPLETION != 0 {
-                if let Some(completion_owner) = registration.completion_owner {
-                    completion_owner.release_public(owner);
-                }
-            }
+        let registered = self.sockets.take();
+        for completion in registered.values() {
+            completion.release_public(owner);
         }
         Ok(())
     }
@@ -62,104 +53,54 @@ impl PollerStorage {
         events: i16,
         slot: usize,
     ) -> Result<(), ConfigError> {
-        let (handle, completion_owner) = pollable_registration(socket)?;
-        let owner = self as *const Self as usize;
-        if events & POLLCOMPLETION != 0 {
-            let completion_owner = completion_owner.as_ref().ok_or_else(|| {
-                ConfigError::new(crate::ConfigResult::InvalidArgument, libc::EINVAL)
-            })?;
-            completion_owner.acquire_public_with(owner, || {
-                check_config_rc(unsafe {
-                    ffi::zlink_poller_add(self.handle, handle, slot as *mut c_void, events)
-                })
-            })?;
-        } else {
-            check_config_rc(unsafe {
-                ffi::zlink_poller_add(self.handle, handle, slot as *mut c_void, events)
-            })?;
-        }
-        self.sockets.lock().expect("poller sockets").insert(
-            handle as usize,
-            PollerSocketRegistration {
-                events,
-                completion_owner,
-            },
-        );
-        Ok(())
+        self.change_socket(socket, events, |handle| unsafe {
+            ffi::zlink_poller_add(self.handle, handle, slot as *mut c_void, events)
+        })
     }
 
-    /// Modify readiness and atomically transfer completion ownership as needed.
     pub(crate) fn modify_socket(
         &self,
         socket: &dyn Pollable,
         events: i16,
     ) -> Result<(), ConfigError> {
-        let (handle, completion_owner) = pollable_registration(socket)?;
-        let previous = self
-            .sockets
-            .lock()
-            .expect("poller sockets")
-            .get(&(handle as usize))
-            .cloned();
-        let previous = previous
-            .ok_or_else(|| ConfigError::new(crate::ConfigResult::InvalidArgument, libc::EINVAL))?;
-        let had_completion = previous.events & POLLCOMPLETION != 0;
-        let wants_completion = events & POLLCOMPLETION != 0;
-        let owner = self as *const Self as usize;
-        if !had_completion && wants_completion {
-            let completion_owner = completion_owner
-                .as_ref()
-                .ok_or_else(|| ConfigError::new(crate::ConfigResult::InvalidState, libc::EINVAL))?;
-            completion_owner.acquire_public_with(owner, || {
-                check_config_rc(unsafe { ffi::zlink_poller_modify(self.handle, handle, events) })
-            })?;
-        } else if had_completion && !wants_completion {
-            previous
-                .completion_owner
-                .as_ref()
-                .expect("completion owner")
-                .release_public_with(owner, || {
-                    check_config_rc(unsafe {
-                        ffi::zlink_poller_modify(self.handle, handle, events)
-                    })
-                })?;
-        } else {
-            check_config_rc(unsafe { ffi::zlink_poller_modify(self.handle, handle, events) })?;
-        }
-        self.sockets.lock().expect("poller sockets").insert(
-            handle as usize,
-            PollerSocketRegistration {
-                events,
-                completion_owner,
-            },
-        );
-        Ok(())
+        self.change_socket(socket, events, |handle| unsafe {
+            ffi::zlink_poller_modify(self.handle, handle, events)
+        })
     }
 
-    /// Remove a socket from the poller.
     pub(crate) fn remove_socket(&self, socket: &dyn Pollable) -> Result<(), ConfigError> {
-        let (handle, _) = pollable_registration(socket)?;
-        let registration = self
-            .sockets
-            .lock()
-            .expect("poller sockets")
-            .get(&(handle as usize))
-            .cloned();
-        if let Some(owner) = registration
-            .as_ref()
-            .filter(|item| item.events & POLLCOMPLETION != 0)
-            .and_then(|item| item.completion_owner.as_ref())
-        {
-            owner.release_public_with(self as *const Self as usize, || {
-                check_config_rc(unsafe { ffi::zlink_poller_remove(self.handle, handle) })
-            })?;
+        self.change_socket(socket, 0, |handle| unsafe {
+            ffi::zlink_poller_remove(self.handle, handle)
+        })
+    }
+
+    // Core decides conflicts and Busy. Only completion registrations need
+    // binding state, and a failed native change never publishes a snapshot.
+    fn change_socket(
+        &self,
+        socket: &dyn Pollable,
+        events: i16,
+        change: impl FnOnce(*mut c_void) -> i32,
+    ) -> Result<(), ConfigError> {
+        let (handle, completion) = pollable_registration(socket)?;
+        let apply = || check_config_rc(change(handle));
+        let Some(completion) = completion else {
+            return apply();
+        };
+        let owner = self as *const Self as usize;
+        let key = handle as usize;
+        let previous = if events & POLLCOMPLETION != 0 {
+            completion.acquire_public_with(owner, apply)?;
+            Arc::make_mut(&mut self.sockets.borrow_mut()).insert(key, completion)
+        } else if self.sockets.borrow().contains_key(&key) {
+            completion.release_public_with(owner, apply)?;
+            Arc::make_mut(&mut self.sockets.borrow_mut()).remove(&key)
         } else {
-            check_config_rc(unsafe { ffi::zlink_poller_remove(self.handle, handle) })?;
-        }
-        self.sockets
-            .lock()
-            .expect("poller sockets")
-            .remove(&(handle as usize));
+            apply()?;
+            None
+        };
+        // Release the RefCell borrow before dropping the previous owner.
+        drop(previous);
         Ok(())
     }
 
@@ -237,7 +178,8 @@ impl PollerStorage {
         events: &mut [PollEvent],
         timeout_ms: i64,
     ) -> Result<usize, ZlinkError> {
-        let raw_events = unsafe { &mut *self.raw_events.get() };
+        let registered = self.sockets.borrow().clone();
+        let mut raw_events = self.raw_events.take();
         if raw_events.len() < events.len() {
             raw_events.resize(
                 events.len(),
@@ -265,32 +207,14 @@ impl PollerStorage {
             let errno = last_errno();
             return Err(ConfigError::new(config_result_from_native(result), errno).into());
         }
-        if rc == 0 {
-            return Ok(0);
-        }
         let mut written = 0usize;
         for src in raw_events.iter().take(rc as usize) {
             let mut revents = src.events;
-            let registration = if revents & (crate::POLLOUT | POLLCOMPLETION) != 0 {
-                self.sockets
-                    .lock()
-                    .expect("poller sockets")
-                    .get(&(src.socket as usize))
-                    .map(|item| (item.events, item.completion_owner.as_ref().map(Arc::clone)))
-            } else {
-                None
-            };
-            if registration
-                .as_ref()
-                .is_some_and(|(events, _)| events & POLLCOMPLETION != 0)
-            {
-                let drained = registration
-                    .and_then(|(_, owner)| owner)
-                    .map(|owner| owner.drain())
-                    .transpose()?
-                    .unwrap_or(0);
-                if drained == 0 {
-                    revents &= !POLLCOMPLETION;
+            if revents & (crate::POLLOUT | POLLCOMPLETION) != 0 {
+                if let Some(completion) = registered.get(&(src.socket as usize)) {
+                    if completion.drain(self as *const Self as usize)? == 0 {
+                        revents &= !POLLCOMPLETION;
+                    }
                 }
             }
             if revents == 0 {
@@ -310,6 +234,7 @@ impl PollerStorage {
             };
             written += 1;
         }
+        self.raw_events.set(raw_events);
         Ok(written)
     }
 

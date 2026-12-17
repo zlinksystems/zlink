@@ -11,28 +11,12 @@ fn main() {
     let sender = ctx.create_dealer_socket().expect("sender");
 
     sender
-        .set_routing_id(&zlink::RoutingId::from(b"perf-sender"))
+        .set_routing_id(&zlink::RoutingId::from(common::SENDER_ID))
         .expect("sender routing ID");
-    receiver
-        .router_options()
-        .set_mandatory(true)
-        .expect("receiver mandatory routing");
 
     if !common::connect_pair(pattern, &config, &receiver, &sender, true) {
         return;
     }
-
-    common::check_route(
-        |message| {
-            sender
-                .send()
-                .message(message)
-                .submit_sync()
-                .expect("routing check send")
-        },
-        &receiver,
-        |reply, flags| sender.recv(reply, flags),
-    );
 
     let stats = common::run_reqrep(&config, &sender, &receiver, |message| {
         perf_terminal!(sender.request(), message, submit, config.part_count)

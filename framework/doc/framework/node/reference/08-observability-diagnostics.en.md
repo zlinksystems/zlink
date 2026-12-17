@@ -87,7 +87,7 @@ table is the shared basis for the completion-kind descriptions in every category
 | `ShuttingDown` | The runtime is not accepting new admission. Use a different serving instance |
 | `ProtocolError` | Whether the protocol or reply contract matches the peer |
 | `InvalidOperation` | The requested operation is not allowed in the current object/session/runtime state |
-| `DataLost` | A published relocation payload could not be found, or failed validation. There is no arbitrary rollback to the previous owner |
+| `DataLost` | A record the Framework stored (a published relocation payload or a Location Store authority record) could not be found, could not be read, or failed validation. There is no arbitrary rollback to the previous owner |
 | `InternalFailure` | A Framework failure not expressible by the categories above. Check log and trace correlation information for the cause |
 
 **Completion result.** Only the Framework creates a `ZLinkFrameworkException`, and `message` is a

@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Backend.Contracts;
@@ -10,6 +9,7 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -190,7 +190,7 @@ public sealed partial class EntrySpotActorDispatchTests
             bool request,
             ulong deadlineUnixMs,
             TimeSpan timeout,
-            ReadOnlyMemory<byte> metadata,
+            Pb.MetadataFrame? metadata,
             CancellationToken cancellationToken,
             ZLinkRequestAdmission? requestAdmission = null
         ) => ValueTask.FromResult<IReadOnlyList<Message>>(Array.Empty<Message>());
@@ -303,7 +303,7 @@ public sealed partial class EntrySpotActorDispatchTests
             bool request,
             ulong deadlineUnixMs,
             TimeSpan timeout,
-            ReadOnlyMemory<byte> metadata,
+            Pb.MetadataFrame? metadata,
             CancellationToken cancellationToken,
             ZLinkRequestAdmission? requestAdmission = null
         )
@@ -493,7 +493,7 @@ public sealed partial class EntrySpotActorDispatchTests
             bool request,
             ulong deadlineUnixMs,
             TimeSpan timeout,
-            ReadOnlyMemory<byte> metadata,
+            Pb.MetadataFrame? metadata,
             CancellationToken cancellationToken,
             ZLinkRequestAdmission? requestAdmission = null
         )
@@ -616,11 +616,7 @@ public sealed partial class EntrySpotActorDispatchTests
             InstanceSpotActivationTerminal? terminal = null;
             if (recovered)
             {
-                var root = ZLinkServiceWireCodec.EncodeInstanceSpotActivationRecovery(
-                    operation,
-                    null,
-                    payload
-                );
+                var root = ZLinkInstanceActivationRecoveryCodec.Encode(operation, null, payload);
                 var stored = await repository.PutRelocationAsync(root, TimeSpan.FromMinutes(1));
                 var creating = new ZLinkInstanceSpotAuthorityPayload(
                     ZLinkInstanceSpotAuthorityState.Creating,
@@ -1476,7 +1472,7 @@ public sealed partial class EntrySpotActorDispatchTests
             bool request,
             ulong deadlineUnixMs,
             TimeSpan timeout,
-            ReadOnlyMemory<byte> metadata,
+            Pb.MetadataFrame? metadata,
             CancellationToken cancellationToken,
             Zlink.Framework.Runtime.Messaging.ZLinkRequestAdmission? requestAdmission = null
         )

@@ -235,12 +235,17 @@ Redis command, key layout이나 script 정보를 application public API에 노�
 Input bytes는 asynchronous operation이 끝날 때까지 변경되지 않아야 한다. Provider가 그 뒤에도
 보관하려면 복사한다. Success result의 bytes는 consumer가 사용하는 동안 stable해야 한다.
 
+Framework가 결과 관찰을 끝낸 호출([Host relocation §14](05-host-relocation-flow.ko.md#14-shutdown과-relocate의-경쟁)의
+인계)도 provider는 그 asynchronous operation이 끝날 때까지 input과 호출 자원을 유지한다. 그
+완료는 runtime callback이나 후속 Store 호출을 시작하지 않는다.
+
 ## 7. 등록과 provider instance 수명
 
 Provider instance의 등록 조건과 Framework root의 소유권은
 [Location runtime §2](01-location-runtime.ko.md#2-역할과-책임--provider-vs-framework)를 따른다.
 Framework가 instance 수명을 소유하는 구성에서는 Store를 사용하는 runtime과 background
-operation이 모두 끝난 뒤 정확히 한 번 정리한다. 여러 Store가 물리 connection을 공유할 때
+operation, Shutdown이 수명 보관자에게 인계한 provider 호출이 모두 끝난 뒤 정확히 한 번
+정리한다. 인계한 호출이 남아 있으면 그 정리는 마지막 수명 보관자가 이어받는다. 여러 Store가 물리 connection을 공유할 때
 중복 정리를 막는 책임은 provider 구현에 있다.
 
 이 등록 조건은 provider 종류와 무관한 SPI 계약이다. 아래부터는 공식 Redis provider가 이
@@ -446,7 +451,7 @@ golden fixture로 검증하는 key·value byte — 만으로 다음을 확인한
 - §9의 일곱 record는 store record golden fixture(`framework/runtime/wire/golden/store-record-v1.json`)의
   key 파생 벡터(preimage → SHA-256 → 전체 key 문자열)를, 그중 canonical JSON value를 갖는 다섯
   record는 value byte 벡터(tombstone·만료 variant 포함)도 그대로 소비하는 conformance test로
-  검증한다. Creation terminal의 value byte 형식은 service-wire schema가 소유하고, 생성 요청 record의 value는 요청 bytes 그대로다([Location runtime §7](01-location-runtime.ko.md)).
+  검증한다. Creation terminal의 value byte 형식은 service wire `.proto`와 [07 §10 durable envelope](../02-channel-transport/07-service-wire-schema.ko.md#10-durable-envelope)(`creation-operation-terminal-v2`)가 소유한다. 생성 요청 record의 value는 요청 bytes 그대로다([Location runtime §7](01-location-runtime.ko.md)).
 - 인식하지 못하는 format tag나 `recordVersion`은 명시적으로 실패하며, 옛 key·value 형식을
   읽어 새 opaque record로 변환하는 하위 호환 경로가 없다.
 - v11 MeshNode 수용 공간 record가 그대로 남아 있고 그 record의 대상 counter key 하나가 이미 있는 Store로 v12

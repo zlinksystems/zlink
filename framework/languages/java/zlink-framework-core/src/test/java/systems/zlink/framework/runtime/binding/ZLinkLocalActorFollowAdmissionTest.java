@@ -135,7 +135,7 @@ final class ZLinkLocalActorFollowAdmissionTest {
                                 RoutingId rid,
                                 long generation,
                                 ZLinkServiceM6BWireCodec.ActorMessage header,
-                                byte[] journal,
+                                ZLinkServiceFrozenRecordCodec.WireRecord journal,
                                 List<Message> parts,
                                 String contentType,
                                 Consumer<List<Message>> reply,

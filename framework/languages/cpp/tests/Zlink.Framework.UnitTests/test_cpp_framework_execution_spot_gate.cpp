@@ -47,6 +47,8 @@ bool verify_spot_wide_consumer_waits_for_shared_gate ()
     bool accepted = true;
     std::atomic_int started{0};
     for (const auto *actor : {"actor-a", "actor-b"}) {
+        if (!fixture.serial.ensure_actor_queue (actor))
+            return false;
         serial_work_options_t options;
         options.retained_message = std::make_shared<int> (7);
         accepted = fixture.serial.execute_actor (
@@ -105,6 +107,8 @@ bool verify_spot_wide_cancel_removes_unclaimed_actor_head ()
         || !owner.wait_for_entry ())
         return false;
 
+    if (!fixture.serial.ensure_actor_queue ("actor-a"))
+        return false;
     auto submitted = fixture.serial.execute_actor_cancellable (
       "actor-a", "cancel-before-claim",
       [&] (auto complete) {
@@ -204,6 +208,8 @@ bool verify_spot_wide_stop_settles_queued_actor_rejection ()
     if (!fixture.serial.execute_spot ("stop-gate-owner", owner.work ()) || !owner.wait_for_entry ())
         return false;
 
+    if (!fixture.serial.ensure_actor_queue ("actor-a"))
+        return false;
     if (!fixture.serial.execute_actor (
           "actor-a", "stop-before-claim",
           [&] (auto complete) {

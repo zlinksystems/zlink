@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/spot_authority_fixture.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/host_readiness.hpp"
@@ -85,6 +86,51 @@ using zlink::framework::runtime::location_runtime_t;
 using zlink::framework::runtime::store_location_resolvers_t;
 using zlink::framework::runtime::store_location_runtime_query_t;
 
+class discovery_store_t final : public test_location_repository_t
+{
+  public:
+    using page_t = location_page_t<zlink::framework::mesh_node_descriptor_t>;
+    std::atomic_int scans{0};
+    zlink::framework::task_completion_source_t<page_t> first_page;
+
+    zlink::framework::task_t<page_t> list_mesh_nodes_core (std::string,
+                                                           location_page_request_t) override
+    {
+        return ++scans == 1 ? first_page.task ()
+                            : zlink::framework::task_t<page_t> (
+                                zlink::framework::result_t<page_t>::success ({}));
+    }
+};
+
+TEST (ZLinkFrameworkStoreLocationResolvers, ExpiredDiscoveryDoesNotSubmitToStore)
+{
+    namespace fw = zlink::framework;
+    discovery_store_t store;
+    fw::runtime::live_location_reader_t reader (store);
+    auto expired = reader.poll_mesh_sources ("mesh", std::chrono::steady_clock::now ());
+    store.first_page.complete (fw::result_t<discovery_store_t::page_t>::success ({}));
+    EXPECT_FALSE (expired.result ());
+    EXPECT_EQ (store.scans, 0);
+}
+
+TEST (ZLinkFrameworkStoreLocationResolvers, CancelledDiscoveryDoesNotUseItsLatePage)
+{
+    namespace fw = zlink::framework;
+    discovery_store_t store;
+    fw::runtime::live_location_reader_t reader (store);
+    std::stop_source deadline;
+    auto pending = reader.poll_mesh_sources (
+      "mesh", std::chrono::steady_clock::now () + std::chrono::seconds (5), deadline.get_token ());
+    EXPECT_EQ (store.scans, 1);
+    deadline.request_stop ();
+    EXPECT_FALSE (pending.result ());
+    discovery_store_t::page_t page;
+    page.continuation_token = "late-page";
+    store.first_page.complete (fw::result_t<discovery_store_t::page_t>::success (std::move (page)));
+    EXPECT_EQ (store.scans, 1);
+    EXPECT_FALSE (reader.mesh_observation ("mesh"));
+}
+
 /* The descriptor owner order checks above rely on this observation: only the
  * observed flow's reads count, and a wrong order or a read from another flow
  * leaves the check false. */
@@ -100,7 +146,9 @@ TEST (ZLinkFrameworkStoreLocationResolvers, OwnerReadOrderObservationCountsOnlyT
     owner_lease_time_store_t store (inner, "observed-owner",
                                     owner_lease_time_store_t::lease_view_t::live);
     const fw::store_key_t owner_key{std::string ("owner-lease") + '\0' + "observed-owner"};
-    const fw::store_key_t authority_key{"zla1:s:13:observed-spot"};
+    const auto suffix = std::string (1, '\0') + "spot" + '\0' + "observed-spot";
+    const fw::store_key_t authority_key{"authority" + suffix};
+    const fw::store_key_t marker_key{"authority-isolation" + suffix};
     const auto enter = [] (const std::string &flow_id) {
         return flow_context_t::scope_t (flow_value_t{flow_id, fw::flow_origin_t::application,
                                                      fw::message_flow_log_mode_t::normal,
@@ -114,6 +162,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, OwnerReadOrderObservationCountsOnlyT
     {
         auto scope = enter (observed);
         read (authority_key);
+        read (marker_key);
         read (owner_key);
     }
     EXPECT_TRUE (store.owner_was_read_in_expected_order ());
@@ -123,6 +172,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, OwnerReadOrderObservationCountsOnlyT
     store.observe_owner_read_order ("observed-spot", 1, observed);
     {
         auto scope = enter (observed);
+        read (marker_key);
         read (owner_key);
         read (authority_key);
     }
@@ -341,7 +391,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
     request.key = {fw::placement_object_kind_t::user_spot, "spot-1"};
     request.intent.stable_type = "room";
     request.target = {"mesh-1", fw::node_rid_t::from_string ("node-1"), 1, claimed->token};
-    request.creating_payload = {std::byte{0}};
+    request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
     request.capacity_bundle.spot_slots = 1;
     request.capacity_bundle.spot_type =
       fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::user_spot, "room", 1};
@@ -350,7 +400,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
     ASSERT_NE (reservation, nullptr);
     const auto committed =
       repository
-        .commit ({request.key, reservation->fence, user_spot_authority_payload ("spot-1", 1)})
+        .commit ({request.key, reservation->fence,
+                  zlink::framework::test::spot_authority_fixture (request, false)})
         .result ()
         .value ();
     ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (committed));

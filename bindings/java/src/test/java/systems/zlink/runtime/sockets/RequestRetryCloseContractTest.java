@@ -41,7 +41,7 @@ class RequestRetryCloseContractTest {
             core.attempts.add(new CompletionNativeFixture.Attempt(
                 SubmitResult.OK, 0, 42, true));
             core.closeBusyDuringAdmission = true;
-            FutureTask<Integer> drain = new FutureTask<>(owner::drain);
+            FutureTask<Integer> drain = new FutureTask<>(() -> CompletionNativeFixture.drain(owner));
             Thread drainer = Thread.ofPlatform().start(drain);
             try {
                 assertTrue(core.admissionEntered.await(

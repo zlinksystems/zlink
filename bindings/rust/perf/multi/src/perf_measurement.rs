@@ -38,8 +38,6 @@ pub fn reply_turn(replies: &mut usize) -> bool {
 
 pub const SETTLE_NS: u64 = 500_000_000;
 pub const SECOND_NS: u64 = 1_000_000_000;
-const CATCH_UP_WINDOW_NS: u64 = 500_000_000;
-const RECEIVE_QUANTUM: u64 = 1;
 const NS_PER_MS: u64 = 1_000_000;
 const RECHECK_BELOW_MS: u64 = 1;
 const MAX_WAIT_MS: u64 = 50;
@@ -94,7 +92,6 @@ pub struct Schedule {
     pub rate: f64,
     pub accepted: u64,
     pub late: u64,
-    reserved: u64,
 }
 
 impl Schedule {
@@ -104,31 +101,21 @@ impl Schedule {
             rate: received as f64 / seconds as f64 * 0.8,
             accepted: 0,
             late: 0,
-            reserved: 0,
         }
     }
 
     pub fn next(&self) -> u64 {
-        self.epoch + (self.reserved as f64 * SECOND_NS as f64 / self.rate) as u64
+        self.epoch + (self.accepted as f64 * SECOND_NS as f64 / self.rate) as u64
     }
 
     pub fn due(&self, now: u64) -> bool {
         self.rate > 0.0 && now >= self.next()
     }
 
-    pub fn reserve(&mut self) -> u64 {
+    pub fn admit(&mut self, now: u64) {
         let due = self.next();
-        self.reserved += 1;
-        due
-    }
-
-    pub fn admit(&mut self, due: u64, now: u64) {
         self.accepted += 1;
         self.late += u64::from(now.saturating_sub(due) > 1_000_000);
-    }
-
-    pub fn scheduled(&self, elapsed: u64) -> u64 {
-        (self.rate * (elapsed as f64 / SECOND_NS as f64)) as u64
     }
 
     pub fn print(
@@ -138,67 +125,18 @@ impl Schedule {
         active: (u64, u64, u64),
         paced_received: u64,
         latency_seconds: u64,
-        catch_up: Option<f64>,
     ) {
         let (active_sends, active_received, active_seconds) = active;
         let decimal = |value| diagnostic_number(value, 12);
         println!(
-            "BENCH_DIAG,{pattern},{size},active_sender_rate,{},target_sender_rate,{},latency_sends,{},late_sends_gt_1ms,{},received_rate,{},paced_received_rate,{},caught_up,{},catch_up_seconds,{}",
+            "BENCH_DIAG,{pattern},{size},active_sender_rate,{},target_sender_rate,{},latency_sends,{},late_sends_gt_1ms,{},received_rate,{},paced_received_rate,{}",
             decimal(active_sends as f64 / active_seconds as f64),
             decimal(self.rate),
             self.accepted,
             self.late,
             decimal(active_received as f64 / active_seconds as f64),
             decimal(paced_received as f64 / latency_seconds as f64),
-            if catch_up.is_some() { "yes" } else { "no" },
-            decimal(catch_up.unwrap_or(-1.0)),
         );
-    }
-}
-
-#[derive(Default)]
-pub struct CatchUp {
-    received: Vec<u64>,
-    scheduled: u64,
-    start_ns: u64,
-    pub start_in_flight: u64,
-    pub in_flight: u64,
-}
-
-impl CatchUp {
-    pub fn observe(
-        &mut self,
-        now: u64,
-        received: &[u64],
-        scheduled: u64,
-        target_rate: f64,
-    ) -> bool {
-        if target_rate <= 0.0 {
-            return false;
-        }
-        let Some(minimum) = received.iter().min() else {
-            return false;
-        };
-        self.in_flight = scheduled.saturating_sub(*minimum);
-        if !self.received.is_empty() && self.in_flight <= self.start_in_flight {
-            if now - self.start_ns < CATCH_UP_WINDOW_NS {
-                return false;
-            }
-            let expected = scheduled - self.scheduled;
-            if received
-                .iter()
-                .zip(&self.received)
-                .all(|(current, previous)| current - previous + RECEIVE_QUANTUM >= expected)
-            {
-                return true;
-            }
-        }
-        self.received.clear();
-        self.received.extend_from_slice(received);
-        self.scheduled = scheduled;
-        self.start_ns = now;
-        self.start_in_flight = self.in_flight;
-        false
     }
 }
 

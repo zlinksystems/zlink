@@ -121,7 +121,7 @@ test('single uses the policy defaults for one-way and REQREP batch sizes', () =>
   }
 });
 
-test('single drains first, then waits indefinitely during active and shares one batch finish budget', async (t) => {
+test('single wakes the first receive at the active deadline and shares one drain-first finish budget', async (t) => {
   const batchSize = 5;
   setEnv(t, 'PERF_SINGLE_BATCH', String(batchSize));
   setEnv(t, 'PERF_SINGLE_RCVTIMEO_MS', '200');
@@ -135,16 +135,30 @@ test('single drains first, then waits indefinitely during active and shares one 
   const socket = { options: { sendHwm: 0n, recvHwm: 0n, recvTimeout: -1 } };
   t.mock.method(process.hrtime, 'bigint', () => now);
   t.mock.method(console, 'error', () => {});
+  let timerDeadline: bigint | undefined;
+  const start = t.mock.fn((delay: bigint, count: bigint) => {
+    assert.equal(delay, second);
+    assert.equal(count, 1n);
+    timerDeadline = now + delay;
+  });
+  const timer = { start, close() {} };
+  t.mock.method(zlink, 'createTimer', () => timer);
+  const add = t.mock.fn();
   const wait = t.mock.fn((_events: unknown, timeout: number) => {
     assert.equal(timeout, -1);
+    if (received === 2 * batchSize) {
+      assert.equal(now, second + 100n * ms);
+      assert.ok(timerDeadline === 2n * second);
+      now = timerDeadline;
+    }
     return 1;
   });
-  t.mock.method(zlink, 'createPoller', () => ({ add() {}, wait, close() {} }));
+  t.mock.method(zlink, 'createPoller', () => ({ add, wait, close() {} }));
 
   await assert.rejects(runOneWay(64, { transport: 'inproc', duration: 1 },
     socket, socket, { parts: [] }, () => { sent += 1; }, (flags: number) => {
-      const first = received % batchSize === 0;
-      if (!first) {
+      // The last batch's first poll wakes on the timer with no data ready.
+      if (received % batchSize !== 0 || received === 2 * batchSize) {
         if (flags === RecvFlags.DontWait) {
           drainMisses.push(received);
           return false;
@@ -153,17 +167,22 @@ test('single drains first, then waits indefinitely during active and shares one 
         blockingTimeouts.push(socket.options.recvTimeout);
       }
       received += 1;
-      if (received === batchSize || received === batchSize + 2) now += second;
-      if (received === batchSize + 3) now += 75n * ms;
-      if (received === batchSize + 4) now += 125n * ms;
+      if (received === batchSize) now += second;
+      if (received === batchSize + 2) now += 100n * ms;
+      if (received === 2 * batchSize + 1) now += 75n * ms;
+      if (received === 3 * batchSize - 1) now += 125n * ms;
       return true;
     }), /receive timed out at batch message 5/);
 
-  assert.equal(sent, 2 * batchSize);
-  assert.equal(received, 2 * batchSize - 1);
-  assert.equal(wait.mock.callCount(), 2);
-  assert.deepEqual(drainMisses, [1, 2, 3, 4, 6, 7, 8, 9]);
-  assert.deepEqual(blockingTimeouts, [-1, -1, -1, -1, -1, 200, 125]);
+  assert.equal(sent, 3 * batchSize);
+  assert.equal(received, 3 * batchSize - 1);
+  assert.equal(wait.mock.callCount(), 3);
+  assert.deepEqual(add.mock.calls.map((call) => call.arguments),
+    [[socket, [zlink.PollEventFlag.PollIn], 0], [timer, 1]]);
+  assert.equal(start.mock.callCount(), 1);
+  assert.deepEqual(drainMisses, [1, 2, 3, 4, 6, 7, 8, 9, 10, 10, 11, 12, 13, 14]);
+  assert.deepEqual(blockingTimeouts, [-1, -1, -1, -1, 1200, 1100, 1100, 1100, 200, 125, 125, 125]);
+  assert.equal(socket.options.recvTimeout, -1);
 });
 
 for (const [elapsedMs, queued] of [[25, false], [75, false], [75, true]] as const) {

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
-#include <service_wire_constants.hpp>
 #include <google/protobuf/wire_format_lite.h>
 #include <zlink/framework/detail/utf8.hpp>
 
@@ -34,7 +34,7 @@ bool mesh_metadata_codec_t::add_field13 (std::size_t &size,
         return field.empty () ? 0 : 1 + wire_t::LengthDelimitedSize (field.size ());
     };
     const auto entry_size = 1 + wire_t::LengthDelimitedSize (field_size (key) + field_size (value));
-    if (entry_size > runtime::protocol::metadataBytes - size)
+    if (entry_size > runtime::protocol::service_wire::BOUNDS.metadataBytes - size)
         return false;
     size += entry_size;
     return true;
@@ -85,7 +85,8 @@ bool mesh_metadata_codec_t::decode (const std::vector<std::uint8_t> &encoded,
     metadata.clear ();
     if (encoded.empty ())
         return true;
-    if (encoded.size () < 2 || encoded.size () > runtime::protocol::metadataBytes
+    if (encoded.size () < 2
+        || encoded.size () > runtime::protocol::service_wire::BOUNDS.metadataBytes
         || encoded[0] != version)
         return false;
 

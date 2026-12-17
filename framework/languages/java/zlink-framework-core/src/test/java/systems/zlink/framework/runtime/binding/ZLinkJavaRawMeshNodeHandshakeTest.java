@@ -9,8 +9,8 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.sockets.RouterSocket;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.time.Duration;
 
@@ -49,10 +49,8 @@ final class ZLinkJavaRawMeshNodeHandshakeTest {
                     continue;
                 }
                 int command =
-                        new ZLinkServiceM6AWireCodec()
-                                .decodeHeader(received.frames().getFirst())
-                                .command();
-                if (command == ServiceWireConstants.COMMAND_HELLO) {
+                        ZLinkJavaRawMeshNodeTesting.observedCommand(received.frames().getFirst());
+                if (command == ServiceRecord.HELLO_FIELD_NUMBER) {
                     return command;
                 }
             }

@@ -1,6 +1,6 @@
 using System.Runtime.ExceptionServices;
 using System.Text;
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 
 namespace Zlink.Framework.Contracts.Messaging;
 
@@ -215,7 +215,7 @@ public sealed partial class ZLinkMessage
                     targetType
                 );
 
-            if (ContentType == ServiceWireConstants.FrameworkMultipartContentType)
+            if (ContentType == ServiceWireValidator.CONSTANTS.frameworkMultipartContentType)
             {
                 if (_codecs.TryResolveSerializer(targetType, out _, out var declaredSerializer))
                     return declaredSerializer.Deserialize(

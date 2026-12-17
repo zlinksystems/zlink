@@ -1,3 +1,4 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { prepareZLinkRequestReply, identityRequestReply } = require('../../packages/framework/dist/runtime/messaging/request-result');
 const { liveUserSpotAuthority } = require('../helpers/live-user-spot-authority');
 const assert = require('node:assert/strict');
@@ -537,7 +538,7 @@ test('public Actor destroy retains its terminal after route cleanup failure', as
         operation();
         return {
           terminalResult: RequestResult.Ok,
-          failureErrno: 0,
+          failureCode: 0,
           operationKind: OperationKind.ActorDestroy,
           kindData: null,
           parts: []
@@ -618,7 +619,7 @@ test('transferred actor materialization creates a fresh actor before restoring s
         operation();
         return {
           terminalResult: 0,
-          failureErrno: 0,
+          failureCode: 0,
           operationKind: 6,
           kindData: null,
           parts: []
@@ -821,7 +822,7 @@ test('transferred actor rollback reports native destroy failure once and retains
         operation();
         return {
           terminalResult: 0,
-          failureErrno: 0,
+          failureCode: 0,
           operationKind: 6,
           kindData: null,
           parts: []
@@ -865,7 +866,7 @@ for (const trace of ['absent', 'disabled']) {
       nativeActorCompletionTableProvider: () => ({
         async submit(operation) {
           operation();
-          return { terminalResult: RequestResult.Ok, failureErrno: 0, operationKind: OperationKind.ActorDestroy, kindData: null, parts: [] };
+          return { terminalResult: RequestResult.Ok, failureCode: 0, operationKind: OperationKind.ActorDestroy, kindData: null, parts: [] };
         }
       })
     });
@@ -927,7 +928,7 @@ test('concurrent transferred rollbacks share the existing Actor terminal complet
         operation();
         return {
           terminalResult: RequestResult.Ok,
-          failureErrno: 0,
+          failureCode: 0,
           operationKind: OperationKind.ActorDestroy,
           kindData: null,
           parts: []
@@ -2518,7 +2519,7 @@ test('remote actor join keeps a timed-out completion when the peer is no longer 
     },
     joinActor(_actorRef, _targetNodeRid, _targetSpotId, _request, callback) {
       callback(
-        { result: RequestResult.TimedOut, failureErrno: 0, joinResultCode: 0, actor: null },
+        { result: RequestResult.TimedOut, failureCode: 0, joinResultCode: 0, actor: null },
         []
       );
       return true;
@@ -3246,10 +3247,6 @@ test('precommit abort reopens source admission and replays backlog before one-wa
     }
   };
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
-    routedTransport: {
-      async sendToSpot() {},
-      requestToSpot() { return prepareZLinkRequestReply((async () => { return { ok: true }; })(), identityRequestReply); }
-    },
     requestSource: () => ({
       meshName: 'mesh',
       objectGeneration: 9n,
@@ -3858,10 +3855,12 @@ test('public cross-node Entry Join reuses the Host relocation owner after admiss
       sourceTransfer: {},
       actorJoinRelocation: {
         async relocateActorJoin(input) {
+          assert.ok(input.operationId.high !== 0n || input.operationId.low !== 0n);
+          assert.equal(input.completionRequested, false);
           assert.notEqual(
-            input.relocationId,
-            input.completionOperationId,
-            'RelocationId and public Join OperationId have different owners'
+            input.relocationId.replaceAll('-', ''),
+            input.operationId.high.toString(16).padStart(16, '0') +
+              input.operationId.low.toString(16).padStart(16, '0')
           );
           events.push(`relocate:${input.relocationId}:${input.target.spotId}`);
           return {
@@ -5059,7 +5058,7 @@ function createMockSpotNode(overrides) {
       const operationId = { high: 0n, low: nextOperation++ };
       completions.set(operationId.low, {
         terminalResult: 0,
-        failureErrno: 0,
+        failureCode: 0,
         operationKind: 8,
         kindData: null,
         parts: []
@@ -5143,7 +5142,7 @@ function createMockSpotNode(overrides) {
 function legacyJoinCompletion(result, parts, spotId) {
   return {
     terminalResult: result.result,
-    failureErrno: result.failureErrno ?? (result.result === 0 ? 0 : 1),
+    failureCode: result.failureCode ?? (result.result === 0 ? code.none : code.actorRouteNotFound),
     operationKind: 7,
     kindData: {
       kind: 'actorJoinCompletion',

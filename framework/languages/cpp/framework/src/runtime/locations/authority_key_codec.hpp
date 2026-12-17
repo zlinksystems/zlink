@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "service_wire_validator.generated.hpp"
 #include <zlink/framework/detail/utf8.hpp>
 
 #include <runtime/locations/location_repository.hpp>
 
-#include "../../../../../../runtime/wire/generated/cpp/service_wire_constants.hpp"
 
 #include <limits>
 #include <optional>
@@ -23,7 +23,7 @@ inline constexpr std::string_view prefix = "zla1:";
 inline constexpr char actor_kind = 'a';
 inline constexpr char spot_kind = 's';
 inline constexpr std::size_t kind_prefix_size = prefix.size () + 2;
-inline constexpr std::size_t identity_byte_limit = protocol::shortTextBytes;
+inline constexpr std::size_t identity_byte_limit = protocol::service_wire::BOUNDS.shortTextBytes;
 inline constexpr std::size_t percent_encoded_byte_width = 3;
 inline constexpr std::size_t identity_length_digits =
   std::numeric_limits<unsigned char>::digits10 + 1;

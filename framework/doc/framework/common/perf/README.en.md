@@ -202,7 +202,7 @@ to applicable consumers.
 | `--warmup-seconds` | 5, finite > 0 | The same owner's warmup loop |
 | `--payload-size` | Scenario representative; 1024 or 4096 | `run_single.sh` and payload factory |
 | `--payload-sizes` | `1024,4096` | `run_perf.sh` matrix expansion; mutually exclusive with the single-value option |
-| `--connect-concurrency` | 256, positive int32 | Concurrency of the §4 connect/setup phase: per client process connector connect/setup for CS, the source role's object preparation and per-target probe echo (§16.1) for server-driven cells |
+| `--connect-concurrency` | 256 (128 for server-driven cells that prepare Actors), positive int32 | Concurrency of the §4 connect/setup phase: per client process connector connect/setup for CS, the source role's object preparation and per-target probe echo (§16.1) for server-driven cells. The Actor cells (§10.9, §10.10) default to 128, the default number of activations one Actor Object Server accepts at once ([MeshNode §5.1][mesh-node-capacity]) — submitting more makes placement refuse and preparation fail before measurement |
 | `--spot-count` | 16, positive int32 | Spot Object Server preparation and stream→Spot mapping; §10.5 standard matrix uses 1/16 |
 | `--subscriber-count` | 8, positive int32 | Count of independent Subscriber processes the shared runner starts for PS |
 | `--worker-task-millis` | 5, positive int32 | CPU-duration target in the worker callback (§10.8) |
@@ -1905,6 +1905,7 @@ labels according to their [owning metric contract][metrics].
 [spot-address]: ../../../../../framework/doc/framework/common/spec/server/03-spot-actor/06-spot-address-messaging.en.md
 [mesh]: ../../../../../framework/doc/framework/common/spec/server/03-spot-actor/03-mesh-node.en.md
 [actor]: ../../../../../framework/doc/framework/common/spec/server/03-spot-actor/04-actor-model.en.md
+[mesh-node-capacity]: ../../../../../framework/doc/framework/common/spec/server/03-spot-actor/03-mesh-node.en.md#51-weight-and-capacity
 [relocation]: ../../../../../framework/doc/framework/common/spec/server/05-location-relocation/05-host-relocation-flow.en.md
 [fanout]: ../../../../../framework/doc/framework/common/e2e/config-3-pubsub.en.md
 [sample-isolation]: ../../../../../framework/doc/framework/common/sample/README.en.md

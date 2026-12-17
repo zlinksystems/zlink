@@ -3,7 +3,6 @@ using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Messaging;
@@ -18,6 +17,7 @@ using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -25,8 +25,8 @@ public sealed partial class EntrySpotActorDispatchTests
 {
     private static ZLinkActorSessionRegistry.SourceMembershipNotice SourceNotice() =>
         new(
-            new(new("source-retirement"), new(1)),
-            new(new(new("source-spot"), new(1))),
+            ("source-retirement", 1UL),
+            ("source-spot", 1UL),
             1,
             RoutingId.From("target-node"),
             2,
@@ -35,10 +35,18 @@ public sealed partial class EntrySpotActorDispatchTests
             null
         );
 
-    private static ServiceWireCodec.ActorLeft29 SourceCommand(
+    private static Pb.ActorLeft SourceCommand(
         ZLinkActorSessionRegistry.SourceMembershipNotice notice,
         ulong currentGeneration = 2
-    ) => new(0, notice.ActorRef, notice.PreviousMembership, new(currentGeneration));
+    ) =>
+        new()
+        {
+            ActorId = notice.ActorRef.ActorId,
+            ActorObjectGeneration = notice.ActorRef.ObjectGeneration,
+            PreviousMembershipSpotId = notice.PreviousMembership.SpotId,
+            PreviousMembershipSpotObjectGeneration = notice.PreviousMembership.ObjectGeneration,
+            CurrentAuthorityOwnerGeneration = currentGeneration,
+        };
 
     private static ZLinkFrameworkRuntime CreateSourceNoticeRuntime(
         IServiceProvider services,
@@ -88,34 +96,23 @@ public sealed partial class EntrySpotActorDispatchTests
             (await log.Messages.Reader.ReadAsync(timeout.Token)).Message
         );
 
-        var command = SourceCommand(notice);
+        var wrongActor = SourceCommand(notice);
+        wrongActor.ActorId = "other-actor";
+        var wrongObjectGeneration = SourceCommand(notice);
+        wrongObjectGeneration.ActorObjectGeneration = 2;
+        var wrongSpot = SourceCommand(notice);
+        wrongSpot.PreviousMembershipSpotId = "other-spot";
+        var wrongSpotGeneration = SourceCommand(notice);
+        wrongSpotGeneration.PreviousMembershipSpotObjectGeneration = 2;
         foreach (
-            var mismatch in new ServiceWireCodec.ActorLeft29[]
+            var mismatch in new[]
             {
-                command with
-                {
-                    Actor = new(new("other-actor"), new(1)),
-                },
-                command with
-                {
-                    Actor = new(command.Actor.ActorId, new(2)),
-                },
-                command with
-                {
-                    PreviousMembership = new(new(new("other-spot"), new(1))),
-                },
-                command with
-                {
-                    PreviousMembership = new(new(command.PreviousMembership.Spot.SpotId, new(2))),
-                },
-                command with
-                {
-                    CurrentAuthorityOwnerGeneration = new(1),
-                },
-                command with
-                {
-                    CurrentAuthorityOwnerGeneration = new(0),
-                },
+                wrongActor,
+                wrongObjectGeneration,
+                wrongSpot,
+                wrongSpotGeneration,
+                SourceCommand(notice, 1),
+                SourceCommand(notice, 0),
             }
         )
         {
@@ -133,10 +130,7 @@ public sealed partial class EntrySpotActorDispatchTests
         _ = sessions.SubmitSourceMembershipLeaveAsync(
             notice.TargetNodeRid,
             notice.TargetNodeGeneration,
-            command with
-            {
-                CurrentAuthorityOwnerGeneration = new(currentGeneration),
-            }
+            SourceCommand(notice, currentGeneration)
         );
         var missingSpot = (await log.Messages.Reader.ReadAsync(timeout.Token)).Message;
         Assert.StartsWith("source_leave_spot_missing ", missingSpot);
@@ -1090,7 +1084,7 @@ public sealed partial class EntrySpotActorDispatchTests
     ) : IZLinkLocationStore
     {
         private int _conflictReads;
-        private CancellationToken? _conflictToken;
+        private bool _conflictObserved;
 
         public async ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,
@@ -1098,11 +1092,11 @@ public sealed partial class EntrySpotActorDispatchTests
         )
         {
             var result = await inner.ReadAsync(key, cancellationToken).ConfigureAwait(false);
-            // After the conflict, Reserve checks the failed condition and rereads the
-            // winner's row. The next read is the manager observing Creating again.
+            // The winning create remains blocked in retirement. The contender checks
+            // the failed condition, rereads the winner's row, then observes Creating.
             if (
                 key == authorityKey
-                && cancellationToken == _conflictToken
+                && Volatile.Read(ref _conflictObserved)
                 && result is ZLinkStoreReadResult.Found found
                 && ++_conflictReads == 3
             )
@@ -1123,7 +1117,7 @@ public sealed partial class EntrySpotActorDispatchTests
             await write.Release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             var result = await inner.WriteAsync(request, cancellationToken).ConfigureAwait(false);
             if (result is ZLinkStoreWriteResult.Conflict)
-                _conflictToken = cancellationToken;
+                Volatile.Write(ref _conflictObserved, true);
             write.Result.SetResult(result);
             return result;
         }

@@ -309,7 +309,7 @@ else {
 }
 
 $timestamp = (Get-Date).ToString("yyyyMMdd_HHmmss")
-$name = "perf_windows_${timestamp}"
+$name = "perf_c_single_windows_${timestamp}"
 if ($ResultsTag) {
     $name = "${name}_${ResultsTag}"
 }

@@ -89,6 +89,20 @@ C의 raw readiness, `zlink_completion_recv()`와 record 수명은
   [Core Polling §7](../../../core/doc/spec/core/05-polling.ko.md#7-함수)의 판정이다. 호출자는 `wait()` 종료 뒤
   close를 다시 호출할 수 있다.
 
+**Completion 경로에는 상호 배제 잠금을 두지 않는다.** Submit, completion drain, 첫 결과와
+이른 record의 합류, WRITABLE 재제출, caller wait 취소, socket close가 이 경로다. 소켓의
+completion 상태(조회 등록, 재제출 목록, 실행자로 넘길 결과)는 그 순간 drain을 실행하는 소비자
+하나만 바꾼다. 다른 thread(제출자, 취소자, 종료자)는 잠금을 잡지 않고 요청별 원자 상태 전이로
+결과를 게시하거나, 순서가 필요한 인계만 잠금 없는 다중 생산자·단일 소비자 큐로 넘긴다. 소비자
+역할을 넘길 때도 원자 상태로 넘긴다. Mutex, monitor(`synchronized`·`lock`), `ReentrantLock`,
+condition variable처럼 다른 thread가 잡은 동안 기다려야 하는 잠금을 쓰지 않으며, 표준 동시
+자료구조가 내부에서 잠금을 잡으면 그 자료구조도 이 경로에 쓰지 않는다. 잠금 경합이 요청마다
+문맥 전환을 만들어 binding이 Core 처리량을 따라가지 못하기 때문이다(2026-12-16 사용자 결정,
+#25). 이 규칙은 위의 실행 계약을 바꾸지 않는다 — completion을 진행하는 주체, blocking terminal의
+in-line drain, 사용자 continuation을 실행하는 곳은 그대로다. 결과를 기다리는 caller가 실제로
+멈추는 것(blocking terminal의 대기, awaitable의 대기)은 잠금이 아니며, 깨울 대기자가 없으면
+신호하지 않는다.
+
 고수준 `PollCompletion`은 native queue에서 한 건 이상을 꺼내 live waiter를 끝내거나 detached
 state를 정리한 뒤 반환하는 completion progress event다. 반환할 때 queue가 이미 비어 있을 수
 있고 public awaitable의 새 상태 변화를 보장하지 않는다. `POLLIN`이 함께 준비돼도 application
@@ -115,21 +129,21 @@ Submit 반환값과 대기 토큰을 언어 결과로 연결하는 기준은
 않는다. Blocking send와 reply에는 completion을 기다리는 합류가 없다.
 
 **언어 결과 객체의 완료가 등록된 후속 코드를 완료 thread에서 바로 실행하는 binding(Java
-`CompletableFuture`)은 settle을 socket별 completion strand에 넘겨 사용자 후속 코드가 poller의
-`wait()` thread에서 실행되지 않게 한다.** 사용자 후속 코드 하나가 같은 poller의 다른 socket
-진행을 막지 않게 하기 위해서다(#25). 이 binding에서는 다음이 위 문단의 settle 규칙을 대신한다.
+`CompletableFuture`)도 위 settle 규칙을 그대로 따른다** — `wait()`가 `PollCompletion` progress를
+반환할 때 그 completion의 terminal 결과는 정해져 있다(`toCompletableFuture().isDone()`이 true, 결과나
+오류를 바로 관측할 수 있다). 대신 그 binding은 결과 확정과 등록된 후속 코드 실행을 나눈다. 사용자 후속
+코드 하나가 같은 poller의 다른 socket 진행을 막지 않게 하기 위해서다(#25). 한 스레드가 poll로 진행하는
+측정·사용 모델(PERF_POLICY.md single)이 다른 언어와 같은 의미로 동작해야 하기 때문이다(2026-12-17 사용자 결정).
 
-- `wait()`는 꺼낸 completion을 submit 결과와 합류시켜 그 socket의 strand에 넘긴 뒤
-  `PollCompletion` progress를 반환한다. 반환할 때 terminal이 아직 settle되지 않았을 수 있다.
-  합류 전 반환 금지와 cleanup 규칙은 그대로다.
-- 한 socket의 terminal은 strand에 넘긴 순서대로 하나씩, 각각 정확히 한 번 settle된다. 다른
-  socket의 strand는 동시에 실행될 수 있다. strand를 실행하는 자원은 binding이 정한다.
-- strand에 넘긴 terminal은 결과가 정해졌으므로 live waiter가 아니다. 뒤의 socket close·context
-  termination은 그 결과를 lifecycle error로 바꾸지 않는다(§7). Close는 그 strand의 실행자가 남은
-  항목을 settle하기를 기다리지 않고 반환할 수 있으며, close를 부른 thread가 그 strand의 실행자이면
-  반환 전에 settle한다.
-- Blocking terminal의 in-line drain(§4)이 다른 terminal의 completion을 꺼내면 그 socket strand의
-  순서를 지켜, 앞서 넘긴 항목이 settle된 뒤 호출 thread에서 settle한다.
+- 등록된 의존 stage(`thenApply`·`allOf` 등)에는 socket별 completion strand에서 통지한다. poller의
+  `wait()` thread에서 사용자 후속 코드를 실행하거나 그 끝을 기다리지 않는다.
+- 한 socket의 terminal은 수거한 순서대로 각각 정확히 한 번 확정되고, strand는 넘겨받은 통지를 그
+  순서대로 처리한다. 다른 socket의 strand는 동시에 실행될 수 있다. strand를 실행하는 자원은 binding이 정한다.
+- 결과가 정해진 terminal은 live waiter가 아니다. 뒤의 socket close·context termination은 그 결과를
+  lifecycle error로 바꾸지 않는다(§7). Close는 strand가 남은 통지를 처리하기 전에 반환할 수 있으며,
+  close를 부른 thread가 그 strand의 실행자이면 반환 전에 처리한다.
+- Blocking terminal의 in-line drain(§4)이 다른 terminal의 completion을 꺼내면 호출 thread에서 그 결과를
+  확정하고, 후속 통지는 그 socket strand의 순서를 지킨다.
 
 비동기 종결자가 돌려주는 결과 객체는 이 합류를 두 stage로 나눠 노출한다. `result`는 종결자 반환
 시점 스냅샷(`OK`|`BACKPRESSURED`)이며 바뀌지 않고, 그 뒤의 재제출 결과는 `admitted`로만 관측된다.
@@ -188,6 +202,12 @@ C의 raw completion 관측은
 - Blocking terminal은 poller owner 없이도 호출 thread의 in-line drain만으로 자신의 completion을
   한 번 받아 완료하며, 별도 thread를 만들지 않는다.
 
+
+**잠금 없는 completion 경로**
+
+- 제출자·취소자·종료자·drain 소비자를 겹쳐 실행해도 completion 경로에서 상호 배제 잠금을
+  획득하지 않는다(언어별 정적 검사와 경합 시험). 겹친 순서와 무관하게 각 terminal은 한 번만
+  완료하고, native record는 한 번만 닫힌다.
 
 **Submit과 completion 경합**
 

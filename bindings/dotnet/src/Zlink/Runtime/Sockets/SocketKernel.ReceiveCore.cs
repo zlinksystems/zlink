@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 
-using System.Buffers;
 using System.Text;
 using Systems.Zlink.Runtime.Native;
 
@@ -33,7 +32,6 @@ internal sealed partial class SocketKernel
         bool allowNoData)
     {
         using var call = _handle.ReserveReceive();
-        ZlinkMsg[]? rentedNativeParts = null;
         Span<ZlinkMsg> nativeParts = stackalloc ZlinkMsg[NativeMessageParts.StackPartLimit];
         var receivedParts = Array.Empty<Message>();
         var nativeCount = 0;
@@ -90,13 +88,7 @@ internal sealed partial class SocketKernel
                     if (!growParts && !growTopic)
                         throw new ZlinkRecvException(RecvResult.InternalError);
                     if (growParts)
-                    {
-                        var expanded = ArrayPool<ZlinkMsg>.Shared.Rent(checked((int)count));
-                        if (rentedNativeParts != null)
-                            ArrayPool<ZlinkMsg>.Shared.Return(rentedNativeParts);
-                        rentedNativeParts = expanded;
-                        nativeParts = expanded;
-                    }
+                        nativeParts = new ZlinkMsg[checked((int)count)];
                     if (growTopic)
                         topicBuffer = subscription!.GetWritableTopicBuffer(
                             checked((int)nativeTopicLength));
@@ -113,7 +105,7 @@ internal sealed partial class SocketKernel
                 if (count == 0 || count > (nuint)nativeParts.Length)
                     throw new ZlinkRecvException(RecvResult.InternalError);
                 nativeCount = (int)count;
-                // Core ROUTER §10.1: the generation belongs to the record the
+                // Core ROUTER 짠10.1: the generation belongs to the record the
                 // last successful router receive returned; read it before any
                 // other receive can replace it.
                 if (subscription == null && captureRoutingId
@@ -140,13 +132,11 @@ internal sealed partial class SocketKernel
                 return true;
             }
 
-            receivedParts = ArrayPool<Message>.Shared.Rent(nativeCount);
+            receivedParts = new Message[nativeCount];
             for (; adoptedCount < nativeCount; adoptedCount++)
                 receivedParts[adoptedCount] = Message.AdoptNativeFromPool(
                     ref nativeParts[adoptedCount]);
-            parts = MultipartMessageCollection.FromMessages(receivedParts,
-                nativeCount, rented: true);
-            receivedParts = Array.Empty<Message>();
+            parts = MultipartMessageCollection.FromMessages(receivedParts);
             return true;
         }
         catch
@@ -164,10 +154,6 @@ internal sealed partial class SocketKernel
                 fixed (ZlinkMsg* remaining = &nativeParts[adoptedCount])
                     NativeMethods.zlink_multipart_close((IntPtr)remaining,
                         (nuint)(nativeCount - adoptedCount));
-            if (rentedNativeParts != null)
-                ArrayPool<ZlinkMsg>.Shared.Return(rentedNativeParts);
-            if (receivedParts.Length != 0)
-                ArrayPool<Message>.Shared.Return(receivedParts, clearArray: true);
         }
     }
 

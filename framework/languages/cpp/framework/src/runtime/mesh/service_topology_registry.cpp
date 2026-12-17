@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/service_topology_registry.hpp"
 #include "runtime/backend/raw_route_port.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
@@ -34,7 +35,7 @@ std::uint64_t sum_service_weights (std::span<const int> weights)
 {
     std::uint64_t total = 0;
     for (const auto weight : weights) {
-        if (weight < 0 || weight > 10000)
+        if (weight < 0 || weight > static_cast<int> (protocol::service_wire::BOUNDS.weightMax))
             throw std::invalid_argument ("service weight must be in range 0..10000");
         const auto value = static_cast<std::uint64_t> (weight);
         if (total > std::numeric_limits<std::uint64_t>::max () - value)
@@ -55,7 +56,8 @@ bool valid_channels (const std::vector<service_channel_descriptor_t> &channels)
         if (channel.name.empty ()) {
             return false;
         }
-        if (channel.weight < 0 || channel.weight > 10000) {
+        if (channel.weight < 0
+            || channel.weight > static_cast<int> (protocol::service_wire::BOUNDS.weightMax)) {
             return false;
         }
         if (!first && previous >= channel.name) {
@@ -79,6 +81,8 @@ bool immutable_fields_match (const service_node_descriptor_t &current,
         || current.security_identity != incoming.security_identity
         || current.application_version != incoming.application_version
         || current.protocol_capabilities != incoming.protocol_capabilities
+        || current.spot_types != incoming.spot_types
+        || current.stateful_capabilities != incoming.stateful_capabilities
         || current.object_role != incoming.object_role
         || current.active_capacity_limit != incoming.active_capacity_limit
         || current.pending_capacity_limit != incoming.pending_capacity_limit
@@ -137,7 +141,9 @@ bool service_topology_registry_t::valid_descriptor (const service_node_descripto
            && descriptor.lifecycle_generation != 0 && descriptor.descriptor_revision != 0
            && !descriptor.advertised_endpoint.empty () && valid_channels (descriptor.channels)
            && !descriptor.security_identity.empty () && descriptor.application_version >= 0
-           && descriptor.placement_weight >= 0 && descriptor.placement_weight <= 10000
+           && descriptor.placement_weight >= 0
+           && descriptor.placement_weight
+                <= static_cast<int> (protocol::service_wire::BOUNDS.weightMax)
            && descriptor.active_capacity_limit != 0
            && descriptor.active_capacity_limit <= 2147483647u
            && descriptor.pending_capacity_limit <= 2147483647u
@@ -149,7 +155,7 @@ bool service_topology_registry_t::valid_descriptor (const service_node_descripto
                                   descriptor.protocol_capabilities.end ())
                 == descriptor.protocol_capabilities.end ()
            && std::find (descriptor.protocol_capabilities.begin (),
-                         descriptor.protocol_capabilities.end (), protocol::required_capability)
+                         descriptor.protocol_capabilities.end (), route_mesh_required_capability ())
                 != descriptor.protocol_capabilities.end ();
 }
 
@@ -384,7 +390,7 @@ peer_admission_result_t
 service_topology_registry_t::admit (service_node_descriptor_t descriptor,
                                     std::vector<std::uint8_t> connection_id,
                                     service_liveness_registry_t::clock_t::time_point now,
-                                    protocol::command command)
+                                    protocol::service_command_t command)
 {
     return admit_impl (std::move (descriptor), std::move (connection_id), nullptr, now, command);
 }
@@ -394,7 +400,7 @@ service_topology_registry_t::admit (service_node_descriptor_t descriptor,
                                     std::vector<std::uint8_t> connection_id,
                                     const service_node_descriptor_t &expected_descriptor,
                                     service_liveness_registry_t::clock_t::time_point now,
-                                    protocol::command command)
+                                    protocol::service_command_t command)
 {
     return admit_impl (std::move (descriptor), std::move (connection_id), &expected_descriptor, now,
                        command);
@@ -405,7 +411,7 @@ service_topology_registry_t::admit_impl (service_node_descriptor_t descriptor,
                                          std::vector<std::uint8_t> connection_id,
                                          const service_node_descriptor_t *expected_descriptor,
                                          service_liveness_registry_t::clock_t::time_point now,
-                                         protocol::command command)
+                                         protocol::service_command_t command)
 {
     if (!valid_descriptor (descriptor) || connection_id.empty ()) {
         return peer_admission_result_t::invalid_descriptor;
@@ -427,7 +433,7 @@ service_topology_registry_t::admit_on_lane (service_node_descriptor_t descriptor
                                             std::vector<std::uint8_t> connection_id,
                                             const service_node_descriptor_t *expected_descriptor,
                                             service_liveness_registry_t::clock_t::time_point now,
-                                            protocol::command command)
+                                            protocol::service_command_t command)
 {
     if (!valid_descriptor (descriptor) || connection_id.empty ())
         return {peer_admission_result_t::invalid_descriptor, {}};
@@ -448,7 +454,7 @@ service_topology_registry_t::admit_on_lane (service_node_descriptor_t descriptor
                           : not_required != topology->not_required.end () ? &not_required->second
                                                                           : nullptr;
     if ((current == nullptr || descriptor.lifecycle_generation != current->lifecycle_generation)
-        && (command == protocol::command::update
+        && (command == protocol::service_command_t::kUpdate
             || (current != nullptr && expected_descriptor == nullptr))) {
         return std::pair{peer_admission_result_t::stale_descriptor, std::function<void ()>{}};
     }
@@ -457,7 +463,7 @@ service_topology_registry_t::admit_on_lane (service_node_descriptor_t descriptor
             || (descriptor.descriptor_revision == current->descriptor_revision
                 && *current != descriptor)
             || (descriptor.descriptor_revision > current->descriptor_revision
-                && (command != protocol::command::update
+                && (command != protocol::service_command_t::kUpdate
                     || !immutable_fields_match (*current, descriptor))))) {
         return std::pair{peer_admission_result_t::stale_descriptor, std::function<void ()>{}};
     }
@@ -484,7 +490,7 @@ service_topology_registry_t::admit_on_lane (service_node_descriptor_t descriptor
         connection->record_received (now);
     }
     const bool ready =
-      command == protocol::command::admit
+      command == protocol::service_command_t::kAdmit
       || (admitted != topology->peers.end () && admitted->second.connection_id == connection_id
           && admitted->second.ready);
     const bool same_admission = admitted != topology->peers.end ()

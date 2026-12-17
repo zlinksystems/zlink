@@ -1,5 +1,4 @@
 import sys
-import time
 
 import zlink
 
@@ -10,9 +9,10 @@ from perf_common import (
     perf_context,
     run_one_way,
 )
+from perf_metrics import idle_wait_ms
 
 
-TOPIC = b"bench"
+TOPIC = "bench"
 
 
 def main(argv=None):
@@ -24,14 +24,19 @@ def main(argv=None):
         zlink.create_topic_message() as storage,
     ):
         publisher.pub_options.no_drop = bool(env_int("PERF_SINGLE_PUBSUB_XPUB_NODROP", 1))
-        subscriber.set_subscription(TOPIC)
+        subscriber.set_subscription(b"")
         connect_pair(publisher, subscriber, args, "pubsub", bind_sender=True)
-        time.sleep(max(0, env_int("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", 1000)) / 1000)
+        idle_wait_ms(max(0, env_int("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", 1000)))
+
+        topic = TOPIC.encode("ascii")
 
         def submit(parts):
-            publisher.publish(TOPIC).messages(*parts).submit()
+            publisher.publish(topic).messages(*parts).submit()
 
-        run_one_way("PUBSUB", args, submit, subscriber.subscribe_into, storage, subscriber.options)
+        run_one_way(
+            "PUBSUB", args, submit, subscriber.subscribe_into, storage, subscriber.options,
+            topic=TOPIC,
+        )
 
 
 if __name__ == "__main__":

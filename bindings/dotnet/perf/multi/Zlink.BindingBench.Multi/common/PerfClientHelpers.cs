@@ -200,7 +200,6 @@ internal static partial class PerfRunner
         {
             ["PHASE_PACED"] = new PhaseSignal(),
             ["PHASE_COMPLETE"] = new PhaseSignal(),
-            ["PHASE_CATCHUP"] = new PhaseSignal(),
             ["PHASE_DONE,1"] = new PhaseSignal(),
             ["PHASE_DONE,3"] = new PhaseSignal(),
         };

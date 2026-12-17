@@ -48,7 +48,11 @@ public sealed class SharedAsyncDisposalTests
         var stopping = (
             forceStop
                 ? runtime.ForceStopAsync(timeout.Token)
-                : runtime.StopAsync(clock.GetUtcNow() + budget, timeout.Token)
+                : runtime.StopAsync(
+                    clock.GetUtcNow() + budget,
+                    clock.GetElapsedTime(0, clock.GetTimestamp()) + budget,
+                    timeout.Token
+                )
         ).AsTask();
         try
         {
@@ -259,7 +263,7 @@ public sealed class SharedAsyncDisposalTests
     [Fact]
     public async Task LocationStoreOwner_Repeated_Dispose_Callers_Share_Finalization()
     {
-        var owner = new ZLinkLocationStoreInstanceOwner(null!);
+        var owner = new ZLinkLocationStoreInstanceOwner(new ZLinkLocationRegistration());
         var first = owner.DisposeAsync().AsTask();
         var second = owner.DisposeAsync().AsTask();
         Assert.Same(first, second);
@@ -272,7 +276,9 @@ public sealed class SharedAsyncDisposalTests
         var store = DispatchProxy.Create<ITrackedLocationStore, TrackedLocationStoreProxy>();
         var tracker = (TrackedLocationStoreProxy)(object)store;
         var dependent = new StoreUsingDisposable(tracker);
-        var owner = new ZLinkLocationStoreInstanceOwner(store);
+        var owner = new ZLinkLocationStoreInstanceOwner(
+            new ZLinkLocationRegistration { StoreInstance = store }
+        );
         owner.RegisterBeforeStoreDispose(dependent);
 
         await owner.DisposeAsync();
@@ -295,7 +301,13 @@ public sealed class SharedAsyncDisposalTests
         >();
         var locationTracker = (TrackedLocationStoreProxy)(object)locationStore;
         var relocationTracker = (TrackedRelocationStoreProxy)(object)relocationStore;
-        var owner = new ZLinkLocationStoreInstanceOwner(locationStore, relocationStore);
+        var owner = new ZLinkLocationStoreInstanceOwner(
+            new ZLinkLocationRegistration
+            {
+                StoreInstance = locationStore,
+                RelocationStoreInstance = relocationStore,
+            }
+        );
 
         await owner.DisposeAsync();
 
@@ -308,7 +320,9 @@ public sealed class SharedAsyncDisposalTests
     {
         var store = DispatchProxy.Create<ITrackedProviderStore, TrackedProviderStoreProxy>();
         var tracker = (TrackedProviderStoreProxy)(object)store;
-        var owner = new ZLinkLocationStoreInstanceOwner(store, store);
+        var owner = new ZLinkLocationStoreInstanceOwner(
+            new ZLinkLocationRegistration { StoreInstance = store, RelocationStoreInstance = store }
+        );
 
         await owner.DisposeAsync();
 

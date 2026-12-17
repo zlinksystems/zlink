@@ -336,9 +336,7 @@ test('Instance initialization Close waits for first handler, durable cursor and 
     ApplicationIngressRecordOwner
   } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
   const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-  const {
-    encodeApplicationPayload
-  } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+  const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
   const errors = [];
   const store = new ZLinkInMemoryAuthorityStore({
     isOwnerLive: () => true,
@@ -484,27 +482,28 @@ test('Instance initialization Close waits for first handler, durable cursor and 
     targetMeshName: 'mesh',
     descriptorVersion: '1'
   };
-  ingress({
-    parts: [
-      wire.encodeInstanceSpotActivationHeader(
-        target,
-        1n,
-        'node',
-        undefined,
-        'send',
-        { high: 1n, low: 2n },
-        BigInt(Date.now() + 10000)
-      ),
-      encodeApplicationPayload({
-        packetName: 'Notice',
-        contentType: 'application/json',
-        payload: Buffer.from('{}')
-      })
-    ],
+  const payload = {
+    packetName: 'Notice',
+    contentType: 'application/json',
+    payload: Buffer.from('{}')
+  };
+  const parts = [
+    wire.encodeInstanceSpotActivationHeader(
+      target, 1n, 'node', undefined, 'send', { high: 1n, low: 2n },
+      BigInt(Date.now() + 10000), undefined, undefined, payload
+    ),
+    payload.payload
+  ];
+  const ingressed = ingress({
+    ...decodeRouteMeshIngress(parts, false),
+    parts,
     sourceRoutingId: 'node',
     applicationJobOwner: job
   });
-  await held.ready.promise;
+  await Promise.race([
+    held.ready.promise,
+    ingressed.then(() => held.ready.promise)
+  ]);
   close = closeContext.close();
   assert.ok(close instanceof Promise, 'External Close must be admitted before Ready completes.');
   let settled = false;

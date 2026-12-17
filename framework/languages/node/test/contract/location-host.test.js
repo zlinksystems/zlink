@@ -25,11 +25,17 @@ const {
 const { ReceiveKind } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 const flowContext = require('../../packages/framework/dist/runtime/diagnostics/flow-context');
 const { BoundedReplayMap } = require('../../packages/framework/dist/runtime/host/bounded-replay-map');
+const { StoreHandoffError } = require('../../packages/framework/dist/runtime/locations/store-provider-lifetime');
 const detachedTaskRunner = new ZLinkRuntimeTaskRunner(
   new ZLinkRuntimeTaskErrorSink(),
   new AbortController().signal
 );
 const nestjs = require('../../packages/nestjs/dist');
+
+function mockHostTimers(t, start = Date.now()) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start });
+  t.mock.method(performance, 'now', () => Date.now() - start);
+}
 
 for (const scenario of [
   'before deadline',
@@ -37,8 +43,8 @@ for (const scenario of [
   'after deadline with success',
   'started by host drain with a later deadline'
 ]) {
-  test(`Host shutdown waits for owner cleanup ${scenario}`, { timeout: 5000 }, async (t) => {
-    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  test(`Host shutdown handles owner cleanup ${scenario}`, { timeout: 5000 }, async (t) => {
+    mockHostTimers(t);
     const drainFirst = scenario === 'started by host drain with a later deadline';
     // Keep both deadlines in the drain scenario within one discovery polling interval.
     const deadlineMs = drainFirst ? 100 : 10_000;
@@ -175,7 +181,7 @@ for (const scenario of [
         ? framework.ZLinkFrameworkTerminationOutcome.ForceStopped
         : framework.ZLinkFrameworkTerminationOutcome.Stopped,
       reason: timedOut
-        ? framework.ZLinkFrameworkTerminationReason.DeadlineExceeded
+        ? framework.ZLinkFrameworkTerminationReason.TeardownFailed
         : framework.ZLinkFrameworkTerminationReason.None
     };
     assert.deepEqual(result, expected);
@@ -190,17 +196,21 @@ for (const scenario of [
       spiAfterDeadline,
       callbacksAfterReturn: runtimeEvents.slice(shutdownReturnIndex)
     }, {
-      beforeScanSettlement: { disposalCount: 0, terminals: 0, shutdownReturnIndex: undefined },
+      beforeScanSettlement: {
+        disposalCount: 0,
+        terminals: timedOut ? 1 : 0,
+        shutdownReturnIndex: timedOut ? shutdownReturnIndex : undefined
+      },
       cleanupBeforeDisposal: true,
       cleanupBeforePublication: true,
       spiAfterDeadline: [],
-      callbacksAfterReturn: []
+      callbacksAfterReturn: timedOut ? ['store.scan.terminal', 'store.dispose'] : []
     });
   });
 }
 
 function createPollingHost(t, { scan, write } = {}) {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 });
+  mockHostTimers(t, 100_000);
   const provider = new framework.ZLinkInMemoryProviderLocationStore();
   const storeCalls = [];
   const callbacks = [];
@@ -311,7 +321,8 @@ for (const drainFirst of [false, true]) {
         await nextEventLoopTurn();
         assert.equal(cleanupSignal.reason?.name, 'DeadlineExceededError');
         assert.equal(cleanupTerminalCount, 0);
-        assert.equal(terminals.length, 0);
+        assert.equal(terminals.length, 1);
+        assert.equal(storeCalls.filter(({ op }) => op === 'dispose').length, 0);
         const atDeadline = storeCalls.length;
         t.mock.timers.tick(900);
         await nextEventLoopTurn();
@@ -319,10 +330,11 @@ for (const drainFirst of [false, true]) {
       } finally {
         releaseCleanup.resolve();
         await Promise.all([shutdown, drain]);
+        await nextEventLoopTurn();
       }
       const expected = {
         outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
-        reason: framework.ZLinkFrameworkTerminationReason.DeadlineExceeded
+        reason: framework.ZLinkFrameworkTerminationReason.TeardownFailed
       };
       assert.deepEqual(await shutdown, expected);
       assert.deepEqual(terminals, [expected]);
@@ -437,6 +449,55 @@ test(
     }
   }
 );
+
+test('Host hands an unresponsive Store scan to a lifetime keeper at the Shutdown deadline', { timeout: 5000 }, async (t) => {
+  const scanEntered = deferred();
+  const releaseScan = deferred();
+  const scanReturned = deferred();
+  let polling = false;
+  let scanSignal;
+  const pages = [];
+  const { host, callbacks, storeCalls, terminals } = createPollingHost(t, {
+    scan(request, signal) {
+      if (!polling || request.prefix !== 'mesh-node\0play\0') return undefined;
+      pages.push(request.cursor?.value);
+      if (scanSignal !== undefined) return undefined;
+      scanSignal = signal;
+      scanEntered.resolve();
+      return releaseScan.promise.then(() => {
+        scanReturned.resolve();
+        return { kind: 'page', value: { items: [], storeNow: new Date(), nextCursor: { value: 'late-page' } } };
+      });
+    }
+  });
+  await host.start();
+  polling = true;
+  t.mock.timers.tick(1000);
+  await scanEntered.promise;
+  const shutdown = host.shutdown({ deadlineMs: 100 });
+  try {
+    t.mock.timers.tick(100);
+    assert.deepEqual(await shutdown, {
+      outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
+      reason: framework.ZLinkFrameworkTerminationReason.TeardownFailed
+    });
+    assert.equal(terminals.length, 1);
+    assert.equal(storeCalls.filter(({ op }) => op === 'dispose').length, 0);
+    const storeCallCount = storeCalls.length;
+    assert.equal(scanSignal.aborted, true);
+    const callbackCount = callbacks.length;
+    releaseScan.resolve();
+    await scanReturned.promise;
+    await nextEventLoopTurn();
+    assert.deepEqual(pages, [undefined]);
+    assert.equal(callbacks.length, callbackCount);
+    assert.deepEqual(storeCalls.slice(storeCallCount), [{ op: 'dispose' }]);
+    assert.equal(terminals.length, 1);
+  } finally {
+    releaseScan.resolve();
+    await shutdown;
+  }
+});
 
 for (const emptyFirstPage of [true, false]) {
   test(`Actor discovery consumes continuation after ${emptyFirstPage ? 'empty page' : 'candidate and preserves Store failure'}`, async () => {
@@ -849,11 +910,18 @@ test('direct host stop uses one existing default deadline for a pending provider
   let settled = false;
   observedStop.then(() => { settled = true; });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(settled, false);
-  finishScan();
+  try {
+    assert.equal(settled, true);
+  } finally {
+    finishScan();
+  }
   const error = await observedStop;
-  assert(error instanceof framework.ZLinkOwnerCleanupError);
-  assert.equal(error.cause?.name, 'DeadlineExceededError');
+  assert.equal(error?.name, 'ZLinkOwnerCleanupError');
+  assert.ok(error.cause instanceof StoreHandoffError);
+  assert.deepEqual(host.status.terminationResult, {
+    outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
+    reason: framework.ZLinkFrameworkTerminationReason.TeardownFailed
+  });
   assert.equal(cleanupSignal.aborted, true);
   assert.equal(host.isStarted, false);
   assert.equal(host.status.deadline, undefined);
@@ -1452,6 +1520,78 @@ test('a Fixed RID host stays Preparing while its previous owner release delay is
   }
 });
 
+// Issue #401: the MeshNode §3.3 release wait of a Fixed RID first start is the
+// designed Preparing state, not a runtime task failure; a publication the Store
+// does not confirm after the wait is reported once.
+test('a Fixed RID release wait is not a startup task failure until publication is unconfirmed after it', async t => {
+  let monotonicMs = 0;
+  t.mock.method(performance, 'now', () => monotonicMs);
+  const inner = new framework.ZLinkInMemoryProviderLocationStore();
+  let failMeshNodeWrites = false;
+  const provider = {
+    read: inner.read.bind(inner),
+    scan: inner.scan.bind(inner),
+    write(request, signal) {
+      if (
+        failMeshNodeWrites &&
+        request.mutations.some(mutation => mutation.key.value.startsWith('mesh-node\0'))
+      ) {
+        return Promise.reject(new Error('location store transport unavailable'));
+      }
+      return inner.write(request, signal);
+    }
+  };
+  const runtime = new framework.ZLinkFrameworkRuntimeHost({
+    registration: framework.createFrameworkRegistration({
+      locations: {
+        storeInstance: provider,
+        options: {
+          ownerLeaseRenewIntervalMs: 20_000,
+          ownerLeaseTtlMs: 60_000,
+          ownerLeaseFencingMarginMs: 5,
+          ownerLeaseRenewTimeoutMs: 3_000,
+          pollingIntervalMs: 60_000
+        }
+      },
+      spotNodes: {
+        play: { router: { bind: 'tcp://local-play', routingId: 'fixed-wait-node' } }
+      }
+    })
+  }, {
+    backendAdapterFactory: fakeBackendAdapterFactory([], rid('fixed-wait-node'))
+  });
+  // Startup reports before the host exposes its sink, so observe every sink.
+  const reports = [];
+  const report = ZLinkRuntimeTaskErrorSink.prototype.reportRuntimeTaskException;
+  t.mock.method(
+    ZLinkRuntimeTaskErrorSink.prototype,
+    'reportRuntimeTaskException',
+    function (taskName, error) {
+      if (taskName === 'startup descriptor publication') reports.push(error);
+      return report.call(this, taskName, error);
+    }
+  );
+  try {
+    await runtime.start();
+    assert.equal(runtime.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
+    monotonicMs = 14;
+    assert.equal(await runtime.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
+    assert.equal(runtime.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
+    assert.deepEqual(reports, []);
+
+    failMeshNodeWrites = true;
+    monotonicMs = 15;
+    assert.equal(await runtime.locationOwner.currentRuntime.renewOwnerLeaseOnce(), true);
+    for (let attempt = 0; attempt < 200 && reports.length === 0; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.equal(runtime.status.state, framework.ZLinkFrameworkRuntimeState.Preparing);
+    assert.equal(reports.length, 1);
+  } finally {
+    await runtime.stop();
+  }
+});
+
 test('a Serving Fixed RID host republishes its descriptor after its own lease generation changes', async t => {
   let storeNow = Date.UTC(2026, 6, 3, 0, 0, 0);
   const clock = fixedRidHostClock(t);
@@ -1903,11 +2043,10 @@ for (const storage of ['provider', 'in-memory']) {
       const stopResult = Promise.allSettled([stopping]);
       await firstDisposeEntered.promise;
       shuttingDown = host.shutdown({ deadlineMs: 50 });
-      const deadlineAtMs = host.status.deadline.getTime();
       const shutdownResult = Promise.allSettled([shuttingDown]);
       releaseFirstDispose.resolve();
       await retryDisposeEntered.promise;
-      t.mock.method(Date, 'now', () => deadlineAtMs);
+      scenario.advance(50);
       releaseRetryDispose.resolve();
 
       const [result] = await shutdownResult;

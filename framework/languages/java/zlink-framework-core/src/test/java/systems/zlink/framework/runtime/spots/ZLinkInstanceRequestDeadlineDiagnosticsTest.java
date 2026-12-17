@@ -30,6 +30,8 @@ import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
 import systems.zlink.framework.testutil.PerCallAllocation;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.file.Files;
@@ -341,12 +343,8 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
             }
             if (holdOwner || holdPool) blocker.entered.await();
             if (holdOwner) {
-                long queueDrainDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-                while (ZLinkStateLaneTestAccess.queuedTurnCount(lane) > 0
-                        && System.nanoTime() < queueDrainDeadline) {
-                    Thread.onSpinWait();
-                }
-                assertEquals(0, ZLinkStateLaneTestAccess.queuedTurnCount(lane), mode);
+                // A non-deadline turn can arrive while the owner is occupied.
+                assertTrue(lane.tryPost(() -> CompletableFuture.completedFuture(null)));
             }
 
             // Start the real deadline clock only after the request and its blockers are in place.
@@ -358,14 +356,15 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                     TimeUnit.NANOSECONDS.sleep(delay);
                 }
                 long queueObservationDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-                while (ZLinkStateLaneTestAccess.queuedTurnCount(lane) < 1
+                while (!ZLinkServiceOperationRegistryTestAccess.deadlineVisitPosted(registry)
                         && registry.isPending(id)
                         && !pending.isDone()
                         && System.nanoTime() < queueObservationDeadline) {
                     Thread.onSpinWait();
                 }
+                assertTrue(ZLinkServiceOperationRegistryTestAccess.deadlineVisitPosted(registry));
                 assertTrue(
-                        ZLinkStateLaneTestAccess.queuedTurnCount(lane) >= 1,
+                        ZLinkStateLaneTestAccess.queuedTurnCount(lane) >= 2,
                         "deadline visit did not queue behind the occupied owner lane");
                 assertTrue(blockerTurnStartedNanos.get() >= 0, mode);
                 assertEquals(
@@ -454,8 +453,8 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                         rid, 1, "room-1", MESH, "room", "version", 1);
         var header =
                 new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                        0, route, true, 1, rid, "source", true, 1, 1, 1L);
-        byte[] metadata = new byte[0];
+                        route, true, 1, rid, "source", true, 1, 1, 1L);
+        MetadataFrame metadata = MetadataFrame.getDefaultInstance();
         var timeout = Duration.ofSeconds(20);
         int calls = 1_000;
         try (var registry =
@@ -527,7 +526,7 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                                                                         Optional.of("source"),
                                                                         Optional.of(1L),
                                                                         metadata,
-                                                                        new byte[0],
+                                                                        null,
                                                                         List.of(),
                                                                         reply,
                                                                         null,

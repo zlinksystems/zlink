@@ -740,20 +740,20 @@ latency는 패턴 유형에 따라 측정 방식을 분리한다.
   기다리지 않고(0ms) 바로 다시 확인한다. 바쁜 대기는 다음 송신 직전 1ms 안쪽에서만 생기고, 송신 간격이 그보다
   길면 poller에서 기다린다. 측정 도구가 1ms를 넘게 자서 지연을 만들지 않게 하려는 것이다.
   이 규칙은 C `schedule_t::wait_ms`가 소유한다. STREAM 클라이언트는 poll이 아니라 asio 타이머로 그 시각에 깨어난다.
-- PUBSUB 외 패턴은 송신 시각이 `[epoch + 0.5 s, epoch + 0.5 s + latency duration)`인 메시지를 표본으로 쓴다.
+- 모든 패턴(PUBSUB 포함)은 송신 시각이 `[epoch + 0.5 s, epoch + 0.5 s + latency duration)`인 메시지 중 실제로 받은 것을 표본으로 쓴다.
+  수신 쪽이 목표 송신률을 따라잡았는지는 판정하지 않는다(2026-12-17 사용자 결정, 모든 패턴 같은 기준).
 - PUBSUB의 subscriber는 active 종료 후 남은 메시지를 모두 수신한다. publisher의 종료를
   확인한 뒤 모든 subscriber의 종료 marker를 받거나, marker가 유실될 수 있으므로 수신이
   멎어 큐가 비었다고 판정하면 즉시 drain을 끝낸다. 멈춤 방지 상한은 active 종료 후 60초다.
   상한까지 drain을 완료하지 못하면 해당 case 전체를 `fail`로 처리하고 throughput과 latency
   모두 결과를 기록하지 않는다. drain 중 수신은 active 처리량에 포함하지 않는다.
 - PUBSUB의 publisher는 drain 완료 신호를 받은 뒤 paced 송신을 시작한다. subscriber는
-  catch-up 판정 뒤 latency 표본을 모은다. 규칙은
+  위 표본 구간의 메시지를 받은 대로 모은다. 규칙은
   [PERF_POLICY.md "PUBSUB multi latency"](PERF_POLICY.md#pubsub-multi-latency)를 따른다.
 - PUBSUB의 paced 단계 drain도 같은 60초 상한을 가진다. 상한에 도달하면 case는 실패하지 않고 throughput을 유지하며
   latency만 `invalid:paced_drain_timeout`으로 기록한다. PUBSUB에서 case 전체 `fail`은 active 단계 상한뿐이다.
   이 예외는 PUBSUB에만 적용한다. 그 밖의 패턴(SENDSEND·REQREP 등)은 C 기준 러너처럼 paced drain 상한에 도달하면
   그 칸 전체가 실패다.
-- 현재 C++ PUBSUB subscriber는 latency `PHASE_DONE` 대기 없이, catch-up 여부에 따라 계산한 종료 시각에 도달하면 종료 marker 또는 수신 유휴 시간으로 paced drain 완료를 판정한다. [C++ 수신 루프](../../bindings/cpp/perf/multi/src/perf_pubsub_client.cpp#L345)
 - 러너가 exit code 0으로 종료해도 `RESULT` 줄이 없으면 baseline campaign이 해당 case를 `failed`로 분류할 수 있다.
 - latency duration은 `PERF_MULTI_LATENCY_DURATION_SECONDS`이며 기본값은 throughput 측정 시간과 같다.
 
@@ -995,12 +995,11 @@ server/client 분리 패턴은 **별도 소스 파일 / 별도 바이너리**로
 
 | 패턴군 | 크기 |
 |--------|------|
-| MULTI_DEALER / MULTI_ROUTER / PUBSUB | `[64, 256, 1024, 4096, 16384, 65536]` |
-| STREAM | `[64, 256, 1024, 65536]` |
+| MULTI_DEALER / MULTI_ROUTER / PUBSUB / STREAM | `[64, 256, 1024, 4096, 16384, 65536]` |
 
 크기 변경 이유는 [Single 정책 §6.2](PERF_SINGLE_TEST_POLICY.md)에서 설명한다.
 
-- STREAM 계열은 대량 동시 연결 환경에서 테스트하므로 65536B까지만 측정한다. 기본 목록이 별도이므로 4096B와 16384B는 측정하지 않는다.
+- STREAM 계열도 다른 패턴과 같은 크기 목록을 쓴다(2026-12-17 결정: 패턴끼리·언어끼리 같은 칸을 나란히 비교한다). 대량 동시 연결 환경이므로 65536B까지만 측정한다.
 
 ### 8.3 transport
 
@@ -1050,7 +1049,7 @@ run_benchmarks_multi.sh / .ps1                         # 공식 multi entrypoint
 | `--io-threads N` | 서버/클라이언트 io threads 동시 설정 (레거시 별칭) | — |
 | `--server-io-threads N` | 서버 io threads (Linux sh만 지원) | 4 |
 | `--client-io-threads N` | 클라이언트 io threads (Linux sh만 지원) | 4 |
-| `--msg-sizes LIST` | 메시지 크기 목록 (쉼표 구분). STREAM 계열은 § 8.2 참조 | `64,256,1024,4096,16384,65536` (STREAM: `64,256,1024,65536`) |
+| `--msg-sizes LIST` | 메시지 크기 목록 (쉼표 구분). STREAM 계열은 § 8.2 참조 | `64,256,1024,4096,16384,65536` (STREAM 같음) |
 | `--transports LIST` | transport 목록 (쉼표 구분) | `tcp,tls,ws,wss` |
 | `--output PATH` | 결과를 파일에 동시 출력 (tee) | stdout만 |
 | `--results-dir PATH` | 결과 저장 루트 디렉터리 override | `perf/results` |
@@ -1325,7 +1324,7 @@ STREAM echo 서버가 원인을 아는 실패는 종료 코드 토큰(`process_e
 | 변수 | 설명 | 기본값 |
 |------|------|--------|
 | `PERF_MULTI_DURATION_SECONDS` | 측정 시간(초) | 5 |
-| `PERF_MULTI_LATENCY_DURATION_SECONDS` | paced latency 표본 구간(초). PUBSUB는 catch-up 허용 시간도 같은 값이다 | `PERF_MULTI_DURATION_SECONDS` |
+| `PERF_MULTI_LATENCY_DURATION_SECONDS` | paced latency 표본 구간(초) | `PERF_MULTI_DURATION_SECONDS` |
 | `PERF_MULTI_SETTLE_MS` | 삭제됨. C multi perf는 이 값을 읽지 않으며 benchmark phase를 만들지 않는다 | — |
 | `PERF_MULTI_TRANSPORT_TRANSITION_MS` | transport 전환 cooldown(ms) | 3000 |
 | `PERF_MULTI_PATTERN_TRANSITION_MS` | pattern 전환 cooldown(ms) | 3000 |
@@ -1339,7 +1338,7 @@ STREAM echo 서버가 원인을 아는 실패는 종료 코드 토큰(`process_e
 | `PERF_MULTI_CLIENTS` | socket 패턴의 client socket 수 | 100 |
 | `PERF_MULTI_DEFAULT_CLIENTS` | `PERF_MULTI_CLIENTS` 미설정 시 socket 계열 기본 client 수 | 100 |
 | `PERF_MULTI_DEFAULT_STREAM_CLIENTS` | `PERF_MULTI_CLIENTS` 미설정 시 STREAM 계열 기본 client 수 | 100 |
-| `PERF_MULTI_STREAM_MSG_SIZES` | STREAM 계열 전용 size 목록. 미설정 시 `PERF_MSG_SIZES`가 설정되어 있으면 그 값을 사용하고, 둘 다 미설정이면 기본값 사용 | `64,256,1024,65536` |
+| `PERF_MULTI_STREAM_MSG_SIZES` | STREAM 계열 전용 size 목록. 미설정 시 `PERF_MSG_SIZES`가 설정되어 있으면 그 값을 사용하고, 둘 다 미설정이면 기본값 사용 | `64,256,1024,4096,16384,65536` |
 | `PERF_MULTI_HWM` | debug 전용 공통 HWM override. allow flag가 켜진 경우에만 사용 | 비활성 |
 | `PERF_MULTI_SNDHWM` | debug 전용 송신 HWM override | 비활성 |
 | `PERF_MULTI_RCVHWM` | debug 전용 수신 HWM override | 비활성 |

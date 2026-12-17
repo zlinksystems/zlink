@@ -191,6 +191,7 @@ for (const path of ['coordinator', 'shell', 'wide']) {
       const lifecycle = [];
       const cleanupEntered = draining ? deferred() : undefined;
       const releaseCleanup = draining ? deferred() : undefined;
+      let monotonicNow = 0;
       const host = draining
         ? new ZLinkFrameworkRuntimeHost({
             lifecycleSink: lifecycle,
@@ -205,9 +206,8 @@ for (const path of ['coordinator', 'shell', 'wide']) {
       await host?.start();
       if (host !== undefined) {
         const wallStart = Date.now();
-        const monotonicStart = performance.now();
         t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: wallStart });
-        t.mock.method(performance, 'now', () => monotonicStart + (Date.now() - wallStart));
+        t.mock.method(performance, 'now', () => monotonicNow);
         const state = host.executionState;
         const dispose = state.dispose.bind(state);
         t.mock.method(state, 'dispose', async () => {
@@ -488,6 +488,7 @@ for (const path of ['coordinator', 'shell', 'wide']) {
             assert.equal(sourceResumed, true, 'source must resume before cleanup');
             assert.equal(lifecycle.at(-1), 'framework:stop');
             if (expires) {
+              monotonicNow += stopDeadlineMs;
               t.mock.timers.tick(stopDeadlineMs);
               assert.equal(deadline.aborted, true, 'deadline must fire while disposal is held');
             }

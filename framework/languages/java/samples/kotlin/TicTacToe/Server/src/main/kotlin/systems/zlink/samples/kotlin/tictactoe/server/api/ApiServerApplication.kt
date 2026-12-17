@@ -42,7 +42,7 @@ class ApiServerApplication {
         ApiServer.configure(settings).configure(options)
     }
 
-    @Bean(destroyMethod = "close")
+    @Bean
     fun locationStore(settings: SampleSettings): ZLinkRedisLocationStore =
         SampleLocationStore.create(settings)
 

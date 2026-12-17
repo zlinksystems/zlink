@@ -5,6 +5,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
 import java.time.Instant;
 import java.util.ArrayDeque;
@@ -30,14 +31,9 @@ final class ZLinkActorJoinPrewarmRegistry {
     }
 
     record ParkedMessage(
-            byte[] record, Consumer<List<Message>> reply, Consumer<Throwable> failure) {
+            WireRecord record, Consumer<List<Message>> reply, Consumer<Throwable> failure) {
         ParkedMessage {
-            record = Objects.requireNonNull(record, "record").clone();
-        }
-
-        @Override
-        public byte[] record() {
-            return record.clone();
+            Objects.requireNonNull(record, "record");
         }
     }
 
@@ -238,7 +234,7 @@ final class ZLinkActorJoinPrewarmRegistry {
         Instant deadline = preparationDeadline.get();
         // Ordinary Actor relocation shares PREPARE (relocation flow §4.3)
         // and has no command-28 preparation. After assembly, claimRecovery
-        // requires an approval for any Join identified by ZLJR.
+        // requires an approval for any Join identified by Join saved work.
         if (current == null && deadline == null) return false;
         if (current == null || deadline == null || !arrivedAt.isBefore(deadline)) {
             throw new ZLinkFrameworkException(

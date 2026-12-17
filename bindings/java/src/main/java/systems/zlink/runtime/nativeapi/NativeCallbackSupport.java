@@ -3,6 +3,7 @@
 package systems.zlink.runtime.nativeapi;
 
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 public final class NativeCallbackSupport implements AutoCloseable {
@@ -23,13 +24,13 @@ public final class NativeCallbackSupport implements AutoCloseable {
         if (current != null) {
             return new ExecutorLease(current, false);
         }
-        current = RuntimeResources.daemonSingleThreadExecutor(executorName);
+        current = daemonSingleThreadExecutor(executorName);
         executor = current;
         return new ExecutorLease(current, true);
     }
 
     public ExecutorService replaceExecutor() {
-        ExecutorService next = RuntimeResources.daemonSingleThreadExecutor(
+        ExecutorService next = daemonSingleThreadExecutor(
             executorName);
         executor = next;
         return next;
@@ -40,7 +41,7 @@ public final class NativeCallbackSupport implements AutoCloseable {
         if (executor == failed) {
             executor = previous;
         }
-        RuntimeResources.shutdownExecutor(failed);
+        shutdownExecutor(failed);
     }
 
     public void clearExecutorIfCreated(ExecutorLease lease) {
@@ -50,7 +51,7 @@ public final class NativeCallbackSupport implements AutoCloseable {
         if (executor == lease.executor()) {
             executor = null;
         }
-        RuntimeResources.shutdownExecutor(lease.executor());
+        shutdownExecutor(lease.executor());
     }
 
     public void ensureNoFailure() {
@@ -73,15 +74,44 @@ public final class NativeCallbackSupport implements AutoCloseable {
     @Override
     public void close() {
         failure = null;
-        RuntimeResources.shutdownExecutor(executor);
+        shutdownExecutor(executor);
         executor = null;
     }
 
     public void close(long timeout, TimeUnit unit) {
         failure = null;
-        RuntimeResources.shutdownExecutor(executor, timeout, unit);
+        shutdownExecutor(executor, timeout, unit);
         executor = null;
     }
 
     public record ExecutorLease(ExecutorService executor, boolean created) {}
+
+    private static ExecutorService daemonSingleThreadExecutor(
+        String threadName) {
+        return Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, threadName);
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    private static void shutdownExecutor(ExecutorService executor) {
+        if (executor != null) {
+            executor.shutdown();
+        }
+    }
+
+    private static void shutdownExecutor(ExecutorService executor,
+                                        long timeout,
+                                        TimeUnit unit) {
+        if (executor == null) {
+            return;
+        }
+        executor.shutdown();
+        try {
+            executor.awaitTermination(timeout, unit);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+    }
 }

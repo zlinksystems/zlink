@@ -369,13 +369,14 @@ internal sealed class ZLinkUserSpotActivation
 
     protected override ValueTask InvokeClosingAsync(
         ZLinkSpotCloseReason reason,
-        DateTimeOffset deadline
+        DateTimeOffset deadline,
+        CancellationToken deadlineSignal
     ) =>
         ZLinkSpotClosingInvocation.InvokeAsync(
             UserSpot.OnClosingAsync,
             reason,
             deadline,
-            RuntimeTimeProvider
+            deadlineSignal
         );
 
     public IZLinkSpotHandlerRegistry Handlers { get; }
@@ -467,13 +468,14 @@ internal sealed class ZLinkInstanceSpotActivation : ZLinkSpotActivation, IZLinkI
 
     protected override ValueTask InvokeClosingAsync(
         ZLinkSpotCloseReason reason,
-        DateTimeOffset deadline
+        DateTimeOffset deadline,
+        CancellationToken deadlineSignal
     ) =>
         ZLinkSpotClosingInvocation.InvokeAsync(
             InstanceSpot.OnClosingAsync,
             reason,
             deadline,
-            RuntimeTimeProvider
+            deadlineSignal
         );
 
     internal ValueTask InitializeAsync(CancellationToken cancellationToken) =>

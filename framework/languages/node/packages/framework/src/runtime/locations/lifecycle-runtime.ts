@@ -74,7 +74,8 @@ export interface IZLinkLocationLifecycleRuntime {
     owner: object,
     steadyReady: () => boolean,
     discard: (error: unknown) => void | Promise<void>,
-    captureRecovery?: (reference: WeakRef<object>) => ZLinkExecutionRecovery | undefined
+    captureRecovery?: (reference: WeakRef<object>) => ZLinkExecutionRecovery | undefined,
+    key?: import('./internal-location-contracts').ZLinkAuthorityKey
   ): void;
   forgetExecution?(owner: object): void;
   discardExecution?(owner: object): void;

@@ -23,10 +23,10 @@ import systems.zlink.framework.spots.ActorSpotHandleResolver;
 import systems.zlink.framework.spots.SpotHandleResolver;
 import systems.zlink.framework.spots.ZLinkStoreSpotHandleResolver;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -66,7 +66,9 @@ final class ZLinkFrameworkLocationSubsystem {
             ZLinkFrameworkRegistration registration,
             ZLinkHandlerActivator.MutableServices runtimeHandlers,
             ZLinkRuntimeEventDispatcher runtimeEvents,
-            Supplier<Instant> cleanupDeadline,
+            Supplier<Long> cleanupDeadline,
+            BooleanSupplier shutdownExpired,
+            BooleanSupplier discoverySealed,
             ZLinkTelemetryOwner.Host telemetryHost,
             ZLinkFrameworkRuntimeConstruction construction) {
         ZLinkRegisteredLocationStores locationStores =
@@ -91,7 +93,7 @@ final class ZLinkFrameworkLocationSubsystem {
         locationRuntime.setStoreOutageRetention(
                 registration.locations().options().storeOutageRetention());
         CompletionStage<Void> startup =
-                locationRuntime.start(
+                locationRuntime.startWithStopDeadline(
                         RoutingId.from(locationRuntime.ownerId()), cleanupDeadline, telemetryHost);
 
         ZLinkLiveLocationRows liveLocationRows =
@@ -127,7 +129,9 @@ final class ZLinkFrameworkLocationSubsystem {
                         registration.locations().options(),
                         clientServerConfiguration,
                         fanoutConfiguration,
-                        runtimeEvents);
+                        runtimeEvents,
+                        shutdownExpired,
+                        discoverySealed);
         ZLinkStoreLocationResolvers.AddressResolvers locationAddressResolvers =
                 new ZLinkStoreLocationResolvers.AddressResolvers(
                         spotMeshNames(registration), storeLocationResolvers);

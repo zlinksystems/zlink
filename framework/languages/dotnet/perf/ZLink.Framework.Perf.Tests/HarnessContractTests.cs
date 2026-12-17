@@ -158,6 +158,48 @@ public sealed class HarnessContractTests
     }
 
     [Fact]
+    public async Task ComparisonSendUsesEachStreamWhileAdmissionsArePending()
+    {
+        using var measurement = new Measurement(
+            Config(.5) with
+            {
+                scenario = "stream-clientserver-comparison",
+                mode = "send",
+            },
+            true
+        );
+        var admissions = new[] { new TaskCompletionSource(), new TaskCompletionSource() };
+        var issued = new[] { new TaskCompletionSource(), new TaskCompletionSource() };
+
+        (ValueTask, Task) Issue(int stream)
+        {
+            issued[stream].TrySetResult();
+            return (new ValueTask(admissions[stream].Task), admissions[stream].Task);
+        }
+
+        Assert.True(
+            measurement
+                .Start(
+                    Trigger(measurement, "warmup", "0"),
+                    () => ServerDrivenStreams.RunRequestsAsync(measurement, 2, Issue)
+                )
+                .accepted
+        );
+        try
+        {
+            await Task.WhenAll(issued.Select(signal => signal.Task))
+                .WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally
+        {
+            foreach (var admission in admissions)
+                admission.TrySetResult();
+        }
+
+        await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
     public async Task RequestSlotWaitsForValidatedEcho()
     {
         using var measurement = new Measurement(

@@ -23,19 +23,14 @@ internal static partial class PerfRunner
     }
 
     internal static void PrintResult(string pattern, string transport, int size,
-        double throughput, double latencyNs)
-    {
-        PrintResult(pattern, transport, size, throughput, latencyNs, latencyNs,
-            latencyNs);
-    }
-
-    internal static void PrintResult(string pattern, string transport, int size,
         double throughput, double latencyNs, double latencyP95Ns,
-        double latencyP99Ns)
+        double latencyP99Ns, long latencyCount, string? invalidReason = null)
     {
+        if (latencyCount == 0)
+            invalidReason ??= "no_latency_samples";
         PerfShared.PrintResult(pattern, transport, size, throughput, latencyNs,
             latencyP95Ns, latencyP99Ns, BandwidthMultiplier(pattern),
-            fixedFormat: true);
+            fixedFormat: true, invalidLatency: invalidReason);
     }
 
     private static double BandwidthMultiplier(string pattern)

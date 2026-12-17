@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
@@ -7,14 +8,21 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class EntrySpotActorDispatchTests
 {
-    public sealed class SpotCreationShutdownTests
+    public sealed class SpotCreationShutdownTests(Xunit.Abstractions.ITestOutputHelper output)
+        : IAsyncLifetime
     {
+        private readonly EntrySpotActorDispatchTests _fixture = new(output);
+
+        public Task InitializeAsync() => _fixture.InitializeAsync();
+
+        public Task DisposeAsync() => _fixture.DisposeAsync();
+
         private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(10);
 
         [Fact]
         public async Task StopAsync_ClosesUserSpotWithTheHostDeadline()
         {
-            var (runtime, _) = await CreateStartedRuntimeAsync(
+            var (runtime, _) = await _fixture.CreateStartedRuntimeAsync(
                 new CapturingSpotNode(),
                 userSpotType: typeof(ShutdownDeadlineSpot),
                 includeActorFactory: false,
@@ -37,7 +45,11 @@ public sealed partial class EntrySpotActorDispatchTests
                 deadline = DateTimeOffset.UtcNow + TestTimeout;
                 stopError = await Record.ExceptionAsync(() =>
                     runtime
-                        .StopAsync(deadline, CancellationToken.None)
+                        .StopAsync(
+                            deadline,
+                            Stopwatch.GetElapsedTime(0) + TestTimeout,
+                            CancellationToken.None
+                        )
                         .AsTask()
                         .WaitAsync(TestTimeout)
                 );
@@ -98,7 +110,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 },
             };
             var node = new CapturingSpotNode { CreatedSpotFactory = () => native };
-            var (runtime, _) = await CreateStartedRuntimeAsync(
+            var (runtime, _) = await _fixture.CreateStartedRuntimeAsync(
                 node,
                 userSpotType: typeof(GatedPreparationSpot),
                 blockingCreateProbe: preparation,
@@ -181,7 +193,7 @@ public sealed partial class EntrySpotActorDispatchTests
         [Fact]
         public async Task StopAsync_PreservesSuccessfulAsynchronousClosing()
         {
-            var (runtime, _) = await CreateStartedRuntimeAsync(
+            var (runtime, _) = await _fixture.CreateStartedRuntimeAsync(
                 new CapturingSpotNode(),
                 entrySpotType: typeof(AsyncClosingEntrySpot),
                 includeActorFactory: false,
@@ -191,7 +203,11 @@ public sealed partial class EntrySpotActorDispatchTests
                 runtime.GetSpotNodeRuntime("entry").EntrySpotActivation!.EntrySpot
             );
             var stop = runtime
-                .StopAsync(DateTimeOffset.UtcNow + TestTimeout, CancellationToken.None)
+                .StopAsync(
+                    DateTimeOffset.UtcNow + TestTimeout,
+                    Stopwatch.GetElapsedTime(0) + TestTimeout,
+                    CancellationToken.None
+                )
                 .AsTask();
             try
             {

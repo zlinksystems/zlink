@@ -31,12 +31,12 @@ class WritableTokenDeliveryContractTest {
             var second = router.send(rid).message(Message.from("second")).submit().admitted().toCompletableFuture();
             core.writable(core.submissions.get(1), 0, 0);
             core.attempts.add(new CompletionNativeFixture.Attempt(SubmitResult.OK, 0, 0));
-            assertEquals(1, owner.drain());
+            assertEquals(1, CompletionNativeFixture.drain(owner));
             second.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             assertFalse(first.isDone(), "another token's waiter must remain pending");
             core.writable(core.submissions.get(0), 0, 0);
             core.attempts.add(new CompletionNativeFixture.Attempt(SubmitResult.OK, 0, 0));
-            assertEquals(1, owner.drain());
+            assertEquals(1, CompletionNativeFixture.drain(owner));
             first.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             core.verify(2);
         }

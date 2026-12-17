@@ -4,7 +4,14 @@ const {
   RawServiceMeshRuntime
 } = require('../../packages/framework/dist/runtime/foundation/raw-service-mesh-runtime');
 const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const {
+  encodeRouteMeshAdmission,
+  routeMeshDescriptor,
+  serviceRecordCommand
+} = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const { decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+
 const {
   ApplicationJobQueue,
   resolveApplicationJobQueueConfiguration
@@ -23,7 +30,7 @@ function descriptor(nodeRoutingId) {
     state: 'serving',
     securityIdentity: 'default',
     applicationVersion: 1n,
-    protocolCapabilities: [wire.M6A_SERVICE_WIRE_REQUIRED_CAPABILITY],
+    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY],
     objectRole: 'server',
     placementWeight: 100,
     activeCapacityLimit: 100,
@@ -38,15 +45,16 @@ function fixture(deferred, options = {}) {
   const admissionRecords = [];
   const received = [];
   function recordSend(parts) {
-    const command = wire.decodeHeader(parts[0]).command;
+    const parsed = decodeServiceWireRecord(parts).value;
+    const command = serviceRecordCommand(parsed);
     sent.push(command);
     if ([
-      wire.M6aServiceWireCommand.hello,
-      wire.M6aServiceWireCommand.admit,
-      wire.M6aServiceWireCommand.update
+      ServiceWireCommand.hello,
+      ServiceWireCommand.admit,
+      ServiceWireCommand.update
     ].includes(command)) {
       admissionRecords.push({
-        command, descriptor: wire.decodeRouteMeshAdmission(parts[0], command, 'local')
+        command, descriptor: routeMeshDescriptor(parsed, 'local')
       });
     }
     return command;
@@ -73,7 +81,7 @@ function fixture(deferred, options = {}) {
           },
           submitSend(target, parts) {
             const command = recordSend(parts);
-            if (deferred && command === wire.M6aServiceWireCommand.hello) {
+            if (deferred && command === ServiceWireCommand.hello) {
               return {
                 result: SubmitResult.Backpressured,
                 admitted: new Promise((resolve) => {
@@ -94,7 +102,7 @@ function fixture(deferred, options = {}) {
   return {
     runtime,
     admissionRecords,
-    hellos: () => sent.filter((command) => command === wire.M6aServiceWireCommand.hello).length,
+    hellos: () => sent.filter((command) => command === ServiceWireCommand.hello).length,
     async completeHello() {
       complete?.();
       await new Promise(setImmediate);
@@ -102,7 +110,7 @@ function fixture(deferred, options = {}) {
     receive(command) {
       received.push({
         sourceRid: 'peer', sourceRoute: Buffer.from('peer'), routeGeneration: 11n,
-        parts: [wire.encodeRouteMeshAdmission(command, descriptor('peer'))], close() {}
+        parts: [encodeRouteMeshAdmission(command, descriptor('peer'))], close() {}
       });
       return runtime.pumpOne();
     },
@@ -123,7 +131,7 @@ for (const deferred of [false, true]) {
       try {
         await f.runtime.observeSelectedRoutes();
         await f.completeHello();
-        if (crossedHello) await f.receive(wire.M6aServiceWireCommand.hello);
+        if (crossedHello) await f.receive(ServiceWireCommand.hello);
         f.runtime.tickLiveness(now);
         assert.equal(f.hellos(), 1, 'the initial HELLO already covers this management period');
         for (let period = 1; period <= 5; period++) {
@@ -141,7 +149,7 @@ for (const deferred of [false, true]) {
           assert.equal(f.hellos(), period + 1, 'exactly one HELLO per liveness period');
           assert.equal(f.runtime.nextMaintenanceDeadlineMs(now), due + PROBE_INTERVAL_MS);
         }
-        await f.receive(wire.M6aServiceWireCommand.admit);
+        await f.receive(ServiceWireCommand.admit);
         now += PROBE_INTERVAL_MS;
         f.runtime.tickLiveness(now);
         assert.equal(f.hellos(), 6, 'ADMIT ends HELLO retransmission');
@@ -201,7 +209,7 @@ for (const resume of ['observation', 'management']) {
         f.runtime.tickLiveness(now);
         assert.equal(f.hellos(), period + 1, 'submitted HELLO follows the existing retry cadence');
       }
-      await f.receive(wire.M6aServiceWireCommand.admit);
+      await f.receive(ServiceWireCommand.admit);
       now += PROBE_INTERVAL_MS;
       f.runtime.tickLiveness(now);
       assert.equal(f.hellos(), 3, 'remote ADMIT ends retransmission after the first HELLO resumes');
@@ -220,7 +228,7 @@ test('route observation submits one initial HELLO per selected generation before
     assert.equal(f.hellos(), 1);
     await f.runtime.observeSelectedRoutes();
     assert.equal(f.hellos(), 1);
-    await f.receive(wire.M6aServiceWireCommand.admit);
+    await f.receive(ServiceWireCommand.admit);
     routes[0] = { routingId: 'peer', routeGeneration: 12n };
     await f.runtime.observeSelectedRoutes();
     assert.equal(f.hellos(), 2, 'replacement begins a new handshake immediately');
@@ -237,17 +245,17 @@ test('route admission keeps the first descriptor across publication until remote
   try {
     await f.runtime.observeSelectedRoutes();
     const initial = f.admissionRecords[0].descriptor;
-    await f.receive(wire.M6aServiceWireCommand.hello);
+    await f.receive(ServiceWireCommand.hello);
     await f.runtime.updateLocalDescriptor({ placementWeight: 101 });
     f.runtime.announcePeer('peer');
-    await f.receive(wire.M6aServiceWireCommand.hello);
-    const admission = f.admissionRecords.filter(({ command }) => command !== wire.M6aServiceWireCommand.update);
-    assert.ok(admission.some(({ command }) => command === wire.M6aServiceWireCommand.hello));
-    assert.ok(admission.some(({ command }) => command === wire.M6aServiceWireCommand.admit));
+    await f.receive(ServiceWireCommand.hello);
+    const admission = f.admissionRecords.filter(({ command }) => command !== ServiceWireCommand.update);
+    assert.ok(admission.some(({ command }) => command === ServiceWireCommand.hello));
+    assert.ok(admission.some(({ command }) => command === ServiceWireCommand.admit));
     assert.equal(admission.length, 4);
     for (const record of admission) assert.deepEqual(record.descriptor, initial);
-    await f.receive(wire.M6aServiceWireCommand.admit);
-    assert.equal(f.admissionRecords.at(-1).command, wire.M6aServiceWireCommand.update);
+    await f.receive(ServiceWireCommand.admit);
+    assert.equal(f.admissionRecords.at(-1).command, ServiceWireCommand.update);
     assert.equal(f.admissionRecords.at(-1).descriptor.descriptorRevision, initial.descriptorRevision + 1n);
   } finally {
     f.runtime.close();

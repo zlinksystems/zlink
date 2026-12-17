@@ -77,7 +77,7 @@ Framework operation이 실패하면 `ZLinkFrameworkException.kind()`로 원인 �
 | `SHUTTING_DOWN` | runtime이 신규 admission을 받지 않는 상태다. 다른 serving instance를 사용해야 한다 |
 | `PROTOCOL_ERROR` | peer와 protocol 또는 reply 계약이 일치하는지 확인한다 |
 | `INVALID_OPERATION` | 현재 object·session·runtime 상태에서는 요청한 operation이 허용되지 않는다 |
-| `DATA_LOST` | 공개된 relocation payload를 찾을 수 없거나 검증에 실패했다. 이전 owner로 임의 rollback하지 않는다 |
+| `DATA_LOST` | Framework가 저장한 기록(공개된 relocation payload, Location Store authority record)을 찾을 수 없거나 읽을 수 없거나 검증에 실패했다. 이전 owner로 임의 rollback하지 않는다 |
 | `INTERNAL_FAILURE` | 위 분류로 표현할 수 없는 Framework 실패다. Log와 trace의 correlation 정보로 원인을 확인한다 |
 
 **완료 결과.** `ZLinkFrameworkException`은 Framework만 생성하며, `value()`는 언어와 무관한 공통

@@ -283,14 +283,20 @@ Input bytes must not change until the async operation finishes. If the
 provider needs to keep them afterward, it copies them. A success result's
 bytes must stay stable while the consumer uses them.
 
+For a call whose result the framework has stopped observing (the handoff of
+[Host Relocation §14](05-host-relocation-flow.en.md#14-the-race-between-shutdown-and-relocate)),
+the provider still keeps the input and call resources until the async operation finishes.
+That completion starts no runtime callback and no follow-up Store call.
+
 ## 7. Registration and Provider Instance Lifetime
 
 The provider instance's registration conditions and the framework root's
 ownership follow
 [Location Runtime §2](01-location-runtime.en.md#2-roles-and-responsibilities--provider-vs-framework).
 In a configuration where the framework owns instance lifetime, it's disposed
-exactly once after every runtime and background operation using the Store
-finishes. Preventing duplicate disposal when several Stores share a physical
+exactly once after every runtime and background operation using the Store, and
+every provider call that Shutdown handed to a lifetime keeper, finishes. If a handed-over
+call remains, the last lifetime keeper takes over that disposal. Preventing duplicate disposal when several Stores share a physical
 connection is the provider implementation's responsibility.
 
 This registration condition is an SPI contract independent of provider kind.
@@ -542,9 +548,8 @@ record golden fixture. Each item maps to one test.
   (`framework/runtime/wire/golden/store-record-v1.json`) key-derivation
   vectors (preimage → SHA-256 → full key string) as-is; the five records
   with a canonical JSON value also consume its value byte vectors (including
-  tombstone and expired variants). The service-wire schema owns the creation
-  terminal's value byte format; a creation request record's value is the request bytes as-is
-  ([Location runtime §7](01-location-runtime.en.md)).
+  tombstone and expired variants). The service wire `.proto` and the [durable envelope](../02-channel-transport/07-service-wire-schema.en.md#10-durable-envelope)
+  (`creation-operation-terminal-v2`) own the creation terminal's value byte format. A creation request record's value is the request bytes as-is ([Location runtime §7](01-location-runtime.en.md)).
 - An unrecognized format tag or `recordVersion` fails explicitly, and
   there's no backward-compatible path that reads the old key/value format
   and converts it to the new opaque record.

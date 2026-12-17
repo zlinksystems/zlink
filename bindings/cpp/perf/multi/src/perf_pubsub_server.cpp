@@ -12,8 +12,6 @@
 #include <cerrno>
 #include <csignal>
 #include <cstring>
-#include <atomic>
-#include <thread>
 #include <vector>
 
 namespace
@@ -38,10 +36,25 @@ bool wait_for_start_signal (size_t msg_size)
     return perf::multi::wait_for_start_from_stdin (msg_size);
 }
 
-// Publish the wire-level stop token on the active topic with a blocking
-// publish so subscribers are woken from their -1 poller wait and learn the
-// active phase has ended. Matches C reference publish_stop_token() in
-// bindings/c/perf/multi/src/perf_multi_pubsub_server.cpp:113-144.
+bool publish_record (::perf::socket_t &publisher, const std::vector<uint8_t> &buffer)
+{
+    while (!g_stop_requested) {
+        auto part = zlink::message_t::from (buffer);
+        int rc;
+        if (perf::multi::measurement_part_count () == 2) {
+            auto tail = perf::multi::measurement_empty_part ();
+            rc = publisher.publish (k_topic, part, tail);
+        } else {
+            rc = publisher.publish (k_topic, part);
+        }
+        if (rc == 0)
+            return true;
+        if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
+            return false;
+    }
+    return false;
+}
+
 bool publish_stop_token (::perf::socket_t &publisher)
 {
     const size_t token_size = std::strlen (perf::multi::k_stop_token);
@@ -70,58 +83,45 @@ bool run_phase (::perf::socket_t &publisher,
                 uint32_t run_id,
                 uint64_t &seq,
                 perf_metric::phase_t phase,
-                std::chrono::steady_clock::duration duration,
-                bool send_active,
+                int duration_seconds,
                 uint64_t *active_sends = NULL,
-                perf_multi_measurement::schedule_t *schedule = NULL,
-                const std::atomic<uint64_t> *caught_up_ns = NULL)
+                perf_multi_measurement::schedule_t *schedule = NULL)
 {
-    if (duration <= std::chrono::steady_clock::duration::zero ())
-        return true;
-
-    if (!send_active)
+    if (duration_seconds <= 0)
         return true;
 
     try {
         const size_t send_size = std::max<size_t> (static_cast<size_t> (1), msg_size);
-        const auto duration_ns = static_cast<uint64_t> (
-          std::chrono::duration_cast<std::chrono::nanoseconds> (duration).count ());
-        const uint64_t deadline_ns = static_cast<uint64_t> (perf_metric::now_ns ()) + duration_ns;
+        std::vector<uint8_t> buffer (send_size, 's');
+        const uint64_t duration_ns = static_cast<uint64_t> (duration_seconds) * 1000000000ULL;
+        const uint64_t deadline_ns =
+          schedule ? schedule->epoch_ns + perf_multi_measurement::settle_ns + duration_ns
+                   : perf_metric::now_ns () + duration_ns;
         for (;;) {
             const uint64_t now_ns = static_cast<uint64_t> (perf_metric::now_ns ());
-            const uint64_t caught_up =
-              caught_up_ns ? caught_up_ns->load (std::memory_order_acquire) : 0;
-            const uint64_t end_ns =
-              caught_up != 0 ? std::min (deadline_ns, caught_up + duration_ns / 2) : deadline_ns;
-            if (now_ns >= end_ns)
+            if (now_ns >= deadline_ns)
                 break;
             if (schedule && !schedule->due (now_ns)) {
-                std::this_thread::sleep_for (schedule->wait_until_due_ms (now_ns, end_ns));
+                const auto wait = schedule->wait_until_due_ms (now_ns, deadline_ns);
+                try {
+                    if (wait.count ())
+                        zlink::poll (nullptr, 0, wait);
+                }
+                catch (const zlink::binding_error_t &error) {
+                    if (error.internal_errno () != EINTR)
+                        throw;
+                }
                 continue;
             }
-            zlink::message_t payload_part (send_size);
-            if (!payload_part.valid ())
-                return false;
-            // HOT PATH: construct the native payload that the public publish
-            // operation consumes, then stamp its frame directly. Copying a
-            // temporary vector into every message adds no wire-level value.
             const perf_metric::phase_t message_phase =
-              schedule && caught_up == 0 ? perf_metric::phase_warmup : phase;
-            if (!perf_metric::stamp_payload (payload_part.data (), send_size, run_id, message_phase,
-                                             msg_size, seq++, perf_metric::now_ns ()))
+              schedule && !perf_multi_measurement::latency_sample (
+                            now_ns, schedule->epoch_ns, duration_seconds)
+                ? perf_metric::phase_warmup
+                : phase;
+            if (!perf_metric::stamp_payload (buffer.data (), send_size, run_id, message_phase,
+                                             msg_size, seq++, now_ns))
                 return false;
-            int sent = -1;
-            if (perf::multi::measurement_part_count () == 2) {
-                zlink::message_t tail = perf::multi::measurement_empty_part ();
-                sent = publisher.publish (
-                  k_topic, payload_part, tail,
-                  static_cast<int> (zlink::send_flags_t::none));
-            } else {
-                sent = publisher.publish (
-                  k_topic, payload_part,
-                  static_cast<int> (zlink::send_flags_t::none));
-            }
-            if (sent != 0)
+            if (!publish_record (publisher, buffer))
                 return false;
             if (schedule)
                 schedule->accepted (static_cast<uint64_t> (perf_metric::now_ns ()));
@@ -156,6 +156,9 @@ bool perf_pubsub_server (const std::string &lib_name, const std::string &transpo
         return false;
 
     perf::multi::apply_benchmark_socket_options (publisher.sock (), settings, transport);
+    const auto nodrop = perf::multi::parse_positive_env ("PERF_MULTI_PUBSUB_XPUB_NODROP", 0);
+    if (publisher.sock ().set (perf::pub_option_key_t<int> (perf::pub_option::nodrop), nodrop) != 0)
+        return false;
     if (!perf::multi::setup_tls_server (publisher.sock (), transport))
         return false;
 
@@ -183,13 +186,10 @@ bool perf_pubsub_server (const std::string &lib_name, const std::string &transpo
     uint64_t active_sends = 0;
 
     if (!run_phase (publisher.sock (), msg_size, run_id, seq, perf_metric::phase_active,
-                    std::chrono::seconds (std::max (1, settings.duration_seconds)), true,
+                    std::max (1, settings.duration_seconds),
                     &active_sends))
         return false;
 
-    // Signal active-phase end via the wire-level stop token on the active
-    // topic (blocking publish, deadline ignored), matching the C reference
-    // (bindings/c/perf/multi/src/perf_multi_pubsub_server.cpp:265-268).
     if (!publish_stop_token (publisher.sock ()))
         return false;
 
@@ -205,44 +205,21 @@ bool perf_pubsub_server (const std::string &lib_name, const std::string &transpo
       epoch);
     if (schedule.rate <= 0.0)
         return false;
-    std::atomic<uint64_t> caught_up_ns (0);
-    std::atomic<uint64_t> paced_received (0);
-    std::thread phase_input ([&] {
-        std::string line;
-        while (std::getline (std::cin, line)) {
-            size_t size = 0;
-            size_t count = 0;
-            if (perf::multi::parse_size_command_line (line, "PHASE_CATCHUP,", &size)
-                && size == msg_size) {
-                const uint64_t now = static_cast<uint64_t> (perf_metric::now_ns ());
-                if (now <= epoch
-                             + static_cast<uint64_t> (settings.latency_duration_seconds)
-                                 * 1000000000ULL)
-                    caught_up_ns.store (now, std::memory_order_release);
-            } else if (perf::multi::parse_size_count_command_line (line, "PHASE_COMPLETE,", &size,
-                                                                   &count, true)
-                       && size == msg_size) {
-                paced_received.store (count, std::memory_order_release);
-                break;
-            } else if (line == "STOP" || line == "QUIT")
-                break;
-        }
-    });
     const bool paced_ok =
       run_phase (publisher.sock (), msg_size, run_id, seq, perf_metric::phase_latency,
-                 std::chrono::seconds (2 * settings.latency_duration_seconds), true, NULL,
-                 &schedule, &caught_up_ns);
+                 settings.latency_duration_seconds, NULL, &schedule);
     const bool stop_ok = paced_ok && publish_stop_token (publisher.sock ());
     std::cout << "PHASE_DONE," << msg_size << ',' << static_cast<int> (perf_metric::phase_latency)
               << std::endl;
-    phase_input.join ();
+    size_t paced_received = 0;
+    if (!perf::multi::wait_for_size_count_from_stdin (msg_size, "PHASE_COMPLETE,", &paced_received))
+        return false;
     perf_multi_measurement::print_diagnostic (
       "PUBSUB", msg_size, active_sends, settings.duration_seconds, schedule, active_received,
-      paced_received.load () / static_cast<double> (settings.latency_duration_seconds),
-      caught_up_ns.load () != 0,
-      caught_up_ns.load () != 0 ? (caught_up_ns.load () - epoch) / 1e9 : -1.0);
-    std::cout << "REFERENCE," << lib_name << ",PUBSUB," << transport << ',' << msg_size
-              << ",sender_late," << schedule.late_count << std::endl;
+      paced_received / static_cast<double> (settings.latency_duration_seconds));
+    if (schedule.late_count > 0)
+        std::cout << "REFERENCE," << lib_name << ",PUBSUB," << transport << ',' << msg_size
+                  << ",sender_late," << schedule.late_count << std::endl;
     return paced_ok && stop_ok;
 }
 

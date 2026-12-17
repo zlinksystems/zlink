@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace detail
 {
 
@@ -79,7 +77,8 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
   actor_join_completion_t completion,
   std::function<void (result_t<void>)> completed,
   std::function<void (result_t<void>, std::function<void (result_t<void>)>)> settle_delivery,
-  const char *stop_deadline_message)
+  const char *stop_deadline_message,
+  bool completion_requested)
 {
     /* A commit-preceding failure can arrive after source membership removal.
      * The Actor instance and generation are the completion fence. */
@@ -159,7 +158,8 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
                         result_t<void>::failure (framework_error_kind_t::not_found,
                                                  "Actor Join completion Actor is not registered"));
                   } else {
-                      callback = factory->second.on_join_completed;
+                      if (completion_requested)
+                          callback = factory->second.on_join_completed;
                       actor = instance->second;
                       const auto membership = _state->actor_spot_ids.find (key);
                       if (membership != _state->actor_spot_ids.end ()) {
@@ -210,7 +210,7 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
           std::shared_ptr<spot_node_builder_state_t::join_delivery_work_t> work, bool accepted,
           result_t<void> result, std::function<void (result_t<void>)> completed) -> task_t<void> {
         const auto failures = node->runtime_failures ();
-        std::shared_ptr<service::mesh_node_t> native;
+        std::shared_ptr<runtime::host::mesh_node_t> native;
         std::optional<runtime::stateful::object_ref_t> owner;
         try {
             work->waiting.store ("spot_lane_settlement", std::memory_order_relaxed);

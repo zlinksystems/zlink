@@ -1,4 +1,7 @@
+using Microsoft.Extensions.DependencyInjection;
+using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Locations;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 
@@ -515,6 +518,146 @@ public sealed class AutoConnectLoopTests
     }
 
     [Fact]
+    public async Task Shutdown_deadline_reaches_discovery_started_before_executor_resolution()
+    {
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options =>
+        {
+            options.UseTestLocationStore();
+            options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
+            options.AddRouteMesh("early-discovery").Listen("tcp://127.0.0.1:0").Objects().Client();
+        });
+        var peers = new OrderedPeerResolver();
+        services.AddSingleton<IZLinkMeshNodeLocationResolver>(peers);
+        await using var provider = services.BuildServiceProvider();
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        var locations = provider.GetRequiredService<ZLinkLocationRuntime>();
+        var autoConnect = provider.GetRequiredService<ZLinkLocationAutoConnectHost>();
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        await locations.StartAsync(runtime.PrepareLocationNodeRoutingId(), watchdog.Token);
+        await runtime.StartAsync(watchdog.Token);
+        await autoConnect.StartAsync(await runtime.EnsureStartedStateAsync(watchdog.Token));
+        var reading = new TaskCompletionSource<CancellationToken>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        peers.Read = async token =>
+        {
+            reading.TrySetResult(token);
+            await release.Task.WaitAsync(token);
+            return [];
+        };
+        try
+        {
+            var token = await reading.Task.WaitAsync(watchdog.Token);
+            var executor = provider.GetRequiredService<IZLinkDrainExecutor>();
+            executor.RequestShutdown(TimeSpan.FromMilliseconds(100));
+            var cancellation = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            using var observed = token.Register(() => cancellation.TrySetResult());
+            await cancellation.Task.WaitAsync(TimeSpan.FromSeconds(1), watchdog.Token);
+            Assert.True(token.IsCancellationRequested);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Shutdown_seal_skips_discovery_after_pending_initial_publication()
+    {
+        var admission = new ZLinkDrainAdmissionGate();
+        using var deadline = new CancellationTokenSource();
+        await using var fixture = await PublicationFixture.CreateAsync(
+            TimeSpan.FromSeconds(2),
+            admission,
+            deadline.Token
+        );
+        fixture.Store.HoldWrites = true;
+        var starting = fixture.Loop.StartAsync().AsTask();
+        var pending = await fixture.Store.NextWriteAsync();
+
+        admission.ClaimShutdown();
+        fixture.Loop.Wake();
+        Assert.False(pending.Token.IsCancellationRequested);
+        pending.Complete();
+        await starting;
+
+        Assert.Equal(0, fixture.Peers.ListCalls);
+        await fixture.Loop.TickAsync();
+        Assert.Equal(0, fixture.Peers.ListCalls);
+    }
+
+    [Fact]
+    public async Task Shutdown_seal_leaves_active_discovery_on_the_host_deadline()
+    {
+        var admission = new ZLinkDrainAdmissionGate();
+        using var deadline = new CancellationTokenSource();
+        await using var fixture = await PublicationFixture.CreateAsync(
+            TimeSpan.FromSeconds(2),
+            admission,
+            deadline.Token
+        );
+        await fixture.Loop.StartAsync();
+        var reading = new TaskCompletionSource<CancellationToken>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        fixture.Peers.Read = async token =>
+        {
+            reading.SetResult(token);
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return [];
+        };
+        fixture.Loop.Wake();
+        var scanToken = await reading.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        admission.ClaimShutdown();
+        var stopped = fixture.Loop.StopAsync().AsTask();
+        Assert.False(scanToken.IsCancellationRequested);
+        Assert.False(stopped.IsCompleted);
+        deadline.Cancel();
+        await stopped.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.True(scanToken.IsCancellationRequested);
+        await fixture.Loop.TickAsync();
+        Assert.Equal(2, fixture.Peers.ListCalls);
+    }
+
+    [Fact]
+    public async Task Cancelled_mesh_snapshot_does_not_submit_its_continuation()
+    {
+        var store = new PendingMeshSnapshotStore();
+        using var deadline = new CancellationTokenSource();
+        var listing = store.ListAllMeshNodesAsync("play", deadline.Token).AsTask();
+        Assert.Equal(1, store.Calls);
+
+        deadline.Cancel();
+        store.FirstPage.SetResult(new ZLinkLocationPage<ZLinkMeshNodeDescriptor>([], "late-page"));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => listing);
+        Assert.Equal(1, store.Calls);
+    }
+
+    private sealed class PendingMeshSnapshotStore : ZLinkLocationStoreTestDouble
+    {
+        internal int Calls { get; private set; }
+        internal TaskCompletionSource<
+            ZLinkLocationPage<ZLinkMeshNodeDescriptor>
+        > FirstPage { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ValueTask<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> ListMeshNodesAsync(
+            string meshName,
+            ZLinkPageRequest page,
+            CancellationToken cancellationToken = default
+        ) =>
+            ++Calls == 1
+                ? new(FirstPage.Task)
+                : ValueTask.FromResult(new ZLinkLocationPage<ZLinkMeshNodeDescriptor>([], null));
+    }
+
+    [Fact]
     public async Task Publication_rejects_result_when_Store_completes_synchronously_after_cancellation()
     {
         using var stop = new CancellationTokenSource();
@@ -545,7 +688,11 @@ public sealed class AutoConnectLoopTests
         internal ZLinkAutoConnectReconciler Reconciler { get; }
         internal ZLinkAutoConnectLoop Loop { get; }
 
-        private PublicationFixture(TimeSpan timeout)
+        private PublicationFixture(
+            TimeSpan timeout,
+            ZLinkDrainAdmissionGate? discoveryAdmission,
+            CancellationToken discoveryDeadline
+        )
         {
             Store = new ControlledPublicationStore(Time);
             Options = new ZLinkLocationOptions
@@ -576,13 +723,19 @@ public sealed class AutoConnectLoopTests
                 local,
                 Options,
                 Store,
-                timeProvider: Time
+                timeProvider: Time,
+                discoveryAdmission: discoveryAdmission,
+                discoveryDeadline: discoveryDeadline
             );
         }
 
-        internal static async Task<PublicationFixture> CreateAsync(TimeSpan timeout)
+        internal static async Task<PublicationFixture> CreateAsync(
+            TimeSpan timeout,
+            ZLinkDrainAdmissionGate? discoveryAdmission = null,
+            CancellationToken discoveryDeadline = default
+        )
         {
-            var fixture = new PublicationFixture(timeout);
+            var fixture = new PublicationFixture(timeout, discoveryAdmission, discoveryDeadline);
             Assert.True(await fixture.Runtime.RenewOwnerLeaseOnceAsync());
             return fixture;
         }
@@ -599,6 +752,10 @@ public sealed class AutoConnectLoopTests
     private sealed class OrderedPeerResolver : IZLinkMeshNodeLocationResolver
     {
         internal int ListCalls { get; private set; }
+        internal Func<
+            CancellationToken,
+            ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>>
+        >? Read { get; set; }
 
         public ValueTask<IReadOnlyList<ZLinkMeshNodeDescriptor>> ListLiveMeshNodesAsync(
             string meshName,
@@ -606,6 +763,8 @@ public sealed class AutoConnectLoopTests
         )
         {
             var index = ++ListCalls;
+            if (Read is { } read)
+                return read(cancellationToken);
             return ValueTask.FromResult<IReadOnlyList<ZLinkMeshNodeDescriptor>>([
                 InMemoryLocationStoreTests.MeshNode("peer", $"tcp://r:{index}", $"r{index}"),
             ]);

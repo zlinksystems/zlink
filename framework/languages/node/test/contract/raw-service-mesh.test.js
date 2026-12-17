@@ -1,4 +1,5 @@
-const { OperationRegistry } = require('../../packages/framework/dist/runtime/foundation/operation-registry');
+const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const net = require('node:net');
@@ -10,7 +11,7 @@ const { wrapSocket, disconnectSocketPeer } = require('../../packages/framework/d
 const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const { ZLinkMeshCompletionTable } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-const { encodeMultipartApplicationPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { encodeMultipartPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const {
   registerServiceSessionBindingIngressPort
 } = require('../../packages/framework/dist/runtime/foundation/service-session-binding-ingress-port');
@@ -31,7 +32,7 @@ function sessionFixture(disconnectFailure, nativeSocket, routingId = zlink.Routi
     observePeerConnectionIntentRemoved() { return () => {}; },
     setServiceIngress(handler) { ingress = handler; },
     async requestService(_target, parts) {
-      const record = wire.decodeStatefulHeader(parts[0]);
+      const record = wire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0]));
       assert.equal(record.kind, 'boundSessionBind');
       const binding = record.binding.state === 'active';
       return [wire.encodeStatefulReply(record.correlation, zlink.RequestResult.Ok, 0,
@@ -72,23 +73,19 @@ function sessionFixture(disconnectFailure, nativeSocket, routingId = zlink.Routi
   };
   const service = backend.createStreamSessionService(native);
   service.start();
-  const lookups = new OperationRegistry();
-  stateful.lookupRemoteActor = (_node, actorId, timeoutMs) => {
-    const pending = lookups.register(timeoutMs);
-    queueMicrotask(() => pending.complete({
-      terminalResult: zlink.RequestResult.Ok, failureCode: 0,
-      kindData: { kind: 'actorLookupCompletion', location: { actor: actorId === actor.actorId ? actor : nextActor } }
-    }));
-    return pending;
-  };
   let closed = 0;
   let removed = 0;
   let resolveRemoved;
   const removal = new Promise(resolve => { resolveRemoved = resolve; });
+  const datagrams = [];
   const bindingRuntime = new framework.ZLinkStreamBindingRuntime();
   const bindingOwner = actorSessionBindingRuntimeOwner(bindingRuntime);
   registerServiceSessionBindingIngressPort(service, {
     actorSlot: (actorId, sessionRid) => bindingOwner.actorSlot(actorId, sessionRid),
+    async submitUnreliable(_actorId, _sessionRid, frame, channel) {
+      datagrams.push({ frame, channel });
+      return true;
+    },
     async retainOutbound() { return 'passThrough'; },
     clearOutbound() {}
   });
@@ -100,7 +97,7 @@ function sessionFixture(disconnectFailure, nativeSocket, routingId = zlink.Routi
     }
   }, routingId, () => { removed++; resolveRemoved(); });
   return {
-    session, service, bindingRuntime, delivered, removal, nextActor,
+    session, service, bindingRuntime, delivered, datagrams, removal, nextActor,
     get counts() { return { closed, removed, disconnectCalls }; },
     drop() { dropped = true; },
     async bind() {
@@ -118,22 +115,25 @@ function sessionFixture(disconnectFailure, nativeSocket, routingId = zlink.Routi
         meshName: 'play'
       });
     },
-    deliver(targetActor = actor) {
+    deliver(targetActor = actor, channel, flags = streamProtocol.ZLinkStreamHeaderFlags.None) {
       const frame = streamProtocol.encodeStreamFrame(
         {
           kind: streamProtocol.ZLinkStreamMessageKind.Send,
           codec: streamProtocol.ZLinkStreamCodec.Raw,
-          flags: streamProtocol.ZLinkStreamHeaderFlags.None,
+          flags,
           name: 'notice',
           metadata: new Map()
         },
         Buffer.from('notice')
       );
+      const descriptor = { packetName: 'notice', contentType: 'application/octet-stream' };
+      const parts = [
+        wire.encodeBoundSessionSendHeader({ ...fence, actor: targetActor }, 11n, descriptor, channel),
+        encodeMultipartPayload([frame])
+      ];
       return ingress({
-        command: wire.M6bServiceWireCommand.boundSessionSend, flags: 0,
-        sourceRoutingId: actor.nodeRid, sourceNodeGeneration: fence.targetNodeGeneration,
-        parts: [wire.encodeBoundSessionSendHeader({ ...fence, actor: targetActor }, 11n),
-          encodeMultipartApplicationPayload([frame], 'notice', 'application/octet-stream')]
+        ...decodeRouteMeshIngress(parts, false),
+        sourceRoutingId: actor.nodeRid, sourceNodeGeneration: fence.targetNodeGeneration, parts
       });
     },
     async dispose() {
@@ -142,6 +142,19 @@ function sessionFixture(disconnectFailure, nativeSocket, routingId = zlink.Routi
     }
   };
 }
+
+test('raw bound-session datagram delivery rejects the compressed flag', async () => {
+  const fixture = sessionFixture();
+  try {
+    await fixture.bind();
+    assert.equal(await fixture.deliver(undefined, 7), 'application');
+    assert.equal(await fixture.deliver(undefined, 7, streamProtocol.ZLinkStreamHeaderFlags.PayloadCompressed),
+      'protocolError');
+    assert.deepEqual(fixture.datagrams.map(({ channel }) => channel), [7]);
+  } finally {
+    await fixture.dispose();
+  }
+});
 
 test('RouteMesh liveness disconnect helper treats absent peers as already closed and continues', () => {
   const absent = new zlink.ConnectError(zlink.ConnectResult.NotFound, 2);

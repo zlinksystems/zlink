@@ -199,6 +199,16 @@ actor_authority_payload_t actor_payload ()
 
 int main ()
 {
+    const std::vector<std::byte> corrupt{std::byte{0x42}};
+    bool rejected_corrupt = false;
+    try {
+        (void) decode_actor_authority_payload (corrupt, 1, "corrupt-actor");
+    }
+    catch (const framework_exception_t &error) {
+        rejected_corrupt = error.kind () == framework_error_kind_t::data_lost;
+    }
+    assert (rejected_corrupt);
+
     std::ifstream fixture (ZLINK_DURABLE_AUTHORITY_GOLDEN_PATH);
     assert (fixture.good ());
     nlohmann::json golden;

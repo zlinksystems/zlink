@@ -74,27 +74,16 @@ internal sealed class SocketHandle : IDisposable
     {
         while (true)
         {
-            var state = ReadSettledState();
-            if (!IsOpen(state))
+            var state = Volatile.Read(ref _state);
+            if ((state & (Closing | Closed)) != 0)
                 return false;
             if (Interlocked.CompareExchange(ref _state, state + 1, state) == state)
                 return true;
         }
     }
 
-    private long ReadSettledState()
-    {
-        var spinner = new SpinWait();
-        var state = Volatile.Read(ref _state);
-        // A rejected close leaves the socket open; observe its result before
-        // deciding whether a new call can reserve the handle.
-        while ((state & Closing) != 0)
-        {
-            spinner.SpinOnce();
-            state = Volatile.Read(ref _state);
-        }
-        return state;
-    }
+    internal void OnContextTermination(CompletionOwner owner) =>
+        Volatile.Read(ref _context)?.OnTermination(owner);
 
     private static bool IsOpen(long state) => (state & Closed) == 0;
 

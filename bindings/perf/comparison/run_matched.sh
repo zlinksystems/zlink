@@ -36,7 +36,10 @@ case "$language" in
     exit 2
     ;;
 esac
-peer_binary="${ZLINK_CPP_PEER_BINARY:?set ZLINK_CPP_PEER_BINARY}"
+peer_binary="$launcher"
+if [[ "$language" == node ]]; then
+  peer_binary="$root/bindings/node/perf/comparison/peer.js"
+fi
 mkdir -p "$output_dir"
 for mode in send request; do
   for payload in 1024 4096; do

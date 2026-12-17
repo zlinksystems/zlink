@@ -1,34 +1,49 @@
+import { addAbortListener } from 'node:events';
 import { scheduleDeadline } from '../execution/deadline-timer';
-import { ZLinkSpotCloseReason, type ZLinkSpotClosingContext } from '../../contracts';
+import type { ZLinkSpotClosingContext } from '../../contracts';
 
 const DEFAULT_CLEANUP_TIMEOUT_MS = 30_000;
+
+export interface SpotClosingDeadline {
+  readonly wallTime: Date;
+  readonly signal: AbortSignal;
+}
+
+export async function withLocalSpotClosingDeadline<T>(
+  operation: (deadline: SpotClosingDeadline) => Promise<T>,
+  timeoutMs = DEFAULT_CLEANUP_TIMEOUT_MS,
+  deadline?: Date
+): Promise<T> {
+  const now = Date.now();
+  const wallTime = deadline ?? new Date(now + timeoutMs);
+  const controller = new AbortController();
+  const timer = scheduleDeadline(() => controller.abort(), Math.max(0, wallTime.getTime() - now));
+  try {
+    return await operation({ wallTime, signal: controller.signal });
+  } finally {
+    timer.cancel();
+  }
+}
 
 export async function invokeSpotClosing(
   callback:
     ((context: ZLinkSpotClosingContext, cleanupSignal: AbortSignal) => Promise<void>) | undefined,
-  reason: ZLinkSpotCloseReason,
-  cleanupDeadline: Date | number = DEFAULT_CLEANUP_TIMEOUT_MS
+  reason: ZLinkSpotClosingContext['reason'],
+  { wallTime, signal }: SpotClosingDeadline
 ): Promise<void> {
-  if (callback === undefined) return;
-  const deadline = new Date(
-    cleanupDeadline instanceof Date ? cleanupDeadline.getTime() : Date.now() + cleanupDeadline
-  );
-  const timeoutMs = Math.max(
-    0,
-    cleanupDeadline instanceof Date ? cleanupDeadline.getTime() - Date.now() : cleanupDeadline
-  );
-  const controller = new AbortController();
-  let timer: ReturnType<typeof scheduleDeadline> | undefined;
+  const cleanup = new AbortController();
+  const closing = callback?.({ reason, deadline: new Date(wallTime.getTime()) }, cleanup.signal);
+  let resolveExpiry!: () => void;
   const expired = new Promise<void>((resolve) => {
-    timer = scheduleDeadline(() => {
-      controller.abort();
-      resolve();
-    }, timeoutMs);
+    resolveExpiry = resolve;
+  });
+  const subscription = addAbortListener(signal, () => {
+    cleanup.abort();
+    resolveExpiry();
   });
   try {
-    const operation = callback({ reason, deadline }, controller.signal);
-    await Promise.race([operation, expired]);
+    await Promise.race([closing, expired]);
   } finally {
-    if (timer !== undefined) timer.cancel();
+    subscription[Symbol.dispose]();
   }
 }

@@ -1,4 +1,7 @@
-const { observeDiagnosticSubmissions, debugArguments } = require('./helpers/diagnostic-submissions.cjs');
+const {
+  observeDiagnosticSubmissions,
+  debugArguments
+} = require('./helpers/diagnostic-submissions.cjs');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate, setTimeout } = require('node:timers/promises');
@@ -127,7 +130,10 @@ test(
         outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
         reason: framework.ZLinkFrameworkTerminationReason.DeadlineExceeded
       });
-      assert.ok(Date.now() >= deadline.getTime(), 'shutdown completed before its absolute deadline');
+      assert.ok(
+        Date.now() >= deadline.getTime(),
+        'shutdown completed before its absolute deadline'
+      );
       assert.equal(records.length, 1, 'expected one terminal deadline diagnostic');
     } finally {
       closing.release();
@@ -229,10 +235,13 @@ for (const [mode, enabled, timerFirst] of [
       const { records } = captureDeadlineDiagnostics(t, enabled);
       const runtime = app.get(nest.ZLINK_FRAMEWORK_RUNTIME);
       t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+      let elapsed = 0;
+      t.mock.method(performance, 'now', () => elapsed);
       const abort = t.mock.method(AbortController.prototype, 'abort');
       const shutdown = runtime.shutdown({ deadlineMs });
       const deadline = runtime.status.deadline.getTime();
       await disposal.entered;
+      elapsed = deadlineMs;
       if (timerFirst) t.mock.timers.tick(deadline - Date.now());
       else t.mock.timers.setTime(deadline);
       assert.equal(Date.now(), deadline);

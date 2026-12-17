@@ -91,7 +91,7 @@ table is the shared basis every category's completion-kind description relies on
 | `ShuttingDown` | the runtime is not accepting new admissions. Use a different serving instance |
 | `ProtocolError` | check whether the protocol or reply contract matches the peer's |
 | `InvalidOperation` | the requested operation is not allowed in the current object·session·runtime state |
-| `DataLost` | a published relocation payload could not be found or failed validation. It does not arbitrarily roll back to the previous owner |
+| `DataLost` | a record the Framework stored (a published relocation payload or a Location Store authority record) could not be found, could not be read, or failed validation. It does not arbitrarily roll back to the previous owner |
 | `InternalFailure` | a Framework failure that does not fit the above classification. Check the cause using log·trace correlation information |
 
 **Completion.** Only the Framework creates `ZLinkFrameworkException`, and `Message` is a

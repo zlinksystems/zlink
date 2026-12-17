@@ -74,7 +74,7 @@ set(ZLINK_FRAMEWORK_CPP_RUNTIME_DIR "" CACHE PATH
   "Shared runtime inputs: wire, conformance, protocol (empty: detect from the source layout)")
 # Release staging places the shared runtime inputs next to this CMake project.
 # The layout also sets the Boost default; an explicit runtime directory moves only the runtime inputs.
-if(EXISTS "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/framework/runtime/wire/generated/cpp/service_wire_constants.hpp")
+if(EXISTS "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/framework/wire.lock")
   set(_zlink_default_runtime_dir "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/framework/runtime")
   set(_zlink_use_system_boost OFF)
 else()
@@ -86,8 +86,12 @@ if(NOT ZLINK_FRAMEWORK_CPP_RUNTIME_DIR)
 endif()
 # zlink-wire output (bash scripts/wire/fetch-wire.sh); every wire path below derives from this.
 set(ZLINK_FRAMEWORK_CPP_WIRE_DIR "${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/wire")
-if(NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp/service_wire_constants.hpp"
-    OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp/service_wire_pilot_codec.hpp")
+set(ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR
+  "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp")
+if(NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/schema/service-wire-v1.proto"
+    OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp/service_wire_validator.generated.hpp"
+    OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp/service_wire_validator.generated.cpp"
+    OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp/service_wire_constants.hpp")
   message(FATAL_ERROR "Missing generated wire headers; run scripts/wire/fetch-wire.sh or build the C++ source archive with scripts/package-source.py")
 endif()
 option(ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST
@@ -231,6 +235,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/diagnostics/monitoring_runtime.cpp
   framework/src/runtime/protocol/actor_join_recovery_codec.cpp
   framework/src/runtime/protocol/service_wire_codec.cpp
+  framework/src/runtime/mesh/mesh_metadata_codec.cpp
   framework/src/runtime/protocol/relocation_envelope_codec.cpp
   framework/src/runtime/mesh/raw_mesh_node_receive.cpp
   framework/src/runtime/mesh/raw_mesh_node_peers.cpp
@@ -323,9 +328,13 @@ function(zlink_framework_cpp_configure_m6_objects target_name)
   target_include_directories(${target_name} PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp
+    ${CMAKE_CURRENT_BINARY_DIR})
+  add_dependencies(${target_name} zlink_framework_service_wire_proto)
   target_link_libraries(${target_name} PRIVATE
     opentelemetry-cpp::api
+    protobuf::libprotobuf
     zlink::cpp
     Threads::Threads)
   zlink_framework_cpp_configure_msvc_target(${target_name})
@@ -334,9 +343,7 @@ endfunction()
 add_library(zlink_framework_m6a_objects OBJECT
   ${ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES})
 zlink_framework_cpp_configure_m6_objects(zlink_framework_m6a_objects)
-target_include_directories(zlink_framework_m6a_objects PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 add_dependencies(zlink_framework_m6a_objects zlink_framework_channel_header_proto)
-target_link_libraries(zlink_framework_m6a_objects PRIVATE protobuf::libprotobuf)
 
 add_library(zlink_framework_m6b_objects OBJECT
   ${ZLINK_FRAMEWORK_CPP_M6B_RUNTIME_SOURCES})
@@ -348,10 +355,12 @@ zlink_framework_cpp_configure_m6_objects(zlink_framework_m6c_objects)
 
 add_library(zlink_framework_m6a_runtime STATIC
   $<TARGET_OBJECTS:zlink_framework_m6a_objects>
-  $<TARGET_OBJECTS:zlink_framework_channel_header_proto>)
+  $<TARGET_OBJECTS:zlink_framework_channel_header_proto>
+  $<TARGET_OBJECTS:zlink_framework_service_wire_proto>)
 target_compile_features(zlink_framework_m6a_runtime PUBLIC cxx_std_20)
 target_include_directories(zlink_framework_m6a_runtime PUBLIC
-  ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include)
+  ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
+  ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
 target_link_libraries(zlink_framework_m6a_runtime PUBLIC
   opentelemetry-cpp::api
   zlink::cpp
@@ -405,6 +414,7 @@ add_library(zlink_framework ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/codecs/json_profile_engine.cpp
   $<TARGET_OBJECTS:zlink_framework_m6a_objects>
   $<TARGET_OBJECTS:zlink_framework_channel_header_proto>
+  $<TARGET_OBJECTS:zlink_framework_service_wire_proto>
   $<TARGET_OBJECTS:zlink_framework_m6b_objects>
   $<TARGET_OBJECTS:zlink_framework_m6c_objects>
   framework/src/runtime/channels/channel_packet_dispatcher.cpp
@@ -457,7 +467,6 @@ add_library(zlink_framework ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/http/http_request_pipeline.cpp
   framework/src/runtime/host/framework_runtime.cpp
   framework/src/runtime/locations/in_memory_location_store.cpp
-  framework/src/runtime/mesh/mesh_metadata_codec.cpp
   framework/src/runtime/mesh/mesh_node_host_service.cpp
   framework/src/runtime/mesh/mesh_node_host_service_start.cpp
   framework/src/runtime/mesh/mesh_node_host_service_start_receive.cpp
@@ -536,16 +545,21 @@ endif()
 target_include_directories(zlink_framework PUBLIC
   $<BUILD_INTERFACE:${ZLINK_FRAMEWORK_CPP_DIR}/framework/include>
   $<BUILD_INTERFACE:${ZLINK_FRAMEWORK_CPP_DIR}/common/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
+  $<BUILD_INTERFACE:${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR}>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_include_directories(zlink_framework PRIVATE
   ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
   ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+add_dependencies(zlink_framework zlink_framework_service_wire_proto)
 target_link_libraries(zlink_framework PUBLIC zlink::cpp zlink::framework_provider_abstractions)
 target_link_libraries(zlink_framework PRIVATE yyjson::yyjson)
 target_compile_definitions(zlink_framework
   PRIVATE ZLINK_JSON_PROFILE_ENGINE_NS=framework_engine
   INTERFACE ZLINK_JSON_PROFILE_ENGINE_FRAMEWORK)
-target_link_libraries(zlink_framework PUBLIC protobuf::libprotobuf)
+target_link_libraries(zlink_framework
+  PRIVATE protobuf::libprotobuf
+  INTERFACE $<BUILD_INTERFACE:protobuf::libprotobuf>)
 # Applications own the SDK, reader and exporter for the supplied Metrics API provider.
 target_link_libraries(zlink_framework PUBLIC opentelemetry-cpp::api)
 if(WIN32)
@@ -743,6 +757,23 @@ protobuf_generate(
   APPEND_PATH
   IMPORT_DIRS ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/schema
   PROTOC_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR})
+
+add_library(zlink_framework_service_wire_proto OBJECT
+  ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/schema/service-wire-v1.proto
+  ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR}/service_wire_validator.generated.cpp)
+target_compile_features(zlink_framework_service_wire_proto PUBLIC cxx_std_20)
+target_include_directories(zlink_framework_service_wire_proto PUBLIC
+  ${CMAKE_CURRENT_BINARY_DIR}
+  ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
+target_link_libraries(zlink_framework_service_wire_proto PUBLIC protobuf::libprotobuf)
+set_target_properties(zlink_framework_service_wire_proto PROPERTIES
+  POSITION_INDEPENDENT_CODE ON)
+protobuf_generate(
+  TARGET zlink_framework_service_wire_proto
+  APPEND_PATH
+  IMPORT_DIRS ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/schema
+  PROTOC_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR})
+
 target_link_libraries(zlink_framework_codec_protobuf INTERFACE protobuf::libprotobuf)
 
 # Generates protobuf sources for a sample/e2e schema and exposes them as a target.
@@ -1352,7 +1383,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_compile_definitions(test_cpp_framework_error_mapping PRIVATE
     ZLINK_ERROR_MAPPING_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/framework-error-mapping-v1.json")
-  target_link_libraries(test_cpp_framework_error_mapping PRIVATE zlink::cpp nlohmann_json::nlohmann_json)
+  target_link_libraries(test_cpp_framework_error_mapping PRIVATE
+    zlink::cpp nlohmann_json::nlohmann_json opentelemetry-cpp::api
+    zlink_framework_service_wire_proto)
   zlink_framework_cpp_add_test(NAME test_cpp_framework_error_mapping
     COMMAND test_cpp_framework_error_mapping LABELS "framework-unit;framework-foundation;protocol" TIMEOUT 30)
 
@@ -1399,25 +1432,22 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
 
   add_executable(test_cpp_framework_service_wire_codec
     tests/Zlink.Framework.UnitTests/test_cpp_framework_service_wire_codec.cpp)
+  target_sources(test_cpp_framework_service_wire_codec PRIVATE
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_service_wire_codec_controls.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_service_wire_codec_payload.cpp)
   target_compile_features(test_cpp_framework_service_wire_codec PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_service_wire_codec PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
-    ${CMAKE_CURRENT_BINARY_DIR})
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
   target_compile_definitions(test_cpp_framework_service_wire_codec PRIVATE
     ZLINK_SESSION_OWNER_IDENTITY_FIXTURE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/protocol/fixtures/session-owner-identity-v1.json"
     ZLINK_SESSION_DISCONNECTED_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/session-disconnected-v1.json"
-    ZLINK_BOUND_SESSION_REPLACED_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/bound-session-replaced-v1.json"
-    ZLINK_REPLY_RELAY_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/reply-relay-v1.json"
-    ZLINK_RELOCATION_CONTROL_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/relocation-control-v1.json"
-    ZLINK_SESSION_RELOCATION_BARRIER_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/session-relocation-barrier-v1.json"
-    ZLINK_USER_SPOT_CREATE_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/user-spot-create-v1.json"
-    ZLINK_USER_SPOT_CLOSE_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/user-spot-close-v1.json"
-    ZLINK_ACTOR_CREATE_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/actor-create-v1.json"
-    ZLINK_ZLJR_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/zljr-v1.json"
-    ZLINK_ACTOR_JOIN_REQUEST_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/actor-join-request-v1.json"
-    ZLINK_ACTOR_JOIN_REPLY_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/actor-join-reply-v1.json")
+    ZLINK_SERVICE_CONTROL_V2_GOLDEN_DIR="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden"
+    ZLINK_INSTANCE_ACTIVATION_RECOVERY_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/instance-activation-recovery-v2.json"
+    ZLINK_ZLJR_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/zljr-v2.json")
   target_link_libraries(test_cpp_framework_service_wire_codec PRIVATE
     zlink::framework
     zlink::framework_provider_abstractions
@@ -1425,26 +1455,79 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     opentelemetry-cpp::api
     Threads::Threads)
   add_dependencies(test_cpp_framework_service_wire_codec
-    zlink_framework_channel_header_proto)
+    zlink_framework_channel_header_proto zlink_framework_service_wire_proto)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_service_wire_codec
     COMMAND test_cpp_framework_service_wire_codec
     LABELS "framework-unit;framework-foundation;protocol"
     TIMEOUT 30)
-
-  add_executable(test_cpp_framework_service_wire_codec_generated
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_service_wire_codec_generated.cpp)
-  target_compile_features(test_cpp_framework_service_wire_codec_generated PRIVATE cxx_std_20)
-  target_include_directories(test_cpp_framework_service_wire_codec_generated PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
-  target_compile_definitions(test_cpp_framework_service_wire_codec_generated PRIVATE
-    ZLINK_SERVICE_WIRE_FIXTURE_INDEX_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/fixtures/index.json")
-  target_link_libraries(test_cpp_framework_service_wire_codec_generated PRIVATE
-    nlohmann_json::nlohmann_json)
   zlink_framework_cpp_add_test(
-    NAME test_cpp_framework_service_wire_codec_generated
-    COMMAND test_cpp_framework_service_wire_codec_generated
-    LABELS "framework-unit;protocol"
+    NAME test_cpp_framework_service_wire_command40_deadline
+    COMMAND test_cpp_framework_service_wire_codec --command40-deadline
+    LABELS "framework-unit;framework-foundation;protocol"
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_service_wire_command42_target
+    COMMAND test_cpp_framework_service_wire_codec --command42-target
+    LABELS "framework-unit;framework-foundation;protocol"
+    TIMEOUT 30)
+
+  add_executable(test_cpp_framework_client_server_wire
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_wire.cpp)
+  target_include_directories(test_cpp_framework_client_server_wire PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR}
+    ${CMAKE_CURRENT_BINARY_DIR})
+  target_compile_definitions(test_cpp_framework_client_server_wire PRIVATE
+    ZLINK_SERVICE_WIRE_GOLDEN_DIR="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden")
+  target_link_libraries(test_cpp_framework_client_server_wire PRIVATE
+    zlink::framework protobuf::libprotobuf nlohmann_json::nlohmann_json)
+  add_dependencies(test_cpp_framework_client_server_wire zlink_framework_service_wire_proto)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_wire
+    COMMAND test_cpp_framework_client_server_wire
+    LABELS "framework-unit;framework-client-server;protocol"
+    TIER unit
+    TIMEOUT 30)
+
+  add_executable(test_cpp_framework_instance_spot_service_record
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_instance_spot_service_record.cpp)
+  target_include_directories(test_cpp_framework_instance_spot_service_record PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR})
+  target_compile_definitions(test_cpp_framework_instance_spot_service_record PRIVATE
+    ZLINK_SERVICE_WIRE_GOLDEN_DIR="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden")
+  target_link_libraries(test_cpp_framework_instance_spot_service_record PRIVATE
+    zlink::framework protobuf::libprotobuf nlohmann_json::nlohmann_json)
+  add_dependencies(test_cpp_framework_instance_spot_service_record zlink_framework_service_wire_proto)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_instance_spot_service_record
+    COMMAND test_cpp_framework_instance_spot_service_record
+    LABELS "framework-unit;framework-foundation;protocol"
+    TIER unit
+    TIMEOUT 30)
+
+  add_executable(test_cpp_framework_service_wire_proto_roundtrip
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_service_wire_proto_roundtrip.cpp)
+  target_compile_features(test_cpp_framework_service_wire_proto_roundtrip PRIVATE cxx_std_20)
+  target_compile_definitions(test_cpp_framework_service_wire_proto_roundtrip PRIVATE
+    ZLINK_SERVICE_WIRE_GOLDEN_DIR="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden")
+  target_include_directories(test_cpp_framework_service_wire_proto_roundtrip PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
+  target_link_libraries(test_cpp_framework_service_wire_proto_roundtrip PRIVATE
+    zlink::framework
+    protobuf::libprotobuf
+    nlohmann_json::nlohmann_json)
+  add_dependencies(test_cpp_framework_service_wire_proto_roundtrip zlink_framework_service_wire_proto)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_service_wire_proto_roundtrip
+    COMMAND test_cpp_framework_service_wire_proto_roundtrip
+    LABELS "framework-unit;framework-foundation;protocol"
     TIMEOUT 30)
 
   add_executable(test_cpp_framework_endpoint_notation
@@ -1482,17 +1565,34 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   target_include_directories(test_cpp_framework_relocation_envelope_golden PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR})
+  add_dependencies(test_cpp_framework_relocation_envelope_golden zlink_framework_service_wire_proto)
   target_compile_definitions(test_cpp_framework_relocation_envelope_golden PRIVATE
-    ZLINK_RELOCATION_ENVELOPE_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/relocation-envelope-v1.json")
+    ZLINK_RELOCATION_ENVELOPE_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/relocation-envelope-v2.json")
   target_link_libraries(test_cpp_framework_relocation_envelope_golden PRIVATE
     nlohmann_json::nlohmann_json
     zlink::framework
+    protobuf::libprotobuf
     Threads::Threads)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_relocation_envelope_golden
     COMMAND test_cpp_framework_relocation_envelope_golden
     LABELS "framework-unit;framework-foundation;protocol"
+    TIMEOUT 30)
+
+  add_executable(test_cpp_framework_authority_record_data_lost
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_authority_record_data_lost.cpp)
+  target_include_directories(test_cpp_framework_authority_record_data_lost PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  target_link_libraries(test_cpp_framework_authority_record_data_lost PRIVATE
+    zlink::framework nlohmann_json::nlohmann_json)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_authority_record_data_lost
+    COMMAND test_cpp_framework_authority_record_data_lost
+    LABELS "framework-unit;framework-foundation;framework-location"
+    TIER unit
     TIMEOUT 30)
 
   add_executable(test_cpp_framework_actor_authority_payload
@@ -1566,8 +1666,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
     ${ZLINK_FRAMEWORK_CPP_DIR}/tests/support)
   target_compile_definitions(test_cpp_framework_operation_registry PRIVATE
-    ZLINK_COMPLETION_TERMINAL_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/completion-terminal-v1.json")
+    ZLINK_COMPLETION_TERMINAL_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/completion-terminal-v1.json"
+    ZLINK_ERROR_MAPPING_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/framework-error-mapping-v1.json")
   target_link_libraries(test_cpp_framework_operation_registry PRIVATE
+    zlink_framework_service_wire_proto
     zlink::framework
     zlink::framework_provider_abstractions
     zlink::cpp
@@ -1598,6 +1700,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
     ${ZLINK_FRAMEWORK_CPP_DIR}/tests/support)
   target_link_libraries(bench_cpp_framework_registry_requests PRIVATE
+    zlink_framework_service_wire_proto
     zlink::framework
     nlohmann_json::nlohmann_json
     zlink::framework_provider_abstractions zlink::cpp opentelemetry-cpp::metrics Threads::Threads)
@@ -1688,7 +1791,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   target_compile_features(test_cpp_framework_m6a_runtime PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_m6a_runtime PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${CMAKE_CURRENT_BINARY_DIR}
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_dependencies(test_cpp_framework_m6a_runtime zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_m6a_runtime PRIVATE
     opentelemetry-cpp::metrics
     zlink_framework_m6a_runtime
@@ -1806,14 +1911,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   target_include_directories(test_cpp_framework_m6b_runtime PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${CMAKE_CURRENT_BINARY_DIR}
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_dependencies(test_cpp_framework_m6b_runtime zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_m6b_runtime PRIVATE
     opentelemetry-cpp::metrics
     zlink_framework_m6b_runtime
     zlink_framework
     Threads::Threads)
   target_compile_definitions(test_cpp_framework_m6b_runtime PRIVATE
-    ZLINK_BOUND_SESSION_SEND_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/bound-session-send-v1.json"
+    ZLINK_BOUND_SESSION_SEND_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/bound-session-send-v2.json"
     ZLINK_SPOT_CLOSE_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/spot-close-v1.json"
     ZLINK_ERROR_MAPPING_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/framework-error-mapping-v1.json")
   zlink_framework_cpp_add_test(
@@ -1846,10 +1953,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   target_include_directories(test_cpp_framework_reply_submit_claim PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR})
+  add_dependencies(test_cpp_framework_reply_submit_claim zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_reply_submit_claim PRIVATE
     zlink_framework_m6b_runtime
     zlink_framework
+    protobuf::libprotobuf
     Threads::Threads)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_reply_submit_claim
@@ -1892,9 +2002,13 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   target_include_directories(test_cpp_framework_m6c_runtime PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR}
+    ${CMAKE_CURRENT_BINARY_DIR})
+  add_dependencies(test_cpp_framework_m6c_runtime zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_m6c_runtime PRIVATE
     zlink_framework
+    protobuf::libprotobuf
     opentelemetry-cpp::metrics
     Threads::Threads)
   zlink_framework_cpp_add_test(
@@ -1920,9 +2034,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   target_compile_features(test_cpp_framework_instance_spot_relocation PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_instance_spot_relocation PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
+  add_dependencies(test_cpp_framework_instance_spot_relocation zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_instance_spot_relocation PRIVATE
-    zlink_framework Threads::Threads)
+    zlink_framework protobuf::libprotobuf Threads::Threads)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_instance_spot_relocation
     COMMAND test_cpp_framework_instance_spot_relocation
@@ -2216,7 +2333,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_replay_identity.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_spot_host_relocation)
   target_include_directories(test_cpp_framework_spot_host_relocation PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
+  add_dependencies(test_cpp_framework_spot_host_relocation zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_spot_host_relocation PRIVATE opentelemetry-cpp::metrics)
   target_compile_definitions(test_cpp_framework_spot_host_relocation PRIVATE ZLINK_TEST_CHECK_CORE_CONTEXTS)
   set_tests_properties(test_cpp_framework_spot_host_relocation PROPERTIES
@@ -2452,6 +2572,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ZLINK_FRAMEWORK_CPP_SOURCE_DIR="${ZLINK_FRAMEWORK_CPP_DIR}")
   target_compile_features(test_cpp_framework_target_contract PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_target_contract)
+  target_link_libraries(test_cpp_framework_target_contract PRIVATE zlink_framework_service_wire_proto)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_target_contract
     COMMAND test_cpp_framework_target_contract
@@ -2830,7 +2951,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIER contract
     TIMEOUT 30)
   target_include_directories(test_cpp_framework_actor_gateway PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR})
+  add_dependencies(test_cpp_framework_actor_gateway zlink_framework_service_wire_proto)
   foreach(termination_case physical logical disconnect-then-shutdown)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_unbound_${termination_case}
@@ -2873,7 +2996,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_relocation_seal_source_lookup.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_relocation_seal_contract)
   target_include_directories(test_cpp_framework_relocation_seal_contract PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  target_link_libraries(test_cpp_framework_relocation_seal_contract PRIVATE protobuf::libprotobuf)
+  add_dependencies(test_cpp_framework_relocation_seal_contract zlink_framework_service_wire_proto)
   add_zlink_framework_test(
     test_cpp_framework_session_seal_relay
     tests/Zlink.Framework.UnitTests/test_cpp_framework_session_seal_relay.cpp
@@ -2983,11 +3109,19 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   # whether the Framework package is built as a static or shared library.
   add_executable(test_cpp_framework_DI_singleton
     tests/Zlink.Framework.UnitTests/test_cpp_framework_di_singleton.cpp
-    framework/src/runtime/configuration/services.cpp)
+    framework/src/runtime/configuration/services.cpp
+    framework/src/runtime/execution/state_lane.cpp
+    framework/src/runtime/dispatch/offload_executor.cpp
+    framework/src/runtime/diagnostics/logging.cpp
+    framework/src/runtime/diagnostics/process_telemetry_delivery.cpp)
   target_compile_features(test_cpp_framework_DI_singleton PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_DI_singleton PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include)
-  target_link_libraries(test_cpp_framework_DI_singleton PRIVATE Threads::Threads)
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  target_link_libraries(test_cpp_framework_DI_singleton PRIVATE
+    zlink::framework_provider_abstractions zlink::cpp Threads::Threads opentelemetry-cpp::api
+    zlink_framework_service_wire_proto)
   zlink_enable_coverage(test_cpp_framework_DI_singleton)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(test_cpp_framework_DI_singleton PRIVATE
@@ -3738,7 +3872,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
     target_use_zlink_gtest_main(test_cpp_framework_manual_ingress_wait)
     target_include_directories(test_cpp_framework_manual_ingress_wait PRIVATE
+      ${CMAKE_CURRENT_BINARY_DIR}
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    target_link_libraries(test_cpp_framework_manual_ingress_wait PRIVATE protobuf::libprotobuf)
     target_link_options(test_cpp_framework_manual_ingress_wait PRIVATE
       "LINKER:--wrap=zlink_poller_add" "LINKER:--wrap=zlink_poller_wait"
       "LINKER:--wrap=zlink_set_router_option" "LINKER:--wrap=zlink_socket_monitor_recv")
@@ -3749,7 +3885,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     "framework-unit;framework-regression;framework-client-server")
   target_use_zlink_gtest_main(test_cpp_framework_manual_dispatch_owner)
   target_include_directories(test_cpp_framework_manual_dispatch_owner PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  target_link_libraries(test_cpp_framework_manual_dispatch_owner PRIVATE protobuf::libprotobuf)
   add_zlink_framework_test(
     test_cpp_framework_manual_client_connections
     tests/Zlink.Framework.UnitTests/test_cpp_framework_manual_client_connections.cpp
@@ -3830,7 +3968,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     "framework-unit;framework-regression;channel;topology;liveness")
   target_use_zlink_gtest_main(test_cpp_framework_mesh_selected_route)
   target_include_directories(test_cpp_framework_mesh_selected_route PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    ${CMAKE_CURRENT_BINARY_DIR} ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_dependencies(test_cpp_framework_mesh_selected_route zlink_framework_service_wire_proto)
+  target_link_libraries(test_cpp_framework_mesh_selected_route PRIVATE protobuf::libprotobuf)
   add_zlink_framework_test(
     test_cpp_framework_durable_head_supply
     tests/Zlink.Framework.UnitTests/test_cpp_framework_durable_head_supply.cpp
@@ -4426,6 +4566,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_actor_header_allocations
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_header_allocations.cpp
     "framework-unit;framework-regression;messaging;stream")
+  add_zlink_framework_test(
+    test_cpp_framework_actor_create_abort
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_create_abort.cpp
+    "framework-unit;framework-regression;actor")
+  target_use_zlink_gtest_main(test_cpp_framework_actor_create_abort)
   target_use_zlink_gtest_main(test_cpp_framework_actor_header_allocations)
   target_include_directories(test_cpp_framework_actor_header_allocations PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
@@ -4452,7 +4597,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       framework/src/runtime/mesh/raw_mesh_node_peers.cpp
       framework/src/runtime/mesh/raw_mesh_node_owner.cpp)
     target_include_directories(test_cpp_framework_raw_send_sync PRIVATE
+      ${CMAKE_CURRENT_BINARY_DIR}
+      ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR}
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    target_link_libraries(test_cpp_framework_raw_send_sync PRIVATE protobuf::libprotobuf)
     target_link_options(test_cpp_framework_raw_send_sync PRIVATE "LINKER:--wrap=pthread_mutex_lock")
   endif()
   target_sources(test_cpp_framework_completion_allocations PRIVATE
@@ -4472,7 +4620,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       target_link_options(test_cpp_framework_receive_record PRIVATE "-Wl,--wrap=${_native_call}")
     endforeach()
     target_include_directories(test_cpp_framework_receive_record PRIVATE
+      ${CMAKE_CURRENT_BINARY_DIR}
+      ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR}
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    target_link_libraries(test_cpp_framework_receive_record PRIVATE protobuf::libprotobuf)
+    add_dependencies(test_cpp_framework_receive_record zlink_framework_service_wire_proto)
     target_link_options(test_cpp_framework_receive_record PRIVATE
       "LINKER:--wrap=_ZNK5zlink9message_t8to_bytesEv"
       "LINKER:--wrap=_ZNK5zlink9message_t5cloneEv"
@@ -4484,7 +4636,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     "framework-unit;framework-regression;messaging")
   target_use_zlink_gtest_main(test_cpp_framework_ended_route_claim)
   target_include_directories(test_cpp_framework_ended_route_claim PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  target_link_libraries(test_cpp_framework_ended_route_claim PRIVATE protobuf::libprotobuf)
+  add_dependencies(test_cpp_framework_ended_route_claim zlink_framework_service_wire_proto)
   add_zlink_framework_test(
     test_cpp_framework_mailbox_fifo_cost
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mailbox_fifo_cost.cpp
@@ -4517,7 +4672,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_sources(test_cpp_framework_reply_codec_cost PRIVATE
     tests/support/allocation_counter.cpp)
   target_include_directories(test_cpp_framework_reply_codec_cost PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    ${CMAKE_CURRENT_BINARY_DIR} ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  add_dependencies(test_cpp_framework_reply_codec_cost zlink_framework_service_wire_proto)
+  target_link_libraries(test_cpp_framework_reply_codec_cost PRIVATE protobuf::libprotobuf)
   add_zlink_framework_test(
     test_cpp_framework_management_cost
     tests/Zlink.Framework.UnitTests/test_cpp_framework_management_cost.cpp
@@ -4571,7 +4728,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       "framework-unit;framework-contract;framework-regression;messaging" "unit")
     target_use_zlink_gtest_main(test_cpp_framework_request_native_counts)
     target_sources(test_cpp_framework_request_native_counts PRIVATE tests/support/native_call_counter.cpp)
-    target_include_directories(test_cpp_framework_request_native_counts PRIVATE ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    target_include_directories(test_cpp_framework_request_native_counts PRIVATE
+      ${CMAKE_CURRENT_BINARY_DIR} ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    add_dependencies(test_cpp_framework_request_native_counts zlink_framework_service_wire_proto)
+    target_link_libraries(test_cpp_framework_request_native_counts PRIVATE protobuf::libprotobuf)
     foreach(_native_call IN ITEMS zlink_msg_init zlink_msg_init_size zlink_msg_init_data zlink_msg_copy zlink_msg_close zlink_poller_wait)
       target_link_options(test_cpp_framework_request_native_counts PRIVATE "-Wl,--wrap=${_native_call}")
     endforeach()
@@ -4819,9 +4979,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     zlink_enable_coverage(test_cpp_framework_locations_etcd)
     target_use_zlink_gtest_main(test_cpp_framework_locations_etcd)
     target_link_libraries(test_cpp_framework_locations_etcd PRIVATE
-      zlink::framework_locations_etcd gRPC::grpc++ protobuf::libprotobuf nlohmann_json::nlohmann_json)
+      zlink::framework zlink::framework_locations_etcd gRPC::grpc++ protobuf::libprotobuf nlohmann_json::nlohmann_json)
     target_include_directories(test_cpp_framework_locations_etcd PRIVATE
       "${ZLINK_ETCD_GENERATED_DIR}"
+      "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp"
       "${ZLINK_FRAMEWORK_CPP_DIR}/extensions/framework-locations-etcd/src"
       "${ZLINK_FRAMEWORK_CPP_DIR}/framework/src")
     target_compile_definitions(test_cpp_framework_locations_etcd PRIVATE
@@ -4887,6 +5048,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_location_store_counters --gtest_filter=InMemory/*
     LABELS "framework-unit;framework-location"
     TIMEOUT 30)
+  if(ZLINK_FRAMEWORK_CPP_WITH_POSTGRESQL)
+    target_link_libraries(test_cpp_framework_location_store_counters PRIVATE
+      zlink::framework_locations_postgresql PostgreSQL::PostgreSQL)
+    target_compile_definitions(test_cpp_framework_location_store_counters PRIVATE
+      ZLINK_TEST_LOCATION_COUNTERS_POSTGRESQL)
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_location_store_counters_postgresql
+      COMMAND test_cpp_framework_location_store_counters --gtest_filter=PostgreSQL/*AuthorityIsolation*
+      LABELS "framework-extension;framework-location"
+      TIER integration
+      TIMEOUT 30)
+  endif()
   if(_zlink_framework_redis_target)
     target_link_libraries(test_cpp_framework_location_store_counters PRIVATE
       zlink::framework_locations_redis ${_zlink_framework_redis_target})

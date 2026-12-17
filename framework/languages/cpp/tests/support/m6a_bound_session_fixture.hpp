@@ -18,6 +18,7 @@ bound_session_bind_request (const mesh::service_node_descriptor_t &target, std::
 void complete_bound_session_bind (
   mesh::raw_mesh_node_owner_t &source,
   mesh::raw_mesh_node_owner_t &target,
-  std::future<std::pair<foundation::operation_terminal_t, std::vector<std::uint8_t>>> &completion,
+  std::future<std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>>
+    &completion,
   std::string_view expected_actor);
 }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/host/app_internal.hpp"
+#include "runtime/configuration/service_scope.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/diagnostics/runtime_metrics.hpp"
@@ -41,6 +42,18 @@ void app_state_t::wait_relocation_cleanup ()
     // Timers are already stopped. Observe the accepted source owner's
     // cutoff cleanup before hosted services release its native resources.
     (void) detail::task_result_access_t::read (terminal);
+}
+
+std::exception_ptr app_state_t::release_termination_stores () noexcept
+{
+    try {
+        auto provider = services.build_provider ();
+        service_scope_access_t::release_store_instances (provider);
+        return {};
+    }
+    catch (...) {
+        return std::current_exception ();
+    }
 }
 
 void app_state_t::complete_termination (termination_result_t terminal)
@@ -902,7 +915,8 @@ task_t<termination_result_t> app_t::shutdown (std::chrono::milliseconds deadline
         }
         if (!operation.started) {
             operation.metric_started = std::chrono::steady_clock::now ();
-            _state->delays.request_stop (std::chrono::steady_clock::now () + deadline);
+            _state->delays.request_stop (std::chrono::steady_clock::now () + deadline,
+                                         operation.cleanup_cancellation);
             operation.started = true;
             operation.deadline = deadline;
             operation.deadline_at = std::chrono::system_clock::now () + deadline;
@@ -1144,6 +1158,9 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
         state.termination_teardown_changed.wait (lock, [&] { return state.teardown_complete; });
     }
 
+    state.delays.finish_shutdown_deadline ();
+    const auto store_release_failure = state.release_termination_stores ();
+
     termination_result_t terminal{termination_outcome_t::stopped, termination_reason_t::none};
     if (const auto *forced = std::get_if<shutdown_forced_t> (&result)) {
         terminal.outcome = termination_outcome_t::force_stopped;
@@ -1156,6 +1173,11 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
                 break;
         }
     }
+    if (store_release_failure || state.termination_operation.store_calls_handed_off->load ()) {
+        terminal = {termination_outcome_t::force_stopped, termination_reason_t::teardown_failed};
+    }
+    if (store_release_failure)
+        state.monitoring->runtime_failures->report_diagnostic (store_release_failure);
     runtime::runtime_metrics_t metrics (state.monitoring);
     if (metrics.enabled ()) {
         metrics.histogram (

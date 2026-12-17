@@ -501,7 +501,7 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    private static async Task<(
+    private async Task<(
         ZLinkFrameworkRuntime Runtime,
         ZLinkSessionActor Bound,
         ZLinkActorRuntimeState State

@@ -506,7 +506,7 @@ export class ZLinkStoreLocationResolvers
       return { kind: 'missing' };
     }
     const decoded = decodeActorAuthorityIdentity(current.payload, current.objectGeneration);
-    if (decoded !== undefined && decoded.state !== 'ready') return { kind: 'missing' };
+    if (decoded.state !== 'ready') return { kind: 'missing' };
     const currentOwner = {
       ownerId: current.ownerId,
       leaseGeneration: current.ownerLeaseGeneration
@@ -535,7 +535,6 @@ export class ZLinkStoreLocationResolvers
       return unavailable;
     }
     if (
-      decoded === undefined ||
       decoded.actor.actorId !== actorId ||
       decoded.actor.objectGeneration !== current.objectGeneration
     ) {

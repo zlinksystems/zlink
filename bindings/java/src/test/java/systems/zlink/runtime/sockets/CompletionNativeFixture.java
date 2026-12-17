@@ -20,6 +20,20 @@ import systems.zlink.runtime.nativeapi.*;
 final class CompletionNativeFixture {
     private static final int PROBE_OUTPUT_TAIL_LIMIT = 16 * 1024; // Keep JUnit diagnostics bounded while retaining the final assertion/stack trace.
 
+    static class RecordCounter implements CompletionOwner.Observer {
+        private final java.util.concurrent.atomic.AtomicInteger closed =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+        @Override
+        public void recordClosed() {
+            closed.incrementAndGet();
+        }
+
+        int count() {
+            return closed.get();
+        }
+    }
+
     record Attempt(SubmitResult result, int errno, long id, boolean block) {
         Attempt(SubmitResult result, int errno, long id) {
             this(result, errno, id, false);
@@ -55,9 +69,12 @@ final class CompletionNativeFixture {
         new java.util.concurrent.atomic.AtomicLong();
     final java.util.concurrent.atomic.AtomicLong overlappingWaitErrorOut =
         new java.util.concurrent.atomic.AtomicLong();
-    final CountDownLatch pollerWaitEntered = new CountDownLatch(1);
-    final CountDownLatch releasePollerWait = new CountDownLatch(1);
-    volatile boolean blockPollerWait;
+    final java.util.concurrent.atomic.AtomicInteger pollerDestroyCalls =
+        new java.util.concurrent.atomic.AtomicInteger();
+    final java.util.concurrent.atomic.AtomicInteger pollerAddCalls =
+        new java.util.concurrent.atomic.AtomicInteger();
+    CompletionBarrier afterFirstAdd;
+    CompletionBarrier afterWait;
     final java.util.concurrent.atomic.AtomicInteger ctxTermCalls =
         new java.util.concurrent.atomic.AtomicInteger();
     final java.util.concurrent.atomic.AtomicInteger ctxTermInterrupted =
@@ -66,6 +83,7 @@ final class CompletionNativeFixture {
     volatile long ctxTermDelayMs;
     /** Only the first term reaches Core; later calls return OK without it. */
     volatile boolean ctxTermForwardFirstOnly;
+    private MethodHandle corePollerAdd;
     private MethodHandle corePollerDestroy;
     private MethodHandle corePollerWait;
     private MethodHandle coreCtxTerm;
@@ -83,6 +101,10 @@ final class CompletionNativeFixture {
     private int closedRecords;
 
     CompletionNativeFixture() throws Throwable {
+        this(Set.of());
+    }
+
+    CompletionNativeFixture(Set<String> scripted) throws Throwable {
         // Replace the loader's existing lookup before Native initializes. All
         // unlisted symbols still resolve to the selected local Core library.
         Class<?> loader = Class.forName("systems.zlink.runtime.nativeapi.LibraryLoader");
@@ -118,6 +140,9 @@ final class CompletionNativeFixture {
         corePollerDestroy = linker.downcallHandle(
             core.find("zlink_poller_destroy").orElseThrow(), handleClose);
         replace(replacements, "zlink_poller_destroy", "pollerDestroy", handleClose);
+        FunctionDescriptor add = FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_SHORT);
+        corePollerAdd = linker.downcallHandle(core.find("zlink_poller_add").orElseThrow(), add);
+        replace(replacements, "zlink_poller_add", "pollerAdd", add);
         FunctionDescriptor pollerWaitDescriptor = FunctionDescriptor.of(
             JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, JAVA_LONG, ADDRESS);
         corePollerWait = linker.downcallHandle(
@@ -145,6 +170,8 @@ final class CompletionNativeFixture {
                 JAVA_INT, ADDRESS, JAVA_LONG));
         replace(replacements, "zlink_stream_get_udp_message_info", "streamUdpMessageInfo",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+        if (!scripted.isEmpty())
+            replacements.keySet().retainAll(scripted);
         var lookupField = loader.getDeclaredField("LOOKUP");
         lookupField.setAccessible(true);
         lookupField.set(null, (SymbolLookup) name -> {
@@ -362,10 +389,21 @@ final class CompletionNativeFixture {
         return RecvResult.OK.value();
     }
 
+    private int pollerAdd(MemorySegment poller, MemorySegment socket, MemorySegment slot,
+                          short events) throws Throwable {
+        int call = pollerAddCalls.incrementAndGet();
+        int result = (int) corePollerAdd.invokeExact(poller, socket, slot, events);
+        if (call == 1 && result == 0 && afterFirstAdd != null)
+            afterFirstAdd.run();
+        return result;
+    }
+
     private int pollerDestroy(MemorySegment holder) throws Throwable {
+        pollerDestroyCalls.incrementAndGet();
         if (pollerDestroyBusy.getAndUpdate(count -> Math.max(0, count - 1)) > 0) {
+            int busy = CloseResult.BUSY.value();
             errno(NativeErrno.EBUSY);
-            return CloseResult.BUSY.value();
+            return busy;
         }
         return (int) corePollerDestroy.invokeExact(holder);
     }
@@ -373,22 +411,14 @@ final class CompletionNativeFixture {
     private int pollerWait(MemorySegment poller, MemorySegment events,
                            int count, long timeout, MemorySegment errorOut)
             throws Throwable {
-        if (!blockPollerWait)
-            return (int) corePollerWait.invokeExact(poller, events, count,
-                timeout, errorOut);
-        if (pollerWaitCalls.incrementAndGet() == 1) {
+        if (pollerWaitCalls.incrementAndGet() == 1)
             firstWaitErrorOut.set(errorOut.address());
-            pollerWaitEntered.countDown();
-            if (!releasePollerWait.await(TestSupport.DEFAULT_TIMEOUT_MS,
-                    TimeUnit.MILLISECONDS))
-                throw new AssertionError("poller wait was not released");
-            return 0;
-        }
-        overlappingWaitErrorOut.set(errorOut.address());
-        errorOut.reinterpret(JAVA_INT.byteSize())
-            .set(JAVA_INT, 0, ConfigResult.BUSY.value());
-        errno(NativeErrno.EBUSY);
-        return -1;
+        else
+            overlappingWaitErrorOut.set(errorOut.address());
+        int result = (int) corePollerWait.invokeExact(poller, events, count, timeout, errorOut);
+        if (afterWait != null && result > 0)
+            afterWait.run();
+        return result;
     }
 
     private int ctxTerm(MemorySegment ctx) throws Throwable {
@@ -404,6 +434,10 @@ final class CompletionNativeFixture {
         return (int) coreCtxTerm.invokeExact(ctx);
     }
 
+    int closedRecords() {
+        return closedRecords;
+    }
+
     private void closeRecord(MemorySegment completion) {
         closedRecords++;
     }
@@ -417,18 +451,61 @@ final class CompletionNativeFixture {
         completions.add(new Record(CompletionKind.REQUEST.value(), submission, result.value(), 0));
     }
 
-    void verify(int expectedClosedRecords) {
+    void verifySubmissions() {
         assertFalse(unexpectedSubmit, "every native submission must have a scripted outcome");
         assertFalse(admissionInterrupted);
         assertTrue(attempts.isEmpty(), "all scripted submissions must run");
+    }
+
+    void verify(int expectedClosedRecords) {
+        verifySubmissions();
         assertTrue(completions.isEmpty(), "all queued completions must be drained");
         assertEquals(expectedClosedRecords, closedRecords);
     }
 
+    static int drain(CompletionOwner owner) {
+        return owner.drain();
+    }
+
     static CompletionOwner claim(NativeSocketBase socket) {
         CompletionOwner owner = socket.runtime().completionOwner();
-        owner.transferToPublic(new Object());
+        owner.transferToPublic();
         return owner;
+    }
+
+    static void nextContext(CompletionOwner owner, long token) throws ReflectiveOperationException {
+        ((java.util.concurrent.atomic.AtomicLong) field(owner, "nextContext")).set(token);
+    }
+
+    static int occupiedBuckets(CompletionOwner owner) throws ReflectiveOperationException {
+        var buckets = (java.util.concurrent.atomic.AtomicReferenceArray<?>)
+            field(field(owner, "pending"), "buckets");
+        int count = 0;
+        for (int i = 0; i < buckets.length(); i++)
+            if (buckets.get(i) != null)
+                count++;
+        return count;
+    }
+
+    // Inspect only while the submitter or consumer is stopped at a barrier.
+    static List<Object> entries(CompletionOwner owner) throws ReflectiveOperationException {
+        Object registry = field(owner, "pending");
+        var buckets = (java.util.concurrent.atomic.AtomicReferenceArray<?>) field(registry, "buckets");
+        List<Object> entries = new ArrayList<>();
+        for (int i = 0; i < buckets.length(); i++) {
+            for (var p = (CompletionOwner.Bucket) buckets.get(i); p != null; p = p.next()) {
+                Object entry = p.entry();
+                if (entry != null)
+                    entries.add(entry);
+            }
+        }
+        return entries;
+    }
+
+    static Object field(Object target, String name) throws ReflectiveOperationException {
+        var field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
     }
 
     static Throwable failure(CompletableFuture<?> future) throws Exception {

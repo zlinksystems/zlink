@@ -15,13 +15,8 @@ internal sealed class CompletionOwner
     private const int DontWait = 1;
     private readonly SocketHandle _handle;
     private readonly SocketType _socketType;
-    private readonly object _sync = new();
-    private readonly object _inlineDrainSync = new();
-    private readonly Dictionary<IntPtr, CompletionEntry> _entries = new();
     private List<CompletionEntry>? _retries;
 
-    private object? _publicOwner;
-    private bool _closing;
     private long _nextContext;
 
     internal CompletionOwner(SocketHandle handle, SocketType socketType)
@@ -160,7 +155,7 @@ internal sealed class CompletionOwner
                     // after refusal so the admitted path remains unchanged.
                     retained = RequestReplySupport.CloneParts(parts);
                     RequestReplySupport.ConsumeParts(parts);
-                    entry.ArmWritable(attempt.CompletionId, retained);
+                    entry.Arm(attempt.CompletionId, retained);
                 }
                 catch (Exception exception)
                 {
@@ -189,8 +184,7 @@ internal sealed class CompletionOwner
     {
         RequestReplySupport.EnsureParts(parts, nameof(parts));
         _handle.EnsureSubmitOpen();
-        var entry = new RequestCompletionEntry(this, target, timeoutMs,
-            CancellationToken.None);
+        var entry = new RequestCompletionEntry(this, target, timeoutMs);
         try
         {
             Register(entry);
@@ -214,8 +208,6 @@ internal sealed class CompletionOwner
         }
         catch
         {
-            // No submission was returned; its private completion faults have no caller.
-            _ = entry.Admitted.Exception;
             _ = entry.Task.Exception;
             throw;
         }
@@ -249,54 +241,212 @@ internal sealed class CompletionOwner
         }
     }
 
-    internal bool TransferToPublic(object pollerOwner)
+    // A poller owns its registration across Wait calls. Only a blocking
+    // request competing with another drain needs a turn.
+    private static readonly object Inline = new();
+    // Each public registration has an idle and a draining role. A new
+    // registration can take over only after the active consumer hands off.
+    private sealed class PublicRegistration
     {
-        lock (_inlineDrainSync)
-        lock (_sync)
+        internal readonly object Owner;
+        internal readonly Transferring Active;
+
+        internal PublicRegistration(object owner)
         {
-            if (_closing)
-                throw new ZlinkConfigException(ConfigResult.InvalidState);
-            if (_publicOwner is not null
-                && !ReferenceEquals(_publicOwner, pollerOwner))
-                throw new ZlinkConfigException(
-                    ConfigResult.InvalidState, (int)ErrorCode.EBusy);
-            if (ReferenceEquals(_publicOwner, pollerOwner))
+            Owner = owner;
+            Active = new Transferring(this);
+        }
+    }
+
+    private sealed class Transferring(PublicRegistration registration)
+    {
+        internal readonly PublicRegistration Registration = registration;
+    }
+
+    private object? _consumer;
+    private Turn? _incoming;
+    private Turn? _ready;
+
+    private sealed class Turn
+    {
+        internal Turn? Next;
+        internal bool Public;
+        internal readonly ManualResetEvent Signal = new(false);
+        private int _claimed;
+        internal bool Granted { get; private set; }
+
+        internal bool Wake(bool grant)
+        {
+            if (Interlocked.Exchange(ref _claimed, 1) != 0)
                 return false;
-            _publicOwner = pollerOwner;
+            Granted = grant;
+            Signal.Set();
+            return true;
         }
-        return true;
     }
 
-    internal void ReleasePublic(object pollerOwner)
+    private void Enqueue(Turn turn)
     {
-        lock (_sync)
+        Turn? head;
+        do
         {
-            if (ReferenceEquals(_publicOwner, pollerOwner))
-                _publicOwner = null;
+            head = Volatile.Read(ref _incoming);
+            turn.Next = head;
+        } while (Interlocked.CompareExchange(ref _incoming, turn, head) != head);
+        // Idle publication can race the last empty exchange.
+        if (Interlocked.CompareExchange(ref _consumer, Inline, null) is null)
+            HandOff();
+    }
+
+    private void HandOff()
+    {
+        do
+        {
+            while (true)
+            {
+                if (_ready is null)
+                {
+                    var batch = Interlocked.Exchange(ref _incoming, null);
+                    while (batch is not null)
+                    {
+                        var next = batch.Next;
+                        batch.Next = _ready;
+                        _ready = batch;
+                        batch = next;
+                    }
+                }
+                if (_ready is not { } turn)
+                    break;
+                _ready = turn.Next;
+                turn.Next = null;
+                if (turn.Wake(true))
+                    return;
+            }
+            while (true)
+            {
+                var role = Volatile.Read(ref _consumer);
+                if (role is Transferring transfer)
+                {
+                    if (Interlocked.CompareExchange(ref _consumer, transfer.Registration, role) == role)
+                        return;
+                }
+                else if (Interlocked.CompareExchange(ref _consumer, null, role) == role)
+                    break;
+            }
+        } while (Volatile.Read(ref _incoming) is not null &&
+            Interlocked.CompareExchange(ref _consumer, Inline, null) is null);
+    }
+
+    private static PublicRegistration? Registration(object? role) =>
+        role is Transferring transfer ? transfer.Registration : role as PublicRegistration;
+
+    // Core already accepted the change. The identity belongs to the native
+    // poller lifetime, so a retired poller cannot drop a newer registration.
+    internal void PublishPublic(object owner)
+    {
+        var registration = new PublicRegistration(owner);
+        while (true)
+        {
+            var role = Volatile.Read(ref _consumer);
+            if (Registration(role)?.Owner == owner)
+                return;
+            object replacement = role == Inline || role is Transferring
+                ? registration.Active : registration;
+            if (Interlocked.CompareExchange(ref _consumer, replacement, role) == role)
+                return;
         }
     }
 
-    internal CompletionDrainResult Drain()
+    internal void ReleasePublic(object owner)
     {
-        // Submissions register their entry before the native call and Capture
-        // joins a pre-return completion inside that entry, so the drain needs
-        // no lock shared with the submitters.
-        lock (_sync)
-            if (_closing)
-                return default;
-        return DrainCore();
+        while (true)
+        {
+            var role = Volatile.Read(ref _consumer);
+            if (Registration(role)?.Owner != owner)
+                return;
+            if (Interlocked.CompareExchange(ref _consumer, Inline, role) != role)
+                continue;
+            WakePublicWaiters();
+            if (role is not Transferring)
+                HandOff();
+            return;
+        }
     }
 
-    internal void FailPublicWaitTerminated()
+    private void WakePublicWaiters()
     {
-        CompletionEntry[] entries;
-        lock (_sync)
-            entries = _entries.Values.ToArray();
-        foreach (var entry in entries)
-            entry.FailLifecycle();
+        foreach (ref var bucket in _buckets.AsSpan())
+            for (var link = Volatile.Read(ref bucket); link?.Entry is { } entry; link = link.Next)
+                if (entry is RequestCompletionEntry request)
+                    request.WakePublicWaiter();
     }
 
-    private CompletionDrainResult DrainCore()
+    internal readonly struct ReplyResult(
+        TaskCompletionSource<IReadOnlyList<Message>> source, IReadOnlyList<Message> parts)
+    {
+        internal void Publish()
+        {
+            if (!source.TrySetResult(parts))
+                RequestReplySupport.DisposeParts(parts);
+        }
+    }
+
+    // One native ready set owns these publications until Wait leaves the
+    // event loop, even on failure. The default value publishes inline drains
+    // immediately. Blocking callers never wait for unrelated sockets.
+    internal readonly struct ReplyBatch(List<ReplyResult> storage, int ready) : IDisposable
+    {
+        private readonly List<ReplyResult>? _results = ready > 1 ? storage : null;
+
+        internal void Reserve() => _results?.EnsureCapacity(_results.Count + 1);
+
+        internal void Complete(ReplyResult result, bool asynchronous)
+        {
+            if (asynchronous && _results is not null)
+                _results.Add(result);
+            else
+                result.Publish();
+        }
+
+        public void Dispose()
+        {
+            if (_results is not { Count: > 0 })
+                return;
+
+            // Each result has already left its socket registry. A publishing
+            // failure must not strand the remaining tasks or their parts.
+            List<Exception>? failures = null;
+            foreach (var reply in _results)
+            {
+                try { reply.Publish(); }
+                catch (Exception error) { (failures ??= new()).Add(error); }
+            }
+            _results.Clear();
+            if (failures is not null)
+                throw new AggregateException(failures);
+        }
+    }
+
+    internal CompletionDrainResult Drain(object owner, ReplyBatch replies)
+    {
+        if (Volatile.Read(ref _buckets[0]) == Sealed ||
+            Volatile.Read(ref _consumer) is not PublicRegistration registration ||
+            registration.Owner != owner ||
+            Interlocked.CompareExchange(ref _consumer, registration.Active, registration) != registration)
+            return default;
+        try
+        {
+            return DrainCore(replies);
+        }
+        finally
+        {
+            HandOff();
+        }
+    }
+
+    internal void FailPublicWaitTerminated() => _handle.OnContextTermination(this);
+
+    private CompletionDrainResult DrainCore(ReplyBatch replies = default)
     {
         var processed = 0;
         while (true)
@@ -305,6 +455,8 @@ internal sealed class CompletionOwner
             completion.StructSize = checked(
                 (uint)Marshal.SizeOf<ZlinkCompletion>());
             var rc = ReceiveCompletion(ref completion, DontWait);
+            if (rc is null)
+                return new CompletionDrainResult(processed);
             if ((RecvResult)rc == RecvResult.NoData)
             {
                 // Core's part contract requires draining to NO_DATA before
@@ -331,22 +483,17 @@ internal sealed class CompletionOwner
                 throw ZlinkException.CreateRecvException((RecvResult)rc);
             }
 
-            try
-            {
-                Capture(ref completion);
-            }
-            finally
-            {
-                NativeMethods.zlink_completion_close(ref completion);
-            }
+            Capture(ref completion, replies);
             processed++;
         }
     }
 
-    private int ReceiveCompletion(ref ZlinkCompletion completion, int flags)
+    private int? ReceiveCompletion(ref ZlinkCompletion completion, int flags)
     {
+        // Close owns the next outcome. A public drain must preserve POLLERR
+        // and cannot treat a skipped receive as NO_DATA or retry a request.
         if (!_handle.TryReserve())
-            return (int)RecvResult.Terminated;
+            return null;
         try
         {
             return NativeMethods.zlink_completion_recv(_handle.NativeHandle,
@@ -358,27 +505,13 @@ internal sealed class CompletionOwner
         }
     }
 
-    private void Capture(ref ZlinkCompletion completion)
+    private void Capture(ref ZlinkCompletion completion, ReplyBatch replies = default)
     {
-        CompletionEntry? entry;
-        lock (_sync)
-            _entries.TryGetValue(completion.UserContext, out entry);
-        entry?.Capture(ref completion);
-    }
-
-    // Core close is fail-fast: it returns EBUSY while another call is in
-    // flight, so the binding neither waits for submitters nor retries. The
-    // caller settles the remaining entries only after Core accepted the close.
-    internal void CompleteClose()
-    {
-        CompletionEntry[] entries;
-        lock (_sync)
-        {
-            _closing = true;
-            entries = _entries.Values.ToArray();
-        }
-        foreach (var entry in entries)
-            entry.FailLifecycle();
+        var entry = Find(completion.UserContext);
+        if (entry is null)
+            NativeMethods.zlink_completion_close(ref completion);
+        else
+            entry.Capture(ref completion, replies);
     }
 
     private void ValidateSend(IReadOnlyList<Message> parts)
@@ -395,49 +528,118 @@ internal sealed class CompletionOwner
     private IntPtr NextContext() =>
         checked((IntPtr)Interlocked.Increment(ref _nextContext));
 
+    // Immutable chains let a drain keep its snapshot while a submitter
+    // retires an unrelated operation in the same bucket.
+    private sealed class Link(CompletionEntry? entry, Link? next)
+    {
+        internal readonly CompletionEntry? Entry = entry;
+        internal readonly Link? Next = next;
+
+        // A failed exchange returns the next snapshot to search. Rebuild
+        // only its prefix and keep the shared suffix intact.
+        internal void Remove(CompletionOwner owner, CompletionEntry target)
+        {
+            ref var bucket = ref owner.Bucket(target.Context);
+            Link? head = this;
+            Stack<CompletionEntry>? prefix = null;
+            while (head is not null)
+            {
+                var current = head;
+                while (current?.Entry is { } other && other != target)
+                {
+                    (prefix ??= new()).Push(other);
+                    current = current.Next;
+                }
+                if (current?.Entry != target)
+                    return;
+                var replacement = current.Next;
+                while (prefix is { Count: > 0 })
+                    replacement = new Link(prefix.Pop(), replacement);
+                var observed = Interlocked.CompareExchange(ref bucket, replacement, head);
+                if (observed == head)
+                    return;
+                head = observed;
+            }
+        }
+    }
+
+    private static readonly Link Sealed = new(null, null);
+    private readonly Link?[] _buckets = new Link?[32];
+
+    private ref Link? Bucket(IntPtr context) =>
+        ref _buckets[(int)((long)context & (_buckets.Length - 1))];
+
+    private CompletionEntry? Find(IntPtr context)
+    {
+        for (var link = Volatile.Read(ref Bucket(context)); link?.Entry is { } entry; link = link.Next)
+            if (entry.Context == context)
+                return entry;
+        return null;
+    }
+
     private void Register(CompletionEntry entry, IntPtr context = default)
     {
-        lock (_sync)
+        _handle.EnsureSubmitOpen();
+        entry.Context = context == IntPtr.Zero ? NextContext() : context;
+        ref var bucket = ref Bucket(entry.Context);
+        while (true)
         {
-            _handle.EnsureSubmitOpen();
-            if (context == IntPtr.Zero)
-                context = NextContext();
-            entry.Context = context;
-            _entries.Add(context, entry);
+            var head = Volatile.Read(ref bucket);
+            if (head == Sealed)
+                throw new ZlinkSubmitException(SubmitResult.Terminated, (int)ErrorCode.EShutdown);
+            if (Interlocked.CompareExchange(ref bucket, new Link(entry, head), head) == head)
+                break;
         }
 
         try
         {
-            entry.EnableCancellation();
+            _handle.EnsureSubmitOpen();
+            if (Volatile.Read(ref _buckets[0]) == Sealed)
+                throw new ZlinkSubmitException(SubmitResult.Terminated, (int)ErrorCode.EShutdown);
+            entry.Start();
         }
         catch
         {
-            Remove(entry, entry.Context);
+            Remove(entry);
             throw;
         }
     }
 
-    private bool HasPublicOwner()
+    private void Remove(CompletionEntry entry) =>
+        Volatile.Read(ref Bucket(entry.Context))?.Remove(this, entry);
+
+    internal void CompleteClose()
     {
-        lock (_sync)
-            return _publicOwner is not null;
+        foreach (ref var bucket in _buckets.AsSpan())
+        {
+            var link = Interlocked.Exchange(ref bucket, Sealed);
+            while (link?.Entry is { } entry)
+            {
+                entry.FailLifecycle();
+                link = link.Next;
+            }
+        }
     }
+
+    private void FailDrainWaits(RecvResult result)
+    {
+        if (result == RecvResult.Terminated)
+        {
+            CompleteClose();
+            return;
+        }
+        foreach (ref var bucket in _buckets.AsSpan())
+            for (var link = Volatile.Read(ref bucket); link?.Entry is { } entry; link = link.Next)
+                entry.FailDrainWait();
+    }
+
+    private bool HasPublicOwner() =>
+        Registration(Volatile.Read(ref _consumer)) is not null;
 
     private void EnsurePublicOwner()
     {
         if (!HasPublicOwner())
             throw new ZlinkSubmitException(SubmitResult.InvalidState);
-    }
-
-    private void Remove(CompletionEntry entry, IntPtr context)
-    {
-        lock (_sync)
-        {
-            if (!_entries.TryGetValue(context, out var current)
-                || !ReferenceEquals(current, entry))
-                return;
-            _entries.Remove(context);
-        }
     }
 
     private SubmitAttempt SubmitSend(RoutingId? target,
@@ -552,16 +754,32 @@ internal sealed class CompletionOwner
 
     private void DrainInline(RequestCompletionEntry entry)
     {
-        lock (_inlineDrainSync)
+        while (true)
         {
-            if (HasPublicOwner())
+            if (entry.Task.IsCompleted)
                 return;
+            var previous = Interlocked.CompareExchange(ref _consumer, Inline, null);
+            if (previous is null)
+                break;
+            var turn = new Turn();
+            using var signal = turn.Signal;
+            entry.WaitForTurn(turn, previous != Inline);
+            if (previous == Inline)
+                Enqueue(turn);
+            else if (Volatile.Read(ref _consumer) != previous)
+                turn.Wake(false);
+            signal.WaitOne();
+            if (turn.Granted)
+                break;
+        }
+        try
+        {
             while (!entry.Task.IsCompleted)
             {
                 ZlinkCompletion completion = default;
                 completion.StructSize = checked(
                     (uint)Marshal.SizeOf<ZlinkCompletion>());
-                var rc = ReceiveCompletion(ref completion, 0);
+                var rc = ReceiveCompletion(ref completion, 0) ?? (int)RecvResult.Terminated;
                 if ((RecvResult)rc == RecvResult.NoData)
                     continue;
                 if ((RecvResult)rc != RecvResult.Ok)
@@ -569,35 +787,13 @@ internal sealed class CompletionOwner
                     FailDrainWaits((RecvResult)rc);
                     throw ZlinkException.CreateRecvException((RecvResult)rc);
                 }
-                try
-                {
-                    Capture(ref completion);
-                }
-                finally
-                {
-                    NativeMethods.zlink_completion_close(ref completion);
-                }
+                Capture(ref completion);
                 DrainCore();
             }
         }
-    }
-
-    private void FailDrainWaits(RecvResult result)
-    {
-        CompletionEntry[] entries;
-        lock (_sync)
+        finally
         {
-            if (result == RecvResult.Terminated)
-                _closing = true;
-            entries = _entries.Values.ToArray();
-        }
-
-        foreach (var entry in entries)
-        {
-            if (result == RecvResult.Terminated)
-                entry.FailLifecycle();
-            else
-                entry.FailDrainWait();
+            HandOff();
         }
     }
 
@@ -622,693 +818,260 @@ internal sealed class CompletionOwner
                 : new ZlinkSubmitException(Result, NativeErrno));
     }
 
-    private interface CompletionEntry
+    // Only the attempt owner writes the token and staging. The low byte
+    // describes its phase and claims. Each new attempt advances the epoch.
+    private abstract class CompletionEntry(CompletionOwner owner, RoutingId? target,
+        CancellationToken cancellation)
     {
-        IntPtr Context { get; set; }
-        void EnableCancellation();
-        void Capture(ref ZlinkCompletion completion);
-        void Retry();
-        void AbortBeforeNativeWait(Exception exception);
-        void FailDrainWait();
-        void FailLifecycle();
-    }
+        private const long Ready = 0, Calling = 1, Admitting = 2, Writable = 3,
+            Reply = 4, Queued = 5, Detached = 6, Terminal = 7;
+        private const long Phase = 15, Cancelled = 16, Ending = 32, Next = 64;
+        private long _state;
+        private ulong _id;
+        protected Message[]? _retained;
+        private CancellationTokenRegistration _registration;
+        private ManualResetEvent? _join;
 
-    private sealed class SendCompletionEntry : CompletionEntry
-    {
-        private readonly CompletionOwner Owner;
         public IntPtr Context { get; set; }
-        private readonly RoutingId? _target;
-        private Message[]? _retained;
-        private readonly CancellationToken _cancellationToken;
-        private readonly TaskCompletionSource _completion;
-        private CancellationTokenRegistration _cancellationRegistration;
-        private SendEntryState _state;
-        private ulong _token;
-        private bool _cancelClaimed;
-        private bool _taskSettled;
-        private bool _payloadReleased;
+        protected CancellationToken Cancellation => cancellation;
+        protected abstract void Settle(Exception? failure, bool cancelled,
+            IReadOnlyList<Message>? parts, ReplyBatch replies);
+        protected virtual void Admit() { }
+        protected abstract SubmitAttempt Submit(CompletionOwner socket,
+            RoutingId? destination, Message[] parts);
 
-        internal SendCompletionEntry(CompletionOwner owner, RoutingId? target,
-            CancellationToken cancellationToken)
+        internal void Start()
         {
-            Owner = owner;
-            _target = target;
-            _cancellationToken = cancellationToken;
-            _completion = new TaskCompletionSource(
-                TaskCreationOptions.RunContinuationsAsynchronously);
-        }
-
-        internal Task Task => _completion.Task;
-
-        public void EnableCancellation()
-        {
-            if (!_cancellationToken.CanBeCanceled)
+            if (cancellation.CanBeCanceled)
+                _registration = cancellation.UnsafeRegister(
+                    static state => ((CompletionEntry)state!).Stop(true), this);
+            if (Interlocked.CompareExchange(ref _state, Calling, Ready) == Ready)
                 return;
-            _cancellationRegistration = _cancellationToken.Register(
-                static state => ((SendCompletionEntry)state!).Cancel(), this);
+            // Register can invoke the callback before returning its handle.
+            _registration.Unregister();
+            cancellation.ThrowIfCancellationRequested();
+            throw Shutdown(false);
         }
 
-        internal void CompleteInitialSuccess()
+        private static Exception Shutdown(bool admitted) => admitted
+            ? new ZlinkRequestException(RequestResult.Terminated)
+            : new ZlinkSubmitException(SubmitResult.Terminated, (int)ErrorCode.EShutdown);
+
+        private bool Change(long state, long phase) =>
+            Interlocked.CompareExchange(ref _state, (state & ~(Next - 1)) | phase, state) == state;
+
+        private void ReleaseStaging()
         {
-            lock (this)
-            {
-                if (_state == SendEntryState.Terminal)
-                    return;
-                _state = SendEntryState.Terminal;
-                Monitor.PulseAll(this);
-                ReleasePayloadLocked();
-                SetResultLocked();
-            }
-            _cancellationRegistration.Unregister();
-            Owner.Remove(this, Context);
+            if (_retained is not { } parts)
+                return;
+            _retained = null;
+            RequestReplySupport.DisposeParts(parts);
         }
 
-        internal void Arm(ulong token, Message[]? retained = null)
+        private void Finish(Exception? failure, bool cancelled = false,
+            IReadOnlyList<Message>? parts = null, bool detached = false,
+            ReplyBatch replies = default)
         {
-            lock (this)
+            _registration.Unregister();
+            ReleaseStaging();
+            if (!detached)
+                owner.Remove(this);
+            Settle(failure, cancelled, parts, replies);
+        }
+
+        // The initial submitter observes private faults in its catch block.
+        // A retry reports the same failure through the published tasks.
+        internal void AbortBeforeNativeWait(Exception failure) =>
+            Publish(Terminal, 0, failure);
+
+        internal void CompleteInitialSuccess() => Publish(Terminal, 0);
+        internal void PublishRequest(ulong id) => Publish(Reply, id);
+
+        internal void Arm(ulong token, Message[] retained)
+        {
+            _retained = retained;
+            Publish(Writable, token);
+        }
+
+        internal void ArmFailed(ulong token, Message[]? retained, Exception failure)
+        {
+            _retained = retained;
+            Publish(Detached, token, failure);
+        }
+
+        private void Publish(long next, ulong id, Exception? failure = null)
+        {
+            _id = id;
+            while (true)
             {
-                if (_state != SendEntryState.Registered || token == 0)
-                    throw new InvalidOperationException(
-                        "A writable wait must be armed once with a nonzero token.");
-                _token = token;
-                _retained = retained;
-                _state = SendEntryState.Waiting;
-                Monitor.PulseAll(this);
-                if (_cancelClaimed)
+                var state = Volatile.Read(ref _state);
+                var cancelled = (state & Cancelled) != 0 && failure is null;
+                var ending = (state & Ending) != 0;
+                if (next == Reply && (state & Phase) == Calling && !cancelled)
                 {
-                    ReleasePayloadLocked();
-                    SetCanceledLocked();
+                    // Admission is irrevocable before a reply can be taken.
+                    if (!Change(state, Admitting | (state & Ending)))
+                        continue;
+                    ReleaseStaging();
+                    Admit();
+                    continue;
                 }
-            }
-        }
 
-        internal void ArmFailed(ulong token, Message[]? retained,
-            Exception exception)
-        {
-            lock (this)
-            {
-                if (_state != SendEntryState.Registered || token == 0)
-                    return;
-                _token = token;
-                _retained = retained;
-                _state = SendEntryState.FailedWaiting;
-                Monitor.PulseAll(this);
-                ReleasePayloadLocked();
-                SetExceptionLocked(exception);
-            }
-            _cancellationRegistration.Unregister();
-        }
-
-        public void Capture(ref ZlinkCompletion completion)
-        {
-            Exception? terminalFailure = null;
-            var retry = false;
-            var keepExpectedWaiter = false;
-            lock (this)
-            {
-                while (_state == SendEntryState.Registered)
-                    Monitor.Wait(this);
-                if (_state == SendEntryState.FailedWaiting)
+                var destination = next == Terminal || ending ? Terminal
+                    : cancelled ? Detached : next;
+                if (!Change(state, destination))
+                    continue;
+                if (destination is Terminal or Detached)
                 {
-                    if (completion.CompletionId != _token)
+                    if (ending && next != Terminal && !cancelled)
+                        failure ??= Shutdown(next == Reply);
+                    Finish(failure, cancelled, detached: destination == Detached);
+                }
+                if (Volatile.Read(ref _join) is not null)
+                    Interlocked.Exchange(ref _join, null)?.Set();
+                return;
+            }
+        }
+
+        private long Join()
+        {
+            var state = Volatile.Read(ref _state);
+            if ((state & Phase) is not (Calling or Admitting))
+                return state;
+            // Only the drain can arrive early. Whichever side detaches this
+            // one-shot event takes responsibility for the wake-up.
+            using var signal = new ManualResetEvent(false);
+            Interlocked.Exchange(ref _join, signal);
+            state = Volatile.Read(ref _state);
+            if ((state & Phase) is Calling or Admitting ||
+                Interlocked.CompareExchange(ref _join, null, signal) is null)
+                signal.WaitOne();
+            return Volatile.Read(ref _state);
+        }
+
+        internal void FailLifecycle() => Stop(false);
+
+        private void Stop(bool cancel)
+        {
+            while (true)
+            {
+                var state = Volatile.Read(ref _state);
+                var phase = state & Phase;
+                if (phase == Terminal || (state & Ending) != 0 ||
+                    (cancel && ((state & Cancelled) != 0 || phase == Detached)))
+                    return;
+                if (phase is Calling or Admitting)
+                {
+                    var claim = state | (cancel ? Cancelled : Ending);
+                    if (Interlocked.CompareExchange(ref _state, claim, state) == state)
                         return;
-                    _state = SendEntryState.Terminal;
+                    continue;
                 }
-                if (_state != SendEntryState.Waiting)
-                {
-                    if (_state != SendEntryState.Terminal)
-                        return;
-                }
-                else if (completion.CompletionId != _token)
-                {
-                    terminalFailure = CreateProtocolFailure();
-                    _state = SendEntryState.FailedWaiting;
-                    ReleasePayloadLocked();
-                    SetExceptionLocked(terminalFailure);
-                    keepExpectedWaiter = true;
-                }
-                else if (completion.Kind != CompletionKind.Writable
-                    || completion.UserContext != Context)
-                {
-                    terminalFailure = CreateProtocolFailure();
-                    _state = SendEntryState.Terminal;
-                    ReleasePayloadLocked();
-                    SetExceptionLocked(terminalFailure);
-                }
-                else if (completion.SendResult !=
-                         ZlinkSendCompleteResult.Admitted)
-                {
-                    terminalFailure = CreateWritableFailure(completion);
-                    _state = SendEntryState.Terminal;
-                    ReleasePayloadLocked();
-                    SetExceptionLocked(terminalFailure);
-                }
-                else if (completion.SendTerminalErrno != 0)
-                {
-                    terminalFailure = CreateProtocolFailure();
-                    _state = SendEntryState.Terminal;
-                    ReleasePayloadLocked();
-                    SetExceptionLocked(terminalFailure);
-                }
-                else if (_cancelClaimed)
-                {
-                    _state = SendEntryState.Terminal;
-                    ReleasePayloadLocked();
-                    SetCanceledLocked();
-                }
-                else if (_retained is null)
-                {
-                    terminalFailure = CreateProtocolFailure();
-                    _state = SendEntryState.Terminal;
-                    SetExceptionLocked(terminalFailure);
-                }
+                var keep = cancel && phase is Writable or Reply;
+                if (!Change(state, keep ? Detached : Terminal))
+                    continue;
+                if (phase is not (Ready or Detached))
+                    Finish(cancel ? null : Shutdown(phase == Reply), cancel, detached: keep);
                 else
-                {
-                    _state = SendEntryState.Retrying;
-                    retry = true;
-                }
-            }
-
-            if (keepExpectedWaiter)
-                return;
-            if (!retry)
-            {
-                _cancellationRegistration.Unregister();
-                Owner.Remove(this, Context);
+                    owner.Remove(this);
                 return;
             }
-
-            (Owner._retries ??= new List<CompletionEntry>()).Add(this);
         }
 
-        public void Retry()
+        internal void FailDrainWait()
         {
-            var abandoned = false;
-            lock (this)
-            {
-                // The caller abandoned the send while it waited for WRITABLE:
-                // release the staged message and never resubmit.
-                if (_cancelClaimed)
-                {
-                    _state = SendEntryState.Terminal;
-                    ReleasePayloadLocked();
-                    SetCanceledLocked();
-                    abandoned = true;
-                }
-            }
-            if (abandoned)
-            {
-                _cancellationRegistration.Unregister();
-                Owner.Remove(this, Context);
+            var state = Volatile.Read(ref _state);
+            var phase = state & Phase;
+            if (phase is not (Queued or Writable or Reply))
                 return;
-            }
-            var attempt = Owner.SubmitSend(_target, _retained!, DontWait,
-                Context);
-            var terminal = false;
-            lock (this)
-            {
-                if (attempt.Succeeded && attempt.CompletionId == 0)
-                {
-                    _state = SendEntryState.Terminal;
-                    ReleasePayloadLocked();
-                    SetResultLocked();
-                    terminal = true;
-                }
-                else if (IsWritableWait(attempt))
-                {
-                    _token = attempt.CompletionId;
-                    _state = SendEntryState.Waiting;
-                    if (_cancelClaimed)
-                    {
-                        ReleasePayloadLocked();
-                        SetCanceledLocked();
-                    }
-                }
-                else
-                {
-                    var terminalFailure = attempt.CreateFailure();
-                    _state = SendEntryState.Terminal;
-                    ReleasePayloadLocked();
-                    SetExceptionLocked(terminalFailure);
-                    terminal = true;
-                }
-            }
-
-            if (terminal)
-            {
-                _cancellationRegistration.Unregister();
-                Owner.Remove(this, Context);
-            }
+            var keep = phase != Queued;
+            if (Change(state, keep ? Detached : Terminal))
+                Finish(phase == Writable && this is SendCompletionEntry
+                    ? new ZlinkSubmitException(SubmitResult.InternalError)
+                    : StateFailure(phase), detached: keep);
         }
 
-        public void AbortBeforeNativeWait(Exception exception)
+        private static Exception StateFailure(long phase) => phase == Reply
+            ? new ZlinkRequestException(RequestResult.InternalError)
+            : CreateProtocolFailure();
+
+        internal void Capture(ref ZlinkCompletion completion, ReplyBatch replies)
         {
-            lock (this)
-            {
-                if (_state == SendEntryState.Terminal)
-                    return;
-                _state = SendEntryState.Terminal;
-                Monitor.PulseAll(this);
-                ReleasePayloadLocked();
-                SetExceptionLocked(exception);
-            }
-            _cancellationRegistration.Unregister();
-            Owner.Remove(this, Context);
-        }
-
-        public void FailLifecycle()
-        {
-            AbortBeforeNativeWait(new ZlinkSubmitException(
-                SubmitResult.Terminated, (int)ErrorCode.EShutdown));
-        }
-
-        public void FailDrainWait()
-        {
-            if (_state == SendEntryState.Retrying)
-            {
-                AbortBeforeNativeWait(CreateProtocolFailure());
-                return;
-            }
-            lock (this)
-            {
-                if (_state != SendEntryState.Waiting)
-                    return;
-                _state = SendEntryState.FailedWaiting;
-                ReleasePayloadLocked();
-                SetExceptionLocked(new ZlinkSubmitException(
-                    SubmitResult.InternalError));
-            }
-        }
-
-        private void Cancel()
-        {
-            lock (this)
-            {
-                if (_state == SendEntryState.Terminal || _taskSettled)
-                    return;
-                _cancelClaimed = true;
-                SetCanceledLocked();
-                if (_state == SendEntryState.Waiting)
-                    ReleasePayloadLocked();
-            }
-        }
-
-        private void SetResultLocked()
-        {
-            if (_taskSettled)
-                return;
-            _taskSettled = true;
-            if (_cancelClaimed)
-                _completion.TrySetCanceled(_cancellationToken);
-            else
-                _completion.TrySetResult();
-        }
-
-        private void SetExceptionLocked(Exception exception)
-        {
-            if (_taskSettled)
-                return;
-            _taskSettled = true;
-            if (_cancelClaimed)
-                _completion.TrySetCanceled(_cancellationToken);
-            else
-                _completion.TrySetException(exception);
-        }
-
-        private void SetCanceledLocked()
-        {
-            if (_taskSettled)
-                return;
-            _taskSettled = true;
-            _completion.TrySetCanceled(_cancellationToken);
-        }
-
-        private void ReleasePayloadLocked()
-        {
-            if (_payloadReleased || _retained is null)
-                return;
-            _payloadReleased = true;
-            RequestReplySupport.DisposeParts(_retained);
-        }
-    }
-
-    private sealed class RequestCompletionEntry : TaskCompletionSource<IReadOnlyList<Message>>, CompletionEntry
-    {
-        private readonly CompletionOwner Owner;
-        public IntPtr Context { get; set; }
-        private readonly RoutingId? _target;
-        private readonly uint _timeoutMs;
-        private readonly CancellationToken _cancellationToken;
-        private readonly TaskCompletionSource _admitted = new(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        private CancellationTokenRegistration _cancellationRegistration;
-        private IReadOnlyList<Message> _reply = Array.Empty<Message>();
-        private Message[]? _retained;
-        private ulong _completionId;
-        private RequestEntryState _state;
-        private bool _cancelClaimed;
-        private bool _payloadReleased;
-
-        internal RequestCompletionEntry(CompletionOwner owner, RoutingId? target, uint timeoutMs,
-            CancellationToken cancellationToken)
-            : base(TaskCreationOptions.RunContinuationsAsynchronously)
-        {
-            Owner = owner;
-            _target = target;
-            _timeoutMs = timeoutMs;
-            _cancellationToken = cancellationToken;
-        }
-
-        internal Task Admitted => _admitted.Task;
-
-        public void EnableCancellation()
-        {
-            if (!_cancellationToken.CanBeCanceled)
-                return;
-            _cancellationRegistration = _cancellationToken.Register(
-                static state => ((RequestCompletionEntry)state!).Cancel(), this);
-        }
-
-        internal void PublishRequest(ulong completionId)
-        {
-            if (completionId == 0)
-                throw CreateProtocolFailure();
-            lock (this)
-            {
-                if (_state == RequestEntryState.Terminal)
-                    return;
-                if (_state != RequestEntryState.Registered)
-                    throw new InvalidOperationException(
-                        "A request completion must be published once.");
-                _completionId = completionId;
-                _state = RequestEntryState.WaitingRequest;
-                Monitor.PulseAll(this);
-                if (_cancelClaimed)
-                    SetCanceledLocked();
-                else
-                    SetAdmittedResultLocked();
-            }
-        }
-
-        internal void ArmWritable(ulong token, Message[] retained)
-        {
-            lock (this)
-            {
-                if (_state != RequestEntryState.Registered || token == 0)
-                    throw new InvalidOperationException(
-                        "A writable wait must be armed once with a nonzero token.");
-                _completionId = token;
-                _retained = retained;
-                _state = RequestEntryState.WaitingWritable;
-                Monitor.PulseAll(this);
-                if (_cancelClaimed)
-                {
-                    ReleasePayloadLocked();
-                    SetCanceledLocked();
-                }
-            }
-        }
-
-        internal void ArmFailed(ulong token, Message[]? retained,
-            Exception exception)
-        {
-            lock (this)
-            {
-                if (_state != RequestEntryState.Registered || token == 0)
-                    return;
-                _completionId = token;
-                _retained = retained;
-                _state = RequestEntryState.FailedWaiting;
-                Monitor.PulseAll(this);
-                ReleasePayloadLocked();
-                SetExceptionLocked(exception);
-            }
-            _cancellationRegistration.Unregister();
-        }
-
-        public unsafe void Capture(ref ZlinkCompletion completion)
-        {
+            long state;
+            long phase;
+            bool match;
             Exception? failure = null;
-            var retry = false;
-            var keepExpectedWaiter = false;
-            lock (this)
+            IReadOnlyList<Message>? parts = null;
+            try
             {
-                // The drain owns the native record until submit publication
-                // joins it. Waiting releases only this entry's monitor; other
-                // blocking submissions use their own entries and Core admission.
-                while (_state == RequestEntryState.Registered)
-                    Monitor.Wait(this);
-                if (_state == RequestEntryState.Terminal)
-                    return;
-                if (_state == RequestEntryState.FailedWaiting)
+                state = Join();
+                phase = state & Phase;
+                match = completion.CompletionId == _id;
+                if (phase is Writable or Reply)
                 {
-                    if (completion.CompletionId != _completionId)
-                        return;
-                    _state = RequestEntryState.Terminal;
-                }
-                else if (completion.CompletionId != _completionId)
-                {
-                    failure = CreateStateFailure();
-                    _state = RequestEntryState.FailedWaiting;
-                    ReleasePayloadLocked();
-                    SetExceptionLocked(failure);
-                    keepExpectedWaiter = true;
-                }
-                else if (_state == RequestEntryState.WaitingWritable)
-                {
-                    if (completion.Kind != CompletionKind.Writable
-                        || completion.UserContext != Context)
-                    {
-                        failure = CreateProtocolFailure();
-                        _state = RequestEntryState.Terminal;
-                        ReleasePayloadLocked();
-                        SetExceptionLocked(failure);
-                    }
-                    else if (completion.SendResult !=
-                             ZlinkSendCompleteResult.Admitted)
-                    {
-                        failure = CreateWritableFailure(completion);
-                        _state = RequestEntryState.Terminal;
-                        ReleasePayloadLocked();
-                        SetExceptionLocked(failure);
-                    }
-                    else if (completion.SendTerminalErrno != 0)
-                    {
-                        failure = CreateProtocolFailure();
-                        _state = RequestEntryState.Terminal;
-                        ReleasePayloadLocked();
-                        SetExceptionLocked(failure);
-                    }
-                    else if (_cancelClaimed)
-                    {
-                        _state = RequestEntryState.Terminal;
-                        ReleasePayloadLocked();
-                        SetCanceledLocked();
-                    }
-                    else if (_retained is null)
-                    {
-                        failure = CreateProtocolFailure();
-                        _state = RequestEntryState.Terminal;
-                        SetExceptionLocked(failure);
-                    }
-                    else
-                    {
-                        _state = RequestEntryState.Retrying;
-                        retry = true;
-                    }
-                }
-                else if (_state == RequestEntryState.WaitingRequest)
-                {
-                    _state = RequestEntryState.Terminal;
-                    if (completion.Kind != CompletionKind.Request
-                        || completion.UserContext != Context)
-                    {
-                        failure = new ZlinkRequestException(
-                            RequestResult.InternalError);
-                        SetExceptionLocked(failure);
-                    }
-                    else if (!_cancelClaimed)
+                    if (!match || completion.UserContext != Context ||
+                        completion.Kind != (phase == Reply ? CompletionKind.Request : CompletionKind.Writable))
+                        failure = StateFailure(phase);
+                    else if (phase == Reply)
                     {
                         if (completion.RequestResult != RequestResult.Ok)
-                        {
-                            failure = new ZlinkRequestException(
-                                completion.RequestResult);
-                            SetExceptionLocked(failure);
-                        }
+                            failure = new ZlinkRequestException(completion.RequestResult);
                         else
                         {
                             try
                             {
-                                _reply = MoveReply(ref completion);
-                                SetResultLocked();
+                                // Reserve storage before moving parts or claiming Terminal.
+                                // A failed allocation still follows normal record cleanup.
+                                replies.Reserve();
+                                parts = MoveReply(ref completion);
                             }
-                            catch (Exception exception)
-                            {
-                                failure = exception;
-                                SetExceptionLocked(failure);
-                            }
+                            catch (Exception exception) { failure = exception; }
                         }
                     }
+                    else if (completion.SendResult != ZlinkSendCompleteResult.Admitted)
+                        failure = CreateWritableFailure(completion);
+                    else if (completion.SendTerminalErrno != 0 || _retained is null)
+                        failure = CreateProtocolFailure();
+                }
+            }
+            finally
+            {
+                NativeMethods.zlink_completion_close(ref completion);
+            }
+
+            if (phase is Writable or Reply)
+            {
+                var retry = phase == Writable && failure is null;
+                if (Change(state, !match ? Detached : retry ? Queued : Terminal))
+                {
+                    if (retry)
+                        (owner._retries ??= new List<CompletionEntry>()).Add(this);
                     else
-                    {
-                        SetCanceledLocked();
-                    }
-                }
-                else
-                {
-                    failure = CreateStateFailure();
-                    _state = RequestEntryState.Terminal;
-                    ReleasePayloadLocked();
-                    SetExceptionLocked(failure);
-                }
-            }
-            if (keepExpectedWaiter)
-                return;
-            if (retry)
-            {
-                (Owner._retries ??= new List<CompletionEntry>()).Add(this);
-                return;
-            }
-            _cancellationRegistration.Unregister();
-            Owner.Remove(this, Context);
-        }
-
-        void CompletionEntry.Retry() => RetryRequest();
-
-        private void RetryRequest()
-        {
-            var abandoned = false;
-            lock (this)
-            {
-                // The caller abandoned the request while it waited for
-                // WRITABLE: release the staged message and never resubmit.
-                if (_cancelClaimed)
-                {
-                    _state = RequestEntryState.Terminal;
-                    ReleasePayloadLocked();
-                    SetCanceledLocked();
-                    abandoned = true;
-                }
-            }
-            if (abandoned)
-            {
-                _cancellationRegistration.Unregister();
-                Owner.Remove(this, Context);
-                return;
-            }
-            var attempt = Owner.SubmitRequest(_target, _retained!, _timeoutMs,
-                DontWait, Context);
-            var terminal = false;
-            lock (this)
-            {
-                if (attempt.Succeeded && attempt.CompletionId != 0)
-                {
-                    _completionId = attempt.CompletionId;
-                    _state = RequestEntryState.WaitingRequest;
-                    ReleasePayloadLocked();
-                    if (_cancelClaimed)
-                        SetCanceledLocked();
-                    else
-                        SetAdmittedResultLocked();
-                }
-                else if (IsWritableWait(attempt))
-                {
-                    _completionId = attempt.CompletionId;
-                    _state = RequestEntryState.WaitingWritable;
-                    if (_cancelClaimed)
-                    {
-                        ReleasePayloadLocked();
-                        SetCanceledLocked();
-                    }
-                }
-                else
-                {
-                    var failure = attempt.CreateFailure();
-                    _state = RequestEntryState.Terminal;
-                    ReleasePayloadLocked();
-                    SetExceptionLocked(failure);
-                    terminal = true;
-                }
-            }
-
-            if (terminal)
-            {
-                _cancellationRegistration.Unregister();
-                Owner.Remove(this, Context);
-            }
-        }
-
-        public void AbortBeforeNativeWait(Exception exception)
-        {
-            lock (this)
-            {
-                if (_state == RequestEntryState.Terminal)
+                        Finish(failure, parts: parts, detached: !match, replies: replies);
                     return;
-                _state = RequestEntryState.Terminal;
-                Monitor.PulseAll(this);
-                ReleasePayloadLocked();
-                if (!Task.IsCompleted)
-                {
-                    if (_cancelClaimed)
-                        SetCanceledLocked();
-                    else
-                        SetExceptionLocked(exception);
                 }
+                if (parts is not null)
+                    RequestReplySupport.DisposeParts(parts);
+                state = Volatile.Read(ref _state);
             }
-            _cancellationRegistration.Unregister();
-            Owner.Remove(this, Context);
+            if (match && (state & Phase) == Detached && Change(state, Terminal))
+                owner.Remove(this);
         }
 
-        public void FailLifecycle()
+        internal void Retry()
         {
-            Exception failure;
-            lock (this)
-                failure = _state is RequestEntryState.WaitingWritable or RequestEntryState.Retrying
-                    ? new ZlinkSubmitException(SubmitResult.Terminated,
-                        (int)ErrorCode.EShutdown)
-                    : new ZlinkRequestException(RequestResult.Terminated);
-            AbortBeforeNativeWait(failure);
-        }
-
-        public void FailDrainWait()
-        {
-            if (_state == RequestEntryState.Retrying)
-            {
-                AbortBeforeNativeWait(CreateStateFailure());
+            var state = Volatile.Read(ref _state);
+            if ((state & Phase) != Queued ||
+                Interlocked.CompareExchange(ref _state, state - Queued + Next + Calling, state) != state)
                 return;
-            }
-            lock (this)
-            {
-                if (_state is RequestEntryState.Registered
-                    or RequestEntryState.Terminal
-                    or RequestEntryState.FailedWaiting)
-                    return;
-                var failure = CreateStateFailure();
-                _state = RequestEntryState.FailedWaiting;
-                ReleasePayloadLocked();
-                if (!Task.IsCompleted)
-                    SetExceptionLocked(failure);
-            }
+            var attempt = Submit(owner, target, _retained!);
+            if (attempt.Succeeded && (attempt.CompletionId != 0) == (this is RequestCompletionEntry))
+                Publish(attempt.CompletionId == 0 ? Terminal : Reply, attempt.CompletionId);
+            else if (IsWritableWait(attempt))
+                Publish(Writable, attempt.CompletionId);
+            else
+                AbortBeforeNativeWait(attempt.CreateFailure());
         }
-
-        private void Cancel()
-        {
-            lock (this)
-            {
-                if (_state == RequestEntryState.Terminal || Task.IsCompleted)
-                    return;
-                _cancelClaimed = true;
-                SetCanceledLocked();
-                if (_state == RequestEntryState.WaitingWritable)
-                    ReleasePayloadLocked();
-            }
-        }
-
-        private Exception CreateStateFailure() =>
-            _state is RequestEntryState.WaitingWritable
-                or RequestEntryState.Retrying
-                ? CreateProtocolFailure()
-                : new ZlinkRequestException(RequestResult.InternalError);
 
         private static unsafe IReadOnlyList<Message> MoveReply(
             ref ZlinkCompletion completion)
@@ -1336,64 +1099,96 @@ internal sealed class CompletionOwner
             }
         }
 
-        private void SetResultLocked()
-        {
-            if (Task.IsCompleted)
-                return;
-            TrySetResult(_reply);
-        }
+    }
 
-        private void SetAdmittedResultLocked()
-        {
-            _admitted.TrySetResult();
-        }
+    private sealed class SendCompletionEntry(CompletionOwner owner, RoutingId? target,
+        CancellationToken cancellation) : CompletionEntry(owner, target, cancellation)
+    {
+        private readonly TaskCompletionSource _completion = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Task Task => _completion.Task;
 
-        private void SetExceptionLocked(Exception exception)
-        {
-            // A failure before admission ends both stages with one cause, and Reply reports it.
-            // Admitted's copy is marked observed so a caller that awaits only Reply does not get
-            // the same failure again as UnobservedTaskException (async-execution-model §stage).
-            if (_admitted.TrySetException(exception) && !Task.IsCompleted)
-                _ = _admitted.Task.Exception;
-            if (Task.IsCompleted)
-                return;
-            TrySetException(exception);
-        }
+        protected override SubmitAttempt Submit(CompletionOwner socket,
+            RoutingId? destination, Message[] parts) =>
+            socket.SubmitSend(destination, parts, DontWait, Context);
 
-        private void SetCanceledLocked()
+        protected override void Settle(Exception? failure, bool cancelled,
+            IReadOnlyList<Message>? parts, ReplyBatch replies)
         {
-            _admitted.TrySetCanceled(_cancellationToken);
-            if (Task.IsCompleted)
-                return;
-            TrySetCanceled(_cancellationToken);
-        }
-
-        private void ReleasePayloadLocked()
-        {
-            if (_payloadReleased || _retained is null)
-                return;
-            _payloadReleased = true;
-            RequestReplySupport.DisposeParts(_retained);
+            if (cancelled)
+                _completion.TrySetCanceled(Cancellation);
+            else if (failure is not null)
+                _completion.TrySetException(failure);
+            else
+                _completion.TrySetResult();
         }
     }
 
-    private enum SendEntryState
+    private sealed class RequestCompletionEntry : CompletionEntry
     {
-        Registered,
-        Waiting,
-        FailedWaiting,
-        Retrying,
-        Terminal
-    }
+        private readonly uint _timeoutMs;
+        private readonly TaskCompletionSource? _admitted;
+        private readonly TaskCompletionSource<IReadOnlyList<Message>> _reply = new(
+            TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private enum RequestEntryState
-    {
-        Registered,
-        WaitingWritable,
-        WaitingRequest,
-        FailedWaiting,
-        Retrying,
-        Terminal
+        // Only async submissions expose an admission task. A blocking request
+        // must wake its caller even when the public poller drains its reply.
+        internal RequestCompletionEntry(CompletionOwner owner, RoutingId? target,
+            uint timeoutMs) : base(owner, target, CancellationToken.None) => _timeoutMs = timeoutMs;
+
+        internal RequestCompletionEntry(CompletionOwner owner, RoutingId? target,
+            uint timeoutMs, CancellationToken cancellation) : base(owner, target, cancellation)
+        {
+            _timeoutMs = timeoutMs;
+            _admitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        internal Task Admitted => _admitted!.Task;
+        internal Task<IReadOnlyList<Message>> Task => _reply.Task;
+
+        protected override SubmitAttempt Submit(CompletionOwner socket,
+            RoutingId? destination, Message[] parts) =>
+            socket.SubmitRequest(destination, parts, _timeoutMs, DontWait, Context);
+
+        private Turn? _blocking;
+
+        internal void WaitForTurn(Turn turn, bool publicOwner)
+        {
+            turn.Public = publicOwner;
+            Interlocked.Exchange(ref _blocking, turn);
+            if (Task.IsCompleted)
+                turn.Wake(false);
+        }
+
+        internal void WakePublicWaiter()
+        {
+            if (Volatile.Read(ref _blocking) is { Public: true } turn)
+                turn.Wake(false);
+        }
+
+        protected override void Admit() => _admitted?.TrySetResult();
+
+        protected override void Settle(Exception? failure, bool cancelled,
+            IReadOnlyList<Message>? parts, ReplyBatch replies)
+        {
+            if (cancelled)
+            {
+                if (_admitted is { Task.IsCompleted: false })
+                    _admitted.TrySetCanceled(Cancellation);
+                _reply.TrySetCanceled(Cancellation);
+            }
+            else if (failure is not null)
+            {
+                // Reply exposes the same failure to callers that skip Admitted.
+                if (_admitted is { Task.IsCompleted: false } && _admitted.TrySetException(failure))
+                    _ = Admitted.Exception;
+                _reply.TrySetException(failure);
+            }
+            else
+                replies.Complete(new ReplyResult(_reply, parts!), _admitted is not null);
+            if (_admitted is null)
+                Interlocked.Exchange(ref _blocking, null)?.Wake(false);
+        }
     }
 }
 

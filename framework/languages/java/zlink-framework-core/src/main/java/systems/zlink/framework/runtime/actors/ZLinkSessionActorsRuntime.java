@@ -15,10 +15,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestCalls;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
-import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamActorControl;
 import systems.zlink.framework.runtime.streams.ZLinkStreamBindingIndex;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
@@ -28,6 +26,8 @@ import systems.zlink.framework.streams.ZLinkSessionActors;
 import systems.zlink.framework.streams.ZLinkSessionDispatchContext;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -1372,7 +1372,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         if (relocationStopped || observed == null || gate == null) {
             return CompletableFuture.completedFuture(
                     ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
-                            command, ServiceWirePilotCodec.SessionSealResult.BINDING_ABSENT));
+                            command,
+                            ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT));
         }
         if (!sessionRid.equals(command.session().sessionRid())
                 || !sealFenceMatches(command, observed)
@@ -1397,7 +1398,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 new SealTerminal(
                         command,
                         ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
-                                command, ServiceWirePilotCodec.SessionSealResult.SEALED));
+                                command,
+                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED));
         sealTerminals.put(sealKey(command), installed);
         installed.armDeadline(() -> expireRelocationSeal(installed), sessionRelocationSealTimeout);
         if (ingressDrainedCore(command)) {
@@ -1510,7 +1512,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
      * Session-Actor binding §8.1 seals ingress only; outbound pushes never wait for command 44.
      */
     public CompletionStage<Boolean> acceptBoundSessionSendAsync(
-            ZLinkBoundSessionPushCodec.Header command,
+            ZLinkServiceM6BWireCodec.BoundSessionSend command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
         return bindingIndex.submit(command, payload);
     }

@@ -17,7 +17,7 @@ import baseline_campaign as campaign
 BINDINGS = Path(__file__).resolve().parents[1]
 THROUGHPUT = 'RESULT,current,PUBSUB,tcp,64,throughput,100\n'
 INVALID_LATENCY = (
-    'RESULT,current,PUBSUB,tcp,64,latency,invalid:receiver_not_caught_up_by_deadline\n'
+    'RESULT,current,PUBSUB,tcp,64,latency,invalid:paced_drain_timeout\n'
 )
 
 
@@ -186,6 +186,31 @@ class BaselineCampaignTest(unittest.TestCase):
                 self.assertIsNone(result['throughput'])
                 self.assertIsNone(result['latency'])
 
+    def test_empty_multi_latency_keeps_active_throughput(self):
+        for pattern in campaign.MULTI_PATTERNS:
+            with self.subTest(pattern=pattern):
+                self.log.write_text(
+                    f'RESULT,current,{pattern},tcp,64,throughput,100\n'
+                    f'RESULT,current,{pattern},tcp,64,latency,invalid:no_latency_samples\n'
+                )
+                result = campaign.parse(self.log)
+                self.assertEqual(result['status'], 'latency_invalid')
+                self.assertEqual(result['throughput'], 100)
+                self.assertIsNone(result['latency'])
+
+    def test_pubsub_budget_uses_one_settle_and_one_latency_window(self):
+        # Six sequential phase waits, one result wait and 90s of process overhead.
+        for override in (None, 1000):
+            env = {'PERF_MULTI_LATENCY_DURATION_SECONDS': '30'}
+            if override:
+                env['PERF_MULTI_TIMEOUT_SECONDS'] = str(override)
+            result = (override or 60) + 30.5
+            phase = result if override else self.args.duration + 30.5 + 75
+            self.assertEqual(
+                campaign.case_timeout_seconds(self.args, 'PUBSUB', 'tcp', 64, env),
+                6 * phase + result + 90,
+            )
+
     def test_pubsub_timeout_covers_sequential_dotnet_waits(self):
         runner = (BINDINGS / 'dotnet/perf/multi/run_benchmarks.sh').read_text(encoding='utf-8')
         forwarding = re.search(r'^forward_one_way_phases\(\) \{.*?^}', runner, re.M | re.S).group()
@@ -216,7 +241,7 @@ printf '%s\n' "$(( CASE_TIMEOUT_SECONDS * 1000 ))"
                     ['bash', '-e', '-c', '\n'.join([*assignments, forwarding, probe])],
                     env=shell_env, text=True,
                 )
-                self.assertEqual(len(waits.splitlines()), 8)
+                self.assertEqual(len(waits.splitlines()), 7)
                 runner_budget = sum(map(int, waits.splitlines())) / 1000
                 self.assertGreater(
                     campaign.case_timeout_seconds(self.args, 'PUBSUB', transport, size, env),

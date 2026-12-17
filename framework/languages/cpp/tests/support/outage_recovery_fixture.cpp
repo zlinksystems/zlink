@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "spot_authority_fixture.hpp"
 #include "location_runtime_mesh_host_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/location_runtime_test_access.hpp"
@@ -178,8 +179,10 @@ void StoreOutageRetention::registered_owner (bool shared, bool retained, int los
         request.creating_payload = {std::byte{0}};
         request.capacity_bundle.actor_slots = kind == placement_object_kind_t::actor ? 1 : 0;
         request.capacity_bundle.spot_slots = kind == placement_object_kind_t::user_spot ? 1 : 0;
-        if (kind == placement_object_kind_t::user_spot)
+        if (kind == placement_object_kind_t::user_spot) {
+            request.creating_payload = test::spot_authority_fixture (request, true);
             request.capacity_bundle.spot_type = spot_type_capacity_delta_t{kind, type, 1};
+        }
         const auto reserved = store ().reserve (request).result ().value ();
         const auto *reservation = std::get_if<object_reserved_t> (&reserved);
         EXPECT_NE (nullptr, reservation);

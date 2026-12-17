@@ -1443,6 +1443,13 @@ struct task_result_access_t
     {
         return task._state.read_result ();
     }
+
+    template <typename T>
+    static task_t<T>
+    from_application_state (std::shared_ptr<application_task_shared_state_t<T>> state)
+    {
+        return task_t<T> (std::move (state));
+    }
 };
 
 template <typename T, typename TCallback>

@@ -1,18 +1,37 @@
 #!/usr/bin/env python3
 import json
+import importlib.util
 import os
+import functools
 import platform
 import selectors
 import statistics
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from datetime import datetime, timezone
 
 IS_WINDOWS = os.name == "nt"
 EXE_SUFFIX = ".exe" if IS_WINDOWS else ""
 SCRIPT_DIR = os.path.abspath(os.path.dirname(__file__))
-ROOT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", "..", ".."))
+sys.path.insert(0, os.path.join(SCRIPT_DIR, "..", "common"))
+from bench_profile import (
+    DEFAULT_MSG_SIZES,
+    RESULT_METRICS,
+    display_pattern,
+    print_cell,
+    print_completion,
+    special_status,
+    print_transport_header,
+)
+PERF_RUNNER = os.path.join(SCRIPT_DIR, "..", "..", "..", "perf", "run_comparison.py")
+perf_spec = importlib.util.spec_from_file_location("zlink_c_perf_runner", PERF_RUNNER)
+perf_runner = importlib.util.module_from_spec(perf_spec)
+perf_spec.loader.exec_module(perf_runner)
+
+
+ROOT_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "..", "..", "..", ".."))
 BUILD_CONFIG_DIRS = ("Release", "Debug", "RelWithDebInfo", "MinSizeRel")
 BENCH_ZMQ_ROOT = os.path.join(ROOT_DIR, "bindings", "c", "bench", "with_zmq")
 if not os.path.isdir(BENCH_ZMQ_ROOT):
@@ -36,56 +55,6 @@ def platform_arch_tag():
     else:
         arch_tag = machine
     return platform_tag, arch_tag
-
-
-def resolve_linux_paths():
-    sys_name = platform.system().lower()
-    if "darwin" in sys_name:
-        platform_tag = "macos"
-    else:
-        platform_tag = "linux"
-    machine = platform.machine().lower()
-    if machine in ("x86_64", "amd64"):
-        arch_tag = "x64"
-    elif machine in ("aarch64", "arm64"):
-        arch_tag = "arm64"
-    else:
-        arch_tag = machine
-
-    possible_paths = [
-        os.path.join(ROOT_DIR, "core", "build", f"{platform_tag}-{arch_tag}", "bin"),
-        os.path.join(
-            ROOT_DIR, "core", "build", f"{platform_tag}-{arch_tag}", "bin", "Release"
-        ),
-        os.path.join(ROOT_DIR, "core", "build", "bin"),
-    ]
-    build_dir = next((p for p in possible_paths if os.path.exists(p)), possible_paths[0])
-
-    linux_dist_dir = os.path.join(
-        BENCH_ZMQ_ROOT,
-        "libzmq",
-        "libzmq_dist",
-        "linux-x64",
-        "lib",
-    )
-    default_dist_dir = os.path.join(
-        BENCH_ZMQ_ROOT, "libzmq", "libzmq_dist", "lib"
-    )
-    libzmq_lib_dir = os.path.abspath(linux_dist_dir if os.path.exists(linux_dist_dir) else default_dist_dir)
-    env_libzmq_dir = os.environ.get("BENCH_LIBZMQ_LIB_DIR")
-    if env_libzmq_dir:
-        libzmq_lib_dir = os.path.abspath(env_libzmq_dir)
-
-    build_root = build_dir
-    base = os.path.basename(build_root)
-    if base in ("Release", "Debug", "RelWithDebInfo", "MinSizeRel"):
-        bin_root = os.path.dirname(build_root)
-        if os.path.basename(bin_root) == "bin":
-            build_root = os.path.dirname(bin_root)
-    elif base == "bin":
-        build_root = os.path.dirname(build_root)
-    zlink_lib_dir = os.path.abspath(os.path.join(build_root, "lib"))
-    return build_dir, libzmq_lib_dir, zlink_lib_dir
 
 
 def runtime_bin_dir_from_cmake_dir(cmake_build_dir):
@@ -174,7 +143,6 @@ def derive_cmake_build_dir(runtime_build_dir):
 
 
 if IS_WINDOWS:
-    BUILD_DIR = os.path.join(ROOT_DIR, "core", "build", "windows-x64", "bin", "Release")
     LIBZMQ_LIB_DIR = os.path.join(
         BENCH_ZMQ_ROOT,
         "libzmq",
@@ -185,30 +153,24 @@ if IS_WINDOWS:
     env_libzmq_dir = os.environ.get("BENCH_LIBZMQ_BIN_DIR")
     if env_libzmq_dir:
         LIBZMQ_LIB_DIR = os.path.abspath(env_libzmq_dir)
-    ZLINK_LIB_DIR = os.path.join(ROOT_DIR, "core", "build", "windows-x64", "bin", "Release")
 else:
-    BUILD_DIR, LIBZMQ_LIB_DIR, ZLINK_LIB_DIR = resolve_linux_paths()
+    LIBZMQ_LIB_DIR = os.environ.get("BENCH_LIBZMQ_LIB_DIR", "")
 
-DEFAULT_NUM_RUNS = 3
+ZLINK_LIB_DIR = ""
+
+DEFAULT_NUM_RUNS = 1
 PATTERN_SEPARATOR = "==============================================================================="
-SPLIT_SERVER_CLIENT_PATTERNS = {
-    "MULTI_DEALER_DEALER",
-    "MULTI_DEALER_ROUTER",
-    "MULTI_ROUTER_ROUTER",
-    "MULTI_PUBSUB",
-    "MULTI_STREAM",
-}
 SPLIT_BINARIES = {
     "zlink": {
     "MULTI_DEALER_DEALER": (
         "comp_zlink_multi_dealer_dealer_server",
         "comp_zlink_multi_dealer_dealer_client",
     ),
-    "MULTI_DEALER_ROUTER": (
+    "MULTI_DEALER_ROUTER_SENDSEND": (
         "comp_zlink_multi_dealer_router_server",
         "comp_zlink_multi_dealer_router_client",
     ),
-    "MULTI_ROUTER_ROUTER": (
+    "MULTI_ROUTER_ROUTER_SENDSEND": (
         "comp_zlink_multi_router_router_server",
         "comp_zlink_multi_router_router_client",
     ),
@@ -226,11 +188,11 @@ SPLIT_BINARIES = {
         "comp_std_zmq_multi_dealer_dealer_server",
         "comp_std_zmq_multi_dealer_dealer_client",
     ),
-    "MULTI_DEALER_ROUTER": (
+    "MULTI_DEALER_ROUTER_SENDSEND": (
         "comp_std_zmq_multi_dealer_router_server",
         "comp_std_zmq_multi_dealer_router_client",
     ),
-    "MULTI_ROUTER_ROUTER": (
+    "MULTI_ROUTER_ROUTER_SENDSEND": (
         "comp_std_zmq_multi_router_router_server",
         "comp_std_zmq_multi_router_router_client",
     ),
@@ -273,10 +235,10 @@ def parse_env_list(name, cast_fn):
 
 
 _env_transports = parse_env_list("BENCH_TRANSPORTS", str)
-TRANSPORTS = _env_transports if _env_transports else ["tcp"]
+TRANSPORTS = _env_transports if _env_transports else (["tcp"] if IS_WINDOWS else ["tcp", "ws"])
 
 _env_sizes = parse_env_list("BENCH_MSG_SIZES", int)
-MSG_SIZES = _env_sizes if _env_sizes else [64, 256, 1024, 65536, 131072, 262144]
+MSG_SIZES = _env_sizes if _env_sizes else list(DEFAULT_MSG_SIZES)
 
 FAIL_FAST = os.environ.get("BENCH_FAIL_FAST", "0") == "1"
 SHOW_PREP = (
@@ -289,7 +251,7 @@ base_env = os.environ.copy()
 def transport_supported_for_pattern(pattern_name, transport):
     if pattern_name == "MULTI_STREAM":
         return transport == "tcp"
-    return transport in ("tcp", "ipc")
+    return transport in ("tcp", "ws")
 
 
 def parse_nonnegative_int_env(name, default_value):
@@ -460,28 +422,20 @@ def get_env_for_lib(lib_name):
     else:
         if lib_name == "zlink":
             env["LD_LIBRARY_PATH"] = f"{ZLINK_LIB_DIR}:{env.get('LD_LIBRARY_PATH', '')}"
-        else:
+        elif LIBZMQ_LIB_DIR:
             env["LD_LIBRARY_PATH"] = f"{LIBZMQ_LIB_DIR}:{env.get('LD_LIBRARY_PATH', '')}"
     return env
 
 
 def parse_result_line(line, transport, expected_sizes):
-    if not line.startswith("RESULT,"):
+    result, _diagnostic = perf_runner.parse_result_line(line, transport, expected_sizes)
+    if result is None:
         return None
-    p = line.split(",")
-    if len(p) < 7:
+    line_transport, line_size, metric, value = result
+    if metric not in RESULT_METRICS:
         return None
-    try:
-        line_transport = p[3]
-        line_size = int(p[4])
-        metric = p[5].strip().lower()
-        value = float(p[6])
-    except ValueError:
-        return None
-    if line_transport != transport or line_size not in expected_sizes:
-        return None
-    if metric not in ("throughput", "latency"):
-        return None
+    if isinstance(value, perf_runner.InvalidMetric):
+        value = f"invalid:{value.reason}"
     return line_transport, line_size, metric, value
 
 
@@ -553,6 +507,55 @@ def _stop_server_process(proc, shutdown_timeout_ms):
                 pass
 
 
+def read_selected_pipe_lines(events, pending):
+    # Read from the descriptor selected by the OS. TextIOWrapper.readline()
+    # can keep a complete control record in its own buffer after select().
+    for key, _ in events:
+        pipe = key.fileobj
+        chunk = os.read(pipe.fileno(), 65536)
+        data = pending.pop(pipe, b"") + chunk
+        if not chunk:
+            if data:
+                yield pipe, data.decode("utf-8", errors="replace")
+            yield pipe, ""
+            continue
+
+        lines = data.split(b"\n")
+        pending[pipe] = lines.pop()
+        for line in lines:
+            yield pipe, (line + b"\n").decode("utf-8", errors="replace")
+
+
+def read_pipe_tail(pipe, pending):
+    return (pending.pop(pipe, b"") + pipe.buffer.read()).decode("utf-8", errors="replace")
+
+
+@functools.lru_cache(maxsize=1)
+def read_layout():
+    output = subprocess.check_output(
+        [os.path.join(BUILD_DIR, "bench_record_layout" + EXE_SUFFIX)],
+        env=get_env_for_lib("libzmq"), text=True
+    )
+    version, *sizes = output.split()
+    return version, *map(int, sizes)
+
+
+def record_bytes(pattern, size, layout):
+    _, part, header, topic, prefix = layout
+    if pattern == "MULTI_STREAM":
+        return size + prefix + part
+    count = int(os.environ.get("PERF_PART_COUNT", "2"))
+    return max(size, header) + count * part + (topic + part if pattern == "MULTI_PUBSUB" else 0)
+
+
+def capture_limits(line, source, limits):
+    if line.startswith("STREAM_BACKLOG,"):
+        limits["backlog"] = int(line.split(",")[1])
+    elif line.startswith("AUTO_HWM_DETAIL,"):
+        fields = dict(field.split("=", 1) for field in line.strip().split(",")[1:] if "=" in field)
+        limits[source] = [int(fields[key]) for key in ("sndhwm", "rcvhwm")]
+
+
 def run_split_server_client_test(
     server_binary_path,
     client_binary_path,
@@ -564,15 +567,13 @@ def run_split_server_client_test(
     timeout_sec,
     server_ready_timeout_ms,
     server_shutdown_timeout_ms,
-    warmup_seconds,
-    duration_seconds,
     progress_cb=None,
     metric_cb=None,
     env_override=None,
+    limits=None,
 ):
     env = dict(env_override) if env_override is not None else get_env_for_lib(lib_name)
     parsed = {}
-    expected_metric_count = len(expected_sizes) * 2
     outcome = {
         "parsed": parsed,
         "timed_out": False,
@@ -582,13 +583,43 @@ def run_split_server_client_test(
 
     server_cmd = [server_binary_path, lib_name, transport, str(fallback_size), "--server-only"]
     client_cmd = [client_binary_path, lib_name, transport, str(fallback_size)]
+    is_stream = pattern_name == "MULTI_STREAM"
+    if limits is None:
+        limits = {}
+    server_env, client_env = env.copy(), env.copy()
+    if lib_name == "zlink":
+        for role, child in (("server", server_env), ("client", client_env)):
+            child["PERF_MULTI_COMPONENT"] = role
+            child["PERF_MULTI_PRINT_AUTO_HWM_DETAIL"] = "1"
+            child.setdefault("PERF_CTX_AUTO_HWM_ENABLE", "1")
+            child.setdefault("PERF_CTX_AUTO_HWM_PROFILE", "balanced")
+    else:
+        cost = record_bytes(pattern_name, fallback_size, read_layout())
+        for role, child in (("server", server_env), ("client", client_env)):
+            if is_stream and role == "client":
+                continue
+            if role not in limits or (is_stream and not limits.get("backlog")):
+                outcome["error"] = f"missing_applied_hwm_{role}"
+                return outcome
+            child["PERF_MULTI_PRINT_AUTO_HWM_DETAIL"] = "0"
+            child["PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES"] = "1"
+            for key, value in zip(("SNDHWM", "RCVHWM"), limits[role]):
+                messages = max(1, min(value // cost, 2**31 - 1))
+                child["PERF_MULTI_" + key] = str(messages)
+                print(f"HWM,{transport},{fallback_size},{role},{key},{value},{cost},{messages}")
+        if is_stream:
+            server_cmd.append(str(limits["backlog"]))
+    pattern = display_pattern(pattern_name)
+    one_way = pattern in ("DEALER_DEALER", "PUBSUB")
     server_proc = None
+    proc = None
     selector = None
+    pending = {}
 
     try:
         server_proc = subprocess.Popen(
             server_cmd,
-            env=env,
+            env=server_env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -609,10 +640,13 @@ def run_split_server_client_test(
             events = selector.select(timeout=min(0.5, ready_deadline - time.monotonic()))
             if not events:
                 continue
-            for key, _ in events:
-                line = key.fileobj.readline()
+            for _, line in read_selected_pipe_lines(events, pending):
                 if not line:
                     continue
+                if special_status(line):
+                    outcome["error"] = special_status(line)
+                    return outcome
+                capture_limits(line, "server", limits)
                 endpoint = parse_ready_endpoint_line(line)
                 if endpoint:
                     break
@@ -636,7 +670,8 @@ def run_split_server_client_test(
         cmd = client_cmd + ["--endpoint", endpoint]
         proc = subprocess.Popen(
             cmd,
-            env=env,
+            env=client_env,
+            stdin=subprocess.PIPE if is_stream or one_way else None,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -647,6 +682,7 @@ def run_split_server_client_test(
         selector = selectors.DefaultSelector()
         if proc.stdout is not None:
             selector.register(proc.stdout, selectors.EVENT_READ)
+        selector.register(server_proc.stdout, selectors.EVENT_READ)
 
         timed_out = False
         process_done = False
@@ -664,30 +700,65 @@ def run_split_server_client_test(
                     break
                 continue
 
-            for key, _ in events:
-                line = key.fileobj.readline()
+            for pipe, line in read_selected_pipe_lines(events, pending):
+                source = "server" if pipe is server_proc.stdout else "client"
                 if not line:
-                    if proc.poll() is not None:
+                    selector.unregister(pipe)
+                    if source == "client":
+                        process_done = True
+                        break
+                    if server_proc.poll() not in (None, 0) and proc.poll() is None:
+                        outcome["error"] = f"server_exited_rc_{server_proc.returncode}"
                         process_done = True
                         break
                     continue
-                client_ready_size = parse_client_ready_size(line)
-                if client_ready_size is not None:
-                    if (
-                        client_ready_size in expected_sizes
-                        and server_proc is not None
-                        and server_proc.stdin is not None
-                    ):
-                        try:
-                            server_proc.stdin.write(f"START,{client_ready_size}\n")
-                            server_proc.stdin.flush()
-                        except Exception:
-                            pass
+
+                if special_status(line):
+                    outcome["error"] = special_status(line)
+                    return outcome
+                capture_limits(line, source, limits)
+                if perf_runner.forward_multi_phase(line, source, pattern, server_proc, proc, expected_sizes):
                     continue
+                if source == "server" and is_stream:
+                    if line.strip() == f"SERVER_START_READY,{fallback_size}":
+                        proc.stdin.write(f"START,{fallback_size}\n")
+                        proc.stdin.flush()
+                    elif env.get("PERF_DEBUG") or line.startswith("[multi-stream-server]"):
+                        print(line, end="", file=sys.stderr)
+                    continue
+
+                if source == "client":
+                    client_ready_size = parse_client_ready_size(line)
+                    if client_ready_size is not None and (one_way or is_stream):
+                        if client_ready_size not in expected_sizes:
+                            outcome["error"] = f"unexpected_ready_size_{client_ready_size}"
+                            process_done = True
+                            break
+                        start = f"START,{client_ready_size}\n"
+                        server_proc.stdin.write(start)
+                        server_proc.stdin.flush()
+                        if one_way:
+                            proc.stdin.write(start)
+                            proc.stdin.flush()
+                        continue
+                    if one_way and perf_runner.parse_client_done_size(line) in expected_sizes:
+                        server_proc.stdin.write("STOP\n")
+                        server_proc.stdin.flush()
+                        if pattern == "PUBSUB":
+                            proc.stdin.write("STOP\n")
+                            proc.stdin.flush()
+                        continue
+                if (env.get("PERF_DEBUG") or env.get("PERF_DEBUG_TRANSITIONS")) and line.startswith("["):
+                    print(line, end="", file=sys.stderr)
+                if special_status(line):
+                    outcome["error"] = special_status(line)
+                    return outcome
                 prep_line = parse_prep_line(line, transport, expected_sizes)
                 if prep_line and progress_cb is not None:
                     line_size, connect_ms, ready_ms = prep_line
                     progress_cb(line_size, connect_ms, ready_ms)
+                if env.get("PERF_DEBUG") and line.startswith("perf_stream_client: case_failed"):
+                    print(line, end="", file=sys.stderr)
                 parsed_line = parse_result_line(line, transport, expected_sizes)
                 if not parsed_line:
                     continue
@@ -698,18 +769,8 @@ def run_split_server_client_test(
                 if progress_cb is not None and metric == "throughput":
                     progress_cb(line_size)
 
-                if expected_metric_count > 0 and len(parsed) >= expected_metric_count:
-                    if proc.poll() is None:
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=2.0)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
-                            proc.wait()
-                    selector.close()
-                    outcome["returncode"] = 0
-                    return outcome
-
+        if outcome["error"] and proc.poll() is None:
+            proc.terminate()
         if timed_out:
             proc.kill()
             rc = proc.wait()
@@ -720,9 +781,13 @@ def run_split_server_client_test(
 
         selector.close()
         if proc.stdout is not None:
-            tail = proc.stdout.read()
+            tail = read_pipe_tail(proc.stdout, pending)
             if tail:
                 for line in tail.splitlines():
+                    capture_limits(line, "client", limits)
+                    if special_status(line):
+                        outcome["error"] = special_status(line)
+                        return outcome
                     prep_line = parse_prep_line(line, transport, expected_sizes)
                     if prep_line and progress_cb is not None:
                         line_size, connect_ms, ready_ms = prep_line
@@ -749,14 +814,30 @@ def run_split_server_client_test(
     finally:
         if selector is not None:
             selector.close()
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if proc is not None:
+            if proc.stdin is not None:
+                with suppress(OSError):
+                    proc.stdin.close()
+            if proc.stdout is not None:
+                proc.stdout.close()
         _stop_server_process(server_proc, server_shutdown_timeout_ms)
+        if server_proc is not None and server_proc.stdin is not None:
+            with suppress(OSError):
+                server_proc.stdin.close()
         if server_proc is not None and server_proc.stdout is not None:
-            try:
-                tail = server_proc.stdout.read()
-            except Exception:
+            with server_proc.stdout as stdout:
                 tail = ""
+                with suppress(OSError):
+                    tail = read_pipe_tail(stdout, pending)
             if tail:
                 for line in tail.splitlines():
+                    capture_limits(line, "server", limits)
+                    if special_status(line):
+                        outcome["error"] = special_status(line)
+                        continue
                     prep_line = parse_prep_line(line, transport, expected_sizes)
                     if prep_line and progress_cb is not None:
                         line_size, connect_ms, ready_ms = prep_line
@@ -773,18 +854,20 @@ def run_split_server_client_test(
 
 
 def run_single_test(
-    binary_name,
     lib_name,
     transport,
     pattern_name,
     sizes=None,
+    limits=None,
     progress_cb=None,
     metric_cb=None,
 ):
-    binary_path = os.path.join(BUILD_DIR, binary_name + EXE_SUFFIX)
     lib_name = canonical_lib_name(lib_name)
     env = get_env_for_lib(lib_name)
     env["BENCH_MULTI_PATTERN"] = pattern_name
+    env.setdefault("PERF_MULTI_DURATION_SECONDS", env.get("BENCH_MULTI_DURATION_SECONDS", "5"))
+    env.setdefault("PERF_MULTI_CLIENTS", env.get("BENCH_MULTI_CLIENTS", "100"))
+    env.setdefault("PERF_IO_THREADS", env.get("BENCH_IO_THREADS", "4"))
     size_list = list(sizes) if sizes else list(MSG_SIZES)
     if not size_list:
         size_list = [64]
@@ -795,232 +878,36 @@ def run_single_test(
 
     fallback_size = size_list[0]
     timeout_override = parse_nonnegative_int_env("BENCH_MULTI_TIMEOUT_SECONDS", 0)
-    duration_seconds = 5
-    warmup_seconds = 3
-    try:
-        duration_seconds = max(1, int(os.environ.get("BENCH_MULTI_DURATION_SECONDS", "5")))
-    except ValueError:
-        duration_seconds = 5
-    try:
-        warmup_seconds = max(0, int(os.environ.get("BENCH_MULTI_WARMUP_SECONDS", "3")))
-    except ValueError:
-        warmup_seconds = 3
-    if timeout_override > 0:
-        timeout_sec = timeout_override
-    else:
-        # Size-isolated execution should fail fast per size instead of waiting
-        # for a large whole-pattern timeout window.
-        size_timeout_floor = 180 if len(size_list) <= 1 else 300
-        timeout_sec = max(
-            size_timeout_floor,
-            (warmup_seconds + duration_seconds) * max(1, len(size_list)) * 8 + 120,
-        )
-
+    duration_seconds = max(1, parse_nonnegative_int_env("PERF_MULTI_DURATION_SECONDS", 5))
+    latency_seconds = max(1, parse_nonnegative_int_env(
+        "PERF_MULTI_LATENCY_DURATION_SECONDS", duration_seconds
+    ))
+    timeout_sec = timeout_override or max(
+        180 if len(size_list) <= 1 else 300,
+        (duration_seconds + latency_seconds) * len(size_list) * 8 + 120,
+    )
     expected_sizes = set(size_list)
 
-    try:
-        if pattern_name in SPLIT_SERVER_CLIENT_PATTERNS:
-            split_server_bin, split_client_bin = SPLIT_BINARIES.get(lib_name, {}).get(
-                pattern_name, (None, None)
-            )
-            if not split_server_bin or not split_client_bin:
-                return {
-                    "parsed": {},
-                    "timed_out": False,
-                    "returncode": -1,
-                    "error": f"missing_split_mapping_{pattern_name}",
-                }
-            split_server_path = os.path.join(
-                BUILD_DIR, split_server_bin + EXE_SUFFIX
-            )
-            split_client_path = os.path.join(
-                BUILD_DIR, split_client_bin + EXE_SUFFIX
-            )
-            return run_split_server_client_test(
-                split_server_path,
-                split_client_path,
-                lib_name,
-                transport,
-                pattern_name,
-                fallback_size,
-                expected_sizes,
-                timeout_sec,
-                SERVER_READY_TIMEOUT_MS,
-                SERVER_SHUTDOWN_TIMEOUT_MS,
-                warmup_seconds,
-                duration_seconds,
-                progress_cb=progress_cb,
-                metric_cb=metric_cb,
-                env_override=env,
-            )
-
-        if IS_WINDOWS:
-            cmd = [binary_path, lib_name, transport, str(fallback_size)]
-        elif os.environ.get("BENCH_TASKSET") == "1":
-            cmd = [
-                "taskset",
-                "-c",
-                "1",
-                binary_path,
-                lib_name,
-                transport,
-                str(fallback_size),
-            ]
-        else:
-            cmd = [binary_path, lib_name, transport, str(fallback_size)]
-
-        parsed = {}
-        expected_metric_count = len(expected_sizes) * 2
-        outcome = {
-            "parsed": parsed,
-            "timed_out": False,
-            "returncode": 0,
-            "error": "",
-        }
-        if IS_WINDOWS:
-            result = subprocess.run(
-                cmd, env=env, capture_output=True, text=True, timeout=timeout_sec
-            )
-            for line in result.stdout.splitlines():
-                prep_line = parse_prep_line(line, transport, expected_sizes)
-                if prep_line and progress_cb is not None:
-                    line_size, connect_ms, ready_ms = prep_line
-                    progress_cb(line_size, connect_ms, ready_ms)
-                parsed_line = parse_result_line(line, transport, expected_sizes)
-                if not parsed_line:
-                    continue
-                line_transport, line_size, metric, value = parsed_line
-                parsed[f"{line_transport}|{line_size}|{metric}"] = value
-                if metric_cb is not None:
-                    metric_cb(line_size, metric, value)
-                if progress_cb is not None and metric == "throughput":
-                    progress_cb(line_size)
-            outcome["returncode"] = result.returncode
-            return outcome
-
-        proc = subprocess.Popen(
-            cmd,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-        )
-
-        deadline = time.monotonic() + timeout_sec
-        selector = selectors.DefaultSelector()
-        if proc.stdout is not None:
-            selector.register(proc.stdout, selectors.EVENT_READ)
-
-        timed_out = False
-        process_done = False
-        while True:
-            if process_done:
-                break
-            now = time.monotonic()
-            if now >= deadline:
-                timed_out = True
-                break
-
-            events = selector.select(timeout=min(1.0, deadline - now))
-            if not events:
-                if proc.poll() is not None:
-                    break
-                continue
-
-            for key, _ in events:
-                line = key.fileobj.readline()
-                if not line:
-                    if proc.poll() is not None:
-                        process_done = True
-                        break
-                    continue
-                prep_line = parse_prep_line(line, transport, expected_sizes)
-                if prep_line and progress_cb is not None:
-                    line_size, connect_ms, ready_ms = prep_line
-                    progress_cb(line_size, connect_ms, ready_ms)
-                parsed_line = parse_result_line(line, transport, expected_sizes)
-                if not parsed_line:
-                    continue
-                line_transport, line_size, metric, value = parsed_line
-                parsed[f"{line_transport}|{line_size}|{metric}"] = value
-                if metric_cb is not None:
-                    metric_cb(line_size, metric, value)
-                if progress_cb is not None and metric == "throughput":
-                    progress_cb(line_size)
-
-                if expected_metric_count > 0 and len(parsed) >= expected_metric_count:
-                    if proc.poll() is None:
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=2.0)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
-                            proc.wait()
-                    selector.close()
-                    outcome["returncode"] = 0
-                    return outcome
-
-        if timed_out:
-            proc.kill()
-            rc = proc.wait()
-            selector.close()
-            outcome["timed_out"] = True
-            outcome["returncode"] = rc
-            return outcome
-
-        selector.close()
-
-        if proc.stdout is not None:
-            tail = proc.stdout.read()
-            if tail:
-                for line in tail.splitlines():
-                    prep_line = parse_prep_line(line, transport, expected_sizes)
-                    if prep_line and progress_cb is not None:
-                        line_size, connect_ms, ready_ms = prep_line
-                        progress_cb(line_size, connect_ms, ready_ms)
-                    parsed_line = parse_result_line(line, transport, expected_sizes)
-                    if not parsed_line:
-                        continue
-                    line_transport, line_size, metric, value = parsed_line
-                    parsed[f"{line_transport}|{line_size}|{metric}"] = value
-                    if metric_cb is not None:
-                        metric_cb(line_size, metric, value)
-                    if progress_cb is not None and metric == "throughput":
-                        progress_cb(line_size)
-
-                    if expected_metric_count > 0 and len(parsed) >= expected_metric_count:
-                        if proc.poll() is None:
-                            proc.terminate()
-                            try:
-                                proc.wait(timeout=2.0)
-                            except subprocess.TimeoutExpired:
-                                proc.kill()
-                                proc.wait()
-                        outcome["returncode"] = 0
-                        return outcome
-
-        rc = proc.wait()
-        outcome["returncode"] = rc
-        return outcome
-    except subprocess.TimeoutExpired:
-        return {
-            "parsed": {},
-            "timed_out": True,
-            "returncode": -1,
-            "error": "timeout_expired",
-        }
-    except Exception as exc:
-        return {
-            "parsed": {},
-            "timed_out": False,
-            "returncode": -1,
-            "error": f"exception_{type(exc).__name__}",
-        }
+    server, client = SPLIT_BINARIES[lib_name][pattern_name]
+    return run_split_server_client_test(
+        os.path.join(BUILD_DIR, server + EXE_SUFFIX),
+        os.path.join(BUILD_DIR, client + EXE_SUFFIX),
+        lib_name,
+        transport,
+        pattern_name,
+        fallback_size,
+        expected_sizes,
+        timeout_sec,
+        SERVER_READY_TIMEOUT_MS,
+        SERVER_SHUTDOWN_TIMEOUT_MS,
+        progress_cb=progress_cb,
+        metric_cb=metric_cb,
+        env_override=env,
+        limits=limits,
+    )
 
 
 def collect_data(
-    binary_name,
     lib_name,
     pattern_name,
     num_runs,
@@ -1031,6 +918,7 @@ def collect_data(
     announce=True,
     show_progress=True,
     allow_no_data=False,
+    limits=None,
 ):
     if announce:
         print(f"  > Benchmarking {lib_name} for {pattern_name}...")
@@ -1048,8 +936,7 @@ def collect_data(
             metrics_raw = {}
             failed_runs = 0
             expected_keys = [
-                f"{tr}|{sz}|throughput",
-                f"{tr}|{sz}|latency",
+                f"{tr}|{sz}|{metric}" for metric in RESULT_METRICS
             ]
 
             for i in range(num_runs):
@@ -1092,11 +979,11 @@ def collect_data(
                         live_metrics.pop(size, None)
 
                 run_outcome = run_single_test(
-                    binary_name,
                     lib_name,
                     tr,
                     pattern_name,
                     sizes=[sz],
+                    limits=limits,
                     progress_cb=on_size_done,
                     metric_cb=on_metric,
                 )
@@ -1132,12 +1019,12 @@ def collect_data(
                     maybe_cooldown()
                     continue
 
-                if not results:
+                if rc not in (0, None) or not results:
                     if allow_no_data:
                         maybe_cooldown()
                         continue
                     failed_runs += 1
-                    reason = f"no_data_rc_{rc}" if rc not in (0, None) else "no_data"
+                    reason = f"process_rc_{rc}" if rc not in (0, None) else "no_data"
                     failures.append((pattern_name, lib_name, tr, sz, reason))
                     if FAIL_FAST:
                         if show_progress:
@@ -1167,7 +1054,8 @@ def collect_data(
                 maybe_cooldown()
 
             for key, vals in metrics_raw.items():
-                final_stats[key] = statistics.median(vals) if vals else 0
+                invalid = next((v for v in vals if isinstance(v, str)), None)
+                final_stats[key] = invalid if invalid is not None else statistics.median(vals)
 
             if show_progress:
                 if failed_runs:
@@ -1206,7 +1094,7 @@ def sanitize_metric_map(raw):
         return out
     for k, v in raw.items():
         try:
-            out[str(k)] = float(v)
+            out[str(k)] = v if isinstance(v, str) and v.startswith("invalid:") else float(v)
         except Exception:
             continue
     return out
@@ -1224,119 +1112,52 @@ def sanitize_failures(raw):
     return out
 
 
+def comparison_conditions():
+    return {
+        "clients": os.environ.get("PERF_MULTI_CLIENTS", "100"),
+        "io_threads": os.environ.get("PERF_IO_THREADS", "4"),
+        "duration": os.environ.get("PERF_MULTI_DURATION_SECONDS", "5"),
+        "latency_duration": os.environ.get("PERF_MULTI_LATENCY_DURATION_SECONDS",
+                                           os.environ.get("PERF_MULTI_DURATION_SECONDS", "5")),
+        "libzmq_version": read_layout()[0],
+        "layout": list(read_layout()[1:]),
+        "part_count": os.environ.get("PERF_PART_COUNT", "2"),
+    }
+
+
 def get_cached_std_entry(cache_data, pattern_name):
     patterns = cache_data.get("patterns")
     if not isinstance(patterns, dict):
         return None
     entry = patterns.get(pattern_name)
-    if not isinstance(entry, dict):
+    if not isinstance(entry, dict) or entry.get("conditions") != comparison_conditions():
         return None
     std_data = sanitize_metric_map(entry.get("data", {}))
     std_fail = sanitize_failures(entry.get("failures", []))
     return std_data, std_fail
 
 
-def has_valid_cached_metrics(std_data):
-    if not isinstance(std_data, dict):
-        return False
-    for tr in TRANSPORTS:
-        for sz in MSG_SIZES:
-            k_t = f"{tr}|{sz}|throughput"
-            k_l = f"{tr}|{sz}|latency"
-            t = metric_or_none(std_data, k_t)
-            l = metric_or_none(std_data, k_l)
-            if t is None or l is None:
-                return False
-            if t <= 0.0 or l <= 0.0:
-                return False
-    return True
+def has_valid_cached_metrics(std_data, pattern_name):
+    return all(
+        f"{tr}|{sz}|{metric}" in std_data
+        for tr in TRANSPORTS
+        if transport_supported_for_pattern(pattern_name, tr)
+        for sz in MSG_SIZES
+        for metric in RESULT_METRICS
+    )
 
 
-def update_cached_std_entry(cache_data, pattern_name, std_data, std_fail):
+def update_cached_std_entry(cache_data, pattern_name, std_data, std_fail, applied):
     patterns = cache_data.setdefault("patterns", {})
     patterns[pattern_name] = {
+        "conditions": comparison_conditions(),
+        "applied": applied,
         "data": sanitize_metric_map(std_data),
         "failures": [list(x) for x in std_fail],
         "updated_at_utc": datetime.now(timezone.utc).isoformat(),
         "transports": list(TRANSPORTS),
         "msg_sizes": list(MSG_SIZES),
     }
-
-
-def format_throughput(msgs_per_sec):
-    return f"{msgs_per_sec/1e3:6.2f} Kmsg/s"
-
-
-def metric_or_none(metric_map, key):
-    if key not in metric_map:
-        return None
-    try:
-        return float(metric_map[key])
-    except Exception:
-        return None
-
-
-def print_transport_report_header(transport):
-    size_w = 6
-    metric_w = 10
-    val_w = 16
-    diff_w = 9
-    print(f"\n### Transport: {transport}")
-    print(
-        f"| {'Size':<{size_w}} | {'Metric':<{metric_w}} | {'Standard libzmq':>{val_w}} | {'zlink':>{val_w}} | {'Diff (%)':>{diff_w}} |"
-    )
-    print(
-        f"|{'-' * (size_w + 2)}|{'-' * (metric_w + 2)}|{'-' * (val_w + 2)}|{'-' * (val_w + 2)}|{'-' * (diff_w + 2)}|"
-    )
-
-
-def print_size_comparison_rows(transport, size, std_data, zlk_data, std_available=True):
-    size_w = 6
-    metric_w = 10
-    val_w = 16
-    diff_w = 9
-
-    k_t = f"{transport}|{size}|throughput"
-    k_l = f"{transport}|{size}|latency"
-    zlk_t = metric_or_none(zlk_data, k_t)
-    zlk_l = metric_or_none(zlk_data, k_l)
-
-    zlk_t_s = format_throughput(zlk_t) if zlk_t is not None else "N/A"
-    zlk_l_s = f"{zlk_l:8.2f} ms" if zlk_l is not None else "N/A"
-    if std_available:
-        std_t = metric_or_none(std_data, k_t)
-        std_l = metric_or_none(std_data, k_l)
-        std_t_s = format_throughput(std_t) if std_t is not None else "N/A"
-        std_l_s = f"{std_l:8.2f} ms" if std_l is not None else "N/A"
-        if std_t is not None and zlk_t is not None and std_t > 0:
-            t_diff = (zlk_t - std_t) / std_t * 100.0
-            t_diff_s = f"{t_diff:>+7.2f}%"
-        else:
-            t_diff_s = "N/A"
-        if std_l is not None and zlk_l is not None and std_l > 0:
-            l_diff = (std_l - zlk_l) / std_l * 100.0
-            l_diff_s = f"{l_diff:>+7.2f}%"
-        else:
-            l_diff_s = "N/A"
-    else:
-        std_t_s = "N/A"
-        std_l_s = "N/A"
-        t_diff_s = "N/A"
-        l_diff_s = "N/A"
-
-    print(
-        f"| {f'{size}B':<{size_w}} | {'Throughput':<{metric_w}} | {std_t_s:>{val_w}} | {zlk_t_s:>{val_w}} | {t_diff_s:>{diff_w}} |"
-    )
-    print(
-        f"| {f'{size}B':<{size_w}} | {'Latency':<{metric_w}} | {std_l_s:>{val_w}} | {zlk_l_s:>{val_w}} | {l_diff_s:>{diff_w}} |"
-    )
-
-
-def print_pattern_report(std_data, zlk_data, std_available=True):
-    for tr in TRANSPORTS:
-        print_transport_report_header(tr)
-        for sz in MSG_SIZES:
-            print_size_comparison_rows(tr, sz, std_data, zlk_data, std_available)
 
 
 def normalize_pattern_name(raw):
@@ -1350,8 +1171,10 @@ def normalize_pattern_name(raw):
 
     aliases = {
         "DEALER_DEALER": "MULTI_DEALER_DEALER",
-        "DEALER_ROUTER": "MULTI_DEALER_ROUTER",
-        "ROUTER_ROUTER": "MULTI_ROUTER_ROUTER",
+        "DEALER_ROUTER": "MULTI_DEALER_ROUTER_SENDSEND",
+        "DEALER_ROUTER_SENDSEND": "MULTI_DEALER_ROUTER_SENDSEND",
+        "ROUTER_ROUTER": "MULTI_ROUTER_ROUTER_SENDSEND",
+        "ROUTER_ROUTER_SENDSEND": "MULTI_ROUTER_ROUTER_SENDSEND",
         "PUBSUB": "MULTI_PUBSUB",
         "STREAM": "MULTI_STREAM",
     }
@@ -1378,14 +1201,14 @@ def parse_args():
         "Env:\n"
         "  BENCH_TRANSPORTS=tcp\n"
         "  BENCH_MSG_SIZES=1024\n"
-        "  BENCH_MULTI_CLIENTS=100 (stream=10000)\n"
+        "  BENCH_MULTI_CLIENTS=100\n"
         "  PERF_MULTI_STREAM_CONNECT_BATCH=256 (recommended for stream=10000)\n"
-        "  BENCH_MULTI_HWM=100 (stream=10)\n"
+        "  PERF_MULTI_HWM=bytes (default: auto)\n"
         "  BENCH_MULTI_SNDTIMEO_MS=200\n"
         "  BENCH_MULTI_RCVTIMEO_MS=200\n"
-        "  BENCH_MULTI_MONITOR_HWM_BYTES=1000\n"
+        "  PERF_MULTI_MONITOR_HWM_BYTES=4096000\n"
         "  BENCH_MULTI_CONNECT_READY_TIMEOUT_MS=5000\n"
-        "  BENCH_MULTI_WARMUP_SECONDS=2\n"
+        ""
         "  BENCH_MULTI_DURATION_SECONDS=5\n"
         "  BENCH_MULTI_CONNECT_CONCURRENCY=128\n"
         "  BENCH_MULTI_RUN_COOLDOWN_MS=3000\n"
@@ -1484,7 +1307,21 @@ def main():
         refresh_std_cache,
         std_cache_file,
     ) = parse_args()
-    BUILD_DIR = normalize_build_dir(build_dir) if build_dir else normalize_build_dir(BUILD_DIR)
+    default_build_dir = os.path.join(ROOT_DIR, "bindings", "c", "build-bench-zmq")
+    if IS_WINDOWS:
+        default_build_dir = os.path.join(default_build_dir, "windows-x64")
+    requested_build_dir = os.path.normcase(os.path.realpath(build_dir or default_build_dir))
+    perf_build_dir = os.path.normcase(
+        os.path.realpath(os.path.join(ROOT_DIR, "bindings", "c", "build"))
+    )
+    if (
+        requested_build_dir == perf_build_dir
+        or requested_build_dir.startswith(perf_build_dir + os.sep)
+        or perf_build_dir.startswith(requested_build_dir + os.sep)
+    ):
+        print("Error: the C perf build directory is reserved", file=sys.stderr)
+        return 1
+    BUILD_DIR = normalize_build_dir(requested_build_dir)
     ZLINK_LIB_DIR = derive_zlink_lib_dir(BUILD_DIR)
     cache_file = os.path.abspath(std_cache_file) if std_cache_file else DEFAULT_STD_CACHE_FILE
     std_cache = load_std_cache(cache_file)
@@ -1500,8 +1337,8 @@ def main():
 
     comparisons = [
         ("comp_std_zmq_multi_dealer_dealer_client", "comp_zlink_multi_dealer_dealer_client", "MULTI_DEALER_DEALER"),
-        ("comp_std_zmq_multi_dealer_router_client", "comp_zlink_multi_dealer_router_client", "MULTI_DEALER_ROUTER"),
-        ("comp_std_zmq_multi_router_router_client", "comp_zlink_multi_router_router_client", "MULTI_ROUTER_ROUTER"),
+        ("comp_std_zmq_multi_dealer_router_client", "comp_zlink_multi_dealer_router_client", "MULTI_DEALER_ROUTER_SENDSEND"),
+        ("comp_std_zmq_multi_router_router_client", "comp_zlink_multi_router_router_client", "MULTI_ROUTER_ROUTER_SENDSEND"),
         ("comp_std_zmq_multi_pubsub_client", "comp_zlink_multi_pubsub_client", "MULTI_PUBSUB"),
         ("comp_std_zmq_multi_stream_client", "comp_zlink_multi_stream", "MULTI_STREAM"),
     ]
@@ -1515,16 +1352,21 @@ def main():
         return 2
 
     selected_comparisons = select_comparisons(comparisons, pattern_req)
-    missing_cache_patterns = []
-    for _, _, p_name in selected_comparisons:
-        cached_entry = get_cached_std_entry(std_cache, p_name)
-        if cached_entry is None or not has_valid_cached_metrics(cached_entry[0]):
-            missing_cache_patterns.append(p_name)
-    need_std_baseline = (not zlink_only) or refresh_std_cache or bool(
-        missing_cache_patterns
-    )
-
-    expected_bins = expected_runtime_binaries(selected_comparisons, need_std_baseline)
+    invalid_transports = set(TRANSPORTS) - {"tcp", "ws"}
+    if invalid_transports:
+        print(f"Error: unsupported multi transports: {', '.join(sorted(invalid_transports))}",
+              file=sys.stderr)
+        return 2
+    if selected_comparisons and not any(
+        transport_supported_for_pattern(pattern, tr)
+        for _, _, pattern in selected_comparisons
+        for tr in TRANSPORTS
+    ):
+        print("Error: no supported transport for the selected patterns", file=sys.stderr)
+        return 2
+    # Even a cache hit must be rechecked against this run's applied HWM.
+    expected_bins = expected_runtime_binaries(selected_comparisons, True)
+    expected_bins.append("bench_record_layout")
     missing = collect_missing_binaries(BUILD_DIR, expected_bins)
     no_autobuild = (
         os.environ.get("BENCH_NO_AUTOBUILD") == "1"
@@ -1566,7 +1408,7 @@ def main():
         BUILD_DIR = normalize_build_dir(runtime_bin_dir_from_cmake_dir(cmake_build_dir))
         ZLINK_LIB_DIR = derive_zlink_lib_dir(BUILD_DIR)
         build_targets = collect_multi_build_targets(
-            selected_comparisons, need_std_baseline
+            selected_comparisons, True
         )
         build_rc = run_cmake_build(cmake_build_dir, build_targets)
         if build_rc != 0:
@@ -1584,13 +1426,13 @@ def main():
             print(f"  - {name}{EXE_SUFFIX}", file=sys.stderr)
         return 2
 
-    any_failure = False
     all_failures = []
+    result_lines = 0
+    total = 0
     cache_updated = False
-    print_final_report = os.environ.get("BENCH_MULTI_PRINT_FINAL_REPORT", "0") == "1"
 
     printed_pattern = False
-    for pattern_index, (std_bin, zlk_bin, p_name) in enumerate(selected_comparisons):
+    for pattern_index, (_, _, p_name) in enumerate(selected_comparisons):
 
         if printed_pattern:
             print("")
@@ -1598,17 +1440,32 @@ def main():
             print("")
         else:
             print("")
-        print(f"## PATTERN: {p_name}")
+        print("## Effective Options (start)")
+        for key, value in (
+            ("clients", os.environ.get("PERF_MULTI_CLIENTS", "100")),
+            ("duration_seconds", os.environ.get("PERF_MULTI_DURATION_SECONDS", "5")),
+            ("latency_duration_seconds", os.environ.get("PERF_MULTI_LATENCY_DURATION_SECONDS",
+                                                       os.environ.get("PERF_MULTI_DURATION_SECONDS", "5"))),
+            ("msg_sizes", ", ".join(map(str, MSG_SIZES))),
+            ("transports", ", ".join(tr for tr in TRANSPORTS if transport_supported_for_pattern(p_name, tr))),
+            ("io_threads", os.environ.get("PERF_IO_THREADS", "4")),
+            ("hwm_bytes", os.environ.get("PERF_MULTI_HWM", "auto")),
+            ("runs", num_runs),
+        ):
+            print(f"- {key}: {value}")
+        print("## Effective Options (end)")
+        print(f"## PATTERN: {display_pattern(p_name)}")
         printed_pattern = True
 
         std_data = {}
         std_fail = []
         zlk_data = {}
         zlk_fail = []
-        live_rows = 0
 
+        applied = {}
+        cached_limits = {}
         cached = get_cached_std_entry(std_cache, p_name)
-        cached_valid = cached is not None and has_valid_cached_metrics(cached[0])
+        cached_valid = cached is not None and has_valid_cached_metrics(cached[0], p_name)
         std_from_cache = False
         if zlink_only:
             if refresh_std_cache or not cached_valid:
@@ -1623,6 +1480,7 @@ def main():
                 )
             else:
                 std_data, std_fail = cached
+                cached_limits = std_cache["patterns"][p_name].get("applied", {})
                 print(f"  > Using cached libzmq for {p_name} from {cache_file}")
                 std_from_cache = True
         else:
@@ -1641,32 +1499,18 @@ def main():
                     time.sleep(float(TRANSPORT_TRANSITION_MS) / 1000.0)
                 continue
 
-            print_transport_report_header(tr)
+            print_transport_header(tr)
+            total += 2 * len(MSG_SIZES)
             for sz in MSG_SIZES:
-                if not std_from_cache:
-                    std_partial, std_partial_fail = collect_data(
-                        std_bin,
-                        "libzmq",
-                        p_name,
-                        num_runs,
-                        [tr],
-                        run_cooldown_ms,
-                        msg_sizes=[sz],
-                        announce=False,
-                        show_progress=False,
-                        allow_no_data=False,
-                    )
-                    std_data.update(std_partial)
-                    std_fail.extend(std_partial_fail)
-
+                limits = {}
                 zlk_partial, zlk_partial_fail = collect_data(
-                    zlk_bin,
                     "zlink",
                     p_name,
                     num_runs,
                     [tr],
                     run_cooldown_ms,
                     msg_sizes=[sz],
+                    limits=limits,
                     announce=False,
                     show_progress=False,
                     allow_no_data=False,
@@ -1674,14 +1518,28 @@ def main():
                 zlk_data.update(zlk_partial)
                 zlk_fail.extend(zlk_partial_fail)
 
-                print_size_comparison_rows(
-                    tr,
-                    sz,
-                    std_data,
-                    zlk_data,
-                    std_available=True,
-                )
-                live_rows += 1
+                cell = f"{tr}|{sz}"
+                applied[cell] = limits
+                if not std_from_cache or cached_limits.get(cell) != limits:
+                    for metric in RESULT_METRICS:
+                        std_data.pop(f"{cell}|{metric}", None)
+                    std_partial, std_partial_fail = collect_data(
+                        "libzmq",
+                        p_name,
+                        num_runs,
+                        [tr],
+                        run_cooldown_ms,
+                        msg_sizes=[sz],
+                        limits=limits,
+                        announce=False,
+                        show_progress=False,
+                        allow_no_data=False,
+                    )
+                    std_data.update(std_partial)
+                    std_fail.extend(std_partial_fail)
+
+                result_lines += print_cell(p_name, tr, sz, "libzmq", std_data, std_fail)
+                result_lines += print_cell(p_name, tr, sz, "zlink", zlk_data, zlk_fail)
 
             if (
                 TRANSPORT_TRANSITION_MS > 0
@@ -1689,20 +1547,16 @@ def main():
             ):
                 time.sleep(float(TRANSPORT_TRANSITION_MS) / 1000.0)
 
-        if zlink_only and not std_from_cache:
-            update_cached_std_entry(std_cache, p_name, std_data, std_fail)
+        if zlink_only and (not std_from_cache or applied != cached_limits) and not std_fail:
+            update_cached_std_entry(std_cache, p_name, std_data, std_fail, applied)
             cache_updated = True
-        if (not zlink_only) and (refresh_std_cache or cached is None):
-            update_cached_std_entry(std_cache, p_name, std_data, std_fail)
+        if refresh_std_cache and not zlink_only and not std_fail:
+            update_cached_std_entry(std_cache, p_name, std_data, std_fail, applied)
             cache_updated = True
 
-        if print_final_report or live_rows == 0:
-            print_pattern_report(std_data, zlk_data, std_available=True)
         all_failures.extend(std_fail)
         all_failures.extend(zlk_fail)
 
-        if std_fail or zlk_fail:
-            any_failure = True
 
         if (
             PATTERN_TRANSITION_MS > 0
@@ -1721,8 +1575,9 @@ def main():
         save_std_cache(cache_file, std_cache)
         print(f"Saved libzmq cache: {cache_file}")
 
+    any_failure = print_completion(total, all_failures, result_lines)
     if all_failures:
-        print("\n## Failures")
+        print("\n## Non-success cells")
         for failure in all_failures:
             if len(failure) >= 5:
                 pattern, lib_name, tr, sz, reason = failure[:5]

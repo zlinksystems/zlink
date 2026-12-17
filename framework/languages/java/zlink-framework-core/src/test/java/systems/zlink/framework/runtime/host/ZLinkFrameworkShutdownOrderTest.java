@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -27,7 +26,7 @@ final class ZLinkFrameworkShutdownOrderTest {
     void expiredDeadlineWaitsForAnAsynchronousResourceClose() throws Exception {
         var resourceStopped = new CompletableFuture<Void>();
         var contextCloseStarted = new CompletableFuture<Void>();
-        var shutdown = new ZLinkFrameworkShutdown(Instant.now().minusSeconds(1));
+        var shutdown = new ZLinkFrameworkShutdown(() -> true);
         shutdown.deferCloseStage(
                 "context_close",
                 () -> {
@@ -53,7 +52,7 @@ final class ZLinkFrameworkShutdownOrderTest {
         List<String> events = new CopyOnWriteArrayList<>();
         CountDownLatch contextCloseStarted = new CountDownLatch(1);
         AtomicBoolean overlapped = new AtomicBoolean();
-        var shutdown = new ZLinkFrameworkShutdown(Instant.now().minusSeconds(1));
+        var shutdown = new ZLinkFrameworkShutdown(() -> true);
         // Stages run in reverse registration order, as in ZLinkFrameworkRuntime.closeCoreAsync.
         shutdown.defer(
                 "context_close",

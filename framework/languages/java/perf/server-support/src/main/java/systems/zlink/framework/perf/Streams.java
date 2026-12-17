@@ -53,7 +53,7 @@ public final class Streams {
             IntFunction<Optional<CompletionLoop.Iteration<T>>> next) {
         CompletableFuture<Void> done = new CompletableFuture<>();
         CompletionLoop.runRequests(
-                done, config.workload().logicalStreams(), next, config.waitForRequestCompletion());
+                done, config.workload().logicalStreams(), next, config.useComparisonSlots());
         return done.thenCompose(ignored -> measurement.operationsDrained());
     }
 }

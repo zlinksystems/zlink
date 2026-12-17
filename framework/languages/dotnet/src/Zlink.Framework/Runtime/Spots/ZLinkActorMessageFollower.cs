@@ -456,48 +456,37 @@ internal sealed class ZLinkActorMessageFollower
         uint flags
     )
     {
-        if (routeContext.IsDirectRoute && routeContext.MessageFollowHopCount >= 8)
+        if (routeContext.OperationId != default && routeContext.MessageFollowHopCount >= 8)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"Actor ref '{messageFollowRoute.SourceActor.ActorId}' cannot use Message Follow because the chain reached the 8-hop limit."
             );
-        return routeContext.IsDirectRoute
-                ? new ZLinkBackendActorRouteContext(
-                    routeContext.OperationId,
-                    checked((byte)(routeContext.MessageFollowHopCount + 1)),
-                    messageFollowRoute.TargetNodeGeneration,
-                    messageFollowRoute.TargetAuthorityOwnerGeneration,
-                    messageFollowRoute.TargetOwnerLeaseGeneration,
-                    requestId,
-                    flags,
-                    routeContext.ReplyCapability,
-                    routeContext.DeadlineUnixMs
-                )
-            : routeContext.IsBoundSessionRoute
-                ? new ZLinkBackendActorRouteContext(
-                    routeContext.OperationId,
-                    0,
-                    messageFollowRoute.TargetNodeGeneration,
-                    messageFollowRoute.TargetAuthorityOwnerGeneration,
-                    messageFollowRoute.TargetOwnerLeaseGeneration,
-                    routeContext.ReplyRequestId != 0 ? requestId : 0,
-                    routeContext.ReplyRequestId != 0 ? flags : 0,
-                    routeContext.ReplyCapability,
-                    routeContext.DeadlineUnixMs,
-                    IsBoundSessionRoute: true
-                )
-            : routeContext.ReplyRequestId != 0
-                ? new ZLinkBackendActorRouteContext(
-                    default,
-                    0,
-                    messageFollowRoute.TargetNodeGeneration,
-                    messageFollowRoute.TargetAuthorityOwnerGeneration,
-                    messageFollowRoute.TargetOwnerLeaseGeneration,
-                    requestId,
-                    flags,
-                    routeContext.ReplyCapability,
-                    routeContext.DeadlineUnixMs
-                )
+        if (routeContext.IsDirectRoute || routeContext.IsBoundSessionRoute)
+        {
+            var hasReply = routeContext.IsDirectRoute || routeContext.ReplyRequestId != 0;
+            return routeContext with
+            {
+                MessageFollowHopCount = checked((byte)(routeContext.MessageFollowHopCount + 1)),
+                TargetNodeGeneration = messageFollowRoute.TargetNodeGeneration,
+                AuthorityOwnerGeneration = messageFollowRoute.TargetAuthorityOwnerGeneration,
+                OwnerLeaseGeneration = messageFollowRoute.TargetOwnerLeaseGeneration,
+                ReplyRequestId = hasReply ? requestId : 0,
+                ReplyFlags = hasReply ? flags : 0,
+            };
+        }
+
+        return routeContext.ReplyRequestId != 0
+            ? new ZLinkBackendActorRouteContext(
+                default,
+                0,
+                messageFollowRoute.TargetNodeGeneration,
+                messageFollowRoute.TargetAuthorityOwnerGeneration,
+                messageFollowRoute.TargetOwnerLeaseGeneration,
+                requestId,
+                flags,
+                routeContext.ReplyCapability,
+                routeContext.DeadlineUnixMs
+            )
             : default;
     }
 

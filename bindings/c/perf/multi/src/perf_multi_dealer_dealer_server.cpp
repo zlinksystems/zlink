@@ -230,7 +230,7 @@ inline bool run_one_size_benchmark (void *server,
     const bool active_ok = run_receive_window (
       server, msg_size, run_id, perf_multi_metric::phase_active, &detail_emitted, &transport,
       active_s, true, false, &recv_count, &lat_sum, &lat_count, &lat_samples, settings.clients);
-    if (!active_ok) {
+    if (!active_ok || recv_count <= 0) {
         if (bench_transition_debug_enabled ()) {
             std::cerr << "[multi-dealer-dealer-server] active failed size=" << msg_size
                       << " run=" << run_id << std::endl;
@@ -249,23 +249,13 @@ inline bool run_one_size_benchmark (void *server,
                              settings.clients, &paced_received))
         return false;
 
-    if (recv_count <= 0 || lat_count <= 0) {
-        if (bench_transition_debug_enabled ()) {
-            std::cerr << "[multi-dealer-dealer-server] active empty size=" << msg_size
-                      << " run=" << run_id << " recv_count=" << recv_count
-                      << " lat_count=" << lat_count << std::endl;
-        }
-        return false;
-    }
-
     bench_latency_stats_t latency;
     normalize_latency_stats (lat_sum, lat_count, &lat_samples, &latency);
 
     const double throughput = static_cast<double> (recv_count)
                               / static_cast<double> (std::max (1, settings.duration_seconds));
 
-    print_result (lib_name, k_pattern, transport, msg_size, throughput, latency.mean_ns,
-                  latency.p95_ns, latency.p99_ns);
+    print_result (lib_name, k_pattern, transport, msg_size, throughput, latency);
     std::cout << "PHASE_COMPLETE," << msg_size << ',' << paced_received << std::endl;
 
     return true;

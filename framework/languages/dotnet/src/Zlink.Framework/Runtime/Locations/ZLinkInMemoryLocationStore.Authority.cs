@@ -1,8 +1,8 @@
 using System.Text;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Internal;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Configuration;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.Runtime.Locations;
@@ -1837,6 +1837,12 @@ internal sealed partial class ZLinkInMemoryLocationStore
     private static void ValidateAuthorityKey(ZLinkAuthorityKey key) =>
         ArgumentException.ThrowIfNullOrWhiteSpace(key.Value);
 
+    private static void ValidateAuthorityPayload(ReadOnlyMemory<byte> payload)
+    {
+        if (payload.Length > ZLinkCanonicalRelocationAuthorityStateCodec.MaximumPayloadBytes)
+            throw new ArgumentOutOfRangeException(nameof(payload));
+    }
+
     private static void ValidateReservationRequest(ZLinkObjectReservationRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -1844,7 +1850,9 @@ internal sealed partial class ZLinkInMemoryLocationStore
         ArgumentException.ThrowIfNullOrWhiteSpace(request.StableType);
         request.ValidateCreationContent();
         if (
-            !IsAllocationCapacityValid(request.ObjectKind, request.StableType, request.Capacity)
+            request.CreatingPayload.Length
+                > ZLinkCanonicalRelocationAuthorityStateCodec.MaximumPayloadBytes
+            || !IsAllocationCapacityValid(request.ObjectKind, request.StableType, request.Capacity)
             || request.TargetNodeLifecycleGeneration == 0
             || request.TargetOwner.LeaseGeneration <= 0
         )
@@ -1871,7 +1879,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
         ValidateCreationOperation(publication.Operation);
         if (
             publication.TerminalEnvelope.Length
-            > (int)ServiceWireConstants.CreationTerminalEnvelopeBytes
+            > (int)ServiceWireValidator.BOUNDS.creationTerminalEnvelopeBytes
         )
             throw new ArgumentException(
                 "The creation terminal publication does not match its reservation.",

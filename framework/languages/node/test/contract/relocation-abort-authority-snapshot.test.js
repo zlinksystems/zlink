@@ -13,7 +13,10 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const deferred = require('./helpers/deferred.cjs');
-const { createReadyUserSpot } = require('./helpers/location-aggregate-fixture');
+const {
+  createReadyUserSpot,
+  userSpotAuthorityPayload
+} = require('./helpers/location-aggregate-fixture');
 const { registerAggregateActorNode } = require('./helpers/location-aggregate-actor-fixture');
 
 const spotId = 'room-abort';
@@ -90,7 +93,7 @@ for (const [backend, createStore] of [
           kind: 'put',
           generationTransition:
             scenario === 'owner generation changed' ? 'reincarnate' : 'preserve',
-          payload: Buffer.from('updated during source restoration')
+          payload: userSpotAuthorityPayload(spotId, source, 'closing')
         };
         if (scenario === 'next relocation')
           mutation.relocation = { ...progress, relocationId: randomUUID() };

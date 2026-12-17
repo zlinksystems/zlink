@@ -10,7 +10,6 @@
 #include <stdexcept>
 #include <limits>
 #include <string_view>
-#include <thread>
 
 namespace perf::single
 {
@@ -215,14 +214,6 @@ void setup_connected_pair (zlink::socket_t &binder, zlink::socket_t &connector,
     wait_ready (connect_monitor, connector_is_router ? &connector : nullptr);
 }
 
-zlink::routing_id_t configure_router (zlink::router_socket_t &socket, const char *id)
-{
-    const auto rid = zlink::routing_id_t::from (std::string (id));
-    socket.set_routing_id (rid);
-    socket.options ().mandatory (true);
-    return rid;
-}
-
 bool pubsub_no_drop ()
 {
     return env_number ("PERF_SINGLE_PUBSUB_XPUB_NODROP", 1) != 0;
@@ -230,7 +221,7 @@ bool pubsub_no_drop ()
 
 void settle_pubsub ()
 {
-    std::this_thread::sleep_for (std::chrono::milliseconds (
+    zlink::poll (nullptr, 0, std::chrono::milliseconds (
       env_number ("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", 1000)));
 }
 
@@ -243,6 +234,7 @@ measurement_t::measurement_t (size_t size, measurement_kind kind) :
     } ()),
     message_size (size),
     duration (env_number ("PERF_SINGLE_DURATION_SECONDS", 5)),
+    send_buffer (std::max (size, metric::header_size ()), 'a'),
     latency (env_number<size_t> ("PERF_SINGLE_LATENCY_SAMPLE_CAP", 1000000))
 {
     require (batch_size > 0, "PERF_SINGLE_BATCH must be positive");
@@ -251,13 +243,9 @@ measurement_t::measurement_t (size_t size, measurement_kind kind) :
 
 zlink::message_t measurement_t::make_payload ()
 {
-    zlink::message_t payload (message_size);
-    require (payload.valid (), "payload allocation failed");
-    auto *data = payload.data ();
-    std::memset (data, 'a', message_size);
-    metric::stamp_payload (data, message_size, run_id, current_phase, message_size,
-                           ++sequence, metric::now_ns ());
-    return payload;
+    metric::stamp_payload (send_buffer.data (), send_buffer.size (), run_id, current_phase,
+                           message_size, ++sequence, metric::now_ns ());
+    return zlink::message_t::from (send_buffer);
 }
 
 void measurement_t::record (const std::vector<zlink::message_t> &parts, int64_t received_at)
@@ -266,30 +254,21 @@ void measurement_t::record (const std::vector<zlink::message_t> &parts, int64_t 
         return;
     metric::header_t header;
     if (parts.size () != (multipart ? 2u : 1u) || (multipart && parts[1].size () != 0)
-        || parts.front ().size () != message_size
-        || !metric::decode_header (parts.front ().data (), message_size, &header)
-        || !metric::is_expected (header, run_id, metric::phase_active, message_size))
+        || parts.front ().size () != send_buffer.size ()
+        || !metric::decode_header (parts.front ().data (), send_buffer.size (), &header)
+        || !metric::is_expected (header, run_id, metric::phase_active, message_size)
+        || header.sent_ts_ns <= 0 || header.sent_ts_ns < start || header.sent_ts_ns > received_at)
         return;
-    latency.add (metric::elapsed_latency_ns (received_at, header.sent_ts_ns));
+    latency.add (static_cast<double> (received_at - header.sent_ts_ns));
 }
 
-std::chrono::milliseconds measurement_t::active_wait_timeout () const
+std::chrono::milliseconds measurement_t::remaining_wait (std::chrono::milliseconds timeout) const
 {
     if (current_phase != metric::phase_active)
         return -1ms;
-
-    // Bound the poll by the phase transition, then apply the batch finish budget.
-    const auto remaining = std::chrono::nanoseconds (deadline - metric::now_ns ());
-    return std::chrono::ceil<std::chrono::milliseconds> (std::max (remaining, 0ns));
-}
-
-bool measurement_t::wait_for_batch_finish_input (
-  zlink::poller_t &poller, std::chrono::milliseconds timeout) const
-{
-    const auto remaining = std::chrono::ceil<std::chrono::milliseconds> (
-      timeout + std::chrono::nanoseconds (deadline - metric::now_ns ()));
-    zlink::poll_event_t event;
-    return remaining > 0ms && poller.wait (&event, 1, remaining) != 0;
+    // A blocking call started in active may still be waiting at the boundary.
+    const auto remaining = timeout + std::chrono::nanoseconds (deadline - metric::now_ns ());
+    return std::chrono::duration_cast<std::chrono::milliseconds> (std::max (remaining, 0ns));
 }
 
 void measurement_t::report_socket (const char *role, zlink::socket_t &socket) const

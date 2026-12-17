@@ -12,7 +12,7 @@ import {
   PerfEchoReply,
   PerfEchoRequest,
   RoleConfig,
-  waitForRequestCompletion
+  useComparisonSlots
 } from '../shared/contracts';
 import { Measurement } from '../shared/measurement';
 import { PayloadPattern } from '../shared/payload';
@@ -65,8 +65,13 @@ export class ChannelEchoOnlyScenario {
       const request = measurement.request(0, ++this.sequences[0], true);
       if (config.mode === 'send') {
         await this.client.sendToChannel(config.channelName!, request).submit();
-        measurement.setupEvidence = [{ kind: 'sendAdmission',
-          source: 'ZLinkRouteClient.sendToChannel.submit', observedValue: request.correlationId }];
+        measurement.setupEvidence = [
+          {
+            kind: 'sendAdmission',
+            source: 'ZLinkRouteClient.sendToChannel.submit',
+            observedValue: request.correlationId
+          }
+        ];
       } else {
         const reply = await this.client
           .requestToChannel(config.channelName!, request)
@@ -107,7 +112,7 @@ export class ChannelEchoOnlyScenario {
       () => this.measurement.canIssue,
       (stream) => this.loop(stream),
       (error) => this.measurement.recordDiagnostic(error),
-      waitForRequestCompletion(this.config)
+      useComparisonSlots(this.config)
     );
 
   private loop(stream: number) {

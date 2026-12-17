@@ -229,11 +229,10 @@ final class SubmitResultTerminalContractTest {
         assertTrue(poller.wait(events, WAIT_TIMEOUT) > 0,
             "completion owner did not expose progress");
         assertCompletionEvent(events);
-        // Once Core's record is drained, the strand can settle the stage
-        // without any further poller event. Keep driving readiness for any
-        // remaining records while observing the stage within the same budget.
+        // A wake may belong to a different submission. Drive the remaining
+        // records until the requested terminal is published.
         while (!completed.getAsBoolean() && System.nanoTime() < deadline) {
-            if (poller.wait(events, Duration.ofMillis(1)) > 0)
+            if (poller.wait(events, Duration.ofNanos(Math.max(0, deadline - System.nanoTime()))) > 0)
                 assertCompletionEvent(events);
         }
         assertTrue(completed.getAsBoolean(),

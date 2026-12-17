@@ -3,6 +3,7 @@
 #pragma once
 
 #include "runtime/locations/provider_location_repository.hpp"
+#include "runtime/locations/actor_authority_payload.hpp"
 #include <algorithm>
 #include <map>
 
@@ -42,6 +43,7 @@ struct provider_location_repository_t::resolved_authority_t
 {
     authority_snapshot_t snapshot;
     std::optional<stored_aggregate_t> participation;
+    std::optional<actor_authority_payload_t> actor;
 };
 
 class provider_location_repository_t::capacity_changes_t

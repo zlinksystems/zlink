@@ -24,7 +24,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescript
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration;
 import systems.zlink.framework.runtime.spots.SpotNodeRegistration;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -34,6 +33,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -46,7 +47,9 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
     private final ZLinkLocationOptions options;
     private final ZLinkClientServerRuntimeConfiguration clientServers;
     private final ZLinkFanoutRuntimeConfiguration fanout;
-    final List<ZLinkAutoConnectLoop> loops = new ArrayList<>();
+    private final BooleanSupplier shutdownExpired;
+    private final BooleanSupplier discoverySealed;
+    final List<ZLinkAutoConnectLoop> loops = new CopyOnWriteArrayList<>();
     private volatile boolean clientServersStarted;
     private volatile boolean fanoutStarted;
 
@@ -56,13 +59,17 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
             ZLinkLocationOptions options,
             ZLinkClientServerRuntimeConfiguration clientServers,
             ZLinkFanoutRuntimeConfiguration fanout,
-            ZLinkRuntimeEventDispatcher runtimeEvents) {
+            ZLinkRuntimeEventDispatcher runtimeEvents,
+            BooleanSupplier shutdownExpired,
+            BooleanSupplier discoverySealed) {
         this.runtimeEvents = Objects.requireNonNull(runtimeEvents, "runtimeEvents");
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.peers = Objects.requireNonNull(peers, "peers");
         this.options = Objects.requireNonNull(options, "options");
         this.clientServers = clientServers;
         this.fanout = fanout;
+        this.shutdownExpired = Objects.requireNonNull(shutdownExpired, "shutdownExpired");
+        this.discoverySealed = Objects.requireNonNull(discoverySealed, "discoverySealed");
     }
 
     public CompletionStage<Void> start(
@@ -195,7 +202,12 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
         return chain;
     }
 
+    public void sealDiscovery() {
+        loops.forEach(ZLinkAutoConnectLoop::seal);
+    }
+
     public CompletionStage<Void> stop() {
+        sealDiscovery();
         CompletionStage<Void> chain =
                 clientServers == null
                         ? CompletableFuture.completedFuture(null)
@@ -315,8 +327,10 @@ public final class ZLinkLocationAutoConnectHost implements AutoCloseable {
                         System::nanoTime,
                         failure ->
                                 runtimeEvents.publishRuntimeTaskFailure("auto-connect", failure));
-        ZLinkAutoConnectLoop loop = new ZLinkAutoConnectLoop(reconciler, options, refreshCapacity);
+        ZLinkAutoConnectLoop loop =
+                new ZLinkAutoConnectLoop(reconciler, options, refreshCapacity, shutdownExpired);
         loops.add(loop);
+        if (discoverySealed.getAsBoolean()) loop.seal();
         return loop;
     }
 

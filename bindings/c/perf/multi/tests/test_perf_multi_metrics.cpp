@@ -210,49 +210,60 @@ void test_latency_send_timestamp_window ()
     assert (!perf_multi_metric::is_expected (header, 1, perf_multi_metric::phase_active, 64));
 }
 
-void test_pubsub_latency_reference_result_lines ()
+void test_empty_latency_is_distinct_from_zero_delay ()
+{
+    bench_latency_sampler_t samples;
+    for (const char *pattern : {"DEALER_DEALER", "DEALER_ROUTER_SENDSEND",
+                                "ROUTER_ROUTER_SENDSEND", "DEALER_ROUTER_REQREP",
+                                "ROUTER_ROUTER_REQREP", "PUBSUB", "STREAM"}) {
+        std::ostringstream output;
+        auto *saved = std::cout.rdbuf (output.rdbuf ());
+        print_result ("current", pattern, "tcp", 64, 1000, samples.snapshot ());
+        std::cout.rdbuf (saved);
+        for (const char *metric : {"latency", "latency_p95", "latency_p99"})
+            assert (output.str ().find (std::string (",") + metric + ",invalid:no_latency_samples")
+                    != std::string::npos);
+    }
+    samples.add (0);
+    std::ostringstream output;
+    auto *saved = std::cout.rdbuf (output.rdbuf ());
+    print_result ("current", "PUBSUB", "tcp", 64, 1000, samples.snapshot ());
+    std::cout.rdbuf (saved);
+    assert (output.str ().find (",latency,0.000000") != std::string::npos);
+}
+
+void test_pubsub_paced_drain_result_lines ()
 {
     bench_latency_stats_t latency;
+    latency.sample_count = 4;
     latency.mean_ns = 2000000.0;
     latency.p50_ns = 1500000.0;
     latency.p95_ns = 3000000.0;
     latency.p99_ns = 4000000.0;
 
-    std::ostringstream caught_output;
-    std::streambuf *saved = std::cout.rdbuf (caught_output.rdbuf ());
+    std::ostringstream valid_output;
+    std::streambuf *saved = std::cout.rdbuf (valid_output.rdbuf ());
     perf_multi_client::print_client_result_lines ("PUBSUB", "current", "tcp", 256, 1000.0,
                                                  latency);
     std::cout.rdbuf (saved);
-    const std::string caught_lines = caught_output.str ();
-    assert (caught_lines.find (",latency,2.000000") != std::string::npos);
-    assert (caught_lines.find ("latency_ref_") == std::string::npos);
-    assert (caught_lines.find ("inflight_floor") == std::string::npos);
+    const std::string valid_lines = valid_output.str ();
+    assert (valid_lines.find (",latency,2.000000") != std::string::npos);
 
     std::ostringstream invalid_output;
     saved = std::cout.rdbuf (invalid_output.rdbuf ());
-    print_invalid_latency_result ("current", "PUBSUB", "tcp", 256, 1000.0, latency, 8, 10000.0,
-                                  "receiver_not_caught_up_by_deadline");
+    print_result ("current", "PUBSUB", "tcp", 256, 1000.0, bench_latency_stats_t (),
+                  "paced_drain_timeout");
     print_sender_late_result ("current", "PUBSUB", "tcp", 256, 3);
     std::cout.rdbuf (saved);
     const std::string invalid_lines = invalid_output.str ();
-    assert (invalid_lines.find (",latency,invalid:receiver_not_caught_up_by_deadline")
+    assert (invalid_lines.find (",latency,invalid:paced_drain_timeout")
             != std::string::npos);
-    assert (invalid_lines.find (",latency_p95,invalid:receiver_not_caught_up_by_deadline")
+    assert (invalid_lines.find (",latency_p95,invalid:paced_drain_timeout")
             != std::string::npos);
-    assert (invalid_lines.find (",latency_p99,invalid:receiver_not_caught_up_by_deadline")
-            != std::string::npos);
-    assert (invalid_lines.find ("REFERENCE,current,PUBSUB,tcp,256,latency_ref_p50,1.500000")
-            != std::string::npos);
-    assert (invalid_lines.find ("REFERENCE,current,PUBSUB,tcp,256,latency_ref_p99,4.000000")
-            != std::string::npos);
-    assert (invalid_lines.find ("REFERENCE,current,PUBSUB,tcp,256,inflight_floor,8")
-            != std::string::npos);
-    assert (invalid_lines.find ("REFERENCE,current,PUBSUB,tcp,256,inflight_floor_ms,0.800000")
+    assert (invalid_lines.find (",latency_p99,invalid:paced_drain_timeout")
             != std::string::npos);
     assert (invalid_lines.find ("REFERENCE,current,PUBSUB,tcp,256,sender_late,3")
             != std::string::npos);
-    assert (invalid_lines.find ("REFERENCE,current,PUBSUB,tcp,256,latency_ref_p95,")
-            == std::string::npos);
 
     std::ostringstream no_late_output;
     saved = std::cout.rdbuf (no_late_output.rdbuf ());
@@ -261,80 +272,6 @@ void test_pubsub_latency_reference_result_lines ()
     assert (no_late_output.str ().empty ());
 }
 
-void test_pubsub_catch_up_accepts_large_stable_backlog ()
-{
-    using namespace perf_multi_measurement;
-    catch_up_tracker_t tracker (100.0);
-    assert (!tracker.observe (0, {100}, 1100));
-    assert (!tracker.observe (catch_up_window_ns / 2, {125}, 1125));
-    assert (tracker.observe (catch_up_window_ns, {150}, 1150));
-    assert (tracker.in_flight_at_catch_up () == 1000);
-    assert (tracker.window_start_in_flight () == 1000);
-}
-
-void test_pubsub_catch_up_rejects_growing_backlog ()
-{
-    using namespace perf_multi_measurement;
-    catch_up_tracker_t tracker (100.0);
-    assert (!tracker.observe (0, {100}, 100));
-    assert (!tracker.observe (catch_up_window_ns / 2, {125}, 126));
-    assert (!tracker.observe (catch_up_window_ns, {150}, 151));
-}
-
-void test_pubsub_catch_up_rejects_receive_rate_below_target ()
-{
-    using namespace perf_multi_measurement;
-    catch_up_tracker_t tracker (100.0);
-    assert (!tracker.observe (0, {103}, 100));
-    assert (!tracker.observe (catch_up_window_ns, {150}, 150));
-    assert (tracker.observe (2 * catch_up_window_ns, {200}, 200));
-}
-
-// Large messages: 216/s gives about 108 scheduled sends per window. The
-// receive count is compared with the scheduled count of the same window,
-// not with rate * elapsed, which an integer count can miss by one message.
-void test_pubsub_catch_up_counts_scheduled_sends_in_window ()
-{
-    using namespace perf_multi_measurement;
-    catch_up_tracker_t tracker (216.0);
-    assert (!tracker.observe (0, {0, 0}, 1));
-    assert (tracker.observe (catch_up_window_ns + 300000, {108, 109}, 109));
-}
-
-// Each subscriber may be observed between two arrivals; one message short
-// is quantization, two messages short is a receive rate below target.
-void test_pubsub_catch_up_allows_one_message_per_subscriber_phase ()
-{
-    using namespace perf_multi_measurement;
-    catch_up_tracker_t short_by_one (216.0);
-    assert (!short_by_one.observe (0, {1, 2}, 2));
-    assert (short_by_one.observe (catch_up_window_ns, {110, 110}, 111));
-    catch_up_tracker_t short_by_two (216.0);
-    assert (!short_by_two.observe (0, {1, 3}, 3));
-    assert (!short_by_two.observe (catch_up_window_ns, {111, 111}, 113));
-}
-
-void test_pubsub_catch_up_restarts_on_backlog_growth ()
-{
-    using namespace perf_multi_measurement;
-    const uint64_t growth_ns = catch_up_window_ns / 2;
-    catch_up_tracker_t tracker (100.0);
-    assert (!tracker.observe (0, {100}, 100));
-    assert (!tracker.observe (growth_ns, {124}, 125));
-    assert (!tracker.observe (catch_up_window_ns, {150}, 150));
-    assert (tracker.observe (growth_ns + catch_up_window_ns, {175}, 175));
-    assert (tracker.in_flight_at_catch_up () == 0);
-    assert (tracker.window_start_in_flight () == 1);
-}
-
-void test_pubsub_catch_up_checks_each_subscriber_in_the_window ()
-{
-    using namespace perf_multi_measurement;
-    catch_up_tracker_t tracker (100.0);
-    assert (!tracker.observe (0, {100, 130}, 100));
-    assert (!tracker.observe (catch_up_window_ns, {161, 160}, 150));
-    assert (tracker.observe (2 * catch_up_window_ns, {211, 210}, 200));
-}
 
 void test_request_metrics_separate_active_and_latency ()
 {
@@ -845,14 +782,8 @@ int main ()
     test_latency_duration_settings ();
     test_absolute_latency_schedule ();
     test_latency_send_timestamp_window ();
-    test_pubsub_latency_reference_result_lines ();
-    test_pubsub_catch_up_accepts_large_stable_backlog ();
-    test_pubsub_catch_up_rejects_growing_backlog ();
-    test_pubsub_catch_up_rejects_receive_rate_below_target ();
-    test_pubsub_catch_up_counts_scheduled_sends_in_window ();
-    test_pubsub_catch_up_allows_one_message_per_subscriber_phase ();
-    test_pubsub_catch_up_restarts_on_backlog_growth ();
-    test_pubsub_catch_up_checks_each_subscriber_in_the_window ();
+    test_empty_latency_is_distinct_from_zero_delay ();
+    test_pubsub_paced_drain_result_lines ();
     test_request_metrics_separate_active_and_latency ();
     connect_monitor_state_t ready_state;
     zlink_monitor_event_t ready_event = {};

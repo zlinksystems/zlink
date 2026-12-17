@@ -4,7 +4,6 @@ package systems.zlink.runtime.eventing;
 
 import systems.zlink.contracts.eventing.PollEventFlags;
 import systems.zlink.contracts.eventing.PollEvents;
-import systems.zlink.contracts.eventing.PollSourceKind;
 import systems.zlink.contracts.eventing.Poller;
 import systems.zlink.contracts.eventing.SocketMonitor;
 import systems.zlink.contracts.eventing.ZlinkTimer;
@@ -20,14 +19,15 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import systems.zlink.runtime.nativeapi.InternalAccess;
 import systems.zlink.runtime.nativeapi.Native;
-import systems.zlink.runtime.nativeapi.NativeErrno;
+import systems.zlink.runtime.nativeapi.RuntimeResources;
 import systems.zlink.internal.DurationConversions;
 
 public final class NativePoller implements Poller {
@@ -35,377 +35,315 @@ public final class NativePoller implements Poller {
     // PollEvents. Keep the internal bridge monomorphic after class loading.
     private static final ContractAccess.PollEventsAccess POLL_EVENTS_ACCESS =
         ContractAccess.pollEventsAccessForRuntime();
-    private final List<PollItem> items = new ArrayList<>();
-    private final Map<Long, Integer> socketIndexes = new HashMap<>();
-    private volatile MemorySegment handle;
-    // Guards the wait buffer handoff and native close.
-    private final Object closeLock = new Object();
-    private Arena waitArena;
-    private MemorySegment waitEvents = MemorySegment.NULL;
-    private MemorySegment waitErrorOut = MemorySegment.NULL;
-    // Guarded by closeLock. The magnitude counts waits through Java event
-    // mapping. A negative count means close was requested during a wait.
-    private int activeWaits;
-    private boolean containsOnlySockets = true;
+    private volatile State current = new State();
 
     public static Poller create() {
         return new NativePoller();
     }
 
-    NativePoller() {
-        handle = Native.pollerNew();
-        if (handle == null || handle.address() == 0)
-            throw ZlinkException.fromLastError(systems.zlink.contracts.errors.ErrorCategory.CONFIG);
-        waitArena = Arena.ofAuto();
-        waitEvents = NativePollEvents.create(waitArena, 1);
-        waitErrorOut = waitArena.allocate(ValueLayout.JAVA_INT);
-    }
+    NativePoller() {}
 
     public void add(Socket socket, long slot, PollEventFlags... events) {
-        addSocket(socket, combine(events), slot);
+        try (State state = acquire()) {
+            var handle = InternalAccess.socketHandle(Objects.requireNonNull(socket, "socket"));
+            int mask = combine(events);
+            check(Native.pollerAdd(state.handle, handle, userData(slot), mask));
+            state.publish(handle.address(), Source.socket(socket, mask));
+        }
     }
 
-    public void add(SocketMonitor monitor, long slot,
-                    PollEventFlags... events) {
-        addMonitor(monitor, combine(events), slot);
+    public void add(SocketMonitor monitor, long slot, PollEventFlags... events) {
+        try (State state = acquire()) {
+            var handle = InternalAccess.monitorHandle(Objects.requireNonNull(monitor, "monitor"));
+            check(Native.pollerAdd(state.handle, handle, userData(slot), combine(events)));
+            state.publish(handle.address(), new Source(null, monitor, false));
+        }
     }
 
     public void addFd(int fd, long slot, PollEventFlags... events) {
-        ensureOpen();
-        validateSlot(slot);
-        PollItem item = PollItem.fd(fd, combine(events), slot);
-        int rc = Native.pollerAddFd(handle, fd, item.userData(), item.events);
-        if (rc != 0)
-            throw new ZlinkConfigException(ConfigResult.fromValue(rc), Native.errno());
-        items.add(item);
-        containsOnlySockets = false;
+        try (State state = acquire()) {
+            check(Native.pollerAddFd(state.handle, fd, userData(slot), combine(events)));
+            state.registrations.updateAndGet(r -> r.withOther(1));
+        }
     }
 
     public void add(ZlinkTimer timer, long slot) {
-        ensureOpen();
-        Objects.requireNonNull(timer, "timer");
-        validateSlot(slot);
-        PollItem item = PollItem.timer(InternalAccess.timerHandle(timer), slot);
-        int rc = Native.pollerAddZlinkTimer(handle, InternalAccess.timerHandle(timer), item.userData());
-        if (rc != 0)
-            throw new ZlinkConfigException(ConfigResult.fromValue(rc), Native.errno());
-        items.add(item);
-        containsOnlySockets = false;
+        try (State state = acquire()) {
+            var handle = InternalAccess.timerHandle(Objects.requireNonNull(timer, "timer"));
+            check(Native.pollerAddZlinkTimer(state.handle, handle, userData(slot)));
+            state.registrations.updateAndGet(r -> r.withOther(1));
+        }
     }
 
     public void modify(Socket socket, PollEventFlags... events) {
-        ensureOpen();
-        Objects.requireNonNull(socket, "socket");
-        int index = findSocket(InternalAccess.socketHandle(socket));
-        if (index < 0)
-            throw new IllegalArgumentException("socket is not registered");
-        int mask = combine(events);
-        PollItem item = items.get(index);
-        boolean hadCompletion = (item.events
-            & PollEventFlags.POLLCOMPLETION.mask()) != 0;
-        boolean hasCompletion = (mask
-            & PollEventFlags.POLLCOMPLETION.mask()) != 0;
-        boolean claimed = false;
-        if (!hadCompletion && hasCompletion) {
-            claimed = InternalAccess.completionTransferToPublic(socket, this);
-        }
-        int rc = Native.pollerModify(handle,
-            InternalAccess.socketHandle(socket), mask);
-        if (rc != 0) {
-            if (claimed) {
-                InternalAccess.completionReleasePublic(socket, this);
-            }
-            throw new ZlinkConfigException(ConfigResult.fromValue(rc), Native.errno());
-        }
-        item.events = mask;
-        if (hadCompletion && !hasCompletion) {
-            InternalAccess.completionReleasePublic(socket, this);
+        try (State state = acquire()) {
+            var handle = InternalAccess.socketHandle(Objects.requireNonNull(socket, "socket"));
+            int mask = combine(events);
+            check(Native.pollerModify(state.handle, handle, mask));
+            state.publish(handle.address(), Source.socket(socket, mask));
         }
     }
 
     public void modify(SocketMonitor monitor, PollEventFlags... events) {
-        ensureOpen();
-        Objects.requireNonNull(monitor, "monitor");
-        MemorySegment monitorHandle = InternalAccess.monitorHandle(monitor);
-        int index = findSocket(monitorHandle);
-        if (index < 0)
-            throw new IllegalArgumentException("monitor is not registered");
-        int mask = combine(events);
-        int rc = Native.pollerModify(handle, monitorHandle, mask);
-        if (rc != 0)
-            throw new ZlinkConfigException(ConfigResult.fromValue(rc), Native.errno());
-        items.get(index).events = mask;
+        try (State state = acquire()) {
+            var handle = InternalAccess.monitorHandle(Objects.requireNonNull(monitor, "monitor"));
+            check(Native.pollerModify(state.handle, handle, combine(events)));
+        }
     }
 
     public void modifyFd(int fd, PollEventFlags... events) {
-        ensureOpen();
-        int index = findFd(fd);
-        if (index < 0)
-            throw new IllegalArgumentException("fd is not registered");
-        int mask = combine(events);
-        int rc = Native.pollerModifyFd(handle, fd, mask);
-        if (rc != 0)
-            throw new ZlinkConfigException(ConfigResult.fromValue(rc), Native.errno());
-        items.get(index).events = mask;
+        try (State state = acquire()) {
+            check(Native.pollerModifyFd(state.handle, fd, combine(events)));
+        }
     }
 
     public boolean remove(Socket socket) {
-        ensureOpen();
-        Objects.requireNonNull(socket, "socket");
-        int index = findSocket(InternalAccess.socketHandle(socket));
-        if (index < 0)
-            return false;
-        int rc = Native.pollerRemove(handle, InternalAccess.socketHandle(socket));
-        if (rc != 0)
-            throw new ZlinkConfigException(ConfigResult.fromValue(rc), Native.errno());
-        removeAt(index);
-        return true;
+        try (State state = acquire()) {
+            return state.removeSocket(InternalAccess.socketHandle(Objects.requireNonNull(socket, "socket")));
+        }
     }
 
     public boolean remove(SocketMonitor monitor) {
-        ensureOpen();
-        Objects.requireNonNull(monitor, "monitor");
-        MemorySegment monitorHandle = InternalAccess.monitorHandle(monitor);
-        int index = findSocket(monitorHandle);
-        if (index < 0)
-            return false;
-        int rc = Native.pollerRemove(handle, monitorHandle);
-        if (rc != 0)
-            throw new ZlinkConfigException(ConfigResult.fromValue(rc), Native.errno());
-        removeAt(index);
-        return true;
+        try (State state = acquire()) {
+            return state.removeSocket(InternalAccess.monitorHandle(Objects.requireNonNull(monitor, "monitor")));
+        }
     }
 
     public boolean remove(int fd) {
-        ensureOpen();
-        int index = findFd(fd);
-        if (index < 0)
-            return false;
-        int rc = Native.pollerRemoveFd(handle, fd);
-        if (rc != 0)
-            throw new ZlinkConfigException(ConfigResult.fromValue(rc), Native.errno());
-        removeAt(index);
-        return true;
+        try (State state = acquire()) {
+            return state.removeOther(Native.pollerRemoveFd(state.handle, fd));
+        }
     }
 
     public boolean remove(ZlinkTimer timer) {
-        ensureOpen();
-        Objects.requireNonNull(timer, "timer");
-        int index = findZlinkTimer(InternalAccess.timerHandle(timer));
-        if (index < 0)
-            return false;
-        int rc = Native.pollerRemoveZlinkTimer(handle, InternalAccess.timerHandle(timer));
-        if (rc != 0)
-            throw new ZlinkConfigException(ConfigResult.fromValue(rc), Native.errno());
-        removeAt(index);
-        return true;
-    }
-
-    public void clear() {
-        ensureOpen();
-        int rc = Native.pollerDestroy(handle);
-        if (rc != 0)
-            throw new ZlinkCloseException(CloseResult.fromValue(rc), Native.errno());
-        handle = MemorySegment.NULL;
-        releaseCompletionOwners();
-        items.clear();
-        socketIndexes.clear();
-        containsOnlySockets = true;
-        handle = Native.pollerNew();
-        if (handle == null || handle.address() == 0)
-            throw ZlinkException.fromLastError(systems.zlink.contracts.errors.ErrorCategory.CONFIG);
+        try (State state = acquire()) {
+            var handle = InternalAccess.timerHandle(Objects.requireNonNull(timer, "timer"));
+            return state.removeOther(Native.pollerRemoveZlinkTimer(state.handle, handle));
+        }
     }
 
     public int size() {
-        ensureOpen();
-        try (Arena arena = Arena.ofConfined()) {
+        try (State state = acquire(); Arena arena = Arena.ofConfined()) {
             MemorySegment errorOut = arena.allocate(ValueLayout.JAVA_INT);
-            int size = Native.pollerSize(handle, errorOut);
-            if (errorOut.get(ValueLayout.JAVA_INT, 0) != ConfigResult.OK.value())
-                throw new ZlinkConfigException(
-                    ConfigResult.fromValue(errorOut.get(ValueLayout.JAVA_INT, 0)), Native.errno());
+            int size = Native.pollerSize(state.handle, errorOut);
+            check(errorOut.get(ValueLayout.JAVA_INT, 0));
             return size;
         }
     }
 
     public int wait(PollEvents events, Duration timeout) {
         Objects.requireNonNull(events, "events");
-        MemorySegment waitHandle;
-        boolean shared;
-        synchronized (closeLock) {
-            ensureOpen();
-            waitHandle = handle;
-            shared = activeWaits++ == 0;
-        }
-        Arena localArena = null;
-        try {
-            MemorySegment nativeEvents;
-            MemorySegment errorOut;
-            if (shared) {
-                if (!NativePollEvents.hasCapacity(waitEvents, events.capacity())) {
-                    Arena grownArena = Arena.ofAuto();
-                    MemorySegment grownEvents = NativePollEvents.create(grownArena,
-                        Math.max(1, events.capacity()));
-                    MemorySegment grownErrorOut = grownArena.allocate(ValueLayout.JAVA_INT);
-                    waitArena = grownArena;
-                    waitEvents = grownEvents;
-                    waitErrorOut = grownErrorOut;
-                }
-                nativeEvents = waitEvents;
-                errorOut = waitErrorOut;
-            } else {
-                // Core owns the concurrent wait result. Give the overlap its
-                // own buffers even when Core is expected to return BUSY.
-                localArena = Arena.ofConfined();
-                nativeEvents = NativePollEvents.create(localArena, Math.max(1, events.capacity()));
-                errorOut = localArena.allocate(ValueLayout.JAVA_INT);
+        try (State state = acquire()) {
+            Registrations snapshot = state.registrations.get();
+            int capacity = events.capacity();
+            int millis = DurationConversions.toIntMillis(timeout, "timeout");
+            // Only the sole reader may borrow the reusable output. Core decides
+            // the result of overlapping calls, each with independent storage.
+            if (state.readers.get() == 1) {
+                if (!NativePollEvents.hasCapacity(state.events, capacity))
+                    state.events = NativePollEvents.create(capacity);
+                return wait(state.handle, snapshot, events, millis, state.events, state.errorOut);
             }
-            int readyCount = Native.pollerWait(waitHandle, nativeEvents, events.capacity(),
-                DurationConversions.toIntMillis(timeout, "timeout"), errorOut);
-            for (int i = 0; i < readyCount; i++) {
-                int revents = NativePollEvents.revents(nativeEvents, i);
-                Integer index = socketIndexes.get(
-                    NativePollEvents.socket(nativeEvents, i));
-                if (index == null) {
-                    continue;
-                }
-                PollItem item = items.get(index);
-                boolean ownsCompletions = (item.events
-                    & PollEventFlags.POLLCOMPLETION.mask()) != 0;
-                boolean completionWake = (revents
-                    & (PollEventFlags.POLLCOMPLETION.mask()
-                        | PollEventFlags.POLLOUT.mask())) != 0;
-                if (ownsCompletions && completionWake) {
-                    int progress = InternalAccess.completionDrain(item.socket);
-                    if (progress == 0) {
-                        NativePollEvents.revents(nativeEvents, i,
-                            revents & ~PollEventFlags.POLLCOMPLETION.mask());
-                    }
-                }
-            }
-            if (containsOnlySockets) {
-                // HOT PATH: a socket-only poller cannot produce FD or timer
-                // results. Keep the public result identical while avoiding
-                // native fields used only by those other source kinds.
-                for (int i = 0; i < readyCount; i++) {
-                    POLL_EVENTS_ACCESS.markSocketEvent(events, i,
-                        NativePollEvents.slot(nativeEvents, i),
-                        NativePollEvents.revents(nativeEvents, i));
-                }
-            } else {
-                for (int i = 0; i < readyCount; i++) {
-                    POLL_EVENTS_ACCESS.markEvent(events, i,
-                        NativePollEvents.sourceKindValue(nativeEvents, i),
-                        NativePollEvents.slot(nativeEvents, i),
-                        NativePollEvents.revents(nativeEvents, i),
-                        NativePollEvents.fd(nativeEvents, i));
-                }
-            }
-            POLL_EVENTS_ACCESS.markReadyCount(events, readyCount);
-            return readyCount;
-        } finally {
-            if (localArena != null)
-                localArena.close();
-            synchronized (closeLock) {
-                activeWaits--;
+            try (Arena arena = Arena.ofConfined()) {
+                return wait(state.handle, snapshot, events, millis,
+                    NativePollEvents.create(arena, Math.max(1, capacity)), arena.allocate(ValueLayout.JAVA_INT));
             }
         }
+    }
+
+    private static int wait(MemorySegment handle, Registrations snapshot, PollEvents events,
+                            int millis, MemorySegment nativeEvents, MemorySegment errorOut) {
+        int readyCount = Native.pollerWait(handle, nativeEvents, events.capacity(), millis, errorOut);
+        for (int i = 0; i < readyCount; i++) {
+            int revents = NativePollEvents.revents(nativeEvents, i);
+            if ((revents & (PollEventFlags.POLLCOMPLETION.mask() | PollEventFlags.POLLOUT.mask())) == 0)
+                continue;
+            Source source = snapshot.sockets.get(NativePollEvents.socket(nativeEvents, i));
+            if (source != null && source.completion && InternalAccess.completionDrain(source.socket) == 0)
+                NativePollEvents.revents(nativeEvents, i, revents & ~PollEventFlags.POLLCOMPLETION.mask());
+        }
+        for (int i = 0; i < readyCount; i++) {
+            long slot = NativePollEvents.slot(nativeEvents, i);
+            int revents = NativePollEvents.revents(nativeEvents, i);
+            if (snapshot.others == 0)
+                POLL_EVENTS_ACCESS.markSocketEvent(events, i, slot, revents);
+            else
+                POLL_EVENTS_ACCESS.markEvent(events, i, NativePollEvents.sourceKindValue(nativeEvents, i),
+                    slot, revents, NativePollEvents.fd(nativeEvents, i));
+        }
+        POLL_EVENTS_ACCESS.markReadyCount(events, readyCount);
+        return readyCount;
+    }
+
+    public void clear() {
+        destroy(true);
     }
 
     @Override
     public void close() {
-        synchronized (closeLock) {
-            MemorySegment current = handle;
-            if (current == null || current.address() == 0)
+        destroy(false);
+    }
+
+    private State acquire() {
+        for (;;) {
+            State state = current;
+            if (state == null)
+                throw new IllegalStateException("poller is closed");
+            int readers = state.readers.get();
+            if (readers >= 0 && state.readers.compareAndSet(readers, readers + 1))
+                return state;
+        }
+    }
+
+    private void destroy(boolean recreate) {
+        // Concurrent destroy calls share only the native outcome. No reader
+        // needs to finish converting events for this outcome to be available.
+        var result = new CompletableFuture<Void>();
+        State state;
+        for (;;) {
+            state = current;
+            if (state == null) {
+                if (recreate)
+                    throw new IllegalStateException("poller is closed");
                 return;
-            if (activeWaits > 0)
-                throw new ZlinkCloseException(CloseResult.BUSY, NativeErrno.EBUSY);
-            destroyLocked(current);
-        }
-    }
-
-    private void destroyLocked(MemorySegment current) {
-        int result = Native.pollerDestroy(current);
-        if (result != CloseResult.OK.value())
-            throw new ZlinkCloseException(CloseResult.fromValue(result), Native.errno());
-        finishClosed();
-    }
-
-    private void finishClosed() {
-        releaseCompletionOwners();
-        handle = MemorySegment.NULL;
-        items.clear();
-        closeWaitArena();
-    }
-
-    private void closeWaitArena() {
-        if (waitArena == null)
-            return;
-        waitArena = null;
-        waitEvents = MemorySegment.NULL;
-        waitErrorOut = MemorySegment.NULL;
-    }
-
-    private void addSocket(Socket socket, int events, long slot) {
-        ensureOpen();
-        Objects.requireNonNull(socket, "socket");
-        validateSlot(slot);
-        if (findSocket(InternalAccess.socketHandle(socket)) >= 0) {
-            throw new IllegalArgumentException("socket is already registered");
-        }
-        PollItem item = PollItem.socket(socket,
-            InternalAccess.socketHandle(socket), events, slot);
-        boolean completion = (events
-            & PollEventFlags.POLLCOMPLETION.mask()) != 0;
-        boolean claimed = false;
-        if (completion) {
-            claimed = InternalAccess.completionTransferToPublic(socket, this);
-        }
-        int rc = Native.pollerAdd(handle,
-            InternalAccess.socketHandle(socket), item.userData(), events);
-        if (rc != 0) {
-            if (claimed) {
-                InternalAccess.completionReleasePublic(socket, this);
             }
-            throw new ZlinkConfigException(ConfigResult.fromValue(rc), Native.errno());
+            var pending = state.destroy.compareAndExchange(null, result);
+            if (pending == null)
+                break;
+            RuntimeResources.awaitClose(pending);
+            // A close that followed a clear must also close its replacement.
+            if (recreate)
+                return;
         }
-        socketIndexes.putIfAbsent(InternalAccess.socketHandle(socket).address(), items.size());
-        items.add(item);
-    }
-
-    private void addMonitor(SocketMonitor monitor, int events, long slot) {
-        ensureOpen();
-        Objects.requireNonNull(monitor, "monitor");
-        validateSlot(slot);
-        MemorySegment monitorHandle = InternalAccess.monitorHandle(monitor);
-        if (findSocket(monitorHandle) >= 0) {
-            throw new IllegalArgumentException("monitor is already registered");
-        }
-        PollItem item = PollItem.monitor(monitor, monitorHandle, events, slot);
-        int rc = Native.pollerAdd(handle, monitorHandle, item.userData(), events);
-        if (rc != 0)
-            throw new ZlinkConfigException(ConfigResult.fromValue(rc), Native.errno());
-        socketIndexes.put(monitorHandle.address(), items.size());
-        items.add(item);
-    }
-
-    private void releaseCompletionOwners() {
-        for (PollItem item : items) {
-            if (item.socket != null && (item.events
-                    & PollEventFlags.POLLCOMPLETION.mask()) != 0) {
-                InternalAccess.completionReleasePublic(item.socket, this);
+        try {
+            int rc = Native.pollerDestroy(state.handle);
+            if (rc != 0) {
+                int errno = Native.errno();
+                throw new ZlinkCloseException(CloseResult.fromValue(rc), errno);
             }
+            State replacement = null;
+            try {
+                if (recreate)
+                    replacement = new State();
+            } finally {
+                current = replacement;
+                state.retire();
+            }
+            result.complete(null);
+        } catch (RuntimeException | Error failure) {
+            if (current == state)
+                state.destroy.set(null);
+            result.completeExceptionally(failure);
+            throw failure;
         }
     }
 
-    private void ensureOpen() {
-        if (handle == null || handle.address() == 0)
-            throw new IllegalStateException("poller is closed");
+    // A clear installs a fresh handle with its own snapshot and scratch.
+    // The sign bit requests cleanup, the lower bits count outstanding calls.
+    private static final class State implements AutoCloseable {
+        private static final int RETIRED = Integer.MIN_VALUE;
+        final MemorySegment handle;
+        final AtomicInteger readers = new AtomicInteger();
+        final AtomicReference<CompletableFuture<Void>> destroy = new AtomicReference<>();
+        final AtomicReference<Registrations> registrations = new AtomicReference<>(Registrations.EMPTY);
+        MemorySegment events = NativePollEvents.create(1);
+        MemorySegment errorOut = Arena.ofAuto().allocate(ValueLayout.JAVA_INT);
+
+        State() {
+            handle = Native.pollerNew();
+            if (handle == null || handle.address() == 0)
+                throw ZlinkException.fromLastError(systems.zlink.contracts.errors.ErrorCategory.CONFIG);
+        }
+
+        void publish(long address, Source source) {
+            if (source != null && source.completion)
+                InternalAccess.completionTransferToPublic(source.socket);
+            Registrations previous = registrations.getAndUpdate(r -> r.withSocket(address, source));
+            Source removed = previous.sockets.get(address);
+            if (removed != null)
+                removed.release();
+        }
+
+        boolean removeSocket(MemorySegment socket) {
+            if (!removed(Native.pollerRemove(handle, socket)))
+                return false;
+            publish(socket.address(), null);
+            return true;
+        }
+
+        boolean removeOther(int result) {
+            if (!removed(result))
+                return false;
+            registrations.updateAndGet(r -> r.withOther(-1));
+            return true;
+        }
+
+        void retire() {
+            if (readers.getAndAdd(RETIRED) == 0)
+                cleanup();
+        }
+
+        @Override
+        public void close() {
+            if (readers.decrementAndGet() == RETIRED)
+                cleanup();
+        }
+
+        private void cleanup() {
+            events = MemorySegment.NULL;
+            errorOut = MemorySegment.NULL;
+            registrations.getAndSet(Registrations.EMPTY).sockets.values().forEach(Source::release);
+        }
     }
 
-    private static void validateSlot(long slot) {
+    // Keep borrowed sources reachable. Only socket completions need a
+    // Java-side lookup. Core supplies slots, masks and FD/timer identities.
+    private record Source(Socket socket, SocketMonitor monitor, boolean completion) {
+        static Source socket(Socket socket, int mask) {
+            return new Source(socket, null, (mask & PollEventFlags.POLLCOMPLETION.mask()) != 0);
+        }
+
+        void release() {
+            if (completion)
+                InternalAccess.completionReleasePublic(socket);
+        }
+    }
+
+    private record Registrations(Map<Long, Source> sockets, int others) {
+        static final Registrations EMPTY = new Registrations(Map.of(), 0);
+
+        Registrations withSocket(long address, Source source) {
+            var updated = new HashMap<>(sockets);
+            if (source == null)
+                updated.remove(address);
+            else
+                updated.put(address, source);
+            return new Registrations(Map.copyOf(updated), others);
+        }
+
+        Registrations withOther(int delta) {
+            return new Registrations(sockets, others + delta);
+        }
+    }
+
+    private static boolean removed(int result) {
+        if (result == ConfigResult.NOT_FOUND.value())
+            return false;
+        check(result);
+        return true;
+    }
+
+    private static void check(int result) {
+        if (result != 0) {
+            int errno = Native.errno();
+            throw new ZlinkConfigException(ConfigResult.fromValue(result), errno);
+        }
+    }
+
+    private static MemorySegment userData(long slot) {
         if (slot < 0)
             throw new IllegalArgumentException("slot must be >= 0");
+        return MemorySegment.ofAddress(slot);
     }
 
     private static int combine(PollEventFlags... flags) {
@@ -418,97 +356,5 @@ public final class NativePoller implements Poller {
             }
         }
         return mask;
-    }
-
-    private int findSocket(MemorySegment socketHandle) {
-        return socketIndexes.getOrDefault(socketHandle.address(), -1);
-    }
-
-    private int findFd(int fd) {
-        for (int i = 0; i < items.size(); i++) {
-            PollItem item = items.get(i);
-            if (item.kind == PollSourceKind.FD && item.fd == fd)
-                return i;
-        }
-        return -1;
-    }
-
-    private void removeAt(int index) {
-        PollItem removed = items.remove(index);
-        if (removed.socket != null && (removed.events
-                & PollEventFlags.POLLCOMPLETION.mask()) != 0) {
-            InternalAccess.completionReleasePublic(removed.socket, this);
-        }
-        if (removed.kind == PollSourceKind.SOCKET)
-            socketIndexes.remove(removed.handle.address());
-        refreshIndexesFrom(index);
-    }
-
-    private void refreshIndexesFrom(int start) {
-        for (int i = start; i < items.size(); i++) {
-            PollItem item = items.get(i);
-            if (item.kind != PollSourceKind.SOCKET)
-                continue;
-            socketIndexes.put(item.handle.address(), i);
-        }
-    }
-
-    private int findZlinkTimer(MemorySegment timerHandle) {
-        for (int i = 0; i < items.size(); i++) {
-            PollItem item = items.get(i);
-            if (item.kind == PollSourceKind.TIMER
-                && item.handle.address() == timerHandle.address()) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static final class PollItem {
-        private final PollSourceKind kind;
-        private final MemorySegment handle;
-        private final Socket socket;
-        // Keep the source alive while Core holds its borrowed native handle.
-        private final SocketMonitor monitor;
-        private final int fd;
-        private int events;
-        private final long slot;
-        private PollItem(PollSourceKind kind, Socket socket,
-                         SocketMonitor monitor, MemorySegment handle, int fd,
-                         int events, long slot) {
-            this.kind = kind;
-            this.socket = socket;
-            this.monitor = monitor;
-            this.handle = handle;
-            this.fd = fd;
-            this.events = events;
-            this.slot = slot;
-        }
-
-        static PollItem socket(Socket socket, MemorySegment handle,
-                               int events, long slot) {
-            return new PollItem(PollSourceKind.SOCKET, socket, null, handle, 0,
-                events, slot);
-        }
-
-        static PollItem monitor(SocketMonitor monitor, MemorySegment handle,
-                                int events, long slot) {
-            return new PollItem(PollSourceKind.SOCKET, null, monitor, handle, 0,
-                events, slot);
-        }
-
-        static PollItem fd(int fd, int events, long slot) {
-            return new PollItem(PollSourceKind.FD, null, null,
-                MemorySegment.NULL, fd, events, slot);
-        }
-
-        static PollItem timer(MemorySegment handle, long slot) {
-            return new PollItem(PollSourceKind.TIMER, null, null, handle, 0, 0,
-                slot);
-        }
-
-        MemorySegment userData() {
-            return MemorySegment.ofAddress(slot);
-        }
     }
 }

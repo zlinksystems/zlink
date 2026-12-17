@@ -88,9 +88,9 @@ func TestManagedRequestStagingFailureAfterWaitToken(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		owner := dealer.socketCore.completion
-		owner.mu.Lock()
-		n := len(owner.entries)
-		owner.mu.Unlock()
+
+		n := len(owner.pending())
+
 		if n == 0 {
 			break
 		}

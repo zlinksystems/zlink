@@ -4,10 +4,13 @@ internal sealed class ControllableTimeProvider : TimeProvider
 {
     private readonly object _gate = new();
     private readonly HashSet<ControlledTimer> _timers = [];
-    private DateTimeOffset _utcNow = new(2026, 7, 2, 0, 0, 0, TimeSpan.Zero);
+    private DateTimeOffset _utcNow;
     private long _timestamp;
     private Action? _afterNextTimestampRead;
     private Action? _beforeNextTimerRegistration;
+
+    internal ControllableTimeProvider(DateTimeOffset? initialUtcNow = null) =>
+        _utcNow = initialUtcNow ?? new DateTimeOffset(2026, 7, 2, 0, 0, 0, TimeSpan.Zero);
 
     public override DateTimeOffset GetUtcNow()
     {
@@ -94,6 +97,12 @@ internal sealed class ControllableTimeProvider : TimeProvider
         }
         TimerCreated?.Invoke(dueTime);
         return timer;
+    }
+
+    internal void AdjustUtc(TimeSpan delta)
+    {
+        lock (_gate)
+            _utcNow = _utcNow.Add(delta);
     }
 
     internal void Advance(TimeSpan delta) => Advance(delta, advanceUtc: true);

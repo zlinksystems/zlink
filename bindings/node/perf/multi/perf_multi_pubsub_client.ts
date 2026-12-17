@@ -10,16 +10,14 @@ const {
   decodeMetricHeader
 } = require('../common/perf_metrics');
 const {
-  CatchUpTracker,
   MAX_BURST_PER_SENDER,
   PHASE_ACTIVE,
   PHASE_LATENCY,
-  PHASE_WARMUP,
+  SETTLE_NS,
   MULTI_DRAIN_LIMIT_NS,
   pacedLatencySeconds,
-  scheduledCount,
-  summarizePacedMetrics,
-  targetRate
+  latencySampleNs,
+  summarizePacedMetrics
 } = require('./perf_multi_measurement');
 const { configureTlsClient } = require('../common/perf_tls');
 const { parseMultiArgs } = require('./perf_multi_common');
@@ -31,12 +29,28 @@ const {
   pollEvents,
   pollEventHas,
   measurementPayload,
-  waitForConnectionReady
+  connectClients
 } = require('./perf_multi_runtime');
 const monotonicNs = () => process.hrtime.bigint();
 
 function yieldToEventLoop() {
   return new Promise((resolve) => setImmediate(resolve));
+}
+
+function receiveWaitMs(now: bigint, deadline: bigint, drainDeadline: bigint,
+  producerDone: bigint, lastPayload: bigint) {
+  const quiet = (lastPayload > producerDone ? lastPayload : producerDone) + 50_000_000n;
+  const end = now < deadline ? deadline
+    : producerDone && quiet < drainDeadline ? quiet : drainDeadline;
+  return Math.min(100, Math.max(1, Number((end - now) / 1_000_000n)));
+}
+
+function readHeader(message, runId, size) {
+  if (message.routingId || Buffer.byteLength(message.topic) !== 5) return null;
+  const payload = measurementPayload(message.parts);
+  if (!payload) throw new Error('invalid multipart PUBSUB payload');
+  const header = decodeMetricHeader(payload.data());
+  return header?.runId === runId && header.msgSize === size ? header : null;
 }
 
 function isPhaseMarker(header, phase) {
@@ -64,10 +78,10 @@ async function main() {
       applySocketPolicy(sub);
       configureTlsClient(sub, options.transport);
       sub.setSubscription('');
-      await waitForConnectionReady(sub, () => sub.connect(options.endpoint));
       subs.push(sub);
       receivedBySub.push(new zlink.TopicMessage());
     }
+    await connectClients(subs, options.endpoint);
     ctx.recalculateAutoHwm();
     for (const sub of subs) {
       emitMultiSocketHwmDetail(sub, 'endpoint', options.transport, options.msgSize);
@@ -135,9 +149,8 @@ async function main() {
             }
             throw new Error('PUBSUB active drain timed out');
           }
-          const remainingNs = nowNs < activeStopNs ? activeStopNs - nowNs : drainDeadlineNs - nowNs;
-          const waitMs = Number((remainingNs + 999_999n) / 1_000_000n);
-          const readyCount = poller.wait(pollBuffer, Math.min(10, Math.max(1, waitMs)));
+          const readyCount = poller.wait(pollBuffer,
+            receiveWaitMs(nowNs, activeStopNs, drainDeadlineNs, activeDoneAtNs, lastPayloadNs));
           for (let offset = 0; offset < readyCount; offset += 1) {
             const index = pollBuffer.slot(offset);
             if (!Number.isInteger(index) || index < 0 || index >= subs.length
@@ -145,22 +158,16 @@ async function main() {
             for (let receivedCount = 0; receivedCount < MAX_BURST_PER_SENDER; receivedCount += 1) {
               const received = receivedBySub[index];
               if (!subs[index].subscribe(received, zlink.RecvFlags.DontWait)) break;
-              const parts = received.parts;
-              const payload = measurementPayload(parts);
-              if (!payload) throw new Error('invalid multipart PUBSUB payload');
-              const data = payload.data();
+              const header = readHeader(received, runId, options.msgSize);
               const receivedAtNs = monotonicNs();
-              const header = decodeMetricHeader(data);
               if (receivedAtNs >= drainDeadlineNs) break;
-              if (!header || header.runId !== runId || header.msgSize !== options.msgSize) continue;
               lastPayloadNs = receivedAtNs;
+              if (!header) continue;
               if (isPhaseMarker(header, PHASE_ACTIVE)) {
                 stopped.add(index);
                 continue;
               }
-              if (header.phase !== PHASE_ACTIVE) {
-                throw new Error(`unexpected PUBSUB phase during active drain: ${header.phase}`);
-              }
+              if (header.phase !== PHASE_ACTIVE) continue;
               if (receivedAtNs < activeStopNs) {
                 activeCounts[index] += 1;
               }
@@ -172,17 +179,12 @@ async function main() {
         console.log(`PHASE_DRAINED,${options.msgSize},${activeReceived}`);
 
         const latencySeconds = pacedLatencySeconds(options.duration);
-        const target = targetRate(activeReceived, options.duration);
-        const tracker = new CatchUpTracker(target);
-        const pacedCounts = new Array(subs.length).fill(0);
         const latencyCounts = new Array(subs.length).fill(0);
         const latency = createMetricCollector({ suite: 'multi', runId, msgSize: options.msgSize });
         const latencyDurationNs = BigInt(Math.floor(latencySeconds * 1e9));
         const pacedStartNs = monotonicNs();
-        const phaseDeadlineNs = pacedStartNs + 2n * latencyDurationNs;
-        let pacedEpochNs = 0n;
+        const phaseDeadlineNs = pacedStartNs + SETTLE_NS + latencyDurationNs;
         const pacedDrainDeadlineNs = phaseDeadlineNs + MULTI_DRAIN_LIMIT_NS;
-        let catchUpNs = 0n;
         const pacedStopped = new Set();
         let drained = true;
         lastPayloadNs = pacedStartNs;
@@ -192,15 +194,15 @@ async function main() {
           const nowNs = monotonicNs();
           if (latencyDoneAtNs !== 0n && latencyDoneAtNs < pacedDrainDeadlineNs
               && (pacedStopped.size === subs.length
-                || (lastPayloadNs > latencyDoneAtNs ? lastPayloadNs : latencyDoneAtNs)
-                  + 50_000_000n <= (nowNs < pacedDrainDeadlineNs ? nowNs : pacedDrainDeadlineNs))) break;
+                || ((lastPayloadNs > latencyDoneAtNs ? lastPayloadNs : latencyDoneAtNs)
+                  + 50_000_000n <= (nowNs < pacedDrainDeadlineNs ? nowNs : pacedDrainDeadlineNs)))) break;
           if (nowNs >= pacedDrainDeadlineNs) {
             drained = false;
             break;
           }
-          const waitNs = nowNs < phaseDeadlineNs ? phaseDeadlineNs - nowNs : pacedDrainDeadlineNs - nowNs;
           const readyCount = poller.wait(pollBuffer,
-            Math.min(10, Math.max(1, Number((waitNs + 999_999n) / 1_000_000n))));
+            receiveWaitMs(nowNs, latencyDoneAtNs || phaseDeadlineNs, pacedDrainDeadlineNs,
+              latencyDoneAtNs, lastPayloadNs));
           for (let offset = 0; offset < readyCount; offset += 1) {
             const index = pollBuffer.slot(offset);
             if (!Number.isInteger(index) || index < 0 || index >= subs.length
@@ -208,36 +210,20 @@ async function main() {
             for (let receivedCount = 0; receivedCount < MAX_BURST_PER_SENDER; receivedCount += 1) {
               const received = receivedBySub[index];
               if (!subs[index].subscribe(received, zlink.RecvFlags.DontWait)) break;
-              const parts = received.parts;
-              const payload = measurementPayload(parts);
-              if (!payload) throw new Error('invalid multipart PUBSUB payload');
-              const data = payload.data();
+              const header = readHeader(received, runId, options.msgSize);
               const receivedAtNs = monotonicNs();
-              const header = decodeMetricHeader(data);
               if (receivedAtNs >= pacedDrainDeadlineNs) break;
-              if (!header || header.runId !== runId || header.msgSize !== options.msgSize) continue;
               lastPayloadNs = receivedAtNs;
+              if (!header) continue;
               if (isPhaseMarker(header, PHASE_LATENCY)) {
                 pacedStopped.add(index);
                 continue;
               }
-              if (header.phase !== PHASE_WARMUP && header.phase !== PHASE_LATENCY) continue;
-              pacedCounts[index] += 1;
-              if (pacedEpochNs === 0n && header.sentTsNs > 0n) pacedEpochNs = header.sentTsNs;
-              if (header.phase === PHASE_LATENCY && catchUpNs !== 0n
-                  && header.sentTsNs > 0n && header.sentTsNs <= receivedAtNs) {
+              const sampleNs = latencySampleNs(header, receivedAtNs);
+              if (sampleNs !== null) {
                 latencyCounts[index] += 1;
-                latency.recordLatencyNs(Number(receivedAtNs - header.sentTsNs));
+                latency.recordLatencyNs(Number(sampleNs));
               }
-            }
-          }
-          const observedAtNs = monotonicNs();
-          if (catchUpNs === 0n && pacedEpochNs !== 0n
-              && observedAtNs <= pacedEpochNs + latencyDurationNs) {
-            const scheduled = scheduledCount(target, pacedEpochNs, observedAtNs);
-            if (tracker.observe(observedAtNs, pacedCounts, scheduled)) {
-              catchUpNs = observedAtNs;
-              console.log(`PHASE_CATCHUP,${options.msgSize}`);
             }
           }
         }
@@ -246,10 +232,8 @@ async function main() {
         const activeTotal = activeCounts.reduce((sum, count) => sum + count, 0);
         const latencyResult = await latency.finish();
         if (inputClosed) return;
-        const invalidReason = drained && (!tracker.caughtUp || latencyResult.accepted === 0)
-          ? 'receiver_not_caught_up_by_deadline' : undefined;
         for (const line of summarizePacedMetrics(
-          'PUBSUB', options, latencyResult, activeTotal, drained, invalidReason
+          'PUBSUB', options, latencyResult, activeTotal, drained
         )) console.log(line);
         break;
       }

@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
 
 import java.util.List;
@@ -31,7 +32,7 @@ final class TestPreparedSpot implements PreparedSpot {
 
     @Override
     public CompletionStage<Void> enqueue(
-            Supplier<byte[]> record,
+            Supplier<WireRecord> record,
             long recordSizeHint,
             Supplier<CompletionStage<Void>> turn,
             CompletableFuture<Void> admission) {

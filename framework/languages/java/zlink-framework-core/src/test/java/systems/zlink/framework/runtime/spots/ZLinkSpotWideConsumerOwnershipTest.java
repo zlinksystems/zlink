@@ -13,6 +13,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
 
 import java.util.List;
@@ -39,7 +40,7 @@ final class ZLinkSpotWideConsumerOwnershipTest {
         var actor = serials.claimActorQueue("actor").toCompletableFuture().get(5, TimeUnit.SECONDS);
         var mailbox = actor.relocationLane();
         var seal =
-                mailbox.trySealRelocation()
+                ZLinkSpotCloseCallAccess.trySealRelocation(mailbox, null)
                         .toCompletableFuture()
                         .get(5, TimeUnit.SECONDS)
                         .orElseThrow();
