@@ -2,6 +2,7 @@
 import json
 import importlib.util
 import os
+import functools
 import platform
 import selectors
 import statistics
@@ -529,6 +530,32 @@ def read_pipe_tail(pipe, pending):
     return (pending.pop(pipe, b"") + pipe.buffer.read()).decode("utf-8", errors="replace")
 
 
+@functools.lru_cache(maxsize=1)
+def read_layout():
+    output = subprocess.check_output(
+        [os.path.join(BUILD_DIR, "bench_record_layout" + EXE_SUFFIX)],
+        env=get_env_for_lib("libzmq"), text=True
+    )
+    version, *sizes = output.split()
+    return version, *map(int, sizes)
+
+
+def record_bytes(pattern, size, layout):
+    _, part, header, topic, prefix = layout
+    if pattern == "MULTI_STREAM":
+        return size + prefix + part
+    count = int(os.environ.get("PERF_PART_COUNT", "2"))
+    return max(size, header) + count * part + (topic + part if pattern == "MULTI_PUBSUB" else 0)
+
+
+def capture_limits(line, source, limits):
+    if line.startswith("STREAM_BACKLOG,"):
+        limits["backlog"] = int(line.split(",")[1])
+    elif line.startswith("AUTO_HWM_DETAIL,"):
+        fields = dict(field.split("=", 1) for field in line.strip().split(",")[1:] if "=" in field)
+        limits[source] = [int(fields[key]) for key in ("sndhwm", "rcvhwm")]
+
+
 def run_split_server_client_test(
     server_binary_path,
     client_binary_path,
@@ -543,6 +570,7 @@ def run_split_server_client_test(
     progress_cb=None,
     metric_cb=None,
     env_override=None,
+    limits=None,
 ):
     env = dict(env_override) if env_override is not None else get_env_for_lib(lib_name)
     parsed = {}
@@ -556,6 +584,31 @@ def run_split_server_client_test(
     server_cmd = [server_binary_path, lib_name, transport, str(fallback_size), "--server-only"]
     client_cmd = [client_binary_path, lib_name, transport, str(fallback_size)]
     is_stream = pattern_name == "MULTI_STREAM"
+    if limits is None:
+        limits = {}
+    server_env, client_env = env.copy(), env.copy()
+    if lib_name == "zlink":
+        for role, child in (("server", server_env), ("client", client_env)):
+            child["PERF_MULTI_COMPONENT"] = role
+            child["PERF_MULTI_PRINT_AUTO_HWM_DETAIL"] = "1"
+            child.setdefault("PERF_CTX_AUTO_HWM_ENABLE", "1")
+            child.setdefault("PERF_CTX_AUTO_HWM_PROFILE", "balanced")
+    else:
+        cost = record_bytes(pattern_name, fallback_size, read_layout())
+        for role, child in (("server", server_env), ("client", client_env)):
+            if is_stream and role == "client":
+                continue
+            if role not in limits or (is_stream and not limits.get("backlog")):
+                outcome["error"] = f"missing_applied_hwm_{role}"
+                return outcome
+            child["PERF_MULTI_PRINT_AUTO_HWM_DETAIL"] = "0"
+            child["PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES"] = "1"
+            for key, value in zip(("SNDHWM", "RCVHWM"), limits[role]):
+                messages = max(1, min(value // cost, 2**31 - 1))
+                child["PERF_MULTI_" + key] = str(messages)
+                print(f"HWM,{transport},{fallback_size},{role},{key},{value},{cost},{messages}")
+        if is_stream:
+            server_cmd.append(str(limits["backlog"]))
     pattern = display_pattern(pattern_name)
     one_way = pattern in ("DEALER_DEALER", "PUBSUB")
     server_proc = None
@@ -566,7 +619,7 @@ def run_split_server_client_test(
     try:
         server_proc = subprocess.Popen(
             server_cmd,
-            env=env,
+            env=server_env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -593,6 +646,7 @@ def run_split_server_client_test(
                 if special_status(line):
                     outcome["error"] = special_status(line)
                     return outcome
+                capture_limits(line, "server", limits)
                 endpoint = parse_ready_endpoint_line(line)
                 if endpoint:
                     break
@@ -616,7 +670,7 @@ def run_split_server_client_test(
         cmd = client_cmd + ["--endpoint", endpoint]
         proc = subprocess.Popen(
             cmd,
-            env=env,
+            env=client_env,
             stdin=subprocess.PIPE if is_stream or one_way else None,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -662,6 +716,7 @@ def run_split_server_client_test(
                 if special_status(line):
                     outcome["error"] = special_status(line)
                     return outcome
+                capture_limits(line, source, limits)
                 if perf_runner.forward_multi_phase(line, source, pattern, server_proc, proc, expected_sizes):
                     continue
                 if source == "server" and is_stream:
@@ -729,6 +784,7 @@ def run_split_server_client_test(
             tail = read_pipe_tail(proc.stdout, pending)
             if tail:
                 for line in tail.splitlines():
+                    capture_limits(line, "client", limits)
                     if special_status(line):
                         outcome["error"] = special_status(line)
                         return outcome
@@ -778,6 +834,7 @@ def run_split_server_client_test(
                     tail = read_pipe_tail(stdout, pending)
             if tail:
                 for line in tail.splitlines():
+                    capture_limits(line, "server", limits)
                     if special_status(line):
                         outcome["error"] = special_status(line)
                         continue
@@ -801,6 +858,7 @@ def run_single_test(
     transport,
     pattern_name,
     sizes=None,
+    limits=None,
     progress_cb=None,
     metric_cb=None,
 ):
@@ -819,29 +877,6 @@ def run_single_test(
     env["PERF_MSG_SIZES"] = size_csv
 
     fallback_size = size_list[0]
-    stream = pattern_name == "MULTI_STREAM"
-    default_hwm = 10 if stream else 100
-    hwm_messages = parse_nonnegative_int_env("BENCH_MULTI_HWM", default_hwm) or default_hwm
-    hwm_messages = min(hwm_messages, 2**31 - 1)
-    env["PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES"] = "1"
-    if lib_name == "zlink":
-        # Core charges payload bytes plus 64 bytes per internal msg_t.
-        # STREAM echoes a single raw frame with a 6-byte prefix and an 11-byte header.
-        # C perf message records also carry an empty second frame by default.
-        frame_bytes = fallback_size + 17 if stream else max(fallback_size, 29)
-        record_bytes = frame_bytes + 64
-        if not stream and env.get("PERF_PART_COUNT") != "1":
-            record_bytes += 64
-        if pattern_name == "MULTI_PUBSUB":
-            # Core prepends the topic frame to the payload.
-            record_bytes += len(b"bench") + 64
-        hwm = hwm_messages * record_bytes
-        env["PERF_CTX_AUTO_HWM_ENABLE"] = "1" if stream else "0"
-    else:
-        hwm = hwm_messages
-    env["PERF_MULTI_HWM"] = str(hwm)
-    env["PERF_MULTI_SNDHWM"] = str(hwm)
-    env["PERF_MULTI_RCVHWM"] = str(hwm)
     timeout_override = parse_nonnegative_int_env("BENCH_MULTI_TIMEOUT_SECONDS", 0)
     duration_seconds = max(1, parse_nonnegative_int_env("PERF_MULTI_DURATION_SECONDS", 5))
     latency_seconds = max(1, parse_nonnegative_int_env(
@@ -868,6 +903,7 @@ def run_single_test(
         progress_cb=progress_cb,
         metric_cb=metric_cb,
         env_override=env,
+        limits=limits,
     )
 
 
@@ -882,6 +918,7 @@ def collect_data(
     announce=True,
     show_progress=True,
     allow_no_data=False,
+    limits=None,
 ):
     if announce:
         print(f"  > Benchmarking {lib_name} for {pattern_name}...")
@@ -946,6 +983,7 @@ def collect_data(
                     tr,
                     pattern_name,
                     sizes=[sz],
+                    limits=limits,
                     progress_cb=on_size_done,
                     metric_cb=on_metric,
                 )
@@ -1081,7 +1119,7 @@ def comparison_conditions():
         "duration": os.environ.get("PERF_MULTI_DURATION_SECONDS", "5"),
         "latency_duration": os.environ.get("PERF_MULTI_LATENCY_DURATION_SECONDS",
                                            os.environ.get("PERF_MULTI_DURATION_SECONDS", "5")),
-        "hwm_messages": os.environ.get("BENCH_MULTI_HWM", ""),
+        "layout": list(read_layout()[1:]),
         "part_count": os.environ.get("PERF_PART_COUNT", "2"),
     }
 
@@ -1108,10 +1146,11 @@ def has_valid_cached_metrics(std_data, pattern_name):
     )
 
 
-def update_cached_std_entry(cache_data, pattern_name, std_data, std_fail):
+def update_cached_std_entry(cache_data, pattern_name, std_data, std_fail, applied):
     patterns = cache_data.setdefault("patterns", {})
     patterns[pattern_name] = {
         "conditions": comparison_conditions(),
+        "applied": applied,
         "data": sanitize_metric_map(std_data),
         "failures": [list(x) for x in std_fail],
         "updated_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -1163,10 +1202,10 @@ def parse_args():
         "  BENCH_MSG_SIZES=1024\n"
         "  BENCH_MULTI_CLIENTS=100\n"
         "  PERF_MULTI_STREAM_CONNECT_BATCH=256 (recommended for stream=10000)\n"
-        "  BENCH_MULTI_HWM=100 (stream=10)\n"
+        "  PERF_MULTI_HWM=bytes (default: auto)\n"
         "  BENCH_MULTI_SNDTIMEO_MS=200\n"
         "  BENCH_MULTI_RCVTIMEO_MS=200\n"
-        "  BENCH_MULTI_MONITOR_HWM_BYTES=1000\n"
+        "  PERF_MULTI_MONITOR_HWM_BYTES=4096000\n"
         "  BENCH_MULTI_CONNECT_READY_TIMEOUT_MS=5000\n"
         ""
         "  BENCH_MULTI_DURATION_SECONDS=5\n"
@@ -1324,16 +1363,9 @@ def main():
     ):
         print("Error: no supported transport for the selected patterns", file=sys.stderr)
         return 2
-    missing_cache_patterns = []
-    for _, _, p_name in selected_comparisons:
-        cached_entry = get_cached_std_entry(std_cache, p_name)
-        if cached_entry is None or not has_valid_cached_metrics(cached_entry[0], p_name):
-            missing_cache_patterns.append(p_name)
-    need_std_baseline = (not zlink_only) or refresh_std_cache or bool(
-        missing_cache_patterns
-    )
-
-    expected_bins = expected_runtime_binaries(selected_comparisons, need_std_baseline)
+    # Even a cache hit must be rechecked against this run's applied HWM.
+    expected_bins = expected_runtime_binaries(selected_comparisons, True)
+    expected_bins.append("bench_record_layout")
     missing = collect_missing_binaries(BUILD_DIR, expected_bins)
     no_autobuild = (
         os.environ.get("BENCH_NO_AUTOBUILD") == "1"
@@ -1375,7 +1407,7 @@ def main():
         BUILD_DIR = normalize_build_dir(runtime_bin_dir_from_cmake_dir(cmake_build_dir))
         ZLINK_LIB_DIR = derive_zlink_lib_dir(BUILD_DIR)
         build_targets = collect_multi_build_targets(
-            selected_comparisons, need_std_baseline
+            selected_comparisons, True
         )
         build_rc = run_cmake_build(cmake_build_dir, build_targets)
         if build_rc != 0:
@@ -1393,7 +1425,6 @@ def main():
             print(f"  - {name}{EXE_SUFFIX}", file=sys.stderr)
         return 2
 
-    any_failure = False
     all_failures = []
     result_lines = 0
     total = 0
@@ -1417,7 +1448,7 @@ def main():
             ("msg_sizes", ", ".join(map(str, MSG_SIZES))),
             ("transports", ", ".join(tr for tr in TRANSPORTS if transport_supported_for_pattern(p_name, tr))),
             ("io_threads", os.environ.get("PERF_IO_THREADS", "4")),
-            ("hwm_messages", os.environ.get("BENCH_MULTI_HWM", "10" if p_name == "MULTI_STREAM" else "100")),
+            ("hwm_bytes", os.environ.get("PERF_MULTI_HWM", "auto")),
             ("runs", num_runs),
         ):
             print(f"- {key}: {value}")
@@ -1430,6 +1461,8 @@ def main():
         zlk_data = {}
         zlk_fail = []
 
+        applied = {}
+        cached_limits = {}
         cached = get_cached_std_entry(std_cache, p_name)
         cached_valid = cached is not None and has_valid_cached_metrics(cached[0], p_name)
         std_from_cache = False
@@ -1446,6 +1479,7 @@ def main():
                 )
             else:
                 std_data, std_fail = cached
+                cached_limits = std_cache["patterns"][p_name].get("applied", {})
                 print(f"  > Using cached libzmq for {p_name} from {cache_file}")
                 std_from_cache = True
         else:
@@ -1467,21 +1501,7 @@ def main():
             print_transport_header(tr)
             total += 2 * len(MSG_SIZES)
             for sz in MSG_SIZES:
-                if not std_from_cache:
-                    std_partial, std_partial_fail = collect_data(
-                        "libzmq",
-                        p_name,
-                        num_runs,
-                        [tr],
-                        run_cooldown_ms,
-                        msg_sizes=[sz],
-                        announce=False,
-                        show_progress=False,
-                        allow_no_data=False,
-                    )
-                    std_data.update(std_partial)
-                    std_fail.extend(std_partial_fail)
-
+                limits = {}
                 zlk_partial, zlk_partial_fail = collect_data(
                     "zlink",
                     p_name,
@@ -1489,12 +1509,33 @@ def main():
                     [tr],
                     run_cooldown_ms,
                     msg_sizes=[sz],
+                    limits=limits,
                     announce=False,
                     show_progress=False,
                     allow_no_data=False,
                 )
                 zlk_data.update(zlk_partial)
                 zlk_fail.extend(zlk_partial_fail)
+
+                cell = f"{tr}|{sz}"
+                applied[cell] = limits
+                if not std_from_cache or cached_limits.get(cell) != limits:
+                    for metric in RESULT_METRICS:
+                        std_data.pop(f"{cell}|{metric}", None)
+                    std_partial, std_partial_fail = collect_data(
+                        "libzmq",
+                        p_name,
+                        num_runs,
+                        [tr],
+                        run_cooldown_ms,
+                        msg_sizes=[sz],
+                        limits=limits,
+                        announce=False,
+                        show_progress=False,
+                        allow_no_data=False,
+                    )
+                    std_data.update(std_partial)
+                    std_fail.extend(std_partial_fail)
 
                 result_lines += print_cell(p_name, tr, sz, "libzmq", std_data, std_fail)
                 result_lines += print_cell(p_name, tr, sz, "zlink", zlk_data, zlk_fail)
@@ -1505,11 +1546,11 @@ def main():
             ):
                 time.sleep(float(TRANSPORT_TRANSITION_MS) / 1000.0)
 
-        if zlink_only and not std_from_cache and not std_fail:
-            update_cached_std_entry(std_cache, p_name, std_data, std_fail)
+        if zlink_only and (not std_from_cache or applied != cached_limits) and not std_fail:
+            update_cached_std_entry(std_cache, p_name, std_data, std_fail, applied)
             cache_updated = True
         if refresh_std_cache and not zlink_only and not std_fail:
-            update_cached_std_entry(std_cache, p_name, std_data, std_fail)
+            update_cached_std_entry(std_cache, p_name, std_data, std_fail, applied)
             cache_updated = True
 
         all_failures.extend(std_fail)

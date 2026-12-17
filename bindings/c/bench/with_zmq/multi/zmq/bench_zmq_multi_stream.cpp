@@ -199,8 +199,12 @@ int main (int argc, char **argv)
     const std::vector<size_t> sizes = resolve_bench_msg_sizes (64);
 
     // Match the zlink STREAM listener's backlog for the same connection bursts.
-    const int backlog = 65536;
-    if (zmq_setsockopt (server, ZMQ_BACKLOG, &backlog, sizeof (backlog)) != 0) {
+    if (argc < 6) {
+        zlink_close (server);
+        return 1;
+    }
+    const int backlog = std::atoi (argv[5]);
+    if (backlog <= 0 || zmq_setsockopt (server, ZMQ_BACKLOG, &backlog, sizeof (backlog)) != 0) {
         std::cerr << "ZMQ_BACKLOG: " << zmq_strerror (zmq_errno ()) << std::endl;
         zlink_close (server);
         return 1;

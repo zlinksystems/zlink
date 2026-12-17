@@ -150,6 +150,14 @@ int main (int argc, char **argv)
 
     const bench_multi_cpu_sample_t cpu_start = bench_multi_capture_cpu_sample ();
     const bench_settings_t settings = resolve_bench_settings ();
+    apply_benchmark_hwm (server, settings.hwm);
+    int backlog = 0;
+    size_t length = sizeof (backlog);
+    if (zlink_get_option (server, ZLINK_OPT_BACKLOG, &backlog, &length) != ZLINK_CONFIG_OK) {
+        zlink_close (server);
+        return 1;
+    }
+    std::cout << "STREAM_BACKLOG," << backlog << std::endl;
     const std::vector<size_t> sizes = resolve_bench_msg_sizes (64);
 
     set_sockopt_int (server, ZLINK_OPT_LINGER, 0, "ZLINK_OPT_LINGER");
@@ -221,7 +229,7 @@ int main (int argc, char **argv)
         return 1;
     }
 
-    // Plan connection attachment with auto-HWM, then set the comparison limit.
+
     apply_benchmark_hwm (server, settings.hwm);
     if (zlink_ctx_auto_hwm_recalculate (ctx.get ()) != ZLINK_CONFIG_OK) {
         std::cerr << "[multi-stream-server] HWM recalculation failed errno=" << zlink_errno ()
@@ -231,6 +239,8 @@ int main (int argc, char **argv)
         return 1;
     }
 
+    perf_print_auto_hwm_snapshot (server, false, "server-connected", transport, true,
+                                  msg_size, ZLINK_SOCKET_STREAM);
     start_control_stdin_watcher ();
     std::cout << "SERVER_START_READY," << msg_size << std::endl;
 

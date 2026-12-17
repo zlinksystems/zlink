@@ -155,7 +155,7 @@ libzmq는 소켓 단위의 쓰기 가능 상태를 보고하므로, ROUTER에서
 STREAM은 양쪽에서 C perf raw client를 사용한다. 연결 준비 뒤 runner가
 server의 준비 응답을 확인하고 client를 시작한다. libzmq STREAM server는
 TCP 조각을 routing ID별로 모아 완성된 패킷을 에코한다. zlink STREAM server는
-Core 연결 준비를 확인한 뒤 비교용 HWM을 적용한다.
+Core 연결 준비를 확인한 뒤 auto-HWM을 다시 계산한다.
 
 ### 제외 범위
 
@@ -173,13 +173,23 @@ multi의 tcp다.
 
 ## HWM과 결과 형식
 
-Multi의 양방향 HWM 기본값은 메시지 100개이며 STREAM은 10개다. libzmq는
-메시지 수를 적용하고 zlink는 frame 바이트와 frame별 64 B 메타데이터를
-합산한 값에 메시지 수를 곱한다. C perf 메시지 패턴의 기본 측정 레코드는
-payload와 빈 tail을 포함한다. PUBSUB는 topic frame도 합산한다.
-STREAM 송신 frame에는 6 B 길이 접두사와 11 B 헤더가 포함된다. STREAM
-수신 대기열은 TCP 조각별로 회계한다. zlink C perf 기록의 context auto-HWM과
-고정 비교 HWM은 다른 조건이다.
+Single은 양쪽 모두 [payload, empty]를 사용한다(`doc/perf/PERF_POLICY.md:337–342`).
+시간과 헤더는 `bindings/c/perf/single/common/perf_single_metric_header.hpp:11–43`을 공유한다.
+
+Multi는 각 칸에서 zlink를 먼저 실행한다. 서버와 클라이언트가 출력한
+`AUTO_HWM_DETAIL`의 방향별 `sndhwm`과 `rcvhwm`이 적용 바이트 수 B다
+(`bindings/c/perf/multi/common/perf_multi_runtime.hpp:372–385`).
+libzmq의 방향별 메시지 한도는 `max(1, min(INT_MAX, floor(B / R)))`다.
+0은 무제한이므로 최소 1개를 허용한다. 보고서의 HWM 줄에 B, R, 메시지 수를 기록한다.
+
+- R은 한 레코드의 프레임별 데이터 길이와 `sizeof(zlink_msg_t)`의 합이다
+  (`core/src/runtime/core/pipe_write.cpp:1145–1153`, `core/src/runtime/core/ctx_options.cpp:206–209`).
+  메시지 본문은 크기와 C perf 측정 헤더 길이 중 큰 값이며 빈 두 번째 part도 계산한다.
+  PUBSUB은 topic 프레임을 더한다(`bindings/c/perf/multi/src/perf_multi_pubsub_server.cpp:31`).
+- STREAM은 길이 접두사와 메시지 이름을 포함한 프레임 하나다
+  (`bindings/c/perf/common/streamclient/perf_stream_common.hpp:95–97`).
+  공용 raw client에는 소켓 HWM을 설정하지 않는다. libzmq STREAM 수신은 TCP 조각을
+  세므로 실제 대기 바이트 수는 레코드 기준 환산값과 다를 수 있다.
 
 보고서 파일은 `perf_c_<single|multi>_<platform>_<timestamp>.txt` 형식이다.
 C perf와 같은 RESULT 필드 순서를 사용하며 두 번째 필드에 `libzmq` 또는

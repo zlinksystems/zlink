@@ -253,7 +253,7 @@ Options:
   --std-cache-file PATH         libzmq cache file path
   --duration N                  Override BENCH_MULTI_DURATION_SECONDS (default: 5)
   --clients N                   Override BENCH_MULTI_CLIENTS
-  --hwm N                       Override BENCH_MULTI_HWM (default: 100, stream=10)
+  --hwm N                       Override auto-HWM in bytes
   --monitor-hwm-bytes N         Override BENCH_MULTI_MONITOR_HWM_BYTES (monitor queue HWM bytes)
   --sndtimeo-ms N               Override BENCH_MULTI_SNDTIMEO_MS (default: 200)
   --rcvtimeo-ms N               Override BENCH_MULTI_RCVTIMEO_MS (default: 200)
@@ -524,7 +524,7 @@ export BENCH_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS="${MULTI_SERVER_SHUTDOWN_TIMEOUT_M
 export BENCH_MULTI_SERVER_BIND_PORT="${MULTI_SERVER_BIND_PORT}"
 export PERF_MULTI_SERVER_BIND_PORT="${MULTI_SERVER_BIND_PORT}"
 if [[ -n "${MULTI_MONITOR_HWM_BYTES}" ]]; then
-  export BENCH_MULTI_MONITOR_HWM_BYTES="${MULTI_MONITOR_HWM_BYTES}"
+  export PERF_MULTI_MONITOR_HWM_BYTES="${MULTI_MONITOR_HWM_BYTES}"
 fi
 
 effective_clients="${MULTI_CLIENTS:-${BENCH_MULTI_CLIENTS:-}}"
@@ -535,15 +535,10 @@ if [[ -z "${effective_clients}" ]]; then
     effective_clients="${BENCH_MULTI_DEFAULT_CLIENTS:-100}"
   fi
 fi
-effective_hwm="${MULTI_HWM:-}"
-if [[ -z "${effective_hwm}" ]]; then
-  if [[ "${PATTERN_INTERNAL}" == "MULTI_STREAM" ]]; then
-    effective_hwm="${BENCH_MULTI_DEFAULT_STREAM_HWM:-10}"
-  else
-    effective_hwm="${BENCH_MULTI_DEFAULT_HWM:-100}"
-  fi
+if [[ -n "$MULTI_HWM" ]]; then
+  export PERF_MULTI_HWM="$MULTI_HWM"
+  export PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES=1
 fi
-export BENCH_MULTI_HWM="${effective_hwm}"
 
 effective_connect_concurrency="$(resolve_effective_connect_concurrency "${effective_clients}")"
 ensure_nofile_limit "${effective_clients}"

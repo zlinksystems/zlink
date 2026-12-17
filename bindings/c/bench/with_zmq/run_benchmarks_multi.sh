@@ -328,7 +328,7 @@ Options:
   --transports LIST      Comma-separated transports.
   --duration N           Optional override for multi duration seconds (default 5).
   --clients N            Override number of client sockets per pattern (default: 100 for every pattern).
-  --hwm N                Override HWM (default: 100, stream=10).
+  --hwm N                Override auto-HWM in bytes.
   --sndtimeo N           Override send timeout ms (default: 200).
   --rcvtimeo N           Override recv timeout ms (default: 200).
   --send-timeout-ms N    Alias of --sndtimeo.
@@ -343,7 +343,7 @@ Options:
                          Override BENCH_SERVER_READY_TIMEOUT_MS (default: 10000).
   --connect-ready-timeout-ms N
                          Override connect-ready timeout ms (default: 5000).
-  --monitor-hwm-bytes N  Override monitor HWM bytes (default: 1000).
+  --monitor-hwm-bytes N  Override monitor HWM bytes (default: 4096000).
   --server-shutdown-timeout-ms N
                          Override BENCH_SERVER_SHUTDOWN_TIMEOUT_MS (default: 5000).
   --server-bind-port N
@@ -414,24 +414,6 @@ normalize_with_zmq_pattern() {
       return 1
       ;;
   esac
-}
-
-resolve_hwm_value() {
-  local pattern="${1:-}"
-  local explicit_hwm="${2:-}"
-  local default_hwm="${3:-100}"
-  local default_stream_hwm="${4:-10}"
-
-  if [[ -n "${explicit_hwm}" ]]; then
-    echo "${explicit_hwm}"
-    return
-  fi
-
-  if [[ "${pattern}" == "stream" ]]; then
-    echo "${default_stream_hwm}"
-  else
-    echo "${default_hwm}"
-  fi
 }
 
 resolve_clients_value() {
@@ -541,14 +523,12 @@ TRANSPORT_TRANSITION_MS="${PERF_TRANSPORT_TRANSITION_MS:-3000}"
 PATTERN_TRANSITION_MS="${PERF_PATTERN_TRANSITION_MS:-3000}"
 SERVER_READY_TIMEOUT_MS="${PERF_SERVER_READY_TIMEOUT_MS:-10000}"
 CONNECT_READY_TIMEOUT_MS="${PERF_CONNECT_READY_TIMEOUT_MS:-5000}"
-MONITOR_HWM_BYTES="${PERF_MONITOR_HWM_BYTES:-1000}"
+MONITOR_HWM_BYTES="${PERF_MONITOR_HWM_BYTES:-4096000}"
 SERVER_SHUTDOWN_TIMEOUT_MS="${PERF_SERVER_SHUTDOWN_TIMEOUT_MS:-5000}"
 SERVER_BIND_PORT="${PERF_SERVER_BIND_PORT:-0}"
 
 EFFECTIVE_DEFAULT_CLIENTS="${PERF_MULTI_DEFAULT_CLIENTS:-${PERF_DEFAULT_CLIENTS:-100}}"
 EFFECTIVE_DEFAULT_STREAM_CLIENTS="${PERF_MULTI_DEFAULT_STREAM_CLIENTS:-${PERF_DEFAULT_STREAM_CLIENTS:-100}}"
-EFFECTIVE_DEFAULT_HWM="${PERF_DEFAULT_HWM:-100}"
-EFFECTIVE_DEFAULT_STREAM_HWM="${PERF_DEFAULT_STREAM_HWM:-10}"
 EFFECTIVE_DEFAULT_IO_THREADS="${PERF_DEFAULT_IO_THREADS:-4}"
 EFFECTIVE_DEFAULT_STREAM_IO_THREADS="${PERF_DEFAULT_STREAM_IO_THREADS:-4}"
 SERVER_IO_THREADS="${PERF_SERVER_IO_THREADS:-}"
@@ -993,12 +973,10 @@ run_all_patterns() {
   for idx in "${!RUN_PATTERNS[@]}"; do
     local pattern="${RUN_PATTERNS[idx]}"
     local pattern_clients
-    local pattern_hwm
     local pattern_io_threads
     local pattern_connect_concurrency
 
     pattern_clients="$(resolve_clients_value "${pattern}" "${CLIENTS}" "${EFFECTIVE_DEFAULT_CLIENTS}" "${EFFECTIVE_DEFAULT_STREAM_CLIENTS}")"
-    pattern_hwm="$(resolve_hwm_value "${pattern}" "${HWM}" "${EFFECTIVE_DEFAULT_HWM}" "${EFFECTIVE_DEFAULT_STREAM_HWM}")"
     pattern_io_threads="$(resolve_io_threads_value "${pattern}" "${SERVER_IO_THREADS}" "${CLIENT_IO_THREADS}" "${EFFECTIVE_DEFAULT_IO_THREADS}" "${EFFECTIVE_DEFAULT_STREAM_IO_THREADS}")"
     pattern_connect_concurrency="$(resolve_connect_concurrency "${CONNECT_CONCURRENCY}" "${pattern_clients}")"
 
@@ -1009,7 +987,7 @@ run_all_patterns() {
     cmd+=(--warmup "${WARMUP_SECONDS}")
     cmd+=(--duration "${DURATION_SECONDS}")
     cmd+=(--clients "${pattern_clients}")
-    cmd+=(--hwm "${pattern_hwm}")
+    if [[ -n "$HWM" ]]; then cmd+=(--hwm "$HWM"); fi
     cmd+=(--sndtimeo-ms "${SNDTIMEO_MS}")
     cmd+=(--rcvtimeo-ms "${RCVTIMEO_MS}")
     cmd+=(--connect-ready-timeout-ms "${CONNECT_READY_TIMEOUT_MS}")
