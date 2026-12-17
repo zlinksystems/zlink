@@ -33,7 +33,7 @@ struct client_server_location_runtime_t::client_connection_t
 {
     client_server_server_descriptor_t descriptor;
     std::shared_ptr<raw_client_server_client_t> owner;
-    std::optional<mesh::service_node_state_t> admitted_state;
+    raw_client_server_client_t::route_t route;
     std::shared_ptr<pump_task_state_t> pump_task;
 };
 
@@ -97,18 +97,33 @@ struct client_server_location_runtime_t::ready_waiter_t
 {
     std::string channel_name;
     std::optional<std::chrono::steady_clock::time_point> deadline;
-    std::shared_ptr<task_completion_source_t<std::shared_ptr<raw_client_server_client_t>>>
-      completion;
+    std::shared_ptr<task_completion_source_t<const target_t *>> completion;
+};
+
+struct client_server_location_runtime_t::target_t
+{
+    std::shared_ptr<raw_client_server_client_t> owner;
+    raw_client_server_client_t::route_t route;
 };
 
 struct client_server_location_runtime_t::client_channel_t
 {
+    struct selection_t
+    {
+        explicit selection_t (const smooth_weighted_selector_t &previous) : selector (previous) {}
+        smooth_weighted_selector_t selector;
+        std::vector<target_t> targets;
+    };
+
+    void publish_selection ();
+
     channel_snapshot_t snapshot;
     std::vector<std::uint8_t> routing_id;
     std::map<std::string, client_connection_t> connections;
-    smooth_weighted_selector_t selector;
-    std::vector<weighted_candidate_t> selector_candidates;
-    bool selector_dirty = true;
+    // Readers borrow a target for the duration of the bound transport call.
+    // Unbinding and releasing the final transport retires the channel's plans.
+    std::vector<std::unique_ptr<selection_t>> plans;
+    std::atomic<selection_t *> published{nullptr};
 };
 
 } // namespace zlink::framework::runtime::client_server

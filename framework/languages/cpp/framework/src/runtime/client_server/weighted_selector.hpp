@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <limits>
@@ -61,6 +62,15 @@ struct weighted_candidate_t
 class smooth_weighted_selector_t
 {
   public:
+    smooth_weighted_selector_t () = default;
+
+    // Only the lane replaces a plan. Carry over credit up to the observed
+    // cursor without mutating the plan that callers can still be reading.
+    explicit smooth_weighted_selector_t (const smooth_weighted_selector_t &previous)
+        : _credits (previous.current_credits ())
+    {
+    }
+
     void set_candidates (std::span<const weighted_candidate_t> candidates)
     {
         std::map<std::string, weighted_candidate_t> normalized;
@@ -76,7 +86,7 @@ class smooth_weighted_selector_t
         next.reserve (normalized.size ());
         for (auto &[_, candidate] : normalized)
             next.push_back (std::move (candidate));
-        if (next == _candidates)
+        if (next == _candidates && (!next.empty () || _credits.empty ()))
             return;
 
         std::int64_t total = 0;
@@ -87,7 +97,7 @@ class smooth_weighted_selector_t
             total += candidate.weight;
         }
 
-        materialize_precomputed_state ();
+        _credits = current_credits ();
         _candidates = std::move (next);
         _total = total;
         for (auto it = _credits.begin (); it != _credits.end ();) {
@@ -104,28 +114,20 @@ class smooth_weighted_selector_t
         rebuild_precomputed_schedule ();
     }
 
-    std::optional<std::string> select ()
+    std::optional<std::size_t> next_precomputed () const noexcept
     {
-        if (_candidates.empty () || _total == 0)
+        if (_precomputed_schedule.empty ())
             return std::nullopt;
+        const auto ticket = _cursor.fetch_add (1, std::memory_order_relaxed);
+        return _precomputed_schedule[position (ticket)];
+    }
 
-        if (_precomputed) {
-            const auto selected_index = _precomputed_schedule[_precomputed_cursor++];
-            ++_precomputed_selected_counts[selected_index];
-            ++_precomputed_total_selections;
-            const auto result = _candidates[selected_index].key;
-            if (_precomputed_cursor == _precomputed_schedule_end) {
-                // The state at the end of the stored cycle is exactly the
-                // state at its beginning. Reset the lazy accounting so the
-                // hot path remains a cursor advance plus one counter update.
-                _precomputed_initial_credits = _precomputed_cycle_start_credits;
-                std::fill (_precomputed_selected_counts.begin (),
-                           _precomputed_selected_counts.end (), 0);
-                _precomputed_total_selections = 0;
-                _precomputed_cursor = _precomputed_cycle_start;
-            }
-            return result;
-        }
+    std::optional<std::size_t> select_owned ()
+    {
+        if (_candidates.empty ())
+            return std::nullopt;
+        if (auto index = next_precomputed ())
+            return index;
 
         const weighted_candidate_t *selected = nullptr;
         for (const auto &candidate : _candidates) {
@@ -142,7 +144,15 @@ class smooth_weighted_selector_t
         }
 
         _credits[selected->key] -= _total;
-        return selected->key;
+        return static_cast<std::size_t> (selected - _candidates.data ());
+    }
+
+    std::optional<std::string> select ()
+    {
+        const auto selected = select_owned ();
+        if (!selected)
+            return std::nullopt;
+        return _candidates[*selected].key;
     }
 
     std::optional<std::string> select (std::span<const weighted_candidate_t> candidates)
@@ -153,24 +163,16 @@ class smooth_weighted_selector_t
 
     std::size_t state_size () const noexcept { return _credits.size (); }
 
-    std::int64_t maximum_absolute_credit () const noexcept
+    std::int64_t maximum_absolute_credit () const
     {
         std::int64_t maximum = 0;
-        if (_precomputed) {
-            for (std::size_t index = 0; index < _candidates.size (); ++index) {
-                const auto credit = current_precomputed_credit (index);
-                maximum = std::max (maximum, credit < 0 ? -credit : credit);
-            }
-        } else {
-            for (const auto &[_, credit] : _credits)
-                maximum = std::max (maximum, credit < 0 ? -credit : credit);
-        }
+        for (const auto &[_, credit] : current_credits ())
+            maximum = std::max (maximum, credit < 0 ? -credit : credit);
         return maximum;
     }
 
   private:
     using credit_vector_t = std::vector<std::int64_t>;
-
 
     std::optional<std::size_t> select_index (const credit_vector_t &credits) const noexcept
     {
@@ -200,82 +202,57 @@ class smooth_weighted_selector_t
         credits[selected] -= _total;
     }
 
-    std::int64_t current_precomputed_credit (std::size_t index) const noexcept
+    std::size_t position (std::size_t ticket) const noexcept
     {
-        const auto total_selections = static_cast<std::int64_t> (_precomputed_total_selections);
-        return _precomputed_initial_credits[index]
-               + total_selections * static_cast<std::int64_t> (_candidates[index].weight)
-               - static_cast<std::int64_t> (_precomputed_selected_counts[index]) * _total;
+        if (ticket < _precomputed_schedule.size ())
+            return ticket;
+        return _cycle_start
+               + (ticket - _cycle_start) % (_precomputed_schedule.size () - _cycle_start);
     }
 
-    void materialize_precomputed_state ()
+    std::map<std::string, std::int64_t> current_credits () const
     {
-        if (!_precomputed)
-            return;
-        for (std::size_t index = 0; index < _candidates.size (); ++index)
-            _credits[_candidates[index].key] = current_precomputed_credit (index);
-        _precomputed = false;
-        _precomputed_schedule.clear ();
-        _precomputed_selected_counts.clear ();
-        _precomputed_initial_credits.clear ();
-        _precomputed_cycle_start_credits.clear ();
-        _precomputed_total_selections = 0;
-        _precomputed_cursor = 0;
-        _precomputed_cycle_start = 0;
-        _precomputed_schedule_end = 0;
+        auto credits = _credits;
+        if (_precomputed_schedule.empty ())
+            return credits;
+        // Full cycles return to the same credit vector. Reconstruct only
+        // the residual prefix, and only when the owner needs a new plan.
+        const auto steps = position (_cursor.load (std::memory_order_relaxed));
+        for (const auto &candidate : _candidates)
+            credits[candidate.key] += static_cast<std::int64_t> (steps) * candidate.weight;
+        for (std::size_t i = 0; i < steps; ++i)
+            credits[_candidates[_precomputed_schedule[i]].key] -= _total;
+        return credits;
     }
 
     void rebuild_precomputed_schedule ()
     {
-        _precomputed = false;
         _precomputed_schedule.clear ();
-        _precomputed_selected_counts.clear ();
-        _precomputed_initial_credits.clear ();
-        _precomputed_cycle_start_credits.clear ();
-        _precomputed_total_selections = 0;
-        _precomputed_cursor = 0;
-        _precomputed_cycle_start = 0;
-        _precomputed_schedule_end = 0;
-        if (_candidates.empty () || _total == 0)
+        _cursor.store (0, std::memory_order_relaxed);
+        _cycle_start = 0;
+        if (_candidates.empty ())
             return;
-
         credit_vector_t initial;
         initial.reserve (_candidates.size ());
         for (const auto &candidate : _candidates)
             initial.push_back (_credits[candidate.key]);
         std::vector<std::size_t> schedule;
-        std::size_t cycle_start = 0;
-        if (!precompute_weighted_schedule (
-              initial, schedule, cycle_start,
+        if (precompute_weighted_schedule (
+              initial, schedule, _cycle_start,
               [this] (const credit_vector_t &credits) { return select_index (credits); },
               [this] (credit_vector_t &credits, std::size_t selected) {
                   apply_selection (credits, selected);
-              }))
-            return;
-        credit_vector_t cycle_state = initial;
-        for (std::size_t index = 0; index < cycle_start; ++index)
-            apply_selection (cycle_state, schedule[index]);
-        _precomputed = true;
-        _precomputed_initial_credits = initial;
-        _precomputed_cycle_start_credits = std::move (cycle_state);
-        _precomputed_selected_counts.assign (_candidates.size (), 0);
-        _precomputed_cycle_start = cycle_start;
-        _precomputed_schedule_end = schedule.size ();
-        _precomputed_schedule = std::move (schedule);
+              })) {
+            _precomputed_schedule.assign (schedule.begin (), schedule.end ());
+        }
     }
 
     std::vector<weighted_candidate_t> _candidates;
     std::int64_t _total = 0;
     std::map<std::string, std::int64_t> _credits;
-    bool _precomputed = false;
-    credit_vector_t _precomputed_initial_credits;
-    credit_vector_t _precomputed_cycle_start_credits;
     std::vector<std::size_t> _precomputed_schedule;
-    std::vector<std::size_t> _precomputed_selected_counts;
-    std::size_t _precomputed_total_selections = 0;
-    std::size_t _precomputed_cursor = 0;
-    std::size_t _precomputed_cycle_start = 0;
-    std::size_t _precomputed_schedule_end = 0;
+    std::size_t _cycle_start = 0;
+    mutable std::atomic_size_t _cursor{0};
 };
 
 } // namespace zlink::framework::runtime::client_server

@@ -423,8 +423,8 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
                              != descriptor.lifecycle_generation
                         || found->second.descriptor.weight != descriptor.weight
                         || found->second.descriptor.state != descriptor.state) {
-                        channel.selector_dirty = true;
                         found->second.descriptor = descriptor;
+                        channel.publish_selection ();
                     }
                     exists = true;
                 } else if (!key.starts_with ("manual|")) {
@@ -432,10 +432,10 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
                       channel.connections.find (manual_connection_key (descriptor.endpoint));
                     if (manual != channel.connections.end ()) {
                         auto connection = std::move (manual->second);
-                        channel.selector_dirty = true;
                         channel.connections.erase (manual);
                         connection.descriptor = descriptor;
                         channel.connections.emplace (key, std::move (connection));
+                        channel.publish_selection ();
                         exists = true;
                     }
                 }
@@ -469,7 +469,6 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
                                                                  _channel_runtime.core_context ());
         co_await raw->start_task (transport_turn);
         co_await _lane.run_task ([&] {
-            channel.selector_dirty = true;
             channel.connections.emplace (key, client_connection_t{descriptor, std::move (raw)});
             return true;
         });
@@ -507,9 +506,10 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
                     continue;
                 const auto found = channel.connections.find (stale[i].first);
                 close.push_back (found->second.owner);
-                channel.selector_dirty = true;
                 channel.connections.erase (found);
             }
+            if (!close.empty ())
+                channel.publish_selection ();
             return true;
         });
     }
@@ -642,7 +642,7 @@ client_server_location_runtime_t::run_worker_turn ()
         }
         return result;
     });
-    std::vector<std::optional<mesh::service_node_state_t>> admitted_states;
+    std::vector<raw_client_server_client_t::pump_status_t> admitted_states;
     admitted_states.reserve (snapshot.owners.size ());
     const auto include_activity = [&snapshot] (auto activity) {
         if (activity && (!snapshot.next_activity || *activity < *snapshot.next_activity))
@@ -650,25 +650,30 @@ client_server_location_runtime_t::run_worker_turn ()
     };
     for (const auto &owner : snapshot.owners) {
         const auto status = co_await owner->pump_status_task ();
-        admitted_states.push_back (status.admitted_state);
+        admitted_states.push_back (status);
         include_activity (status.next_activity);
     }
     for (const auto &server : snapshot.servers)
         include_activity (co_await server->next_liveness_activity_task ());
     co_await _lane.run_task ([this, &snapshot, states = std::move (admitted_states)] {
-        std::map<raw_client_server_client_t *, std::optional<mesh::service_node_state_t>> current;
+        std::map<raw_client_server_client_t *, const raw_client_server_client_t::pump_status_t *>
+          current;
         for (std::size_t i = 0; i < snapshot.owners.size (); ++i)
-            current.emplace (snapshot.owners[i].get (), states[i]);
+            current.emplace (snapshot.owners[i].get (), &states[i]);
         for (auto &[_, channel] : _clients) {
+            bool changed = false;
             for (auto &[__, connection] : channel->connections) {
                 const auto status = current.find (connection.owner.get ());
                 if (status == current.end ())
                     continue;
-                if (status->second != connection.admitted_state) {
-                    connection.admitted_state = status->second;
-                    channel->selector_dirty = true;
+                const auto &next = status->second->route;
+                if (next != connection.route) {
+                    connection.route = next;
+                    changed = true;
                 }
             }
+            if (changed)
+                channel->publish_selection ();
         }
         return true;
     });

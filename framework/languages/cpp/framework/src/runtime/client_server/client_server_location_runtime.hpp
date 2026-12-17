@@ -100,6 +100,7 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     struct server_entry_t;
     struct client_connection_t;
     struct client_channel_t;
+    struct target_t;
     struct pump_task_state_t;
     struct ready_waiter_t;
     struct snapshot_connection_t;
@@ -135,22 +136,22 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     void stop_servers (std::chrono::steady_clock::time_point deadline);
     void stop_clients ();
 
-    task_t<void> send (const std::string &channel_name,
+    task_t<void> send (client_channel_t &channel,
                        std::string packet_name,
                        std::string content_type,
                        zlink::message_t message,
                        std::map<std::string, std::string> metadata);
-    request_task_t<zlink::message_t> request (const std::string &channel_name,
+    request_task_t<zlink::message_t> request (client_channel_t &channel,
                                               std::string packet_name,
                                               std::string content_type,
                                               zlink::message_t message,
                                               std::chrono::milliseconds timeout,
                                               std::map<std::string, std::string> metadata);
-    task_t<std::shared_ptr<raw_client_server_client_t>>
-    select_ready (std::string channel_name,
+    task_t<const target_t *>
+    select_ready (client_channel_t &channel,
                   std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
     result_t<client_channel_t *> select_channel_locked (const std::string &channel_name);
-    result_t<std::shared_ptr<raw_client_server_client_t>>
+    result_t<const target_t *>
     select_ready_locked (const std::string &channel_name,
                          std::optional<std::chrono::steady_clock::time_point> deadline);
     task_t<void> complete_ready_waiters ();
@@ -195,7 +196,7 @@ class client_server_location_runtime_t final : public client_server_runtime_t
 
     mutable runtime::state_lane_t _lane;
     std::map<std::string, std::unique_ptr<server_entry_t>> _servers;
-    std::map<std::string, std::unique_ptr<client_channel_t>> _clients;
+    std::map<std::string, std::shared_ptr<client_channel_t>> _clients;
     mutable std::map<std::string, std::uint64_t> _snapshot_sequences;
     mutable std::map<std::string, client_server_channel_snapshot_t> _last_snapshots;
     mutable std::map<std::string, std::vector<std::weak_ptr<observer_t>>> _observers;

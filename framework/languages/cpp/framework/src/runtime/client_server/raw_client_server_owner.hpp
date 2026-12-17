@@ -254,9 +254,17 @@ class raw_client_server_client_t
     task_t<void> close_task (transport_turn_t transport_turn = {});
     bool ready () const;
     task_t<bool> ready_task () const;
-    struct pump_status_t
+    struct route_t
     {
         std::optional<mesh::service_node_state_t> admitted_state;
+        std::shared_ptr<detail::backend::raw_dealer_port_t> port;
+        mesh::service_liveness_registry_t::connection_t admission;
+
+        friend bool operator== (const route_t &, const route_t &) = default;
+    };
+    struct pump_status_t
+    {
+        route_t route;
         std::optional<mesh::service_liveness_registry_t::clock_t::time_point> next_activity;
     };
     task_t<pump_status_t> pump_status_task () const;
@@ -281,12 +289,14 @@ class raw_client_server_client_t
     request (const protocol::application_payload_t &payload,
              std::chrono::milliseconds timeout,
              std::map<std::string, std::string> metadata = {});
-    task_t<zlink::submit_result_t> send (std::string packet_name,
+    task_t<zlink::submit_result_t> send (const route_t &route,
+                                         std::string packet_name,
                                          std::string content_type,
                                          zlink::message_t body,
                                          std::map<std::string, std::string> metadata = {});
     request_task_t<client_server_request_completion_t>
-    request (std::string packet_name,
+    request (const route_t &route,
+             std::string packet_name,
              std::string content_type,
              zlink::message_t body,
              std::chrono::milliseconds timeout,
@@ -294,7 +304,6 @@ class raw_client_server_client_t
     std::size_t pending_request_count () const noexcept;
 
   private:
-    bool selectable_owned () const noexcept;
     struct control_reply_state_t;
 
     task_t<void>
@@ -314,7 +323,7 @@ class raw_client_server_client_t
     mutable runtime::state_lane_t _lane;
     std::shared_ptr<std::mutex> _socket_mutex = std::make_shared<std::mutex> ();
     std::shared_ptr<zlink::context_t> _context;
-    std::unique_ptr<zlink::dealer_socket_t> _dealer;
+    std::shared_ptr<zlink::dealer_socket_t> _dealer;
     std::unique_ptr<zlink::socket_monitor_t> _monitor;
     zlink::poller_t *_monitor_poller = nullptr;
     std::shared_ptr<detail::backend::raw_dealer_port_t> _port;

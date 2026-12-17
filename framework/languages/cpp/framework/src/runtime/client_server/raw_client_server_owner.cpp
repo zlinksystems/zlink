@@ -1008,7 +1008,7 @@ void raw_client_server_client_t::start ()
 
 task_t<void> raw_client_server_client_t::start_task (transport_turn_t transport_turn)
 {
-    std::unique_ptr<zlink::dealer_socket_t> dealer;
+    std::shared_ptr<zlink::dealer_socket_t> dealer;
     std::unique_ptr<zlink::socket_monitor_t> monitor;
     decltype (_port) port;
     zlink::poller_t *monitor_poller = nullptr;
@@ -1019,7 +1019,7 @@ task_t<void> raw_client_server_client_t::start_task (transport_turn_t transport_
         if (_closed) {
             throw std::logic_error ("ClientServer client cannot restart after close");
         }
-        dealer = std::make_unique<zlink::dealer_socket_t> (*_context);
+        dealer = std::make_shared<zlink::dealer_socket_t> (*_context);
         dealer->options ().linger (std::chrono::milliseconds (0));
         dealer->options ().max_message_size (
           zlink::byte_size_t::bytes (_options.admission.effective_max_message_bytes));
@@ -1044,8 +1044,7 @@ task_t<void> raw_client_server_client_t::start_task (transport_turn_t transport_
             monitor_poller = _options.transport_poller;
         }
         port = std::make_shared<detail::backend::raw_dealer_port_t> (
-          *dealer, _socket_mutex, _options.transport_poller, _options.transport_poller_slot, &_lane,
-          _options.control_reply_parked);
+          dealer, _socket_mutex, _options.transport_poller, _options.transport_poller_slot);
     };
     if (transport_turn)
         co_await transport_turn (register_transport);
@@ -1110,21 +1109,19 @@ task_t<bool> raw_client_server_client_t::ready_task () const
     return _lane.run_task ([this] { return _ready; });
 }
 
-bool raw_client_server_client_t::selectable_owned () const noexcept
-{
-    return _ready && _options.expected_server.state == mesh::service_node_state_t::serving;
-}
-
 task_t<raw_client_server_client_t::pump_status_t>
 raw_client_server_client_t::pump_status_task () const
 {
     return _lane.run_task ([this] {
-        auto next = _liveness.next_activity_owned ();
-        const auto request_visit = _port ? _port->next_request_deadline () : std::nullopt;
-        if (request_visit && (!next || *request_visit < *next))
-            next = request_visit;
-        return pump_status_t{
-          _ready ? std::make_optional (_options.expected_server.state) : std::nullopt, next};
+        route_t route;
+        if (_ready) {
+            route.admitted_state = _options.expected_server.state;
+            if (route.admitted_state == mesh::service_node_state_t::serving) {
+                route.port = _port;
+                route.admission = _liveness_connection;
+            }
+        }
+        return pump_status_t{std::move (route), _liveness.next_activity_owned ()};
     });
 }
 
@@ -1288,11 +1285,6 @@ task_t<mesh::service_liveness_tick_t> raw_client_server_client_t::tick_liveness 
   mesh::service_liveness_registry_t::clock_t::time_point now)
 {
     const auto result = co_await _lane.run_task ([this, now] {
-        if (_port) {
-            const auto visit = _port->next_request_deadline ();
-            if (visit && *visit <= now)
-                (void) _port->expire_requests (now);
-        }
         return _liveness.tick_owned (now);
     });
     const auto port = co_await _lane.run_task ([this] { return _port; });
@@ -1589,35 +1581,24 @@ task_t<zlink::submit_result_t>
 raw_client_server_client_t::send (const protocol::application_payload_t &payload,
                                   std::map<std::string, std::string> metadata)
 {
-    return send (payload.packet_name (), payload.content_type (),
-                 zlink::message_t::from (payload.payload_bytes ()), std::move (metadata));
+    auto packet_name = payload.packet_name ();
+    auto content_type = payload.content_type ();
+    auto body = zlink::message_t::from (payload.payload_bytes ());
+    const auto status = co_await pump_status_task ();
+    if (!status.route.port)
+        co_return zlink::submit_result_t::not_connected;
+    co_return co_await send (status.route, std::move (packet_name), std::move (content_type),
+                            std::move (body), std::move (metadata));
 }
 
 task_t<zlink::submit_result_t>
-raw_client_server_client_t::send (std::string packet_name,
+raw_client_server_client_t::send (const route_t &route,
+                                  std::string packet_name,
                                   std::string content_type,
                                   zlink::message_t body,
                                   std::map<std::string, std::string> metadata)
 {
-    const auto state = co_await _lane.run_task ([this] {
-        struct state_t
-        {
-            std::shared_ptr<detail::backend::raw_dealer_port_t> port;
-            std::string channel;
-            bool ready = false;
-        } value;
-        value.ready = selectable_owned ();
-        if (value.ready) {
-            value.port = _port;
-            value.channel = _options.admission.channel_name;
-        }
-        return value;
-    });
-    const auto &port = state.port;
-    const auto &channel = state.channel;
-    const auto ready = state.ready;
-    if (!ready)
-        co_return zlink::submit_result_t::not_connected;
+    const auto &channel = _options.admission.channel_name;
     //  A ClientServer one-way rides the channel envelope as a Command
     //  record; per the shared dialect a Command carries no correlation id.
     messaging::envelope_header_t header;
@@ -1634,9 +1615,7 @@ raw_client_server_client_t::send (std::string packet_name,
                + " payload_bytes=" + std::to_string (wire[1].size ())
                + " wire_bytes=" + std::to_string (raw_message_bytes (wire));
     });
-    if (!port)
-        co_return zlink::submit_result_t::terminated;
-    const auto submitted = co_await port->send_result (std::move (wire));
+    const auto submitted = co_await route.port->send_result (std::move (wire));
     trace_client_server_lazy ("client-send-result", [&] {
         return "channel=" + channel + " packet=" + packet_name
                + " submitted=" + std::to_string (static_cast<int> (submitted));
@@ -1649,13 +1628,21 @@ raw_client_server_client_t::request (const protocol::application_payload_t &payl
                                      std::chrono::milliseconds timeout,
                                      std::map<std::string, std::string> metadata)
 {
-    return request (payload.packet_name (), payload.content_type (),
-                    zlink::message_t::from (payload.payload_bytes ()), timeout,
-                    std::move (metadata));
+    auto packet_name = payload.packet_name ();
+    auto content_type = payload.content_type ();
+    auto body = zlink::message_t::from (payload.payload_bytes ());
+    const auto status = co_await pump_status_task ();
+    if (!status.route.port)
+        co_return request_failed_before_admission (
+          foundation::operation_terminal_t::transport_failed);
+    co_return co_await detail::request_submission (
+      request (status.route, std::move (packet_name), std::move (content_type), std::move (body),
+               timeout, std::move (metadata)));
 }
 
 request_task_t<client_server_request_completion_t>
-raw_client_server_client_t::request (std::string packet_name,
+raw_client_server_client_t::request (const route_t &route,
+                                     std::string packet_name,
                                      std::string content_type,
                                      zlink::message_t body,
                                      std::chrono::milliseconds timeout,
@@ -1665,28 +1652,7 @@ raw_client_server_client_t::request (std::string packet_name,
         throw std::invalid_argument ("ClientServer request timeout must be positive");
     }
     const auto deadline = std::chrono::steady_clock::now () + timeout;
-    const auto state = co_await _lane.run_task ([this] {
-        struct state_t
-        {
-            std::shared_ptr<detail::backend::raw_dealer_port_t> port;
-            std::string channel;
-            bool ready = false;
-            mesh::service_liveness_registry_t::connection_t admission;
-        } value;
-        value.ready = selectable_owned () && static_cast<bool> (_port);
-        if (value.ready) {
-            value.port = _port;
-            value.channel = _options.admission.channel_name;
-            value.admission = _liveness_connection;
-        }
-        return value;
-    });
-    const auto &port = state.port;
-    const auto &channel = state.channel;
-    const auto ready = state.ready;
-    if (!ready)
-        co_return request_failed_before_admission (
-          foundation::operation_terminal_t::transport_failed);
+    const auto &channel = _options.admission.channel_name;
     //  A ClientServer request rides the channel envelope as a Request
     //  record with a required correlation id; the deadline mirrors the
     //  caller timeout like the other language runtimes.
@@ -1714,7 +1680,7 @@ raw_client_server_client_t::request (std::string packet_name,
         co_return request_failed_before_admission (foundation::operation_terminal_t::timed_out);
     auto admitted = co_await detail::request_admission_source_t{};
     auto completion =
-      co_await port->request (std::move (wire), remaining, state.admission, admitted, deadline);
+      co_await route.port->request (std::move (wire), remaining, route.admission, admitted, deadline);
     trace_client_server_lazy ("client-request-complete", [&] {
         return "channel=" + channel + " correlation=" + correlation_id
                + " result=" + std::to_string (static_cast<int> (completion.terminal))
