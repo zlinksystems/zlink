@@ -166,15 +166,54 @@ pump_server_transport (std::shared_ptr<raw_client_server_server_t> server,
     co_return progressed || !tick.probes.empty () || !tick.timed_out_nodes.empty ();
 }
 
-void client_server_location_runtime_t::run ()
+struct client_server_location_runtime_t::transport_role_t final : offload_executor_t::role_t
 {
-    auto next_reconcile = std::chrono::steady_clock::now ();
+    explicit transport_role_t (client_server_location_runtime_t &runtime) : runtime (runtime) {}
+    ~transport_role_t () override { stopped.set_value (); }
+
+    bool run () override
+    {
+        infrastructure_wait_guard::infrastructure_scope_t guard (&runtime);
+        transport_completion_scope_t collect (turns);
+        return runtime.receive (*this);
+    }
+
+    offload_executor_t::turns_t *completions () override { return &turns; }
+
+    void dispatch_remaining () override
+    {
+        for (auto &work : turns)
+            handler_coroutine_executor ().post_native_continuation (std::move (work));
+        turns.clear ();
+    }
+
+    client_server_location_runtime_t &runtime;
+    std::promise<void> stopped;
+    offload_executor_t::turns_t turns;
+    std::chrono::steady_clock::time_point next_reconcile = std::chrono::steady_clock::now ();
     std::shared_ptr<task_t<worker_lane_snapshot_t>> pending_worker_snapshot;
     std::shared_ptr<task_t<bool>> pending_maintenance;
     std::shared_ptr<task_t<void>> pending_reconcile;
-    // Requests taken by the in-flight maintenance turn; empty for a periodic turn.
     std::vector<std::shared_ptr<worker_request_t>> serving;
     std::optional<std::chrono::steady_clock::time_point> next_worker_deadline;
+};
+
+void client_server_location_runtime_t::start_transport ()
+{
+    auto role = std::make_shared<transport_role_t> (*this);
+    _transport_stopped = role->stopped.get_future ();
+    _transport_workers = runtime::transport_workers ();
+    _transport_workers->start_transport (std::move (role));
+}
+
+bool client_server_location_runtime_t::receive (transport_role_t &role)
+{
+    auto &next_reconcile = role.next_reconcile;
+    auto &pending_worker_snapshot = role.pending_worker_snapshot;
+    auto &pending_maintenance = role.pending_maintenance;
+    auto &pending_reconcile = role.pending_reconcile;
+    auto &serving = role.serving;
+    auto &next_worker_deadline = role.next_worker_deadline;
     for (;;) {
         // Reconcile can await registration while the worker remains the poller owner.
         run_transport_turns ();
@@ -282,8 +321,10 @@ void client_server_location_runtime_t::run ()
         // The only exit. In-flight work references state that stop() releases after the
         // join, so the worker leaves only once that work has completed.
         const bool pending = pending_maintenance || pending_reconcile || pending_worker_snapshot;
-        if (_stop->stop_requested () && !pending)
-            break;
+        if (_stop->stop_requested () && !pending) {
+            role.dispatch_remaining ();
+            return false;
+        }
 
         const auto after_pump = std::chrono::steady_clock::now ();
         // In-flight work owns expired deadlines and signals when it completes.
@@ -315,6 +356,7 @@ void client_server_location_runtime_t::run ()
         catch (...) {
             // A failed wait ends only this wait; the next iteration still owns pending work.
         }
+        return true;
     }
 }
 

@@ -22,6 +22,7 @@ namespace zlink::framework::runtime
 class offload_executor_t
 {
   public:
+    using turns_t = std::vector<std::function<void ()>>;
     class role_t
     {
       public:
@@ -31,6 +32,8 @@ class offload_executor_t
         virtual bool run () = 0;
         // Publication returns before worker assignment or application entry.
         virtual bool publish () { return false; }
+        virtual turns_t *completions () { return nullptr; }
+        virtual void dispatch_remaining () {}
     };
 
     template <typename Work> static void run_application_turn (Work &&work) noexcept
@@ -102,6 +105,8 @@ class offload_executor_t
     retained_work_t retain_internal_work () noexcept;
     // Initial placement uses the workers already created by the constructor.
     bool start_role (std::shared_ptr<role_t> role);
+    // A transport contributes its former dedicated poller thread to this pool.
+    void start_transport (std::shared_ptr<role_t> role);
     // Seals submission and drains application work while receive roles keep
     // progressing.
     void drain_application ();
@@ -116,9 +121,7 @@ class offload_executor_t
     // Threads this executor still owns: running workers and returned workers
     // that the next worker start or drain joins.
     std::size_t owned_thread_count () const;
-#ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
     static const offload_executor_t *current_worker_executor () noexcept;
-#endif
 
   private:
     friend struct offload_executor_test_access_t;
@@ -126,9 +129,7 @@ class offload_executor_t
     bool wait_for_idle_locked_until (std::unique_lock<std::mutex> &lock,
                                      std::chrono::steady_clock::time_point deadline);
 
-#ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
     static thread_local const offload_executor_t *_current_worker_executor;
-#endif
     using work_t = std::variant<std::function<void ()>,
                                 std::function<void (std::stop_token)>,
                                 std::shared_ptr<role_t>>;
@@ -159,7 +160,7 @@ class offload_executor_t
     void worker_loop (worker_t &worker);
     bool application_queue_empty_locked () const noexcept;
     void complete_work_locked ();
-    void start_worker_locked ();
+    void start_worker_locked (std::shared_ptr<role_t> role = {});
     void retire_current_worker_locked ();
     void join_retired_workers_locked ();
 

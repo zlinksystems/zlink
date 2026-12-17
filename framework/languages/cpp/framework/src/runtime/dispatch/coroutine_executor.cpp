@@ -75,8 +75,19 @@ coroutine_executor_t &ensure_executor_locked ()
 
 } // namespace
 
+// Two independent native workers allow a blocked completion to leave the
+// next callback runnable. Keep at least one Asio worker for pool fallback.
+static std::size_t transport_capacity (std::size_t workers)
+{
+    return workers > 2 ? 2 : 0;
+}
+
 coroutine_executor_t::coroutine_executor_t (std::size_t worker_count) :
-    _pool (worker_count == 0 ? 1 : worker_count)
+    _transport_workers (transport_capacity (worker_count)
+                          ? std::make_shared<offload_executor_t> (
+                              transport_capacity (worker_count), "zlink-complete")
+                          : nullptr),
+    _pool (std::max<std::size_t> (1, worker_count) - transport_capacity (worker_count))
 {
 }
 
@@ -94,6 +105,8 @@ void coroutine_executor_t::drain ()
         }
         _drained = true;
     }
+    if (_transport_workers)
+        _transport_workers->drain ();
     _pool.join ();
 }
 
@@ -112,7 +125,22 @@ void coroutine_executor_t::post_native_continuation (std::function<void ()> work
 
 bool coroutine_executor_t::is_current () noexcept
 {
-    return _pool.get_executor ().running_in_this_thread ();
+    return _pool.get_executor ().running_in_this_thread ()
+           || (_transport_workers
+               && offload_executor_t::current_worker_executor () == _transport_workers.get ()
+               && !transport_completion_scope_t::current);
+}
+
+std::shared_ptr<offload_executor_t> transport_workers ()
+{
+    std::lock_guard lock (executor_mutex ());
+    if (const auto &host = executor_instance ()) {
+        if (auto pool = host->transport_workers ())
+            return pool;
+    }
+    // Without a spare application worker, retain the single poller thread.
+    return std::make_shared<offload_executor_t> (0, 1, std::chrono::milliseconds (0),
+                                                 "zlink-poller");
 }
 
 coroutine_executor_t &handler_coroutine_executor ()
@@ -210,6 +238,11 @@ capture_host_continuation_scheduler (bool scope_exit_only,
                 throw framework_exception_t (
                   framework_error_kind_t::shutting_down,
                   "handler coroutine executor is not accepting continuations");
+            }
+            if (auto *turns = runtime::transport_completion_scope_t::current;
+                turns && !scope_exit_only && !runtime::state_lane_t::current ()) {
+                turns->push_back (std::move (work));
+                return;
             }
             auto &configured = runtime::executor_instance ();
             const bool completion_turn = can_reuse_completion_turn (

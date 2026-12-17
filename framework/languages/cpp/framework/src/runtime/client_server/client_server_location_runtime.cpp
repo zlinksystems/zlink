@@ -476,12 +476,7 @@ void client_server_location_runtime_t::start ()
         }
         reconcile ();
         _channel_runtime.mark_auto_connect_active ();
-        _thread = std::thread ([this] {
-#ifndef NDEBUG
-            runtime::infrastructure_wait_guard::infrastructure_scope_t scope (this);
-#endif
-            run ();
-        });
+        start_transport ();
     }
     catch (...) {
         stop ();
@@ -967,10 +962,9 @@ void client_server_location_runtime_t::stop (
     }
     _server_progress_changed.notify_all ();
     failures.capture ([&] { complete_ready_waiters ().result ().value (); });
-    if (_thread.joinable ())
-        failures.capture ([&] {
-            runtime::infrastructure_wait_guard::join (_thread, "client-server-location/worker");
-        });
+    if (_transport_stopped.valid ())
+        failures.capture ([&] { _transport_stopped.get (); });
+    _transport_workers.reset ();
     failures.capture ([&] { runtime_failure_collector_t::close_resources (_application_supply); });
     failures.capture ([&] { _wake_timer->detach (); });
     std::vector<std::string> client_channels;

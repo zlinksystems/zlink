@@ -27,7 +27,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
-#include <thread>
+#include <future>
 #include <vector>
 
 namespace zlink::framework::runtime::client_server
@@ -111,7 +111,9 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     void start_server (const channel_snapshot_t &channel,
                        const std::optional<location_owner_token_t> &publication_owner);
     void start_client (const channel_snapshot_t &channel);
-    void run ();
+    struct transport_role_t;
+    void start_transport ();
+    bool receive (transport_role_t &role);
     void reconcile ();
     task_t<void> reconcile_task (raw_client_server_client_t::transport_turn_t transport_turn = {});
     task_t<void>
@@ -216,7 +218,8 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     std::condition_variable _server_progress_changed;
     std::vector<std::shared_ptr<worker_request_t>> _worker_requests;
     std::size_t _active_application_drains = 0;
-    std::thread _thread;
+    std::shared_ptr<offload_executor_t> _transport_workers;
+    std::future<void> _transport_stopped;
 };
 
 } // namespace zlink::framework::runtime::client_server

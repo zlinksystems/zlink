@@ -41,15 +41,12 @@ std::shared_ptr<offload_executor_t> infrastructure_executor ()
     return executor;
 }
 
-#ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
 thread_local const offload_executor_t *offload_executor_t::_current_worker_executor = nullptr;
 
 const offload_executor_t *offload_executor_t::current_worker_executor () noexcept
 {
     return _current_worker_executor;
 }
-
-#endif
 
 offload_executor_t::offload_executor_t (std::size_t worker_count, std::string thread_name) :
     offload_executor_t (worker_count == 0 ? 1 : worker_count,
@@ -307,10 +304,23 @@ std::size_t offload_executor_t::owned_thread_count () const
     return _workers.size ();
 }
 
-void offload_executor_t::start_worker_locked ()
+void offload_executor_t::start_transport (std::shared_ptr<role_t> role)
+{
+    std::lock_guard lock (_mutex);
+    if (_stopping)
+        throw std::runtime_error ("transport executor is stopped");
+    _workers.reserve (_live_workers + 1);
+    start_worker_locked (std::move (role));
+    ++_active;
+    ++_role_active;
+}
+
+void offload_executor_t::start_worker_locked (std::shared_ptr<role_t> role)
 {
     join_retired_workers_locked ();
     auto worker = std::make_shared<worker_t> ();
+    if (role)
+        worker->assignment.emplace (work_item_t{std::move (role), std::nullopt});
     auto *slot = worker.get ();
     worker->thread = std::thread ([this, slot] { worker_loop (*slot); });
     _workers.push_back (std::move (worker));
@@ -446,6 +456,16 @@ std::shared_ptr<offload_executor_t::worker_t> offload_executor_t::try_handoff (w
     std::unique_lock lock (_mutex, std::try_to_lock);
     if (!lock.owns_lock ())
         return nullptr;
+    auto &role = std::get<std::shared_ptr<role_t>> (worker.assignment->work);
+    if (auto *turns = role ? role->completions () : nullptr) {
+        if (turns->empty () || !_idle_head || _stopping)
+            return nullptr;
+        // The transport pool only queues independent continuations. Reserve
+        // the idle receiver and publish the whole rotation under the same lock.
+        for (auto &turn : *turns)
+            _queue.push_back (work_item_t{std::move (turn), std::nullopt});
+        turns->clear ();
+    }
     return assign_worker_locked (&worker);
 }
 
@@ -457,9 +477,7 @@ void offload_executor_t::worker_loop (worker_t &worker)
 #elif defined(__APPLE__)
     (void) pthread_setname_np (_thread_name.substr (0, 15).c_str ());
 #endif
-#ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
     const auto previous_executor = std::exchange (_current_worker_executor, this);
-#endif
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
     const bool trace_enabled = trace_value != nullptr && std::string_view (trace_value) != "0"
                                && std::string_view (trace_value) != "";
@@ -488,9 +506,7 @@ void offload_executor_t::worker_loop (worker_t &worker)
                                  << _thread_name << " executor=" << this;
                         });
                     }
-#ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
                     _current_worker_executor = previous_executor;
-#endif
                     return;
                 }
                 continue;
@@ -513,6 +529,8 @@ void offload_executor_t::worker_loop (worker_t &worker)
                 auto successor = try_handoff (worker);
                 if (successor)
                     successor->ready.notify_one ();
+                else
+                    (*role)->dispatch_remaining ();
                 if (published || successor)
                     dispatch_pending ();
                 continue;
@@ -549,6 +567,11 @@ void offload_executor_t::worker_loop (worker_t &worker)
             if (was_role)
                 --_role_active;
             complete_work_locked ();
+            if (was_role && _live_workers > _max_worker_count) {
+                retire_current_worker_locked ();
+                _current_worker_executor = previous_executor;
+                return;
+            }
         }
     }
 }

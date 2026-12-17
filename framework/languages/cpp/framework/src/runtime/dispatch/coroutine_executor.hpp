@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "runtime/dispatch/offload_executor.hpp"
+
 #include <zlink/framework/contracts/errors/result.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
 
@@ -43,6 +45,20 @@ boost::asio::awaitable<result_t<TResult>> await_task_result (task_t<TResult> tas
       token);
 }
 
+// Only binding poller turns collect native continuations. Each registered
+// application turn remains separately claimable after the receive role moves.
+struct transport_completion_scope_t
+{
+    explicit transport_completion_scope_t (offload_executor_t::turns_t &turns) :
+        previous (std::exchange (current, &turns))
+    {
+    }
+    ~transport_completion_scope_t () { current = previous; }
+
+    inline static thread_local offload_executor_t::turns_t *current = nullptr;
+    offload_executor_t::turns_t *previous;
+};
+
 class coroutine_executor_t
 {
   public:
@@ -71,6 +87,7 @@ class coroutine_executor_t
     void drain ();
     void post_native_continuation (std::function<void ()> work);
     bool is_current () noexcept;
+    std::shared_ptr<offload_executor_t> transport_workers () const { return _transport_workers; }
     void bind_completion_dispatcher (detail::completion_dispatcher_borrow_t dispatcher)
     {
         _completion_dispatcher = dispatcher;
@@ -105,10 +122,12 @@ class coroutine_executor_t
     detail::completion_dispatcher_borrow_t _completion_dispatcher{};
     std::mutex _mutex;
     bool _drained = false;
+    std::shared_ptr<offload_executor_t> _transport_workers;
     boost::asio::thread_pool _pool;
 };
 
 coroutine_executor_t &handler_coroutine_executor ();
+std::shared_ptr<offload_executor_t> transport_workers ();
 // Installs the Framework runtime's execution and ambient context hooks. The
 // host calls it when its runtime starts; without it Framework tasks behave as
 // plain provider tasks (no runtime scheduler, no blocking rejection).
