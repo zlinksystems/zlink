@@ -6,6 +6,7 @@ import { encodeAuthorityKey } from '../locations/authority-key-codec';
 import { ZLinkFrameworkException, ZLinkFrameworkErrorKind } from '../../contracts';
 import { RequestRuntime } from '../foundation/request-runtime';
 import { RuntimeDisposal } from '../disposal';
+import { StoreProviderLifetime } from '../locations/store-provider-lifetime';
 import { inspectRuntime } from '../internal-observation';
 import { ZLinkProviderRelocationRepository } from '../locations/relocation-blob';
 import type { ApplicationJobOrigin } from '../application-jobs/contracts';
@@ -432,7 +433,11 @@ export class ZLinkFrameworkRuntimeHost
     this.relocationStore =
       relocationProvider === undefined
         ? undefined
-        : new ZLinkProviderRelocationRepository(relocationProvider, this.metrics);
+        : new ZLinkProviderRelocationRepository(
+            relocationProvider,
+            this.metrics,
+            this.ownedStores.get(relocationProvider)
+          );
     const handlerStartGate = options.providerResolver?.get?.(
       ZLINK_INTERNAL_APPLICATION_JOB_QUEUE_HANDLER_START_GATE as unknown as Type<ZLinkInternalApplicationJobQueueHandlerStartGate>
     );
@@ -509,6 +514,7 @@ export class ZLinkFrameworkRuntimeHost
     this.locationOwner = new ZLinkLocationRuntimeOwner({
       diagnosticLease: this.diagnosticLease,
       registration: options.registration,
+      storeLifetime: (provider) => this.ownedStores.get(provider),
       runtimeEventPublisher: this.runtimeEventPublisher,
       metrics: this.metrics,
       fallbackNodeRid: `node-${randomUUID()}`,
@@ -1324,7 +1330,9 @@ export class ZLinkFrameworkRuntimeHost
             ? ZLinkFrameworkTerminationReason.DeadlineExceeded
             : ZLinkFrameworkTerminationReason.TeardownFailed;
         }
-        if (shutdownSignal.aborted || performance.now() >= deadlineAtMs) {
+        if (this.hasStoreHandoff()) {
+          reason = ZLinkFrameworkTerminationReason.TeardownFailed;
+        } else if (shutdownSignal.aborted || performance.now() >= deadlineAtMs) {
           reason = ZLinkFrameworkTerminationReason.DeadlineExceeded;
         }
         return this.completeTermination({
@@ -1359,10 +1367,11 @@ export class ZLinkFrameworkRuntimeHost
     const at = (shutdownStartedAt ?? performance.now()) + deadlineMs;
     const ownsRuntimeDeadline = this.runtimeDeadline === undefined;
     this.runtimeDeadline ??= new Date(Date.now() + deadlineMs);
-    const timer = scheduleDeadlineAt(
-      () => deadline.abort(createDeadlineExceededError('Shutdown deadline exceeded.')),
-      at
-    );
+    const timer = scheduleDeadlineAt(() => {
+      const reason = createDeadlineExceededError('Shutdown deadline exceeded.');
+      for (const store of this.ownedStores.values()) store.expire(reason);
+      deadline.abort(reason);
+    }, at);
     const owned = { controller: deadline, at, timer };
     this.shutdownDeadline = owned;
     try {
@@ -1800,12 +1809,12 @@ export class ZLinkFrameworkRuntimeHost
       await this.shutdownOperation;
     } else {
       this.setRuntimeState(ZLinkFrameworkRuntimeState.Draining);
-      await this.teardownRuntime();
+      await this.teardownRuntime(true);
     }
     this.setRuntimeState(ZLinkFrameworkRuntimeState.Stopped);
   }
 
-  private teardownRuntime(): Promise<void> {
+  private teardownRuntime(directStop = false): Promise<void> {
     return this.teardown.run(async () => {
       this.requests.close(
         new ZLinkFrameworkException(ZLinkFrameworkErrorKind.ShuttingDown, 'Host stopped.')
@@ -1815,9 +1824,19 @@ export class ZLinkFrameworkRuntimeHost
           this.runLifecycle(() => this.stopCore())
         );
       } finally {
+        if (directStop && this.shutdownOperation === undefined && this.hasStoreHandoff()) {
+          this.completeTermination({
+            outcome: ZLinkFrameworkTerminationOutcome.ForceStopped,
+            reason: ZLinkFrameworkTerminationReason.TeardownFailed
+          });
+        }
         retireTelemetryLease(this.telemetryLease);
       }
     });
+  }
+
+  private hasStoreHandoff(): boolean {
+    return [...this.ownedStores.values()].some((store) => store.handedOff);
   }
 
   runtimeMetricMeshSnapshots(): readonly ZLinkRuntimeMetricMeshSnapshot[] {
@@ -4277,7 +4296,7 @@ function waitForRuntimeOperation<T>(operation: Promise<T>, signal?: AbortSignal)
 
 function registeredRuntimeStores(
   registration: ZLinkFrameworkRegistration
-): ReadonlyMap<{ dispose?(): void | Promise<void> }, RuntimeDisposal> {
+): ReadonlyMap<{ dispose?(): void | Promise<void> }, StoreProviderLifetime> {
   const stores = [
     registration.locations.storeInstance,
     registration.locations.relocationStoreInstance
@@ -4285,6 +4304,6 @@ function registeredRuntimeStores(
   return new Map(
     stores
       .filter((store): store is NonNullable<typeof store> => store !== undefined)
-      .map((store) => [store, new RuntimeDisposal()])
+      .map((store) => [store, new StoreProviderLifetime(store)])
   );
 }

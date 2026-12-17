@@ -23,6 +23,14 @@ class service_scope_access_t
         return std::static_pointer_cast<T> (provider.resolve (std::type_index (typeid (T))));
     }
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    static inline thread_local void (*before_store_release_for_test) () = nullptr;
+    static void with_registry_turn (service_provider_t &provider,
+                                    const std::function<void ()> &action);
+#endif
+
+    static void release_store_instances (service_provider_t &provider);
+
     static service_provider_t create_child (service_provider_t &provider,
                                             service_scope_kind_t kind);
     static service_scope_kind_t kind (const service_provider_t &provider) noexcept;

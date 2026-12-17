@@ -36,6 +36,14 @@ public interface ZLinkLocationRepository {
     CompletionStage<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> listMeshNodes(
             String meshName, ZLinkPageRequest page);
 
+    default CompletionStage<ZLinkLocationPage<ZLinkMeshNodeDescriptor>> listMeshNodes(
+            String meshName, ZLinkPageRequest page, ZLinkStoreCancellation.Admission cancellation) {
+        if (cancellation.isCancellationRequested()) {
+            return CompletableFuture.failedFuture(new CancellationException());
+        }
+        return listMeshNodes(meshName, page);
+    }
+
     /** Refreshes the confirmed metric record for one local descriptor polling cycle. */
     default CompletionStage<Void> refreshCapacityMetrics(ZLinkMeshNodeDescriptorKey local) {
         return CompletableFuture.completedFuture(null);

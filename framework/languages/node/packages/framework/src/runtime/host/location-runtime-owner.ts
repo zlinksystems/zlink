@@ -1,3 +1,5 @@
+import type { StoreProviderLifetime } from '../locations/store-provider-lifetime';
+import type { ZLinkLocationStore } from '../../contracts/Locations/Stores';
 import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import type { RoutingId } from '../../contracts';
 import type { ZLinkRuntimeEventPublisher } from '../diagnostics';
@@ -19,6 +21,7 @@ import type { ZLinkDetachedTaskRunner, ZLinkSpotNodeRuntimeManager } from '../sp
 import type { ZLinkSpotRouteResolver } from '../spots/spot-routing-internal';
 
 export interface ZLinkLocationRuntimeOwnerOptions {
+  readonly storeLifetime?: (provider: ZLinkLocationStore) => StoreProviderLifetime | undefined;
   readonly diagnosticLease?: ZLinkDiagnosticLease;
   readonly registration: ZLinkFrameworkRegistration;
   readonly runtimeEventPublisher: ZLinkRuntimeEventPublisher;
@@ -304,7 +307,8 @@ export class ZLinkLocationRuntimeOwner {
         undefined,
         this.options.metrics,
         this.monotonicNowMs,
-        locations.options.ownerLeaseFencingMarginMs
+        locations.options.ownerLeaseFencingMarginMs,
+        this.options.storeLifetime?.(provider)
       );
       return {
         locationStore: store,

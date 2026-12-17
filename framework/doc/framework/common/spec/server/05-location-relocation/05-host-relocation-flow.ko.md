@@ -757,9 +757,16 @@ application 작업을 받지 않도록 바꾸는 동작을 [admission seal](../0
    `ForceStopped/DeadlineExceeded` 또는 `ForceStopped/TeardownFailed`로 끝난다.
 
 Store 정리는 Shutdown의 단일 절대 deadline 안에서 수행한다. 만료 뒤에는 새 Store 작업을
-시작하지 않는다. 진행 중인 Store 작업의 취소 또는 완료와 로컬 resource 정리를 관찰한 뒤
-`ForceStopped`를 한 번만 반환한다. 반환 뒤에는 runtime callback이 남지 않는다. 별도 Store
-정리 예산을 만들지 않는다. 삭제를 확인하지 못한 record는 남을 수 있으며, owner lease 만료와
+시작하지 않는다. 만료 때 진행 중인 Store 호출에 취소를 요청한다. 그때까지 terminal을
+관찰하지 못한 provider 호출은 그 호출의 **수명 보관자**에게 인계한다. 수명 보관자는 호출
+입력, provider instance 참조와 늦은 완료를 받는 데 필요한 상태만 가지며 host·실행 문맥·
+runtime을 참조하지 않는다. Framework는 인계 전에 그 호출을 기다리던 runtime continuation과
+후속 Store 제출을 끝내고, 인계 뒤에는 늦은 결과로 runtime 코드를 실행하지 않는다. 늦게 끝난
+쓰기의 commit 여부는 [Location Store §6](02-location-store-redis.ko.md#6-cancellation-결과-유실과-오류)의
+불명확한 결과로 다룬다. Provider가 응답하지 않는다는 이유로 로컬 teardown을 더 기다리지
+않는다. 로컬 resource 정리를 관찰한 뒤, 인계한 호출이 있으면 `ForceStopped/TeardownFailed`,
+없으면 `ForceStopped/DeadlineExceeded`를 한 번만 반환한다. 반환 뒤에는 runtime callback이
+남지 않는다. 별도 Store 정리 예산을 만들지 않는다. 삭제를 확인하지 못한 record는 남을 수 있으며, owner lease 만료와
 [Location runtime §11](01-location-runtime.ko.md#11-host가-종료될-때-store-record를-정리한다)의
 기존 조건부 해제 규칙을 따른다.
 
@@ -819,7 +826,7 @@ Fanout publisher의 endpoint, identity와 실행 세대를 Store에 게시한 �
 lease 만료로 다루지 않는다. 그 unit은 relocation 실패로 기록하고, expired-owner 정리(대기 backlog 즉시 실패 등)를 하지
 않으며 Store authority도 바꾸지 않는다. 그 unit의 다음 owner 조회가 Store authority로 결과를 판정한다. 그 unit을 기다리던 Join caller는
 `Unavailable`을 받는다(정지하는 node라 caller가 다시 시도할 일이다). Stop deadline 뒤에는 그 unit을 위해 Store를 다시
-호출하거나 재시도하지 않는다. Join caller에 `Unavailable`을 줄 때 runtime은 그 unit과 사유(stop deadline에 authority 미정)를 담은 진단 레코드를 하나 만든다. **Host는 stop deadline에서 정한 terminal 결과의 진단 레코드를 진단 전달 worker에 모두 넘긴 뒤에 telemetry lease를 놓는다** — 순서는 terminal 결과 확정 → 그 진단 레코드 넘김 → telemetry lease 해제이며, 강제 종료가 settlement 취소보다 먼저 lease를 놓지 않는다([Observability §1](../06-observability/README.ko.md#1-무엇을-관찰할-수-있는가)의 종료 host 레코드 폐기는 lease를 놓은 뒤 만든 레코드에만 적용된다).
+호출하거나 재시도하지 않는다. 기한 판정은 Store 호출을 수락하는 시점에 단조 시계로 한다([Drain deadline](../00-foundation/02-glossary.ko.md)). 기한 전에 수락한 호출은 provider 진입이 기한 직후가 될 수 있으며 이것은 다시 호출한 것이 아니다 — 그 호출의 결과가 늦게 와도 unit의 terminal 결과(`Unavailable`)는 바뀌지 않는다. 기한 뒤에는 새 호출을 수락하지 않는다. Join caller에 `Unavailable`을 줄 때 runtime은 그 unit과 사유(stop deadline에 authority 미정)를 담은 진단 레코드를 하나 만든다. **Host는 stop deadline에서 정한 terminal 결과의 진단 레코드를 진단 전달 worker에 모두 넘긴 뒤에 telemetry lease를 놓는다** — 순서는 terminal 결과 확정 → 그 진단 레코드 넘김 → telemetry lease 해제이며, 강제 종료가 settlement 취소보다 먼저 lease를 놓지 않는다([Observability §1](../06-observability/README.ko.md#1-무엇을-관찰할-수-있는가)의 종료 host 레코드 폐기는 lease를 놓은 뒤 만든 레코드에만 적용된다).
 `Draining` 중인 source는 수락한 relocation의 `Preserve`를 늦어도 stop deadline에서 management 요청 한 번의 시간을
 뺀 시점에 시작한다(Restore deadline이 더 이르면 그때). 그보다 일찍 시작해도 된다(예: 종료 요청을 받은 즉시). Hardware failure와 `SIGKILL`에서는 callback을 보장하지
 않는다. 종료 중이던 relocation이나 cleanup을 다른 runtime이 자동으로 이어받는 동작을

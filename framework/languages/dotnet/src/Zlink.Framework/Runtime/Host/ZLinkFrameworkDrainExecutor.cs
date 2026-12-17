@@ -10,10 +10,11 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
     private readonly ZLinkDrainExecutionOperations _operations;
     private readonly ZLinkLocationOptions _locationOptions;
     private readonly TimeProvider _timeProvider;
+    private readonly ZLinkLocationRegistration? _storeRegistration;
     private readonly ILogger<ZLinkFrameworkDrainExecutor>? _logger;
     private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly Func<Task> _stopMeshMonitoring;
-    private readonly CancellationTokenSource _shutdownDeadline = new();
+    private readonly CancellationTokenSource _shutdownDeadline;
     private readonly object _shutdownGate = new();
     private (DateTimeOffset WallTime, TimeSpan MonotonicTime)? _shutdownAt;
 
@@ -32,10 +33,11 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
             logger,
             routeMeshRuntime.StopAsync,
             runtime.TelemetrySubmission,
-            runtime.Registration.TimeProvider
+            runtime.Registration.TimeProvider,
+            runtime.Registration.Locations.ShutdownDeadline
         )
     {
-        runtime.BindShutdownDeadline(ShutdownCancellationToken);
+        _storeRegistration = runtime.Registration.Locations;
     }
 
     internal ZLinkFrameworkDrainExecutor(
@@ -45,7 +47,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
         ILogger<ZLinkFrameworkDrainExecutor>? logger = null,
         Func<Task>? stopMeshMonitoring = null,
         ZLinkTelemetrySubmission? telemetrySubmission = null,
-        TimeProvider? timeProvider = null
+        TimeProvider? timeProvider = null,
+        CancellationTokenSource? shutdownDeadline = null
     )
     {
         _failureReporter = failureReporter;
@@ -55,6 +58,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
         _logger = logger;
         _telemetrySubmission = telemetrySubmission ?? new ZLinkTelemetrySubmission();
         _stopMeshMonitoring = stopMeshMonitoring ?? Noop;
+        _shutdownDeadline = shutdownDeadline ?? new();
     }
 
     private static Task Noop() => Task.CompletedTask;
@@ -352,6 +356,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
             deadlineToken.ThrowIfCancellationRequested();
             if (_operations.HasLocationRuntime)
                 await _operations.StopLocation(deadlineToken).ConfigureAwait(false);
+            if (intent == ZLinkFrameworkLifecycleIntent.Shutdown)
+                await CloseRegisteredStoresAsync().ConfigureAwait(false);
             return Result(null);
         }
         catch (ZLinkDrainForceException failure)
@@ -603,12 +609,29 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
                 )
                 .ConfigureAwait(false);
         }
+        await CloseRegisteredStoresAsync(failures).ConfigureAwait(false);
         if (ownerCleanupFailed)
             throw new ZLinkDrainForceException(ZLinkDrainForceReason.OwnerCleanupFailed, failures);
         if (failures.Count == 1)
             throw failures[0];
         if (failures.Count > 1)
             throw new AggregateException(failures);
+    }
+
+    private async ValueTask CloseRegisteredStoresAsync(List<Exception>? failures = null)
+    {
+        if (_storeRegistration is null)
+            return;
+        if (failures is null)
+            await _storeRegistration.CloseStoresAsync().ConfigureAwait(false);
+        else
+            await CaptureAsync("close_stores", _storeRegistration.CloseStoresAsync, failures)
+                .ConfigureAwait(false);
+        if (_storeRegistration.HandedOffStoreCalls)
+            throw new ZLinkDrainForceException(
+                ZLinkDrainForceReason.TeardownFailed,
+                failures ?? []
+            );
     }
 
     private async ValueTask PublishDrainingMarkerAsync(CancellationToken cancellationToken)

@@ -3,9 +3,14 @@ using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.UnitTests;
 
-public sealed class AutoConnectReconcilerTests
+public sealed class AutoConnectReconcilerTests : IAsyncLifetime
 {
     private static readonly TimeSpan LeaseTtl = TimeSpan.FromSeconds(15);
+    private ZLinkLocationRuntime? _fixtureLocation;
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public Task DisposeAsync() => _fixtureLocation?.DisposeAsync().AsTask() ?? Task.CompletedTask;
 
     [Theory]
     [InlineData("remote", true, 1)]
@@ -633,7 +638,7 @@ public sealed class AutoConnectReconcilerTests
         await AssertTickDoesNotConnectAsync(rejectRenew: true);
     }
 
-    private static async Task AssertTickDoesNotConnectAsync(bool rejectRenew)
+    private async Task AssertTickDoesNotConnectAsync(bool rejectRenew)
     {
         var fixture = await FixtureAsync();
         await using var runtime = fixture.Runtime;
@@ -939,7 +944,7 @@ public sealed class AutoConnectReconcilerTests
         var time = new ManualTimeProvider();
         var store = new ZLinkInMemoryLocationStore(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
-        var runtime = new ZLinkLocationRuntime(options, store, time);
+        await using var runtime = new ZLinkLocationRuntime(options, store, time);
         await runtime.RenewOwnerLeaseOnceAsync();
         var preparing = Descriptor("local", "tcp://l:1") with
         {
@@ -990,7 +995,7 @@ public sealed class AutoConnectReconcilerTests
         var time = new ManualTimeProvider();
         var store = new ZLinkInMemoryLocationStore(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
-        var runtime = new ZLinkLocationRuntime(options, store, time);
+        await using var runtime = new ZLinkLocationRuntime(options, store, time);
         await runtime.StartAsync(RoutingId.From("local"));
         var local = Descriptor("local", "tcp://l:1") with
         {
@@ -1225,7 +1230,7 @@ public sealed class AutoConnectReconcilerTests
         var time = new ManualTimeProvider();
         var store = new ZLinkInMemoryLocationStore(time);
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
-        var runtime = new ZLinkLocationRuntime(options, store, time);
+        await using var runtime = new ZLinkLocationRuntime(options, store, time);
         await runtime.RenewOwnerLeaseOnceAsync();
         await store.ClaimLiveOwnerAsync("peer-owner", TimeSpan.FromMinutes(10));
         await store.UpdateMeshNodeAsync(
@@ -1298,7 +1303,7 @@ public sealed class AutoConnectReconcilerTests
             State = ZLinkFrameworkRuntimeState.Serving,
         };
 
-    private static async Task<ReconcilerFixture> FixtureAsync(
+    private async Task<ReconcilerFixture> FixtureAsync(
         Action<ZLinkLocationOptions>? configure = null,
         bool retainRemovedMembers = false,
         IReadOnlyDictionary<string, int>? channelWeights = null
@@ -1310,6 +1315,7 @@ public sealed class AutoConnectReconcilerTests
         var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
         configure?.Invoke(options);
         var runtime = new ZLinkLocationRuntime(options, publicationStore, time);
+        _fixtureLocation = runtime;
         await runtime.RenewOwnerLeaseOnceAsync();
         await store.ClaimLiveOwnerAsync("peer-owner", TimeSpan.FromMinutes(10));
 

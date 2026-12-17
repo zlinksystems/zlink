@@ -196,6 +196,10 @@ public final class ZLinkFrameworkLifecycle
                         });
     }
 
+    public void destroy() {
+        preparedRuntime.close();
+    }
+
     private void installProcessShutdownHook() {
         Thread hook = new Thread(this::shutdownFromProcessHook, "zlink-framework-shutdown");
         processShutdownHook = hook;

@@ -126,13 +126,23 @@ class live_location_reader_t final
         std::map<std::string,
                  std::pair<owner_lease_read_result_t, std::chrono::steady_clock::time_point>>
           leases;
+        const auto check_can_read = [&] {
+            if (cancellation.stop_requested ())
+                throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                             "Location coordinator stopped");
+            if (std::chrono::steady_clock::now () >= deadline_at)
+                throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                             "Location coordinator wait timed out");
+        };
         location_page_request_t page;
         do {
+            check_can_read ();
             auto listing = co_await observe_until (_store->list_mesh_nodes (mesh_name, page),
                                                    deadline_at, cancellation);
             auto listed = std::move (listing.value ());
             for (auto &descriptor : listed.items) {
                 if (!leases.contains (descriptor.owner_id)) {
+                    check_can_read ();
                     const auto started = std::chrono::steady_clock::now ();
                     auto reading = co_await observe_until (
                       _store->read_owner_lease (descriptor.owner_id), deadline_at, cancellation);
@@ -150,6 +160,7 @@ class live_location_reader_t final
             }
             page.continuation_token = std::move (listed.continuation_token);
         } while (page.continuation_token);
+        check_can_read ();
         std::sort (sources.begin (), sources.end (), [] (const auto &left, const auto &right) {
             return rid_less (left.descriptor.rid, right.descriptor.rid);
         });

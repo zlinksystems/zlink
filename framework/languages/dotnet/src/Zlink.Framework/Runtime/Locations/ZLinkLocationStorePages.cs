@@ -16,6 +16,7 @@ internal static class ZLinkLocationStorePages
             {
                 do
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     var page = await store
                         .ListMeshNodesAsync(
                             meshName,
@@ -26,6 +27,7 @@ internal static class ZLinkLocationStorePages
                             cancellationToken
                         )
                         .ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
                     rows.AddRange(page.Items);
                     continuationToken = page.ContinuationToken;
                 } while (continuationToken is not null);

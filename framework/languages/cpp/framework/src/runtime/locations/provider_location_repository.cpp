@@ -255,8 +255,9 @@ template <typename T> task_t<T> provider_location_repository_t::unavailable (std
 
 
 provider_location_repository_t::provider_boundary_t::provider_boundary_t (
-  location_store_t &provider, provider_location_repository_t &repository) noexcept :
-    _provider (provider), _repository (repository)
+  store_call_boundary_t<location_store_t> provider,
+  provider_location_repository_t &repository) noexcept :
+    _provider (std::move (provider)), _repository (repository)
 {
 }
 
@@ -272,7 +273,10 @@ task_t<store_read_result_t> provider_location_repository_t::provider_boundary_t:
     if (cancellation.stop_requested () || _repository._isolation_cleanup_stop.stop_requested ())
         co_return co_await cancelled<store_read_result_t> ();
     try {
-        auto pending = _provider.read (std::move (key));
+        auto start = [key = std::move (key)] (location_store_t &provider) {
+            return provider.read (key);
+        };
+        auto pending = _provider.invoke<store_read_result_t> (std::move (start));
         co_return co_await cancellable_provider_task_t (
           std::move (pending), _repository._isolation_cleanup_stop.get_token ());
     }
@@ -293,7 +297,10 @@ task_t<store_write_result_t> provider_location_repository_t::provider_boundary_t
     if (cancellation.stop_requested () || _repository._isolation_cleanup_stop.stop_requested ())
         co_return co_await cancelled<store_write_result_t> ();
     try {
-        auto pending = _provider.write (std::move (request));
+        auto start = [request = std::move (request)] (location_store_t &provider) {
+            return provider.write (request);
+        };
+        auto pending = _provider.invoke<store_write_result_t> (std::move (start));
         co_return co_await cancellable_provider_task_t (
           std::move (pending), _repository._isolation_cleanup_stop.get_token ());
     }
@@ -314,7 +321,10 @@ task_t<store_scan_result_t> provider_location_repository_t::provider_boundary_t:
     if (cancellation.stop_requested () || _repository._isolation_cleanup_stop.stop_requested ())
         co_return co_await cancelled<store_scan_result_t> ();
     try {
-        auto pending = _provider.scan (std::move (request));
+        auto start = [request = std::move (request)] (location_store_t &provider) {
+            return provider.scan (request);
+        };
+        auto pending = _provider.invoke<store_scan_result_t> (std::move (start));
         co_return co_await cancellable_provider_task_t (
           std::move (pending), _repository._isolation_cleanup_stop.get_token ());
     }
@@ -354,10 +364,18 @@ void provider_location_repository_t::provider_boundary_t::rethrow_provider_failu
 provider_location_repository_t::provider_location_repository_t (
   location_store_t &store,
   std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring) :
+    provider_location_repository_t (store_call_boundary_t<location_store_t> (store),
+                                    std::move (monitoring))
+{
+}
+
+provider_location_repository_t::provider_location_repository_t (
+  store_call_boundary_t<location_store_t> store,
+  std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring) :
     _monitoring (monitoring ? std::move (monitoring)
                             : std::make_shared<framework::detail::monitoring_runtime_state_t> ()),
     _capacity_metrics (_monitoring),
-    _store (store, *this)
+    _store (std::move (store), *this)
 {
 }
 

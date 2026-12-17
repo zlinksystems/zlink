@@ -40,6 +40,7 @@ import {
   createInternalFrameworkException
 } from '../framework-errors-internal';
 import { ZLinkOwnerCleanupError } from '../locations/runtime';
+import { StoreHandoffError } from '../locations/store-provider-lifetime';
 const DEFAULT_ROUTE_MESH_DRAIN_TIMEOUT_MS = 30_000;
 const MAX_ROUTE_MESH_OBSERVATION_WAIT_MS = 1000;
 const PLACEMENT_OBSERVATION_INTERVAL_MS = 100;
@@ -926,11 +927,17 @@ function drainFailureReason(
     }
   }
   if (error instanceof ZLinkDrainingStatePublishError) return 'drain_state_publish_failed';
+  const failures: unknown[] = error instanceof AggregateError ? error.errors : [error];
   if (
-    error instanceof ZLinkOwnerCleanupError ||
-    (error instanceof AggregateError &&
-      error.errors.some((nested) => nested instanceof ZLinkOwnerCleanupError))
+    failures.some(
+      (failure) =>
+        failure instanceof StoreHandoffError ||
+        (failure instanceof ZLinkOwnerCleanupError && failure.cause instanceof StoreHandoffError)
+    )
   ) {
+    return 'teardown_failed';
+  }
+  if (failures.some((failure) => failure instanceof ZLinkOwnerCleanupError)) {
     return 'owner_cleanup_failed';
   }
   return 'teardown_failed';

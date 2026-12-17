@@ -120,6 +120,7 @@ void app_state_t::framework_assembly_t::register_transport_services (
       std::move (client_server_runtime), std::move (fanout_runtime), _state->listener_statuses,
       server_owners);
     const auto *auto_connect = auto_connect_service.get ();
+    auto_connect_service->bind_shutdown_delays (_state->delays);
     _state->startup_publication = [auto_connect] { return auto_connect->descriptors_published (); };
     _app.add_hosted_service (std::move (auto_connect_service));
     if (detail::has_inbound_channel (channel_snapshot)) {

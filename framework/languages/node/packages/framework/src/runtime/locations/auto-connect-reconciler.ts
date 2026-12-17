@@ -101,7 +101,7 @@ export class ZLinkAutoConnectReconciler {
     return this.meshMemberRidHexes.has(encodeRoutingIdHex(nodeRid));
   }
 
-  async tick(signal?: AbortSignal): Promise<void> {
+  async tick(signal?: AbortSignal, canStartDiscovery?: () => boolean): Promise<void> {
     if (!(await this.publishLocalForTick(signal))) return;
 
     if (!this.reconcilePeers) {
@@ -112,6 +112,7 @@ export class ZLinkAutoConnectReconciler {
       return;
     }
 
+    if (canStartDiscovery?.() === false) return;
     let rows: readonly ZLinkPeerLocation[];
     try {
       rows = await this.peerResolver.listLivePeers(

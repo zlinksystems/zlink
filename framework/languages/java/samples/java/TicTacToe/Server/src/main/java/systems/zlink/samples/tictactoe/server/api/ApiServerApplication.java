@@ -67,7 +67,7 @@ public final class ApiServerApplication {
         };
     }
 
-    @Bean(destroyMethod = "close")
+    @Bean
     ZLinkRedisLocationStore locationStore(ApiSettings settings) {
         return SampleLocationStore.create(settings);
     }

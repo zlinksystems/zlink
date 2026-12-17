@@ -13,7 +13,6 @@
 #include <zmq.h>
 
 // --- Configuration ---
-static const std::vector<size_t> MSG_SIZES = {64, 256, 1024, 65536, 131072, 262144};
 static const std::vector<std::string> TRANSPORTS = {"tcp", "inproc", "ipc"};
 static const size_t MAX_SOCKET_STRING = 256;
 static const int SETTLE_TIME_MS = 300;

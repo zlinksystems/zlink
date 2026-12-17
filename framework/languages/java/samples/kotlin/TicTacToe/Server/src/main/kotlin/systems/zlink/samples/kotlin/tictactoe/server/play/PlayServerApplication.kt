@@ -11,7 +11,6 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.core.env.StandardEnvironment
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore
 import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions
 import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
@@ -46,10 +45,6 @@ class PlayServerApplication {
 
     @Bean
     fun ticTacToeGameCreatedHandler(): TicTacToeGameCreatedHandler = TicTacToeGameCreatedHandler()
-
-    @Bean(destroyMethod = "close")
-    fun locationStore(settings: SampleSettings): ZLinkRedisLocationStore =
-        SampleLocationStore.create(settings)
 
     @Bean(destroyMethod = "close")
     fun ticTacToeReadinessReporter(

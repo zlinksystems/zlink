@@ -298,6 +298,10 @@ public final class ZLinkFrameworkRuntimeTestAccess {
                 options, backendProvider, ZLinkHandlerActivator.reflection(), null);
     }
 
+    public static long stopDeadlineNanos(ZLinkFrameworkRuntime runtime) {
+        return runtime.terminationDeadline.get().monotonicTime();
+    }
+
     public static ZLinkStoreLocationResolvers discovery(ZLinkFrameworkRuntime runtime) {
         return runtime.storeLocationResolvers;
     }

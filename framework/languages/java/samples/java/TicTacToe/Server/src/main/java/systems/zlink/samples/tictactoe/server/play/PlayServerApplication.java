@@ -12,7 +12,6 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.StandardEnvironment;
 
-import systems.zlink.framework.locations.redis.ZLinkRedisLocationStore;
 import systems.zlink.framework.locations.redis.ZLinkRedisRelocationOptions;
 import systems.zlink.framework.locations.redis.ZLinkRedisRelocationStore;
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime;
@@ -69,11 +68,6 @@ public final class PlayServerApplication {
     @Bean
     TicTacToeGameCreatedHandler ticTacToeGameCreatedHandler() {
         return new TicTacToeGameCreatedHandler();
-    }
-
-    @Bean(destroyMethod = "close")
-    ZLinkRedisLocationStore locationStore(PlaySettings settings) {
-        return SampleLocationStore.create(settings);
     }
 
     @Bean(destroyMethod = "close")

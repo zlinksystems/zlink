@@ -1,3 +1,4 @@
+import type { StoreProviderLifetime } from './store-provider-lifetime';
 import {
   ZLinkFrameworkException,
   ZLinkFrameworkErrorKind
@@ -49,8 +50,8 @@ async function putNewRelocationBlobCore(
     try {
       result = await awaitWithAbort(store.put(reference, payload, retentionMs, signal), signal);
     } catch (error) {
-      if (!isRelocationProviderFailure(error)) throw error;
       signal?.throwIfAborted();
+      if (!isRelocationProviderFailure(error)) throw error;
       const read = await awaitWithAbort(store.read(reference, signal), signal);
       if (read.kind === 'found' && Buffer.compare(read.bytes, payload) === 0) {
         return { reference, expiresAt: read.expiresAt, storeNow: read.storeNow };
@@ -71,10 +72,25 @@ async function putNewRelocationBlobCore(
 
 /** Observes provider requests before callers interpret or decode blob contents. */
 export class ZLinkProviderRelocationRepository implements ZLinkRelocationStore {
+  private readonly provider: ZLinkRelocationStore;
+
   constructor(
-    private readonly provider: ZLinkRelocationStore,
-    private readonly metrics: ZLinkRuntimeMetrics
-  ) {}
+    provider: ZLinkRelocationStore,
+    private readonly metrics: ZLinkRuntimeMetrics,
+    lifetime?: StoreProviderLifetime
+  ) {
+    this.provider =
+      lifetime === undefined
+        ? provider
+        : {
+            put: (reference, payload, retention, signal) =>
+              lifetime.invoke(provider.put, [reference, payload, retention], signal),
+            read: (reference, signal) => lifetime.invoke(provider.read, [reference], signal),
+            renew: (reference, retention, signal) =>
+              lifetime.invoke(provider.renew, [reference, retention], signal),
+            delete: (reference, signal) => lifetime.invoke(provider.delete, [reference], signal)
+          };
+  }
 
   putNew(payload: Uint8Array, retentionMs: number, signal?: AbortSignal) {
     return this.observe(

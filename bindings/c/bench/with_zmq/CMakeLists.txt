@@ -1,28 +1,44 @@
-# Define standard libzmq location
-if(WIN32)
-    set(STD_LIBZMQ_PLATFORM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libzmq/libzmq_dist/windows-x64")
-    if(EXISTS "${STD_LIBZMQ_PLATFORM_ROOT}")
-        set(STD_LIBZMQ_ROOT "${STD_LIBZMQ_PLATFORM_ROOT}")
-    else()
-        set(STD_LIBZMQ_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libzmq/libzmq_dist")
-    endif()
-else()
-    set(STD_LIBZMQ_PLATFORM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libzmq/libzmq_dist/linux-x64")
-    if(EXISTS "${STD_LIBZMQ_PLATFORM_ROOT}")
-        set(STD_LIBZMQ_ROOT "${STD_LIBZMQ_PLATFORM_ROOT}")
-    else()
-        set(STD_LIBZMQ_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libzmq/libzmq_dist")
-    endif()
-endif()
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
-set(STD_LIBZMQ_INCLUDE_DIR "${STD_LIBZMQ_ROOT}/include")
+if(NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY)
+    if(WIN32)
+        set(STD_LIBZMQ_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libzmq/libzmq_dist/windows-x64")
+        file(GLOB STD_LIBZMQ_LIBRARY "${STD_LIBZMQ_ROOT}/lib/*.lib")
+        file(GLOB STD_LIBZMQ_DLL "${STD_LIBZMQ_ROOT}/bin/*.dll")
+    else()
+        set(STD_LIBZMQ_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/libzmq/libzmq_dist/linux-x64")
+        find_library(STD_LIBZMQ_LIBRARY NAMES zmq libzmq.so.5)
+        if(NOT STD_LIBZMQ_LIBRARY)
+            message(WARNING
+                "The libzmq comparison targets require system libzmq 4.3.5. "
+                "Install libzmq3-dev or libzmq5 on Debian/Ubuntu.")
+        endif()
+    endif()
+    set(STD_LIBZMQ_INCLUDE_DIR "${STD_LIBZMQ_ROOT}/include")
 
-if(WIN32)
-    # Automatically find the .lib and .dll regardless of the versioned filename
-    file(GLOB STD_LIBZMQ_LIBRARY "${STD_LIBZMQ_ROOT}/lib/*.lib")
-    file(GLOB STD_LIBZMQ_DLL "${STD_LIBZMQ_ROOT}/bin/*.dll")
-else()
-    file(GLOB STD_LIBZMQ_LIBRARY "${STD_LIBZMQ_ROOT}/lib/libzmq.so*")
+    if(NOT WIN32 AND STD_LIBZMQ_LIBRARY)
+        # Check the linked library itself, including installs with no pkg-config metadata.
+        include(CheckCXXSourceRuns)
+        include(CMakePushCheckState)
+        cmake_push_check_state(RESET)
+        set(CMAKE_REQUIRED_INCLUDES "${STD_LIBZMQ_INCLUDE_DIR}")
+        set(CMAKE_REQUIRED_LIBRARIES "${STD_LIBZMQ_LIBRARY}")
+        unset(ZLINK_STD_LIBZMQ_VERSION_MATCHES CACHE)
+        check_cxx_source_runs("
+            #include <zmq.h>
+            int main() {
+                int major, minor, patch;
+                zmq_version(&major, &minor, &patch);
+                return major != ZMQ_VERSION_MAJOR || minor != ZMQ_VERSION_MINOR
+                    || patch != ZMQ_VERSION_PATCH;
+            }" ZLINK_STD_LIBZMQ_VERSION_MATCHES)
+        cmake_pop_check_state()
+        if(NOT ZLINK_STD_LIBZMQ_VERSION_MATCHES)
+            message(FATAL_ERROR
+                "with_zmq requires a runnable libzmq matching its 4.3.5 headers. "
+                "Version check failed for ${STD_LIBZMQ_LIBRARY}.")
+        endif()
+    endif()
 endif()
 
 set(ZLINK_INCLUDE_DIR "${ZLINK_C_BINDINGS_DIR}/include")
@@ -55,16 +71,12 @@ function(add_std_zmq_bench_single name source)
             "${STD_LIBZMQ_DLL}"
             "$<TARGET_FILE_DIR:${name}>"
         )
-    else()
-        set_target_properties(${name} PROPERTIES
-            BUILD_RPATH "${STD_LIBZMQ_ROOT}/lib"
-            INSTALL_RPATH "${STD_LIBZMQ_ROOT}/lib"
-        )
     endif()
 endfunction()
 
 function(add_std_zmq_bench_multi name source)
     add_executable(${name} ${source})
+    add_dependencies(${name} bench_record_layout)
     target_link_libraries(${name} PRIVATE ${STD_LIBZMQ_LIBRARY} Threads::Threads)
     if(TARGET OpenSSL::SSL)
         target_link_libraries(${name} PRIVATE OpenSSL::SSL OpenSSL::Crypto)
@@ -87,11 +99,6 @@ function(add_std_zmq_bench_multi name source)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${STD_LIBZMQ_DLL}"
             "$<TARGET_FILE_DIR:${name}>"
-        )
-    else()
-        set_target_properties(${name} PROPERTIES
-            BUILD_RPATH "${STD_LIBZMQ_ROOT}/lib"
-            INSTALL_RPATH "${STD_LIBZMQ_ROOT}/lib"
         )
     endif()
 endfunction()
@@ -118,6 +125,22 @@ function(add_zlink_bench_single name source)
         )
     endif()
 endfunction()
+
+if(NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY AND STD_LIBZMQ_LIBRARY)
+    set(pubsub_source "${ZLINK_C_BINDINGS_DIR}/perf/multi/src/perf_multi_pubsub_server.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${pubsub_source}")
+    file(STRINGS "${pubsub_source}" topic_line REGEX "k_pubsub_topic = ")
+    string(REGEX MATCH "\"[^\"]+\"" topic "${topic_line}")
+    if(NOT topic)
+        message(FATAL_ERROR "Cannot determine the C perf PUBSUB topic")
+    endif()
+    add_executable(bench_record_layout multi/common/bench_record_layout.cpp)
+    target_compile_features(bench_record_layout PRIVATE cxx_std_17)
+    target_compile_definitions(bench_record_layout PRIVATE PERF_TOPIC=${topic})
+    target_include_directories(bench_record_layout PRIVATE ${ZLINK_INCLUDE_DIR}
+        ${ZLINK_C_PERF_STREAMCLIENT_DIR} ${ZLINK_C_PERF_MULTI_COMMON_DIR} ${STD_LIBZMQ_INCLUDE_DIR})
+    target_link_libraries(bench_record_layout PRIVATE ${STD_LIBZMQ_LIBRARY})
+endif()
 
 function(add_zlink_bench_multi name source)
     add_executable(${name} ${source})
@@ -157,27 +180,17 @@ if(EXISTS "${ZLINK_INCLUDE_DIR}/zlink.h")
         add_zlink_bench_single(comp_zlink_dealer_dealer single/zlink/bench_zlink_dealer_dealer.cpp)
         add_zlink_bench_single(comp_zlink_dealer_router single/zlink/bench_zlink_dealer_router.cpp)
         add_zlink_bench_single(comp_zlink_router_router single/zlink/bench_zlink_router_router.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_dealer_dealer_client
-                        multi/zlink/bench_zlink_multi_dealer_dealer_client.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_dealer_dealer_server
-                        multi/zlink/bench_zlink_multi_dealer_dealer_server.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_dealer_router_client
-                        multi/zlink/bench_zlink_multi_dealer_router_client.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_dealer_router_server
-                        multi/zlink/bench_zlink_multi_dealer_router_server.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_router_router_client
-                        multi/zlink/bench_zlink_multi_router_router_client.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_router_router_server
-                        multi/zlink/bench_zlink_multi_router_router_server.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_pubsub_client
-                        multi/zlink/bench_zlink_multi_pubsub_client.cpp)
-        add_zlink_bench_multi(comp_zlink_multi_pubsub_server
-                        multi/zlink/bench_zlink_multi_pubsub_server.cpp)
+        foreach(pattern IN ITEMS dealer_dealer dealer_router router_router pubsub)
+            foreach(role IN ITEMS client server)
+                add_zlink_bench_multi(comp_zlink_multi_${pattern}_${role}
+                    ../../perf/multi/src/perf_multi_${pattern}_${role}.cpp)
+            endforeach()
+        endforeach()
 
         add_zlink_bench_multi(comp_zlink_multi_stream_server
                         multi/zlink/bench_zlink_multi_stream_server.cpp)
         add_zlink_bench_multi(comp_zlink_multi_stream
-                        multi/zlink/bench_zlink_multi_stream.cpp)
+                        multi/common/bench_multi_stream_client.cpp)
         target_include_directories(comp_zlink_multi_stream PRIVATE "${ZLINK_C_BENCH_BOOST_INCLUDE_DIR}")
         target_link_libraries(comp_zlink_multi_stream PRIVATE OpenSSL::SSL OpenSSL::Crypto)
         if(WIN32)
@@ -198,30 +211,22 @@ if(NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY
     add_std_zmq_bench_single(comp_std_zmq_dealer_dealer single/zmq/bench_zmq_dealer_dealer.cpp)
     add_std_zmq_bench_single(comp_std_zmq_dealer_router single/zmq/bench_zmq_dealer_router.cpp)
     add_std_zmq_bench_single(comp_std_zmq_router_router single/zmq/bench_zmq_router_router.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_stream
-                      multi/zmq/bench_zmq_multi_stream.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_dealer_dealer_client
-                      multi/zmq/bench_zmq_multi_dealer_dealer_client.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_dealer_dealer_server
-                      multi/zmq/bench_zmq_multi_dealer_dealer_server.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_dealer_router_client
-                      multi/zmq/bench_zmq_multi_dealer_router_client.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_dealer_router_server
-                      multi/zmq/bench_zmq_multi_dealer_router_server.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_router_router_client
-                      multi/zmq/bench_zmq_multi_router_router_client.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_router_router_server
-                      multi/zmq/bench_zmq_multi_router_router_server.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_pubsub_client
-                      multi/zmq/bench_zmq_multi_pubsub_client.cpp)
-    add_std_zmq_bench_multi(comp_std_zmq_multi_pubsub_server
-                      multi/zmq/bench_zmq_multi_pubsub_server.cpp)
+    foreach(pattern IN ITEMS dealer_dealer dealer_router router_router pubsub)
+        foreach(role IN ITEMS client server)
+            add_std_zmq_bench_multi(comp_std_zmq_multi_${pattern}_${role}
+                ../../perf/multi/src/perf_multi_${pattern}_${role}.cpp)
+        endforeach()
+    endforeach()
     add_std_zmq_bench_multi(comp_std_zmq_multi_stream_server
                       multi/zmq/bench_zmq_multi_stream.cpp)
     add_std_zmq_bench_multi(comp_std_zmq_multi_stream_client
-                      multi/zmq/bench_zmq_multi_stream_client.cpp)
+                      multi/common/bench_multi_stream_client.cpp)
 
     if(ZLINK_C_REGISTER_CTEST)
+        add_std_zmq_bench_multi(test_with_zmq_router_backpressure
+                                multi/tests/test_router_backpressure.cpp)
+        add_test(NAME test_with_zmq_router_backpressure COMMAND test_with_zmq_router_backpressure)
+        set_tests_properties(test_with_zmq_router_backpressure PROPERTIES LABELS "contract" TIMEOUT 10)
         add_test(
             NAME test_with_zmq_unsupported_transport_exit
             COMMAND ${CMAKE_COMMAND}

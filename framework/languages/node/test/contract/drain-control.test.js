@@ -137,6 +137,17 @@ test('drain classifies publish, owner cleanup, and teardown failures with closed
   }
 });
 
+test('drain classifies Store handoff wrapped by owner cleanup as teardown failure', async () => {
+  const { StoreHandoffError } = require('../../packages/framework/dist/runtime/locations/store-provider-lifetime.js');
+  const failure = new framework.ZLinkOwnerCleanupError(new StoreHandoffError());
+  for (const error of [failure, new AggregateError([failure])]) {
+    const runtime = createRuntime(new framework.ZLinkRuntimeAdmissionGate(), {
+      async drainResources() { throw error; }
+    });
+    assert.deepEqual(await runtime.drain('game'), { kind: 'forceStopped', reason: 'teardown_failed' });
+  }
+});
+
 test('drain error classification uses actual types despite changed or impersonated names', async () => {
   const actual = new framework.ZLinkOwnerCleanupError(new Error('cleanup failed'));
   actual.name = 'renamed-by-observer';
