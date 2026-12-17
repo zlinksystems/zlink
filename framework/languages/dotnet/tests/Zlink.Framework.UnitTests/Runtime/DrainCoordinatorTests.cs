@@ -667,12 +667,18 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     private static readonly TimeSpan StartupRenewTimeout = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan StartupTestTimeout = TimeSpan.FromSeconds(5);
 
-    private static IHost CreateStartupClaimHost(ZLinkLocationRuntime location)
+    private static IHost CreateStartupClaimHost(
+        ZLinkLocationRuntime location,
+        TimeProvider? timeProvider = null
+    )
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddZLinkFramework(options =>
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore())
-        );
+        {
+            if (timeProvider is not null)
+                options.UseTestTimeProvider(timeProvider);
+            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+        });
         builder.Services.AddSingleton(location);
         return builder.Build();
     }
@@ -827,6 +833,202 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         Assert.True(clock.GetUtcNow() < absoluteDeadline);
         Assert.True(executor.ShutdownCancellationToken.IsCancellationRequested);
         Assert.Equal(1, stopSignals);
+    }
+
+    [Fact]
+    public async Task Host_Shutdown_Releases_Deadline_Timer_And_Callback_After_Normal_Termination()
+    {
+        var clock = new ControllableTimeProvider();
+        var deadlineCallbacks = 0;
+        await using var host = await SpotCloseHost.StartAsync(timeProvider: clock);
+        var shutdownToken = host.Runtime.Registration.Locations.ShutdownDeadline.Token;
+        using var registration = shutdownToken.Register(() =>
+            Interlocked.Increment(ref deadlineCallbacks)
+        );
+
+        var result = await host
+            .Runtime.Services.GetRequiredService<IZLinkFrameworkRuntime>()
+            .ShutdownAsync();
+
+        Assert.Equal(ZLinkFrameworkTerminationOutcome.Stopped, result.Outcome);
+        Assert.Equal(ZLinkFrameworkTerminationReason.None, result.Reason);
+        Assert.Equal(0, clock.ActiveTimerCount);
+
+        clock.AdvanceMonotonic(ZLinkDrainCoordinator.DefaultDeadline);
+
+        Assert.False(shutdownToken.IsCancellationRequested);
+        Assert.Equal(0, Volatile.Read(ref deadlineCallbacks));
+        Assert.Equal(0, clock.ActiveTimerCount);
+    }
+
+    [Fact]
+    public async Task Host_Shutdown_Releases_Deadline_Timer_After_Forced_Termination()
+    {
+        var clock = new ControllableTimeProvider();
+        var probe = new DrainExecutionProbe();
+        var operations = probe.Operations with { MarkDraining = _ => ValueTask.FromResult(false) };
+        var executor = new ZLinkFrameworkDrainExecutor(
+            new AuditRuntimeFailureReporter(),
+            operations,
+            new ZLinkLocationOptions(),
+            timeProvider: clock
+        );
+        using var coordinator = new ZLinkDrainCoordinator(new ZLinkDrainAdmissionGate(), executor);
+        var timeout = TimeSpan.FromSeconds(30);
+
+        var result = await coordinator
+            .DrainAsync(timeout)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        var forced = Assert.IsType<ForceStopped>(result);
+        Assert.Equal(ZLinkDrainForceReason.DrainingStatePublishFailed, forced.Reason);
+        Assert.Equal(0, clock.ActiveTimerCount);
+
+        clock.AdvanceMonotonic(timeout);
+
+        Assert.False(executor.ShutdownCancellationToken.IsCancellationRequested);
+        Assert.Equal(0, clock.ActiveTimerCount);
+    }
+
+    [Fact]
+    public async Task Host_Shutdown_Expiration_Cancels_InFlight_Work_And_Leaves_No_Active_Timers()
+    {
+        var clock = new ControllableTimeProvider();
+        var waitEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var probe = new DrainExecutionProbe();
+        var operations = probe.Operations with
+        {
+            WaitForAcceptedOperations = () =>
+            {
+                waitEntered.TrySetResult();
+                return new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                ).Task;
+            },
+        };
+        var executor = new ZLinkFrameworkDrainExecutor(
+            new AuditRuntimeFailureReporter(),
+            operations,
+            new ZLinkLocationOptions(),
+            timeProvider: clock
+        );
+        using var coordinator = new ZLinkDrainCoordinator(new ZLinkDrainAdmissionGate(), executor);
+        var timeout = TimeSpan.FromSeconds(10);
+
+        var drainTask = coordinator.DrainAsync(timeout).AsTask();
+        await waitEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(clock.HasTimerDueIn(timeout));
+
+        clock.AdvanceMonotonic(timeout);
+
+        var result = await drainTask.WaitAsync(TimeSpan.FromSeconds(5));
+        var forced = Assert.IsType<ForceStopped>(result);
+        Assert.Equal(ZLinkDrainForceReason.DeadlineExceeded, forced.Reason);
+        Assert.True(executor.ShutdownCancellationToken.IsCancellationRequested);
+        Assert.Equal(0, clock.ActiveTimerCount);
+    }
+
+    [Fact]
+    public async Task Host_Shutdown_Completion_Waits_For_InFlight_Deadline_Callback_Before_Terminal()
+    {
+        var clock = new ControllableTimeProvider();
+        var stopLocationEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var allowStopLocation = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var callbackEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var allowCallbackExit = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var callbackCompleted = 0;
+        var probe = new DrainExecutionProbe();
+        var operations = probe.Operations with
+        {
+            StopLocation = async _ =>
+            {
+                stopLocationEntered.TrySetResult();
+                await allowStopLocation.Task.ConfigureAwait(false);
+            },
+        };
+        var executor = new ZLinkFrameworkDrainExecutor(
+            new AuditRuntimeFailureReporter(),
+            operations,
+            new ZLinkLocationOptions(),
+            timeProvider: clock
+        );
+        using var coordinator = new ZLinkDrainCoordinator(new ZLinkDrainAdmissionGate(), executor);
+        using var registration = executor.ShutdownCancellationToken.Register(() =>
+        {
+            callbackEntered.TrySetResult();
+            allowCallbackExit.Task.GetAwaiter().GetResult();
+            Volatile.Write(ref callbackCompleted, 1);
+        });
+        var timeout = TimeSpan.FromSeconds(10);
+        var drainTask = coordinator.DrainAsync(timeout).AsTask();
+        var callbackCompletedAtTerminal = -1;
+        var observeTerminal = drainTask.ContinueWith(
+            _ =>
+                Volatile.Write(
+                    ref callbackCompletedAtTerminal,
+                    Volatile.Read(ref callbackCompleted)
+                ),
+            TaskContinuationOptions.ExecuteSynchronously
+        );
+
+        try
+        {
+            await stopLocationEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var expiryTask = Task.Run(() => clock.AdvanceMonotonic(timeout));
+            await callbackEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            allowStopLocation.TrySetResult();
+
+            var raced = await Task.WhenAny(drainTask, Task.Delay(TimeSpan.FromMilliseconds(50)));
+            Assert.NotSame(drainTask, raced);
+
+            allowCallbackExit.TrySetResult();
+            var result = await drainTask.WaitAsync(TimeSpan.FromSeconds(5));
+            await expiryTask.WaitAsync(TimeSpan.FromSeconds(5));
+            await observeTerminal.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.IsType<Drained>(result);
+            Assert.Equal(1, Volatile.Read(ref callbackCompletedAtTerminal));
+            Assert.Equal(0, clock.ActiveTimerCount);
+        }
+        finally
+        {
+            allowStopLocation.TrySetResult();
+            allowCallbackExit.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task Host_Startup_Cancellation_Releases_Deadline_Timer_After_Failure_Terminal()
+    {
+        var clock = new ControllableTimeProvider();
+        var store = new StartupPendingReleaseStore(commitBeforeResponse: false);
+        var options = new ZLinkLocationOptions { OwnerLeaseRenewTimeout = StartupRenewTimeout };
+        await using var location = new ZLinkLocationRuntime(options, store, clock);
+        using var host = CreateStartupClaimHost(location, clock);
+        using var cancellation = new CancellationTokenSource();
+        store.OnClaimStarted = cancellation.Cancel;
+
+        var start = host.StartAsync(cancellation.Token);
+        await store.ClaimStarted.Task.WaitAsync(StartupTestTimeout);
+        Assert.True(clock.HasTimerDueIn(ZLinkDrainCoordinator.DefaultDeadline));
+
+        store.CompleteOutstandingCalls();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            start.WaitAsync(StartupTestTimeout)
+        );
+
+        Assert.Equal(0, clock.ActiveTimerCount);
     }
 
     [Fact]
