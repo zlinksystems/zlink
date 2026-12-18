@@ -5,6 +5,7 @@ import time
 import zlink
 
 from perf_multi_common import (
+    HEADER_SIZE,
     apply_multi_socket_options,
     benchmark_endpoint,
     benchmark_run_id,
@@ -17,7 +18,7 @@ from perf_multi_common import (
     resolve_multi_monitor_hwm_bytes,
     result_metrics,
     received_has_stop_token,
-    received_metric_payload,
+    received_metric_header,
     safe_poll,
 )
 
@@ -77,6 +78,7 @@ def main(argv=None):
                         return
                     ctx.recalculate_auto_hwm()
                     recv_storage = zlink.create_received()
+                    header_buffer = bytearray(HEADER_SIZE)
                     sampler = LatencySampler()
 
                     def receive(seconds, paced=False):
@@ -110,13 +112,13 @@ def main(argv=None):
                                     if received_has_stop_token(recv_storage):
                                         remaining -= 1
                                         continue
-                                    data = received_metric_payload(recv_storage)
-                                    if data:
-                                        count += record_receive(
-                                            data, args.msg_size, run_id, observed, deadline,
-                                            sampler if paced else None, sample_start=sample_start,
-                                            window_time=window_time,
-                                        )
+                                    header = received_metric_header(
+                                        recv_storage, header_buffer, args.msg_size, run_id
+                                    )
+                                    count += record_receive(
+                                        header, observed, deadline, sampler if paced else None,
+                                        sample_start=sample_start, window_time=window_time,
+                                    )
                         return count
 
                     count = receive(active_duration_s)

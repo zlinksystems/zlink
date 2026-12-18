@@ -27,7 +27,7 @@ from perf_multi_common import (
 
 from perf_multi_measurement import (
     NS_PER_SECOND, PHASE_ACTIVE, PHASE_LATENCY, SETTLE_SECONDS, Schedule,
-    latency_duration, record_receive, wait_ms,
+    latency_duration, metric_header, record_receive, wait_ms,
 )
 
 
@@ -146,10 +146,10 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                                 len(parts) == 2 and len(parts[1].data)
                             ):
                                 return
-                            if record_receive(
-                                parts[0].data, args.msg_size, run_id, time.monotonic_ns(),
-                                deadline_ns, sampler, 2, sample_start=sample_start,
-                            ):
+                            data = parts[0].data
+                            observed = time.monotonic_ns()
+                            header = metric_header(data, args.msg_size, run_id)
+                            if record_receive(header, observed, deadline_ns, sampler, 2, sample_start=sample_start):
                                 completed += 1
                         except zlink.RequestError as exc:
                             failed += 1

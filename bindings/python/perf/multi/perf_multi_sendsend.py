@@ -3,11 +3,12 @@ import time
 import zlink
 
 from perf_multi_common import (
+    HEADER_SIZE,
     LatencySampler,
     MultiSendTurnCoordinator,
     RelaySchedulerQuantum,
     new_payload,
-    received_metric_payload,
+    received_metric_header,
     recv_nonblocking,
     resolve_multi_send_drain_timeout_ms,
     result_metrics,
@@ -22,7 +23,6 @@ from perf_multi_measurement import (
     Schedule,
     latency_duration,
     record_receive,
-    metric_header,
     PHASE_LATENCY,
 )
 
@@ -30,6 +30,7 @@ from perf_multi_measurement import (
 async def run_echo(args, pattern, sockets, run_id, *, routing_id=None):
     payloads = [new_payload(args.msg_size) for _ in sockets]
     stores = [zlink.create_received() for _ in sockets]
+    header_buffer = bytearray(HEADER_SIZE)
     with zlink.create_poller() as poller:
         events = zlink.create_poll_events(max(1, len(sockets)))
         for index, sock in enumerate(sockets):
@@ -72,16 +73,14 @@ async def run_echo(args, pattern, sockets, run_id, *, routing_id=None):
                             break
                         observed = time.monotonic_ns()
                         with msg:
-                            data = received_metric_payload(msg)
-                            header = metric_header(data, args.msg_size, run_id)
+                            header = received_metric_header(msg, header_buffer, args.msg_size, run_id)
                             if header is None or header[0] != phase:
                                 continue
                             if not outstanding[index]:
                                 raise RuntimeError("unexpected SENDSEND echo")
                             outstanding[index] -= 1
                             if record_receive(
-                                data, args.msg_size, run_id, observed, deadline_ns, sampler, 2,
-                                sample_start=sample_start, header=header,
+                                header, observed, deadline_ns, sampler, 2, sample_start=sample_start,
                             ):
                                 received += 1
                         if schedule is not None and replies.received():

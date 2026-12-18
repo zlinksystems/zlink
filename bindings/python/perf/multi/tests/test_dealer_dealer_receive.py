@@ -11,9 +11,10 @@ from perf_multi_measurement import PHASE_ACTIVE, PHASE_LATENCY
 
 
 @pytest.mark.parametrize("part_count", [1, 2])
-def test_measurement_receive_work(monkeypatch, capsys, part_count):
+@pytest.mark.parametrize("operation", ["unpack", "snapshot", "header_bytes"])
+def test_measurement_receive_work(monkeypatch, capsys, part_count, operation):
     count = 3
-    calls = dict(unpack=0)
+    calls = dict(unpack=0, snapshot=0, header_bytes=0)
     unpack = metrics._HEADER_UNPACK_FROM
 
     def count_unpack(*args):
@@ -29,7 +30,15 @@ def test_measurement_receive_work(monkeypatch, capsys, part_count):
 
         @property
         def data(self):
+            if len(self) != len(common.STOP_TOKEN):
+                calls["snapshot"] += 1
             return memoryview(self.payload)
+
+        def read_into(self, buffer):
+            size = min(len(self), len(buffer))
+            calls["header_bytes"] += size
+            buffer[:size] = self.payload[:size]
+            return size
 
     storage = MagicMock()
     now = 1_000_000_000
@@ -39,8 +48,14 @@ def test_measurement_receive_work(monkeypatch, capsys, part_count):
             metrics.new_payload(64), phase, run_id=1, sent_ts_ns=observed - 1,
         )
         parts = [Part(payload)] + [Part(b"")] * (part_count - 1)
+        for invalid_size in (63, 65):
+            invalid = [Part(bytes(invalid_size)), *parts[1:]]
+            frames.append((observed, invalid))
+        if part_count == 2:
+            frames.append((observed, [parts[0], Part(b"nonempty tail")]))
         frames.extend([(observed, parts)] * count)
         frames.append((observed, [Part(common.STOP_TOKEN)]))
+    frame_count = len(frames)
     frames = iter(frames)
 
     def receive(*_, **__):
@@ -70,5 +85,6 @@ def test_measurement_receive_work(monkeypatch, capsys, part_count):
     lines = capsys.readouterr().out.splitlines()
     assert f"PHASE_DRAINED,64,{count}" in lines
     assert f"PHASE_COMPLETE,64,{count}" in lines
-    assert storage.__exit__.call_count == 2 * (count + 1)
-    assert calls["unpack"] == 2 * count
+    assert storage.__exit__.call_count == frame_count
+    expected = dict(unpack=2 * count, snapshot=0, header_bytes=2 * count * metrics.HEADER_SIZE)
+    assert calls[operation] == expected[operation]

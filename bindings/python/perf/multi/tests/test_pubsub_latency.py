@@ -4,7 +4,7 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 
 import perf_multi_pubsub_client as client
-from perf_metrics import new_payload, stamp_payload
+from perf_metrics import HEADER_SIZE, new_payload, stamp_payload
 from perf_multi_measurement import PHASE_ACTIVE, PHASE_LATENCY, PHASE_WARMUP
 
 
@@ -12,6 +12,8 @@ def test_pubsub_reports_received_latency_when_subscriber_falls_behind(monkeypatc
     now = 1_000_000_000
     commands = queue.SimpleQueue()
     frames = queue.SimpleQueue()
+    snapshots = []
+    reads = []
     # 10 active receives give a target of 8/s. Only one paced sample arrives,
     # after the sample window closes. The settling frame is excluded.
     for _ in range(10):
@@ -45,6 +47,23 @@ def test_pubsub_reports_received_latency_when_subscriber_falls_behind(monkeypatc
         def __exit__(self, *_):
             pass
 
+    class Part:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def __len__(self):
+            return len(self.payload)
+
+        @property
+        def data(self):
+            snapshots.append(len(self))
+            return self.payload
+
+        def read_into(self, buffer):
+            reads.append(len(buffer))
+            buffer[:] = self.payload[:len(buffer)]
+            return len(buffer)
+
     def receive(*_, **__):
         nonlocal now
         if frames.empty():
@@ -54,7 +73,7 @@ def test_pubsub_reports_received_latency_when_subscriber_falls_behind(monkeypatc
             commands.put((f"PHASE_DONE,64,{phase}", now / 1e9))
         payload = stamp_payload(new_payload(64), phase, run_id=1, sent_ts_ns=sent)
         return Message(
-            topic=client.TOPIC, routing_id=None, parts=[SimpleNamespace(data=payload)],
+            topic=client.TOPIC, routing_id=None, parts=[Part(payload)],
             marker=sent == 0,
         )
 
@@ -97,6 +116,8 @@ def test_pubsub_reports_received_latency_when_subscriber_falls_behind(monkeypatc
     assert "PHASE_COMPLETE,64,1" in lines
     for metric in ("latency", "latency_p95", "latency_p99"):
         assert f"RESULT,current,PUBSUB,tcp,64,{metric},1100.000000" in lines
+    assert snapshots == []
+    assert reads == [HEADER_SIZE] * 12
 
 
 def test_empty_multi_latency_preserves_active_metrics():
