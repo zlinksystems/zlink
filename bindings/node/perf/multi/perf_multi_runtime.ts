@@ -81,19 +81,21 @@ function pollEventHas(event, mask) {
   return ((event?.revents ?? event?.events ?? 0) & mask) !== 0;
 }
 
-function waitPollerOne(poller, events, timeoutMs) {
-  let count;
+function waitPoller(poller, events, timeoutMs) {
   try {
-    count = poller.wait(events, timeoutMs);
+    return poller.wait(events, timeoutMs);
   } catch (error) {
     // C perf retries an interrupted poll. A signal must not turn a waiting
     // benchmark endpoint into a failed measurement.
     if (error instanceof zlink.RecvError && error.nativeErrno === 4) {
-      return null;
+      return 0;
     }
     throw error;
   }
-  if (count <= 0) return null;
+}
+
+function waitPollerOne(poller, events, timeoutMs) {
+  if (waitPoller(poller, events, timeoutMs) <= 0) return null;
   return {
     sourceKind: events.sourceKind(0),
     slot: events.slot(0),
@@ -318,6 +320,7 @@ module.exports = {
   emitMultiSocketHwmDetail,
   pollEvents,
   pollEventHas,
+  waitPoller,
   waitPollerOne,
   recvNoWait,
   recvNoWaitInto,

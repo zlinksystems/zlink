@@ -24,13 +24,13 @@ test('multi REQREP keeps one completion poller progressing during active and dra
     /completionPoller\.add\(sockets\[index\], pollEvents\(POLLCOMPLETION\), index\)/
   );
   assert.equal(
-    (source.match(/waitPollerOne\(completionPoller, completionEvents, waitMs\)/g) ?? []).length,
+    (source.match(/waitPoller\(completionPoller, completionEvents, waitMs\)/g) ?? []).length,
     1,
     'the active submit turn must perform one completion poll'
   );
   assert.match(
     source,
-    /while \(\(pending\.size > 0 \|\| blocked\.size > 0\)[\s\S]*?waitPollerOne\(/
+    /while \(\(pending\.size > 0 \|\| blocked\.size > 0\)[\s\S]*?waitPoller\(/
   );
   assert.doesNotMatch(source, /Promise\.race\(blocked\.values\(\)\)/);
 });

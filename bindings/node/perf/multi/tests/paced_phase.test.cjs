@@ -145,7 +145,7 @@ test('DEALER_DEALER keeps its sender open through PHASE_COMPLETE', { timeout: 2_
       sendRouted() { return ok; },
       sendStopTokenOnce: require('../../../dist-tools/perf/multi/perf_multi_runtime').sendStopTokenOnce,
       connectClients: async () => {},
-      waitPollerOne() {}
+      waitPoller() {}
     }
   };
   const args = { pattern: 'DEALER_DEALER', msgSize: 64 };
@@ -442,7 +442,7 @@ async function checkReqRepTurns(transport, msgSize, turnLimit) {
         },
         pollEvents() {},
         connectClients: async () => {},
-        waitPollerOne(_poller, _events, waitMs) {
+        waitPoller(_poller, _events, waitMs) {
           if (activeSendsPerPoll.length * turnLimit < options.clients) {
             activeSendsPerPoll.push(activeSends);
             activeSends = [];

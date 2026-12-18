@@ -24,6 +24,7 @@ const {
   emitMultiSocketHwmDetail,
   measurementPayload,
   pollEvents,
+  waitPoller,
   waitPollerOne,
   connectClients
 } = require('./perf_multi_runtime');
@@ -182,14 +183,14 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       const waitMs = !submitted
         ? pollTimeoutUntil(submitStopNs, MAX_PACED_WAIT_MS)
         : 0;
-      waitPollerOne(completionPoller, completionEvents, waitMs);
+      waitPoller(completionPoller, completionEvents, waitMs);
       await sleepImmediate();
     }
     draining = true;
     const drainStopNs = currentEpochNs() + drainNs;
     while ((pending.size > 0 || blocked.size > 0)
            && currentEpochNs() < drainStopNs && !requestFailure) {
-      waitPollerOne(
+      waitPoller(
         completionPoller,
         completionEvents,
         pollTimeoutUntil(drainStopNs, MAX_PACED_WAIT_MS)
@@ -221,7 +222,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       // Use the same turn budget as in the active sweep, with one request per sender.
       const submitted = senders.submitDue(submitRequest, 1, submitCount);
       const pacedWaitMs = senders.waitMs(submitted);
-      waitPollerOne(completionPoller, completionEvents, pacedWaitMs);
+      waitPoller(completionPoller, completionEvents, pacedWaitMs);
       await sleepImmediate();
     }
 
@@ -230,7 +231,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     while ((pending.size > 0 || senders.blockedCount > 0)
            && currentEpochNs() < pacedDrainStopNs && !requestFailure) {
       senders.checkFailure();
-      waitPollerOne(completionPoller, completionEvents, pollTimeoutUntil(pacedDrainStopNs, MAX_PACED_WAIT_MS));
+      waitPoller(completionPoller, completionEvents, pollTimeoutUntil(pacedDrainStopNs, MAX_PACED_WAIT_MS));
       await sleepImmediate();
     }
     senders.checkFailure();

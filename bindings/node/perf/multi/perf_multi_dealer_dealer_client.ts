@@ -23,7 +23,7 @@ const {
   sendRouted,
   sendStopTokenOnce,
   connectClients,
-  waitPollerOne
+  waitPoller
 } = require('./perf_multi_runtime');
 const { STOP_TOKEN_BYTES } = require('../perf_stop_token');
 const {
@@ -141,7 +141,7 @@ async function main() {
 
     const runId = createRunId();
     const payloads = dealers.map(() => createPayload(options.msgSize));
-    const poll = (timeoutMs) => waitPollerOne(poller, pollEventsBuffer, timeoutMs);
+    const poll = (timeoutMs) => waitPoller(poller, pollEventsBuffer, timeoutMs);
     const activeStopNs = currentEpochNs() + BigInt(Math.floor(options.duration * 1_000_000_000));
     const activeSendResult = await runDealerDealerSendRounds({
       dealers,
