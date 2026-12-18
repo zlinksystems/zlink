@@ -153,7 +153,7 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                             observed = time.monotonic_ns()
                             header = None
                             if len(parts) == measurement_part_count() and (
-                                len(parts) != 2 or not len(parts[1].data)
+                                len(parts) != 2 or parts[1].size() == 0
                             ):
                                 header = metric_header(parts[0].data, args.msg_size, run_id)
                             if phase == PHASE_DRAIN_FENCE:
