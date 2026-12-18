@@ -249,7 +249,7 @@ class outbound_request_controller_t
     {
         const auto request_seq = _state.pending_requests.next_request_seq ();
         _state.pending_requests.register_request (request_seq, std::move (channel_name));
-        ++_state.pending;
+        _state.pending->fetch_add (1, std::memory_order_relaxed);
         return result_t<std::uint64_t>::success (request_seq);
     }
 
@@ -273,17 +273,13 @@ class outbound_request_controller_t
 
     void drain () noexcept
     {
+        const auto registered = _state.pending_requests.count ();
         _state.pending_requests.clear ();
-        _state.pending = 0;
+        _state.pending->fetch_sub (registered, std::memory_order_release);
     }
 
   private:
-    void decrement_pending () noexcept
-    {
-        if (_state.pending > 0) {
-            --_state.pending;
-        }
-    }
+    void decrement_pending () noexcept { _state.pending->fetch_sub (1, std::memory_order_release); }
 
     channel_runtime_state_t &_state;
 };
@@ -647,7 +643,7 @@ void channel_runtime_t::shutdown ()
 
 std::size_t channel_runtime_t::pending_count () const noexcept
 {
-    return _state->lane.run_checked ([&] { return _state->pending; }).get ();
+    return _state->pending->load (std::memory_order_acquire);
 }
 
 void channel_runtime_t::bind_serializers (serializer_registry_t &serializers) noexcept
@@ -800,24 +796,45 @@ void channel_runtime_t::bind_client_server_transport (
     }
     channel_runtime_state_t::client_server_request_t adapted_request;
     if (request) {
-        adapted_request =
-          [request = std::move (request)] (std::string_view packet_name,
-                                           std::string_view content_type, detail::wire_body_t body,
-                                           std::chrono::steady_clock::time_point deadline,
-                                           const std::map<std::string, std::string> &metadata,
-                                           request_receiver_t<encoded_payload_t> receiver) {
-              auto selected = request (std::string (packet_name), std::string (content_type),
-                                       (body.own (), std::move (body.message)), deadline, metadata);
-              auto projected = receiver.template project<zlink::message_t> (
-                [] (const result_t<zlink::message_t> &reply) -> result_t<encoded_payload_t> {
-                    if (!reply)
-                        return detail::result_access_t::failure<encoded_payload_t> (
-                          reply.exception ());
-                    return result_t<encoded_payload_t>::success (
-                      detail::encoded_payload_from_raw (reply.value ()));
-                });
-              projected.observe (std::move (selected));
-          };
+        adapted_request = [request = std::move (request), weak = std::weak_ptr (_state),
+                           channel_name] (std::string_view packet_name,
+                                          std::string_view content_type, detail::wire_body_t body,
+                                          std::chrono::steady_clock::time_point deadline,
+                                          const std::map<std::string, std::string> &metadata,
+                                          request_receiver_t<encoded_payload_t> receiver) {
+            const auto state = weak.lock ();
+            if (!state)
+                throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                             "channel runtime is shutting down");
+            const auto id = state->lane
+                              .run_checked ([&] {
+                                  return outbound_request_controller_t (*state)
+                                    .reserve_request (channel_name)
+                                    .value ();
+                              })
+                              .get ();
+            try {
+                auto selected =
+                  request (std::string (packet_name), std::string (content_type),
+                           (body.own (), std::move (body.message)), deadline, metadata);
+                auto projected = receiver.template project<zlink::message_t> (
+                  [weak,
+                   id] (const result_t<zlink::message_t> &reply) -> result_t<encoded_payload_t> {
+                      if (const auto owner = weak.lock ())
+                          (void) channel_runtime_t (owner).cancel_outbound_request (id);
+                      if (!reply)
+                          return detail::result_access_t::failure<encoded_payload_t> (
+                            reply.exception ());
+                      return result_t<encoded_payload_t>::success (
+                        detail::encoded_payload_from_raw (reply.value ()));
+                  });
+                projected.observe (std::move (selected));
+            }
+            catch (...) {
+                (void) channel_runtime_t (state).cancel_outbound_request (id);
+                throw;
+            }
+        };
     }
     bind_client_server_receiver_transport (std::move (channel_name), std::move (adapted_send),
                                            std::move (adapted_request));

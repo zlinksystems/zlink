@@ -232,10 +232,13 @@ class channel_native_client_t
 
     ~channel_native_client_t () { close (); }
 
-    request_task_t<runtime::messaging::message_parts_t> request (zlink::message_t wire,
-                                                                 std::chrono::milliseconds timeout)
+    request_task_t<runtime::messaging::message_parts_t>
+    request (zlink::message_t wire,
+             std::chrono::steady_clock::time_point deadline,
+             std::shared_ptr<std::atomic_size_t> pending)
     {
-        const auto deadline = std::chrono::steady_clock::now () + timeout;
+        const auto timeout = std::chrono::ceil<std::chrono::milliseconds> (
+          deadline - std::chrono::steady_clock::now ());
         if (_closed.load (std::memory_order_acquire)) {
             co_return detail::boundary_failure<runtime::messaging::message_parts_t> (
               detail::boundary_error_t::shutdown, "channel native client is closed");
@@ -262,8 +265,8 @@ class channel_native_client_t
             auto admitted = co_await detail::request_admission_source_t{};
             std::vector<zlink::message_t> messages;
             messages.push_back (std::move (wire));
-            auto reply = co_await transport->port->request (std::move (messages), timeout, {},
-                                                            admitted, deadline);
+            auto reply = co_await transport->port->request (
+              std::move (messages), timeout, {}, admitted, deadline, std::move (pending));
             if (reply.terminal != zlink::request_result_t::ok)
                 throw runtime::messaging::map_request_result_exception (reply.terminal,
                                                                         "channel request");
@@ -924,9 +927,8 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
                                                          "channel native client selection failed");
             }
             auto native_client = native_selection.value ();
-            auto native_reply = co_await detail::request_submission (native_client->request (
-              std::move (wire), std::chrono::ceil<std::chrono::milliseconds> (
-                                  deadline - std::chrono::steady_clock::now ())));
+            auto native_reply = co_await detail::request_submission (
+              native_client->request (std::move (wire), deadline, state->pending));
             auto validation = validate_channel_native_reply (native_reply);
             if (!validation) {
                 co_return validation.error () != nullptr

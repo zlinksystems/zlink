@@ -725,7 +725,9 @@ void verify_backpressured_send_waits_for_admission ()
 
     auto &scheduler = zlink::framework::detail::deadline_scheduler_t::instance ();
     const auto before = scheduler.scheduled_count ();
-    auto request = source_port.request (request_parts (), raw_request_capacity_timeout);
+    auto physical = std::make_shared<std::atomic_size_t> (0);
+    auto request =
+      source_port.request (request_parts (), raw_request_capacity_timeout, {}, {}, {}, physical);
     assert (scheduler.scheduled_count () == before + 1);
     std::atomic_int terminals{0};
     std::promise<void> terminal_observed;
@@ -744,6 +746,7 @@ void verify_backpressured_send_waits_for_admission ()
     }
     assert (request.await_ready ());
     observed.get ();
+    assert (physical->load (std::memory_order_acquire) == 1);
     assert (terminals.load (std::memory_order_acquire) == 1);
     assert (!request.result ()
             && request.result ().error_kind ()
@@ -753,7 +756,7 @@ void verify_backpressured_send_waits_for_admission ()
     backend::raw_route_port_t target_port (target);
     int replies = 0;
     const auto deadline = std::chrono::steady_clock::now () + raw_route_fixture_timeout;
-    while ((!waiting->await_ready () || replies == 0)
+    while ((!waiting->await_ready () || replies == 0 || physical->load () != 0)
            && std::chrono::steady_clock::now () < deadline) {
         zlink::poll_event_t event;
         (void) source_poller.wait (&event, 1, raw_route_fixture_poll_interval);
@@ -765,6 +768,7 @@ void verify_backpressured_send_waits_for_admission ()
         }
     }
     assert (replies == 1);
+    assert (physical->load (std::memory_order_acquire) == 0);
     assert (waiting->await_ready ());
     assert (waiting->result ().value () == zlink::submit_result_t::ok);
 

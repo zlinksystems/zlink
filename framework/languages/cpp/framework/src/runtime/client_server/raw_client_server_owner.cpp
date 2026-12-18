@@ -1770,7 +1770,8 @@ void raw_client_server_client_t::request_with_receiver (
         .template capture<const result_t<detail::backend::raw_request_completion_t> &> (
           reply_decoder_t{receiver.complete.borrow (), std::move (correlation_id)});
     route.port->request_message (std::move (wire), timeout, route.admission,
-                                 std::move (receiver.admitted), deadline, std::move (on_complete));
+                                 std::move (receiver.admitted), deadline, std::move (on_complete),
+                                 _options.outbound_pending);
 }
 
 request_task_t<client_server_request_completion_t>
@@ -1826,8 +1827,8 @@ raw_client_server_client_t::request (const route_t &route,
                + " wire_bytes=" + std::to_string (raw_message_bytes (wire));
     });
     auto admitted = co_await detail::request_admission_source_t{};
-    auto completion =
-      co_await route.port->request (std::move (wire), timeout, route.admission, admitted, deadline);
+    auto completion = co_await route.port->request (std::move (wire), timeout, route.admission,
+                                                    admitted, deadline, _options.outbound_pending);
     trace_client_server_lazy ("client-request-complete", [&] {
         return "channel=" + channel + " correlation=" + correlation_id
                + " result=" + std::to_string (static_cast<int> (completion.terminal))

@@ -38,7 +38,8 @@ class raw_dealer_port_t
              std::chrono::milliseconds timeout,
              runtime::mesh::service_liveness_registry_t::connection_t admission = {},
              std::shared_ptr<task_completion_source_t<void>> admitted = {},
-             std::optional<std::chrono::steady_clock::time_point> deadline = {});
+             std::optional<std::chrono::steady_clock::time_point> deadline = {},
+             std::shared_ptr<std::atomic_size_t> pending = {});
     task_t<zlink::submit_result_t> send_result (std::vector<zlink::message_t> messages);
     task_t<void> send_message_mapped (zlink::message_t message, const char *failure_context);
     task_t<raw_request_completion_t>
@@ -46,14 +47,16 @@ class raw_dealer_port_t
              std::chrono::milliseconds timeout,
              runtime::mesh::service_liveness_registry_t::connection_t admission = {},
              std::shared_ptr<task_completion_source_t<void>> admitted = {},
-             std::optional<std::chrono::steady_clock::time_point> deadline = {});
+             std::optional<std::chrono::steady_clock::time_point> deadline = {},
+             std::shared_ptr<std::atomic_size_t> pending = {});
     void request_message (
       zlink::message_t message,
       std::chrono::milliseconds timeout,
       runtime::mesh::service_liveness_registry_t::connection_t admission,
       std::shared_ptr<task_completion_source_t<void>> admitted,
       std::optional<std::chrono::steady_clock::time_point> deadline,
-      detail::request_callback_t<const result_t<raw_request_completion_t> &> completion);
+      detail::request_callback_t<const result_t<raw_request_completion_t> &> completion,
+      std::shared_ptr<std::atomic_size_t> pending = {});
     std::optional<raw_message_t> try_receive ();
     void close ();
 

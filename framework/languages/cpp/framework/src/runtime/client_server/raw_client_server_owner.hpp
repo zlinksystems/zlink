@@ -240,6 +240,7 @@ struct raw_client_server_client_options_t
     // Called after a control reply (admission or liveness probe) is parked. The reply
     // completes outside a pump turn, so the turn owner needs this signal to apply it.
     std::function<void ()> control_reply_parked;
+    std::shared_ptr<std::atomic_size_t> outbound_pending;
 };
 
 class raw_client_server_client_t

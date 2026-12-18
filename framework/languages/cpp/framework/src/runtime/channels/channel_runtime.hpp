@@ -202,7 +202,7 @@ class channel_runtime_state_t
       runtime::foundation::operation_registry_t::create_scheduled (lane)};
     std::chrono::milliseconds default_request_timeout{
       runtime::configuration::default_request_timeout};
-    std::size_t pending = 0;
+    const std::shared_ptr<std::atomic_size_t> pending = std::make_shared<std::atomic_size_t> (0);
     channel_pending_requests_t pending_requests;
     std::map<std::string, std::shared_ptr<channel_runtime_bundle_t>> server_bundles;
     std::map<std::string, std::shared_ptr<channel_runtime_bundle_t>> client_bundles;
@@ -480,6 +480,10 @@ class channel_runtime_t
     void remove_subscriber_manual_connection (const std::string &channel_name,
                                               const std::string &endpoint);
     std::size_t pending_count () const noexcept;
+    std::shared_ptr<std::atomic_size_t> outbound_pending_counter () const noexcept
+    {
+        return _state->pending;
+    }
     void bind_serializers (serializer_registry_t &serializers) noexcept;
     void
     bind_listener_statuses (std::shared_ptr<runtime::listener_status_registry_t> statuses) noexcept;

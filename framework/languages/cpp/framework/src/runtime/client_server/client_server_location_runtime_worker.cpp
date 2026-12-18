@@ -508,6 +508,7 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
         options.transport_poller_slot = next_transport_poller_slot ();
         options.transport_monitor_slot = next_transport_poller_slot ();
         options.runtime_failures = _channel_runtime.runtime_failures ();
+        options.outbound_pending = _channel_runtime.outbound_pending_counter ();
         options.control_reply_parked = [wake = _wake_timer] { wake->signal (); };
         auto raw = std::make_shared<raw_client_server_client_t> (std::move (options),
                                                                  _channel_runtime.core_context ());
