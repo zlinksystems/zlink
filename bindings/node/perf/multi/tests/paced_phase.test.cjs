@@ -526,6 +526,7 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
         applyContextPolicy() {},
         applySocketPolicy() {},
         emitMultiSocketHwmDetail() {},
+        measurementPayload: (parts) => parts[0],
         pollEvents() {},
         connectClients: async () => {},
         waitPollerOne(_poller, _events, waitMs) {
@@ -747,7 +748,11 @@ async function checkReplyBackpressure(nativeErrno) {
       if (!requests.length) return false;
       message.id = requests.shift();
       message.routingId = binding.RoutingId.from(Buffer.from([message.id === 3 ? 2 : 1]));
-      message.parts = [{}, { data: () => Buffer.alloc(0) }];
+      // The C runner reads only the tail's size; data() would build a Buffer per request.
+      message.parts = [{}, {
+        size: () => 0,
+        data: () => assert.fail('the empty tail check must not read the payload')
+      }];
       message.replyToken = {};
       return true;
     }
@@ -783,6 +788,8 @@ async function checkReplyBackpressure(nativeErrno) {
     },
     '../common/perf_tls': { configureTlsServer() {} },
     './perf_multi_runtime': {
+      measurementPayload:
+        require('../../../dist-tools/perf/multi/perf_multi_runtime').measurementPayload,
       POLLIN: 1, pollEvents: () => [1],
       applyContextPolicy() {}, applySocketPolicy() {}, emitMultiSocketHwmDetail() {},
       waitPollerOne() {
