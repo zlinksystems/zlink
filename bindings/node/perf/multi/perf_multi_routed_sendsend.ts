@@ -17,6 +17,8 @@ const { configureTlsClient, configureTlsServer } = require('../common/perf_tls')
 const {
   MAX_BURST_PER_SENDER,
   PHASE_ACTIVE,
+  PHASE_DRAIN_FENCE,
+  PHASE_DRAIN_LIMIT_NS,
   PHASE_LATENCY,
   sendDrainTimeoutMs,
   pollTimeoutUntil,
@@ -133,11 +135,9 @@ async function runRoutedSendSendRounds({
   msgSize,
   runId,
   activeStopNs,
-  sendDrainStopNs = null,
-  sendDrainNs = 0n,
-  replyDrain = null,
+  replyDrain,
   submit = sendPayload,
-  drainReplies = async (_timeoutMs = 0, _submitDue = null, _deadlineNs = null) => {},
+  drainReplies = async (_timeoutMs = 0, _submitDue = null, _deadlineNs = null, _phase = PHASE_ACTIVE) => {},
   yieldTurn = sleepImmediate,
   nowNs = currentEpochNs
 }) {
@@ -146,7 +146,7 @@ async function runRoutedSendSendRounds({
   const send = (index, phase) => {
     stampPayload(payloads[index], { phase, runId, msgSize, seq: seq++ });
     const submission = submit(sockets[index], routerClient, measurementRecords[index]);
-    replyDrain?.submitted(index);
+    replyDrain.submitted(index);
     return submission;
   };
   while (nowNs() < activeStopNs) {
@@ -155,16 +155,26 @@ async function runRoutedSendSendRounds({
     await drainReplies(senders.waitMs(submitted));
     await yieldTurn();
   }
-  const deadline = sendDrainStopNs ?? (nowNs() + sendDrainNs);
-  while (senders.blockedCount || replyDrain?.pending) {
-    senders.checkFailure();
-    const waitMs = pollTimeoutUntil(deadline, MAX_PACED_WAIT_MS, nowNs());
-    if (!waitMs) throw new Error('multi routed send admission or echo drain timed out');
-    await drainReplies(waitMs, null, deadline);
-    await yieldTurn();
-  }
-  senders.checkFailure();
-  return { sent: seq - 1n, accepted: senders.acceptedCount };
+  const deadline = activeStopNs + PHASE_DRAIN_LIMIT_NS;
+  const drain = async (rotation, phase) => {
+    while (rotation.blockedCount || replyDrain.pending) {
+      rotation.checkFailure();
+      const waitMs = pollTimeoutUntil(deadline, MAX_PACED_WAIT_MS, nowNs());
+      if (!waitMs) break;
+      await drainReplies(waitMs, null, deadline, phase);
+      await yieldTurn();
+    }
+    rotation.checkFailure();
+    if (nowNs() >= deadline) throw new Error(`multi routed echo drain timed out (phase=${phase})`);
+  };
+  await drain(senders, PHASE_ACTIVE);
+  const active = { sent: seq - 1n, accepted: senders.acceptedCount };
+
+  // One sweep submits one fence per socket through the existing admission path.
+  const fences = new SenderRotation(null, deadline, sockets.length, nowNs);
+  fences.submitDue((index) => send(index, PHASE_DRAIN_FENCE), 1);
+  await drain(fences, PHASE_DRAIN_FENCE);
+  return active;
 }
 
 async function runRoutedPacedRounds({
@@ -276,7 +286,10 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
     let sampleStartNs = 0n;
     let sampleStopNs = 0n;
     let repliesSinceSubmit = 0;
-    const drainReadyReplies = async (timeoutMs = 0, submitDue = null, deadlineNs = null) => {
+    const drainReadyReplies = async (
+      timeoutMs = 0, submitDue = null, deadlineNs = null,
+      phase = sampleStartNs ? PHASE_LATENCY : PHASE_ACTIVE
+    ) => {
       const readyCount = poller.wait(pollBuffer, timeoutMs);
       for (let offset = 0; offset < readyCount; offset += 1) {
         const index = pollBuffer.slot(offset);
@@ -290,13 +303,12 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
           const data = payload.data();
           const header = decodeMetricHeader(data);
           if (header && data.length === options.msgSize && header.runId === runId
-              && header.msgSize === options.msgSize
-              && header.phase === (sampleStartNs ? PHASE_LATENCY : PHASE_ACTIVE)) {
+              && header.msgSize === options.msgSize && header.phase === phase) {
             replyDrain.received(index);
-            const now = currentEpochNs();
-            if (header.phase === PHASE_ACTIVE) {
-              if (now < activeStopNs) activeReceived += 1;
-            } else {
+            if (phase === PHASE_ACTIVE) {
+              if (currentEpochNs() < activeStopNs) activeReceived += 1;
+            } else if (phase === PHASE_LATENCY) {
+              const now = currentEpochNs();
               if (now >= sampleStartNs && now < sampleStopNs) pacedReceived += 1;
               const sampleNs = latencySampleNs(header, now, sampleStartNs, sampleStopNs);
               if (sampleNs !== null) {
@@ -313,7 +325,7 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
         }
       }
     };
-    // C echo client (perf_multi_client_helpers.hpp): the teardown window is
+    // C echo client (perf_multi_client_helpers.hpp): the paced teardown window is
     // max(PERF_MULTI_SEND_DRAIN_TIMEOUT_MS, 3 s per active second) because
     // small messages can fill every per-client Core queue.
     const sendDrainNs = BigInt(Math.max(sendDrainTimeoutMs(),
@@ -327,7 +339,6 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
       msgSize: options.msgSize,
       runId,
       activeStopNs,
-      sendDrainNs,
       replyDrain,
       drainReplies: drainReadyReplies
     });

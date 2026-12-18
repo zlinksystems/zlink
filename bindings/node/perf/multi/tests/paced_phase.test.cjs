@@ -269,6 +269,18 @@ test('SENDSEND polls once after send progress and sleeps while admission is bloc
 });
 
 test('SENDSEND submits due sends in the receive turn after 64 paced replies', async () => {
+  await checkSendSendTurns(false);
+});
+
+test('SENDSEND fences the echo connection after the server pauses active receives', async () => {
+  await checkSendSendTurns(true);
+});
+
+test('SENDSEND fails the cell if the fence echo never arrives', async () => {
+  await checkSendSendTurns(false, true);
+});
+
+async function checkSendSendTurns(delayReceive, dropFence = false) {
   const options = { clients: 1, msgSize: 64, duration: 0.01, transport: 'tcp' };
   const replies = [];
   let now = 1_000_000_000n;
@@ -277,6 +289,10 @@ test('SENDSEND submits due sends in the receive turn after 64 paced replies', as
   const sendsAtBoundary = [];
   let pacedPolls = 0;
   let lastPhase = PHASE_ACTIVE;
+  let fenceSends = 0;
+  let fenceReplies = 0;
+  let fencedAtFirstPaced;
+  let lateActive = 0;
   const stop = new Error('paced receive turn observed');
   const mock = {
     '@zlink-systems/zlink': {
@@ -289,8 +305,16 @@ test('SENDSEND submits due sends in the receive turn after 64 paced replies', as
       createPoller: () => ({
         add() {},
         close() {},
-        wait() {
-          if (lastPhase === PHASE_ACTIVE) return 1;
+        wait(_events, waitMs) {
+          if (lastPhase === PHASE_ACTIVE) {
+            if (delayReceive && activeReplies === 63) now += BigInt(waitMs) * 1_000_000n;
+            return 1;
+          }
+          if (lastPhase === 4) {
+            if (!dropFence) return 1;
+            now += BigInt(waitMs) * 1_000_000n;
+            return 0;
+          }
           if (++pacedPolls === 1) now += 30_000_000n;
           return replies.length >= 65 ? 1 : 0;
         }
@@ -306,7 +330,9 @@ test('SENDSEND submits due sends in the receive turn after 64 paced replies', as
         metrics.stampPayload(payload, { ...header, sentTsNs: now });
       },
       async sleepImmediate() {
-        if (activeReplies === 64 && lastPhase === PHASE_ACTIVE) now = 1_010_000_000n;
+        if (activeReplies === (delayReceive ? 63 : 64) && now < 1_010_000_000n) {
+          now = 1_010_000_000n;
+        }
       }
     },
     './perf_multi_runtime': {
@@ -320,15 +346,27 @@ test('SENDSEND submits due sends in the receive turn after 64 paced replies', as
       pollEventHas: () => true,
       connectClients: async () => {},
       sendRouted(_socket, [payload]) {
+        const { phase } = metrics.decodeMetricHeader(payload);
+        if (phase === 4) fenceSends += 1;
+        if (phase === PHASE_LATENCY) fencedAtFirstPaced ??= fenceReplies;
         if (pacedReplies > 0) sendsAtBoundary.push(pacedReplies);
-        replies.push(Buffer.from(payload));
+        if (phase !== 4 || !dropFence) replies.push(Buffer.from(payload));
         return { result: 0 };
       },
       recvNoWaitInto(_socket, received) {
         if (replies.length === 0) return false;
-        if (lastPhase === PHASE_ACTIVE) activeReplies += 1;
-        else if (++pacedReplies === 65) throw stop;
-        const payload = replies.shift();
+        const payload = replies[0];
+        const { phase } = metrics.decodeMetricHeader(payload);
+        if (phase === PHASE_ACTIVE) {
+          if (delayReceive && activeReplies === 63 && now < 1_910_000_000n) return false;
+          activeReplies += 1;
+          if (fencedAtFirstPaced !== undefined) lateActive += 1;
+        } else if (phase === 4) {
+          fenceReplies += 1;
+        } else if (++pacedReplies === 65) {
+          throw stop;
+        }
+        replies.shift();
         received.parts = [{ data: () => payload }];
         return true;
       }
@@ -340,10 +378,21 @@ test('SENDSEND submits due sends in the receive turn after 64 paced replies', as
     `runRoutedSendSendClient({
       options: ${JSON.stringify(options)}, pattern: 'DEALER_ROUTER_SENDSEND', routerClient: false
     })`
-  ), (error) => error === stop);
+  ), dropFence ? /echo drain timed out \(phase=4\)/ : (error) => error === stop);
+  if (dropFence) {
+    assert.equal(fenceSends, 1);
+    assert.equal(fencedAtFirstPaced, undefined);
+    return;
+  }
   assert.ok(sendsAtBoundary.length > 0);
   assert.deepEqual([...new Set(sendsAtBoundary)], [64]);
-});
+  if (delayReceive) {
+    assert.equal(activeReplies, 64);
+    assert.equal(lateActive, 0);
+    assert.equal(fencedAtFirstPaced, 1, 'the fence echo must arrive before paced admission');
+    assert.equal(fenceSends, 1);
+  }
+}
 
 test('REQREP shares its paced schedule, polls blocked senders and counts timeouts',
   { timeout: 2_000 }, () => checkReqRepTurns('tcp', 64, 2));
