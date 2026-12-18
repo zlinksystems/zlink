@@ -168,9 +168,10 @@ by the standard protobuf generator and the generated validator.
   record is all bytes after the head and is always present (it may be 0 bytes).
 - **Why one part:** it does the per-record Core admission, pipe write and codec work once. Adding a fixed 96-byte
   header as a second part alone cost binding request -24 pp / send -21 pp in the same run (ws1, 2026-12-18,
-  #56 a56lad L0→L1). C++ Framework reached request 74.5% / send 74.0% of binding with two parts and
-  91.9% / 80.5% with one part (separate runs before the clock was fixed; the same-run comparison is recorded
-  in #56). User decision 2026-12-18.
+  #56 a56lad L0→L1). Measuring the same C++ Framework
+  binary alternately with one part and two parts in one run (8 cells, ws1 at 3.0 GHz, cpuset 8-15,24-31), one
+  part led in all 4 pairs: against one-part binding, send median +13.90 pp (+7.97 to +14.54) and request
+  +8.41 pp (+6.55 to +8.85) (#56 v56wire). User decision 2026-12-18.
 - **The head length is a fixed 4 bytes.** A sender that writes the payload first and fills the head and
   length in front of it needs the length field size fixed in advance. This chapter sets no numeric head
   limit (see "Decode Validation and Size Limits" below), so the length field is 4 bytes rather than 3 and does
