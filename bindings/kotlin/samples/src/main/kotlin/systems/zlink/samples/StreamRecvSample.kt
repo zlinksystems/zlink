@@ -7,6 +7,7 @@ import systems.zlink.contracts.eventing.MonitorEventType
 import systems.zlink.contracts.messaging.Message
 import systems.zlink.contracts.messaging.Received
 import systems.zlink.contracts.sockets.RecvFlags
+import systems.zlink.contracts.sockets.StreamRecvMode
 import java.nio.charset.StandardCharsets
 
 fun main() {
@@ -20,6 +21,7 @@ fun main() {
                 MonitorEventType.ACCEPTED,
                 MonitorEventType.CONNECTION_READY
             ).use { monitor ->
+                server.options().recvMode(StreamRecvMode.RAW)
                 server.bind(endpoint)
                 SampleSupport.connectRawTcp(endpoint).use { rawClient ->
                     SampleSupport.waitStreamConnected(monitor)
