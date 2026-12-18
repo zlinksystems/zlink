@@ -3,6 +3,15 @@
 using Systems.Zlink;
 using static PerfRunner;
 
+if (args.Length != 0)
+    return await DrainFenceCheck.Run(args[0], args.Length > 1);
+
+foreach (string pattern in new[] { "DEALER_ROUTER_REQREP", "ROUTER_ROUTER_REQREP" })
+{
+    Require(await DrainFenceCheck.Run(pattern, false) == 0, $"{pattern} control failed");
+    Require(await DrainFenceCheck.Run(pattern, true) == 0, $"{pattern} delayed fence failed");
+}
+
 CheckRotation();
 CheckReplyTurn();
 CheckLaggingSubscriberLatency();
