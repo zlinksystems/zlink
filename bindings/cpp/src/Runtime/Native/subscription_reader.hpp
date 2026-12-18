@@ -12,7 +12,7 @@
 #include <array>
 #include <optional>
 #include <span>
-#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -25,12 +25,12 @@ struct topic_message_access_t
 {
     static void replace (topic_message_t &message_out_,
                          std::optional<routing_id_t> source_,
-                         std::string topic_,
+                         std::string_view topic_,
                          std::span<zlink_msg_t> parts_)
     {
         recv_envelope_t::adopt_parts (message_out_._parts, parts_.data (), parts_.size ());
+        message_out_._topic.assign (topic_);
         message_out_._routing_id = std::move (source_);
-        message_out_._topic = std::move (topic_);
     }
 };
 
@@ -96,7 +96,7 @@ template <typename ReceiveMessage>
     try {
         topic_message_access_t::replace (
           message_out_, optional_native_routing_id (source_rid),
-          std::string (topic_buffer.data (), topic_length), native_parts.first (part_count));
+          std::string_view (topic_buffer.data (), topic_length), native_parts.first (part_count));
     }
     catch (...) {
         close_message_array (native_parts.data (), part_count);

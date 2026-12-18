@@ -125,7 +125,8 @@ int main ()
     zlink::context_t context;
     zlink::sub_socket_t socket (context);
     bool passed = check_allocations (socket, "short", 2, 0);
-    passed = check_allocations (socket, "topic beyond string inline storage", 1, 1) && passed;
+    passed = check_allocations (socket, "topic beyond string inline storage", 1, 0) && passed;
+    passed = check_allocation_failure (socket, "topic beyond string inline storage", 1) && passed;
     passed = check_allocation_failure (socket, "short", 2) && passed;
 
     const std::string long_topic (4096, 't');
