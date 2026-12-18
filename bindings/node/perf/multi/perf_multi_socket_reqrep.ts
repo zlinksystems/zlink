@@ -96,11 +96,12 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     const latencyCollector = createMetricCollector({
       suite: 'multi', runId, msgSize: options.msgSize, roundTrip: true
     });
-    const requestTimeoutMs = Math.max(1,
+    // PERF_MULTI_REQREP_TIMEOUT_MS configures paced requests only.
+    const pacedRequestTimeoutMs = Math.max(1,
       Number(process.env.PERF_MULTI_REQREP_TIMEOUT_MS ?? 200));
     const sequence = sockets.map(() => 1n);
 
-    const drainNs = BigInt(Math.max(sendDrainTimeoutMs(), requestTimeoutMs * 4)) * 1_000_000n;
+    const drainNs = BigInt(Math.max(sendDrainTimeoutMs(), pacedRequestTimeoutMs * 4)) * 1_000_000n;
     const payloadTemplates = sockets.map(() => createPayload(options.msgSize));
     const submitCount = sockets.length;
     const pending = new Set();
@@ -156,7 +157,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       }
     };
 
-    const submitRequest = (index, phase, sentTsNs = undefined, timeoutMs = requestTimeoutMs) => {
+    const submitRequest = (index, phase, sentTsNs = undefined, timeoutMs = pacedRequestTimeoutMs) => {
       // submit copies Buffer input. A blocked slot stays unavailable until admitted.
       const payload = payloadTemplates[index];
       stampPayload(payload, { phase, runId, msgSize: options.msgSize, seq: sequence[index]++, sentTsNs });
@@ -175,12 +176,13 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       return submission;
     };
 
+    const activeRequestTimeoutMs = Number(PHASE_DRAIN_LIMIT_NS / 1_000_000n);
     const activeStopNs = currentEpochNs() + BigInt(Math.floor(options.duration * 1e9));
     while (currentEpochNs() < activeStopNs && !requestFailure) {
       let submitted = false;
       for (let index = 0; index < submitCount; ++index) {
         if (!available[index]) continue;
-        const submission = submitRequest(index, PHASE_ACTIVE);
+        const submission = submitRequest(index, PHASE_ACTIVE, undefined, activeRequestTimeoutMs);
         if (submission.result === zlink.SubmitResult.Backpressured) {
           available[index] = false;
           const admission = submission.admitted.then(
