@@ -43,6 +43,7 @@ pub const PHASE_WARMUP: u8 = 0;
 pub const PHASE_ACTIVE: u8 = 1;
 pub const PHASE_COOLDOWN: u8 = 2;
 pub const PHASE_LATENCY: u8 = 3;
+pub const PHASE_DRAIN_FENCE: u8 = 4;
 pub const MAGIC: u32 = 0x5A4C_4E4B; // "ZLNK"
 pub const BENCHMARK_RUN_ID: u32 = 1;
 const DEFAULT_MULTI_MONITOR_HWM_BYTES: u64 = 4_096_000;
@@ -527,6 +528,10 @@ pub fn is_valid_message(data: &[u8], expected_size: usize) -> bool {
         && decode_magic(data) == MAGIC
         && decode_run_id(data) == BENCHMARK_RUN_ID
         && decode_msg_size(data) as usize == expected_size
+}
+
+pub fn is_drain_fence(data: &[u8], size: usize) -> bool {
+    is_valid_message(data, size) && decode_phase(data) == PHASE_DRAIN_FENCE
 }
 
 pub enum ReceivePath {

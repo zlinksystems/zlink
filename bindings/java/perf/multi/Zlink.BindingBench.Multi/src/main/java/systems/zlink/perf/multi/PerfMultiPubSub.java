@@ -39,7 +39,6 @@ final class PerfMultiPubSub {
     private static final String TOPIC = "bench";
     private static final MonitorEventType READY_EVENT = MonitorEventType.CONNECTION_READY;
     // PERF_MULTI_TEST_POLICY.md §5.1 bounds both PUBSUB drain phases.
-    private static final long DRAIN_TIMEOUT_NS = 60 * NS_PER_SECOND;
     private static final long DRAIN_QUIET_NS = 50 * NS_PER_MS;
     private static final int RECEIVE_POLL_MS = 10;
 
@@ -77,7 +76,7 @@ final class PerfMultiPubSub {
                         PerfUtil.nowNs());
             }
             finishPublishing(pub, config.size(), PHASE_ACTIVE);
-            long controlTimeout = config.connectReadyTimeoutMs() * NS_PER_MS + DRAIN_TIMEOUT_NS;
+            long controlTimeout = config.connectReadyTimeoutMs() * NS_PER_MS + PerfMultiPacing.PHASE_DRAIN_LIMIT_NS;
             Signal paced = control.await("PHASE_PACED", controlTimeout);
             if (paced.value() <= 0) {
                 throw new IllegalStateException("pubsub_invalid_paced_count");
@@ -161,7 +160,7 @@ final class PerfMultiPubSub {
             long latencyNs = PerfMultiPacing.latencyDurationNs(config);
             long pacedNs = SETTLE_NS + latencyNs;
             long caseBudgetMs =
-                    (activeNs + pacedNs + 2 * DRAIN_TIMEOUT_NS) / NS_PER_MS
+                    (activeNs + pacedNs + 2 * PerfMultiPacing.PHASE_DRAIN_LIMIT_NS) / NS_PER_MS
                             + config.connectReadyTimeoutMs();
             System.out.println("PUBSUB_CASE_BUDGET_MS," + config.size() + "," + caseBudgetMs);
             PerfControl.emitClientReady(config.size());
@@ -337,7 +336,7 @@ final class PerfMultiPubSub {
             PhaseControl control,
             PerfUtil.Metrics metrics,
             long[] measured) {
-        long drainDeadline = deadline + DRAIN_TIMEOUT_NS;
+        long drainDeadline = deadline + PerfMultiPacing.PHASE_DRAIN_LIMIT_NS;
         boolean[] stopped = new boolean[subscribers.size()];
         int stoppedCount = 0;
         long doneAt = 0;

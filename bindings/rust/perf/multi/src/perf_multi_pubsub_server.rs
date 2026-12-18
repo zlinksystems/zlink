@@ -118,7 +118,7 @@ fn main() {
     }
     stop(common::PHASE_LATENCY);
     let paced_received = control_rx
-        .recv_timeout(common::PUBSUB_DRAIN_LIMIT + Duration::from_secs(latency_seconds))
+        .recv_timeout(common::PHASE_DRAIN_LIMIT + Duration::from_secs(latency_seconds))
         .expect("phase completion");
     schedule.print(
         "PUBSUB",

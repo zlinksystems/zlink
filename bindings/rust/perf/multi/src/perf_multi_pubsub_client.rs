@@ -77,7 +77,7 @@ fn main() {
     let mut receive_phase = |phase, duration_ns, active_counts: &mut [u64]| {
         let mut last_payload = common::now_ns();
         let deadline = last_payload + duration_ns;
-        let drain_deadline = deadline + common::PUBSUB_DRAIN_LIMIT.as_nanos() as u64;
+        let drain_deadline = deadline + common::PHASE_DRAIN_LIMIT.as_nanos() as u64;
         let mut stopped = HashSet::with_capacity(sockets.len());
         let mut done = None;
         loop {

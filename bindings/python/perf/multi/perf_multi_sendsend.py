@@ -19,6 +19,8 @@ from perf_multi_measurement import (
     MAX_BURST_PER_SENDER,
     NS_PER_SECOND,
     PHASE_ACTIVE,
+    PHASE_DRAIN_FENCE,
+    PHASE_DRAIN_LIMIT_SECONDS,
     SETTLE_SECONDS,
     Schedule,
     latency_duration,
@@ -79,6 +81,8 @@ async def run_echo(args, pattern, sockets, run_id, *, routing_id=None):
                             if not outstanding[index]:
                                 raise RuntimeError("unexpected SENDSEND echo")
                             outstanding[index] -= 1
+                            if phase == PHASE_DRAIN_FENCE:
+                                continue
                             if record_receive(
                                 header, observed, deadline_ns, sampler, 2, sample_start=sample_start,
                             ):
@@ -86,11 +90,25 @@ async def run_echo(args, pattern, sockets, run_id, *, routing_id=None):
                         if schedule is not None and replies.received():
                             coordinator._submit_round(deadline, submit)
 
+            def has_outstanding():
+                return any(outstanding)
+
+            drain_deadline = deadline + PHASE_DRAIN_LIMIT_SECONDS if schedule is None else None
             drain_timeout_ms = max(resolve_multi_send_drain_timeout_ms(), args.duration * 3000)
             active_sends = await coordinator.run(
                 deadline, submit, dispatch=drain, schedule=schedule,
-                drain_timeout_ms=drain_timeout_ms, outstanding=lambda: any(outstanding),
+                drain_timeout_ms=drain_timeout_ms, outstanding=has_outstanding,
+                drain_deadline=drain_deadline,
             )
+            if drain_deadline is not None:
+                phase = PHASE_DRAIN_FENCE
+                for index in range(len(sockets)):
+                    if time.monotonic() >= drain_deadline:
+                        raise TimeoutError("multi SENDSEND drain fence timed out")
+                    coordinator.submit_once(index, submit)
+                await coordinator.drain(drain_deadline, dispatch=drain, outstanding=has_outstanding)
+                if time.monotonic() >= drain_deadline:
+                    raise TimeoutError("multi SENDSEND drain fence timed out")
             return received, active_sends
 
         received, active_sends = await run()

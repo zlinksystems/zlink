@@ -50,6 +50,8 @@ class echo_reply_drain_t
     {
         if (!finished (slot))
             return false;
+        if (header.phase == perf_metric::phase_drain_fence)
+            return true;
         const auto now = perf_metric::now_ns ();
         if (!schedule) {
             if (now < std::chrono::duration_cast<std::chrono::nanoseconds> (
@@ -80,6 +82,53 @@ class echo_reply_drain_t
     std::vector<size_t> _pending;
     perf_multi_measurement::message_burst_t _receive_burst;
 };
+
+// Both echo topologies use the same application poller and outstanding-echo
+// accounting for active traffic and the one fence on each connection.
+template <typename TLaunch, typename TDispatch>
+async_task_t<bool> run_echo_senders (
+  application_poller_coordinator_t &coordinator,
+  size_t sockets,
+  perf_metric::phase_t phase,
+  std::chrono::steady_clock::time_point deadline,
+  std::chrono::milliseconds paced_drain_timeout,
+  perf_multi_measurement::schedule_t *schedule,
+  echo_reply_drain_t &replies,
+  TLaunch launch,
+  TDispatch dispatch)
+{
+    using clock = std::chrono::steady_clock;
+    const auto limit = phase == perf_metric::phase_active
+      ? deadline + perf_multi_measurement::phase_drain_limit
+      : clock::time_point::max ();
+    const auto drain_timeout = schedule ? paced_drain_timeout
+                                        : perf_multi_measurement::phase_drain_limit;
+    std::vector<async_task_t<bool>> senders;
+    senders.reserve (sockets);
+    for (;;) {
+        if (clock::now () >= limit)
+            co_return false;
+        const auto send_deadline = phase == perf_metric::phase_drain_fence ? limit : deadline;
+        for (size_t slot = 0; slot < sockets; ++slot)
+            senders.emplace_back (launch (slot, phase, send_deadline));
+
+        if (!coordinator.run_until_senders_drained (
+              deadline, drain_timeout, senders,
+              [&] (const zlink::poll_event_t *events, size_t count) {
+                  return dispatch (phase, events, count);
+              },
+              schedule, [&] { return replies.empty (); }, limit))
+            co_return false;
+        for (auto &sender : senders) {
+            if (!co_await std::move (sender))
+                co_return false;
+        }
+        if (phase != perf_metric::phase_active)
+            co_return true;
+        senders.clear ();
+        phase = perf_metric::phase_drain_fence;
+    }
+}
 
 inline std::string parse_endpoint_arg (int argc, char **argv)
 {

@@ -225,30 +225,41 @@ internal static class PerfMultiDealerRouterClient
                     schedule, latencySeconds, replyTurn);
         }
 
-        // Keep receiving every admitted echo inside the configured drain
-        // deadline while the binding runtime completes async admissions.
-        // C model (perf_multi_client_helpers.hpp drain_timeout_ms): the
-        // teardown window is max(PERF_MULTI_SEND_DRAIN_TIMEOUT_MS, 3 s per
-        // active second) because small-message runs can fill every per-client
-        // Core queue; the backlog is not a workload cap.
-        long drainDeadlineTicks = PerfMultiEchoReplyDrain.DeadlineAfter(
-            Stopwatch.GetTimestamp(),
-            Math.Max(sendDrainTimeoutMs, Math.Max(1, durationSeconds) * 3000));
-        await replies.WaitAsync(drainDeadlineTicks,
-            () => HasPendingAdmissions(slots),
-            timeoutMs => PollSocketEvents(pollManager, sockets,
-                eventMasks, timeoutMs),
-            readyCount =>
+        long drainDeadlineTicks = phase == PerfPhase.Active
+            ? benchDeadlineTicks + PhaseDrainLimitSeconds * Stopwatch.Frequency
+            : PerfMultiEchoReplyDrain.DeadlineAfter(Stopwatch.GetTimestamp(),
+                Math.Max(sendDrainTimeoutMs, Math.Max(1, durationSeconds) * 3000));
+
+        async Task DrainAsync(PerfPhase drainPhase)
+        {
+            await replies.WaitAsync(drainDeadlineTicks,
+                () => HasPendingAdmissions(slots),
+                timeoutMs => PollSocketEvents(pollManager, sockets,
+                    eventMasks, timeoutMs),
+                readyCount =>
+                {
+                    for (int i = 0; i < readyCount; i++)
+                        HandleClientEvent(pollManager, slots,
+                            ReadySocketIndexAt(pollManager, i),
+                            ReadySocketMaskAt(pollManager, i), msgSize,
+                            runId, drainPhase, metrics, benchDeadlineTicks, replies,
+                            schedule, latencySeconds);
+                }).ConfigureAwait(false);
+            foreach (var slot in slots)
+                slot.ThrowAdmissionError();
+        }
+
+        await DrainAsync(phase).ConfigureAwait(false);
+        if (phase == PerfPhase.Active)
+        {
+            await replies.FenceAsync(drainDeadlineTicks, slots.Length, slotIndex =>
             {
-                for (int i = 0; i < readyCount; i++)
-                    HandleClientEvent(pollManager, slots,
-                        ReadySocketIndexAt(pollManager, i),
-                        ReadySocketMaskAt(pollManager, i), msgSize,
-                        runId, phase, metrics, benchDeadlineTicks, replies,
-                        schedule, latencySeconds);
-            }).ConfigureAwait(false);
-        for (int i = 0; i < slots.Length; i++)
-            slots[i].ThrowAdmissionError();
+                var slot = slots[slotIndex];
+                StampMetricHeader(slot.Payload, runId, PerfPhase.DrainFence,
+                    msgSize, unchecked((ulong)++seq), EpochNs());
+                _ = StartAdmission(slot, replies, static () => { });
+            }, () => DrainAsync(PerfPhase.DrainFence)).ConfigureAwait(false);
+        }
 
         return Volatile.Read(ref accepted);
     }
@@ -336,53 +347,57 @@ internal static class PerfMultiDealerRouterClient
 
             long recvTicks = Stopwatch.GetTimestamp();
             replyTurn?.Received();
-            if (phase == PerfPhase.Active || phase == PerfPhase.Latency)
+            // Every valid echo retires teardown work. Active replies use
+            // the receive deadline; paced samples use the send stamp.
+            if (PerfSocketIo.TryMeasurementPayload(receivedMessage.Parts,
+                    out Message payloadPart)
+                && payloadPart.AsReadOnlySpan().Length
+                    == Math.Max(msgSize, PerfMetricHeaderSize)
+                && PerfRunner.TryDecodeMetricHeader(
+                    payloadPart.AsReadOnlySpan(),
+                    out PerfMetricHeader header)
+                && header.RunId == runId
+                && header.MsgSize == (uint)msgSize
+                && header.Phase == (uint)phase)
             {
-                // Every valid echo retires teardown work. Active replies use
-                // the receive deadline; paced samples use the send stamp.
-                if (PerfSocketIo.TryMeasurementPayload(receivedMessage.Parts,
-                        out Message payloadPart)
-                    && payloadPart.AsReadOnlySpan().Length
-                        == Math.Max(msgSize, PerfMetricHeaderSize)
-                    && PerfRunner.TryDecodeMetricHeader(
-                        payloadPart.AsReadOnlySpan(),
-                        out PerfMetricHeader header)
-                    && header.RunId == runId
-                    && header.MsgSize == (uint)msgSize
-                    && header.Phase == (uint)phase)
+                if (phase == PerfPhase.DrainFence)
                 {
-                    replies.Received();
-                    ulong nowNs = EpochNsFromTimestamp(recvTicks);
-                    if (phase == PerfPhase.Active)
+                    if (!payloadPart.AsReadOnlySpan().SequenceEqual(slot.Payload))
+                        throw new InvalidOperationException("Invalid echo drain fence response.");
+                    replies.FenceReceived(slotIndex);
+                    continue;
+                }
+                replies.Received();
+                ulong nowNs = EpochNsFromTimestamp(recvTicks);
+                if (phase == PerfPhase.Active)
+                {
+                    if (recvTicks < activeDeadlineTicks)
+                        metrics.MeasureCount++;
+                    continue;
+                }
+                if (schedule == null)
+                    continue;
+                if (MultiLatencySample(nowNs, schedule.EpochNs,
+                        latencySeconds))
+                    metrics.PacedReceived++;
+                if (!MultiLatencySample(header.SentTsNs,
+                        schedule.EpochNs, latencySeconds))
+                    continue;
+                if (metrics.LatencySamples != null && header.SentTsNs > 0)
+                {
+                    if (nowNs >= header.SentTsNs)
                     {
-                        if (recvTicks < activeDeadlineTicks)
-                            metrics.MeasureCount++;
-                        continue;
-                    }
-                    if (schedule == null)
-                        continue;
-                    if (MultiLatencySample(nowNs, schedule.EpochNs,
-                            latencySeconds))
-                        metrics.PacedReceived++;
-                    if (!MultiLatencySample(header.SentTsNs,
-                            schedule.EpochNs, latencySeconds))
-                        continue;
-                    if (metrics.LatencySamples != null && header.SentTsNs > 0)
-                    {
-                        if (nowNs >= header.SentTsNs)
-                        {
-                            double sampleLatencyNs = (nowNs - header.SentTsNs)
-                                / 2.0;
-                            long sampleSeen = metrics.SampleSeen;
-                            uint rng = metrics.Rng;
-                            double latencySum = metrics.LatencySum;
-                            ReservoirSampleMulti(metrics.LatencySamples,
-                                sampleLatencyNs, ref sampleSeen, ref latencySum,
-                                metrics.LatencySampleCap, ref rng);
-                            metrics.SampleSeen = sampleSeen;
-                            metrics.LatencySum = latencySum;
-                            metrics.Rng = rng;
-                        }
+                        double sampleLatencyNs = (nowNs - header.SentTsNs)
+                            / 2.0;
+                        long sampleSeen = metrics.SampleSeen;
+                        uint rng = metrics.Rng;
+                        double latencySum = metrics.LatencySum;
+                        ReservoirSampleMulti(metrics.LatencySamples,
+                            sampleLatencyNs, ref sampleSeen, ref latencySum,
+                            metrics.LatencySampleCap, ref rng);
+                        metrics.SampleSeen = sampleSeen;
+                        metrics.LatencySum = latencySum;
+                        metrics.Rng = rng;
                     }
                 }
             }

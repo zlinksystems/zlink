@@ -29,6 +29,7 @@ public final class PerfUtil {
     public static final int PHASE_ACTIVE = 1;
     public static final int PHASE_COOLDOWN = 2;
     public static final int PHASE_LATENCY = 3;
+    public static final int PHASE_DRAIN_FENCE = 4;
     public static final int HEADER_SIZE = PerfMetricHeader.HEADER_SIZE;
     private static final int MEASUREMENT_PART_COUNT =
         "1".equals(System.getenv("PERF_PART_COUNT")) ? 1 : 2;

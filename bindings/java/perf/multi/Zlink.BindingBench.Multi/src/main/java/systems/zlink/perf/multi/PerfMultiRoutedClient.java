@@ -2,7 +2,6 @@
 
 package systems.zlink.perf.multi;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import systems.zlink.contracts.eventing.PollEventFlags;
@@ -31,12 +30,9 @@ final class PerfMultiRoutedClient {
         for (int index = 0; index < socketCount; index++) {
             buffers[index] = PerfUtil.preparePayloadBuffer(size);
         }
-        // Match C's bounded terminal drain for both phases.
-        Duration drainTimeout = PerfMultiRoutedSendCoordinator.sendDrainTimeout();
-        Duration durationDrain = Duration.ofSeconds(activeSeconds * 3L);
-        if (durationDrain.compareTo(drainTimeout) > 0) {
-            drainTimeout = durationDrain;
-        }
+        long pacedDrainNs = Math.max(
+            PerfMultiRoutedSendCoordinator.sendDrainTimeout().toNanos(),
+            TimeUnit.SECONDS.toNanos(activeSeconds * 3L));
 
         boolean router = sockets.getFirst() instanceof RouterSocket;
         try (Received reply = new Received();
@@ -45,22 +41,26 @@ final class PerfMultiRoutedClient {
             long activeEnd = System.nanoTime() + TimeUnit.SECONDS.toNanos(activeSeconds);
             var replies = new PerfMultiRoutedReplyMetrics(metrics, size, activeEnd,
                 TimeUnit.SECONDS.toNanos(latencySeconds));
+            long activeDrainEnd = activeEnd + PerfMultiPacing.PHASE_DRAIN_LIMIT_NS;
+            var drainer = replyDrainer(reply, receiver, replies, router);
             var active = PerfMultiRoutedSendCoordinator.run(socketCount, activeEnd, pollSet,
                 index -> send(index, size, buffers[index], multipart, PerfUtil.PHASE_ACTIVE, sender),
-                replyDrainer(reply, receiver, replies, router),
-                drainTimeout, label, null);
+                drainer, () -> activeDrainEnd, label, null);
 
             long activeReceived = metrics.eventCount();
             if (activeReceived == 0) {
                 throw new IllegalStateException("multi routed client had no active replies");
             }
+            replies.startFence();
+            PerfMultiRoutedSendCoordinator.drainFences(socketCount, activeDrainEnd, pollSet,
+                index -> send(index, size, buffers[index], multipart, PerfUtil.PHASE_DRAIN_FENCE, sender),
+                drainer, label + " drain fence");
             var schedule = new PerfMultiPacing.Schedule(System.nanoTime(),
                 PerfMultiPacing.targetRate(activeReceived, activeSeconds));
             long pacedEnd = replies.startPaced(schedule.epoch());
             var paced = PerfMultiRoutedSendCoordinator.run(socketCount, pacedEnd, pollSet,
                 index -> send(index, size, buffers[index], multipart, PerfUtil.PHASE_LATENCY, sender),
-                replyDrainer(reply, receiver, replies, router),
-                drainTimeout, label + " paced", schedule);
+                drainer, () -> System.nanoTime() + pacedDrainNs, label + " paced", schedule);
 
             PerfMultiPacing.printDiagnostics(config, active.admittedCount(), schedule.rate(),
                 paced.admittedCount(), paced.lateCount(), activeReceived, replies.pacedReceived(),

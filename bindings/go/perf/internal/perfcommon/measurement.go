@@ -17,6 +17,7 @@ const (
 	PhaseActive      uint8  = 1
 	PhaseCooldown    uint8  = 2
 	PhaseLatency     uint8  = 3
+	PhaseDrainFence  uint8  = 4
 )
 
 // Read once because this helper is on every measured-message path.

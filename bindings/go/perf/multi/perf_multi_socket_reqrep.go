@@ -296,6 +296,9 @@ func runMultiReqRepWindow(cfg multiConfig, slots []requestSlot, poller requestPo
 	outstanding := 0
 	phase := expectedPhase(schedule)
 	admit := func() {
+		if phase == perfcommon.PhaseDrainFence {
+			return
+		}
 		now := time.Now()
 		if schedule != nil {
 			schedule.admit(now)
@@ -330,6 +333,19 @@ func runMultiReqRepWindow(cfg multiConfig, slots []requestSlot, poller requestPo
 					continue
 				}
 				outstanding--
+				if phase == perfcommon.PhaseDrainFence {
+					reply, payloadErr := perfcommon.MeasurementPayload(parts)
+					valid := err == nil && payloadErr == nil && reply != nil &&
+						perfcommon.HasMetricHeaderPhase(reply.Data(), cfg.msgSize, phase)
+					zlink.MultipartClose(parts)
+					if err != nil {
+						perfcommon.Must(fmt.Errorf("multi reqrep drain fence on socket %d: %w", event.Slot, err))
+					}
+					if !valid {
+						perfcommon.Must(fmt.Errorf("invalid multi reqrep drain fence reply on socket %d", event.Slot))
+					}
+					continue
+				}
 				if err != nil {
 					failures++
 					zlink.MultipartClose(parts)
@@ -359,8 +375,27 @@ func runMultiReqRepWindow(cfg multiConfig, slots []requestSlot, poller requestPo
 			slot.pending = kept
 		}
 	}
+	submit := func(slot *requestSlot, requestTimeout time.Duration) bool {
+		slot.sequence++
+		perfcommon.StampPayloadPhaseAtSequence(slot.payload, phase, perfcommon.MonotonicNowNs(), slot.sequence)
+		op := perfcommon.MeasurementParts(slot.request(), slot.payload)
+		submission, err := op.Timeout(requestTimeout).Submit(context.Background())
+		perfcommon.Must(err)
+		slot.pending = append(slot.pending, submission)
+		outstanding++
+		switch submission.Result() {
+		case zlink.SubmitOK:
+			admit()
+			return true
+		case zlink.SubmitBackpressured:
+			slot.blocked = true
+		default:
+			perfcommon.Must(fmt.Errorf("request submit result %v", submission.Result()))
+		}
+		return false
+	}
 	next := 0
-	deadline := time.Now().Add(duration)
+	deadline := window.StopAt
 	for time.Now().Before(deadline) {
 		accepted := false
 		for range slots {
@@ -373,22 +408,7 @@ func runMultiReqRepWindow(cfg multiConfig, slots []requestSlot, poller requestPo
 				continue
 			}
 			attempts++
-			slot.sequence++
-			perfcommon.StampPayloadPhaseAtSequence(slot.payload, phase, perfcommon.MonotonicNowNs(), slot.sequence)
-			op := perfcommon.MeasurementParts(slot.request(), slot.payload)
-			submission, err := op.Timeout(timeout).Submit(context.Background())
-			perfcommon.Must(err)
-			slot.pending = append(slot.pending, submission)
-			outstanding++
-			switch submission.Result() {
-			case zlink.SubmitOK:
-				admit()
-				accepted = true
-			case zlink.SubmitBackpressured:
-				slot.blocked = true
-			default:
-				perfcommon.Must(fmt.Errorf("request submit result %v", submission.Result()))
-			}
+			accepted = submit(slot, timeout) || accepted
 		}
 		until := deadline
 		now := time.Now()
@@ -401,13 +421,33 @@ func runMultiReqRepWindow(cfg multiConfig, slots []requestSlot, poller requestPo
 		}
 		progress(wait)
 	}
-	drainDeadline := time.Now().Add(max(multiSendDrainTimeout(), timeout*4))
-	for outstanding > 0 {
-		now := time.Now()
-		if !now.Before(drainDeadline) {
-			perfcommon.Must(fmt.Errorf("multi reqrep completion drain timed out with %d outstanding", outstanding))
+	drainDeadline := window.StopAt.Add(phaseDrainLimit)
+	if schedule != nil {
+		drainDeadline = time.Now().Add(max(multiSendDrainTimeout(), timeout*4))
+	}
+	drain := func() {
+		for outstanding > 0 {
+			now := time.Now()
+			if !now.Before(drainDeadline) {
+				perfcommon.Must(fmt.Errorf("multi reqrep phase %d drain timed out with %d outstanding", phase, outstanding))
+			}
+			progress(multiWait(now, drainDeadline))
 		}
-		progress(multiWait(now, drainDeadline))
+	}
+	drain()
+	if schedule == nil {
+		phase = perfcommon.PhaseDrainFence
+		for index := range slots {
+			remaining := time.Until(drainDeadline)
+			if remaining <= 0 {
+				perfcommon.Must(fmt.Errorf("multi reqrep drain fence deadline expired before socket %d", index))
+			}
+			submit(&slots[index], remaining)
+		}
+		drain()
+		if !time.Now().Before(drainDeadline) {
+			perfcommon.Must(fmt.Errorf("multi reqrep drain fence deadline expired"))
+		}
 	}
 	fmt.Fprintf(os.Stderr, "REQREP_COUNTS,%s,%s,%d,attempts=%d,failures=%d,timeouts=%d\n", cfg.pattern, cfg.transport, cfg.msgSize, attempts, failures, timeouts)
 	return activeSends, pacedReceived, stats.Snapshot(cfg.duration, cfg.msgSize)

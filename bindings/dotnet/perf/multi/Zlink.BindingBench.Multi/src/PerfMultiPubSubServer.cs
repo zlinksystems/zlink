@@ -53,7 +53,7 @@ internal static class PerfMultiPubSubServer
             return 2;
         }
 
-        int phaseWaitMs = PerfMultiPubSubClient.DrainLimitSeconds * 1000
+        int phaseWaitMs = PhaseDrainLimitSeconds * 1000
             + readyTimeoutMs;
         WriteStdoutLine($"PHASE_DONE,{size},1");
         if (!controlState.WaitForPhase("PHASE_PACED", phaseWaitMs,

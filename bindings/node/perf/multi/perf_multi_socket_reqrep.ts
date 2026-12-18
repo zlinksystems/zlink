@@ -31,7 +31,8 @@ const {
   MAX_PACED_WAIT_MS,
   SenderRotation,
   PHASE_ACTIVE,
-  PHASE_LATENCY,
+  PHASE_DRAIN_FENCE,
+  PHASE_DRAIN_LIMIT_NS,
   SETTLE_NS,
   SharedSchedule,
   latencySampleNs,
@@ -114,15 +115,20 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     let sampleStartNs = 0n;
     let sampleStopNs = 0n;
 
-    const collectReply = async (reply) => {
+    const collectReply = async (reply, phase) => {
       let parts = null;
       try {
         parts = await reply;
         const replyPayload = measurementPayload(parts);
         const data = replyPayload?.data?.() ?? null;
         const header = data && decodeMetricHeader(data);
-        if (header?.runId === runId && header.msgSize === options.msgSize
-            && header.phase === (sampleStartNs ? PHASE_LATENCY : PHASE_ACTIVE)) {
+        const matched = header?.runId === runId && header.msgSize === options.msgSize
+          && header.phase === phase;
+        if (phase === PHASE_DRAIN_FENCE) {
+          if (!matched || data.length !== options.msgSize) throw new Error('invalid drain fence reply');
+          return;
+        }
+        if (matched) {
           const observedNs = currentEpochNs();
           if (header.sentTsNs <= 0n || header.sentTsNs > observedNs) return;
           if (header.phase === PHASE_ACTIVE && observedNs < activeStopNs) {
@@ -138,6 +144,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
           }
         }
       } catch (error) {
+        if (phase === PHASE_DRAIN_FENCE) throw new Error('request drain fence failed', { cause: error });
         if (error instanceof zlink.RequestError
             && error.result === zlink.RequestResult.TimedOut) {
           requestTimeouts += 1;
@@ -149,19 +156,19 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       }
     };
 
-    const submitRequest = (index, phase, sentTsNs = undefined) => {
+    const submitRequest = (index, phase, sentTsNs = undefined, timeoutMs = requestTimeoutMs) => {
       // submit copies Buffer input. A blocked slot stays unavailable until admitted.
       const payload = payloadTemplates[index];
       stampPayload(payload, { phase, runId, msgSize: options.msgSize, seq: sequence[index]++, sentTsNs });
       const operation = routerClient
         ? sockets[index].request(serverRoutingId)
         : sockets[index].request();
-      const submission = appendMeasurement(operation, payload).timeout(requestTimeoutMs).submit();
+      const submission = appendMeasurement(operation, payload).timeout(timeoutMs).submit();
       if (submission.result !== zlink.SubmitResult.Ok
           && submission.result !== zlink.SubmitResult.Backpressured) {
         throw new Error(`request send rejected: ${submission.result}`);
       }
-      const task = collectReply(submission.reply);
+      const task = collectReply(submission.reply, phase);
       pending.add(task);
       task.catch((error) => { requestFailure ??= error; })
         .finally(() => pending.delete(task));
@@ -169,8 +176,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     };
 
     const activeStopNs = currentEpochNs() + BigInt(Math.floor(options.duration * 1e9));
-    const submitStopNs = currentEpochNs() + BigInt(Math.floor(options.duration * 1e9));
-    while (currentEpochNs() < submitStopNs && !requestFailure) {
+    while (currentEpochNs() < activeStopNs && !requestFailure) {
       let submitted = false;
       for (let index = 0; index < submitCount; ++index) {
         if (!available[index]) continue;
@@ -193,29 +199,33 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
       // run. A fully backpressured sweep may wait for the Core signal; a sweep
       // that submitted work only probes readiness.
       const waitMs = !submitted
-        ? pollTimeoutUntil(submitStopNs, MAX_PACED_WAIT_MS)
+        ? pollTimeoutUntil(activeStopNs, MAX_PACED_WAIT_MS)
         : 0;
       waitPollerOne(completionPoller, completionEvents, waitMs);
       await sleepImmediate();
     }
     draining = true;
-    const drainStopNs = currentEpochNs() + drainNs;
-    while ((pending.size > 0 || blocked.size > 0)
-           && currentEpochNs() < drainStopNs && !requestFailure) {
-      waitPollerOne(
-        completionPoller,
-        completionEvents,
-        pollTimeoutUntil(drainStopNs, MAX_PACED_WAIT_MS)
-      );
-      await sleepImmediate();
+    const drainStopNs = activeStopNs + PHASE_DRAIN_LIMIT_NS;
+    const drainActiveCompletions = async () => {
+      while ((pending.size > 0 || blocked.size > 0)
+             && currentEpochNs() < drainStopNs && !requestFailure) {
+        waitPollerOne(
+          completionPoller, completionEvents, pollTimeoutUntil(drainStopNs, MAX_PACED_WAIT_MS)
+        );
+        await sleepImmediate();
+      }
+      if (requestFailure) throw requestFailure;
+      if (pending.size > 0 || blocked.size > 0 || currentEpochNs() >= drainStopNs) {
+        throw new Error('request active drain timed out');
+      }
+    };
+    await drainActiveCompletions();
+    for (let index = 0; index < submitCount; ++index) {
+      const remainingMs = pollTimeoutUntil(drainStopNs, Number(PHASE_DRAIN_LIMIT_NS / 1_000_000n));
+      if (!remainingMs) throw new Error('request drain fence timed out');
+      submitRequest(index, PHASE_DRAIN_FENCE, undefined, remainingMs);
     }
-    if (requestFailure) throw requestFailure;
-    if (pending.size > 0 || blocked.size > 0) {
-      throw new Error(
-        'request completion drain timed out '
-        + `(replies=${pending.size}, admissions=${blocked.size})`
-      );
-    }
+    await drainActiveCompletions();
 
     if (activeReceived <= 0 || !activeSends) {
       throw new Error(`request/reply received no active replies (request_timeouts=${requestTimeouts})`);
