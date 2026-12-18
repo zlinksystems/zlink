@@ -925,6 +925,10 @@ baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode �
   두 측정이 같은 방식으로 해야 차이가 Framework 계층의 비용만 되기 때문이다(2026-12-18 사용자 결정).
   Framework는 같은 typed 값을 기본 serializer로 매번 직렬화하고, binding은 같은 JSON 엔진으로 매번
   직렬화한다.
+- **두 측정은 비교할 셀의 같은 `runId`와 `cellId`를 메시지에 싣는다.** 따라서 같은 phase·`clientId`·
+  `sequence`의 `correlationId`도 같다. 식별자 길이가 다르면 메시지 크기 차이가 Framework 계층의 비용으로
+  섞이기 때문이다. Runner는 binding 결과의 `runId`·`cellId`가 셀과 다르면 측정을 시작하지 않는다.
+  `clockDomainId`는 각 process의 clock을 나타내므로 다를 수 있다.
 - **Send는 두 측정 모두 logical stream마다 그 stream의 이전 send admission 뒤에 다음 send를 시작한다
   (§4.3).** 동시에 admission을 기다리는 send는 logical stream 수까지 존재한다. Source 전체를 한 loop로
   돌며 send마다 admission을 기다리면 동시 수가 1이 되어, 한쪽만 그렇게 하면 제출 방식의 차이가 결과에
@@ -938,7 +942,7 @@ baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode �
 - **Target process의 CPU는 두 측정 모두 기록하되 포화를 이유로 셀을 무효로 하지 않는다.** Target도
   측정 대상이기 때문이다.
 
-`--binding-result` 파일에는 `transport`=`DEALER-ROUTER`, `language`, `mode`, `payloadSize`,
+`--binding-result` 파일에는 `transport`=`DEALER-ROUTER`, `runId`, `cellId`, `language`, `mode`, `payloadSize`,
 `concurrency`, `warmupSeconds`, `durationSeconds`, `completionBoundary`(`send-admission` 또는
 `typed-echo`), `unit`=`operations/s`, 양수 `operationsPerSecond`를 기록한다. `provenance`에는
 실행 `command`, source와 target 각각의 원본 `sourceFile`·`artifactSha256`, 두 process가 실제로
