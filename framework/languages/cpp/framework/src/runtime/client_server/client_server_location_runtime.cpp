@@ -562,7 +562,7 @@ void client_server_location_runtime_t::start_client (const channel_snapshot_t &c
     auto entry = std::make_shared<client_channel_t> ();
     entry->snapshot = channel;
     entry->routing_id = client_routing_id (channel);
-    _clients.emplace (channel.name, entry);
+    _lane.run_sync ([&] { _clients.emplace (channel.name, entry); });
     _channel_runtime.bind_client_server_receiver_transport (
       channel.name,
       [this, entry] (std::string_view packet_name, std::string_view content_type,
