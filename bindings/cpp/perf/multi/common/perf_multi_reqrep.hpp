@@ -36,17 +36,10 @@ struct config_t
 // target sockets open, and closes them only after the runner has stopped the
 // server and sent STOP.  Mirrors the C reference
 // (bindings/c/perf/multi/common/perf_multi_socket_reqrep.hpp:722-731).
-// PERF_POLICY.md:169-172 - the request timeout knob name and meaning are the
-// C ones: PERF_MULTI_REQREP_TIMEOUT_MS (default 200), not the socket
-// PERF_MULTI_RCVTIMEO_MS. C reference:
-// bindings/c/perf/multi/common/perf_multi_socket_reqrep.hpp:573-574.
-inline int request_timeout_ms ()
+// PERF_MULTI_REQREP_TIMEOUT_MS configures paced requests only.
+inline int paced_request_timeout_ms ()
 {
-    // Read once per process: launch-time knob, and launch_request() calls this
-    // for every submitted request, so a per-call getenv would put harness
-    // instrumentation inside the measured path.
-    static const int value =
-      std::max (1, parse_positive_env ("PERF_MULTI_REQREP_TIMEOUT_MS", 200));
+    static const int value = std::max (1, parse_positive_env ("PERF_MULTI_REQREP_TIMEOUT_MS", 200));
     return value;
 }
 
@@ -232,7 +225,7 @@ template <typename SocketT> class client_bench_t
         }
 
         const auto drain_timeout_ms =
-          std::max<int64_t> (_settings.send_drain_timeout_ms, 4LL * request_timeout_ms ());
+          std::max<int64_t> (_settings.send_drain_timeout_ms, 4LL * paced_request_timeout_ms ());
         const auto drain_deadline = deadline + perf_multi_measurement::phase_drain_limit;
         if (!drain_requests (drain_deadline) || !drain_active_fences (drain_deadline)) {
             std::cerr << "[perf-cpp-multi-reqrep] active drain failed size=" << _msg_size
@@ -346,6 +339,9 @@ template <typename SocketT> class client_bench_t
                                         size_t count_,
                                         perf_multi_measurement::schedule_t *schedule_ = NULL)
     {
+        const auto request_timeout = schedule_
+                                       ? std::chrono::milliseconds (paced_request_timeout_ms ())
+                                       : perf_multi_measurement::phase_drain_limit;
         bool submitted = false;
         for (size_t offset = 0; offset < count_; ++offset) {
             const auto now = perf_metric::now_ns ();
@@ -356,8 +352,7 @@ template <typename SocketT> class client_bench_t
             auto &slot = *_slots[cursor_];
             cursor_ = (cursor_ + 1) % _slots.size ();
 
-            if (!launch_request (slot, phase, std::chrono::milliseconds (request_timeout_ms ()),
-                                 schedule_)) {
+            if (!launch_request (slot, phase, request_timeout, schedule_)) {
                 _completion->fatal.store (true, std::memory_order_release);
                 return {false, submitted};
             }
