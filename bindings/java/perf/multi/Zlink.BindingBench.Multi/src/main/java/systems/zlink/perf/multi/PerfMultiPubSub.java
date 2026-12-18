@@ -38,7 +38,7 @@ import java.util.Locale;
 final class PerfMultiPubSub {
     private static final String TOPIC = "bench";
     private static final MonitorEventType READY_EVENT = MonitorEventType.CONNECTION_READY;
-    // PERF_MULTI_TEST_POLICY.md 짠5.1 bounds both PUBSUB drain phases.
+    // PERF_MULTI_TEST_POLICY.md §5.1 bounds both PUBSUB drain phases.
     private static final long DRAIN_TIMEOUT_NS = 60 * NS_PER_SECOND;
     private static final long DRAIN_QUIET_NS = 50 * NS_PER_MS;
     private static final int RECEIVE_POLL_MS = 10;
