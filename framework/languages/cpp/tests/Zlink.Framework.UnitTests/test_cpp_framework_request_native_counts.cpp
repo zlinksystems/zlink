@@ -591,7 +591,7 @@ TEST (RequestNativeCounts, RealRoundTripReportsSourceNativeCallsPerRequest)
         EXPECT_EQ (reply.result ().value ().value, 41);
         // Keep source cleanup in the measured window before excluding the next
         // target turn. These are lifecycle counts, not elapsed-time budgets.
-        constexpr std::size_t closes_per_request = 9;
+        constexpr std::size_t closes_per_request = 7;
         ASSERT_TRUE (calls.wait_for_closes ((i + 1) * closes_per_request, deadline));
     }
     source.stop ();
@@ -601,11 +601,14 @@ TEST (RequestNativeCounts, RealRoundTripReportsSourceNativeCallsPerRequest)
       "close=%zu poller_wait=%zu (excludes service controls; includes source shutdown)\n",
       requests, calls[0], calls[1], calls[2], calls[3], calls[4], calls[5]);
     // Binding retains two native send views. Framework creates one typed body
-    // and two service parts; the receive owner initializes two adoption slots.
-    // The JSON header is written directly into the service payload frame.
+    // and two service parts. The JSON header is written directly into the
+    // service payload frame. Per request: init 5 = body 1 + service parts 2 +
+    // send views 2; the completion owner adopts the two reply parts without
+    // empty init slots (2315c03c42). Close 7 = those 5 + 2 adopted reply parts;
+    // the two send views close through zlink_multipart_close (06b3c3dc6a).
     EXPECT_EQ (calls[3], requests * 2);
-    EXPECT_EQ (calls[0] + calls[1] + calls[2], requests * 7);
-    EXPECT_EQ (calls[4], requests * 9);
+    EXPECT_EQ (calls[0] + calls[1] + calls[2], requests * 5);
+    EXPECT_EQ (calls[4], requests * 7);
     target.stop ();
 }
 
