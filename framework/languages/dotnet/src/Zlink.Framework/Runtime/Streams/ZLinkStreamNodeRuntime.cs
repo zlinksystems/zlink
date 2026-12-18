@@ -130,6 +130,10 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
 
     internal int SessionCount => AwaitStateLane(_sessions.GetCountAsync());
 
+    internal ValueTask<(int TotalCount, string[] SampleIds)> SnapshotPendingSessionsAsync(
+        int maxSampleCount = 16
+    ) => _sessions.SnapshotPendingSessionsAsync(maxSampleCount);
+
     internal async ValueTask RequestStopAsync()
     {
         _stopSource.Cancel();
