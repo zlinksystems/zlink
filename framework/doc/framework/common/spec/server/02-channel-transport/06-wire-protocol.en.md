@@ -10,8 +10,8 @@ title: "Service Wire Protocol"
 >
 > **Contract owner** — `framework/runtime/wire/schema/service-wire-v1.proto` is the sole
 > normative authority that fixes command IDs, message layout, field numbers and types, and enum
-> values. The frame layout other implementations depend on for interoperability (which frame
-> carries what) and the size limits are **contract description** in this chapter — when it
+> values. The record layout other implementations depend on for interoperability (what goes
+> where in the record) and the size limits are **contract description** in this chapter — when it
 > diverges from the `.proto`, this chapter is corrected to match the `.proto`. The byte
 > representation of a field is fixed by standard protobuf, so this chapter does not write it.
 > The procedure that reads and builds those messages (which function reuses a message, how many
@@ -28,7 +28,7 @@ title: "Service Wire Protocol"
 | Section | Covers |
 |---|---|
 | [1. Schema And Generation Boundary](#1-schema-and-generation-boundary) | Normative `.proto` authority, what generated code owns, format ownership by layer, `.proto` writing rules, validator, and Location Store authority keys (moved to the storage-format chapter) |
-| [2. Record Framing And Decode](#2-record-framing-and-decode) | Frame layout (first frame and payload frame), post-parse validation, payload size limits |
+| [2. Record Framing And Decode](#2-record-framing-and-decode) | Record layout (kind, head length, head and payload in one part), post-parse validation, payload size limits |
 | [3. Command Space](#3-command-space) | The list of 53 commands and their roles, Message Follow and session-replacement notifications |
 | [4. Admission And Connection Fence](#4-admission-and-connection-fence) | The hello/admit/reject procedure, DescriptorRevision ordering, ClientServer direction |
 | [5. Service Liveness](#5-service-liveness) | The livenessProbe/Ack cycle, the Classic fanout beacon, subscriber-ready determination |
@@ -104,7 +104,7 @@ The `zlink-wire` repository owns the canonical wire and its generated output, an
 | ClientServer application records | protobuf `ChannelHeader` channel envelope | The one-directional service boundary where a Client starts a send/request and a Server runs the handler and reply, the [ClientServer Channel](../00-foundation/02-glossary.en.md#clientserver-channel) ([details](03-client-server-channel.en.md)), owns this envelope's application-record contract, its value validation, and its semantics. |
 | Internal mesh commands and relocation direct-transfer stream | `service-wire-v1.proto` protobuf messages | The standard-generated messages own command records; `relocation-envelope-v2` is the record sequence of [07 §11](07-service-wire-schema.en.md#11-relocation-logical-stream). |
 | Durable envelope body | An envelope (magic, format version 2, CRC-32C) with a protobuf body | Bytes that remain in storage. [07 §10](07-service-wire-schema.en.md#10-durable-envelope) owns it. |
-| Application payload bytes | Opaque, application-owned bytes | The Framework validates only the payload frame boundary and does not assign business meaning to the bytes. |
+| Application payload bytes | Opaque, application-owned bytes | The Framework validates only the payload boundary and does not assign business meaning to the bytes. |
 
 ### `.proto` Writing Rules
 
@@ -133,36 +133,51 @@ This format is a storage format of the Location Store, not a service wire format
 
 ## 2. Record Framing and Decode
 
-### Frame Layout
+### Record Layout
 
-A ROUTER routing identity is the transport envelope the raw binding
-consumes; the service codec does not copy it into the application frame. A
-service record is a multipart message in the following order — this order is
-contract description that other implementations depend on verbatim for
-interoperability, and the procedure that produces those bytes is implementation
-description owned by the standard protobuf generator and the generated validator.
+A ROUTER routing identity is the transport envelope the raw binding consumes; the service codec does
+not copy it into the application bytes. **One Framework record is one Core message part.** Service
+records and ClientServer application records ([ClientServer Channel §5.3](03-client-server-channel.en.md#53-application-record-contract))
+use the same layout — this layout is contract description that other implementations depend on verbatim
+for interoperability, and the procedure that produces the head bytes is implementation description owned
+by the standard protobuf generator and the generated validator.
 
 ```text
-frame 0                          frame 1
-+---------------------------+    +----------------------------+
-| ServiceRecord (protobuf)  |    | application payload        |
-| command + metadata        |    | raw bytes from serializer  |
-+---------------------------+    +----------------------------+
-      always present               set by command
++--------+-------------------+------------------------+--------------------------------+
+| kind   | head length       | head                   | application payload            |
+| 1 byte | 4 byte big-endian | protobuf, head length  | remaining bytes, serializer raw|
++--------+-------------------+------------------------+--------------------------------+
 ```
 
-Frame 0 is a single `ServiceRecord` message. The head (the command ID and the command body) and the
-metadata are together in one frame. Metadata is the `MetadataFrame` field of the command message, and
-metadata is present when the field is present. No magic, major, or flags byte precedes the record. The
-wire version is checked in exactly one place, `wire_major` in `hello`
-([4. Admission and Connection Fence](#4-admission-and-connection-fence)).
+| kind | head | Used for |
+|---|---|---|
+| `0x01` | `ServiceRecord` | service-wire records (all of RouteMesh, ClientServer infrastructure commands) |
+| `0x02` | `ChannelHeader` (`channel-header-v1.proto`, [§1](#1-schema-and-generation-boundary)) | ClientServer application records |
 
-The application payload is a separate frame that `ServiceRecord` does not carry, so that a large typed
-payload is not copied into the record. The payload frame's content is the raw bytes the serializer
-produced, and the packet name and content type are carried by the `payload_descriptor` field (`PayloadDescriptor`) of the command
-message in frame 0. The field is present exactly when a payload frame is present (validator rule `payload-descriptor-frame`).
-Whether a command allows a payload frame (`forbidden`, `optional`, `required`) is fixed by the `.proto`,
-and the validator checks it against the frame count.
+- **A record is one part.** A Core message with two or more parts, a message shorter than 5 bytes, a kind
+  not in the table above, or a head length that runs past the end of the message is a parse failure and a
+  protocol error. A node that sends the layout from before this change (head and payload as separate
+  frames) is rejected by this rule from its first record, `hello`.
+- **The bytes after the head are the application payload.** The payload is not placed inside the head, so
+  that a large typed payload is not copied into the head. For a service record the packet name and content
+  type are carried by the command message's `payload_descriptor` field (`PayloadDescriptor`) in the head.
+  When that field is present the bytes after the head are the payload and may be 0 bytes; when it is
+  absent the bytes after the head must be 0 bytes (validator rule `payload-descriptor-frame`). Whether a
+  command allows a payload (`forbidden`, `optional`, `required`) is fixed by the `.proto`, and the
+  validator checks it against the presence of the descriptor. The payload of a ClientServer application
+  record is all bytes after the head and is always present (it may be 0 bytes).
+- **Why one part:** it does the per-record Core admission, pipe write and codec work once. In a same-run
+  comparison on ws1 on 2026-12-18, C++ ClientServer reached request 74.5% / send 74.0% of binding with
+  head and payload as two parts and 91.9% / 80.5% as one part (#56, user decision 2026-12-18).
+- **The head length is a fixed 4 bytes.** A sender that writes the payload first and fills the head and
+  length in front of it needs the length field size fixed in advance. It is 4 bytes rather than 3 so
+  records whose head has no fixed byte limit, such as relocation records, still fit.
+
+The head is a single `ServiceRecord` message. The command (command ID and command body) and the metadata
+are together in the head. Metadata is the `MetadataFrame` field of the command message, and metadata is
+present when the field is present. No magic, major, or flags byte follows the kind. The wire version is
+checked in exactly one place, `wire_major` in `hello`
+([4. Admission and Connection Fence](#4-admission-and-connection-fence)).
 
 The fields and numbers of the command body that follows are fixed by the `.proto` messages
 ([07 §3](07-service-wire-schema.en.md#3-message-layout)). What the flag byte used to carry is now carried by the following.
@@ -173,7 +188,7 @@ The fields and numbers of the command body that follows are fixed by the `.proto
   the binding generation, and the session sequence.
 - Whether an extension is present: the existence of the extension field of the command body.
 
-A record for a command the `.proto` does not define, a payload frame layout it does not allow, or a record
+A record for a command the `.proto` does not define, a payload layout it does not allow, or a record
 that breaks a validator rule is rejected as a protocol error before application dispatch. A record that
 fails to parse is the same.
 
@@ -187,7 +202,7 @@ correlation is never used.
 
 ### Decode Validation and Size Limits
 
-- The transport enforces the maximum size of each frame before allocation, which bounds allocation during parse. The first frame (`ServiceRecord`) and the payload frame have separate bounds. After parse, the generated validator checks required fields, ranges and bounds, closed enums, UTF-8 byte length and NUL, list order and uniqueness, and item counts ([07 §7](07-service-wire-schema.en.md#7-closed-enums-and-value-validation)).
+- The transport enforces the maximum record size before allocation, which bounds allocation during parse. The head size is known from the head length field before parse, so the head and the payload have separate bounds. After parse, the generated validator checks required fields, ranges and bounds, closed enums, UTF-8 byte length and NUL, list order and uniqueness, and item counts ([07 §7](07-service-wire-schema.en.md#7-closed-enums-and-value-validation)).
 - Application metadata size is measured one way, whichever command carries it: as in [ClientServer Channel §5.3](03-client-server-channel.en.md#53-application-record-contract), encode each entry as `ChannelHeader` field 13 (including the field tag and length prefix) and sum over all entries; the sum cannot exceed 1,024 bytes. Commands that carry a `MetadataFrame` field (16, 17, 23, 24, 25, 39) apply the same calculation to the parsed entries. Metadata accepted on one command therefore stays within the limit when it moves to another command, for example through Message Follow (39 → 21, 22).
 - Whether the metadata is valid is decided only by the calculation above.
 - The application payload's absolute `.proto` limit is `applicationPayloadAbsoluteBytes`, 4,294,966,774 bytes.
@@ -209,8 +224,8 @@ The ClientServer complete-message limit is fixed at startup admission.
 
 A typed payload preserves the packet name, contract information (the content type), and the
 serializer payload. The packet name and content type are carried by fields of the command message in
-frame 0, and the serializer payload is the raw bytes of the payload frame. The receiving side keeps the
-payload frame without parsing it and interprets it only where the payload is consumed. Application code is
+the head, and the serializer payload is the raw bytes after the head. The receiving side keeps the
+payload without parsing it and interprets it only where the payload is consumed. Application code is
 never exposed to raw frame assembly, codec tables, or maintenance fields.
 
 ### Framework Multipart Application Profile
@@ -220,7 +235,7 @@ single application payload use a common profile for the application
 payload. This payload's packet name is fixed as `ZLinkFrameworkMultipart`
 and its content type as `application/x-zlink-multipart`. The actual
 application message's bytes are preserved verbatim by part order inside the
-payload frame. Parts are opaque bytes; this profile does not carry a
+payload. Parts are opaque bytes; this profile does not carry a
 per-part packet name or content type on the wire.
 
 Operations where the command itself defines a separate
@@ -277,7 +292,7 @@ The service wire uses the following IDs. `7..15`, `26`, `32`, `35`, `37`, `41`, 
 reserved and never reused for another meaning. A previous command name in parentheses
 is diagnostic compatibility text, not a command that is decoded or sent.
 
-| ID | Command | Layer | Application payload frame | Metadata | Transfer | Role |
+| ID | Command | Layer | Application payload | Metadata | Transfer | Role |
 |---:|---|---|---|---|---|---|
 | 1 | `hello` | infrastructure | none | — | `send` | Proposes this connection be accepted by offering its own descriptor |
 | 2 | `admit` | infrastructure | none | — | `send` | Approves the selected connection |
@@ -300,7 +315,7 @@ is diagnostic compatibility text, not a command that is decoded or sent.
 | 28 | `actorJoin` | infrastructure | optional | — | `request` | [Actor membership](../00-foundation/02-glossary.en.md#actor-membership) proposal — which Spot the Actor belongs to |
 | 29 | `actorLeft` | infrastructure | none | — | `send` | Actor leave commit |
 | 30 | `relocationReady` | infrastructure | none | — | `reply` | Temporary queue, Restore, and relay-reception-ready reply |
-| 31 | `relocationData` | infrastructure | optional | — | `send` | Post-capture ingress-hold relay record transfer. When the record has an application payload, it travels as the payload frame |
+| 31 | `relocationData` | infrastructure | optional | — | `send` | Post-capture ingress-hold relay record transfer. When the record has an application payload, it travels as the payload |
 | 32 | reserved (`relocationAck`) | — | — | — | — | Removed per-message ACK/numeric-high-water command |
 | 33 | `replyRelay` | infrastructure | optional | — | `send` | Terminal completion relay |
 | 34 | `relocationCutover` | infrastructure | none | — | `send` | One-way control reporting all pre-boundary relay sent |
@@ -326,7 +341,7 @@ is diagnostic compatibility text, not a command that is decoded or sent.
 | 54 | `boundSessionClose` | infrastructure | none | — | `request` | Requests the Session owner to close the current binding's physical connection |
 | 55 | `instanceSpotFollow` | application | required | allowed | `send` | A Ready Instance Spot one-way forwarded by Message Follow (no operation ID or reply route field). [Location runtime §7.3](../05-location-relocation/01-location-runtime.en.md#73-delivering-a-message-arriving-at-a-previous-owner-to-the-new-owner) |
 
-The table's Layer, Application payload frame, and Metadata columns reproduce
+The table's Layer, Application payload, and Metadata columns reproduce
 the message comments and the presence of the `metadata` field in the `.proto`. The Transfer column likewise reproduces the `.proto` message comment `transfer`, and the generated `COMMANDS` field of the same name carries it. `request` is sent as a Core request and its terminal returns as command 20 `reply` (exception: `relocationPrepare` receives `relocationReady` or `relocationFailed` as the Core reply, §10). `reply` is sent only as the Core reply of a received request. `send` is a Core send with no Core reply; a control answered by another command (for example `sessionRelocationSeal`→`sessionRelocationSealed`, `replyRelay`→`replyRelayAck`, `livenessProbe`→`livenessAck`) is `send` on both sides. `operationKind` means `instanceSpot` is `request` when its `operation_kind` is `REQUEST` and `send` otherwise. A receiver rejects a record whose Core category (request or send) differs from this value as a protocol error, and reads the classification from the generated `COMMANDS` rather than keeping its own list of command names. `actorSend` and `actorRequest` also carry an optional `bound_session_tail`. **Only application-layer commands enter an
 application handler.** Infrastructure commands are exchanged by runtime
 components and never enter the application queue. An unknown command, an
@@ -340,7 +355,7 @@ Each command's body fields follow the `.proto` messages, and its direction follo
 #### Body Layout
 
 `messageFollow` is an infrastructure record that does not wait for a
-response. It allows neither metadata nor an application payload frame — it carries a single
+response. It allows neither metadata nor an application payload — it carries a single
 `MessageFollow` message. Its fields are the source route, the target route, the hop count, the queue
 count/bytes at relay time, the original operation ID, and the original
 reply route ID. The two queue values are saturating `uint32` diagnostic
@@ -368,7 +383,7 @@ The acceptance condition for this notification is owned by
 
 `boundSessionReplaced` is a one-way infrastructure record sent to the previous session owner after
 the new Actor binding becomes current. It carries an Actor-authority source fence and the previous
-session owner's lifecycle and binding identity, and uses no metadata, application payload frame, or
+session owner's lifecycle and binding identity, and uses no metadata, application payload, or
 acknowledgment. The receiver verifies that the sending node matches the Actor-authority target and
 uses the previous session-owner identity as the local target fence. Delivery and the previous owner's
 callback or connection close neither delay nor roll back the new bind terminal. The previous owner
@@ -404,7 +419,7 @@ owns physical pipe selection and replacement.
 
 - A ClientServer connection fixes a single application-attached channel name, the [ChannelName](../00-foundation/02-glossary.en.md#channelname), and a client-to-server direction.
 - The only service-wire records on a ClientServer connection are the infrastructure commands: the client starts `hello` as a Core request and sends/answers the liveness pair; the server answers `admit`/`reject` only on that hello request's reply leg and pushes `update` and liveness.
-- Application records on a ClientServer connection do not use service-wire commands. They ride the channel envelope — the two-frame record `[protobuf ChannelHeader, payload]` all four runtimes share for channel messaging. A request rides the Core request envelope and its response/error rides the matching reply leg; a one-way command is a plain send. `channelSend`(18)/`channelRequest`(19) and the command 20 reply travel only on RouteMesh connections. The first part of the application payload carried by RouteMesh `channelSend`(18)/`channelRequest`(19) and `spotSend`(21)/`spotRequest`(22) is the same `ChannelHeader`.
+- Application records on a ClientServer connection do not use service-wire commands. They ride the channel envelope — the one-part record of kind `0x02`, head `ChannelHeader`, then the payload ([§2](#record-layout)) — all four runtimes share for channel messaging. A request rides the Core request envelope and its response/error rides the matching reply leg; a one-way command is a plain send. `channelSend`(18)/`channelRequest`(19) and the command 20 reply travel only on RouteMesh connections. The first part of the application payload carried by RouteMesh `channelSend`(18)/`channelRequest`(19) and `spotSend`(21)/`spotRequest`(22) is the same `ChannelHeader`.
 - [ClientServer Channel §5.3](03-client-server-channel.en.md#53-application-record-contract) defines the internal wire representation of ClientServer application metadata.
 - RouteMesh `channelSend` (18), `channelRequest` (19), `spotSend` (21), and `spotRequest` (22) carry application metadata only in the metadata field (field 13) of the `ChannelHeader` that is the first part of the application payload; value validation, ordering, and the 1,024-byte calculation follow [ClientServer Channel §5.3](03-client-server-channel.en.md#53-application-record-contract). The `metadata` field does not exist in these four command messages, and there is no separate metadata or choice between header and metadata. The `.proto` expresses this prohibition. This rule does not change the metadata representation of other application commands.
 - Reusing a [RouteMesh](../00-foundation/02-glossary.en.md#routemesh) record — where multiple nodes find each other by name — for a ClientServer connection, or the reverse, is a protocol error.
@@ -585,7 +600,7 @@ The recovery pointer is removed in the following order:
 - A User Spot remote close uses command 48.
 - Besides the source node lifecycle and operation identity, it sends the Spot ID and object generation (`spot_id`, `spot_object_generation`) that exactly identify the target to close, the target node lifecycle, the AuthorityOwnerGeneration, and the StoreVersion.
 - Before deciding whether to accept, the target checks the current authority and [Actor membership](../00-foundation/02-glossary.en.md#actor-membership) and the relocation state.
-- Both commands are RouteMesh infrastructure commands and allow neither metadata nor a payload frame.
+- Both commands are RouteMesh infrastructure commands and allow neither metadata nor a payload.
 
 #### Reply Envelope
 
@@ -720,7 +735,7 @@ receiver MUST NOT require a bound Session to admit a canonical `actorJoin`(28).
   on the same ordered connection. It never carries saved queue work or timers, which
   travel only in command 52 chunks. It contains no saved queue prefix or timers and
   creates no per-record ACK or numeric high-water. The application payload of
-  such a record travels like any other command, as the raw bytes of the payload frame, and its packet name and content type are carried by
+  such a record travels like any other command, as the raw bytes after the head, and its packet name and content type are carried by
   the frozen record's `payload_descriptor` (`payload-descriptor-frame`, [07 §8](07-service-wire-schema.en.md#8-the-generated-validator)).
 - Source inserts command 34, `relocationCutover`, as `[send]` after the current
   ingress-hold relay prefix. Its body adds `boundary_record_count` and
@@ -752,7 +767,8 @@ receiver MUST NOT require a bound Session to admit a canonical `actorJoin`(28).
   order they were sent. It includes no command header, other field, or wire framing.
   `boundary_record_count` is the number of those records.
 - `Hello.wire_major` is `2` and the required capability is `framework-service-v15` — bumped
-  from v14 when the service wire moved from its own byte layout to protobuf messages (v14 was bumped
+  from v14 when the service wire moved from its own byte layout to protobuf messages and records were
+  merged into one Core message part (kind, head length, head, payload, [§2](#record-layout)) (v14 was bumped
   from v13 when the channel envelope header moved from JSON to the protobuf `ChannelHeader`, and v13
   was bumped from v12 for commands 52/53 and the Prepare/Cutover manifest fields). All
   four runtimes are bumped together.
