@@ -570,20 +570,13 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
     mock['./perf_multi_measurement'] = loadRunner(
       '../../../dist-tools/perf/multi/perf_multi_measurement', mock, 'module.exports', logger
     );
-    const oldPartCount = process.env.PERF_PART_COUNT;
-    process.env.PERF_PART_COUNT = '1';
-    try {
-      await loadRunner(
-        '../../../dist-tools/perf/multi/perf_multi_socket_reqrep', mock,
-        `runSocketReqRepClient({
-          options: ${JSON.stringify(options)}, pattern: 'DEALER_ROUTER_REQREP', routerClient: false
-        })`,
-        logger
-      );
-    } finally {
-      if (oldPartCount === undefined) delete process.env.PERF_PART_COUNT;
-      else process.env.PERF_PART_COUNT = oldPartCount;
-    }
+    await loadRunner(
+      '../../../dist-tools/perf/multi/perf_multi_socket_reqrep', mock,
+      `runSocketReqRepClient({
+        options: ${JSON.stringify(options)}, pattern: 'DEALER_ROUTER_REQREP', routerClient: false
+      })`,
+      logger
+    );
 
     assert.deepEqual(activeSendsPerPoll, [[0, 1]]);
     if (delayReceive) {
