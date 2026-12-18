@@ -38,12 +38,12 @@ export interface SocketNativeBinding {
     target: Buffer | null,
     parts: unknown,
     timeoutMs: number,
-    allocator: typeof Buffer.allocUnsafe,
+    allocator: typeof allocateReceiveBuffers,
     createCompletion: typeof createNativeCompletion
   ) => NativeSyncRequestResult;
   socketCompletionDrain: (
     socket: NativeHandle,
-    allocator: typeof Buffer.allocUnsafe,
+    allocator: typeof allocateReceiveBuffers,
     // Return the current socket handle for the next pull, or null if capture closed it.
     captureAndGetNextHandle: (...args: Parameters<typeof createNativeCompletion>) => NativeHandle | null
   ) => number;

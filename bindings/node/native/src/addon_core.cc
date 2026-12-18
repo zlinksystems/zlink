@@ -2246,16 +2246,10 @@ static bool project_completion (
     args[7] = receiver;
     if (completion->kind == ZLINK_COMPLETION_REQUEST
         && completion->request_result == ZLINK_REQUEST_OK) {
-        napi_create_array_with_length (
-          env, completion->reply_part_count, &args[7]);
-        for (size_t index = 0; index < completion->reply_part_count; ++index) {
-            napi_value part = create_received_message_buffer (
-              env, &completion->reply_parts[index], allocator);
-            if (!part)
-                return false;
-            napi_set_element (
-              env, args[7], static_cast<uint32_t> (index), part);
-        }
+        args[7] = create_received_message_buffers (
+          env, completion->reply_parts, completion->reply_part_count, allocator);
+        if (!args[7])
+            return false;
     }
     return true;
 }
