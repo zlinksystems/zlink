@@ -264,6 +264,23 @@ public sealed class test_optimization_guard
     }
 
     [Fact]
+    public void multi_request_perf_uses_one_atomic_lifetime_update_per_request()
+    {
+        const string file = "PerfMultiSocketReqRep.cs";
+        string source = ReadSourceForOrderedChecks(Path.Combine(BindingRoot(), "perf",
+            "multi", "Zlink.BindingBench.Multi", "src", file));
+
+        Assert.Single(Regex.Matches(source,
+            @"\bInterlocked\.(?:Increment|Decrement)\(ref (?:pendingRequests|submittedRequests|retiredRequests)\)"));
+        AssertSourceOrder(source, file,
+            "Zlink.MultipartClose(parts);",
+            "Interlocked.Increment(ref retiredRequests);",
+            "submittedRequests++;",
+            "_ = ObserveRequestAsync(slot, submission);",
+            "while (Volatile.Read(ref retiredRequests) != submittedRequests)");
+    }
+
+    [Fact]
     public void async_request_retains_payload_only_after_backpressure()
     {
         string path = Path.Combine(BindingRoot(), "src", "Zlink", "Runtime",

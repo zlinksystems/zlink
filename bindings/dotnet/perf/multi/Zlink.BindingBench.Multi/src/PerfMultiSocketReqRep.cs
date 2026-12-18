@@ -269,7 +269,8 @@ internal static class PerfMultiSocketReqRep
         object gate = new();
         Exception? completionError = null;
         int hasCompletionError = 0;
-        long pendingRequests = 0;
+        long submittedRequests = 0;
+        long retiredRequests = 0;
         long completed = 0;
         long accepted = 0;
         long pacedReceived = 0;
@@ -438,7 +439,7 @@ internal static class PerfMultiSocketReqRep
             {
                 if (parts != null)
                     Zlink.MultipartClose(parts);
-                Interlocked.Decrement(ref pendingRequests);
+                Interlocked.Increment(ref retiredRequests);
             }
         }
 
@@ -449,7 +450,7 @@ internal static class PerfMultiSocketReqRep
                 RecordAdmission(slot);
             else if (submission.Result == SubmitResult.Backpressured)
                 slot.BeginAdmission();
-            Interlocked.Increment(ref pendingRequests);
+            submittedRequests++;
             _ = ObserveRequestAsync(slot, submission);
             return submission.Result == SubmitResult.Ok;
         }
@@ -507,7 +508,9 @@ internal static class PerfMultiSocketReqRep
 
         void DrainRequests()
         {
-            while (Volatile.Read(ref pendingRequests) > 0)
+            // The submitting thread owns the target count. Each observer
+            // publishes retirement after releasing its reply and recording metrics.
+            while (Volatile.Read(ref retiredRequests) != submittedRequests)
             {
                 int waitMs = RemainingPollTimeoutMs(drainDeadline);
                 if (waitMs == 0)
