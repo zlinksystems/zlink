@@ -2859,6 +2859,116 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task StaleManagedIngress_CanAdmitRejectsEarlyAdmissionWithoutTargetStage()
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, _) = await CreateStartedRuntimeAsync(node);
+        try
+        {
+            var actorRef = new ZLinkBackendActorRef(node.RoutingId, "actor-stale-no-stage", 41);
+            var actor = RegisterProbeActor(runtime, actorRef);
+            var ingress = new ActorMessageFollowIngress(
+                RoutingId.From("caller-node"),
+                43,
+                string.Empty,
+                new ActorRef(actor.ActorId, actorRef.Generation, "entry", node.RoutingId),
+                new MeshOperationId(47, 53),
+                0,
+                1,
+                2,
+                1,
+                0,
+                0,
+                default,
+                Array.Empty<Message>(),
+                null
+            )
+            {
+                EarlyAdmission = new EarlyActorIngressAdmission(
+                    static () => false,
+                    static () => { },
+                    null,
+                    CancellationToken.None
+                ),
+            };
+
+            Assert.False(ZLinkActorHandoffIngress.CanAdmitStaleManagedIngress(runtime, ingress));
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task TryCaptureTargetIngress_NotSealedLeavesTargetAdmissionUnset()
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, _) = await CreateStartedRuntimeAsync(node);
+        try
+        {
+            var actorRef = new ZLinkBackendActorRef(node.RoutingId, "actor-target-not-sealed", 59);
+            var actor = RegisterProbeActor(runtime, actorRef);
+            var state = runtime.GetOrCreateActorState(actor.ActorId);
+            var source = new ZLinkServiceWireCodec.RequestSourceFence(
+                "caller-owner",
+                61,
+                RoutingId.From("caller-node"),
+                67
+            );
+            var messages = new[]
+            {
+                Message.From(
+                    ZLinkStreamProtocolDefaults.EncodeHeader(CreateHeader("target-send")).Span
+                ),
+                Message.From(Encoding.UTF8.GetBytes("body")),
+            };
+            var parts = CreateStaleManagedParts(
+                actorRef,
+                source,
+                new MeshOperationId(71, 73),
+                messages,
+                flags: 0
+            );
+            var index = 1;
+            Assert.True(
+                ZLinkSpotActorFrameReader.TryRead(
+                    ZLinkApplicationJobOrigin.Remote,
+                    parts,
+                    ref index,
+                    parts[0],
+                    captureFlow: false,
+                    out var frame
+                )
+            );
+            try
+            {
+                Assert.Equal(
+                    ZLinkActorHandoffCaptureResult.NotSealed,
+                    state.Handoff.TryCaptureTargetIngress(
+                        "unsealed-handoff",
+                        frame,
+                        runtime,
+                        out var authorization
+                    )
+                );
+                Assert.Null(authorization);
+                Assert.Null(frame.TargetAdmission);
+            }
+            finally
+            {
+                frame.Dispose();
+                for (; index < parts.Count; index++)
+                    parts[index].Message.Dispose();
+            }
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task ActorMessageFollowerToRelay_PreservesExactDirectRouteAndPayload()
     {
         var localNode = new CapturingSpotNode();
