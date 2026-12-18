@@ -12,6 +12,13 @@ namespace
 {
 std::string_view next_topic;
 size_t next_part_count;
+size_t *released_parts;
+unsigned char external_payload;
+
+void release_part (void *, void *hint_)
+{
+    ++*static_cast<size_t *> (hint_);
+}
 }
 
 extern "C" zlink_recv_result_t __wrap_zlink_subscribe (
@@ -27,10 +34,15 @@ extern "C" zlink_recv_result_t __wrap_zlink_subscribe (
         return ZLINK_RECV_BUFFER_TOO_SMALL;
     std::memcpy (topic_, next_topic.data (), next_topic.size ());
     for (size_t i = 0; i < next_part_count; ++i) {
-        if (zlink_msg_init_size (&parts_[i], 1) != ZLINK_CONFIG_OK)
+        const auto rc = released_parts
+                          ? zlink_msg_init_data (&parts_[i], &external_payload, 1,
+                                                 release_part, released_parts)
+                          : zlink_msg_init_size (&parts_[i], 1);
+        if (rc != ZLINK_CONFIG_OK)
             std::abort ();
-        *static_cast<unsigned char *> (zlink_msg_data (&parts_[i])) =
-          static_cast<unsigned char> (i + 1);
+        if (!released_parts)
+            *static_cast<unsigned char *> (zlink_msg_data (&parts_[i])) =
+              static_cast<unsigned char> (i + 1);
     }
     return ZLINK_RECV_OK;
 }
@@ -80,14 +92,41 @@ bool check_allocations (zlink::sub_socket_t &socket_,
                  topic_.size (), part_count_, receive_count, measured, expected);
     return valid && measured == expected;
 }
+
+bool check_allocation_failure (zlink::sub_socket_t &socket_,
+                               std::string_view topic_,
+                               size_t part_count_)
+{
+    zlink::topic_message_t out;
+    size_t released = 0;
+    released_parts = &released;
+    next_topic = topic_;
+    next_part_count = part_count_;
+    on_allocation = [] (size_t) { throw std::bad_alloc (); };
+    bool threw = false;
+    try {
+        (void) socket_.subscribe (out, zlink::recv_flags_t::dontwait);
+    }
+    catch (const std::bad_alloc &) {
+        threw = true;
+    }
+    on_allocation = nullptr;
+    released_parts = nullptr;
+    const bool closed = released == part_count_ && out.parts ().empty ();
+    out.close ();
+    std::printf ("allocation_failure topic=%zu parts=%zu threw=%d released=%zu\n",
+                 topic_.size (), part_count_, threw, released);
+    return threw && closed && receive_matches (socket_, out);
+}
 }
 
 int main ()
 {
     zlink::context_t context;
     zlink::sub_socket_t socket (context);
-    bool passed = check_allocations (socket, "short", 2, 1);
-    passed = check_allocations (socket, "topic beyond string inline storage", 1, 2) && passed;
+    bool passed = check_allocations (socket, "short", 2, 0);
+    passed = check_allocations (socket, "topic beyond string inline storage", 1, 1) && passed;
+    passed = check_allocation_failure (socket, "short", 2) && passed;
 
     const std::string long_topic (4096, 't');
     next_topic = long_topic;

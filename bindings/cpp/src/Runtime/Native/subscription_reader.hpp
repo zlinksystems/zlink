@@ -3,7 +3,7 @@
 #define ZLINK_CPP_RUNTIME_NATIVE_SUBSCRIPTION_READER_HPP_INCLUDED
 
 #include <Runtime/Core/routing_id_access.hpp>
-#include <Runtime/Native/native_message_parts.hpp>
+#include <Runtime/Native/native_receive.hpp>
 
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/Contracts/Messaging/message.hpp>
@@ -23,24 +23,14 @@ namespace detail
 
 struct topic_message_access_t
 {
-    static void replace_single (topic_message_t &message_out_,
-                                 std::optional<routing_id_t> source_,
-                                 std::string topic_,
-                                 message_t part_)
+    static void replace (topic_message_t &message_out_,
+                         std::optional<routing_id_t> source_,
+                         std::string topic_,
+                         std::span<zlink_msg_t> parts_)
     {
+        recv_envelope_t::adopt_parts (message_out_._parts, parts_.data (), parts_.size ());
         message_out_._routing_id = std::move (source_);
         message_out_._topic = std::move (topic_);
-        message_out_._parts.replace (std::move (part_));
-    }
-
-    static void replace_parts (topic_message_t &message_out_,
-                               std::optional<routing_id_t> source_,
-                               std::string topic_,
-                               std::vector<message_t> &parts_)
-    {
-        message_out_._routing_id = std::move (source_);
-        message_out_._topic = std::move (topic_);
-        message_out_._parts.replace (parts_);
     }
 };
 
@@ -103,17 +93,17 @@ template <typename ReceiveMessage>
         return -1;
     }
 
-    const std::optional<routing_id_t> source = optional_native_routing_id (source_rid);
-    std::string topic (topic_buffer.data (), topic_length);
-    std::vector<message_t> parts = take_parts_from_native (native_parts.data (), part_count);
-    if (parts.size () == 1u) {
-        message_t part = std::move (parts[0]);
-        topic_message_access_t::replace_single (
-          message_out_, source, std::move (topic), std::move (part));
-    } else {
-        topic_message_access_t::replace_parts (
-          message_out_, source, std::move (topic), parts);
+    try {
+        topic_message_access_t::replace (
+          message_out_, optional_native_routing_id (source_rid),
+          std::string (topic_buffer.data (), topic_length), native_parts.first (part_count));
     }
+    catch (...) {
+        close_message_array (native_parts.data (), part_count);
+        message_out_.close ();
+        throw;
+    }
+    close_message_array (native_parts.data (), part_count);
     return 0;
 }
 
