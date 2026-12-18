@@ -121,12 +121,11 @@ void run_native_turn (std::function<void ()> &work) noexcept
         work ();
 }
 
-void run_native_batch (offload_executor_t::turns_t &items, std::atomic<std::size_t> &next) noexcept
+void run_native_batch (offload_executor_t::turns_t &items,
+                       std::atomic<std::size_t> &next,
+                       std::size_t index) noexcept
 {
-    for (;;) {
-        const auto index = next.fetch_add (1, std::memory_order_relaxed);
-        if (index >= items.size ())
-            return;
+    for (; index < items.size (); index = next.fetch_add (1, std::memory_order_relaxed)) {
         auto work = std::move (items[index]);
         run_native_turn (work);
     }
@@ -179,7 +178,7 @@ void offload_executor_t::drop_exhausted_batches_locked () noexcept
     // A running callback does not reserve an unclaimed item.
     while (!_queue.empty ()) {
         auto *batch = std::get_if<std::shared_ptr<native_batch_t>> (&_queue.front ().work);
-        if (!batch || (*batch)->unclaimed () != 0)
+        if (!batch || (*batch)->assigned != 0 || (*batch)->unclaimed () != 0)
             return;
         _queue.pop_front ();
     }
@@ -469,17 +468,37 @@ void offload_executor_t::remove_idle_locked (worker_t &worker) noexcept
     worker.previous_idle = worker.next_idle = nullptr;
 }
 
+std::deque<offload_executor_t::work_item_t>::iterator
+offload_executor_t::next_assignable_locked () noexcept
+{
+    return std::find_if (_queue.begin (), _queue.end (), [] (const auto &item) {
+        const auto *batch = std::get_if<std::shared_ptr<native_batch_t>> (&item.work);
+        return !batch || (*batch)->assigned < (*batch)->unclaimed ();
+    });
+}
+
+void offload_executor_t::begin_batch_locked (worker_t &worker) noexcept
+{
+    if (auto *batch = std::get_if<std::shared_ptr<native_batch_t>> (&worker.assignment->work)) {
+        // Release the reservation before claiming. The pool mutex keeps the
+        // wake decision from seeing the two operations out of order.
+        --(*batch)->assigned;
+        worker.first_batch_index = (*batch)->next.fetch_add (1, std::memory_order_relaxed);
+        drop_exhausted_batches_locked ();
+    }
+}
+
 std::shared_ptr<offload_executor_t::worker_t>
 offload_executor_t::assign_worker_locked (worker_t *current)
 {
     drop_exhausted_batches_locked ();
-    if (_queue.empty ())
+    const auto work = next_assignable_locked ();
+    if (work == _queue.end ())
         return nullptr;
     // An assigned current worker is the receiver returning from publication;
     // an unassigned current worker has just registered its idle membership.
     auto *receiver = current && current->assignment ? current : nullptr;
-    if (receiver
-        && (_stopping || std::holds_alternative<std::shared_ptr<role_t>> (_queue.front ().work)))
+    if (receiver && (_stopping || std::holds_alternative<std::shared_ptr<role_t>> (work->work)))
         return nullptr;
     auto *available = current && !receiver ? current : _idle_head;
     if (!available)
@@ -492,16 +511,19 @@ offload_executor_t::assign_worker_locked (worker_t *current)
         receiver->assignment.reset ();
         queue_worker = receiver;
     }
-    if (auto *batch = std::get_if<std::shared_ptr<native_batch_t>> (&_queue.front ().work)) {
-        // Claimers share the batch; it stays queued while items remain unclaimed.
-        auto shared = *batch;
-        queue_worker->assignment.emplace (work_item_t{std::move (shared), std::nullopt});
-        drop_exhausted_batches_locked ();
+    if (auto *batch = std::get_if<std::shared_ptr<native_batch_t>> (&work->work)) {
+        ++(*batch)->assigned;
+        queue_worker->assignment.emplace (work_item_t{*batch, std::nullopt});
     } else {
-        queue_worker->assignment.emplace (std::move (_queue.front ()));
-        _queue.pop_front ();
+        queue_worker->assignment.emplace (std::move (*work));
+        if (work == _queue.begin ())
+            _queue.pop_front ();
+        else
+            _queue.erase (work);
     }
-    // Moving a role preserves its credit. Only the queue head acquires a credit.
+    if (receiver)
+        begin_batch_locked (*receiver);
+    // Moving a role preserves its credit. Only newly assigned work acquires a credit.
     ++_active;
     if (std::holds_alternative<std::shared_ptr<role_t>> (queue_worker->assignment->work))
         ++_role_active;
@@ -574,7 +596,9 @@ void offload_executor_t::worker_loop (worker_t &worker)
         if (!worker.assignment) {
             std::unique_lock lock (_mutex);
             add_idle_locked (worker);
-            const auto ready = [&] { return worker.assignment || !_queue.empty () || _stopping; };
+            const auto ready = [&] {
+                return worker.assignment || _stopping || next_assignable_locked () != _queue.end ();
+            };
             const bool woke = _idle_timeout.count () == 0
                                 ? (worker.ready.wait (lock, ready), true)
                                 : worker.ready.wait_for (lock, _idle_timeout, ready);
@@ -593,6 +617,7 @@ void offload_executor_t::worker_loop (worker_t &worker)
                 }
                 continue;
             }
+            begin_batch_locked (worker);
         }
         auto &item = *worker.assignment;
         if (auto *role = std::get_if<std::shared_ptr<role_t>> (&item.work)) {
@@ -622,7 +647,7 @@ void offload_executor_t::worker_loop (worker_t &worker)
             // worker, including while running management turns before wait.
             const auto previous_executor = std::exchange (_current_worker_executor, this);
             if (auto *batch = std::get_if<std::shared_ptr<native_batch_t>> (&item.work)) {
-                run_native_batch ((*batch)->items, (*batch)->next);
+                run_native_batch ((*batch)->items, (*batch)->next, worker.first_batch_index);
             } else if (item.native) {
                 run_native_turn (std::get<std::function<void ()>> (item.work));
             } else {

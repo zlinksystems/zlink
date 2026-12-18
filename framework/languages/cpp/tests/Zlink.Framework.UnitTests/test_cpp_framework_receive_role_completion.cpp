@@ -10,6 +10,7 @@
 #include <cassert>
 #include <chrono>
 #include <future>
+#include <thread>
 
 #if defined(ZLINK_TEST_RECEIVE_WAIT_WRAP)
 #include <zlink.h>
@@ -95,6 +96,84 @@ extern "C" receive_wait_result_t wrapped_receive_wait (receive_wait_host_t *host
 }
 #endif
 
+namespace zlink::framework::runtime
+{
+struct offload_executor_test_access_t
+{
+    static std::size_t assign_and_wake (offload_executor_t &pool, offload_executor_t::turns_t work)
+    {
+        std::lock_guard lock (pool._mutex);
+        pool.push_batch_locked (work);
+        std::size_t woken = 0;
+        while (auto worker = pool.assign_worker_locked (nullptr)) {
+            worker->ready.notify_one ();
+            ++woken;
+        }
+        return woken;
+    }
+
+    static void verify_work_after_reserved_batch (offload_executor_t &pool)
+    {
+        std::lock_guard lock (pool._mutex);
+        offload_executor_t::turns_t work;
+        work.emplace_back ([] {});
+        pool.push_batch_locked (work);
+        auto batch_worker = pool.assign_worker_locked (nullptr);
+        assert (batch_worker);
+        pool._queue.push_back ({std::function<void ()> ([] {}), std::nullopt, true});
+        auto following_worker = pool.assign_worker_locked (nullptr);
+        assert (following_worker);
+        assert (
+          std::holds_alternative<std::function<void ()>> (following_worker->assignment->work));
+        batch_worker->ready.notify_one ();
+        following_worker->ready.notify_one ();
+    }
+
+    static bool all_idle (offload_executor_t &pool, std::size_t workers)
+    {
+        std::lock_guard lock (pool._mutex);
+        return pool.idle_workers_exceed_locked (workers - 1);
+    }
+};
+}
+
+void verify_batch_wake_limit ()
+{
+    using namespace zlink::framework::runtime;
+    using namespace std::chrono_literals;
+    for (const auto workers : {3u, 5u, 8u}) {
+        offload_executor_t pool (workers, "batch-wake-limit");
+        for (std::size_t iteration = 0; iteration < 4000; ++iteration) {
+            const auto size = iteration < 2 ? iteration + 1 : (iteration % (2 * workers)) + 1;
+            const auto deadline = std::chrono::steady_clock::now () + 5s;
+            while (!offload_executor_test_access_t::all_idle (pool, workers)) {
+                assert (std::chrono::steady_clock::now () < deadline);
+                std::this_thread::yield ();
+            }
+            std::atomic_size_t completed{0};
+            offload_executor_t::turns_t batch;
+            for (std::size_t i = 0; i < size; ++i)
+                batch.emplace_back ([&] { ++completed; });
+            if (iteration < 2) {
+                const auto woken =
+                  offload_executor_test_access_t::assign_and_wake (pool, std::move (batch));
+                assert (woken <= size && "native batch woke more workers than it had items");
+            } else {
+                assert (pool.try_submit_native_batch (batch));
+            }
+            assert (pool.wait_for_idle_until (deadline));
+            assert (completed == size);
+        }
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        while (!offload_executor_test_access_t::all_idle (pool, workers)) {
+            assert (std::chrono::steady_clock::now () < deadline);
+            std::this_thread::yield ();
+        }
+        offload_executor_test_access_t::verify_work_after_reserved_batch (pool);
+        pool.drain ();
+    }
+}
+
 void verify_blocked_batch_items_leave_remaining_completion_claimable ()
 {
     using namespace std::chrono_literals;
@@ -133,6 +212,7 @@ void verify_blocked_batch_items_leave_remaining_completion_claimable ()
 
 int main ()
 {
+    verify_batch_wake_limit ();
     verify_blocked_batch_items_leave_remaining_completion_claimable ();
     zlink::framework::completion_owner_t completion_owner;
     using namespace zlink::framework;

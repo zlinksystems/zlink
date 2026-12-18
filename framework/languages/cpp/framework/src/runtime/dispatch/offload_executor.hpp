@@ -148,6 +148,7 @@ class offload_executor_t
         }
         turns_t items;
         std::atomic<std::size_t> next{0};
+        std::size_t assigned = 0; // Protected by the pool mutex.
     };
     using work_t = std::variant<std::function<void ()>,
                                 std::function<void (std::stop_token)>,
@@ -165,6 +166,7 @@ class offload_executor_t
         std::thread thread;
         std::condition_variable ready;
         std::optional<work_item_t> assignment;
+        std::size_t first_batch_index = 0;
         worker_t *previous_idle = nullptr;
         worker_t *next_idle = nullptr;
     };
@@ -176,6 +178,8 @@ class offload_executor_t
     void remove_idle_locked (worker_t &worker) noexcept;
     std::shared_ptr<worker_t> assign_worker_locked (worker_t *current);
     void drop_exhausted_batches_locked () noexcept;
+    std::deque<work_item_t>::iterator next_assignable_locked () noexcept;
+    void begin_batch_locked (worker_t &worker) noexcept;
     void push_batch_locked (turns_t &work);
     void dispatch_pending ();
     void wake_workers ();
