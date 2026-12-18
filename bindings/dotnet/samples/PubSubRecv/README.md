@@ -1,1 +1,2 @@
-`PubSubRecv` shows canonical publish/subscribe direct receive with `PubSocket` and `SubSocket`.
+`PubSubRecv` shows direct receive with `XPubSocket` and `SubSocket`.
+The publisher waits for the subscribe event for `prices`, then publishes one message.

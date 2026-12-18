@@ -405,7 +405,7 @@ if (Zlink.has("draft")) {
 | `PairRecvSample` | PAIR 소켓 송수신 |
 | `DealerRouterRecvSample` | DEALER/ROUTER 송수신 |
 | `RequestReplyAsyncSample` | 비동기 요청/응답 |
-| `PubSubRecvSample` | PUB/SUB 발행·구독 |
+| `PubSubRecvSample` | XPUB/SUB 발행·구독 |
 | `StreamRecvSample` | STREAM 원시 TCP |
 | `StreamPacketCallbackSample` | STREAM PACKET pull(legacy class 이름) |
 | `MonitorRecvSample` | 모니터 이벤트 수신 |

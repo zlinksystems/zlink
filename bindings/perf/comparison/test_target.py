@@ -12,6 +12,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
+RUN_ID = "test"
+CELL_ID = "stream-clientserver-comparison/1024/send-echo-test-cell"
 READINESS_TIMEOUT_SECONDS = 10
 STARTUP_FAILURE_TIMEOUT_SECONDS = 3
 PROBE_TIMEOUT_SECONDS = 8
@@ -29,9 +31,9 @@ def body(case):
     payload = base64.b64encode(bytes((31 * i + 17 * (i // 251) + 29) % 256
                                     for i in range(1024))).decode()
     return json.dumps({
-        "runId": "test", "cellId": "send-1024", "resetSeq": "0", "phase": "warmup",
+        "runId": RUN_ID, "cellId": CELL_ID, "resetSeq": "0", "phase": "warmup",
         "clientId": 0, "sequence": "1",
-        "correlationId": "wrong" if case == "identity" else "send-1024/warmup/0/1",
+        "correlationId": "wrong" if case == "identity" else f"{CELL_ID}/warmup/0/1",
         "sentTicks": "1", "clockDomainId": "test-clock",
         "returnSpotId": None, "returnChannel": None,
         "payload": "A" + payload[1:] if case == "payload" else payload,
@@ -40,7 +42,7 @@ def body(case):
 
 @contextmanager
 def start_target(launcher, env):
-    with subprocess.Popen([str(launcher), "send", "1024"], stdout=subprocess.PIPE,
+    with subprocess.Popen([str(launcher), "send", "1024", RUN_ID, CELL_ID], stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, env=env) as target:
         try:
             if not select.select([target.stdout], [], [], READINESS_TIMEOUT_SECONDS)[0]:
@@ -58,6 +60,12 @@ def start_target(launcher, env):
 
 def check_target(launcher, env=None):
     env = dict(os.environ if env is None else env)
+    for workload in (["send", "1024"], ["send", "1024", "1", "1", "1", "30000", "tcp://127.0.0.1:1"]):
+        for supplied in ([], [RUN_ID]):
+            rejected = subprocess.run([str(launcher), *workload, *supplied], input=b"",
+                                      capture_output=True, env=env, timeout=STARTUP_FAILURE_TIMEOUT_SECONDS)
+            assert rejected.returncode and not rejected.stdout and b"run and cell IDs" in rejected.stderr, rejected
+    print("missing run or cell ID: both roles rejected before readiness", flush=True)
     with tempfile.TemporaryDirectory() as folder:
         library = Path(folder) / "libzlink.so.0"
         probe = Path(folder) / "target-probe"

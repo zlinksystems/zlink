@@ -245,5 +245,5 @@ inline void configure_hwm (zlink::context_t &context)
     options.core_hwm_profile (zlink::auto_hwm_profile::balanced);
 }
 
-void run_peer (const std::string &mode, int size);
+void run_peer (const std::string &mode, int size, const std::string &run, const std::string &cell);
 } // namespace perf::comparison

@@ -554,6 +554,10 @@ if(ZLINK_CPP_BUILD_TESTS)
   )
 
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_cpp_contract_test(test_cpp_contract_subscribe_allocations
+      "tests/contract/test_cpp_contract_subscribe_allocations.cpp")
+    target_link_options(test_cpp_contract_subscribe_allocations PRIVATE
+      "LINKER:--wrap=zlink_subscribe")
     add_cpp_contract_test(test_cpp_contract_consumed_message
       "tests/contract/test_cpp_contract_consumed_message.cpp")
     target_link_options(test_cpp_contract_consumed_message PRIVATE

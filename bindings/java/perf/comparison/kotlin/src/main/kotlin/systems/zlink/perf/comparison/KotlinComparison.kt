@@ -2,7 +2,6 @@
 package systems.zlink.perf.comparison
 
 import java.time.Duration
-import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
@@ -33,9 +32,16 @@ private data class Window(
 )
 
 fun main(args: Array<String>) {
+    require(
+        (args.size == 4 || args.size == 9) &&
+            args[args.size - 2].isNotBlank() &&
+            args.last().isNotBlank()
+    ) {
+        "expected target or source workload arguments with run and cell IDs"
+    }
     when (args.size) {
-        2 -> runRouterPeer(args[0], args[1].toInt())
-        7 ->
+        4 -> runRouterPeer(args[0], args[1].toInt(), args[2], args[3])
+        else ->
             runBlocking {
                 runSource(
                     args[0],
@@ -45,9 +51,10 @@ fun main(args: Array<String>) {
                     args[4].toInt(),
                     args[5].toInt(),
                     args[6],
+                    args[7],
+                    args[8],
                 )
             }
-        else -> error("expected target or source workload arguments")
     }
 }
 
@@ -59,9 +66,9 @@ private suspend fun runSource(
     duration: Int,
     timeoutMs: Int,
     endpoint: String,
+    runId: String,
+    cell: String,
 ) {
-    val runId = UUID.randomUUID().toString()
-    val cell = "$mode-$size"
     val payload = Comparison.payload(size)
     val sequences = LongArray(streams)
     val streamRequests =
@@ -123,7 +130,10 @@ private suspend fun runSource(
                                                 while (System.nanoTime() < end) {
                                                     val issued = System.nanoTime()
                                                     val dto = streamRequests[stream]
-                                                    val serial = java.lang.Long.toUnsignedString(++sequences[stream])
+                                                    val serial =
+                                                        java.lang.Long.toUnsignedString(
+                                                            ++sequences[stream]
+                                                        )
                                                     submitted.incrementAndGet()
                                                     synchronized(depth) { depth.change(1, issued) }
                                                     val terminal =

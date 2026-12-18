@@ -25,7 +25,7 @@ class s2s_return_to_spot_handler_t
             measurement.validate_request (message, std::nullopt,
                                           _role.config.spot_ids[static_cast<std::size_t> (message.client_id) % _role.config.spot_ids.size ()]);
             const auto reply = payload_pattern_t::reply (message, received);
-            measurement.record_application_call (message, "send");
+            measurement.record_application_call (message, direction_t::send);
             co_await _route.send_to_spot (*message.return_spot_id, reply).async ();
             if (measurement.phase () == "setup")
                 measurement.set_setup_evidence (json::array ({{{"kind", "typedProbeReply"}, {"source", "Channel send handler -> route_client_t.send_to_spot"},
