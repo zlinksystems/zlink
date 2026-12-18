@@ -189,7 +189,8 @@ endif()
             LABELS "perf-metric"
             TIMEOUT 30)
         add_test(NAME perf_multi_echo_pacing_test COMMAND perf_multi_echo_pacing_test)
-        set_tests_properties(perf_multi_echo_pacing_test PROPERTIES
+        add_test(NAME perf_multi_echo_drain_test COMMAND perf_multi_echo_pacing_test drain)
+        set_tests_properties(perf_multi_echo_pacing_test perf_multi_echo_drain_test PROPERTIES
             LABELS "perf-regression"
             TIMEOUT 30)
         add_test(NAME perf_relay_completion_progress_test

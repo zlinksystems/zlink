@@ -1162,7 +1162,8 @@ inline bool run_echo_window_round_robin (
     };
 
     const auto service_events = [&] (int event_count, bool count_metrics) -> bool {
-        if (!service_tracker_writable_events (&tracker, event_count, &accepted,
+        if (!service_tracker_writable_events (&tracker, event_count,
+                                              count_metrics ? &accepted : NULL,
                                               acceptance_deadline_ns, schedule, count_metrics))
             return false;
         size_t received_since_submit = 0;
@@ -1214,54 +1215,68 @@ inline bool run_echo_window_round_robin (
             fatal_error = true;
     }
 
-    // Stop timestamping new records at the active boundary, then admit every
-    // retained retry and pull its echo before teardown. Small-message runs can
-    // fill all per-client Core queues, so scale this bounded teardown window
-    // with the active duration instead of treating backlog as a workload cap.
+    // Active echoes and fences share the phase deadline. The paced teardown
+    // keeps its existing duration-scaled bound for queued sample echoes.
     const long long duration_drain_ms =
       static_cast<long long> (std::max (1, settings.duration_seconds)) * 3000LL;
     const int drain_timeout_ms = static_cast<int> (std::min<long long> (
       INT_MAX, std::max<long long> (send_retry_drain_timeout_ms (), duration_drain_ms)));
+    const bool active = phase == perf_multi_metric::phase_active;
     const auto drain_deadline =
-      std::chrono::steady_clock::now ()
-      + std::chrono::milliseconds (drain_timeout_ms);
-    while (!fatal_error
-           && (tracker_has_retained_sends (tracker)
-               || tracker_has_pending_replies (tracker))) {
-        if (schedule) {
-            for (size_t i = 0; i < tracker.slots.size (); ++i) {
-                send_wait_slot_t &slot = tracker.slots[i];
-                if (slot.retry_ready
-                    && !retry_retained_send (&tracker, &slot, &accepted, acceptance_deadline_ns,
-                                             schedule, false)) {
-                    fatal_error = true;
-                    break;
+      active ? deadline + std::chrono::milliseconds (perf_multi_measurement::phase_drain_limit_ms)
+             : std::chrono::steady_clock::now () + std::chrono::milliseconds (drain_timeout_ms);
+    const auto drain = [&] () -> bool {
+        while (tracker_has_retained_sends (tracker) || tracker_has_pending_replies (tracker)) {
+            const int wait_ms = std::min (perf_multi_measurement::max_wait_ms,
+                                          remaining_poll_timeout_ms (drain_deadline));
+            if (wait_ms <= 0) {
+                errno = ETIMEDOUT;
+                return false;
+            }
+            if (schedule) {
+                for (send_wait_slot_t &slot : tracker.slots) {
+                    if (slot.retry_ready
+                        && !retry_retained_send (&tracker, &slot, &accepted, acceptance_deadline_ns,
+                                                 schedule, false))
+                        return false;
                 }
             }
-            if (fatal_error)
-                break;
+            const int poll_rc =
+              zlink_poller_wait (tracker.poller, tracker.events.data (),
+                                 static_cast<int> (tracker.events.size ()), wait_ms, NULL);
+            if (poll_rc < 0 && zlink_errno () != EINTR)
+                return false;
+            if (poll_rc > 0 && !service_events (poll_rc, false))
+                return false;
         }
-        const int wait_ms = std::min (perf_multi_measurement::max_wait_ms,
-                                      remaining_poll_timeout_ms (drain_deadline));
-        if (wait_ms <= 0)
-            break;
-        const int poll_rc = zlink_poller_wait (
-          tracker.poller, tracker.events.empty () ? NULL : &tracker.events[0],
-          static_cast<int> (tracker.events.size ()), wait_ms, NULL);
-        if (poll_rc < 0) {
-            if (zlink_errno () == EINTR)
-                continue;
-            fatal_error = true;
-            break;
+        if (active && std::chrono::steady_clock::now () >= drain_deadline) {
+            errno = ETIMEDOUT;
+            return false;
         }
-        if (poll_rc > 0 && !service_events (poll_rc, false)) {
-            fatal_error = true;
-            break;
-        }
-    }
+        return true;
+    };
 
-    if (!fatal_error
-        && (tracker_has_retained_sends (tracker) || tracker_has_pending_replies (tracker))) {
+    const auto submit_fences = [&] () -> bool {
+        phase = perf_multi_metric::phase_drain_fence;
+        for (send_wait_slot_t &slot : tracker.slots) {
+            if (std::chrono::steady_clock::now () >= drain_deadline) {
+                errno = ETIMEDOUT;
+                return false;
+            }
+            if (!stamp_metric_payload (payload, payload_size, run_id, phase, expected_msg_size,
+                                       sequence++))
+                return false;
+            const send_status_t status =
+              submit_echo_send (&slot, target_rid_ptr, payload, payload_size, client_router_send);
+            if (status == send_error
+                || (status == send_blocked && !update_tracker_slot_events (&tracker, &slot)))
+                return false;
+        }
+        return true;
+    };
+
+    if (!fatal_error && (!drain () || (active && (!submit_fences () || !drain ())))) {
+        const int drain_errno = errno;
         size_t retained_with_token = 0;
         size_t pending_replies = 0;
         for (size_t i = 0; i < tracker.slots.size (); ++i) {
@@ -1269,10 +1284,11 @@ inline bool run_echo_window_round_robin (
             retained_with_token += slot.retained && slot.wait_token != 0;
             pending_replies += slot.replies;
         }
-        std::cerr << "[perf-multi-echo] drain timeout phase=" << static_cast<unsigned int> (phase)
+        std::cerr << "[perf-multi-echo] drain failed phase=" << static_cast<unsigned int> (phase)
                   << " size=" << expected_msg_size << " retained_with_token=" << retained_with_token
-                  << " pending_replies=" << pending_replies << std::endl;
-        errno = ETIMEDOUT;
+                  << " pending_replies=" << pending_replies << " errno=" << drain_errno
+                  << std::endl;
+        errno = drain_errno;
         fatal_error = true;
     }
 
