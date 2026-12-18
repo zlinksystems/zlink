@@ -1,5 +1,5 @@
 // 자립형 가이드 예제: STREAM 소켓으로 raw TCP 페이로드를 recv하고 에코한다.
-//   bindings/java/gradlew -p . :kotlin-samples:runStreamRecvSample --no-daemon
+//   bindings/java/gradlew -p bindings/java :kotlin-samples:runStreamRecvSample --no-daemon
 package systems.zlink.samples
 
 import systems.zlink.contracts.core.Zlink

@@ -1,5 +1,5 @@
 // 자립형 가이드 예제: DEALER → ROUTER 비동기 요청/응답 (CompletableFuture).
-//   bindings/java/gradlew -p . :kotlin-samples:runRequestReplyAsyncSample --no-daemon
+//   bindings/java/gradlew -p bindings/java :kotlin-samples:runRequestReplyAsyncSample --no-daemon
 package systems.zlink.samples
 
 import kotlinx.coroutines.future.await

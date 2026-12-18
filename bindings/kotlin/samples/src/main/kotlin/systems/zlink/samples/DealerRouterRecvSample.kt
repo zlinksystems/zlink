@@ -1,5 +1,5 @@
 // 자립형 가이드 예제: DEALER → ROUTER 요청/응답을 recv로 받는다.
-//   bindings/java/gradlew -p . :kotlin-samples:runDealerRouterRecvSample --no-daemon
+//   bindings/java/gradlew -p bindings/java :kotlin-samples:runDealerRouterRecvSample --no-daemon
 package systems.zlink.samples
 
 import kotlinx.coroutines.future.await

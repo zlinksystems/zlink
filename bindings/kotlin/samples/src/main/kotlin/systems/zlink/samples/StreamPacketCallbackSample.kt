@@ -1,5 +1,5 @@
 // 자립형 가이드 예제: STREAM 소켓의 PACKET 수신 모드로 프레임을 받아 에코한다.
-//   bindings/java/gradlew -p . :kotlin-samples:runStreamPacketCallbackSample --no-daemon
+//   bindings/java/gradlew -p bindings/java :kotlin-samples:runStreamPacketCallbackSample --no-daemon
 package systems.zlink.samples
 
 import systems.zlink.contracts.core.Zlink
