@@ -235,10 +235,22 @@ public sealed class AdmissionQueueMeshTests
                 var metadata = ticket is null
                     ? ZlinkStreamMetadata.Empty
                     : ZlinkStreamMetadata.Empty.With("$zlink.admission.ticket", ticket);
-                await SendRequestAsync("Login", metadata, cancellationToken);
-                var (reply, payload) = await ReadAsync(cancellationToken);
-                using (payload)
+                var loginSeq = await SendRequestAsync("Login", metadata, cancellationToken);
+                while (true)
                 {
+                    var (reply, payload) = await ReadAsync(cancellationToken, loginSeq);
+                    using var loginBody = payload;
+                    if (
+                        reply is
+                        {
+                            Kind: ZlinkStreamMessageKind.Send,
+                            Name: ZlinkStreamHeaderCodec.AdmissionPositionName
+                        }
+                    )
+                    {
+                        RecordPosition(reply.Kind, payload.RootElement);
+                        continue;
+                    }
                     if (ticket is not null && reply.Kind == ZlinkStreamMessageKind.Response)
                     {
                         Assert.True(payload.RootElement.GetProperty("accepted").GetBoolean());
@@ -250,8 +262,9 @@ public sealed class AdmissionQueueMeshTests
                         payload.RootElement.GetProperty("code").GetString()
                     );
                     Assert.Equal("1", reply.Metadata.Get("$zlink.admission.queueRequired"));
+                    break;
                 }
-                await SendRequestAsync(
+                var enqueueSeq = await SendRequestAsync(
                     "$zlink.admission.enqueue",
                     ZlinkStreamMetadata.Empty,
                     cancellationToken
@@ -259,50 +272,59 @@ public sealed class AdmissionQueueMeshTests
                 ticket = null;
                 while (ticket is null)
                 {
-                    var (delivery, body) = await ReadAsync(cancellationToken);
+                    var (delivery, body) = await ReadAsync(cancellationToken, enqueueSeq);
                     using (body)
                     {
                         Assert.True(
-                            delivery.Kind
-                                is ZlinkStreamMessageKind.Response
-                                    or ZlinkStreamMessageKind.Send,
+                            delivery
+                                is { Kind: ZlinkStreamMessageKind.Response }
+                                    or {
+                                        Kind: ZlinkStreamMessageKind.Send,
+                                        Name: ZlinkStreamHeaderCodec.AdmissionPositionName
+                                            or ZlinkStreamHeaderCodec.AdmissionTicketName
+                                    },
                             body.RootElement.GetRawText()
                         );
-                        if (body.RootElement.TryGetProperty("ticket", out var value))
-                            ticket = value.GetString();
+                        if (delivery.Name == ZlinkStreamHeaderCodec.AdmissionTicketName)
+                            ticket = body.RootElement.GetProperty("ticket").GetString();
                         else
-                        {
-                            Assert.True(body.RootElement.GetProperty("position").GetInt32() > 0);
-                            Queued.TrySetResult();
-                            if (delivery.Kind == ZlinkStreamMessageKind.Send)
-                                PositionPushed.TrySetResult();
-                        }
+                            RecordPosition(delivery.Kind, body.RootElement);
                     }
                 }
             }
         }
 
-        internal async Task SendRequestAsync(
+        private void RecordPosition(ZlinkStreamMessageKind kind, JsonElement body)
+        {
+            Assert.True(body.GetProperty("position").GetInt32() > 0);
+            Queued.TrySetResult();
+            if (kind == ZlinkStreamMessageKind.Send)
+                PositionPushed.TrySetResult();
+        }
+
+        internal async Task<ZlinkStreamRequestSeq> SendRequestAsync(
             string name,
             ZlinkStreamMetadata metadata,
             CancellationToken cancellationToken
         )
         {
+            var requestSeq = new ZlinkStreamRequestSeq(++_seq);
             var header =
                 name == "$zlink.admission.enqueue"
-                    ? EncodeEnqueueHeader(++_seq)
+                    ? EncodeEnqueueHeader(requestSeq.Value)
                     : ZLinkStreamProtocolDefaults.EncodeHeader(
                         new ZlinkStreamHeader(
                             ZlinkStreamMessageKind.Request,
                             ZlinkStreamCodec.Json,
                             ZlinkStreamHeaderFlags.HasRequestSeq,
-                            new ZlinkStreamRequestSeq(++_seq),
+                            requestSeq,
                             name,
                             metadata
                         )
                     );
             var bytes = ZLinkStreamFrameCodec.Encode(header.Span, "{}"u8);
             await socket.GetStream().WriteAsync(bytes, cancellationToken);
+            return requestSeq;
         }
 
         private static ReadOnlyMemory<byte> EncodeEnqueueHeader(ulong sequence)
@@ -319,6 +341,24 @@ public sealed class AdmissionQueueMeshTests
             header[12] = (byte)name.Length;
             name.CopyTo(header.AsSpan(13));
             return header;
+        }
+
+        private async Task<(ZlinkStreamHeader Header, JsonDocument Payload)> ReadAsync(
+            CancellationToken cancellationToken,
+            ZlinkStreamRequestSeq requestSeq
+        )
+        {
+            while (true)
+            {
+                var (header, payload) = await ReadAsync(cancellationToken);
+                if (
+                    header.Kind
+                        is not (ZlinkStreamMessageKind.Response or ZlinkStreamMessageKind.Error)
+                    || header.RequestSeq == requestSeq
+                )
+                    return (header, payload);
+                payload.Dispose();
+            }
         }
 
         internal async Task<(ZlinkStreamHeader Header, JsonDocument Payload)> ReadAsync(
