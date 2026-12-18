@@ -83,6 +83,7 @@ struct client_state_t
     client_state_t () :
         poller (NULL),
         active_run_id (0),
+        phase (perf_multi_metric::phase_active),
         accepted_count (0),
         schedule (NULL),
         latency_duration_seconds (0),
@@ -100,13 +101,9 @@ struct client_state_t
     {
     }
 
-    perf_multi_metric::phase_t metric_phase () const
-    {
-        return schedule ? perf_multi_metric::phase_latency : perf_multi_metric::phase_active;
-    }
-
     void *poller;
     uint32_t active_run_id;
+    perf_multi_metric::phase_t phase;
     uint64_t accepted_count;
     perf_multi_measurement::schedule_t *schedule;
     double latency_duration_seconds;
@@ -190,6 +187,20 @@ inline void record_request_completion (client_slot_t *slot,
     if (slot->outstanding > 0)
         --slot->outstanding;
 
+    const bool fence = state->phase == perf_multi_metric::phase_drain_fence;
+    perf_multi_metric::header_t header;
+    const bool matched = result == ZLINK_REQUEST_OK && parts
+                         && perf_zlink_measurement_parts_valid (parts, part_count)
+                         && perf_multi_metric::decode_payload_header (
+                           zlink_msg_data (&parts[0]), zlink_msg_size (&parts[0]), &header)
+                         && perf_multi_metric::is_expected (
+                           header, state->active_run_id, state->phase, state->active_msg_size);
+    if (fence) {
+        if (!matched)
+            state->fatal = true;
+        return;
+    }
+
     if (result != ZLINK_REQUEST_OK) {
         if (state->failed_completion_count == 0)
             state->first_failed_result = static_cast<int> (result);
@@ -197,22 +208,8 @@ inline void record_request_completion (client_slot_t *slot,
         return;
     }
     ++state->successful_completion_count;
-    if (!parts || part_count != perf_measurement_part_count ())
+    if (!matched)
         return;
-
-    if (part_count == 2 && zlink_msg_size (&parts[1]) != 0)
-        return;
-
-    perf_multi_metric::header_t header;
-    if (!perf_multi_metric::decode_payload_header (zlink_msg_data (&parts[0]),
-                                                   zlink_msg_size (&parts[0]), &header)) {
-        return;
-    }
-
-    if (!perf_multi_metric::is_expected (header, state->active_run_id, state->metric_phase (),
-                                         state->active_msg_size)) {
-        return;
-    }
 
     const uint64_t now_ns = perf_multi_metric::now_ns ();
     if (state->schedule
@@ -273,7 +270,7 @@ inline bool submit_request (const endpoint_config_t &config,
             slot->payload.assign (payload_size, 'c');
 
         if (!perf_multi_metric::stamp_payload (slot->payload.data (), payload_size, run_id,
-                                               slot->owner->metric_phase (), msg_size,
+                                               slot->owner->phase, msg_size,
                                                slot->next_seq, perf_multi_metric::now_ns ())) {
             return false;
         }
@@ -515,19 +512,15 @@ inline bool drain_pending_replies (const endpoint_config_t &config,
                                    const zlink_routing_id_t *target_rid,
                                    uint32_t run_id,
                                    size_t msg_size,
-                                   uint32_t request_timeout_ms)
+                                   uint32_t request_timeout_ms,
+                                   const std::chrono::steady_clock::time_point &deadline)
 {
     if (!state || !state->poller) {
         errno = EINVAL;
         return false;
     }
 
-    const int drain_ms = std::max<int> (
-      perf_multi_client::send_retry_drain_timeout_ms (),
-      static_cast<int> (request_timeout_ms) * 4);
-    const std::chrono::steady_clock::time_point deadline =
-      std::chrono::steady_clock::now () + std::chrono::milliseconds (drain_ms);
-    while ((any_waiting_reply (*state) || any_retained_request (*state))
+    while (!state->fatal && (any_waiting_reply (*state) || any_retained_request (*state))
            && std::chrono::steady_clock::now () < deadline) {
         const int wait_ms = poll_timeout_until (deadline, perf_multi_measurement::max_wait_ms);
         const int event_count =
@@ -538,13 +531,38 @@ inline bool drain_pending_replies (const endpoint_config_t &config,
                 continue;
             return false;
         }
-        if (!drain_ready_completions (state, event_count))
+        if (!drain_ready_completions (state, event_count) || state->fatal)
+            return false;
+        const uint32_t retry_timeout_ms =
+          state->phase == perf_multi_metric::phase_drain_fence
+            ? poll_timeout_until (deadline, perf_multi_measurement::phase_drain_limit_ms)
+            : request_timeout_ms;
+        if (retry_timeout_ms == 0)
             return false;
         if (!retry_ready_requests (config, state, target_rid, run_id, msg_size,
-                                   request_timeout_ms))
+                                   retry_timeout_ms))
             return false;
     }
-    return !any_waiting_reply (*state) && !any_retained_request (*state);
+    return !state->fatal && !any_waiting_reply (*state) && !any_retained_request (*state);
+}
+
+inline bool drain_active_fences (const endpoint_config_t &config,
+                                client_state_t *state,
+                                const zlink_routing_id_t *target_rid,
+                                uint32_t run_id,
+                                size_t msg_size,
+                                const std::chrono::steady_clock::time_point &deadline)
+{
+    state->phase = perf_multi_metric::phase_drain_fence;
+    for (client_slot_t &slot : state->slots) {
+        const uint32_t remaining_ms =
+          poll_timeout_until (deadline, perf_multi_measurement::phase_drain_limit_ms);
+        if (remaining_ms == 0
+            || !submit_request (config, &slot, target_rid, run_id, msg_size, remaining_ms, NULL))
+            return false;
+    }
+    return drain_pending_replies (config, state, target_rid, run_id, msg_size, 0, deadline)
+           && std::chrono::steady_clock::now () < deadline;
 }
 
 inline bool run_measurement_window (const endpoint_config_t &config,
@@ -572,6 +590,7 @@ inline bool run_measurement_window (const endpoint_config_t &config,
     }
 
     state->active_run_id = run_id;
+    state->phase = schedule ? perf_multi_metric::phase_latency : perf_multi_metric::phase_active;
     state->schedule = schedule;
     state->latency_duration_seconds = settings.latency_duration_seconds;
     state->accepted_count = 0;
@@ -648,8 +667,17 @@ inline bool run_measurement_window (const endpoint_config_t &config,
                   << " errno=" << errno << std::endl;
         return false;
     }
+    const auto drain_deadline = schedule
+      ? std::chrono::steady_clock::now ()
+          + std::chrono::milliseconds (std::max<int> (
+            perf_multi_client::send_retry_drain_timeout_ms (),
+            static_cast<int> (request_timeout_ms) * 4))
+      : deadline + std::chrono::milliseconds (perf_multi_measurement::phase_drain_limit_ms);
     if (!drain_pending_replies (config, state, target_rid_ptr, run_id, msg_size,
-                                request_timeout_ms)) {
+                                request_timeout_ms, drain_deadline)
+        || (!schedule
+            && !drain_active_fences (config, state, target_rid_ptr, run_id, msg_size,
+                                     drain_deadline))) {
         size_t waiting_slots = 0;
         unsigned long long waiting_requests = 0;
         for (size_t i = 0; i < state->slots.size (); ++i) {
@@ -658,7 +686,8 @@ inline bool run_measurement_window (const endpoint_config_t &config,
                 waiting_requests += state->slots[i].outstanding;
             }
         }
-        std::cerr << "[perf-multi-socket-reqrep] drain timeout size=" << msg_size
+        std::cerr << "[perf-multi-socket-reqrep] drain failed phase="
+                  << static_cast<unsigned int> (state->phase) << " size=" << msg_size
                   << " waiting_slots=" << waiting_slots << "/" << state->slots.size ()
                   << " waiting_requests=" << waiting_requests
                   << " retained_requests=" << any_retained_request (*state)
