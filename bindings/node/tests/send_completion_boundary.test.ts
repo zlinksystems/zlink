@@ -83,10 +83,10 @@ test('native completion drain closes an unclaimed late completion exactly once',
   }
 });
 
-function withQueuedReplies(
-  count: number, run: (dealer: { _native: unknown; close(): void }) => void,
+async function withQueuedReplies(
+  count: number, run: (dealer: { _native: unknown; close(): void }) => void | Promise<void>,
   replyParts = ['reply']
-): void {
+): Promise<void> {
   const context = zlink.createContext();
   const router = zlink.createRouterSocket(context);
   const dealer = zlink.createDealerSocket(context);
@@ -106,7 +106,7 @@ function withQueuedReplies(
       reply.submit();
     }
     native.testCompletionCloseCount(true);
-    run(dealer);
+    await run(dealer);
   } finally {
     request.close();
     dealer.close();
@@ -115,29 +115,35 @@ function withQueuedReplies(
   }
 }
 
-test('native completion projects all reply Buffers with one allocator call', () => {
+test('native completion projects all reply Buffers with one allocator call', async () => {
   for (const parts of [['body', ''], Array.from({ length: 12 }, (_, index) => String(index))]) {
-    withQueuedReplies(1, dealer => {
+    await withQueuedReplies(1, async dealer => {
       let allocations = 0;
-      assert.equal(native.socketCompletionDrain(
-        dealer._native,
-        (...args: unknown[]) => {
-          allocations += 1;
-          return allocateReceiveBuffers(...args);
-        },
-        (...args: Parameters<typeof createNativeCompletion>) => {
-          const record = createNativeCompletion(...args);
-          assert.deepEqual(record.parts?.map((part: Buffer) => part.toString()), parts);
-          return dealer._native;
-        }
-      ), 1);
+      let processed = 0;
+      const deadline = performance.now() + 1000;
+      do {
+        processed = native.socketCompletionDrain(
+          dealer._native,
+          (...args: unknown[]) => {
+            allocations += 1;
+            return allocateReceiveBuffers(...args);
+          },
+          (...args: Parameters<typeof createNativeCompletion>) => {
+            const record = createNativeCompletion(...args);
+            assert.deepEqual(record.parts?.map((part: Buffer) => part.toString()), parts);
+            return dealer._native;
+          }
+        );
+        if (!processed) await new Promise(resolve => setImmediate(resolve));
+      } while (!processed && performance.now() < deadline);
+      assert.equal(processed, 1);
       assert.equal(allocations, 1, `allocator invocations for ${parts.length} parts`);
     }, parts);
   }
 });
 
-test('native drain closes the failing capture record and leaves later records queued', () => {
-  withQueuedReplies(3, dealer => {
+test('native drain closes the failing capture record and leaves later records queued', async () => {
+  await withQueuedReplies(3, dealer => {
     const tokens: bigint[] = [];
     const failure = new Error('capture failed');
     assert.throws(() => native.socketCompletionDrain(
@@ -162,8 +168,8 @@ test('native drain closes the failing capture record and leaves later records qu
   });
 });
 
-test('native drain reports the invalid handle when capture closes its socket', () => {
-  withQueuedReplies(2, dealer => {
+test('native drain reports the invalid handle when capture closes its socket', async () => {
+  await withQueuedReplies(2, dealer => {
     const tokens: bigint[] = [];
     assert.throws(() => native.socketCompletionDrain(
       dealer._native, allocateReceiveBuffers, (_kind: number, _id: bigint, token: bigint) => {
