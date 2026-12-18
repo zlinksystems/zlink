@@ -86,8 +86,8 @@ int main ()
 {
     zlink::context_t context;
     zlink::sub_socket_t socket (context);
-    bool passed = check_allocations (socket, "short", 2, 2);
-    passed = check_allocations (socket, "topic beyond string inline storage", 1, 3) && passed;
+    bool passed = check_allocations (socket, "short", 2, 1);
+    passed = check_allocations (socket, "topic beyond string inline storage", 1, 2) && passed;
 
     const std::string long_topic (4096, 't');
     next_topic = long_topic;
@@ -103,7 +103,13 @@ int main ()
         || retained.parts ().back ().data ()[0] != std::byte{9})
         return 1;
     next_part_count = 0;
-    return passed && socket.subscribe (out, zlink::recv_flags_t::dontwait) == ZLINK_RECV_NO_DATA
-             ? 0
-             : 1;
+    allocation_count = 0;
+    count_allocations = true;
+    for (size_t i = 0; i < 64; ++i)
+        passed = (socket.subscribe (out, zlink::recv_flags_t::dontwait) == ZLINK_RECV_NO_DATA)
+                 && passed;
+    count_allocations = false;
+    const size_t empty_allocations = allocation_count.load ();
+    std::printf ("no_data=64 cpp_allocations=%zu expected=0\n", empty_allocations);
+    return passed && empty_allocations == 0 ? 0 : 1;
 }

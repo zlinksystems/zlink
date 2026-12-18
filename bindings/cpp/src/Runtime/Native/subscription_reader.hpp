@@ -65,7 +65,9 @@ template <typename ReceiveMessage>
     std::array<char, 256> inline_topic;
     std::vector<char> overflow_topic;
     std::span<char> topic_buffer = inline_topic;
-    std::vector<zlink_msg_t> native_parts (native_part_stack_capacity);
+    std::array<zlink_msg_t, native_part_stack_capacity> inline_parts;
+    std::vector<zlink_msg_t> overflow_parts;
+    std::span<zlink_msg_t> native_parts = inline_parts;
     const zlink_routing_id_t *source_rid = nullptr;
     size_t topic_length = 0;
     size_t part_count = 0;
@@ -85,8 +87,10 @@ template <typename ReceiveMessage>
             overflow_topic.resize (topic_length);
             topic_buffer = overflow_topic;
         }
-        if (part_count > native_parts.size ())
-            native_parts.resize (part_count);
+        if (part_count > native_parts.size ()) {
+            overflow_parts.resize (part_count);
+            native_parts = overflow_parts;
+        }
     }
 
     if (rc != ZLINK_RECV_OK)
