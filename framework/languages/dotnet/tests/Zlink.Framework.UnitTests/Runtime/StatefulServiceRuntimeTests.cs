@@ -1621,6 +1621,286 @@ public sealed partial class StatefulServiceRuntimeTests
     }
 
     [Fact]
+    public async Task RemoteActorMessageFollowSendOverlappingTargetPublicationFallsBackToCurrentRoute()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var caller = NewNode(context, "follow-send-fallback-caller");
+        await using var owner = NewNode(context, "follow-send-fallback-owner");
+        owner.SetLocalOwnerLeaseGeneration(223);
+        var requestSource = new ZLinkServiceWireCodec.RequestSourceFence(
+            "follow-send-fallback-caller-owner",
+            211,
+            caller.RoutingId,
+            caller.Status().LifecycleGeneration
+        );
+        caller.SetLocalRequestSourceFence(requestSource);
+        var ownerBackend = new ZLinkBackendSpotNodeWrapper(owner);
+        ownerBackend.ObserveRequestSourceFence(requestSource);
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var callerEndpoint = $"inproc://follow-send-fallback-caller-{suffix}";
+        var ownerEndpoint = $"inproc://follow-send-fallback-owner-{suffix}";
+        caller.SetBind(callerEndpoint);
+        owner.SetBind(ownerEndpoint);
+        caller.ConnectPeer(ownerEndpoint, owner.RoutingId);
+        owner.ConnectPeer(callerEndpoint, caller.RoutingId);
+        caller.Start();
+        owner.Start();
+        await WaitUntilAsync(() =>
+            caller.Status().AdmittedPeerCount == 1 && owner.Status().AdmittedPeerCount == 1
+        );
+
+        var actor = owner.CreateActor("follow-send-fallback-actor");
+        DrainAndDispose(owner);
+        Assert.True(
+            owner.TryGetActorAuthority(
+                actor,
+                out var sourceAuthorityOwnerGeneration,
+                out var sourceOwnerLeaseGeneration
+            )
+        );
+        var targetAuthorityOwnerGeneration = checked(sourceAuthorityOwnerGeneration + 1);
+        var handlerInvoked = new TaskCompletionSource<(byte HopCount, bool HasEarlyAdmission)>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        ownerBackend.SetActorMessageFollowIngressHandler(
+            (ingress, _) =>
+            {
+                // Simulate target authority publication and stage completion
+                // finishing between the initial authority check and stage lookup.
+                owner.SetActorAuthority(actor, targetAuthorityOwnerGeneration);
+                handlerInvoked.TrySetResult(
+                    (ingress.MessageFollowHopCount, ingress.EarlyAdmission is not null)
+                );
+                return false;
+            }
+        );
+
+        using var payload = Message.From(new byte[] { 227, 229 });
+        var parts = new[] { payload };
+        var wire = ZLinkServiceWireCodec.CreateActorRecord(
+            false,
+            0,
+            new MeshOperationId(233, 239),
+            actor,
+            owner.Status().LifecycleGeneration,
+            targetAuthorityOwnerGeneration,
+            sourceOwnerLeaseGeneration,
+            ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts),
+            (byte)1
+        );
+        await caller.SubmitActorPacketAsync(
+            owner.RoutingId,
+            owner.Status().LifecycleGeneration,
+            wire,
+            parts,
+            correlation: 0,
+            TimeSpan.FromSeconds(3),
+            complete: null,
+            CancellationToken.None
+        );
+
+        var observed = await handlerInvoked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal((byte)1, observed.HopCount);
+        Assert.True(observed.HasEarlyAdmission);
+        await WaitUntilAsync(
+            () => owner.Status().PendingApplicationMessages > 0,
+            TimeSpan.FromSeconds(3)
+        );
+        var delivered = Assert.Single(DrainActorSendRecords(owner));
+        Assert.Equal(MeshRecordKind.ActorSend, delivered.Record.Kind);
+        Assert.Equal((byte)1, delivered.Record.MessageFollowHopCount);
+        Assert.Equal(targetAuthorityOwnerGeneration, delivered.Record.AuthorityOwnerGeneration);
+        Assert.Equal([227, 229], delivered.Payload);
+    }
+
+    [Fact]
+    public async Task RemoteActorDirectSendAfterCommitUsesEarlyAdmissionAndCurrentRouteFallback()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var caller = NewNode(context, "direct-send-commit-caller");
+        await using var owner = NewNode(context, "direct-send-commit-owner");
+        owner.SetLocalOwnerLeaseGeneration(241);
+        var requestSource = new ZLinkServiceWireCodec.RequestSourceFence(
+            "direct-send-commit-caller-owner",
+            233,
+            caller.RoutingId,
+            caller.Status().LifecycleGeneration
+        );
+        caller.SetLocalRequestSourceFence(requestSource);
+        var ownerBackend = new ZLinkBackendSpotNodeWrapper(owner);
+        ownerBackend.ObserveRequestSourceFence(requestSource);
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var callerEndpoint = $"inproc://direct-send-commit-caller-{suffix}";
+        var ownerEndpoint = $"inproc://direct-send-commit-owner-{suffix}";
+        caller.SetBind(callerEndpoint);
+        owner.SetBind(ownerEndpoint);
+        caller.ConnectPeer(ownerEndpoint, owner.RoutingId);
+        owner.ConnectPeer(callerEndpoint, caller.RoutingId);
+        caller.Start();
+        owner.Start();
+        await WaitUntilAsync(() =>
+            caller.Status().AdmittedPeerCount == 1 && owner.Status().AdmittedPeerCount == 1
+        );
+
+        var actor = owner.CreateActor("direct-send-commit-actor");
+        DrainAndDispose(owner);
+        Assert.True(
+            owner.TryGetActorAuthority(
+                actor,
+                out var sourceAuthorityOwnerGeneration,
+                out var sourceOwnerLeaseGeneration
+            )
+        );
+        var targetAuthorityOwnerGeneration = checked(sourceAuthorityOwnerGeneration + 1);
+        caller.ObserveActorAuthority(
+            actor,
+            owner.Status().LifecycleGeneration,
+            targetAuthorityOwnerGeneration,
+            sourceOwnerLeaseGeneration
+        );
+
+        var callCount = 0;
+        var firstCaptured = new TaskCompletionSource<(byte HopCount, bool HasEarlyAdmission)>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var secondFallback = new TaskCompletionSource<(byte HopCount, bool HasEarlyAdmission)>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        ownerBackend.SetActorMessageFollowIngressHandler(
+            (ingress, parts) =>
+            {
+                var call = Interlocked.Increment(ref callCount);
+                if (call == 1)
+                {
+                    foreach (var part in parts)
+                        part.Message.Dispose();
+                    firstCaptured.TrySetResult(
+                        (ingress.MessageFollowHopCount, ingress.EarlyAdmission is not null)
+                    );
+                    return true;
+                }
+
+                owner.SetActorAuthority(actor, targetAuthorityOwnerGeneration);
+                secondFallback.TrySetResult(
+                    (ingress.MessageFollowHopCount, ingress.EarlyAdmission is not null)
+                );
+                return false;
+            }
+        );
+
+        using var firstPayload = Message.From(new byte[] { 251 });
+        Assert.Equal(SubmitResult.Ok, caller.SendToActor(actor, [firstPayload]));
+        var first = await firstCaptured.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal((byte)0, first.HopCount);
+        Assert.True(first.HasEarlyAdmission);
+        Assert.Equal(0UL, owner.Status().PendingApplicationMessages);
+
+        using var secondPayload = Message.From(new byte[] { 252, 253 });
+        Assert.Equal(SubmitResult.Ok, caller.SendToActor(actor, [secondPayload]));
+        var second = await secondFallback.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal((byte)0, second.HopCount);
+        Assert.True(second.HasEarlyAdmission);
+        await WaitUntilAsync(
+            () => owner.Status().PendingApplicationMessages > 0,
+            TimeSpan.FromSeconds(3)
+        );
+        var delivered = Assert.Single(DrainActorSendRecords(owner));
+        Assert.Equal(MeshRecordKind.ActorSend, delivered.Record.Kind);
+        Assert.Equal((byte)0, delivered.Record.MessageFollowHopCount);
+        Assert.Equal(targetAuthorityOwnerGeneration, delivered.Record.AuthorityOwnerGeneration);
+        Assert.Equal([252, 253], delivered.Payload);
+    }
+
+    [Fact]
+    public async Task LocalActorSendAfterCommitUsesEarlyAdmissionAndCurrentRouteFallback()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var owner = NewNode(context, "local-send-commit-owner");
+        owner.SetLocalOwnerLeaseGeneration(257);
+        var localSource = new ZLinkServiceWireCodec.RequestSourceFence(
+            "local-send-commit-owner-id",
+            257,
+            owner.RoutingId,
+            owner.Status().LifecycleGeneration
+        );
+        owner.SetLocalRequestSourceFence(localSource);
+        var ownerBackend = new ZLinkBackendSpotNodeWrapper(owner);
+        ownerBackend.ObserveRequestSourceFence(localSource);
+
+        var actor = owner.CreateActor("local-send-commit-actor");
+        DrainAndDispose(owner);
+        Assert.True(
+            owner.TryGetActorAuthority(
+                actor,
+                out var sourceAuthorityOwnerGeneration,
+                out var sourceOwnerLeaseGeneration
+            )
+        );
+        var targetAuthorityOwnerGeneration = checked(sourceAuthorityOwnerGeneration + 1);
+        owner.ObserveActorAuthority(
+            actor,
+            owner.Status().LifecycleGeneration,
+            targetAuthorityOwnerGeneration,
+            sourceOwnerLeaseGeneration
+        );
+
+        var mode = 0;
+        var capturedCalls = 0;
+        var sawEarlyAdmission = false;
+        ownerBackend.SetActorMessageFollowIngressHandler(
+            (ingress, parts) =>
+            {
+                capturedCalls++;
+                sawEarlyAdmission =
+                    ingress.EarlyAdmission is not null
+                    && ingress.Reply is null
+                    && ingress.SourceNodeRid == owner.RoutingId;
+                if (mode == 1)
+                {
+                    foreach (var part in parts)
+                        part.Message.Dispose();
+                    return true;
+                }
+
+                if (mode == 2)
+                    owner.SetActorAuthority(actor, targetAuthorityOwnerGeneration);
+                return false;
+            }
+        );
+
+        mode = 1;
+        using var stagedPayload = Message.From(new byte[] { 17, 19 });
+        Assert.Equal(SubmitResult.Ok, owner.SendToActor(actor, [stagedPayload]));
+        Assert.Equal(1, capturedCalls);
+        Assert.True(sawEarlyAdmission);
+        Assert.Equal(0UL, owner.Status().PendingApplicationMessages);
+
+        mode = 2;
+        using var fallbackPayload = Message.From(new byte[] { 23, 29 });
+        Assert.Equal(SubmitResult.Ok, owner.SendToActor(actor, [fallbackPayload]));
+        Assert.Equal(2, capturedCalls);
+        Assert.True(sawEarlyAdmission);
+        var delivered = Assert.Single(DrainActorSendRecords(owner));
+        Assert.Equal(MeshRecordKind.ActorSend, delivered.Record.Kind);
+        Assert.Equal(targetAuthorityOwnerGeneration, delivered.Record.AuthorityOwnerGeneration);
+        Assert.Equal([23, 29], delivered.Payload);
+
+        mode = 3;
+        owner.ObserveActorAuthority(
+            actor,
+            owner.Status().LifecycleGeneration,
+            checked(targetAuthorityOwnerGeneration + 1),
+            sourceOwnerLeaseGeneration
+        );
+        using var stalePayload = Message.From(new byte[] { 31 });
+        Assert.Equal(SubmitResult.NotFound, owner.SendToActor(actor, [stalePayload]));
+        Assert.Equal(3, capturedCalls);
+        Assert.Equal(0UL, owner.Status().PendingApplicationMessages);
+    }
+
+    [Fact]
     public void MailboxAccountingSeparatesPayloadHwmFromRetainedMailboxBytes()
     {
         var record = new MeshReceiveRecord(
@@ -5681,14 +5961,53 @@ public sealed partial class StatefulServiceRuntimeTests
         }
     }
 
+    private static List<(MeshReceiveRecord Record, byte[] Payload)> DrainActorSendRecords(
+        ZLinkManagedMeshNode node
+    )
+    {
+        var records = new List<(MeshReceiveRecord, byte[])>();
+        using var ready = new MeshReadyBatch();
+        node.DrainReady(MeshReadyDomains.All, ready, RecvFlags.DontWait);
+        for (var index = 0; index < ready.Count; index++)
+        {
+            using var claim = ready.TakeClaim(index);
+            using var received = new MeshReceiveBatch();
+            while (claim.Receive(received, RecvFlags.DontWait))
+            {
+                for (var record = 0; record < received.Count; record++)
+                {
+                    var value = received[record];
+                    if (value.Kind != MeshRecordKind.ActorSend)
+                        continue;
+                    var retained = received.RetainMessage(record);
+                    try
+                    {
+                        var bytes = retained.SelectMany(static part => part.ToArray()).ToArray();
+                        records.Add((value, bytes));
+                    }
+                    finally
+                    {
+                        ZLinkMessageParts.DisposeAll(retained);
+                    }
+                }
+                received.Reset();
+            }
+        }
+        return records;
+    }
+
     private static void DrainAndDispose(ZLinkManagedMeshNode node) => _ = DrainRecords(node);
 
-    private static async Task WaitUntilAsync(Func<bool> condition)
+    private static Task WaitUntilAsync(Func<bool> condition) =>
+        WaitUntilAsync(condition, TimeSpan.FromSeconds(30));
+
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {
         // The aggregate Framework suite starts and tears down many native mesh
         // contexts before this helper runs. Keep the assertion bounded, but do
         // not turn transient aggregate scheduling delay into a false failure.
-        var deadline = Stopwatch.GetTimestamp() + 30 * Stopwatch.Frequency;
+        var deadline =
+            Stopwatch.GetTimestamp() + (long)(timeout.TotalSeconds * Stopwatch.Frequency);
         while (!condition())
         {
             if (Stopwatch.GetTimestamp() >= deadline)

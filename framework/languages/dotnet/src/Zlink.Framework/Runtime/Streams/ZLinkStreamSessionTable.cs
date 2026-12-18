@@ -39,6 +39,30 @@ internal sealed class ZLinkStreamSessionTable(
 
     public ValueTask<int> GetCountAsync() => _lane.RunAsync(() => _sessions.Count);
 
+    public ValueTask<(int TotalCount, string[] SampleIds)> SnapshotPendingSessionsAsync(
+        int maxSampleCount = 16
+    ) =>
+        _lane.RunAsync(() =>
+        {
+            var total = _sessions.Count + _sessionCreations.Count;
+            if (total == 0)
+                return (0, Array.Empty<string>());
+            var samples = new List<string>(Math.Min(total, maxSampleCount));
+            foreach (var session in _sessions.Values)
+            {
+                if (samples.Count >= maxSampleCount)
+                    break;
+                samples.Add(session.Stream.SessionId);
+            }
+            foreach (var routingId in _sessionCreations.Keys)
+            {
+                if (samples.Count >= maxSampleCount)
+                    break;
+                samples.Add(routingId.ToHex());
+            }
+            return (total, samples.ToArray());
+        });
+
     public ValueTask<ZLinkStreamSessionRuntime[]> StopAsync() => _lane.RunAsync(StopCore);
 
     public ValueTask SealAdmissionAsync(CancellationToken cancellationToken) =>

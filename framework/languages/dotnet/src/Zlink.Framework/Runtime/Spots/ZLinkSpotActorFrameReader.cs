@@ -120,7 +120,8 @@ internal sealed class ZLinkSpotActorFrame(
 internal sealed class ZLinkSpotActorFrameBatch(
     IReadOnlyList<ZLinkSpotActorFrame> frames,
     Action? completion = null,
-    IDisposable? payloadOwner = null
+    IDisposable? payloadOwner = null,
+    ZLinkApplicationJobQueueLease? applicationJobAdmission = null
 ) : IDisposable
 {
     private int _disposed;
@@ -130,7 +131,7 @@ internal sealed class ZLinkSpotActorFrameBatch(
     public ZLinkSpotActorFrame this[int index] => frames[index];
 
     internal ZLinkApplicationJobQueueLease? ApplicationJobAdmission =>
-        (payloadOwner as ZLinkApplicationJobQueueRecordOwner)?.Admission;
+        applicationJobAdmission ?? (payloadOwner as ZLinkApplicationJobQueueRecordOwner)?.Admission;
 
     public long RetainedBytes
     {
@@ -144,7 +145,79 @@ internal sealed class ZLinkSpotActorFrameBatch(
     }
 
     public ZLinkSpotActorFrameBatch WithCompletion(Action onCompleted) =>
-        new(frames, onCompleted, payloadOwner);
+        new(
+            frames,
+            completion is null
+                ? onCompleted
+                : () =>
+                {
+                    try
+                    {
+                        completion();
+                    }
+                    finally
+                    {
+                        onCompleted();
+                    }
+                },
+            payloadOwner,
+            applicationJobAdmission
+        );
+
+    internal (ZLinkSpotActorFrameBatch? Matching, ZLinkSpotActorFrameBatch? Remaining) Partition(
+        Func<ZLinkSpotActorFrame, bool> predicate
+    )
+    {
+        var matchCount = 0;
+        for (var index = 0; index < frames.Count; index++)
+            if (predicate(frames[index]))
+                matchCount++;
+
+        if (matchCount == frames.Count)
+            return (this, null);
+        if (matchCount == 0)
+            return (null, this);
+
+        var matching = new List<ZLinkSpotActorFrame>(matchCount);
+        var remaining = new List<ZLinkSpotActorFrame>(frames.Count - matchCount);
+        for (var index = 0; index < frames.Count; index++)
+        {
+            var frame = frames[index];
+            if (predicate(frame))
+                matching.Add(frame);
+            else
+                remaining.Add(frame);
+        }
+
+        var inheritedAdmission = ApplicationJobAdmission;
+        var pendingPartitions = 2;
+        void ReleaseSharedOwner()
+        {
+            if (Interlocked.Decrement(ref pendingPartitions) != 0)
+                return;
+            try
+            {
+                completion?.Invoke();
+            }
+            finally
+            {
+                payloadOwner?.Dispose();
+            }
+        }
+
+        return (
+            new ZLinkSpotActorFrameBatch(
+                matching,
+                ReleaseSharedOwner,
+                applicationJobAdmission: inheritedAdmission
+            ),
+            new ZLinkSpotActorFrameBatch(
+                remaining,
+                ReleaseSharedOwner,
+                applicationJobAdmission: inheritedAdmission
+            )
+        );
+    }
 
     public void Dispose()
     {

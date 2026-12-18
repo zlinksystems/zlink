@@ -24,7 +24,7 @@ from perf_multi_common import (
     wait_monitor_event,
 )
 # perf_multi_common puts bindings/python/perf on sys.path.
-from perf_metrics import interpolated_percentile
+from perf_metrics import HEADER_SIZE, interpolated_percentile
 from perf_multi_measurement import (
     MAX_BURST_PER_SENDER,
     NS_PER_SECOND,
@@ -34,7 +34,7 @@ from perf_multi_measurement import (
     PUBSUB_DRAIN_LIMIT_SECONDS,
     active_receive,
     latency_duration,
-    metric_header,
+    read_metric_header,
     phase_commands,
 )
 
@@ -81,6 +81,7 @@ def main(argv=None):
             active = [0] * len(sockets)
             samples = [0] * len(sockets)
             recv_storage = [zlink.create_topic_message() for _ in sockets]
+            header_buffer = bytearray(HEADER_SIZE)
 
             with zlink.create_poller() as poller:
                 events = zlink.create_poll_events(len(sockets))
@@ -141,11 +142,8 @@ def main(argv=None):
                                         raise RuntimeError(
                                             "invalid measured multipart pubsub payload"
                                         )
-                                    data = parts[0].data
-                                    header = metric_header(
-                                        data,
-                                        args.msg_size,
-                                        run_id,
+                                    header = read_metric_header(
+                                        parts[0], header_buffer, args.msg_size, run_id
                                     )
                                 if header is None:
                                     continue

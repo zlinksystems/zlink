@@ -522,20 +522,38 @@ internal sealed class ZLinkActorHandoffState(
     internal ZLinkActorHandoffCaptureResult TryCaptureTargetIngress(
         string handoffId,
         ZLinkSpotActorFrame frame,
-        ZLinkFrameworkRuntime runtime
-    ) =>
-        AwaitStateLane(
+        ZLinkFrameworkRuntime runtime,
+        out TaskCompletionSource<bool>? authorization
+    )
+    {
+        TaskCompletionSource<bool>? pendingAuthorization = null;
+        var result = AwaitStateLane(
             _lane.RunAsync(() =>
                 _handoffId == handoffId && IsTargetAdmissionClosedLocked()
                     ? TryCaptureOnStateLane(
                         frame,
                         runtime,
-                        static (rt, fr) =>
-                            ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(rt, fr)
+                        (rt, fr) =>
+                        {
+                            ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(rt, fr);
+                            pendingAuthorization = new TaskCompletionSource<bool>(
+                                TaskCreationOptions.RunContinuationsAsynchronously
+                            );
+                            fr.TargetAdmission = pendingAuthorization.Task;
+                        }
                     )
                     : ZLinkActorHandoffCaptureResult.NotSealed
             )
         );
+        if (result == ZLinkActorHandoffCaptureResult.Captured)
+            authorization = pendingAuthorization;
+        else
+        {
+            frame.TargetAdmission = null;
+            authorization = null;
+        }
+        return result;
+    }
 
     private ZLinkActorHandoffCaptureResult TryCaptureOnStateLane<TState>(
         ZLinkSpotActorFrame frame,
