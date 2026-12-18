@@ -74,6 +74,8 @@ internal enum ZlinkSendCompleteResult
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct ZlinkCompletion
 {
+    internal static readonly uint NativeSize = checked((uint)Marshal.SizeOf<ZlinkCompletion>());
+
     public uint StructSize;
     public CompletionKind Kind;
     public ulong CompletionId;
