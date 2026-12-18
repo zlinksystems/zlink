@@ -439,7 +439,7 @@ class channel_host_service_t::server_loop_t
                 try {
                     if (result) {
                         if (result.value ().size () != 0 && routing_id && reply_token)
-                            reply (*routing_id, *reply_token, result.value ());
+                            reply (*routing_id, *reply_token, result.value ()[0].copy ());
                     } else {
                         failure = result.exception ();
                     }
@@ -476,9 +476,9 @@ class channel_host_service_t::server_loop_t
               framework_error_kind_t::shutting_down,
               "ClientServer is shutting down and rejects application work");
             reply (record.source_rid (), *token,
-                   writer.reply_raw_envelope (
+                   messaging::envelope_codec_t{}.encode_channel_record (
                      writer.create_error_header (_channel_name, decoded.value (), error),
-                     zlink::message_t::from ("")));
+                     std::span<const std::byte>{}));
         }
         detail::dispatch_error_reporter_t (_runtime.dispatch_options_ref ()).report_lazy ([&] {
             message_dispatch_error_event_t event{
@@ -506,15 +506,10 @@ class channel_host_service_t::server_loop_t
 
     void reply (const zlink::routing_id_t &routing_id,
                 const zlink::reply_token_t &reply_token,
-                messaging::message_parts_t parts)
+                zlink::message_t record)
     {
         try {
-            auto messages = std::move (parts).take_items ();
-            auto operation =
-              _source->router ().reply (routing_id, reply_token).message (messages[0]);
-            for (std::size_t index = 1; index < messages.size (); ++index)
-                operation = std::move (operation).message (messages[index]);
-            std::move (operation).submit ();
+            _source->router ().reply (routing_id, reply_token).message (record).submit ();
         }
         catch (...) {
             const auto error = std::current_exception ();

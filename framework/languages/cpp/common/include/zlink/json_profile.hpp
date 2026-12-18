@@ -1058,15 +1058,17 @@ class typed_sax final
 };
 
 template <typename T>
-std::optional<std::string> try_encode (const T &value, std::string *error = nullptr)
+std::optional<std::string>
+try_encode (const T &value, std::string *error = nullptr, std::size_t prefix_size = 0)
 {
     static_assert (validate_type<T> ());
     std::string out;
     // A top-level byte array has a known RFC 4648 length, so one allocation holds it.
     if constexpr (std::is_same_v<T, std::vector<std::byte>>)
-        out.reserve ((value.size () + 2) / 3 * 4 + 2);
+        out.reserve (prefix_size + (value.size () + 2) / 3 * 4 + 2);
     else
-        out.reserve (initial_output_capacity);
+        out.reserve (prefix_size + initial_output_capacity);
+    out.resize (prefix_size);
     if (!write_value (value, out, error))
         return std::nullopt;
     return out;

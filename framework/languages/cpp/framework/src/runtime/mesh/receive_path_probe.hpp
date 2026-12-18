@@ -3,6 +3,7 @@
 
 #if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
 #include <cstddef>
+#include <span>
 
 namespace zlink::framework::runtime::mesh
 {
@@ -14,7 +15,7 @@ struct receive_path_probe_t
     std::size_t classifications = 0;
     std::size_t port_leases = 0;
     void *context = nullptr;
-    void (*received) (void *, service_mailbox_record_t &) = nullptr;
+    void (*received) (void *, service_mailbox_record_t &, std::span<const std::byte>) = nullptr;
 };
 inline thread_local receive_path_probe_t *receive_path_probe = nullptr;
 }

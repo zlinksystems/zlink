@@ -29,6 +29,7 @@ void cancel_handler_waits (handler_registry_t &) noexcept;
 class handler_registry_state_t;
 class route_handler_invoker_t;
 class channel_runtime_t;
+struct handler_entry_t;
 } // namespace detail
 
 enum class handler_kind_t
@@ -99,17 +100,18 @@ class handler_registry_t
           {std::move (channel_name), std::move (topic), packet, handler_kind_t::request,
            options.execution, std::type_index (typeid (TOwner)),
            std::type_index (typeid (TRequest))},
-          [method,
-           codecs] (service_provider_t &services, serializer_registry_t &serializers,
-                    const zlink::message_t &message,
-                    const detail::inbound_message_context_t &inbound) -> task_t<zlink::message_t> {
+          [method, codecs] (service_provider_t &services, serializer_registry_t &serializers,
+                            const zlink::message_t &message,
+                            const detail::inbound_message_context_t &inbound,
+                            encoded_payload_t *serialized_reply) -> task_t<zlink::message_t> {
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
                   auto request = codecs->deserialize (serializers, message,
                                                       inbound.message.content_type.value_or (""));
                   auto reply = (owner.*method) (request);
-                  return task_t<zlink::message_t> (result_t<zlink::message_t>::success (
-                    detail::encoded_payload_to_raw (codecs->serialize (serializers, reply))));
+                  return task_t<zlink::message_t> (
+                    result_t<zlink::message_t>::success (retain_handler_reply (
+                      codecs->serialize (serializers, reply), serialized_reply)));
               }
               catch (...) {
                   return task_t<zlink::message_t> (
@@ -131,10 +133,10 @@ class handler_registry_t
           {std::move (channel_name), std::move (topic), packet, handler_kind_t::request,
            options.execution, std::type_index (typeid (TOwner)),
            std::type_index (typeid (TRequest))},
-          [method,
-           codecs] (service_provider_t &services, serializer_registry_t &serializers,
-                    const zlink::message_t &message,
-                    const detail::inbound_message_context_t &inbound) -> task_t<zlink::message_t> {
+          [method, codecs] (service_provider_t &services, serializer_registry_t &serializers,
+                            const zlink::message_t &message,
+                            const detail::inbound_message_context_t &inbound,
+                            encoded_payload_t *serialized_reply) -> task_t<zlink::message_t> {
               const auto plan = codecs;
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
@@ -142,7 +144,7 @@ class handler_registry_t
                                                     inbound.message.content_type.value_or (""));
                   auto reply = co_await (owner.*method) (request);
                   co_return result_t<zlink::message_t>::success (
-                    detail::encoded_payload_to_raw (plan->serialize (serializers, reply)));
+                    retain_handler_reply (plan->serialize (serializers, reply), serialized_reply));
               }
               catch (...) {
                   co_return detail::current_exception_result<zlink::message_t> ();
@@ -169,17 +171,18 @@ class handler_registry_t
         auto codecs = std::make_shared<detail::handler_codec_plan_t<TRequest, TReply>> ();
         return add_handler (
           std::move (descriptor),
-          [method,
-           codecs] (service_provider_t &services, serializer_registry_t &serializers,
-                    const zlink::message_t &message,
-                    const detail::inbound_message_context_t &inbound) -> task_t<zlink::message_t> {
+          [method, codecs] (service_provider_t &services, serializer_registry_t &serializers,
+                            const zlink::message_t &message,
+                            const detail::inbound_message_context_t &inbound,
+                            encoded_payload_t *serialized_reply) -> task_t<zlink::message_t> {
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
                   auto request = codecs->deserialize (serializers, message,
                                                       inbound.message.content_type.value_or (""));
                   auto reply = (owner.*method) (request, inbound.message);
-                  return task_t<zlink::message_t> (result_t<zlink::message_t>::success (
-                    detail::encoded_payload_to_raw (codecs->serialize (serializers, reply))));
+                  return task_t<zlink::message_t> (
+                    result_t<zlink::message_t>::success (retain_handler_reply (
+                      codecs->serialize (serializers, reply), serialized_reply)));
               }
               catch (...) {
                   return task_t<zlink::message_t> (
@@ -207,10 +210,10 @@ class handler_registry_t
         auto codecs = std::make_shared<detail::handler_codec_plan_t<TRequest, TReply>> ();
         return add_handler (
           std::move (descriptor),
-          [method,
-           codecs] (service_provider_t &services, serializer_registry_t &serializers,
-                    const zlink::message_t &message,
-                    const detail::inbound_message_context_t &inbound) -> task_t<zlink::message_t> {
+          [method, codecs] (service_provider_t &services, serializer_registry_t &serializers,
+                            const zlink::message_t &message,
+                            const detail::inbound_message_context_t &inbound,
+                            encoded_payload_t *serialized_reply) -> task_t<zlink::message_t> {
               const auto plan = codecs;
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
@@ -218,7 +221,7 @@ class handler_registry_t
                                                     inbound.message.content_type.value_or (""));
                   auto reply = co_await (owner.*method) (request, inbound.message);
                   co_return result_t<zlink::message_t>::success (
-                    detail::encoded_payload_to_raw (plan->serialize (serializers, reply)));
+                    retain_handler_reply (plan->serialize (serializers, reply), serialized_reply));
               }
               catch (...) {
                   co_return detail::current_exception_result<zlink::message_t> ();
@@ -387,6 +390,17 @@ class handler_registry_t
 
   private:
     friend class detail::channel_runtime_t;
+    friend struct detail::handler_entry_t;
+
+    using internal_invoker_t =
+      std::function<task_t<zlink::message_t> (service_provider_t &,
+                                              serializer_registry_t &,
+                                              const zlink::message_t &,
+                                              const detail::inbound_message_context_t &,
+                                              encoded_payload_t *)>;
+
+    static zlink::message_t retain_handler_reply (encoded_payload_t payload,
+                                                  encoded_payload_t *serialized_reply);
 
     using terminal_invoker_t = std::function<task_t<zlink::message_t> ()>;
 
@@ -412,7 +426,8 @@ class handler_registry_t
                                 service_provider_t &services,
                                 serializer_registry_t &serializers,
                                 zlink::message_t message,
-                                detail::inbound_message_context_t inbound) const;
+                                detail::inbound_message_context_t inbound,
+                                std::shared_ptr<encoded_payload_t> serialized_reply = {}) const;
 
     template <typename TOwner, typename TPayload>
     handler_registry_t &add_void_member_handler (std::string channel_name,
@@ -426,10 +441,10 @@ class handler_registry_t
         return add_handler (
           {std::move (channel_name), std::move (topic), packet, kind, options.execution,
            std::type_index (typeid (TOwner)), std::type_index (typeid (TPayload))},
-          [method,
-           codecs] (service_provider_t &services, serializer_registry_t &serializers,
-                    const zlink::message_t &message,
-                    const detail::inbound_message_context_t &inbound) -> task_t<zlink::message_t> {
+          [method, codecs] (service_provider_t &services, serializer_registry_t &serializers,
+                            const zlink::message_t &message,
+                            const detail::inbound_message_context_t &inbound,
+                            encoded_payload_t *) -> task_t<zlink::message_t> {
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
                   auto payload = codecs->deserialize (serializers, message,
@@ -458,10 +473,10 @@ class handler_registry_t
         return add_handler (
           {std::move (channel_name), std::move (topic), packet, kind, options.execution,
            std::type_index (typeid (TOwner)), std::type_index (typeid (TPayload))},
-          [method,
-           codecs] (service_provider_t &services, serializer_registry_t &serializers,
-                    const zlink::message_t &message,
-                    const detail::inbound_message_context_t &inbound) -> task_t<zlink::message_t> {
+          [method, codecs] (service_provider_t &services, serializer_registry_t &serializers,
+                            const zlink::message_t &message,
+                            const detail::inbound_message_context_t &inbound,
+                            encoded_payload_t *) -> task_t<zlink::message_t> {
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
                   auto payload = codecs->deserialize (serializers, message,
@@ -507,10 +522,10 @@ class handler_registry_t
         auto codecs = std::make_shared<detail::handler_codec_plan_t<TPayload, void>> ();
         return add_handler (
           std::move (descriptor),
-          [method,
-           codecs] (service_provider_t &services, serializer_registry_t &serializers,
-                    const zlink::message_t &message,
-                    const detail::inbound_message_context_t &inbound) -> task_t<zlink::message_t> {
+          [method, codecs] (service_provider_t &services, serializer_registry_t &serializers,
+                            const zlink::message_t &message,
+                            const detail::inbound_message_context_t &inbound,
+                            encoded_payload_t *) -> task_t<zlink::message_t> {
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
                   auto payload = codecs->deserialize (serializers, message,
@@ -546,10 +561,10 @@ class handler_registry_t
         auto codecs = std::make_shared<detail::handler_codec_plan_t<TPayload, void>> ();
         return add_handler (
           std::move (descriptor),
-          [method,
-           codecs] (service_provider_t &services, serializer_registry_t &serializers,
-                    const zlink::message_t &message,
-                    const detail::inbound_message_context_t &inbound) -> task_t<zlink::message_t> {
+          [method, codecs] (service_provider_t &services, serializer_registry_t &serializers,
+                            const zlink::message_t &message,
+                            const detail::inbound_message_context_t &inbound,
+                            encoded_payload_t *) -> task_t<zlink::message_t> {
               try {
                   auto &owner = detail::create_dispatch_instance<TOwner> (services);
                   auto payload = codecs->deserialize (serializers, message,
@@ -566,7 +581,7 @@ class handler_registry_t
 
     handler_registry_t &
     add_handler (handler_descriptor_t descriptor,
-                 invoker_t invoker,
+                 internal_invoker_t invoker,
                  std::function<void (serializer_registry_t &)> bind_codecs = {});
     void bind_codecs (serializer_registry_t &serializers);
     friend class app_t;

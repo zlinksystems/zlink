@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/record_envelope.hpp"
 #include "m6a_runtime_tests.hpp"
 #include "mailbox_claim_fixture.hpp"
 #include "../support/m6a_mesh_fixture.hpp"
@@ -247,9 +248,9 @@ void verify_client_server_plain_hello_is_rejected ()
     zlink::poller_t dealer_poller;
     zlink::framework::detail::backend::raw_dealer_port_t port (dealer, nullptr, &dealer_poller);
     const zlink::framework::detail::backend::raw_message_t hello_message{
-      protocol::encode_client_server_client_admission (
+      protocol::encode_control_record (protocol::encode_client_server_client_admission (
         protocol::service_command_t::kHello,
-        {server_descriptor.channel_name, "security-p", 16u * 1024u * 1024u})};
+        {server_descriptor.channel_name, "security-p", 16u * 1024u * 1024u}))};
     const auto send_deadline = std::chrono::steady_clock::now () + 5s;
     bool sent = false;
     auto send_task = port.send (hello_message);
@@ -292,13 +293,13 @@ void verify_client_server_independent_raw_path ()
     client_server::raw_client_server_server_t server (
       zlink::framework::test::runtime_failure_options (
         client_server::raw_client_server_server_options_t{server_descriptor}));
-    // A two-frame record is sent to application decoding even when its head
-    // can be parsed as a control message. That path owns the protocol error.
+    // A protobuf service head followed by a second part is an invalid record.
     zlink::received_t application_candidate;
     application_candidate.parts ().push_back (zlink::message_t::from (
       protocol::encode_liveness (protocol::service_command_t::kLivenessProbe, 7)));
     application_candidate.parts ().push_back (zlink::message_t::allocate (0));
-    assert (!server.consume_control (application_candidate));
+    assert (server.consume_control (application_candidate)
+            == client_server::client_server_pump_result_t::protocol_error);
     zlink::received_t invalid_control;
     assert (server.consume_control (invalid_control)
             == client_server::client_server_pump_result_t::protocol_error);

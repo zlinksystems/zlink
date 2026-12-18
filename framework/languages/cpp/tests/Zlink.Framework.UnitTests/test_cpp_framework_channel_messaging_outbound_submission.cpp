@@ -193,17 +193,20 @@ int verify_outbound_submission (
     bool protobuf_strict_decode_succeeded = false;
     protobuf_client_runtime.bind_client_server_transport (
       "protobuf-client",
-      [] (std::string, std::string, zlink::message_t, std::map<std::string, std::string>) {
+      [] (std::string, std::string, zlink::framework::encoded_payload_t,
+          std::map<std::string, std::string>) {
           return zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
       },
-      [&] (std::string packet_name, std::string content_type, zlink::message_t payload,
-           std::chrono::milliseconds, std::map<std::string, std::string>) {
+      [&] (std::string packet_name, std::string content_type,
+           zlink::framework::encoded_payload_t payload, std::chrono::milliseconds,
+           std::map<std::string, std::string>) {
           observed_protobuf_packet_name = std::move (packet_name);
           observed_protobuf_content_type = content_type;
           observed_protobuf_payload = payload.to_string ();
           const auto decoded =
             zlink::framework::detail::deserialize_typed_payload<google::protobuf::StringValue> (
-              protobuf_serializers, payload, content_type);
+              protobuf_serializers,
+              zlink::framework::detail::encoded_payload_to_raw (std::move (payload)), content_type);
           protobuf_strict_decode_succeeded = decoded.value () == "direct-protobuf";
           const auto reply =
             protobuf_serializers.get<google::protobuf::StringValue> ().serialize (decoded);
@@ -242,13 +245,13 @@ int verify_outbound_submission (
     cancellation_client_runtime.bind_serializers (protobuf_serializers);
     cancellation_client_runtime.bind_client_server_transport (
       cancellation_channel,
-      [cancellation] (std::string, std::string, zlink::message_t,
+      [cancellation] (std::string, std::string, zlink::framework::encoded_payload_t,
                       std::map<std::string, std::string>) {
           return zlink::framework::task_t<void> (
             zlink::framework::detail::result_access_t::failure<void> (cancellation));
       },
-      [cancellation] (std::string, std::string, zlink::message_t, std::chrono::milliseconds,
-                      std::map<std::string, std::string>) {
+      [cancellation] (std::string, std::string, zlink::framework::encoded_payload_t,
+                      std::chrono::milliseconds, std::map<std::string, std::string>) {
           return zlink::framework::request_task_t<zlink::message_t> (
             zlink::framework::detail::result_access_t::failure<zlink::message_t> (cancellation));
       });

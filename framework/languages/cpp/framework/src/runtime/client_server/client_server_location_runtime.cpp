@@ -567,13 +567,13 @@ void client_server_location_runtime_t::start_client (const channel_snapshot_t &c
     _channel_runtime.bind_client_server_transport (
       channel.name,
       [this, name = channel.name] (std::string packet_name, std::string content_type,
-                                   zlink::message_t message,
+                                   encoded_payload_t message,
                                    std::map<std::string, std::string> metadata) {
           return send (name, std::move (packet_name), std::move (content_type), std::move (message),
                        std::move (metadata));
       },
       [this, name = channel.name] (std::string packet_name, std::string content_type,
-                                   zlink::message_t message, std::chrono::milliseconds timeout,
+                                   encoded_payload_t message, std::chrono::milliseconds timeout,
                                    std::map<std::string, std::string> metadata) {
           return request (name, std::move (packet_name), std::move (content_type),
                           std::move (message), timeout, std::move (metadata));
@@ -675,7 +675,7 @@ void client_server_location_runtime_t::run_transport_turns ()
 task_t<void> client_server_location_runtime_t::send (const std::string &channel_name,
                                                      std::string packet_name,
                                                      std::string content_type,
-                                                     zlink::message_t message,
+                                                     encoded_payload_t message,
                                                      std::map<std::string, std::string> metadata)
 {
     auto selected = co_await select_ready (channel_name);
@@ -692,7 +692,7 @@ request_task_t<zlink::message_t>
 client_server_location_runtime_t::request (const std::string &channel_name,
                                            std::string packet_name,
                                            std::string content_type,
-                                           zlink::message_t message,
+                                           encoded_payload_t message,
                                            std::chrono::milliseconds timeout,
                                            std::map<std::string, std::string> metadata)
 {

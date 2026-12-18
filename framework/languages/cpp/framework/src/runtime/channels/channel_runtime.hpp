@@ -158,11 +158,11 @@ class channel_runtime_state_t
       std::function<request_task_t<result_t<runtime::messaging::message_parts_t>> (
         runtime::messaging::message_parts_t, std::chrono::milliseconds)>;
     using client_server_send_t = std::function<task_t<void> (
-      std::string, std::string, zlink::message_t, std::map<std::string, std::string>)>;
+      std::string, std::string, encoded_payload_t, std::map<std::string, std::string>)>;
     using client_server_request_t =
       std::function<request_task_t<zlink::message_t> (std::string,
                                                       std::string,
-                                                      zlink::message_t,
+                                                      encoded_payload_t,
                                                       std::chrono::milliseconds,
                                                       std::map<std::string, std::string>)>;
     using fanout_publish_t = std::function<task_t<void> (
@@ -383,17 +383,19 @@ class channel_runtime_t
                                  serializer_registry_t &serializers,
                                  const handler_registry_t &handlers,
                                  zlink::message_t message,
-                                 detail::inbound_message_context_t inbound) const;
+                                 detail::inbound_message_context_t inbound,
+                                 std::shared_ptr<encoded_payload_t> serialized_reply = {}) const;
 
-    task_t<result_t<zlink::message_t>>
-    dispatch_request_on_handler_executor (std::string channel_name,
-                                          std::string topic,
-                                          std::string packet_name,
-                                          service_provider_t &services,
-                                          serializer_registry_t &serializers,
-                                          const handler_registry_t &handlers,
-                                          zlink::message_t message,
-                                          detail::inbound_message_context_t inbound) const;
+    task_t<result_t<zlink::message_t>> dispatch_request_on_handler_executor (
+      std::string channel_name,
+      std::string topic,
+      std::string packet_name,
+      service_provider_t &services,
+      serializer_registry_t &serializers,
+      const handler_registry_t &handlers,
+      zlink::message_t message,
+      detail::inbound_message_context_t inbound,
+      std::shared_ptr<encoded_payload_t> serialized_reply = {}) const;
 
     result_t<void> dispatch_send (std::string channel_name,
                                   std::string topic,

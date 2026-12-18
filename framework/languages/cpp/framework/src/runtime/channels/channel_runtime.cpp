@@ -496,21 +496,22 @@ channel_runtime_t::dispatch_request_async (std::string channel_name,
     }
 }
 
-task_t<zlink::message_t>
-channel_runtime_t::dispatch_request_in_handler (std::string channel_name,
-                                                std::string topic,
-                                                std::string packet_name,
-                                                service_provider_t &services,
-                                                serializer_registry_t &serializers,
-                                                const handler_registry_t &handlers,
-                                                zlink::message_t message,
-                                                detail::inbound_message_context_t inbound) const
+task_t<zlink::message_t> channel_runtime_t::dispatch_request_in_handler (
+  std::string channel_name,
+  std::string topic,
+  std::string packet_name,
+  service_provider_t &services,
+  serializer_registry_t &serializers,
+  const handler_registry_t &handlers,
+  zlink::message_t message,
+  detail::inbound_message_context_t inbound,
+  std::shared_ptr<encoded_payload_t> serialized_reply) const
 {
     if (auto failure = request_capability_failure (*_state, channel_name))
         return task_t<zlink::message_t> (std::move (*failure));
-    return handlers.invoke_on_handler_executor (std::move (channel_name), std::move (topic),
-                                                std::move (packet_name), services, serializers,
-                                                std::move (message), std::move (inbound));
+    return handlers.invoke_on_handler_executor (
+      std::move (channel_name), std::move (topic), std::move (packet_name), services, serializers,
+      std::move (message), std::move (inbound), std::move (serialized_reply));
 }
 
 task_t<result_t<zlink::message_t>> channel_runtime_t::dispatch_request_on_handler_executor (
@@ -521,12 +522,14 @@ task_t<result_t<zlink::message_t>> channel_runtime_t::dispatch_request_on_handle
   serializer_registry_t &serializers,
   const handler_registry_t &handlers,
   zlink::message_t message,
-  detail::inbound_message_context_t inbound) const
+  detail::inbound_message_context_t inbound,
+  std::shared_ptr<encoded_payload_t> serialized_reply) const
 {
     try {
         auto reply = co_await dispatch_request_in_handler (
           std::move (channel_name), std::move (topic), std::move (packet_name), services,
-          serializers, handlers, std::move (message), std::move (inbound));
+          serializers, handlers, std::move (message), std::move (inbound),
+          std::move (serialized_reply));
         co_return result_t<zlink::message_t>::success (std::move (reply));
     }
     catch (const framework_exception_t &error) {
@@ -1115,8 +1118,7 @@ route_client_t::submit_channel_send_erased (std::shared_ptr<detail::route_client
         if (const auto *client_server = std::get_if<0> (&*channel_transport)) {
             auto serialized = encode_payload (*state->serializers);
             co_await (*client_server) (packet_name, std::move (serialized.content_type),
-                                       detail::encoded_payload_to_raw (serialized.payload),
-                                       metadata);
+                                       std::move (serialized.payload), metadata);
             if (detail::message_flow_tracer_t (state->runtime->dispatch)
                   .enabled_for (message_flow_outcome_t::sent)) {
                 detail::message_flow_tracer_t (state->runtime->dispatch)
@@ -1559,8 +1561,8 @@ try {
                   });
             }
             auto selected = (*client_server) (packet_name, std::move (serialized.content_type),
-                                              detail::encoded_payload_to_raw (serialized.payload),
-                                              effective_timeout, std::move (metadata));
+                                              std::move (serialized.payload), effective_timeout,
+                                              std::move (metadata));
             // The selected callable stays owned until its terminal.
             return detail::project_request_reply<zlink::message_t> (
               selected, [transport = std::move (*channel_transport)] (

@@ -192,7 +192,7 @@ catch (...) {
       detail::current_exception_result<raw_request_completion_t> ());
 }
 
-std::optional<raw_message_t> raw_dealer_port_t::try_receive ()
+std::optional<std::vector<zlink::message_t>> raw_dealer_port_t::try_receive ()
 {
     std::lock_guard lock (*_socket_mutex);
     if (!_socket) {
@@ -221,8 +221,7 @@ std::optional<raw_message_t> raw_dealer_port_t::try_receive ()
         throw std::runtime_error ("raw dealer receive failed");
     }
     binding_received_release_t received_release (_received);
-    auto parts = copy_binding_parts (_received.parts ());
-    return parts;
+    return std::exchange (_received.parts (), {});
 }
 
 task_t<std::size_t> raw_dealer_port_t::expire_requests (std::chrono::steady_clock::time_point now)

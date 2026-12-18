@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "runtime/protocol/record_envelope.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -70,6 +71,17 @@
 #include "../support/channel_messaging_dispatch_fixture.hpp"
 
 using namespace framework_channel_messaging_fixture;
+
+namespace wire = zlink::framework::runtime::protocol;
+
+static auto
+logical_channel_record (const zlink::framework::runtime::messaging::message_parts_t &reply)
+{
+    const auto record = wire::decode_record (reply.items (), wire::record_kind_t::channel);
+    return zlink::framework::runtime::messaging::message_parts_t (
+      zlink::message_t::from (record.head), zlink::message_t::from (record.payload));
+}
+
 
 namespace
 {
@@ -457,8 +469,10 @@ int verify_channel_dispatch (
     if (!packet_reply) {
         return 18;
     }
-    const auto packet_reply_header = envelope_codec.decode_header (packet_reply.value ());
-    const auto packet_reply_body = envelope_codec.decode_body (packet_reply.value ());
+    const auto packet_reply_header =
+      envelope_codec.decode_header (logical_channel_record (packet_reply.value ()));
+    const auto packet_reply_body =
+      envelope_codec.decode_body (logical_channel_record (packet_reply.value ()));
     if (!packet_reply_header
         || packet_reply_header.value ().kind
              != zlink::framework::runtime::messaging::message_kind_t::response
@@ -482,7 +496,7 @@ int verify_channel_dispatch (
         return 76;
     }
     const auto no_topic_packet_reply_body =
-      envelope_codec.decode_body (no_topic_packet_reply.value ());
+      envelope_codec.decode_body (logical_channel_record (no_topic_packet_reply.value ()));
     if (!no_topic_packet_reply_body
         || serializers.get<reply_t> ()
                .deserialize (zlink::framework::detail::encoded_payload_from_raw (
@@ -503,7 +517,8 @@ int verify_channel_dispatch (
     if (!packet_error) {
         return 20;
     }
-    const auto packet_error_header = envelope_codec.decode_header (packet_error.value ());
+    const auto packet_error_header =
+      envelope_codec.decode_header (logical_channel_record (packet_error.value ()));
     if (!packet_error_header
         || packet_error_header.value ().kind
              != zlink::framework::runtime::messaging::message_kind_t::error
@@ -617,7 +632,8 @@ int verify_channel_dispatch (
     if (!malformed_reply) {
         return 108;
     }
-    const auto malformed_reply_header = envelope_codec.decode_header (malformed_reply.value ());
+    const auto malformed_reply_header =
+      envelope_codec.decode_header (logical_channel_record (malformed_reply.value ()));
     if (!malformed_reply_header
         || malformed_reply_header.value ().kind
              != zlink::framework::runtime::messaging::message_kind_t::error
@@ -673,7 +689,8 @@ int verify_channel_dispatch (
     if (!throwing_reply) {
         return 105;
     }
-    const auto throwing_reply_header = envelope_codec.decode_header (throwing_reply.value ());
+    const auto throwing_reply_header =
+      envelope_codec.decode_header (logical_channel_record (throwing_reply.value ()));
     if (!throwing_reply_header
         || throwing_reply_header.value ().kind
              != zlink::framework::runtime::messaging::message_kind_t::error
@@ -764,32 +781,26 @@ int verify_channel_dispatch (
     auto native_server_done = std::async (std::launch::async, [&] () -> int {
         zlink::received_t native_received;
         if (native_server.recv (native_received) != 0 || !native_received.reply_token ()
-            || native_received.parts ().size () != native_request_parts.size ()) {
+            || native_received.parts ().size () != 1) {
             return 76;
         }
         const auto native_dispatch_reply = packet_dispatcher.dispatch_server_message (
-          "local", copy_message_parts (native_received.parts ()), provider, serializers, handlers);
+          "local", logical_channel_record (copy_message_parts (native_received.parts ())), provider,
+          serializers, handlers);
         if (!native_dispatch_reply) {
             return 77;
         }
-        if (native_dispatch_reply.value ().size () != 2) {
+        if (native_dispatch_reply.value ().size () != 1)
             return 78;
-        }
-        zlink::message_t reply_header =
-          zlink::message_t::from (native_dispatch_reply.value ()[0].to_string ());
-        zlink::message_t reply_body =
-          zlink::message_t::from (native_dispatch_reply.value ()[1].to_string ());
-        native_received.reply ().message (reply_header).message (reply_body).submit ();
+        auto record = native_dispatch_reply.value ()[0].copy ();
+        native_received.reply ().message (record).submit ();
         return 0;
     });
 
-    zlink::message_t native_request_header =
-      zlink::message_t::from (native_request_parts[0].to_string ());
-    zlink::message_t native_request_body =
-      zlink::message_t::from (native_request_parts[1].to_string ());
+    auto native_record =
+      wire::encode_record_parts (wire::record_kind_t::channel, native_request_parts.items ());
     auto native_client_future = native_client.request ()
-                                  .message (native_request_header)
-                                  .message (native_request_body)
+                                  .message (native_record)
                                   .timeout (std::chrono::milliseconds (2000))
                                   .async ()
                                   .reply;
@@ -798,7 +809,8 @@ int verify_channel_dispatch (
     if (native_server_result != 0) {
         return native_server_result;
     }
-    const auto native_client_reply = copy_message_parts (native_client_result.value ());
+    const auto native_client_reply =
+      logical_channel_record (copy_message_parts (native_client_result.value ()));
     const auto decoded_native_reply = client_codec.decode_envelope_reply<reply_t> (
       native_client_reply, serializers, "native channel reply was empty",
       "native channel reply decode failed", "native channel request");
@@ -866,7 +878,8 @@ int verify_channel_receive (
     if (!missing_body_error) {
         return 63;
     }
-    const auto missing_body_header = envelope_codec.decode_header (missing_body_error.value ());
+    const auto missing_body_header =
+      envelope_codec.decode_header (logical_channel_record (missing_body_error.value ()));
     if (!missing_body_header
         || missing_body_header.value ().kind
              != zlink::framework::runtime::messaging::message_kind_t::error
@@ -946,8 +959,9 @@ int verify_channel_receive (
         return 26;
     }
     const auto loop_reply_header =
-      envelope_codec.decode_header (receive_result.value ().replies[0]);
-    const auto loop_reply_body = envelope_codec.decode_body (receive_result.value ().replies[0]);
+      envelope_codec.decode_header (logical_channel_record (receive_result.value ().replies[0]));
+    const auto loop_reply_body =
+      envelope_codec.decode_body (logical_channel_record (receive_result.value ().replies[0]));
     if (!loop_reply_header
         || loop_reply_header.value ().kind
              != zlink::framework::runtime::messaging::message_kind_t::response

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "runtime/protocol/record_envelope.hpp"
 #include "../support/service_control_fixture.hpp"
 
 #include "runtime/protocol/service_record_codec.hpp"
@@ -77,7 +78,10 @@ TEST (FrameworkRelocationSealContract, malformed_command_42_records_invalid_fram
 
     protocol::pb::ServiceRecord malformed;
     (void) malformed.mutable_session_relocation_seal ();
-    source.send ().message (zlink::message_t::from (malformed.SerializeAsString ())).submit ();
+    const auto head = zlink::message_t::from (malformed.SerializeAsString ());
+    source.send ()
+      .message (protocol::encode_record (protocol::record_kind_t::service, head.bytes ()))
+      .submit ();
     ASSERT_TRUE (eventually ([&] {
         return transport.pump_one (std::chrono::steady_clock::now ()).result ().value ()
                == mesh::raw_mesh_pump_result_t::protocol_error;

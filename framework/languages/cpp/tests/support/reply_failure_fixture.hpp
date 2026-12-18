@@ -112,7 +112,6 @@ inline bool valid_service_reply_failure (
         reply.set_failure_code (failure);
     (void) reply.mutable_tail ()->mutable_otherwise_case ();
     runtime::protocol::service_wire::ValidatorContext context;
-    context.frameCount = 1;
     context.originalOperationKind = service::v1::MESH_OPERATION_KIND_NODE_REQUEST;
     return !runtime::protocol::service_wire::validate (reply, context);
 }

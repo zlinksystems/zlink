@@ -81,6 +81,7 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
     if (record.parts ().size () != 2)
         co_return;
     std::optional<zlink::message_t> pending_reply;
+    std::shared_ptr<encoded_payload_t> serialized_reply;
     std::optional<framework_exception_t> pending_failure_reply;
     try {
         /* Ingress validates the envelope and captures flow fields.
@@ -137,9 +138,10 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
         auto scope = zlink::framework::detail::service_scope_t::create (
           _services, zlink::framework::detail::service_scope_kind_t::handler_invocation);
         if (record.reply_token ()) {
+            serialized_reply = std::make_shared<encoded_payload_t> ();
             auto reply = co_await _channel_runtime.dispatch_request_on_handler_executor (
               record.owner, {}, request_envelope.message_name, scope.provider (), *_serializers,
-              *_handlers, std::move (message), inbound);
+              *_handlers, std::move (message), inbound, serialized_reply);
             if (reply) {
                 pending_reply.emplace (std::move (reply.value ()));
             } else {
@@ -263,7 +265,8 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
         if (pending_reply)
             (void) co_await owner->reply (
               record, std::move (*pending_reply),
-              runtime::messaging::envelope_codec_t::default_content_type);
+              runtime::messaging::envelope_codec_t::default_content_type,
+              std::move (*serialized_reply));
         else if (pending_failure_reply)
             (void) co_await owner->reply (record, *pending_failure_reply);
     }

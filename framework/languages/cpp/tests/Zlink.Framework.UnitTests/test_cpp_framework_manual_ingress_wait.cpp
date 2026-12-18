@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/record_envelope.hpp"
 #include "runtime/utils/available_processor_count.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/service_control_fixture.hpp"
@@ -270,7 +271,8 @@ TEST (ManualIngressWait, AdmittedPeerArmsExistingLivenessDeadline)
         const auto hello = fw::runtime::protocol::encode_client_server_client_admission (
           fw::runtime::protocol::service_command_t::kHello,
           {"manual-wait", "default", 1024 * 1024});
-        auto message = zlink::message_t::from (hello);
+        auto message =
+          zlink::message_t::from (fw::runtime::protocol::encode_control_record (hello));
         auto pending = client.request (zlink::routing_id_t::from ("manual-wait-server"))
                          .message (message)
                          .timeout (2s)
@@ -360,7 +362,8 @@ TEST (ManualIngressWait, OnlyAdmittedPeerReceivesDescriptorUpdates)
         const auto hello = fw::runtime::protocol::encode_client_server_client_admission (
           fw::runtime::protocol::service_command_t::kHello,
           {"manual-wait", "default", 1024 * 1024});
-        auto message = zlink::message_t::from (hello);
+        auto message =
+          zlink::message_t::from (fw::runtime::protocol::encode_control_record (hello));
         auto pending = client.request (zlink::routing_id_t::from ("manual-wait-server"))
                          .message (message)
                          .timeout (2s)
@@ -370,7 +373,10 @@ TEST (ManualIngressWait, OnlyAdmittedPeerReceivesDescriptorUpdates)
         ASSERT_TRUE (admission);
         ASSERT_EQ (1u, admission.value ().size ());
         const auto descriptor = fw::runtime::protocol::decode_client_server_server_admission (
-          fw::runtime::protocol::message_bytes (admission.value ().front ()),
+          fw::runtime::protocol::record_octets (
+            fw::runtime::protocol::decode_record (admission.value (),
+                                                  fw::runtime::protocol::record_kind_t::service)
+              .head),
           fw::runtime::protocol::service_command_t::kAdmit);
         EXPECT_EQ (37u, descriptor.weight);
         runtime.set_server_weight ("manual-wait", 38);
@@ -382,7 +388,10 @@ TEST (ManualIngressWait, OnlyAdmittedPeerReceivesDescriptorUpdates)
                 continue;
             ASSERT_EQ (static_cast<int> (zlink::recv_result_t::ok), result);
             ASSERT_EQ (1u, received.parts ().size ());
-            const auto bytes = fw::runtime::protocol::message_bytes (received.parts ().front ());
+            const auto bytes = fw::runtime::protocol::record_octets (
+              fw::runtime::protocol::decode_record (received.parts (),
+                                                    fw::runtime::protocol::record_kind_t::service)
+                .head);
             const auto control = fw::test::decode_service_control (bytes);
             if (control.has_update ()) {
                 const auto update = fw::runtime::protocol::client_server_descriptor (control);
@@ -527,11 +536,9 @@ TEST (ManualIngressWait, SuspendedHandlersReturnWorkersBeforeTerminal)
         auto parts = fw::runtime::messaging::envelope_codec_t{}
                        .encode_parts (header, std::string ("payload"), source.serializers)
                        .take_items ();
-        auto operation =
-          client.send (zlink::routing_id_t::from ("manual-wait-server")).message (parts[0]);
-        for (std::size_t part = 1; part < parts.size (); ++part)
-            operation = std::move (operation).message (parts[part]);
-        std::move (operation).submit ();
+        auto record = fw::runtime::protocol::encode_record_parts (
+          fw::runtime::protocol::record_kind_t::channel, parts);
+        client.send (zlink::routing_id_t::from ("manual-wait-server")).message (record).submit ();
     }
     std::unique_lock lock (handler->mutex);
     EXPECT_TRUE (handler->changed.wait_for (lock, 2s, [&] { return handler->entered > workers; }))

@@ -61,7 +61,8 @@ class CppFrameworkSubmissionFailure : public ::testing::TestWithParam<bool>
         int attempts = 0;
         runtime.bind_client_server_transport (
           "submission-client", {},
-          [&] (std::string, std::string, zlink::message_t, std::chrono::milliseconds,
+          [&] (std::string, std::string, zlink::framework::encoded_payload_t,
+               std::chrono::milliseconds,
                std::map<std::string, std::string>) -> fw::request_task_t<zlink::message_t> {
               ++attempts;
               if (!GetParam ())
@@ -156,7 +157,7 @@ TEST (CppFrameworkSubmissionLifetime, AdmissionFailureRetainsPhysicalRequest)
     fw::task_completion_source_t<zlink::message_t> physical;
     runtime.bind_client_server_transport (
       "submission-lifetime", {},
-      [&] (std::string, std::string, zlink::message_t, std::chrono::milliseconds,
+      [&] (std::string, std::string, zlink::framework::encoded_payload_t, std::chrono::milliseconds,
            std::map<std::string, std::string>) {
           auto reply = fw::detail::with_task_resume_scheduler (
             physical.task (), [] (std::function<void ()> work) { work (); });
@@ -222,7 +223,7 @@ TEST (CppFrameworkSubmissionLifetime, NonStandardAdmissionFailureRetainsDynamicC
     int attempts = 0;
     runtime.bind_client_server_transport (
       "nonstandard-submission", {},
-      [&] (std::string, std::string, zlink::message_t, std::chrono::milliseconds,
+      [&] (std::string, std::string, zlink::framework::encoded_payload_t, std::chrono::milliseconds,
            std::map<std::string, std::string>) {
           ++attempts;
           auto reply = fw::detail::with_task_resume_scheduler (
@@ -461,7 +462,7 @@ TEST_P (CppFrameworkDecodeFailure, ReceiverReplyRetainsOriginalCause)
     runtime.bind_serializers (serializers);
     runtime.bind_client_server_transport (
       "decode-reply", {},
-      [] (std::string, std::string, zlink::message_t, std::chrono::milliseconds,
+      [] (std::string, std::string, zlink::framework::encoded_payload_t, std::chrono::milliseconds,
           std::map<std::string, std::string>) {
           return fw::request_task_t<zlink::message_t> (fw::result_t<zlink::message_t>::success (
             zlink::message_t::from (std::string ("payload"))));

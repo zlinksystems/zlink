@@ -901,7 +901,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                         std::uint64_t expected_binding_generation,
                         std::uint64_t authority_owner_generation,
                         std::uint64_t owner_lease_generation,
-                        std::variant<protocol::application_payload_t, zlink::message_t> application,
+                        protocol::application_payload_t application,
                         zlink::framework::detail::backend::raw_send_stage_trace_t trace = {},
                         std::optional<std::uint8_t> channel = std::nullopt);
     task_t<zlink::submit_result_t> request_to_actor (

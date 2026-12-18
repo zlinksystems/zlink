@@ -271,7 +271,8 @@ TEST (CppFrameworkRouteClientChannelRouting, PendingClientServerSendOwnsCallArgu
     const std::string channel_name = "client-server-suspended-send-channel";
     runtime.bind_client_server_transport (
       channel_name,
-      [&] (std::string packet_name, std::string content_type, zlink::message_t payload,
+      [&] (std::string packet_name, std::string content_type,
+           zlink::framework::encoded_payload_t payload,
            std::map<std::string, std::string> metadata) -> task_t<void> {
           entered = true;
           co_await release.task ();
@@ -324,8 +325,8 @@ TEST (CppFrameworkRouteClientChannelRouting, PendingClientServerRequestOwnsCallA
     const std::string channel_name = "client-server-suspended-request-channel";
     runtime.bind_client_server_transport (
       channel_name, {},
-      [&] (std::string packet_name, std::string content_type, zlink::message_t payload,
-           std::chrono::milliseconds timeout,
+      [&] (std::string packet_name, std::string content_type,
+           zlink::framework::encoded_payload_t payload, std::chrono::milliseconds timeout,
            std::map<std::string, std::string> metadata) -> request_task_t<zlink::message_t> {
           entered = true;
           co_await release.task ();
@@ -376,7 +377,8 @@ TEST (CppFrameworkRouteClientChannelRouting, UnawaitedRequestDoesNotBlockFollowi
     const std::string channel_name = "mixed-send-request-channel";
     runtime.bind_client_server_transport (
       channel_name,
-      [&] (std::string packet_name, std::string content_type, zlink::message_t payload,
+      [&] (std::string packet_name, std::string content_type,
+           zlink::framework::encoded_payload_t payload,
            std::map<std::string, std::string>) -> task_t<void> {
           EXPECT_EQ (packet_name, route_event_t::packet_name);
           EXPECT_EQ (content_type, "application/x-route-event");
@@ -384,8 +386,8 @@ TEST (CppFrameworkRouteClientChannelRouting, UnawaitedRequestDoesNotBlockFollowi
           ++send_submissions;
           co_return;
       },
-      [&] (std::string packet_name, std::string content_type, zlink::message_t payload,
-           std::chrono::milliseconds timeout,
+      [&] (std::string packet_name, std::string content_type,
+           zlink::framework::encoded_payload_t payload, std::chrono::milliseconds timeout,
            std::map<std::string, std::string>) -> request_task_t<zlink::message_t> {
           request_submitted = true;
           EXPECT_EQ (packet_name, route_request_t::packet_name);
@@ -548,10 +550,10 @@ TEST (CppFrameworkRouteClientChannelRouting, ResolvesRouteMeshAndClientServerCha
 
     runtime.bind_client_server_transport (
       "client-server-channel",
-      [&] (std::string packet_name, std::string content_type, zlink::message_t payload,
+      [&] (std::string packet_name, std::string content_type,
+           zlink::framework::encoded_payload_t payload,
            std::map<std::string, std::string> metadata) {
-          const auto decoded = serializers.get<route_event_t> ().deserialize (
-            zlink::framework::detail::encoded_payload_from_raw (payload));
+          const auto decoded = serializers.get<route_event_t> ().deserialize (payload);
           if (packet_name != route_event_t::packet_name
               || content_type != "application/x-route-event" || decoded.value != 31
               || metadata != std::map<std::string, std::string>{{"tenant-id", "tenant-42"}}) {
@@ -561,10 +563,10 @@ TEST (CppFrameworkRouteClientChannelRouting, ResolvesRouteMeshAndClientServerCha
           ++client_server_send_count;
           return zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
       },
-      [&] (std::string packet_name, std::string content_type, zlink::message_t payload,
-           std::chrono::milliseconds timeout, std::map<std::string, std::string> metadata) {
-          const auto decoded = serializers.get<route_request_t> ().deserialize (
-            zlink::framework::detail::encoded_payload_from_raw (payload));
+      [&] (std::string packet_name, std::string content_type,
+           zlink::framework::encoded_payload_t payload, std::chrono::milliseconds timeout,
+           std::map<std::string, std::string> metadata) {
+          const auto decoded = serializers.get<route_request_t> ().deserialize (payload);
           if (packet_name != route_request_t::packet_name
               || content_type != "application/x-route-request" || decoded.value != 19
               || timeout != 41ms
@@ -860,14 +862,14 @@ TEST (CppFrameworkRouteClientChannelRouting, ChannelTransportLookupDoesNotEnterS
     channel.bind_client_server_transport (
       "lookup-channel",
       [observer = spot_lookup_copy_observer_t (send_lane_copies),
-       &sends] (std::string, std::string, zlink::message_t,
+       &sends] (std::string, std::string, zlink::framework::encoded_payload_t,
                 std::map<std::string, std::string>) -> task_t<void> {
           ++sends;
           co_return;
       },
-      [observer = spot_lookup_copy_observer_t (request_lane_copies),
-       &requests] (std::string, std::string, zlink::message_t, std::chrono::milliseconds,
-                   std::map<std::string, std::string>) -> request_task_t<zlink::message_t> {
+      [observer = spot_lookup_copy_observer_t (request_lane_copies), &requests] (
+        std::string, std::string, zlink::framework::encoded_payload_t, std::chrono::milliseconds,
+        std::map<std::string, std::string>) -> request_task_t<zlink::message_t> {
           ++requests;
           co_await detail::request_admitted_t{};
           co_return zlink::message_t::from (std::string ("2"));

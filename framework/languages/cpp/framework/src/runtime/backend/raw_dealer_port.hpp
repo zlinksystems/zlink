@@ -47,7 +47,7 @@ class raw_dealer_port_t
              runtime::mesh::service_liveness_registry_t::connection_t admission = {},
              std::shared_ptr<task_completion_source_t<void>> admitted = {},
              std::optional<std::chrono::steady_clock::time_point> deadline = {});
-    std::optional<raw_message_t> try_receive ();
+    std::optional<std::vector<zlink::message_t>> try_receive ();
     void close ();
     task_t<std::size_t> expire_requests (std::chrono::steady_clock::time_point now);
     std::optional<std::chrono::steady_clock::time_point> next_request_deadline () const;

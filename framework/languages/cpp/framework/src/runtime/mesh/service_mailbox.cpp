@@ -109,9 +109,8 @@ const protocol::service_wire_header_t &service_mailbox_record_t::service_header 
         auto parsed = std::make_shared<protocol::service_control_record_t> ();
         if (!protocol::parse_service_record_head (bytes, parsed->record))
             throw protocol::service_wire_error_t ("mailbox record has an invalid ServiceRecord");
-        protocol::validate_service_record (parsed->record, parts ().size (),
-                                           parts ().size () > 1 ? std::optional{parts ()[1].size ()}
-                                                                : std::nullopt);
+        protocol::validate_service_record (
+          parsed->record, parts ().size () > 1 ? std::optional{parts ()[1].size ()} : std::nullopt);
         if (parsed->record.has_instance_spot () || parsed->record.has_instance_spot_follow ())
             instance_spot = std::make_unique<protocol::instance_spot_service_record_t> (
               protocol::read_instance_spot_service_record (parsed->record));

@@ -37,12 +37,29 @@ namespace fw = zlink::framework;
 namespace wire = fw::runtime::protocol;
 using fw::tests::native_call_scope_t;
 
+struct native_record_bytes_t
+{
+    std::span<const std::byte> bytes;
+};
+
+std::span<const std::byte> record_part_bytes (native_record_bytes_t part) noexcept
+{
+    return part.bytes;
+}
+
 bool service_control_message (const void *data, std::size_t size) noexcept
 {
-    const auto bytes = std::span (static_cast<const std::uint8_t *> (data), size);
+    const auto bytes = std::span (static_cast<const std::byte *> (data), size);
+    const std::array parts{native_record_bytes_t{bytes}};
     fw::service::v1::ServiceRecord record;
-    if (!wire::parse_service_record_head (bytes, record))
+    try {
+        const auto view = wire::decode_record (parts, wire::record_kind_t::service);
+        if (!wire::parse_service_record_head (wire::record_octets (view.head), record))
+            return false;
+    }
+    catch (const fw::framework_exception_t &) {
         return false;
+    }
     return record.has_hello () || record.has_admit () || record.has_reject ()
            || record.has_update () || record.has_liveness_probe () || record.has_liveness_ack ();
 }
@@ -468,7 +485,7 @@ TEST (RequestNativeCounts, NativeCountersDetectAnInjectedCopyAndItsLifecycle)
     std::size_t index = 0;
     for (const auto command :
          {wire::service_command_t::kLivenessProbe, wire::service_command_t::kLivenessAck}) {
-        auto bytes = wire::encode_liveness (command, 1);
+        auto bytes = wire::encode_control_record (wire::encode_liveness (command, 1));
         zlink_msg_t control, borrowed;
         EXPECT_EQ (0, zlink_msg_init_data (
                         &control, bytes.data (), bytes.size (), [] (void *, void *) {}, nullptr));
@@ -541,6 +558,9 @@ TEST (RequestNativeCounts, RealRoundTripReportsSourceNativeCallsPerRequest)
       });
     auto client = builder.route_client (serializers);
     constexpr std::size_t requests = 8;
+    constexpr std::size_t initializations_per_request = 6;
+    // The binding adopts the completed Core part without initializing a placeholder.
+    constexpr std::size_t closes_per_request = initializations_per_request + 1;
     native_call_scope_t calls (service_control_message);
     for (std::size_t i = 0; i < requests; ++i) {
         auto reply =
@@ -591,8 +611,9 @@ TEST (RequestNativeCounts, RealRoundTripReportsSourceNativeCallsPerRequest)
         EXPECT_EQ (reply.result ().value ().value, 41);
         // Keep source cleanup in the measured window before excluding the next
         // target turn. These are lifecycle counts, not elapsed-time budgets.
-        constexpr std::size_t closes_per_request = 9;
-        ASSERT_TRUE (calls.wait_for_closes ((i + 1) * closes_per_request, deadline));
+        ASSERT_TRUE (calls.wait_for_closes ((i + 1) * closes_per_request, deadline))
+          << "request=" << i + 1 << " init=" << calls[0] + calls[1] + calls[2]
+          << " copy=" << calls[3] << " close=" << calls[4];
     }
     source.stop ();
     fw::tests::count_native_calls.store (false);
@@ -600,12 +621,11 @@ TEST (RequestNativeCounts, RealRoundTripReportsSourceNativeCallsPerRequest)
       "source-native requests=%zu init=%zu init_size=%zu init_data=%zu copy=%zu "
       "close=%zu poller_wait=%zu (excludes service controls; includes source shutdown)\n",
       requests, calls[0], calls[1], calls[2], calls[3], calls[4], calls[5]);
-    // Binding retains two native send views. Framework creates one typed body
-    // and two service parts; the receive owner initializes two adoption slots.
-    // The JSON header is written directly into the service payload frame.
-    EXPECT_EQ (calls[3], requests * 2);
-    EXPECT_EQ (calls[0] + calls[1] + calls[2], requests * 7);
-    EXPECT_EQ (calls[4], requests * 9);
+    // Binding retains one native send view. The response adopts one Core message
+    // and keeps both logical fields as slices of that message.
+    EXPECT_EQ (calls[3], requests);
+    EXPECT_EQ (calls[0] + calls[1] + calls[2], requests * initializations_per_request);
+    EXPECT_EQ (calls[4], requests * closes_per_request);
     target.stop ();
 }
 

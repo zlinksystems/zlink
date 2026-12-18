@@ -295,6 +295,7 @@ struct service_mailbox_record_t
             record.source_routing_id = record._received.routing_id ()->to_bytes ();
         return record;
     }
+    zlink::received_t &receive_target () noexcept { return _received; }
     const std::vector<zlink::message_t> &parts () const { return _received.parts (); }
     bool decode_bound_session_push (const service::v1::BoundSessionSend &send, bool capture_flow);
     std::pair<detail::stream_header_t, zlink::message_t> take_bound_session_frame ();

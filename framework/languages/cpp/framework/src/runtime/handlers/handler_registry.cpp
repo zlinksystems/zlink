@@ -169,7 +169,7 @@ namespace detail
 struct handler_entry_t
 {
     handler_descriptor_t descriptor;
-    handler_registry_t::invoker_t invoker;
+    handler_registry_t::internal_invoker_t invoker;
     std::function<void (serializer_registry_t &)> bind_codecs;
 };
 
@@ -412,18 +412,19 @@ handler_registry_t::invoke (std::string_view channel_name,
         result_t<zlink::message_t> result = result_t<zlink::message_t>::failure (
           framework_error_kind_t::internal_failure, "handler failed");
         try {
-            result =
-              invoke_filters_async (
-                dispatch_kind_for (entry->descriptor.kind), services, serializers,
-                owned_inbound.message,
-                [&services, &serializers, entry, owned_message, &owned_inbound] {
-                    if (owned_inbound.before_application_handler) {
-                        auto before = std::exchange (owned_inbound.before_application_handler, {});
-                        before ();
-                    }
-                    return entry->invoker (services, serializers, *owned_message, owned_inbound);
-                })
-                .result ();
+            result = invoke_filters_async (
+                       dispatch_kind_for (entry->descriptor.kind), services, serializers,
+                       owned_inbound.message,
+                       [&services, &serializers, entry, owned_message, &owned_inbound] {
+                           if (owned_inbound.before_application_handler) {
+                               auto before =
+                                 std::exchange (owned_inbound.before_application_handler, {});
+                               before ();
+                           }
+                           return entry->invoker (services, serializers, *owned_message,
+                                                  owned_inbound, nullptr);
+                       })
+                       .result ();
             if (!result)
                 result.value ();
         }
@@ -496,14 +497,15 @@ handler_registry_t::invoke_async (std::string_view channel_name,
     }
 }
 
-task_t<zlink::message_t>
-handler_registry_t::invoke_on_handler_executor (std::string channel_name,
-                                                std::string topic,
-                                                std::string packet_name,
-                                                service_provider_t &services,
-                                                serializer_registry_t &serializers,
-                                                zlink::message_t message,
-                                                detail::inbound_message_context_t inbound) const
+task_t<zlink::message_t> handler_registry_t::invoke_on_handler_executor (
+  std::string channel_name,
+  std::string topic,
+  std::string packet_name,
+  service_provider_t &services,
+  serializer_registry_t &serializers,
+  zlink::message_t message,
+  detail::inbound_message_context_t inbound,
+  std::shared_ptr<encoded_payload_t> serialized_reply) const
 {
     const auto *entry =
       detail::find_handler_entry (_state->handlers, channel_name, topic, packet_name, true);
@@ -517,12 +519,13 @@ handler_registry_t::invoke_on_handler_executor (std::string channel_name,
     try {
         result = result_t<zlink::message_t>::success (co_await invoke_filters_async (
           dispatch_kind_for (entry->descriptor.kind), services, serializers, owned_inbound.message,
-          [&services, &serializers, entry, &message, &owned_inbound] {
+          [&services, &serializers, entry, &message, &owned_inbound, &serialized_reply] {
               if (owned_inbound.before_application_handler) {
                   auto before = std::exchange (owned_inbound.before_application_handler, {});
                   before ();
               }
-              return entry->invoker (services, serializers, message, owned_inbound);
+              return entry->invoker (services, serializers, message, owned_inbound,
+                                     serialized_reply.get ());
           }));
     }
     catch (const framework_exception_t &) {
@@ -537,6 +540,15 @@ handler_registry_t::invoke_on_handler_executor (std::string channel_name,
     co_return result;
 }
 
+zlink::message_t handler_registry_t::retain_handler_reply (encoded_payload_t payload,
+                                                           encoded_payload_t *serialized_reply)
+{
+    if (!serialized_reply)
+        return detail::encoded_payload_to_raw (std::move (payload));
+    *serialized_reply = std::move (payload);
+    return detail::encoded_payload_to_raw (*serialized_reply);
+}
+
 void handler_registry_t::bind_codecs (serializer_registry_t &serializers)
 {
     for (auto &[_, entry] : _state->handlers)
@@ -546,7 +558,7 @@ void handler_registry_t::bind_codecs (serializer_registry_t &serializers)
 
 handler_registry_t &
 handler_registry_t::add_handler (handler_descriptor_t descriptor,
-                                 invoker_t invoker,
+                                 internal_invoker_t invoker,
                                  std::function<void (serializer_registry_t &)> bind_codecs)
 {
     const auto duplicate_packet =

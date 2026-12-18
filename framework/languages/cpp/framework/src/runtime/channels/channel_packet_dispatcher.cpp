@@ -39,6 +39,17 @@ inbound_message_context_t make_inbound_context (const std::string &channel_name,
     return inbound;
 }
 
+runtime::messaging::message_parts_t
+encode_reply_record (const runtime::messaging::envelope_header_t &header,
+                     zlink::message_t body,
+                     encoded_payload_t serialized = {})
+{
+    std::vector<zlink::message_t> wire;
+    wire.push_back (runtime::messaging::envelope_codec_t{}.encode_channel_record (
+      header, std::move (body), std::move (serialized)));
+    return runtime::messaging::message_parts_t (std::move (wire));
+}
+
 } // namespace
 
 channel_packet_dispatcher_t::channel_packet_dispatcher_t (channel_runtime_t runtime) :
@@ -171,8 +182,8 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
                 framework_exception_t error (body.error_kind (), body.error ()
                                                                    ? body.error ()->what ()
                                                                    : "channel body decode failed");
-                co_return finish_result (result_t<runtime::messaging::message_parts_t>::success (
-                  writer.reply_raw_envelope (
+                co_return finish_result (
+                  result_t<runtime::messaging::message_parts_t>::success (encode_reply_record (
                     writer.create_error_header (std::move (channel_name), header.value (), error),
                     zlink::message_t::from (""))));
             }
@@ -182,14 +193,16 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
         }
 
         if (header.value ().kind == runtime::messaging::message_kind_t::request) {
+            auto serialized_reply = std::make_shared<encoded_payload_t> ();
             auto reply = result_t<zlink::message_t>::failure (
               framework_error_kind_t::internal_failure, "channel request failed");
             try {
+                auto inbound = make_inbound_context (channel_name, header.value (),
+                                                     before_application_handler, received_at);
                 auto pending = _runtime.dispatch_request_in_handler (
                   channel_name, header.value ().topic.value_or (""), header.value ().message_name,
-                  invocation_services, serializers, handlers, body.value (),
-                  make_inbound_context (channel_name, header.value (), before_application_handler,
-                                        received_at));
+                  invocation_services, serializers, handlers, body.value (), std::move (inbound),
+                  serialized_reply);
                 if (!pending.await_ready () && executor)
                     physical_work = executor->retain_internal_work ();
                 reply = result_t<zlink::message_t>::success (co_await pending);
@@ -218,8 +231,8 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
                       reply.error () ? std::make_exception_ptr (*reply.error ())
                                      : std::exception_ptr{}};
                 });
-                co_return finish_result (result_t<runtime::messaging::message_parts_t>::success (
-                  writer.reply_raw_envelope (
+                co_return finish_result (
+                  result_t<runtime::messaging::message_parts_t>::success (encode_reply_record (
                     writer.create_error_header (std::move (channel_name), header.value (), error),
                     zlink::message_t::from (""))));
             }
@@ -244,11 +257,12 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
                                 return event;
                             });
             }
+            auto reply_header =
+              writer.create_reply_header (runtime::messaging::message_kind_t::response,
+                                          std::move (channel_name), header.value ());
             co_return finish_result (
-              result_t<runtime::messaging::message_parts_t>::success (writer.reply_raw_envelope (
-                writer.create_reply_header (runtime::messaging::message_kind_t::response,
-                                            std::move (channel_name), header.value ()),
-                reply.value ())));
+              result_t<runtime::messaging::message_parts_t>::success (encode_reply_record (
+                reply_header, std::move (reply.value ()), std::move (*serialized_reply))));
         }
 
         if (header.value ().kind == runtime::messaging::message_kind_t::command

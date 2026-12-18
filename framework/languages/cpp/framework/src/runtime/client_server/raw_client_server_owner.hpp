@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "runtime/protocol/record_envelope.hpp"
+
 #include "runtime/host/runtime_failure_collector.hpp"
 #include "runtime/backend/raw_dealer_port.hpp"
 #include "runtime/backend/raw_route_port.hpp"
@@ -131,7 +133,7 @@ class raw_client_server_server_t
     std::optional<zlink::poll_event_flag_t> poll (std::chrono::milliseconds timeout,
                                                   bool accept_application_receive = true);
     void signal_activity () noexcept;
-    std::optional<client_server_pump_result_t> consume_control (const zlink::received_t &received);
+    std::optional<client_server_pump_result_t> consume_control (zlink::received_t &received);
     void record_application_activity (const std::vector<received_application_record_t> &records);
     void observe_monitor_event (const zlink::monitor_event_t &event);
     std::optional<mesh::service_liveness_registry_t::clock_t::time_point>
@@ -166,7 +168,8 @@ class raw_client_server_server_t
                         const protocol::application_payload_t &payload);
     task_t<bool> reply (const mesh::service_mailbox_record_t &request,
                         zlink::message_t body,
-                        std::string content_type);
+                        std::string content_type,
+                        encoded_payload_t serialized = {});
     task_t<bool> reply (const mesh::service_mailbox_record_t &request,
                         const framework_exception_t &error);
 
@@ -185,6 +188,7 @@ class raw_client_server_server_t
     bool record_application_activity_in_owner (const received_application_record_t &received);
     client_server_pump_result_t
     process_control_received (const detail::backend::raw_received_t &received,
+                              protocol::record_view_t wire,
                               mesh::service_liveness_registry_t::clock_t::time_point now);
     task_t<client_server_pump_result_t> enqueue_application_record (
       detail::backend::raw_received_t received,
@@ -283,12 +287,12 @@ class raw_client_server_client_t
              std::map<std::string, std::string> metadata = {});
     task_t<zlink::submit_result_t> send (std::string packet_name,
                                          std::string content_type,
-                                         zlink::message_t body,
+                                         encoded_payload_t body,
                                          std::map<std::string, std::string> metadata = {});
     request_task_t<client_server_request_completion_t>
     request (std::string packet_name,
              std::string content_type,
-             zlink::message_t body,
+             encoded_payload_t body,
              std::chrono::milliseconds timeout,
              std::map<std::string, std::string> metadata = {});
     std::size_t pending_request_count () const noexcept;

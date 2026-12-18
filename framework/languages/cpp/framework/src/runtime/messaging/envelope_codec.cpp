@@ -5,6 +5,7 @@
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/protocol/record_envelope.hpp"
 
 #include <channel-header-v1.pb.h>
 #include <google/protobuf/wire_format_lite.h>
@@ -658,6 +659,52 @@ bool envelope_header_t::can_correlate_reply () const noexcept
     return valid_correlation_id (correlation_id);
 }
 
+zlink::message_t envelope_codec_t::encode_channel_record (const envelope_header_t &header,
+                                                          zlink::message_t body,
+                                                          encoded_payload_t serialized) const
+{
+    const auto bytes = serialized.bytes ();
+    // A dispatch filter may replace the reply. The handler's serializer storage
+    // can be reused if the final reply still borrows exactly that payload.
+    if (!bytes.empty () && bytes.data () == body.data () && bytes.size () == body.size ()) {
+        body = {};
+        return encode_channel_record (header, std::move (serialized));
+    }
+    return encode_channel_record (header, body.bytes ());
+}
+
+zlink::message_t envelope_codec_t::encode_channel_record (const envelope_header_t &header,
+                                                          std::span<const std::byte> payload) const
+{
+    return encode_channel_record (header, detail::encoded_payload_from_raw (payload));
+}
+
+zlink::message_t envelope_codec_t::encode_channel_record (const envelope_header_t &header,
+                                                          encoded_payload_t payload) const
+{
+    auto &proto = channel_header_encode_scratch ();
+    populate_outgoing_proto (proto, header, header.content_type, {});
+    const auto head_size = serialized_header_size (proto, {});
+    const auto prefix_size = protocol::record_prefix_size + head_size;
+    auto *text = std::get_if<encoded_payload_t::text_storage_t> (&payload._storage);
+    if (text && text->unique () && prefix_size <= encoded_payload_t::wire_headroom) {
+        const auto offset = encoded_payload_t::wire_headroom - prefix_size;
+        const auto prefix =
+          std::as_writable_bytes (std::span (**text)).subspan (offset, prefix_size);
+        protocol::write_record_prefix (prefix, protocol::record_kind_t::channel, head_size);
+        serialize_header_into (proto, prefix.subspan (protocol::record_prefix_size), {});
+        return encoded_payload_t::retain_text (std::move (*text), offset);
+    }
+    const auto bytes = payload.bytes ();
+    auto wire =
+      protocol::allocate_record (protocol::record_kind_t::channel, head_size, bytes.size ());
+    auto fields = wire.bytes ().subspan (protocol::record_prefix_size);
+    serialize_header_into (proto, fields.first (head_size), {});
+    if (!bytes.empty ())
+        std::memcpy (fields.data () + head_size, bytes.data (), bytes.size ());
+    return wire;
+}
+
 zlink::message_t envelope_codec_t::encode_header (const envelope_header_t &header) const
 {
     return encode_header (header, header.content_type);
@@ -772,7 +819,8 @@ result_t<zlink::message_t> envelope_codec_t::decode_body (const message_parts_t 
 namespace zlink::framework::runtime::protocol
 {
 
-zlink::message_t application_envelope_encoder_t::encode_service_payload () const
+zlink::message_t application_envelope_encoder_t::encode_service_payload (
+  const service_head_writer_t &write_head) const
 {
     using namespace messaging;
     return encode_application_envelope_message (
@@ -780,7 +828,7 @@ zlink::message_t application_envelope_encoder_t::encode_service_payload () const
       [plan = _state.get ()] (std::span<std::byte> destination) {
           serialize_header_into (plan->header, destination, plan->fixed_fields);
       },
-      _state->body.bytes ());
+      _state->body.bytes (), write_head);
 }
 
 } // namespace zlink::framework::runtime::protocol

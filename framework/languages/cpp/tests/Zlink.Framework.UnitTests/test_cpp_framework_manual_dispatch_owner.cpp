@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/record_envelope.hpp"
 #include <algorithm>
 #include "runtime/channels/channel_packet_dispatcher.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
@@ -137,7 +138,10 @@ void check_synchronous_handler_owner (bool request)
     EXPECT_EQ (worker_thread, handler.entered_on)
       << "the granted application worker reposted the record to another executor";
     if (request) {
-        const auto body = messaging::envelope_codec_t{}.decode_body (reply.value ());
+        const auto wire = fw::runtime::protocol::decode_record (
+          reply.value ().items (), fw::runtime::protocol::record_kind_t::channel);
+        const auto body = messaging::envelope_codec_t{}.decode_body (messaging::message_parts_t (
+          zlink::message_t::from (wire.head), zlink::message_t::from (wire.payload)));
         ASSERT_TRUE (body);
         EXPECT_EQ ("8", body.value ().to_string ());
     } else {
@@ -445,8 +449,9 @@ struct native_manual_fixture_t
                    header, zlink::message_t::from (*body))
                : messaging::envelope_codec_t{}.encode_parts (header, payload_t{value}, serializers);
         auto messages = std::move (parts).take_items ();
-        auto submission =
-          client->request ().message (messages[0]).message (messages[1]).timeout (timeout).async ();
+        auto record = fw::runtime::protocol::encode_record_parts (
+          fw::runtime::protocol::record_kind_t::channel, messages);
+        auto submission = client->request ().message (record).timeout (timeout).async ();
         // Confirm local admission before submitting the next FIFO request.
         auto admitted = native_result (std::move (submission.admitted)).result_for (timeout);
         if (!admitted)
@@ -607,7 +612,11 @@ void check_native_fifo (bool held_worker, bool async_filter, bool reject = false
     for (int index = 0; index < 3; ++index) {
         auto result = replies[index].result ();
         ASSERT_TRUE (result);
-        messaging::message_parts_t parts (std::move (result.value ()));
+        auto packets = std::move (result.value ());
+        const auto wire = fw::runtime::protocol::decode_record (
+          packets, fw::runtime::protocol::record_kind_t::channel);
+        fw::runtime::protocol::retain_record_fields (packets, wire, true);
+        messaging::message_parts_t parts (std::move (packets));
         auto header = messaging::envelope_codec_t{}.decode_header (parts);
         auto body = messaging::envelope_codec_t{}.decode_body (parts);
         ASSERT_TRUE (header);
@@ -656,29 +665,34 @@ TEST (ManualDispatchOwner, NativeFailureMatrixSettlesPermitsScopesAndOriginalRep
     // the initial probe, as in the existing ClientServer native-wire fixture.
     namespace protocol = fw::runtime::protocol;
     fixture.start ();
-    auto hello = zlink::message_t::from (protocol::encode_client_server_client_admission (
-      protocol::service_command_t::kHello,
-      {"manual", "default",
-       static_cast<std::uint32_t> (fw::runtime::dispatch_limits::receive_batch_bytes)}));
+    auto hello = zlink::message_t::from (
+      protocol::encode_control_record (protocol::encode_client_server_client_admission (
+        protocol::service_command_t::kHello,
+        {"manual", "default",
+         static_cast<std::uint32_t> (fw::runtime::dispatch_limits::receive_batch_bytes)})));
     auto admission =
       native_result (fixture.client->request ().message (hello).timeout (2s).async ().reply);
     auto admitted = admission.result ();
     ASSERT_TRUE (admitted);
     ASSERT_EQ (1u, admitted.value ().size ());
-    EXPECT_EQ ("manual", protocol::decode_client_server_server_admission (
-                           protocol::message_bytes (admitted.value ().front ()),
-                           protocol::service_command_t::kAdmit)
-                           .channel_name);
+    EXPECT_EQ (
+      "manual",
+      protocol::decode_client_server_server_admission (
+        protocol::record_octets (
+          protocol::decode_record (admitted.value (), protocol::record_kind_t::service).head),
+        protocol::service_command_t::kAdmit)
+        .channel_name);
     fixture.client->options ().recv_timeout (2s);
     zlink::received_t initial_probe;
     ASSERT_EQ (0, fixture.client->recv (initial_probe));
     ASSERT_EQ (1u, initial_probe.parts ().size ());
-    const auto incoming = protocol::service_liveness (
-      fw::test::decode_service_control (protocol::message_bytes (initial_probe.parts ().front ())));
+    const auto incoming =
+      protocol::service_liveness (fw::test::decode_service_control (protocol::record_octets (
+        protocol::decode_record (initial_probe.parts (), protocol::record_kind_t::service).head)));
     ASSERT_EQ (protocol::service_command_t::kLivenessProbe, incoming.kind);
     ASSERT_NE (0u, incoming.probe_id);
-    auto initial_ack = zlink::message_t::from (
-      protocol::encode_liveness (protocol::service_command_t::kLivenessAck, incoming.probe_id));
+    auto initial_ack = zlink::message_t::from (protocol::encode_control_record (
+      protocol::encode_liveness (protocol::service_command_t::kLivenessAck, incoming.probe_id)));
     fixture.client->send ().message (initial_ack).submit ();
     for (int value = 1; value <= 6; ++value)
         fixture.request (value, value == 2 ? "missing" : "request",
@@ -686,15 +700,16 @@ TEST (ManualDispatchOwner, NativeFailureMatrixSettlesPermitsScopesAndOriginalRep
     // A liveness request follows DATA on the same native route. Its reply
     // proves receive progress while application scheduling is held.
     constexpr std::uint64_t marker_probe_id = 1;
-    auto marker = zlink::message_t::from (
-      protocol::encode_liveness (protocol::service_command_t::kLivenessProbe, marker_probe_id));
+    auto marker = zlink::message_t::from (protocol::encode_control_record (
+      protocol::encode_liveness (protocol::service_command_t::kLivenessProbe, marker_probe_id)));
     auto acknowledged =
       native_result (fixture.client->request ().message (marker).timeout (2s).async ().reply);
     auto marker_reply = acknowledged.result ();
     ASSERT_TRUE (marker_reply);
     ASSERT_EQ (1u, marker_reply.value ().size ());
-    const auto marker_ack = protocol::service_liveness (
-      fw::test::decode_service_control (protocol::message_bytes (marker_reply.value ().front ())));
+    const auto marker_ack =
+      protocol::service_liveness (fw::test::decode_service_control (protocol::record_octets (
+        protocol::decode_record (marker_reply.value (), protocol::record_kind_t::service).head)));
     ASSERT_EQ (protocol::service_command_t::kLivenessAck, marker_ack.kind);
     ASSERT_EQ (marker_probe_id, marker_ack.probe_id);
     ASSERT_EQ (6u, fixture.jobs->snapshot ().queued_application_jobs);
@@ -718,7 +733,11 @@ TEST (ManualDispatchOwner, NativeFailureMatrixSettlesPermitsScopesAndOriginalRep
             fixture.dump_diagnostics ();
         ASSERT_TRUE (reply) << "native request=" << index + 1 << " error="
                             << (reply.error () ? reply.error ()->what () : "no error object");
-        messaging::message_parts_t parts (std::move (reply.value ()));
+        auto packets = std::move (reply.value ());
+        const auto wire = fw::runtime::protocol::decode_record (
+          packets, fw::runtime::protocol::record_kind_t::channel);
+        fw::runtime::protocol::retain_record_fields (packets, wire, true);
+        messaging::message_parts_t parts (std::move (packets));
         auto header = messaging::envelope_codec_t{}.decode_header (parts);
         ASSERT_TRUE (header);
         EXPECT_EQ (std::to_string (index + 1), header.value ().correlation_id);
@@ -863,7 +882,11 @@ TEST (ManualDispatchOwner, ShutdownDrainsAcceptedPrefixesBeforePendingPhysicalTe
     for (std::size_t index = 0; index != count; ++index) {
         auto reply = fixture.replies[index].result ();
         ASSERT_TRUE (reply);
-        messaging::message_parts_t parts (std::move (reply.value ()));
+        auto packets = std::move (reply.value ());
+        const auto wire = fw::runtime::protocol::decode_record (
+          packets, fw::runtime::protocol::record_kind_t::channel);
+        fw::runtime::protocol::retain_record_fields (packets, wire, true);
+        messaging::message_parts_t parts (std::move (packets));
         auto header = messaging::envelope_codec_t{}.decode_header (parts);
         ASSERT_TRUE (header);
         EXPECT_EQ (std::to_string (index + 1), header.value ().correlation_id);

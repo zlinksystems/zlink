@@ -35,6 +35,11 @@
 namespace zlink::framework
 {
 
+namespace runtime::messaging
+{
+class envelope_codec_t;
+}
+
 class encoded_payload_t;
 class codec_registration_context_t;
 
@@ -121,6 +126,9 @@ class encoded_payload_t
     {
         if (const auto *message = std::get_if<zlink::message_t> (&_storage))
             return message->bytes ();
+        if (const auto *text = std::get_if<text_storage_t> (&_storage))
+            return *text ? std::as_bytes (std::span (**text)).subspan (wire_headroom)
+                         : std::span<const std::byte>{};
         return std::get<std::span<const std::byte>> (_storage);
     }
     std::vector<std::uint8_t> to_bytes () const
@@ -160,18 +168,31 @@ class encoded_payload_t
             throw std::bad_alloc ();
     }
 
+    friend class runtime::messaging::envelope_codec_t;
+
+    using text_storage_t = std::shared_ptr<std::string>;
+    static constexpr std::size_t wire_headroom = 256;
+
     static encoded_payload_t from_text (std::string text)
     {
-        auto storage = std::make_unique<std::string> (std::move (text));
-        const auto data =
-          std::as_writable_bytes (std::span<char> (storage->data (), storage->size ()));
+        encoded_payload_t result;
+        result._storage = std::make_shared<std::string> (std::move (text));
+        return result;
+    }
+
+    static zlink::message_t retain_text (text_storage_t text, std::size_t offset)
+    {
+        if (!text)
+            return {};
+        auto owner = std::make_unique<text_storage_t> (std::move (text));
+        auto data = std::as_writable_bytes (std::span (**owner)).subspan (offset);
         auto message = zlink::advanced::external_message_t::from (
-          data, [] (void *, void *hint) { delete static_cast<std::string *> (hint); },
-          storage.get ());
+          data, [] (void *, void *hint) { delete static_cast<text_storage_t *> (hint); },
+          owner.get ());
         if (!message.valid ())
             throw std::bad_alloc ();
-        storage.release ();
-        return encoded_payload_t (std::move (message));
+        owner.release ();
+        return message;
     }
 
     zlink::message_t to_raw () const
@@ -181,12 +202,14 @@ class encoded_payload_t
 #endif
         if (const auto *message = std::get_if<zlink::message_t> (&_storage))
             return message->copy ();
+        if (const auto *text = std::get_if<text_storage_t> (&_storage))
+            return retain_text (*text, wire_headroom);
         return zlink::message_t::from (bytes ());
     }
 
     // Only the private raw-message bridge creates a borrowed view. Public
     // factories and copies keep value semantics by owning their bytes.
-    std::variant<std::span<const std::byte>, zlink::message_t> _storage;
+    std::variant<std::span<const std::byte>, zlink::message_t, text_storage_t> _storage;
 };
 
 /// Encoded bytes and the media type chosen by the same typed serializer.
@@ -226,6 +249,8 @@ inline zlink::message_t encoded_payload_to_raw (encoded_payload_t &&payload)
 {
     if (auto *message = std::get_if<zlink::message_t> (&payload._storage))
         return std::move (*message);
+    if (auto *text = std::get_if<encoded_payload_t::text_storage_t> (&payload._storage))
+        return encoded_payload_t::retain_text (std::move (*text), encoded_payload_t::wire_headroom);
     return payload.to_raw ();
 }
 } // namespace detail
@@ -400,8 +425,8 @@ class serializer_registry_t
                         return serializer_t<T> (
                           [] (const T &value) {
                               std::string error;
-                              auto encoded =
-                                zlink::detail::json_profile::try_encode (value, &error);
+                              auto encoded = zlink::detail::json_profile::try_encode (
+                                value, &error, encoded_payload_t::wire_headroom);
                               if (!encoded)
                                   throw_json_failure<T> (detail::failure_origin_t::payload_encode,
                                                          error);

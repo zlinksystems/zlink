@@ -388,14 +388,15 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
           zlink::framework::runtime::messaging::message_parts_t>::success (std::move (parts));
     };
     const auto client_server_send =
-      [] (std::string, std::string, zlink::message_t,
+      [] (std::string, std::string, zlink::framework::encoded_payload_t,
           std::map<std::string, std::string>) -> zlink::framework::task_t<void> { co_return; };
     const auto client_server_request =
       [] (
-        std::string, std::string, zlink::message_t message, std::chrono::milliseconds,
+        std::string, std::string, zlink::framework::encoded_payload_t message,
+        std::chrono::milliseconds,
         std::map<std::string, std::string>) -> zlink::framework::request_task_t<zlink::message_t> {
         co_await zlink::framework::detail::request_admitted_t{};
-        co_return std::move (message);
+        co_return zlink::framework::detail::encoded_payload_to_raw (std::move (message));
     };
 
     zlink::framework::zlink_builder_t mesh_first_builder =

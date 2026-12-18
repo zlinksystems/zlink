@@ -1339,7 +1339,7 @@ int main ()
       "CPP-WIRE-006", "RouteMesh binding replies bypass the generated rejection-message bound");
     gate.require (
       codec_has ("void read_route_mesh_ingress (",
-                 "validate_service_record (record, frames, payload_bytes)")
+                 "validate_service_record (record, payload_bytes)")
         && codec_has ("void validate_service_record (", "service_wire::validate (record, context)")
         && generated_has ("const pb::ServiceRecord& m,", "validate(m.instance_spot(), c)")
         && generated_has ("const pb::InstanceSpot& m,", "validate(m.metadata(), c)")
