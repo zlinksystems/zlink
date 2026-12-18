@@ -2741,6 +2741,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_client_server_runtime
     tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_runtime.cpp
     "framework-unit;framework-regression;framework-client-server;framework-monitoring")
+  add_zlink_framework_test(
+    test_cpp_framework_client_server_observation
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_observation.cpp
+    "framework-unit;framework-regression;framework-client-server;framework-monitoring")
   add_executable(test_cpp_framework_client_server_manual_snapshot
     tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_manual_snapshot.cpp)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_client_server_manual_snapshot)
