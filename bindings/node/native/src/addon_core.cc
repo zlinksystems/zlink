@@ -2722,7 +2722,7 @@ napi_value socket_publish (napi_env env, napi_callback_info info)
         if (is_array) {
             if (!build_msg_vector (env, argv[2], &parts))
                 return NULL;
-        } else if (payload_type == napi_object) {
+        } else if (payload_type == napi_object || payload_type == napi_external) {
             if (!init_msg_from_value (env, argv[2], &single_part,
                                       &contains_native_frame))
                 return NULL;
@@ -2791,7 +2791,7 @@ napi_value socket_try_publish (napi_env env, napi_callback_info info)
         if (is_array) {
             if (!build_msg_vector (env, argv[2], &parts))
                 return NULL;
-        } else if (payload_type == napi_object) {
+        } else if (payload_type == napi_object || payload_type == napi_external) {
             if (!init_msg_from_value (env, argv[2], &single_part,
                                       &contains_native_frame))
                 return NULL;
