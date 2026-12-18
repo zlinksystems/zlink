@@ -66,8 +66,8 @@ class smooth_weighted_selector_t
 
     // Only the lane replaces a plan. Carry over credit up to the observed
     // cursor without mutating the plan that callers can still be reading.
-    explicit smooth_weighted_selector_t (const smooth_weighted_selector_t &previous)
-        : _credits (previous.current_credits ())
+    explicit smooth_weighted_selector_t (const smooth_weighted_selector_t &previous) :
+        _credits (previous.current_credits ())
     {
     }
 

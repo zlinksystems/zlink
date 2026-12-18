@@ -559,7 +559,9 @@ TEST (RequestNativeCounts, RealRoundTripReportsSourceNativeCallsPerRequest)
     auto client = builder.route_client (serializers);
     constexpr std::size_t requests = 8;
     constexpr std::size_t initializations_per_request = 6;
-    // The binding adopts the completed Core part without initializing a placeholder.
+    // The single-record round trip initializes one default handle, three sized
+    // handles, and two external views. The binding adopts the completed Core
+    // part without initializing a placeholder, so it adds exactly one close.
     constexpr std::size_t closes_per_request = initializations_per_request + 1;
     native_call_scope_t calls (service_control_message);
     for (std::size_t i = 0; i < requests; ++i) {

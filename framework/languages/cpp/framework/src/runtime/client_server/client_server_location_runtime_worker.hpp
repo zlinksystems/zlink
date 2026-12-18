@@ -97,7 +97,7 @@ struct client_server_location_runtime_t::ready_waiter_t
 {
     std::string channel_name;
     std::optional<std::chrono::steady_clock::time_point> deadline;
-    std::shared_ptr<task_completion_source_t<const target_t *>> completion;
+    std::shared_ptr<task_completion_source_t<selected_target_t>> completion;
 };
 
 struct client_server_location_runtime_t::target_t
@@ -121,9 +121,7 @@ struct client_server_location_runtime_t::client_channel_t
     std::vector<std::uint8_t> routing_id;
     std::map<std::string, client_connection_t> connections;
     // Readers borrow a target for the duration of the bound transport call.
-    // Unbinding and releasing the final transport retires the channel's plans.
-    std::vector<std::unique_ptr<selection_t>> plans;
-    std::atomic<selection_t *> published{nullptr};
+    std::atomic<std::shared_ptr<selection_t>> published;
 };
 
 } // namespace zlink::framework::runtime::client_server

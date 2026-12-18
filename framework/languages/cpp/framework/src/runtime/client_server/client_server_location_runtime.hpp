@@ -101,6 +101,8 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     struct client_connection_t;
     struct client_channel_t;
     struct target_t;
+    // An aliasing pointer retains the published plan until submission or waiter delivery.
+    using selected_target_t = std::shared_ptr<const target_t>;
     struct pump_task_state_t;
     struct ready_waiter_t;
     struct snapshot_connection_t;
@@ -155,14 +157,14 @@ class client_server_location_runtime_t final : public client_server_runtime_t
                   std::chrono::steady_clock::time_point deadline,
                   const std::map<std::string, std::string> &metadata,
                   detail::request_receiver_t<encoded_payload_t> receiver);
-    const target_t *
+    selected_target_t
     try_select_ready (client_channel_t &channel,
                       std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
-    task_t<const target_t *>
+    task_t<selected_target_t>
     select_ready (client_channel_t &channel,
                   std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
     result_t<client_channel_t *> select_channel_locked (const std::string &channel_name);
-    result_t<const target_t *>
+    result_t<selected_target_t>
     select_ready_locked (const std::string &channel_name,
                          std::optional<std::chrono::steady_clock::time_point> deadline);
     task_t<void> complete_ready_waiters ();

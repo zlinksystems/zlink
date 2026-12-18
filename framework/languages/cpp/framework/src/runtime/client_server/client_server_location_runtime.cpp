@@ -675,7 +675,7 @@ client_server_location_runtime_t::send (client_channel_t &channel,
                                         const std::map<std::string, std::string> &metadata)
 {
     try {
-        if (const auto *selected = try_select_ready (channel)) {
+        if (const auto selected = try_select_ready (channel)) {
             return selected->owner->send_mapped (selected->route, packet_name, content_type,
                                                  std::move (message), metadata);
         }
@@ -695,7 +695,7 @@ client_server_location_runtime_t::send_slow (client_channel_t &channel,
                                              detail::wire_body_t message,
                                              std::map<std::string, std::string> metadata)
 {
-    const auto *selected = co_await select_ready (channel);
+    const auto selected = co_await select_ready (channel);
     co_await selected->owner->send_mapped (selected->route, packet_name, content_type,
                                            std::move (message), metadata);
 }
@@ -724,7 +724,7 @@ void client_server_location_runtime_t::request (
   const std::map<std::string, std::string> &metadata,
   detail::request_receiver_t<encoded_payload_t> receiver)
 {
-    const target_t *selected = nullptr;
+    selected_target_t selected;
     try {
         selected = try_select_ready (*channel, deadline);
     }
@@ -748,7 +748,7 @@ void client_server_location_runtime_t::request (
         detail::request_receiver_t<encoded_payload_t> req_receiver)
       -> detached_client_server_request_t {
         try {
-            const auto *target = co_await self->select_ready (*owned_channel, req_deadline);
+            const auto target = co_await self->select_ready (*owned_channel, req_deadline);
             target->owner->request_with_receiver (target->route, owned_packet, owned_content_type,
                                                   std::move (owned_message), req_deadline,
                                                   owned_metadata, std::move (req_receiver));
@@ -763,7 +763,7 @@ void client_server_location_runtime_t::request (
       deadline, metadata, std::move (receiver));
 }
 
-const client_server_location_runtime_t::target_t *
+client_server_location_runtime_t::selected_target_t
 client_server_location_runtime_t::try_select_ready (
   client_channel_t &channel, std::optional<std::chrono::steady_clock::time_point> deadline)
 {
@@ -773,18 +773,18 @@ client_server_location_runtime_t::try_select_ready (
     if (deadline && std::chrono::steady_clock::now () >= *deadline)
         throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                      "ClientServer admission deadline expired");
-    if (const auto *plan = channel.published.load (std::memory_order_acquire)) {
+    if (const auto plan = channel.published.load (std::memory_order_acquire)) {
         if (const auto index = plan->selector.next_precomputed ())
-            return &plan->targets[*index];
+            return selected_target_t (plan, &plan->targets[*index]);
     }
-    return nullptr;
+    return {};
 }
 
 void client_server_location_runtime_t::client_channel_t::publish_selection ()
 {
-    const auto *previous = published.load (std::memory_order_relaxed);
+    const auto previous = published.load (std::memory_order_relaxed);
     smooth_weighted_selector_t initial;
-    auto next = std::make_unique<selection_t> (previous ? previous->selector : initial);
+    auto next = std::make_shared<selection_t> (previous ? previous->selector : initial);
     std::vector<weighted_candidate_t> candidates;
     // connections and the selector both order candidates by connection key.
     for (const auto &[key, connection] : connections) {
@@ -797,11 +797,10 @@ void client_server_location_runtime_t::client_channel_t::publish_selection ()
         next->targets.push_back ({connection.owner, connection.route});
     }
     next->selector.set_candidates (candidates);
-    plans.push_back (std::move (next));
-    published.store (plans.back ().get (), std::memory_order_release);
+    published.store (std::move (next), std::memory_order_release);
 }
 
-task_t<const client_server_location_runtime_t::target_t *>
+task_t<client_server_location_runtime_t::selected_target_t>
 client_server_location_runtime_t::select_ready (
   client_channel_t &channel, std::optional<std::chrono::steady_clock::time_point> deadline)
 {
@@ -811,14 +810,14 @@ client_server_location_runtime_t::select_ready (
     if (deadline && std::chrono::steady_clock::now () >= *deadline)
         throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
                                      "ClientServer admission deadline expired");
-    if (const auto *plan = channel.published.load (std::memory_order_acquire)) {
+    if (const auto plan = channel.published.load (std::memory_order_acquire)) {
         if (const auto index = plan->selector.next_precomputed ())
-            co_return &plan->targets[*index];
+            co_return selected_target_t (plan, &plan->targets[*index]);
     }
 
     // Readiness waits and schedules beyond the precomputation budget still
     // require the owner's turn. Recheck under that turn before parking.
-    using client_t = const target_t *;
+    using client_t = selected_target_t;
     using completion_t = task_completion_source_t<client_t>;
     using selection_t = std::variant<result_t<client_t>, std::shared_ptr<completion_t>>;
     auto selected = co_await _lane.run_task (
@@ -865,33 +864,34 @@ client_server_location_runtime_t::select_channel_locked (const std::string &chan
     return result_t<client_channel_t *>::success (channel_it->second.get ());
 }
 
-result_t<const client_server_location_runtime_t::target_t *>
+result_t<client_server_location_runtime_t::selected_target_t>
 client_server_location_runtime_t::select_ready_locked (
   const std::string &channel_name, std::optional<std::chrono::steady_clock::time_point> deadline)
 {
     const auto found = select_channel_locked (channel_name);
     if (!found)
-        return result_t<const target_t *>::failure (found.error_kind (), found.error ()->what ());
+        return result_t<selected_target_t>::failure (found.error_kind (), found.error ()->what ());
     if (deadline && std::chrono::steady_clock::now () >= *deadline)
-        return result_t<const target_t *>::failure (framework_error_kind_t::deadline_exceeded,
-                                                    "ClientServer admission deadline expired");
+        return result_t<selected_target_t>::failure (framework_error_kind_t::deadline_exceeded,
+                                                     "ClientServer admission deadline expired");
     auto &channel = *found.value ();
     if (const auto plan = channel.published.load (std::memory_order_relaxed)) {
         if (const auto index = plan->selector.select_owned ())
-            return result_t<const target_t *>::success (&plan->targets[*index]);
+            return result_t<selected_target_t>::success (
+              selected_target_t (plan, &plan->targets[*index]));
     }
     const bool has_admitted_target = std::any_of (
       channel.connections.begin (), channel.connections.end (),
       [] (const auto &entry) { return entry.second.route.admitted_state.has_value (); });
     const auto kind =
       has_admitted_target ? framework_error_kind_t::unavailable : framework_error_kind_t::not_found;
-    return result_t<const target_t *>::failure (kind,
-                                                "ClientServer has no selectable target snapshot");
+    return result_t<selected_target_t>::failure (kind,
+                                                 "ClientServer has no selectable target snapshot");
 }
 
 task_t<void> client_server_location_runtime_t::complete_ready_waiters ()
 {
-    using client_t = const target_t *;
+    using client_t = selected_target_t;
     using completion_t = task_completion_source_t<client_t>;
     std::vector<std::pair<std::shared_ptr<completion_t>, result_t<client_t>>> completed;
     completed = co_await _lane.run_task ([this] {
