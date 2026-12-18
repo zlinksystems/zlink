@@ -37,11 +37,11 @@ public sealed class test_optimization_guard
     }
 
     [Fact]
-    public void publish_topic_cache_encodes_null_terminated_utf8_without_temp_string()
+    public void publish_topics_use_shared_utf8_encoder_without_temp_string()
     {
         string source = ReadZlinkSource();
 
-        Assert.Contains("PublishTopicEncoding.GetNullTerminatedUtf8", source,
+        Assert.Contains("PublishTopicEncoding.EncodeNullTerminatedUtf8", source,
             StringComparison.Ordinal);
         Assert.DoesNotContain("topic + '\\0'", source,
             StringComparison.Ordinal);
