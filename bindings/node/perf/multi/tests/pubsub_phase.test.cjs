@@ -86,7 +86,7 @@ async function runPubsubClient(scenario) {
       seq: marker ? 0n : 1n,
       sentTsNs: marker ? 0n : sentAt
     });
-    return [{ data: () => data }];
+    return [{ data: () => data, size: () => data.length, copyTo: (target, start, offset, length) => data.copy(target, offset, start, start + length) }];
   };
   const sub = {
     ...resource,

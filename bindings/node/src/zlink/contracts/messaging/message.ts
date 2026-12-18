@@ -27,6 +27,8 @@ export interface MessageNativeOperations {
   copy(nativeMessage: unknown): { data?: Buffer; nativeMessage: unknown };
   data(nativeMessage: unknown): Buffer;
   copyData(nativeMessage: unknown): Buffer;
+  copyTo(nativeMessage: unknown, destination: Uint8Array,
+    sourceOffset: number, destinationOffset: number, length: number): number;
   fromBuffer(data: Buffer): { data?: Buffer; nativeMessage: unknown };
   move(
     destination: unknown,
@@ -230,6 +232,11 @@ export class Message {
       || destinationOffset + length > destination.byteLength
     ) {
       throw new RangeError('copy range is out of bounds');
+    }
+    if (this._buffer === undefined && this._nativeMessage !== undefined) {
+      return requireMessageNativeOperations().copyTo(
+        this._nativeMessage, destination, sourceOffset, destinationOffset, length
+      );
     }
     const target = Buffer.isBuffer(destination)
       ? destination

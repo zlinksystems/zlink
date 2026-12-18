@@ -5,6 +5,7 @@
 const readline = require('node:readline');
 const zlink = require('@zlink-systems/zlink');
 const {
+  copyMetricHeader,
   createMetricCollector,
   createRunId,
   currentEpochNs,
@@ -53,6 +54,7 @@ function runReceiveWindow({
   const sampleStartNs = stopNs - windowNs + SETTLE_NS;
   // A single expiration wakes an idle receiver if a peer never sends STOP.
   timer.start(drainStopNs - currentEpochNs(), 1n);
+  const headerBytes = Buffer.alloc(HEADER_SIZE);
   const header = {};
   let stopped = 0;
   while (true) {
@@ -71,9 +73,9 @@ function runReceiveWindow({
       }
       continue;
     }
-    const data = measurementPayload(parts)?.data();
-    if (!data || data.length !== payloadSize) continue;
-    const decoded = decodeMetricHeader(data, header);
+    const decoded = decodeMetricHeader(
+      copyMetricHeader(measurementPayload(parts), headerBytes, payloadSize), header
+    );
     if (decoded?.runId === runId && decoded.msgSize === options.msgSize
         && (decoded.phase === phase || (phase === PHASE_LATENCY && decoded.phase === PHASE_WARMUP))) {
       const now = currentEpochNs();

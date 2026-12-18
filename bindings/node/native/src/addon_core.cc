@@ -1248,6 +1248,47 @@ napi_value message_frame_copy_data (napi_env env, napi_callback_info info)
       env, zlink_msg_data (&frame->message), zlink_msg_size (&frame->message));
 }
 
+napi_value message_frame_copy_to (napi_env env, napi_callback_info info)
+{
+    napi_value argv[5];
+    size_t argc = 5;
+    napi_get_cb_info (env, info, &argc, argv, NULL, NULL);
+    if (argc != 5) {
+        napi_throw_type_error (env, NULL, "messageFrameCopyTo requires a frame and copy range");
+        return NULL;
+    }
+    native_message_frame_t *frame = get_native_message_frame (
+      env, argv[0], "messageFrameCopyTo requires a native message frame");
+    if (!frame)
+        return NULL;
+
+    napi_typedarray_type type;
+    size_t capacity;
+    void *destination;
+    double source_offset, destination_offset, length;
+    if (napi_get_typedarray_info (env, argv[1], &type, &capacity, &destination,
+                                  NULL, NULL) != napi_ok
+        || type != napi_uint8_array
+        || napi_get_value_double (env, argv[2], &source_offset) != napi_ok
+        || napi_get_value_double (env, argv[3], &destination_offset) != napi_ok
+        || napi_get_value_double (env, argv[4], &length) != napi_ok) {
+        napi_throw_type_error (env, NULL, "invalid message frame copy arguments");
+        return NULL;
+    }
+    const size_t size = zlink_msg_size (&frame->message);
+    if (!(source_offset >= 0 && destination_offset >= 0 && length >= 0
+          && source_offset + length <= size && destination_offset + length <= capacity)) {
+        napi_throw_range_error (env, NULL, "copy range is out of bounds");
+        return NULL;
+    }
+    if (length > 0) {
+        const auto *source = static_cast<const unsigned char *>(zlink_msg_data (&frame->message));
+        std::memmove (static_cast<unsigned char *> (destination) + static_cast<size_t> (destination_offset),
+                      source + static_cast<size_t> (source_offset), static_cast<size_t> (length));
+    }
+    return argv[4];
+}
+
 napi_value message_frame_copy (napi_env env, napi_callback_info info)
 {
     napi_value argv[1];

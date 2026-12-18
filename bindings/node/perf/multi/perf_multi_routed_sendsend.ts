@@ -5,6 +5,8 @@
 const readline = require('node:readline');
 const zlink = require('@zlink-systems/zlink');
 const {
+  HEADER_SIZE,
+  copyMetricHeader,
   createMetricCollector,
   createPayload,
   createRunId,
@@ -276,6 +278,7 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
     let sampleStartNs = 0n;
     let sampleStopNs = 0n;
     let repliesSinceSubmit = 0;
+    const headerBytes = Buffer.alloc(HEADER_SIZE);
     const drainReadyReplies = async (timeoutMs = 0, submitDue = null, deadlineNs = null) => {
       const readyCount = poller.wait(pollBuffer, timeoutMs);
       for (let offset = 0; offset < readyCount; offset += 1) {
@@ -287,9 +290,8 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
         while (recvNoWaitInto(sockets[index], replies[index])) {
           const payload = measurementPayload(replies[index].parts);
           if (!payload) throw new Error('invalid multipart echo reply');
-          const data = payload.data();
-          const header = decodeMetricHeader(data);
-          if (header && data.length === options.msgSize && header.runId === runId
+          const header = decodeMetricHeader(copyMetricHeader(payload, headerBytes, options.msgSize));
+          if (header && header.runId === runId
               && header.msgSize === options.msgSize
               && header.phase === (sampleStartNs ? PHASE_LATENCY : PHASE_ACTIVE)) {
             replyDrain.received(index);

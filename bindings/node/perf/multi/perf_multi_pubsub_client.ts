@@ -5,6 +5,8 @@
 const readline = require('node:readline');
 const zlink = require('@zlink-systems/zlink');
 const {
+  HEADER_SIZE,
+  copyMetricHeader,
   createMetricCollector,
   createRunId,
   decodeMetricHeader
@@ -45,11 +47,11 @@ function receiveWaitMs(now: bigint, deadline: bigint, drainDeadline: bigint,
   return Math.min(100, Math.max(1, Number((end - now) / 1_000_000n)));
 }
 
-function readHeader(message, runId, size) {
+function readHeader(message, runId, size, headerBytes) {
   if (message.routingId || Buffer.byteLength(message.topic) !== 5) return null;
   const payload = measurementPayload(message.parts);
   if (!payload) throw new Error('invalid multipart PUBSUB payload');
-  const header = decodeMetricHeader(payload.data());
+  const header = decodeMetricHeader(copyMetricHeader(payload, headerBytes));
   return header?.runId === runId && header.msgSize === size ? header : null;
 }
 
@@ -58,6 +60,7 @@ function isPhaseMarker(header, phase) {
 }
 
 async function main() {
+  const headerBytes = Buffer.alloc(HEADER_SIZE);
   const options = parseMultiArgs(process.argv.slice(2));
   const ctx = zlink.createContext();
   applyContextPolicy(ctx, 'client', 'PUBSUB');
@@ -158,7 +161,7 @@ async function main() {
             for (let receivedCount = 0; receivedCount < MAX_BURST_PER_SENDER; receivedCount += 1) {
               const received = receivedBySub[index];
               if (!subs[index].subscribe(received, zlink.RecvFlags.DontWait)) break;
-              const header = readHeader(received, runId, options.msgSize);
+              const header = readHeader(received, runId, options.msgSize, headerBytes);
               const receivedAtNs = monotonicNs();
               if (receivedAtNs >= drainDeadlineNs) break;
               lastPayloadNs = receivedAtNs;
@@ -210,7 +213,7 @@ async function main() {
             for (let receivedCount = 0; receivedCount < MAX_BURST_PER_SENDER; receivedCount += 1) {
               const received = receivedBySub[index];
               if (!subs[index].subscribe(received, zlink.RecvFlags.DontWait)) break;
-              const header = readHeader(received, runId, options.msgSize);
+              const header = readHeader(received, runId, options.msgSize, headerBytes);
               const receivedAtNs = monotonicNs();
               if (receivedAtNs >= pacedDrainDeadlineNs) break;
               lastPayloadNs = receivedAtNs;

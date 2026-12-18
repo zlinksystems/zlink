@@ -46,6 +46,7 @@ void define_core_exports (napi_env env, napi_value exports)
       ZLINK_METHOD ("messageAllocate", message_allocate),
       ZLINK_METHOD ("messageFrameData", message_frame_data),
       ZLINK_METHOD ("messageFrameCopyData", message_frame_copy_data),
+      ZLINK_METHOD ("messageFrameCopyTo", message_frame_copy_to),
       ZLINK_METHOD ("messageFrameCopy", message_frame_copy),
       ZLINK_METHOD ("messageFrameMove", message_frame_move),
       ZLINK_METHOD ("messageFrameRefCount", message_frame_ref_count),

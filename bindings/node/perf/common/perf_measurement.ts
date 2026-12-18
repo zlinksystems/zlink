@@ -60,6 +60,14 @@ function writeMetricHeaderTiming(buffer, seq, sentTsNs) {
   buffer.writeBigInt64LE(sentTsNs, 21);
 }
 
+function copyMetricHeader(part, scratch, expectedSize?) {
+  if (!part) return null;
+  const size = part.size();
+  if (size < HEADER_SIZE || (expectedSize !== undefined && size !== expectedSize)) return null;
+  part.copyTo(scratch, 0, 0, HEADER_SIZE);
+  return scratch;
+}
+
 function decodeMetricHeader(buffer, header = null) {
   if (!Buffer.isBuffer(buffer) || buffer.length < HEADER_SIZE) {
     return null;
@@ -409,6 +417,7 @@ module.exports = {
   createMetricCollector,
   createPayload,
   createRunId,
+  copyMetricHeader,
   decodeMetricHeader,
   decodeMetricHeaderFromParts,
   currentEpochNs,

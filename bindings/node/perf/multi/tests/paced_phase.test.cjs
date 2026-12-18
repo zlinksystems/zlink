@@ -329,7 +329,7 @@ test('SENDSEND submits due sends in the receive turn after 64 paced replies', as
         if (lastPhase === PHASE_ACTIVE) activeReplies += 1;
         else if (++pacedReplies === 65) throw stop;
         const payload = replies.shift();
-        received.parts = [{ data: () => payload }];
+        received.parts = [{ size: () => payload.length, copyTo: (target, start, offset, length) => payload.copy(target, offset, start, start + length) }];
         return true;
       }
     }
@@ -372,7 +372,7 @@ async function checkReqRepTurns(transport, msgSize, turnLimit) {
 
     function submit(index, payload) {
       const header = metrics.decodeMetricHeader(payload);
-      const reply = () => [{ data: () => payload }];
+      const reply = () => [{ size: () => payload.length, copyTo: (target, start, offset, length) => payload.copy(target, offset, start, start + length) }];
       if (header.phase === PHASE_ACTIVE) {
         activeSends.push(index);
         return { result: zlink.SubmitResult.Ok, reply: Promise.resolve(reply()) };
@@ -546,7 +546,7 @@ async function checkDealerDealerReceiveWindow(drainTimeout) {
           recv(received) {
             if (frames.length === 0) return false;
             const data = frames.shift();
-            received.parts = [{ data: () => data }];
+            received.parts = [{ data: () => data, size: () => data.length, copyTo: (target, start, offset, length) => data.copy(target, offset, start, start + length) }];
             return true;
           },
           close() {}

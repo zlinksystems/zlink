@@ -6,6 +6,8 @@ const readline = require('node:readline');
 const { constants: { errno } } = require('node:os');
 const zlink = require('@zlink-systems/zlink');
 const {
+  HEADER_SIZE,
+  copyMetricHeader,
   createMetricCollector,
   createPayload,
   createRunId,
@@ -102,13 +104,13 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     let sampleStartNs = 0n;
     let sampleStopNs = 0n;
 
+    const headerBytes = Buffer.alloc(HEADER_SIZE);
     const collectReply = async (reply) => {
       let parts = null;
       try {
         parts = await reply;
         const replyPayload = measurementPayload(parts);
-        const data = replyPayload?.data?.() ?? null;
-        const header = data && decodeMetricHeader(data);
+        const header = decodeMetricHeader(copyMetricHeader(replyPayload, headerBytes));
         if (header?.runId === runId && header.msgSize === options.msgSize
             && header.phase === (sampleStartNs ? PHASE_LATENCY : PHASE_ACTIVE)) {
           const observedNs = currentEpochNs();

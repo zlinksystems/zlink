@@ -62,6 +62,8 @@ configureMessageNativeOperations({
   copy: (nativeMessage) => requireNative().messageFrameCopy(nativeMessage),
   data: (nativeMessage) => requireNative().messageFrameData(nativeMessage),
   copyData: (nativeMessage) => requireNative().messageFrameCopyData(nativeMessage),
+  copyTo: (nativeMessage, destination, sourceOffset, destinationOffset, length) =>
+    requireNative().messageFrameCopyTo(nativeMessage, destination, sourceOffset, destinationOffset, length),
   fromBuffer: (data) => requireNative().messageFromBuffer(data),
   move: (destination, source, destinationData, sourceData) =>
     requireNative().messageFrameMove(destination, source, destinationData, sourceData),

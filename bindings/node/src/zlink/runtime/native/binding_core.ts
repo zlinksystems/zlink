@@ -6,6 +6,8 @@ export interface CoreNativeBinding {
   messageAllocate: (size: number) => { data?: Buffer; nativeMessage: unknown };
   messageFrameData: (nativeMessage: unknown) => Buffer;
   messageFrameCopyData: (nativeMessage: unknown) => Buffer;
+  messageFrameCopyTo: (nativeMessage: unknown, destination: Uint8Array,
+    sourceOffset: number, destinationOffset: number, length: number) => number;
   messageFrameCopy: (nativeMessage: unknown) => { data?: Buffer; nativeMessage: unknown };
   messageFrameMove: (
     destination: unknown,
