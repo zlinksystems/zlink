@@ -4,6 +4,10 @@
 
 Framework 0.36.1은 .NET binding 1.30.1과 Core 1.30.0을 사용합니다.
 
+## 0.35.x에서 올릴 때
+
+- 0.35.x에서 올리면 [0.36.0 공개 API 변경](./framework-dotnet-0.36.0.ko.md#공개-api-변경)(connector 메시지 크기 옵션 제거, #6793)을 따릅니다.
+
 ## 새 기능
 
 - `Zlink.Framework.Locations.Postgresql`은 PostgreSQL 기반 공식 Location Store와 Relocation Store를 제공합니다. `ZLinkPostgresqlLocationStore`와 `ZLinkPostgresqlRelocationStore`를 각각 등록합니다. (#28)
