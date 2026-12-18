@@ -174,28 +174,15 @@ void offload_executor_t::push_batch_locked (turns_t &work)
     work.clear ();
 }
 
-void offload_executor_t::drop_claimed_batches_locked () noexcept
+void offload_executor_t::drop_exhausted_batches_locked () noexcept
 {
-    // A batch leaves the queue once its current claimers cover every unclaimed item.
+    // A running callback does not reserve an unclaimed item.
     while (!_queue.empty ()) {
         auto *batch = std::get_if<std::shared_ptr<native_batch_t>> (&_queue.front ().work);
-        if (!batch || (*batch)->claimers < (*batch)->unclaimed ())
+        if (!batch || (*batch)->unclaimed () != 0)
             return;
         _queue.pop_front ();
     }
-}
-
-void offload_executor_t::retire_batch_locked (native_batch_t &batch) noexcept
-{
-    --batch.claimers;
-    if (batch.claimers < batch.unclaimed ())
-        return;
-    const auto queued = std::find_if (_queue.begin (), _queue.end (), [&] (const auto &item) {
-        const auto *queued_batch = std::get_if<std::shared_ptr<native_batch_t>> (&item.work);
-        return queued_batch && queued_batch->get () == &batch;
-    });
-    if (queued != _queue.end ())
-        _queue.erase (queued);
 }
 
 offload_executor_t::retained_work_t::retained_work_t (offload_executor_t &executor) noexcept :
@@ -485,7 +472,7 @@ void offload_executor_t::remove_idle_locked (worker_t &worker) noexcept
 std::shared_ptr<offload_executor_t::worker_t>
 offload_executor_t::assign_worker_locked (worker_t *current)
 {
-    drop_claimed_batches_locked ();
+    drop_exhausted_batches_locked ();
     if (_queue.empty ())
         return nullptr;
     // An assigned current worker is the receiver returning from publication;
@@ -508,9 +495,8 @@ offload_executor_t::assign_worker_locked (worker_t *current)
     if (auto *batch = std::get_if<std::shared_ptr<native_batch_t>> (&_queue.front ().work)) {
         // Claimers share the batch; it stays queued while items remain unclaimed.
         auto shared = *batch;
-        ++shared->claimers;
         queue_worker->assignment.emplace (work_item_t{std::move (shared), std::nullopt});
-        drop_claimed_batches_locked ();
+        drop_exhausted_batches_locked ();
     } else {
         queue_worker->assignment.emplace (std::move (_queue.front ()));
         _queue.pop_front ();
@@ -663,14 +649,10 @@ void offload_executor_t::worker_loop (worker_t &worker)
             _current_worker_executor = previous_executor;
         }
         const bool was_role = std::holds_alternative<std::shared_ptr<role_t>> (item.work);
-        std::shared_ptr<native_batch_t> finished_batch;
-        if (auto *batch = std::get_if<std::shared_ptr<native_batch_t>> (&item.work))
-            finished_batch = std::move (*batch);
         item.work = std::function<void ()>{};
         {
             std::lock_guard lock (_mutex);
-            if (finished_batch)
-                retire_batch_locked (*finished_batch);
+            drop_exhausted_batches_locked ();
             if (item.cancellation) {
                 const auto active = std::find (_active_cancellations.begin (),
                                                _active_cancellations.end (), &*item.cancellation);

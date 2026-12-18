@@ -148,7 +148,6 @@ class offload_executor_t
         }
         turns_t items;
         std::atomic<std::size_t> next{0};
-        std::size_t claimers = 0; // guarded by _mutex
     };
     using work_t = std::variant<std::function<void ()>,
                                 std::function<void (std::stop_token)>,
@@ -176,8 +175,7 @@ class offload_executor_t
     void add_idle_locked (worker_t &worker) noexcept;
     void remove_idle_locked (worker_t &worker) noexcept;
     std::shared_ptr<worker_t> assign_worker_locked (worker_t *current);
-    void drop_claimed_batches_locked () noexcept;
-    void retire_batch_locked (native_batch_t &batch) noexcept;
+    void drop_exhausted_batches_locked () noexcept;
     void push_batch_locked (turns_t &work);
     void dispatch_pending ();
     void wake_workers ();

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/runtime_failure_fixture.hpp"
+#include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
@@ -94,8 +95,45 @@ extern "C" receive_wait_result_t wrapped_receive_wait (receive_wait_host_t *host
 }
 #endif
 
+void verify_blocked_batch_items_leave_remaining_completion_claimable ()
+{
+    using namespace std::chrono_literals;
+    zlink::framework::runtime::offload_executor_t pool (3, "batch-independence");
+    std::promise<void> occupied, release_worker, release_batch, third;
+    std::promise<void> first, second;
+    auto worker_gate = release_worker.get_future ().share ();
+    auto batch_gate = release_batch.get_future ().share ();
+
+    assert (pool.try_submit_native ([&] {
+        occupied.set_value ();
+        worker_gate.wait ();
+    }));
+    occupied.get_future ().wait ();
+
+    zlink::framework::runtime::offload_executor_t::turns_t batch;
+    batch.emplace_back ([&] {
+        first.set_value ();
+        batch_gate.wait ();
+    });
+    batch.emplace_back ([&] {
+        second.set_value ();
+        batch_gate.wait ();
+    });
+    batch.emplace_back ([&] { third.set_value (); });
+    assert (pool.try_submit_native_batch (batch));
+    const auto first_ready = first.get_future ().wait_for (2s) == std::future_status::ready;
+    const auto second_ready = second.get_future ().wait_for (2s) == std::future_status::ready;
+    release_worker.set_value ();
+    const auto third_ready = third.get_future ().wait_for (2s) == std::future_status::ready;
+    release_batch.set_value ();
+    pool.drain ();
+    assert (first_ready && second_ready);
+    assert (third_ready && "an unrelated batch completion waited for a blocked callback");
+}
+
 int main ()
 {
+    verify_blocked_batch_items_leave_remaining_completion_claimable ();
     zlink::framework::completion_owner_t completion_owner;
     using namespace zlink::framework;
     using namespace std::chrono_literals;
