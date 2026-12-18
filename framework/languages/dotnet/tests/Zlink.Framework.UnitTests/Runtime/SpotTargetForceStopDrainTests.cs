@@ -253,44 +253,14 @@ namespace Zlink.Framework.UnitTests.Runtime
             TimeSpan timeout
         )
         {
-            const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
-            var registrationType = typeof(ZLinkLocationRegistration);
-            var storeGate = registrationType
-                .GetField("_storeGate", Private)!
-                .GetValue(registration)!;
-            var lifetimes = (System.Collections.IDictionary)
-                registrationType.GetField("_lifetimes", Private)!.GetValue(registration)!;
             var watch = Stopwatch.StartNew();
             while (watch.Elapsed < ObservationLimit)
             {
-                Task? expired = null;
-                // Holding every lifetime gate makes the idle check and the expiry one step: a Store
+                // The idle check and the expiry are one step under every lifetime gate: a Store
                 // call submitted meanwhile waits and is refused after the expiry.
-                lock (storeGate)
-                {
-                    var gates = new List<object>();
-                    var idle = true;
-                    foreach (var lifetime in lifetimes.Values)
-                    {
-                        var type = lifetime.GetType();
-                        var gate = type.GetField("_gate", Private)!.GetValue(lifetime)!;
-                        Monitor.Enter(gate);
-                        gates.Add(gate);
-                        var pending = type.GetField("_pending", Private)!.GetValue(lifetime)!;
-                        idle &=
-                            (int)pending.GetType().GetProperty("Count")!.GetValue(pending)! == 0;
-                    }
-                    try
-                    {
-                        if (idle)
-                            expired = clock.AdvanceMonotonicAndFireTimerAsync(timeout, timeout);
-                    }
-                    finally
-                    {
-                        foreach (var gate in gates)
-                            Monitor.Exit(gate);
-                    }
-                }
+                var expired = registration.RunIfStoreIdle(() =>
+                    clock.AdvanceMonotonicAndFireTimerAsync(timeout, timeout)
+                );
                 if (expired is not null)
                 {
                     await expired.WaitAsync(ObservationLimit);
