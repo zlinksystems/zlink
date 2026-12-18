@@ -69,7 +69,7 @@ void report_client_server_dispatch_error (const dispatch_options_t &options,
 task_t<void> client_server_location_runtime_t::dispatch_server_record (
   std::shared_ptr<raw_client_server_server_t> owner, mesh::service_mailbox_record_t record)
 {
-    if (_stop->stop_requested ()) {
+    if (_stopping.load (std::memory_order_acquire)) {
         if (record.reply_token ()) {
             const framework_exception_t error (
               framework_error_kind_t::shutting_down,

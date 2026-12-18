@@ -234,7 +234,7 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
                 serving.clear ();
                 _server_progress_changed.notify_all ();
             }
-            if (reconcile_after_publish && result && !_stop->stop_requested ()) {
+            if (reconcile_after_publish && result && !_stopping.load (std::memory_order_acquire)) {
                 pending_reconcile = std::make_shared<task_t<void>> (
                   reconcile_task ([this] (std::function<void ()> work) {
                       return request_transport_turn (std::move (work));
@@ -267,8 +267,8 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
             }
         }
         const auto now = std::chrono::steady_clock::now ();
-        if (!_stop->stop_requested () && !pending_maintenance && !pending_reconcile
-            && !pending_worker_snapshot) {
+        if (!_stopping.load (std::memory_order_acquire) && !pending_maintenance
+            && !pending_reconcile && !pending_worker_snapshot) {
             {
                 std::lock_guard lock (_server_progress_mutex);
                 serving.swap (_worker_requests);
@@ -290,20 +290,20 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
             }
         }
         try {
-            if (!_stop->stop_requested () && !pending_maintenance && !pending_reconcile
-                && !pending_worker_snapshot) {
+            if (!_stopping.load (std::memory_order_acquire) && !pending_maintenance
+                && !pending_reconcile && !pending_worker_snapshot) {
                 pending_worker_snapshot =
                   std::make_shared<task_t<worker_lane_snapshot_t>> (run_worker_turn ());
                 detail::observe_task_terminal (
                   *pending_worker_snapshot,
-                  [stop = _stop, wake = _wake_timer,
+                  [stop = stop_token (), wake = _wake_timer,
                    deadline =
                      std::min (next_reconcile, next_worker_deadline.value_or (
                                                  std::chrono::steady_clock::time_point::max ()))] (
                     const result_t<worker_lane_snapshot_t> &result) {
                       // The worker turn is not a new input. Only an earlier deadline,
                       // a due reconcile, failure or shutdown requires another poll turn.
-                      if (!result || stop->stop_requested ()
+                      if (!result || stop.stop_requested ()
                           || std::chrono::steady_clock::now () >= deadline
                           || result.value ().next_deadline ().value_or (
                                std::chrono::steady_clock::time_point::max ())
@@ -322,7 +322,7 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
         }
         // Stop releases the poller once this role and its maintenance tasks finish.
         const bool pending = pending_maintenance || pending_reconcile || pending_worker_snapshot;
-        if (_stop->stop_requested () && !pending)
+        if (_stopping.load (std::memory_order_acquire) && !pending)
             return false;
 
         const auto after_pump = std::chrono::steady_clock::now ();
@@ -372,7 +372,7 @@ task_t<bool> client_server_location_runtime_t::publish_servers_task (location_wr
     }
     bool published = true;
     for (auto &[channel_name, server] : _servers) {
-        if (_stop->stop_requested ())
+        if (_stopping.load (std::memory_order_acquire))
             co_return false;
         const auto weight_override = _channel_runtime.server_peer_weight_override (channel_name);
         const auto weight = weight_override.value_or (server->capability.service_weight);
@@ -402,8 +402,8 @@ task_t<bool> client_server_location_runtime_t::publish_servers_task (location_wr
                                                                 ? location_write_intent_t::new_claim
                                                                 : location_write_intent_t::renew);
           },
-          std::chrono::steady_clock::now, _stop->get_token ());
-        if (_stop->stop_requested ())
+          std::chrono::steady_clock::now, stop_token ());
+        if (_stopping.load (std::memory_order_acquire))
             co_return false;
         if (written)
             server->published_descriptor = std::move (descriptor);

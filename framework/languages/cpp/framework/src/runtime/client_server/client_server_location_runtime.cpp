@@ -221,7 +221,7 @@ client_server_location_runtime_t::snapshot_source_locked (const std::string &cha
                                      "ClientServer channel is not configured: " + channel_name);
 
     source.role = local_role (*configured);
-    source.host_state = _stop->stop_requested ()
+    source.host_state = _stopping.load (std::memory_order_acquire)
                           ? (_transport_poller ? framework_runtime_state_t::draining
                                                : framework_runtime_state_t::stopped)
                           : _framework_state ();
@@ -461,7 +461,11 @@ void client_server_location_runtime_t::start ()
                                      "ClientServer automatic discovery requires a Location Store");
     const auto owner = _locations ? _locations->current_owner_token () : std::nullopt;
 
-    _stop = std::make_shared<std::stop_source> ();
+    {
+        std::lock_guard lock (_server_progress_mutex);
+        _stop = std::stop_source{};
+        _stopping.store (false, std::memory_order_release);
+    }
     try {
         _lane.run_checked ([this] { _transport_poller = std::make_unique<zlink::poller_t> (); })
           .get ();
@@ -585,7 +589,7 @@ task_t<bool>
 client_server_location_runtime_t::republish_after_store_recovery (location_write_intent_t intent)
 {
     // stop() owns descriptor removal, so a stopping runtime has nothing to republish.
-    if (empty () || _stop->stop_requested ())
+    if (empty () || _stopping.load (std::memory_order_acquire))
         return task_t<bool> (result_t<bool>::success (true));
     return request_publication_task (intent);
 }
@@ -608,18 +612,20 @@ client_server_location_runtime_t::request_publication_task (location_write_inten
     auto request = std::make_shared<worker_request_t> ();
     request->intent = intent;
     auto pending = request->completion.task ();
+    std::stop_token stop;
     {
         std::lock_guard lock (_server_progress_mutex);
-        if (_stop->stop_requested ())
+        if (_stopping.load (std::memory_order_acquire))
             co_return false;
         _worker_requests.push_back (request);
+        stop = _stop.get_token ();
     }
     _wake_timer->signal ();
     const auto result =
       co_await observe_until (std::move (pending),
                               std::chrono::steady_clock::now ()
                                 + location_options_of (_locations).owner_lease_renew_timeout,
-                              _stop->get_token ());
+                              stop);
     co_return result &&result.value ();
 }
 
@@ -767,7 +773,7 @@ client_server_location_runtime_t::selected_target_t
 client_server_location_runtime_t::try_select_ready (
   client_channel_t &channel, std::optional<std::chrono::steady_clock::time_point> deadline)
 {
-    if (_stop->stop_requested ())
+    if (_stopping.load (std::memory_order_acquire))
         throw framework_exception_t (framework_error_kind_t::shutting_down,
                                      "ClientServer runtime is stopping");
     if (deadline && std::chrono::steady_clock::now () >= *deadline)
@@ -804,7 +810,7 @@ task_t<client_server_location_runtime_t::selected_target_t>
 client_server_location_runtime_t::select_ready (
   client_channel_t &channel, std::optional<std::chrono::steady_clock::time_point> deadline)
 {
-    if (_stop->stop_requested ())
+    if (_stopping.load (std::memory_order_acquire))
         throw framework_exception_t (framework_error_kind_t::shutting_down,
                                      "ClientServer runtime is stopping");
     if (deadline && std::chrono::steady_clock::now () >= *deadline)
@@ -851,7 +857,7 @@ client_server_location_runtime_t::select_ready (
 result_t<client_server_location_runtime_t::client_channel_t *>
 client_server_location_runtime_t::select_channel_locked (const std::string &channel_name)
 {
-    if (_stop->stop_requested ()) {
+    if (_stopping.load (std::memory_order_acquire)) {
         return result_t<client_channel_t *>::failure (framework_error_kind_t::shutting_down,
                                                       "ClientServer runtime is stopping");
     }
@@ -1001,10 +1007,22 @@ bool client_server_location_runtime_t::wait_for_accepted_callbacks_until (
     }
 }
 
+std::stop_token client_server_location_runtime_t::stop_token ()
+{
+    std::lock_guard lock (_server_progress_mutex);
+    return _stop.get_token ();
+}
+
 void client_server_location_runtime_t::request_stop () noexcept
 {
     seal_application_dispatch ();
-    _stop->request_stop ();
+    std::stop_source stop (std::nostopstate);
+    {
+        std::lock_guard lock (_server_progress_mutex);
+        _stopping.store (true, std::memory_order_release);
+        stop = _stop;
+    }
+    stop.request_stop ();
     _wake_timer->signal ();
 }
 

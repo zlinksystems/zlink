@@ -221,7 +221,9 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     std::unique_ptr<zlink::poller_t> _transport_poller;
     std::shared_ptr<eventing::runtime_wake_timer_t> _wake_timer =
       std::make_shared<eventing::runtime_wake_timer_t> ();
-    std::shared_ptr<std::stop_source> _stop = std::make_shared<std::stop_source> ();
+    std::atomic_bool _stopping{false};
+    std::stop_source _stop;
+    std::stop_token stop_token ();
     // Guards short updates only and is never held across a wait: queued worker
     // requests, _active_application_drains, server_entry_t::pump_task and publication of
     // pump_task_state_t::task. The worker owns poller changes and publication.
