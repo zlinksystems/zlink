@@ -33,6 +33,12 @@ class PerfMultiDrainFenceTest {
         runCase(true, delay);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sendsendWaitsForTheActiveReceiveBoundary(boolean delay) throws Exception {
+        runCase(false, delay);
+    }
+
     private static void runCase(boolean requestReply, boolean delay) throws Exception {
         String pattern = requestReply ? "DEALER_ROUTER_REQREP" : "DEALER_ROUTER_SENDSEND";
         var config = PerfUtil.parseMultiArgs(new String[] {
@@ -58,19 +64,29 @@ class PerfMultiDrainFenceTest {
             }
 
             var stop = new AtomicBoolean();
-            var result = executor.submit(() -> observe(server, routes, stop, delay));
+            var result = executor.submit(() -> observe(server, routes, stop, requestReply, delay));
             try {
-                PerfMultiSocketReqRep.runClients(List.of(first, second), config, false,
-                    new PerfUtil.Metrics(config),
-                    (client, routed, payload, timeout, outstanding, completion) -> {
+                var metrics = new PerfUtil.Metrics(config);
+                var clients = List.of(first, second);
+                if (requestReply) {
+                    PerfMultiSocketReqRep.runClients(List.copyOf(clients), config, false, metrics,
+                        (client, routed, payload, timeout, outstanding, completion) -> {
+                            int phase = PerfUtil.headerPhase(payload, SIZE);
+                            var submission = PerfMultiSocketReqRep.submit(client, routed, payload,
+                                timeout, outstanding, completion);
+                            paceActiveFixture(phase);
+                            return submission;
+                        });
+                } else {
+                    PerfMultiRoutedClient.run(clients, config, metrics, (index, payload, tail) -> {
                         int phase = PerfUtil.headerPhase(payload, SIZE);
-                        var submission = PerfMultiSocketReqRep.submit(client, routed, payload,
-                            timeout, outstanding, completion);
-                        if (phase == PerfUtil.PHASE_ACTIVE) {
-                            LockSupport.parkNanos(Duration.ofMillis(1).toNanos());
-                        }
+                        var send = clients.get(index).send().message(payload);
+                        var submission = tail == null ? send.submit() : send.message(tail).submit();
+                        paceActiveFixture(phase);
                         return submission;
-                    });
+                    }, (index, reply) -> clients.get(index).recv(reply, RecvFlags.DONT_WAIT),
+                        "fence test");
+                }
             } finally {
                 stop.set(true);
             }
@@ -94,8 +110,15 @@ class PerfMultiDrainFenceTest {
         }
     }
 
+    private static void paceActiveFixture(int phase) {
+        if (phase == PerfUtil.PHASE_ACTIVE) {
+            // Keep active admissions below the fixture's HWM during the receive delay.
+            LockSupport.parkNanos(Duration.ofMillis(1).toNanos());
+        }
+    }
+
     private static boolean observe(RouterSocket server, Map<RoutingId, Observation> routes,
-                                   AtomicBoolean stop, boolean injectDelay) throws Exception {
+                                   AtomicBoolean stop, boolean requestReply, boolean injectDelay) throws Exception {
         long firstActive = 0;
         boolean delayed = false;
         try (var received = new Received();
@@ -128,11 +151,19 @@ class PerfMultiDrainFenceTest {
                     route.fences++;
                     route.fenceReply = now;
                 }
-                var reply = received.reply().message(payload);
-                if (parts.size() == 2) {
-                    reply.message(parts.get(1));
+                if (requestReply) {
+                    var reply = received.reply().message(payload);
+                    if (parts.size() == 2) {
+                        reply.message(parts.get(1));
+                    }
+                    reply.submit();
+                } else {
+                    var echo = server.send(received.getRoutingId().orElseThrow()).message(payload);
+                    if (parts.size() == 2) {
+                        echo.message(parts.get(1));
+                    }
+                    echo.submit_sync();
                 }
-                reply.submit();
             }
         }
         return delayed;

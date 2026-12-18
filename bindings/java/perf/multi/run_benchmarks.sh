@@ -1306,7 +1306,7 @@ run_socket_case() {
           if (( client_wait_seconds < minimum_wait )); then
             client_wait_seconds=${minimum_wait}
           fi
-          client_wait_seconds=$(( client_wait_seconds + 2 * 10#${LATENCY_DURATION} ))
+          client_wait_seconds=$(( client_wait_seconds + 2 * 10#${LATENCY_DURATION} + PHASE_DRAIN_LIMIT_MS / 1000 ))
         fi
         ;;
     esac
