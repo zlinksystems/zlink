@@ -322,55 +322,9 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 return Result(null);
             }
 
-            // Host relocation flow §14: shutdown preserves membership for
-            // Spot closing callbacks, then destroys local scopes. Only the
-            // relocation workload owner above may start actor handoffs.
-            var spotsDrained = false;
-            while (!spotsDrained)
-            {
-                try
-                {
-                    ShutdownStep("drain_spots");
-                    var spotDrain = await _operations
-                        .DrainSpots(
-                            false,
-                            intent == ZLinkFrameworkLifecycleIntent.Shutdown,
-                            absoluteDeadline,
-                            deadlineToken
-                        )
-                        .ConfigureAwait(false);
-                    committedUnitCount = checked(committedUnitCount + spotDrain.CommittedUnitCount);
-                    //  Actor 루프와 달리 여기에는 terminal reason 탈출구가 없었다.
-                    //  Spot drain이 더 진행할 수 없다고 알려도 루프가 그대로 돌아
-                    //  deadline을 소진했고, 호출자는 이유 없이 ForceStopped만 받았다.
-                    if (spotDrain.TerminalReason is not null)
-                        return
-                            intent == ZLinkFrameworkLifecycleIntent.Relocate
-                            && committedUnitCount == 0
-                            ? await RollBackBlockedRetireAsync(
-                                    spotDrain.TerminalReason.Value,
-                                    relocationFence
-                                )
-                                .ConfigureAwait(false)
-                            : Result(ZLinkDrainForceReason.RelocationFailed);
-                    spotsDrained = spotDrain.Completed;
-                }
-                catch (ZLinkAuthorityGenerationExhaustedException)
-                {
-                    return
-                        intent == ZLinkFrameworkLifecycleIntent.Relocate && committedUnitCount == 0
-                        ? await RollBackBlockedRetireAsync(
-                                ZLinkFrameworkRelocationReason.RelocationFailed,
-                                relocationFence
-                            )
-                            .ConfigureAwait(false)
-                        : Result(ZLinkDrainForceReason.RelocationFailed);
-                }
-                if (!spotsDrained)
-                    await Task.Delay(_locationOptions.PollingInterval, deadlineToken)
-                        .ConfigureAwait(false);
-            }
-
+            // Host relocation flow §14: step 3 completes session barriers while
+            // Spots and Actors are still live, before step 4 delivers HostShutdown
+            // closing callbacks.
             ShutdownStep("drain_stream_sessions");
             var streamSessionsDrained = await _operations
                 .DrainStreamSessions(deadlineToken)
@@ -391,6 +345,32 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
                 return Result(forceReason);
             }
 
+            // Host relocation flow §14: shutdown preserves membership for
+            // Spot closing callbacks, then destroys local scopes. Only the
+            // relocation workload owner above may start actor handoffs.
+            var spotsDrained = false;
+            while (!spotsDrained)
+            {
+                try
+                {
+                    ShutdownStep("drain_spots");
+                    var spotDrain = await _operations
+                        .DrainSpots(false, true, absoluteDeadline, deadlineToken)
+                        .ConfigureAwait(false);
+                    committedUnitCount = checked(committedUnitCount + spotDrain.CommittedUnitCount);
+                    if (spotDrain.TerminalReason is not null)
+                        return Result(ZLinkDrainForceReason.RelocationFailed);
+                    spotsDrained = spotDrain.Completed;
+                }
+                catch (ZLinkAuthorityGenerationExhaustedException)
+                {
+                    return Result(ZLinkDrainForceReason.RelocationFailed);
+                }
+                if (!spotsDrained)
+                    await Task.Delay(_locationOptions.PollingInterval, deadlineToken)
+                        .ConfigureAwait(false);
+            }
+
             ShutdownStep("freeze_owner_writes");
             if (_operations.HasAutoConnect)
                 await _operations.FreezeOwnerWrites(deadlineToken).ConfigureAwait(false);
@@ -404,11 +384,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDispos
             deadlineToken.ThrowIfCancellationRequested();
             if (_operations.HasLocationRuntime)
                 await _operations.StopLocation(deadlineToken).ConfigureAwait(false);
-            if (intent == ZLinkFrameworkLifecycleIntent.Shutdown)
-            {
-                await CloseRegisteredStoresAsync().ConfigureAwait(false);
-                FinishShutdownDeadline();
-            }
+            await CloseRegisteredStoresAsync().ConfigureAwait(false);
+            FinishShutdownDeadline();
             return Result(null);
         }
         catch (ZLinkDrainForceException failure)
