@@ -7,7 +7,7 @@ internal static class RouterPeer
 {
     private static readonly TimeSpan? ReceiveForever = null;
 
-    internal static void Run(string mode, int size)
+    internal static void Run(string mode, int size, string runId, string cellId)
     {
         using var context = Zlink.CreateContext();
         Comparison.ConfigureHwm(context);
@@ -21,8 +21,6 @@ internal static class RouterPeer
         Comparison.Print(ready);
 
         var payload = Comparison.Payload(size);
-        var cellId = $"{mode}-{size}";
-        string? runId = null;
         int streams = 0;
         string phase = "warmup";
         long total = 0;
@@ -47,12 +45,14 @@ internal static class RouterPeer
                 switch (control)
                 {
                     case ["!start", var id, var count]
-                        when runId is null && int.TryParse(count, out streams) && streams > 0:
-                        runId = id;
+                        when streams == 0
+                            && id == runId
+                            && int.TryParse(count, out streams)
+                            && streams > 0:
                         Acknowledge(route, token);
                         break;
                     case [var command, var count]
-                        when runId is not null
+                        when streams > 0
                             && (command, phase) is ("!reset", "warmup") or ("!stop", "measured")
                             && long.TryParse(count, out var expected)
                             && expected >= 0:
@@ -64,7 +64,7 @@ internal static class RouterPeer
             }
             else
             {
-                if (runId is null || (received.ReplyToken is not null) != (mode == "request"))
+                if (streams == 0 || (received.ReplyToken is not null) != (mode == "request"))
                     throw new InvalidDataException("unexpected workload operation kind");
                 var request = Comparison.Decode<EchoRequest>(part);
                 if (

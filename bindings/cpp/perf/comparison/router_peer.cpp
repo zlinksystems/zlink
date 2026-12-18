@@ -26,7 +26,7 @@ double cpu_seconds ()
 }
 } // namespace
 
-void run_peer (const std::string &mode, int size)
+void run_peer (const std::string &mode, int size, const std::string &run, const std::string &cell)
 {
     zlink::context_t context;
     configure_hwm (context);
@@ -35,8 +35,6 @@ void run_peer (const std::string &mode, int size)
     socket.bind ("tcp://127.0.0.1:*");
     ready (socket.options ().last_endpoint ());
     const auto payload = payload_pattern (size);
-    const auto cell = mode + "-" + std::to_string (size);
-    std::string run;
     int streams = 0;
     std::string_view phase = "warmup";
     uint64_t total = 0, measured = 0;
@@ -54,11 +52,10 @@ void run_peer (const std::string &mode, int size)
         if (bytes.starts_with ('!')) {
             if (!token || barrier)
                 throw std::runtime_error ("invalid comparison barrier");
-            if (run.empty () && bytes.starts_with ("!start ")) {
+            if (streams == 0 && bytes.starts_with ("!start ")) {
                 const auto split = bytes.rfind (' ');
-                if (split <= 7)
+                if (split <= 7 || bytes.substr (7, split - 7) != run)
                     throw std::runtime_error ("invalid comparison start");
-                run = bytes.substr (7, split - 7);
                 streams = decimal<int> (bytes.substr (split + 1));
                 if (streams <= 0)
                     throw std::runtime_error ("invalid stream count");
@@ -66,13 +63,13 @@ void run_peer (const std::string &mode, int size)
                 envelope.reply ().message (ack).submit ();
             } else {
                 const std::string_view prefix = phase == "warmup" ? "!reset " : "!stop ";
-                if (run.empty () || !bytes.starts_with (prefix))
+                if (streams == 0 || !bytes.starts_with (prefix))
                     throw std::runtime_error ("unexpected comparison barrier");
                 barrier.emplace (*envelope.routing_id (), *token,
                                  decimal<uint64_t> (bytes.substr (prefix.size ())));
             }
         } else {
-            if (run.empty () || token.has_value () != (mode == "request"))
+            if (streams == 0 || token.has_value () != (mode == "request"))
                 throw std::runtime_error ("unexpected workload operation kind");
             const parsed_t request (bytes);
             auto *client = yyjson_obj_get (request.root, "clientId");

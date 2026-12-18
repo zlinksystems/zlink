@@ -6,9 +6,17 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Systems.Zlink;
 
-if (args.Length == 2)
-    RouterPeer.Run(args[0], int.Parse(args[1]));
-else if (args.Length == 7)
+if (
+    args.Length is not (4 or 9)
+    || string.IsNullOrWhiteSpace(args[^2])
+    || string.IsNullOrWhiteSpace(args[^1])
+)
+    throw new ArgumentException(
+        "expected target or source workload arguments with run and cell IDs"
+    );
+if (args.Length == 4)
+    RouterPeer.Run(args[0], int.Parse(args[1]), args[2], args[3]);
+else
     await RunSource(
         args[0],
         int.Parse(args[1]),
@@ -16,10 +24,10 @@ else if (args.Length == 7)
         int.Parse(args[3]),
         int.Parse(args[4]),
         int.Parse(args[5]),
-        args[6]
+        args[6],
+        args[7],
+        args[8]
     );
-else
-    throw new ArgumentException("expected target or source workload arguments");
 
 static async Task RunSource(
     string mode,
@@ -28,7 +36,9 @@ static async Task RunSource(
     int warmupSeconds,
     int durationSeconds,
     int drainTimeoutMs,
-    string endpoint
+    string endpoint,
+    string runId,
+    string cellId
 )
 {
     const int PollWaitMs = 10;
@@ -43,8 +53,6 @@ static async Task RunSource(
         throw new InvalidDataException("comparison start was not authorized");
 
     var payload = Comparison.Payload(size);
-    var runId = Guid.NewGuid().ToString("N");
-    var cellId = $"{mode}-{size}";
     var sequences = new ulong[concurrency];
     var streamRequests = new JsonObject[concurrency];
     for (int clientId = 0; clientId < concurrency; clientId++)

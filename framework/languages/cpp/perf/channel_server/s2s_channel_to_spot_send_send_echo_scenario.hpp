@@ -71,7 +71,7 @@ class s2s_channel_to_spot_send_send_echo_scenario_t
         auto request = measurement.request (stream, _sequences.next (stream));
         request.return_channel = config.channel_name;
         std::int64_t started = 0;
-        if (!measurement.begin_operation (started, "send"))
+        if (!measurement.begin_operation (started, direction_t::send))
             co_return;
         request.sent_ticks = dec (started);
         const auto entry = correlations.register_request (

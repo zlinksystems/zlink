@@ -261,7 +261,7 @@ final class Comparison {
         private final OperatingSystemMXBean cpu =
                 ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
         private final int payloadSize;
-        String runId;
+        final String runId;
         int streams;
         String phase = "warmup";
         private long total;
@@ -272,8 +272,9 @@ final class Comparison {
         private long expected;
         private Runnable acknowledge;
 
-        PeerWindow(int payloadSize) {
+        PeerWindow(int payloadSize, String runId) {
             this.payloadSize = payloadSize;
+            this.runId = runId;
         }
 
         void control(String text, Runnable reply) {
@@ -282,16 +283,15 @@ final class Comparison {
                 throw new IllegalStateException("duplicate comparison barrier");
             switch (words[0]) {
                 case "!start" -> {
-                    if (words.length != 3 || runId != null || words[1].isEmpty())
+                    if (words.length != 3 || streams != 0 || !runId.equals(words[1]))
                         throw new IllegalStateException("invalid comparison start");
-                    runId = words[1];
                     streams = Integer.parseInt(words[2]);
                     if (streams <= 0) throw new IllegalStateException("invalid stream count");
                     reply.run();
                 }
                 case "!reset", "!stop" -> {
                     String command = phase.equals("warmup") ? "!reset" : "!stop";
-                    if (words.length != 2 || runId == null || !words[0].equals(command))
+                    if (words.length != 2 || streams == 0 || !words[0].equals(command))
                         throw new IllegalStateException("unexpected comparison barrier");
                     expected = Long.parseLong(words[1]);
                     acknowledge = reply;
