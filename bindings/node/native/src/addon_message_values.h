@@ -216,6 +216,20 @@ inline napi_value create_buffer_copy_or_empty (napi_env env, const void *data, s
     return out;
 }
 
+inline napi_value adopt_message_parts_as_native_frames (napi_env env, zlink_msg_t *parts,
+                                                        size_t count)
+{
+    napi_value frames;
+    if (napi_create_array_with_length (env, count, &frames) != napi_ok)
+        return NULL;
+    for (size_t i = 0; i < count; ++i) {
+        napi_value frame = adopt_message_as_native_frame_value (env, &parts[i]);
+        if (!frame || napi_set_element (env, frames, static_cast<uint32_t> (i), frame) != napi_ok)
+            return NULL;
+    }
+    return frames;
+}
+
 // Fill the Node-owned Buffer before releasing the received frame.
 inline bool copy_received_message_buffer (napi_env env, zlink_msg_t *msg, napi_value buffer)
 {

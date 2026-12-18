@@ -124,11 +124,7 @@ export interface SocketNativeBinding {
     key: string,
     requireClientCert: number
   ) => void;
-  socketSubscribeMessage: (
-    socket: NativeHandle,
-    flags: number,
-    allocator: typeof allocateReceiveBuffers
-  ) => NativeTopicMessageRaw | null;
+  socketSubscribeMessage: (socket: NativeHandle) => NativeTopicMessageRaw | null;
   socketSubscriptionEvent: (
     socket: NativeHandle,
     flags: number
@@ -138,7 +134,7 @@ export interface SocketNativeBinding {
     topic: string,
     payload: unknown
   ) => number;
-  socketTrySubscribeMessage: (socket: NativeHandle, allocator: typeof allocateReceiveBuffers) => NativeTopicMessageRaw | null;
+  socketTrySubscribeMessage: (socket: NativeHandle) => NativeTopicMessageRaw | null;
   socketTrySubscriptionEvent: (
     socket: NativeHandle
   ) => { routingId?: Buffer | null; topic: string; subscribed: boolean } | null;

@@ -293,7 +293,7 @@ export class Message {
     const nativeMessage = this._nativeMessage;
     const operations = requireMessageNativeOperations();
     if (this._nativeReadOnly) {
-      // Router receive storage is movable until JavaScript observes it. Once
+      // Received storage is movable until JavaScript observes it. Once
       // exposed, materialize a managed Buffer and release the native frame.
       this._buffer = operations.copyData(nativeMessage);
       operations.close(nativeMessage);
@@ -306,7 +306,7 @@ export class Message {
   }
 
   private ensureNativeMessage(empty = false): unknown {
-    if (this._nativeMessage !== undefined) {
+    if (this._nativeMessage !== undefined && (empty || !this._nativeReadOnly)) {
       return this._nativeMessage;
     }
     const operations = requireMessageNativeOperations();
@@ -344,22 +344,23 @@ export function acquireMessageWrapper(
 }
 
 /** @internal Refill a live receive wrapper or acquire a replacement. */
-export function refillMessageWrapper(
+export function refillNativeMessageWrapper(
   message: Message,
-  buffer: Buffer
+  nativeMessage: unknown
 ): Message {
   const state = message as unknown as MutableMessageState;
   if (!isMessageOpen(message)) {
-    return acquireMessageWrapper(buffer);
+    return acquireMessageWrapper(undefined, 1, nativeMessage, undefined, true);
   }
   if (state._nativeMessage !== undefined) {
     requireMessageNativeOperations().close(state._nativeMessage);
   }
-  state._buffer = buffer;
+  state._buffer = undefined;
   state._refCount = 1;
   state._metadata = EMPTY_METADATA;
-  state._nativeMessage = undefined;
-  state._nativeReadOnly = false;
+  state._nativeMessage = nativeMessage;
+  state._nativeReadOnly = true;
+  state._nativeReceiveSize = undefined;
   return message;
 }
 

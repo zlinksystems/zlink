@@ -6,7 +6,7 @@ import {
   acquireMessageWrapper,
   closeMessageWrapper,
   ownMessageWrapper,
-  refillMessageWrapper
+  refillNativeMessageWrapper
 } from '../../contracts/messaging/message';
 import { replaceMessageParts } from '../../contracts/messaging/message_parts_envelope';
 import { RoutingId } from '../../contracts/core/routing_id';
@@ -52,21 +52,21 @@ export function replaceTopicMessage(
 }
 
 /**
- * Replace a caller-provided result from the common owned-Buffer receive path.
+ * Replace a caller-provided result with a single received frame.
  * The previously visible single part becomes the next receive candidate only
  * after the new payload has been adopted, so no public part is reused early.
  */
-export function replaceTopicMessageOwnedSinglePart(
+export function replaceTopicMessageNativeSinglePart(
   target: TopicMessage,
   topic: string,
-  data: Buffer,
+  nativeMessage: unknown,
   routingId: RoutingId | null = null
 ): void {
   const state = target as unknown as TopicMessageState;
   const candidate = state._reusableSinglePart;
   const next = ownMessageWrapper(candidate === null
-    ? acquireMessageWrapper(data)
-    : refillMessageWrapper(candidate, data), target);
+    ? acquireMessageWrapper(undefined, 1, nativeMessage, undefined, true)
+    : refillNativeMessageWrapper(candidate, nativeMessage), target);
   const previous = state.parts;
   state.parts = frozenSinglePartSlot(state, next);
   state._reusableSinglePart = previous.length === 1 ? previous[0] : null;

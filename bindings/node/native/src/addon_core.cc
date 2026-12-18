@@ -521,25 +521,13 @@ napi_value create_router_recv_message_value (napi_env env,
         // JS side regardless of multipart width.
         obj = create_received_message_buffers (env, parts, part_count, allocator);
     } else {
-        napi_value payload;
-        const char *payload_name;
-        if (part_count == 1) {
-            payload = adopt_message_as_native_frame_value (env, &parts[0]);
-            if (!payload)
-                return NULL;
-            payload_name = "nativeMessage";
-        } else {
-            if (napi_create_array_with_length (env, part_count, &payload) != napi_ok)
-                return NULL;
-            for (size_t i = 0; i < part_count; ++i) {
-                napi_value frame = adopt_message_as_native_frame_value (env, &parts[i]);
-                if (!frame
-                    || napi_set_element (env, payload, static_cast<uint32_t> (i), frame)
-                         != napi_ok)
-                    return NULL;
-            }
-            payload_name = "nativeFrames";
-        }
+        const bool single = part_count == 1;
+        napi_value payload = single
+          ? adopt_message_as_native_frame_value (env, &parts[0])
+          : adopt_message_parts_as_native_frames (env, parts, part_count);
+        if (!payload)
+            return NULL;
+        const char *payload_name = single ? "nativeMessage" : "nativeFrames";
         if (napi_create_object (env, &obj) != napi_ok)
             return NULL;
         properties[property_count++] =
@@ -668,46 +656,26 @@ napi_value create_subscribed_value (napi_env env,
                                     const char *topic,
                                     size_t topic_len,
                                     zlink_msg_t *parts,
-                                    size_t part_count, napi_value allocator)
+                                    size_t part_count)
 {
     napi_value obj;
-
-    if (routing_id.size == 0) {
-        napi_value payload = part_count == 1
-          ? create_received_message_buffer (env, &parts[0], allocator)
-          : create_received_message_buffers (env, parts, part_count, allocator);
-        if (!payload)
-            return NULL;
-        napi_value topic_value;
-        napi_create_string_utf8 (env, topic ? topic : "", topic ? topic_len : 0, &topic_value);
-        napi_create_array_with_length (env, 2, &obj);
-        napi_set_element (env, obj, 0, payload);
-        napi_set_element (env, obj, 1, topic_value);
-        return obj;
-    }
-
-    napi_create_object (env, &obj);
-    if (part_count == 1) {
-        napi_value data = create_received_message_buffer (env, &parts[0], allocator);
-        if (!data)
-            return NULL;
-        napi_set_named_property (env, obj, "data", data);
-    } else {
-        napi_value parts_array;
-        napi_create_array_with_length (env, part_count, &parts_array);
-        for (size_t i = 0; i < part_count; ++i) {
-            napi_value part = create_message_snapshot_value (env, &parts[i], allocator);
-            napi_set_element (env, parts_array, static_cast<uint32_t> (i), part);
-        }
-        napi_set_named_property (env, obj, "parts", parts_array);
-    }
-
     napi_value topic_value;
-    napi_create_string_utf8 (env, topic ? topic : "", topic ? topic_len : 0, &topic_value);
-
-    napi_value rid = create_routing_id_value (env, routing_id);
-    napi_set_named_property (env, obj, "routingId", rid);
-    napi_set_named_property (env, obj, "topic", topic_value);
+    if (napi_create_object (env, &obj) != napi_ok
+        || napi_create_string_utf8 (env, topic, topic_len, &topic_value) != napi_ok
+        || napi_set_named_property (env, obj, "topic", topic_value) != napi_ok)
+        return NULL;
+    if (routing_id.size > 0) {
+        napi_value rid = create_routing_id_value (env, routing_id);
+        if (!rid || napi_set_named_property (env, obj, "routingId", rid) != napi_ok)
+            return NULL;
+    }
+    const bool single = part_count == 1;
+    napi_value payload = single
+      ? adopt_message_as_native_frame_value (env, &parts[0])
+      : adopt_message_parts_as_native_frames (env, parts, part_count);
+    if (!payload || napi_set_named_property (
+          env, obj, single ? "nativeMessage" : "nativeFrames", payload) != napi_ok)
+        return NULL;
     return obj;
 }
 
@@ -2940,8 +2908,8 @@ class subscribe_topic_buffer_t
 
 napi_value socket_subscribe_message (napi_env env, napi_callback_info info)
 {
-    napi_value argv[3];
-    size_t argc = 3;
+    napi_value argv[1];
+    size_t argc = 1;
     napi_get_cb_info (env, info, &argc, argv, NULL, NULL);
     void *sock = NULL;
     napi_get_value_external (env, argv[0], &sock);
@@ -2957,7 +2925,7 @@ napi_value socket_subscribe_message (napi_env env, napi_callback_info info)
                                   &parts, ZLINK_RECV_FLAGS_NONE);
         if (rc == ZLINK_RECV_OK) {
             napi_value out = create_subscribed_value (env, routing_id, topic.data (), topic_len,
-                                                      parts.data (), parts.size (), argv[2]);
+                                                      parts.data (), parts.size ());
             parts.close ();
             return out;
         }
@@ -2969,7 +2937,6 @@ napi_value socket_subscribe_message (napi_env env, napi_callback_info info)
 
 int try_subscribe_message_value (napi_env env,
                                  void *sock,
-                                 napi_value allocator,
                                  napi_value *out,
                                  size_t *received_bytes = NULL)
 {
@@ -2989,7 +2956,7 @@ int try_subscribe_message_value (napi_env env,
                     *received_bytes += zlink_msg_size (&parts[index]);
             }
             *out = create_subscribed_value (env, routing_id, topic.data (), topic_len,
-                                            parts.data (), parts.size (), allocator);
+                                            parts.data (), parts.size ());
             parts.close ();
             return *out ? ZLINK_RECV_OK : ZLINK_RECV_INTERNAL_ERROR;
         }
@@ -3003,13 +2970,13 @@ int try_subscribe_message_value (napi_env env,
 
 napi_value socket_try_subscribe_message (napi_env env, napi_callback_info info)
 {
-    napi_value argv[2];
-    size_t argc = 2;
+    napi_value argv[1];
+    size_t argc = 1;
     napi_get_cb_info (env, info, &argc, argv, NULL, NULL);
     void *sock = NULL;
     napi_get_value_external (env, argv[0], &sock);
     napi_value out = NULL;
-    const int rc = try_subscribe_message_value (env, sock, argv[1], &out);
+    const int rc = try_subscribe_message_value (env, sock, &out);
     if (rc == ZLINK_RECV_OK)
         return out;
     if (rc == ZLINK_RECV_NO_DATA) {

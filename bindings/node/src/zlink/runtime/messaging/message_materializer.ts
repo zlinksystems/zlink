@@ -31,7 +31,7 @@ import {
 import {
   createTopicMessage,
   replaceTopicMessage,
-  replaceTopicMessageOwnedSinglePart
+  replaceTopicMessageNativeSinglePart
 } from './topic_message_state';
 
 export interface NativeReceivedEnvelope {
@@ -51,19 +51,9 @@ export type NativeReceivedRaw = NativeReceivedEnvelope | NativeReceivedBufferPar
 
 export interface NativeTopicMessageRaw {
   topic: string;
-  parts?: MessageSnapshot[];
-  data?: Buffer;
   nativeMessage?: unknown;
+  nativeFrames?: unknown[];
   routingId?: Buffer | null;
-}
-
-type NativeTopicMessageUnrouted = readonly [Buffer | readonly Buffer[], string];
-type NativeTopicMessageEnvelope = NativeTopicMessageRaw | NativeTopicMessageUnrouted;
-
-function isNativeTopicMessageUnrouted(
-  raw: NativeTopicMessageEnvelope
-): raw is NativeTopicMessageUnrouted {
-  return Array.isArray(raw);
 }
 
 function isNativeReceivedBufferParts(
@@ -160,30 +150,6 @@ function materializeReceivedParts(raw: NativeReceivedRaw): Message[] {
   return materializeParts(envelope.parts ?? []);
 }
 
-function materializeTopicParts(raw: NativeTopicMessageEnvelope): Message[] {
-  if (isNativeTopicMessageUnrouted(raw)) {
-    const payload = raw[0];
-    if (Buffer.isBuffer(payload)) {
-      return [messageFromOwnedBuffer(payload)];
-    }
-    const messages = new Array<Message>(payload.length);
-    for (let index = 0; index < payload.length; index += 1) {
-      messages[index] = messageFromOwnedBuffer(payload[index]);
-    }
-    return messages;
-  }
-  if (raw.data) {
-    // Hot path: core SUB messages are normally single-part. The native layer
-    // passes the owned payload Buffer directly so public TopicMessage adoption
-    // avoids a per-message native parts array and snapshot object.
-    return [messageFromOwnedBuffer(raw.data)];
-  }
-  if (raw.nativeMessage !== undefined) {
-    return [messageFromNativeFrame(raw.nativeMessage)];
-  }
-  return materializeParts(raw.parts ?? []);
-}
-
 export function materializeReceived(
   raw: NativeReceivedRaw,
   sendOperations?: ReceivedSendOperations<Buffer | null>
@@ -278,34 +244,19 @@ export function materializeRoutedReceivedInto(
     );
 }
 
-export function materializeTopicMessage(raw: NativeTopicMessageEnvelope): TopicMessage {
-  const topic = isNativeTopicMessageUnrouted(raw) ? raw[1] : raw.topic;
-  const routingId = isNativeTopicMessageUnrouted(raw)
-    ? null
-    : wrapNativeRoutingId(raw.routingId ?? null);
+export function materializeTopicMessage(raw: NativeTopicMessageRaw): TopicMessage {
   return createTopicMessage(
-    topic,
-    materializeTopicParts(raw),
-    routingId
+    raw.topic,
+    materializeReceivedParts(raw),
+    wrapNativeRoutingId(raw.routingId)
   );
 }
 
-export function adoptTopicMessage(result: TopicMessage, raw: NativeTopicMessageEnvelope): void {
-  const topic = isNativeTopicMessageUnrouted(raw) ? raw[1] : raw.topic;
-  const routingId = isNativeTopicMessageUnrouted(raw)
-    ? null
-    : wrapNativeRoutingId(raw.routingId ?? null);
-  const data = isNativeTopicMessageUnrouted(raw) && Buffer.isBuffer(raw[0])
-      ? raw[0]
-      : isNativeTopicMessageUnrouted(raw) ? undefined : raw.data;
-    if (data !== undefined) {
-      replaceTopicMessageOwnedSinglePart(result, topic, data, routingId);
-    } else {
-      replaceTopicMessage(
-        result,
-        topic,
-        materializeTopicParts(raw),
-        routingId
-      );
-    }
+export function adoptTopicMessage(result: TopicMessage, raw: NativeTopicMessageRaw): void {
+  const routingId = wrapNativeRoutingId(raw.routingId);
+  if (raw.nativeMessage !== undefined) {
+    replaceTopicMessageNativeSinglePart(result, raw.topic, raw.nativeMessage, routingId);
+  } else {
+    replaceTopicMessage(result, raw.topic, materializeReceivedParts(raw), routingId);
+  }
 }

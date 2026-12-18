@@ -162,8 +162,8 @@ export class SubscriberSocket extends ConnectableSocket {
     let raw;
     try {
       raw = ((flags | 0) & (RecvFlags.DontWait | 0))
-        ? native.socketTrySubscribeMessage(this.receiveHandle(), allocateReceiveBuffers)
-        : native.socketSubscribeMessage(this.receiveHandle(), flags | 0, allocateReceiveBuffers);
+        ? native.socketTrySubscribeMessage(this.receiveHandle())
+        : native.socketSubscribeMessage(this.receiveHandle());
     } catch (error) {
       throw recvNativeError(error, 'subscribe failed');
     }
