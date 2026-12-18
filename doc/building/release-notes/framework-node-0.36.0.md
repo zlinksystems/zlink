@@ -33,7 +33,12 @@ npm install @zlink-systems/framework@0.36.0 @zlink-systems/http-client@0.36.0
 
 The release tag is [`framework-node/v0.36.0`](https://github.com/zlink-systems/zlink/releases/tag/framework-node%2Fv0.36.0).
 
+## Public API Changes
+
+- Removed `maxSendPayloadSize` and `maxReceivePayloadSize` from the stream connector options, and the constant `ZLINK_STREAM_DEFAULT_PAYLOAD_BYTES`. The connector puts no limit on the size of a message; only the server `MaxMessageSize` limits message size (stream-connector common spec §4.7). Code that used these options on 0.35.x must remove them. (#6793, 04aa673072)
+- The same change removed the error code `ZlinkStreamErrorCode.FrameTooLarge`, and `ZlinkStreamCompressionCodec.decompress(payload, maxDecompressedSize)` became `decompress(payload)`. The `defaultMaxDecompressedPayloadSize` export of `@zlink-systems/stream-wire` is gone too. Decompressed results have no size limit either. (#6793)
+
 ## Behavior Change Candidates
 
-- No confirmed public API breaking change was identified. #6656 treats a relocation batch whose final unit succeeds as complete. Code that relied on the earlier failure result may observe a behavior change; this is a correction to the success case.
+- Apart from the connector size options removal above, no confirmed public API breaking change was identified. #6656 treats a relocation batch whose final unit succeeds as complete. Code that relied on the earlier failure result may observe a behavior change; this is a correction to the success case.
 - #6609 adds the native addon and issuer to the package assets. Compatibility with deployments that place native files separately is not confirmed.

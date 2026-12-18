@@ -434,17 +434,18 @@ replace the original ClientServer request's value.
 
 ### 5.3 Application Record Contract
 
-The header frame of a ClientServer application record is the protobuf encoding of the `ChannelHeader` message
-in `framework/runtime/wire/schema/channel-header-v1.proto`. Each runtime's header codec is generated from that
+A ClientServer application record is one Core message part: kind `0x02`, head length, head, then payload
+([wire protocol §2](06-wire-protocol.en.md#record-layout)). The head is the protobuf encoding of the `ChannelHeader` message
+in `framework/runtime/wire/schema/channel-header-v1.proto`, and all bytes after the head are the business payload. Each runtime's header codec is generated from that
 `.proto` by the official protobuf generator ([wire protocol §1](06-wire-protocol.en.md#1-schema-and-generation-boundary)).
 The header's `metadata` field carries [application metadata](02-channel-messaging.en.md#9-metadata-and-observation)
 as a list of `MetadataEntry` (key, value). No entries means empty metadata. A sender writes entries in ascending
 UTF-8 byte order of the key, and a receiver accepts any order. Character, size-limit, error, and reply rules follow
 channel messaging §9; the total size in that section is the sum, over all `metadata`
-entries, of each entry's length when encoded as field 13, including the field tag and length prefix. The business payload frame carries no metadata.
+entries, of each entry's length when encoded as field 13, including the field tag and length prefix. The business payload carries no metadata.
 
 <a id="envelope-header-grammar"></a>
-**Header grammar.** A header frame that does not parse as a `ChannelHeader` is a protocol error, and an invalid
+**Header grammar.** A head that does not parse as a `ChannelHeader` is a protocol error, and an invalid
 UTF-8 string field is part of that parse failure (each runtime's protobuf parser judges it), and
 [channel messaging §8](02-channel-messaging.en.md#reply-route-remains) defines whether that request gets a reply.
 

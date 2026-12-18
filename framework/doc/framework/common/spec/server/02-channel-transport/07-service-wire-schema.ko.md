@@ -13,11 +13,11 @@ title: "Service wire protobuf schema"
 > **계약 소유** — message와 필드의 모양은 `.proto`가 소유한다. 이 장은 `.proto`를 쓰는 규칙과
 > `.proto`로 표현할 수 없는 두 가지(durable envelope의 byte 배치, relocation logical stream의 record
 > 배치와 한도)만 소유한다. 이 장은 command 표, 필드 목록, 필드 번호, enum 값을 적지 않는다 — 그 값이
-> 필요하면 `.proto`를 연다. frame 구성과 command의 의미는
+> 필요하면 `.proto`를 연다. record 구성과 command의 의미는
 > [06. Service wire protocol](06-wire-protocol.ko.md)이 소유한다. 원칙은 하나다. 표준 protobuf 생성기와
 > 파서를 그대로 쓰고, 그 위에 byte 규칙을 다시 쌓지 않는다. 의미 규칙은 생성된 validator 한 곳이 소유한다.
 >
-> **함께 보는 계약** — [06. Service wire protocol](06-wire-protocol.ko.md)(frame 구성, command
+> **함께 보는 계약** — [06. Service wire protocol](06-wire-protocol.ko.md)(record 구성, command
 > 목록, 크기 상한과 검증 요구) · [Message model §5](../00-foundation/05-message-model.ko.md#5-framework-json-v1-typed-payload-profile)(typed
 > payload JSON) · [09. JSON 저장 형식](../05-location-relocation/09-json-storage-formats.ko.md)(protobuf로 옮기지 않은 저장 형식)
 
@@ -25,7 +25,7 @@ title: "Service wire protobuf schema"
 |---|---|
 | [1. 규범 파일과 소비자](#1-규범-파일과-소비자) | `.proto` 위치, 생성기, 소비자 |
 | [2. package와 버전](#2-package와-버전) | package 이름, `wire_major`, required capability |
-| [3. message 구성](#3-message-구성) | `ServiceRecord`, command oneof, metadata와 payload frame |
+| [3. message 구성](#3-message-구성) | `ServiceRecord`, command oneof, metadata와 payload |
 | [4. 필드 번호와 enum](#4-필드-번호와-enum) | 번호 부여, `reserved`, enum 번호 |
 | [5. 정수 타입](#5-정수-타입) | varint와 fixed의 선택 기준과 필드 주석 |
 | [6. Presence와 wrapper](#6-presence와-wrapper) | `optional`·message presence·`oneof`, wrapper 금지 |
@@ -71,20 +71,20 @@ package는 `zlink.framework.service.v1`이고 C# namespace는 `Zlink.Framework.R
 
 ## 3. message 구성
 
-`ServiceRecord`는 `oneof command` 하나를 가진 message이며, 첫 frame에 직렬화되는 단위다. oneof의 필드
+`ServiceRecord`는 `oneof command` 하나를 가진 message이며, record의 head에 직렬화되는 단위다([06 §2](06-wire-protocol.ko.md#record-구성)). oneof의 필드
 번호가 command ID이고, 각 command는 자기 message(`Hello`, `NodeSend`, …)를 가진다.
 
 - **command ID는 oneof 필드 번호와 같다.** command를 추가할 때는 아직 쓰지 않은 번호를 쓴다.
 - **사용하지 않는 command ID는 `reserved`다.** `ServiceRecord`는 사용하지 않는 ID 구간을 `reserved`로 선언하며
   다른 의미로 재사용하지 않는다. 어떤 ID가 reserved인지와 그 이유는 [06 §3](06-wire-protocol.ko.md#3-command-space)의 command 표가 소유하고,
   `.proto`의 `reserved` 선언은 그 표와 같아야 한다([§12](#12-검증-요구)의 생성 검사가 대조한다).
-- **첫 frame은 head와 metadata를 함께 담는다.** metadata는 command message의 `MetadataFrame` 필드이며 필드가 있으면
-  metadata가 있는 것이다. entry가 없는 `MetadataFrame`은 validator가 거부한다 — 없는 metadata는 필드를 두지 않는 한 가지로만 쓴다. frame 구조를 정하는 flag byte는 없다([06 §2](06-wire-protocol.ko.md#2-record-framing과-decode)).
+- **head는 command와 metadata를 함께 담는다.** metadata는 command message의 `MetadataFrame` 필드이며 필드가 있으면
+  metadata가 있는 것이다. entry가 없는 `MetadataFrame`은 validator가 거부한다 — 없는 metadata는 필드를 두지 않는 한 가지로만 쓴다. record 구조를 정하는 flag byte는 없다([06 §2](06-wire-protocol.ko.md#2-record-framing과-decode)).
 - **metadata를 허용하지 않는 command는 `.proto`에 `metadata` 필드가 없다.** 금지를 schema가 표현하므로 별도 validator 규칙을 두지 않는다.
-- **application payload는 `ServiceRecord`에 담지 않는다.** payload는 첫 frame 옆의 별도 frame이며 그 내용은 serializer가 만든
+- **application payload는 `ServiceRecord`에 담지 않는다.** payload는 record에서 head 뒤에 오는 bytes이며 그 내용은 serializer가 만든
   raw bytes다. Framework는 payload bytes를 `ServiceRecord`나 다른 envelope 안으로 복사하지 않는다. payload의 packet name과
-  content type은 첫 frame의 command message 필드가 싣는다. command가 payload frame을 `forbidden`·`optional`·`required`
-  중 무엇으로 두는지는 `.proto`의 message 주석이 정하고 validator가 frame 수와 대조한다.
+  content type은 head의 command message 필드가 싣는다. command가 payload를 `forbidden`·`optional`·`required`
+  중 무엇으로 두는지는 `.proto`의 message 주석이 정하고 validator가 `payload_descriptor` 유무와 대조한다.
 - **의미 있는 control bit는 presence가 대신한다.** 예전 flags byte가 정하던 사실은 message의 존재나 개별 필드로 표현한다.
   bound session tail이 있는지는 `bound_session_tail` message의 존재가 사실이며, 같은 사실을 담는 `bool` 사본은 두지 않는다([§6](#6-presence와-wrapper)).
 
@@ -139,8 +139,8 @@ package는 `zlink.framework.service.v1`이고 C# namespace는 `Zlink.Framework.R
   bytes, wire value)을 그대로 쓴다. 정렬되지 않았거나 중복인 목록은 고쳐 읽지 않고 거부한다.
 - **필수 필드는 validator가 확인한다.** 필수인 scalar가 없으면 implicit 기본값(0, 빈 값)으로 읽히므로, 기본값이 범위 밖인 필드는 범위 검사가
   없음을 잡고, 기본값이 유효한 필드는 `optional`로 구분한다.
-- **크기 상한은 두 곳이 나눠 가진다.** frame 하나의 최대 크기는 transport가 allocation 전에 강제하며 parse 중의 할당을 묶는다.
-  첫 frame과 payload frame은 상한을 따로 둔다. 그 안의 항목 상한(예: metadata 합계, 협상된 payload 크기)은 parse 뒤 validator가 검사한다.
+- **크기 상한은 두 곳이 나눠 가진다.** record의 최대 크기는 transport가 allocation 전에 강제하며 parse 중의 할당을 묶는다.
+  head와 payload는 상한을 따로 둔다(head 크기는 head length로 parse 전에 안다). 그 안의 항목 상한(예: metadata 합계, 협상된 payload 크기)은 parse 뒤 validator가 검사한다.
   상한의 값은 [06 §2 "Decode 검증과 크기 상한"](06-wire-protocol.ko.md#decode-검증과-크기-상한)이 적는다.
 
 ## 8. 생성된 validator
@@ -148,7 +148,7 @@ package는 `zlink.framework.service.v1`이고 C# namespace는 `Zlink.Framework.R
 validator는 parse가 끝난 message에 의미 규칙을 적용한다. 네 runtime은 같은 `.proto`와 규칙 이름에서 만든 validator를 쓴다.
 
 - **소유 범위.** 필수 필드 존재, 범위·상한, 닫힌 enum, UTF-8 byte 길이·NUL, 목록의 정렬·유일, `oneof` case와 외부 context의 일치,
-  command별 payload frame 정책, `semanticConstraints` 32개 가운데 필드만으로 판정되는 규칙.
+  command별 payload 정책, `semanticConstraints` 32개 가운데 필드만으로 판정되는 규칙.
 - **규칙은 이름, 대상 필드, 검사 내용을 가진다.** 규칙을 바꾸면 `.proto` 주석과 validator 규칙을 같은 변경에서 바꾼다.
 - **필드만으로 판정되는 규칙은 생성된 validator 코드가 검사하고, runtime 상태가 필요한 규칙은 소유 절과 runtime이 검사한다.** 후자(현재 authority,
   binding, relocation 상태가 필요한 규칙)는 규칙 이름과 literal tuple을 생성 상수로 남기고 구현은 [06](06-wire-protocol.ko.md)의 해당 절에 따른다.
@@ -156,8 +156,8 @@ validator는 parse가 끝난 message에 의미 규칙을 적용한다. 네 runti
 - **validator는 message를 바꾸지 않는다.** 실패는 protocol error 하나다([06 §2](06-wire-protocol.ko.md#2-record-framing과-decode)). 검사를 통과하지 못한 record는 application에 닿지 않는다.
 - **같은 값인지는 parse한 값으로 비교한다.** 재전송 대조나 descriptor 갱신처럼 "같은 내용"을 판정하는 규칙은 bytes가 아니라 parse한 값을 비교한다.
   bytes 비교는 golden 시험에만 쓴다.
-- **`payload-descriptor-frame`.** payload frame을 싣는 command는 `payload_descriptor`가 있을 때만 payload frame이 있고, payload frame이 있을 때만
-  `payload_descriptor`가 있다. 두 방향 모두 검사한다([06 §2](06-wire-protocol.ko.md#2-record-framing과-decode)).
+- **`payload-descriptor-frame`.** payload를 싣는 command는 `payload_descriptor`가 있으면 head 뒤 bytes(0 byte 가능)가 payload이고,
+  없으면 head 뒤 bytes가 0 byte여야 한다. 두 방향 모두 검사한다([06 §2](06-wire-protocol.ko.md#2-record-framing과-decode)).
 - **validator 규칙은 한 곳이 소유한다.** 같은 규칙을 runtime 코드에 다시 쓰지 않는다. 규칙이 필요하면 `.proto` 주석에 이름을 더하고 validator를 다시 생성한다.
 
 ## 9. 잘못된 입력과 decode 결과
@@ -183,7 +183,7 @@ service wire는 host 사이의 내부 wire이며 버전이 `hello`에서 같음�
   셋은 Relocation Store에 최대 24시간 남으므로([Redis Relocation Store](../05-location-relocation/03-relocation-store-redis.ko.md)) 업그레이드 전 값이 남아 있어도 보관 기한 뒤 사라진다.
 - **`authority-payload-v1`(`ZLAU`)은 바꾸지 않는다.** Location Store authority record의 `payload`라 객체가 사는 동안 남기 때문이다.
   formatVersion `1`과 지금 body 배치를 그대로 쓰며, 형식은 [Location runtime §3.4](../05-location-relocation/01-location-runtime.ko.md#34-여러-언어가-같은-redis-record를-읽고-쓰는-방법)의 authority record `payload`와 공용 golden이 소유한다.
-- **Store 값이 싣는 application payload는 body 안에 있다.** Store 값에는 payload frame이 없으므로 body의 `payload` bytes 필드가 payload를 싣고,
+- **Store 값이 싣는 application payload는 body 안에 있다.** Store 값은 wire record가 아니어서 head 뒤 payload가 없으므로 body의 `payload` bytes 필드가 payload를 싣고,
   packet name과 content type은 같은 body의 `payload_descriptor`가 싣는다. `instance-activation-recovery-v2`와 `creation-operation-terminal-v2`가 그렇다.
 - **`creation-operation-terminal-v2`는 envelope 없이 protobuf message bytes 그대로다.** 옛 v1 bytes는 첫 byte가 version `1`이라 protobuf에서 필드 번호 0의
   tag로 읽혀 parse가 실패하므로 명시적 실패가 된다. Store는 이 bytes를 해석하지 않고 그대로 보관만 하며 보관

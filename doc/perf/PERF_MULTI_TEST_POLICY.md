@@ -164,6 +164,13 @@ poller wait 이후 hot path는 poller가 ready로 보고한 source만 처리해�
     completion을 계속 진행한다. HWM은 send admission queue를 제한하고, reply를
     기다리는 request 수는 실제 admission과 completion 속도로 정해진다.
     응답을 받아야 다음 request를 보내는 1:1 ping-pong으로 직렬화하지 않는다.
+  - **active 단계의 request timeout은 측정 장치가 아니라 정리용 상한이다.** 값은 active 뒤 drain 상한과 같은
+    60초다. 미결 수를 고정하지 않는 이 제출 방식에서 짧은 timeout(예: 200 ms)을 두면 상대 앞에 쌓인 요청이 timeout으로
+    실패해, 더 깊이 쌓는 client가 성공 수를 잃을 수 있다. 2026-12-18 #25 측정(같은 C 서버, C WSS 1 KiB)에서 소켓당 최대
+    미결은 C client 829~1,025건, C++ 160~501건이었고 C 쪽에서만 active timeout이 크게 났다. 미결 깊이와 서버 수신 지연이
+    함께 움직였고 Core 결함 후보는 관측되지 않아, 이 설명이 우세하다(확정은 아님, start d25stall report 5차 절).
+    사용자 결정 2026-12-18.
+    처리량은 지금처럼 active 창 안에 끝난 성공만 센다. paced 단계의 request timeout은 기존 값(C 기준 러너 기본값)을 유지한다.
   - C reference는 public callback request terminal로 제출하고, 같은 active
     poller에 requester socket을 `POLLCOMPLETION` 단독으로 등록한다. 이 등록은
     reply progress와 completion callback drain을 public poller loop에 묶는다.
