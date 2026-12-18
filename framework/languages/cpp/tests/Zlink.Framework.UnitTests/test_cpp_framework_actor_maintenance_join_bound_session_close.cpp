@@ -3,16 +3,19 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_stream_fixture.hpp"
+#include "../support/telemetry_observation.hpp"
 #include "metric_test_reader.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include <zlink/stream_connector.hpp>
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
+#include <exception>
 #include <future>
 #include <iostream>
 #include <memory>
@@ -282,6 +285,65 @@ TEST (BoundSessionDisconnect, TcpCleanupProgressesWhileSessionHandlerWaits)
 TEST (BoundSessionDisconnect, WebSocketCleanupProgressesWhileSessionHandlerWaits)
 {
     physical_disconnect_progresses_while_session_handler_waits (true);
+}
+
+TEST (BoundSessionDisconnect, HostShutdownDeliversEntryActorNotification)
+{
+    const auto evidence = std::make_shared<observations_t> ();
+    auto errors =
+      std::make_shared<fw::test::telemetry_observations_t<fw::message_dispatch_error_event_t>> ();
+    host_t host;
+    configure (host, evidence, first_rid,
+               std::make_shared<fw::runtime::in_memory_location_store_t> (),
+               std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+    auto &options = host.app.add_zlink_framework ();
+    fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+      options.configure_dispatch (), [errors] (const auto &event) {
+          if (event.packet_name == fw::runtime::protocol::session_disconnected_packet_name)
+              errors->record (event);
+      });
+    host.app.advanced ().services ().add_factory<relay_session_t> (
+      [evidence] (fw::service_provider_t &provider) {
+          return std::make_unique<relay_session_t> (provider.get_required<fw::actor_manager_t> (),
+                                                    evidence);
+      },
+      fw::service_lifetime_t::scoped);
+    options.add_stream_node (stream_name)
+      .bind ("tcp://127.0.0.1:0")
+      .register_session<relay_session_t> ();
+    host.start ();
+    ASSERT_TRUE (ready (host));
+    auto services = host.app.advanced ().services ().build_provider ();
+    view_client_t client (services.get_required<fw::framework_runtime_t> ()
+                            .listener_status (fw::listener_kind_t::stream, stream_name)
+                            .endpoint);
+    ASSERT_TRUE (client.connect ());
+    ASSERT_TRUE (client.view ().has_value ());
+    auto &gateway = services.get_required<fw::detail::actor_gateway_runtime_t> ();
+    ASSERT_TRUE (gateway.actor_bound (actor_id));
+    {
+        std::lock_guard lock (evidence->mutex);
+        ASSERT_EQ (evidence->disconnect_callbacks, 0);
+    }
+
+    auto shutdown = host.app.shutdown ();
+    const auto stopped = shutdown.result ();
+    ASSERT_TRUE (stopped);
+    EXPECT_EQ (stopped.value ().outcome, fw::termination_outcome_t::stopped);
+    EXPECT_EQ (stopped.value ().reason, fw::termination_reason_t::none);
+    host.thread.join ();
+    EXPECT_EQ (host.exit_code, 0);
+    EXPECT_TRUE (client.wait_closed ());
+    fw::test::acknowledge_delivery (std::chrono::steady_clock::now () + wait_budget);
+    for (const auto &error : errors->snapshot ()) {
+        if (error.exception) {
+            EXPECT_NO_THROW (std::rethrow_exception (error.exception));
+        } else {
+            ADD_FAILURE () << "Session disconnect dispatch reported an error";
+        }
+    }
+    std::lock_guard lock (evidence->mutex);
+    EXPECT_EQ (evidence->disconnect_callbacks, 1);
 }
 
 void actor_handler_closes_physical_session (bool remote, bool join)

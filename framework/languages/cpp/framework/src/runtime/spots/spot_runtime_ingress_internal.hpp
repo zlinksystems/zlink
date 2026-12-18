@@ -188,11 +188,13 @@ class actor_dispatch_admission_token_t final
         _pending_handoff = std::move (pending);
     }
 
-    result_t<phase_snapshot_t> acquire_dispatch_phase (const actor_ref_t &actor_ref)
+    result_t<phase_snapshot_t>
+    acquire_dispatch_phase (const actor_ref_t &actor_ref,
+                            std::string_view actor_request_packet_name = {})
     {
         try {
             return _state->lane
-              .run ([this, &actor_ref] {
+              .run ([this, &actor_ref, actor_request_packet_name] {
                   if (const auto rejected = _state->actor_destroy_rejection (_actor_key)) {
                       return result_t<phase_snapshot_t>::failure (*rejected,
                                                                   "actor destruction is pending");
@@ -210,8 +212,8 @@ class actor_dispatch_admission_token_t final
                       if (found_context != _state->spot_contexts_by_id.end ()
                           && found_context->second._state
                           && found_context->second._state->spot_instance) {
-                          const auto inherited =
-                            inherit_materialized_context (found_context->second._state);
+                          const auto inherited = inherit_materialized_context (
+                            found_context->second._state, actor_request_packet_name);
                           if (!inherited) {
                               return detail::propagate_failure<phase_snapshot_t> (
                                 inherited, "actor spot lifecycle admission failed");
@@ -292,7 +294,8 @@ class actor_dispatch_admission_token_t final
     }
 
     result_t<void>
-    inherit_materialized_context (const std::shared_ptr<spot_context_state_t> &context)
+    inherit_materialized_context (const std::shared_ptr<spot_context_state_t> &context,
+                                  std::string_view actor_request_packet_name)
     {
         assert (_state->lane.is_on_lane ());
         if (!context || !context->spot_instance) {
@@ -309,7 +312,7 @@ class actor_dispatch_admission_token_t final
             return result_t<void>::failure (framework_error_kind_t::unavailable,
                                             "actor spot lifecycle admission is closed");
         }
-        if (!context->admit (true))
+        if (!context->admit (true, nullptr, actor_request_packet_name))
             return detail::result_access_t::failure<void> (context->admission_error ());
         _context = context;
         _lifecycle_claimed = true;

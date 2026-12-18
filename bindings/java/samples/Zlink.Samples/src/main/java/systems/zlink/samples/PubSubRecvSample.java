@@ -2,12 +2,14 @@ package systems.zlink.samples;
 
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.Zlink;
-import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.eventing.MonitorEventType;
-import systems.zlink.contracts.sockets.PubSocket;
+import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.SubscriptionEvent;
+import systems.zlink.contracts.messaging.TopicMessage;
 import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.SubSocket;
-import systems.zlink.contracts.messaging.TopicMessage;
+import systems.zlink.contracts.sockets.XPubSocket;
+
 public final class PubSubRecvSample {
     public static void main(String[] args) {
 // --8<-- [start:doc]
@@ -16,16 +18,22 @@ public final class PubSubRecvSample {
         String published = SampleSupport.PUBSUB_TOPIC + "/" + SampleSupport.PUBSUB_PAYLOAD;
 
         try (Context ctx = Zlink.createContext();
-             PubSocket pub = ctx.createPubSocket();
+             XPubSocket pub = ctx.createXPubSocket();
              SubSocket sub = ctx.createSubSocket();
-             var pubMonitor = pub.monitorOpen(
-                 systems.zlink.contracts.eventing.MonitorEventType.CONNECTION_READY);
-             var subMonitor = sub.monitorOpen(
-                 systems.zlink.contracts.eventing.MonitorEventType.CONNECTION_READY)) {
+             var pubMonitor = pub.monitorOpen(MonitorEventType.CONNECTION_READY);
+             var subMonitor = sub.monitorOpen(MonitorEventType.CONNECTION_READY)) {
             pub.bind(endpoint);
             sub.setSubscription(SampleSupport.PUBSUB_TOPIC);
             sub.connect(endpoint);
             SampleSupport.waitPubSubReady(pubMonitor, subMonitor);
+
+            var subscription = new SubscriptionEvent();
+            if (!pub.receiveSubscriptionEvent(subscription, RecvFlags.NONE)
+                || !subscription.subscribed()
+                || !SampleSupport.PUBSUB_TOPIC.equals(subscription.topic())) {
+                throw new IllegalStateException("expected an XPUB subscribe event for "
+                    + SampleSupport.PUBSUB_TOPIC);
+            }
 
             try (Message payload = Message.from(SampleSupport.PUBSUB_PAYLOAD)) {
                 pub.publish(SampleSupport.PUBSUB_TOPIC).message(payload).submit();
