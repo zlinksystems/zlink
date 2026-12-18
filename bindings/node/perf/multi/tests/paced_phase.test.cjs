@@ -437,6 +437,9 @@ async function checkReqRepTurns(transport, msgSize, turnLimit) {
         applyContextPolicy() {},
         applySocketPolicy() {},
         emitMultiSocketHwmDetail() {},
+        measurementPayload(parts) {
+          return parts.length === 1 ? parts[0] : null;
+        },
         pollEvents() {},
         connectClients: async () => {},
         waitPollerOne(_poller, _events, waitMs) {
@@ -634,7 +637,7 @@ async function checkReplyBackpressure(nativeErrno) {
       if (!requests.length) return false;
       message.id = requests.shift();
       message.routingId = binding.RoutingId.from(Buffer.from([message.id === 3 ? 2 : 1]));
-      message.parts = [{}, { data: () => Buffer.alloc(0) }];
+      message.parts = [{}, { size: () => 0 }];
       message.replyToken = {};
       return true;
     }
@@ -671,6 +674,7 @@ async function checkReplyBackpressure(nativeErrno) {
     '../common/perf_tls': { configureTlsServer() {} },
     './perf_multi_runtime': {
       POLLIN: 1, pollEvents: () => [1],
+      measurementPayload: require('../../../dist-tools/perf/multi/perf_multi_runtime').measurementPayload,
       applyContextPolicy() {}, applySocketPolicy() {}, emitMultiSocketHwmDetail() {},
       waitPollerOne() {
         if (++poll === 5) control.emit('line', 'STOP');
