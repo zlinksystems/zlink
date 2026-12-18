@@ -52,11 +52,51 @@
 #include <utility>
 #include <vector>
 
+#include "runtime/client_server/client_server_location_runtime_worker.hpp"
+
 namespace zlink::framework::runtime::client_server
 {
 // Reaches the two steps of one status query so a test can order two queries between them.
 struct client_server_location_runtime_test_access_t
 {
+    static void verify_selection_republication ()
+    {
+        client_server_location_runtime_t::client_channel_t channel;
+        zlink::context_t context;
+        zlink::dealer_socket_t first_socket (context);
+        zlink::dealer_socket_t second_socket (context);
+        auto first = std::make_shared<detail::backend::raw_dealer_port_t> (first_socket);
+        auto second = std::make_shared<detail::backend::raw_dealer_port_t> (second_socket);
+        auto &connection = channel.connections["target"];
+        const auto republish = [&] {
+            channel.publish_selection ();
+            return channel.published.load (std::memory_order_acquire);
+        };
+
+        connection.descriptor.state = framework_runtime_state_t::serving;
+        connection.descriptor.weight = 1;
+        assert (republish ()->targets.empty ());
+        connection.route.port = first;
+        auto ready = republish ();
+        assert (ready->targets.size () == 1 && ready->targets.front ().route.port == first);
+        connection.descriptor.state = framework_runtime_state_t::draining;
+        assert (republish ()->targets.empty ());
+        connection.descriptor.state = framework_runtime_state_t::serving;
+        connection.descriptor.weight = 0;
+        assert (republish ()->targets.empty ());
+        connection.descriptor.weight = 2;
+        ++connection.descriptor.descriptor_revision;
+        connection.route.port = second;
+        auto replacement = republish ();
+        assert (replacement->targets.size () == 1
+                && replacement->targets.front ().route.port == second);
+        assert (ready->targets.front ().route.port == first);
+        connection.route.port.reset ();
+        assert (republish ()->targets.empty ());
+        channel.connections.clear ();
+        assert (republish ()->targets.empty ());
+    }
+
     static task_t<void> drain (client_server_location_runtime_t &runtime,
                                std::shared_ptr<raw_client_server_server_t> server)
     {
@@ -2948,6 +2988,7 @@ int main (int argc, char **argv)
         const bool controls = zlink::framework::test::same_owner_claim_controls ();
         assert (independent && controls);
     }
+    client_server::client_server_location_runtime_test_access_t::verify_selection_republication ();
     verify_zero_weight_target_stays_ready ();
     verify_first_observation_contains_current_status ();
     verify_reconnecting_target_status ();

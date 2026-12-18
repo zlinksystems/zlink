@@ -120,7 +120,7 @@ struct client_server_location_runtime_t::client_channel_t
     channel_snapshot_t snapshot;
     std::vector<std::uint8_t> routing_id;
     std::map<std::string, client_connection_t> connections;
-    // Readers borrow a target for the duration of the bound transport call.
+    // A selected target retains its plan through submission or readiness delivery.
     std::atomic<std::shared_ptr<selection_t>> published;
 };
 
