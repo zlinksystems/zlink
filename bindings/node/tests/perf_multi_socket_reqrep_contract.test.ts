@@ -30,7 +30,7 @@ test('multi REQREP keeps one completion poller progressing during active and dra
   );
   assert.match(
     source,
-    /while \(\(pending\.size > 0 \|\| blocked\.size > 0\)[\s\S]*?waitPoller\(/
+    /while \(\(pending > 0 \|\| blocked\.size > 0\)[\s\S]*?waitPoller\(/
   );
   assert.doesNotMatch(source, /Promise\.race\(blocked\.values\(\)\)/);
 });

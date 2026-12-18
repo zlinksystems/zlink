@@ -94,9 +94,9 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     const drainNs = BigInt(Math.max(sendDrainTimeoutMs(), pacedRequestTimeoutMs * 4)) * 1_000_000n;
     const payloadTemplates = sockets.map(() => createPayload(options.msgSize));
     const submitCount = sockets.length;
-    const pending = new Set();
     const blocked = new Map();
     const available = sockets.map(() => true);
+    let pending = 0;
     let draining = false;
     let requestFailure = null;
     let requestTimeouts = 0;
@@ -108,43 +108,49 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
 
     const headerBytes = Buffer.alloc(HEADER_SIZE);
     const collectReply = async (reply, phase) => {
-      let parts = null;
       try {
-        parts = await reply;
-        const replyPayload = measurementPayload(parts);
-        const expectedSize = phase === PHASE_DRAIN_FENCE ? options.msgSize : undefined;
-        const header = decodeMetricHeader(copyMetricHeader(replyPayload, headerBytes, expectedSize));
-        const matched = header?.runId === runId && header.msgSize === options.msgSize
-          && header.phase === phase;
-        if (phase === PHASE_DRAIN_FENCE) {
-          if (!matched) throw new Error('invalid drain fence reply');
-          return;
-        }
-        if (matched) {
-          const observedNs = currentEpochNs();
-          if (header.sentTsNs <= 0n || header.sentTsNs > observedNs) return;
-          if (header.phase === PHASE_ACTIVE && observedNs < activeStopNs) {
-            activeReceived += 1;
-          } else if (sampleStartNs > 0n) {
-            if (observedNs >= sampleStartNs && observedNs < sampleStopNs) pacedReceived += 1;
-            const sampleNs = latencySampleNs(
-              header, observedNs, sampleStartNs, sampleStopNs
-            );
-            if (sampleNs !== null) {
-              latencyCollector.recordLatencyNs(Number(sampleNs));
+        let parts = null;
+        try {
+          parts = await reply;
+          const replyPayload = measurementPayload(parts);
+          const expectedSize = phase === PHASE_DRAIN_FENCE ? options.msgSize : undefined;
+          const header = decodeMetricHeader(copyMetricHeader(replyPayload, headerBytes, expectedSize));
+          const matched = header?.runId === runId && header.msgSize === options.msgSize
+            && header.phase === phase;
+          if (phase === PHASE_DRAIN_FENCE) {
+            if (!matched) throw new Error('invalid drain fence reply');
+            return;
+          }
+          if (matched) {
+            const observedNs = currentEpochNs();
+            if (header.sentTsNs <= 0n || header.sentTsNs > observedNs) return;
+            if (header.phase === PHASE_ACTIVE && observedNs < activeStopNs) {
+              activeReceived += 1;
+            } else if (sampleStartNs > 0n) {
+              if (observedNs >= sampleStartNs && observedNs < sampleStopNs) pacedReceived += 1;
+              const sampleNs = latencySampleNs(
+                header, observedNs, sampleStartNs, sampleStopNs
+              );
+              if (sampleNs !== null) {
+                latencyCollector.recordLatencyNs(Number(sampleNs));
+              }
             }
           }
+        } catch (error) {
+          if (phase === PHASE_DRAIN_FENCE) throw new Error('request drain fence failed', { cause: error });
+          if (error instanceof zlink.RequestError
+              && error.result === zlink.RequestResult.TimedOut) {
+            requestTimeouts += 1;
+            return;
+          }
+          if (!(draining && error instanceof zlink.RequestError)) throw error;
+        } finally {
+          closeParts(parts);
         }
       } catch (error) {
-        if (phase === PHASE_DRAIN_FENCE) throw new Error('request drain fence failed', { cause: error });
-        if (error instanceof zlink.RequestError
-            && error.result === zlink.RequestResult.TimedOut) {
-          requestTimeouts += 1;
-          return;
-        }
-        if (!(draining && error instanceof zlink.RequestError)) throw error;
+        requestFailure ??= error;
       } finally {
-        closeParts(parts);
+        pending -= 1;
       }
     };
 
@@ -160,10 +166,8 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
           && submission.result !== zlink.SubmitResult.Backpressured) {
         throw new Error(`request send rejected: ${submission.result}`);
       }
-      const task = collectReply(submission.reply, phase);
-      pending.add(task);
-      task.catch((error) => { requestFailure ??= error; })
-        .finally(() => pending.delete(task));
+      pending += 1;
+      void collectReply(submission.reply, phase);
       return submission;
     };
 
@@ -200,7 +204,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     draining = true;
     const drainStopNs = activeStopNs + PHASE_DRAIN_LIMIT_NS;
     const drainActiveCompletions = async () => {
-      while ((pending.size > 0 || blocked.size > 0)
+      while ((pending > 0 || blocked.size > 0)
              && currentEpochNs() < drainStopNs && !requestFailure) {
         waitPoller(
           completionPoller, completionEvents, pollTimeoutUntil(drainStopNs, MAX_PACED_WAIT_MS)
@@ -208,7 +212,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
         await sleepImmediate();
       }
       if (requestFailure) throw requestFailure;
-      if (pending.size > 0 || blocked.size > 0 || currentEpochNs() >= drainStopNs) {
+      if (pending > 0 || blocked.size > 0 || currentEpochNs() >= drainStopNs) {
         throw new Error('request active drain timed out');
       }
     };
@@ -243,7 +247,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
 
     draining = true;
     const pacedDrainStopNs = currentEpochNs() + drainNs;
-    while ((pending.size > 0 || senders.blockedCount > 0)
+    while ((pending > 0 || senders.blockedCount > 0)
            && currentEpochNs() < pacedDrainStopNs && !requestFailure) {
       senders.checkFailure();
       waitPoller(completionPoller, completionEvents, pollTimeoutUntil(pacedDrainStopNs, MAX_PACED_WAIT_MS));
@@ -251,7 +255,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     }
     senders.checkFailure();
     if (requestFailure) throw requestFailure;
-    const drained = pending.size === 0 && senders.blockedCount === 0;
+    const drained = pending === 0 && senders.blockedCount === 0;
 
     const latencyResult = await latencyCollector.finish();
     printDiagnostic({
