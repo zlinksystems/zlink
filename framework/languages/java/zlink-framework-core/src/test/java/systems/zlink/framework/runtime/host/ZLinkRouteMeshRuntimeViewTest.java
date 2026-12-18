@@ -24,6 +24,7 @@ import systems.zlink.framework.monitoring.ZLinkPeerState;
 import systems.zlink.framework.monitoring.ZLinkTopologyReason;
 import systems.zlink.framework.monitoring.ZLinkTopologyState;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
+import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTesting;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -39,6 +40,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * RouteMesh status built by the core {@link ZLinkRouteMeshRuntimeView} for real runtimes: peer
@@ -495,7 +497,8 @@ final class ZLinkRouteMeshRuntimeViewTest {
         var targetNode =
                 target.addRouteMesh(MESH).listen("tcp://127.0.0.1:0").setRoutingId(targetRid);
         targetNode.channelName("work").server().setWeight(0);
-        try (var targetRuntime = start(target)) {
+        try (var admissionLog = new AdmissionLog();
+                var targetRuntime = start(target)) {
             var source = new DefaultZLinkFrameworkOptions();
             source.addLocationStore(new ZLinkInMemoryLocationStore());
             var sourceNode =
@@ -508,10 +511,13 @@ final class ZLinkRouteMeshRuntimeViewTest {
                 ZLinkFrameworkRuntimeTestAccess.startupCompletion(sourceRuntime)
                         .toCompletableFuture()
                         .join();
+                Supplier<String> context =
+                        () -> admissionContext(admissionLog, sourceRuntime, targetRuntime);
                 var snapshot =
                         awaitSnapshot(
                                 sourceRuntime,
-                                status -> peerState(status, targetRid) == ZLinkPeerState.READY);
+                                status -> peerState(status, targetRid) == ZLinkPeerState.READY,
+                                context);
 
                 assertEquals(ZLinkTopologyState.READY, snapshot.state());
                 assertTrue(snapshot.isReady());
@@ -523,7 +529,9 @@ final class ZLinkRouteMeshRuntimeViewTest {
                         .weight(100);
                 var positive =
                         awaitSnapshot(
-                                sourceRuntime, status -> status.channels().getFirst().isReady());
+                                sourceRuntime,
+                                status -> status.channels().getFirst().isReady(),
+                                context);
                 assertEquals(1, positive.channels().getFirst().readyTargetCount());
                 assertEquals(snapshot.peers(), positive.peers());
                 assertTrue(positive.sequence() > snapshot.sequence());
@@ -533,7 +541,9 @@ final class ZLinkRouteMeshRuntimeViewTest {
                         .weight(0);
                 var zero =
                         awaitSnapshot(
-                                sourceRuntime, status -> !status.channels().getFirst().isReady());
+                                sourceRuntime,
+                                status -> !status.channels().getFirst().isReady(),
+                                context);
                 assertEquals(0, zero.channels().getFirst().readyTargetCount());
                 assertEquals(positive.peers(), zero.peers());
                 assertTrue(zero.sequence() > positive.sequence());
@@ -947,14 +957,83 @@ final class ZLinkRouteMeshRuntimeViewTest {
     private static ZLinkMeshNodeSnapshot awaitSnapshot(
             ZLinkFrameworkRuntime runtime, Predicate<ZLinkMeshNodeSnapshot> condition)
             throws InterruptedException {
+        return awaitSnapshot(runtime, condition, () -> "");
+    }
+
+    /** The failure message carries {@code context}, read once at the deadline. */
+    private static ZLinkMeshNodeSnapshot awaitSnapshot(
+            ZLinkFrameworkRuntime runtime,
+            Predicate<ZLinkMeshNodeSnapshot> condition,
+            Supplier<String> context)
+            throws InterruptedException {
         long deadline = System.nanoTime() + WAIT.toNanos();
         ZLinkMeshNodeSnapshot snapshot = runtime.routeMeshRuntime().snapshot(MESH);
         while (!condition.test(snapshot) && System.nanoTime() < deadline) {
             Thread.sleep(10);
             snapshot = runtime.routeMeshRuntime().snapshot(MESH);
         }
-        assertTrue(condition.test(snapshot), snapshot::toString);
+        var last = snapshot;
+        assertTrue(condition.test(last), () -> last + context.get());
         return snapshot;
+    }
+
+    /**
+     * Source snapshot, then the admission state of both nodes (target = the node that publishes the
+     * descriptor update): HELLO exchanges still open, local and peer-seen descriptor revisions, and
+     * the node log (PEER_READY, failed admission control sends).
+     */
+    private static String admissionContext(
+            AdmissionLog log, ZLinkFrameworkRuntime source, ZLinkFrameworkRuntime target) {
+        return "\n  source "
+                + ZLinkJavaRawMeshNodeTesting.admissionDiagnostics(
+                        ZLinkFrameworkRuntimeTestAccess.meshNode(source, MESH))
+                + "\n  target "
+                + ZLinkJavaRawMeshNodeTesting.admissionDiagnostics(
+                        ZLinkFrameworkRuntimeTestAccess.meshNode(target, MESH))
+                + "\n  log "
+                + log.lines();
+    }
+
+    /** Collects PEER_READY and WARNING-or-worse records of the mesh node, with elapsed millis. */
+    private static final class AdmissionLog extends java.util.logging.Handler
+            implements AutoCloseable {
+        private final java.util.logging.Logger logger =
+                java.util.logging.Logger.getLogger(
+                        "systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNode");
+        private final long started = System.nanoTime();
+        private final java.util.concurrent.ConcurrentLinkedQueue<String> lines =
+                new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+        AdmissionLog() {
+            logger.addHandler(this);
+        }
+
+        @Override
+        public void publish(java.util.logging.LogRecord record) {
+            String message = record.getMessage();
+            if (message == null) return;
+            if (record.getLevel().intValue() >= java.util.logging.Level.WARNING.intValue()
+                    || message.startsWith("ZLINK_FRAMEWORK_PEER_READY")) {
+                lines.add(
+                        "+"
+                                + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                                + "ms "
+                                + message
+                                + (record.getThrown() == null ? "" : " " + record.getThrown()));
+            }
+        }
+
+        String lines() {
+            return lines.toString();
+        }
+
+        @Override
+        public void flush() {}
+
+        @Override
+        public void close() {
+            logger.removeHandler(this);
+        }
     }
 
     private static Flow.Subscriber<ZLinkObservedStatus<ZLinkMeshNodeSnapshot>> subscriber(

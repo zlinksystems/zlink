@@ -135,4 +135,104 @@ public final class ZLinkJavaRawMeshNodeTesting {
                 ServiceWireV1.ServiceRecord record,
                 byte[] payload);
     }
+
+    /**
+     * One-line admission state of a RouteMesh node for intermittent-failure messages: the local
+     * descriptor revision, every HELLO exchange (route generation, snapshot revision, outstanding
+     * submissions) and each admitted peer (route, ready, revision, channel weights). It reads the
+     * owner state through the state lane with a short deadline and never throws.
+     */
+    public static String admissionDiagnostics(
+            systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode meshNode) {
+        if (!(meshNode instanceof ZLinkJavaRawMeshNode node)) {
+            return "node=" + (meshNode == null ? "null" : meshNode.getClass().getName());
+        }
+        var out = new StringBuilder();
+        var local = node.localDescriptor;
+        out.append("local.revision=")
+                .append(local == null ? "null" : local.descriptorRevision())
+                .append(" local.channels=")
+                .append(local == null ? "null" : local.channels());
+        out.append(" selectedRoutes=").append(node.selectedRoutes);
+        out.append(" exchanges=[");
+        node.helloExchanges.forEach(
+                (target, exchange) -> {
+                    out.append(target)
+                            .append("{generation=")
+                            .append(exchange.routeGeneration())
+                            .append(" snapshotRevision=")
+                            .append(snapshotRevision(exchange))
+                            .append(" helloDone=")
+                            .append(done(exchange.submission()))
+                            .append(" admitDone=")
+                            .append(done(admitSubmission(exchange)))
+                            .append("} ");
+                });
+        out.append("]");
+        try {
+            var peers =
+                    java.util.concurrent.CompletableFuture.supplyAsync(
+                                    () ->
+                                            node.port.inStateLane(
+                                                    () -> {
+                                                        var peerText = new StringBuilder();
+                                                        for (var peer : node.topology.peers()) {
+                                                            var rid =
+                                                                    peer.descriptor()
+                                                                            .nodeRoutingId();
+                                                            peerText.append(rid)
+                                                                    .append("{connection=")
+                                                                    .append(peer.connectionId())
+                                                                    .append(" ready=")
+                                                                    .append(
+                                                                            node.topology.isReady(
+                                                                                    rid))
+                                                                    .append(" revision=")
+                                                                    .append(
+                                                                            peer.descriptor()
+                                                                                    .descriptorRevision())
+                                                                    .append(" channels=")
+                                                                    .append(
+                                                                            peer.descriptor()
+                                                                                    .channels())
+                                                                    .append("} ");
+                                                        }
+                                                        return peerText.toString();
+                                                    }))
+                            .get(2, java.util.concurrent.TimeUnit.SECONDS);
+            out.append(" peers=[").append(peers).append("]");
+        } catch (Exception failure) {
+            out.append(" peers=unavailable(").append(failure).append(")");
+        }
+        return out.toString();
+    }
+
+    private static String done(java.util.concurrent.CompletableFuture<Void> future) {
+        return future == null ? "none" : future.isDone() ? "done" : "pending";
+    }
+
+    private static Object snapshotRevision(ZLinkJavaRawMeshNode.HelloExchange exchange) {
+        var snapshot = field(exchange, "snapshot");
+        return snapshot instanceof ZLinkServiceNodeDescriptor descriptor
+                ? descriptor.descriptorRevision()
+                : "none";
+    }
+
+    private static java.util.concurrent.CompletableFuture<Void> admitSubmission(
+            ZLinkJavaRawMeshNode.HelloExchange exchange) {
+        @SuppressWarnings("unchecked")
+        var future =
+                (java.util.concurrent.CompletableFuture<Void>) field(exchange, "admitSubmission");
+        return future;
+    }
+
+    private static Object field(ZLinkJavaRawMeshNode.HelloExchange exchange, String name) {
+        try {
+            var field = ZLinkJavaRawMeshNode.HelloExchange.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(exchange);
+        } catch (ReflectiveOperationException failure) {
+            return null;
+        }
+    }
 }
