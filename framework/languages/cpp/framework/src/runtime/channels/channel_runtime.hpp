@@ -159,14 +159,25 @@ class channel_runtime_state_t
     using mesh_channel_request_t =
       std::function<request_task_t<result_t<runtime::messaging::message_parts_t>> (
         runtime::messaging::message_parts_t, std::chrono::milliseconds)>;
-    using client_server_send_t = std::function<task_t<void> (
+    using legacy_client_server_send_t = std::function<task_t<void> (
       std::string, std::string, zlink::message_t, std::map<std::string, std::string>)>;
-    using client_server_request_t =
+    using legacy_client_server_request_t =
       std::function<request_task_t<zlink::message_t> (std::string,
                                                       std::string,
                                                       zlink::message_t,
                                                       std::chrono::steady_clock::time_point,
                                                       std::map<std::string, std::string>)>;
+    using client_server_send_t =
+      std::function<task_t<void> (std::string_view,
+                                  std::string_view,
+                                  detail::wire_body_t,
+                                  const std::map<std::string, std::string> &)>;
+    using client_server_request_t = std::function<void (std::string_view,
+                                                        std::string_view,
+                                                        detail::wire_body_t,
+                                                        std::chrono::steady_clock::time_point,
+                                                        const std::map<std::string, std::string> &,
+                                                        request_receiver_t<encoded_payload_t>)>;
     using fanout_publish_t = std::function<task_t<void> (
       std::string, std::string, std::string, zlink::message_t, std::chrono::milliseconds)>;
     using spot_mesh_send_t =
@@ -294,8 +305,11 @@ class channel_runtime_state_t
     instance_spot_send_t instance_spot_sender;
     instance_spot_request_t instance_spot_requester;
     std::map<std::string, route_handler_registry_t> route_handlers;
-    std::shared_ptr<const std::map<std::string, int>> server_peer_weight_overrides =
-      std::make_shared<const std::map<std::string, int>> ();
+    // Append-only versions updated on the lane so receive loops read without
+    // libstdc++ shared_ptr atomic spinlock contention.
+    std::deque<std::map<std::string, int>> server_peer_weight_versions{1};
+    std::atomic<const std::map<std::string, int> *> server_peer_weight_overrides{
+      &server_peer_weight_versions.front ()};
     std::function<void ()> server_options_changed;
     std::map<std::string, std::uint64_t> weighted_discovery_cursors;
     std::map<std::string, std::string> last_discovery_request_endpoints;
@@ -447,6 +461,7 @@ class channel_runtime_t
                                        zlink::message_t message,
                                        detail::inbound_message_context_t inbound) const;
 
+
     result_t<std::uint64_t> reserve_outbound_request (std::string channel_name);
     result_t<void> complete_outbound_reply (std::uint64_t request_seq);
     result_t<void> cancel_outbound_request (std::uint64_t request_seq);
@@ -484,9 +499,14 @@ class channel_runtime_t
     void bind_mesh_channel_transport (std::string channel_name,
                                       channel_runtime_state_t::mesh_channel_send_t send,
                                       channel_runtime_state_t::mesh_channel_request_t request);
-    void bind_client_server_transport (std::string channel_name,
-                                       channel_runtime_state_t::client_server_send_t send,
-                                       channel_runtime_state_t::client_server_request_t request);
+    void
+    bind_client_server_transport (std::string channel_name,
+                                  channel_runtime_state_t::legacy_client_server_send_t send,
+                                  channel_runtime_state_t::legacy_client_server_request_t request);
+    void bind_client_server_receiver_transport (
+      std::string channel_name,
+      channel_runtime_state_t::client_server_send_t send,
+      channel_runtime_state_t::client_server_request_t request);
     void unbind_client_server_transport (const std::string &channel_name) noexcept;
     void bind_fanout_transport (std::string channel_name,
                                 channel_runtime_state_t::fanout_publish_t publish);

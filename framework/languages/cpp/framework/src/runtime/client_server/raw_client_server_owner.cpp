@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/messaging/single_part_wire.hpp"
 #include "runtime/client_server/raw_client_server_owner.hpp"
 #include "runtime/client_server/client_server_failure_mapper.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
@@ -73,10 +74,14 @@ request_control_record (std::shared_ptr<detail::backend::raw_dealer_port_t> port
     co_return co_await port->request (parts, timeout, std::move (admission));
 }
 
-bool client_server_trace_enabled ()
+bool client_server_trace_enabled () noexcept
 {
-    const char *value = std::getenv ("ZLINK_CPP_CLIENT_SERVER_TRACE");
-    return value != nullptr && std::string_view (value) != "0" && std::string_view (value) != "";
+    static const bool enabled = [] {
+        const char *value = std::getenv ("ZLINK_CPP_CLIENT_SERVER_TRACE");
+        return value != nullptr && std::string_view (value) != "0"
+               && std::string_view (value) != "";
+    }();
+    return enabled;
 }
 
 void trace_client_server (std::string_view stage, std::string details = {})
@@ -466,6 +471,7 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
     if (!received) {
         co_return client_server_pump_result_t::no_data;
     }
+    messaging::normalize_single_part (*received);
     if (budget != nullptr) {
         std::size_t bytes = 0;
         for (const auto &part : received->parts ())
@@ -524,9 +530,11 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
 }
 
 std::optional<client_server_pump_result_t>
-raw_client_server_server_t::consume_control (const zlink::received_t &received)
+raw_client_server_server_t::consume_control (zlink::received_t &received)
 {
-    if (is_client_server_application (received.parts ().size ()))
+    // A single-part wire record (marker byte) is an application record that has not been split yet.
+    if (received.is_single_part () ? messaging::is_single_part_record (received.first_part ())
+                                   : is_client_server_application (received.parts ().size ()))
         return std::nullopt;
     return _lane.run_sync_result ([this, &received] {
         zlink::received_t control = received;
@@ -1267,9 +1275,8 @@ raw_client_server_client_t::pump_one (mesh::service_liveness_registry_t::clock_t
 task_t<mesh::service_liveness_tick_t> raw_client_server_client_t::tick_liveness (
   mesh::service_liveness_registry_t::clock_t::time_point now)
 {
-    const auto result = co_await _lane.run_task ([this, now] {
-        return _liveness.tick_owned (now);
-    });
+    const auto result =
+      co_await _lane.run_task ([this, now] { return _liveness.tick_owned (now); });
     const auto port = co_await _lane.run_task ([this] { return _port; });
     if (port) {
         for (const auto &probe : result.probes) {
@@ -1571,7 +1578,7 @@ raw_client_server_client_t::send (const protocol::application_payload_t &payload
     if (!status.route.port)
         co_return zlink::submit_result_t::not_connected;
     co_return co_await send (status.route, std::move (packet_name), std::move (content_type),
-                            std::move (body), std::move (metadata));
+                             std::move (body), std::move (metadata));
 }
 
 task_t<zlink::submit_result_t>
@@ -1604,6 +1611,186 @@ raw_client_server_client_t::send (const route_t &route,
                + " submitted=" + std::to_string (static_cast<int> (submitted));
     });
     co_return submitted;
+}
+
+task_t<void>
+raw_client_server_client_t::send_mapped (const route_t &route,
+                                         std::string_view packet_name,
+                                         std::string_view content_type,
+                                         detail::wire_body_t body,
+                                         const std::map<std::string, std::string> &metadata)
+{
+    const auto &channel = _options.admission.channel_name;
+    //  A ClientServer one-way rides the channel envelope as a Command
+    //  record; per the shared dialect a Command carries no correlation id.
+    messaging::envelope_header_t header{
+      .kind = messaging::message_kind_t::command,
+      .channel_name = messaging::header_text_t::view (channel),
+      .message_name = messaging::header_text_t::view (packet_name),
+      .content_type = messaging::header_text_t::view (content_type)};
+    if (!metadata.empty ())
+        header.metadata = metadata;
+    auto header_msg = messaging::envelope_codec_t{}.encode_header (header);
+    const bool tracing = client_server_trace_enabled ();
+    if (tracing) {
+        trace_client_server ("client-send-wire",
+                             "channel=" + channel + " packet=" + std::string (packet_name)
+                               + " payload_bytes=" + std::to_string (body.size ()) + " wire_bytes="
+                               + std::to_string (header_msg.size () + body.size ()));
+    }
+    // A joined single-part record goes down as one message, with no part vector.
+    auto pending =
+      messaging::wire_mode () != 0
+        ? route.port->send_message_mapped (
+            messaging::join_single_part (header_msg, std::move (body)), "ClientServer send failed")
+        : route.port->send_parts_mapped (
+            messaging::record_parts (std::move (header_msg), std::move (body)),
+            "ClientServer send failed");
+    if (!tracing)
+        return pending;
+    return [] (task_t<void> task, std::string channel_name, std::string packet) -> task_t<void> {
+        try {
+            co_await task;
+            trace_client_server ("client-send-result",
+                                 "channel=" + channel_name + " packet=" + packet + " submitted=0");
+        }
+        catch (...) {
+            trace_client_server ("client-send-result",
+                                 "channel=" + channel_name + " packet=" + packet + " submitted=1");
+            throw;
+        }
+    }(std::move (pending), channel, std::string (packet_name));
+}
+
+void raw_client_server_client_t::request_with_receiver (
+  const route_t &route,
+  std::string_view packet_name,
+  std::string_view content_type,
+  detail::wire_body_t body,
+  std::chrono::steady_clock::time_point deadline,
+  const std::map<std::string, std::string> &metadata,
+  detail::request_receiver_t<encoded_payload_t> receiver)
+{
+    const auto timeout =
+      std::chrono::ceil<std::chrono::milliseconds> (deadline - std::chrono::steady_clock::now ());
+    if (timeout <= std::chrono::milliseconds::zero ()) {
+        const auto error = client_server_operation_exception (
+          foundation::operation_terminal_t::timed_out, "ClientServer request");
+        receiver.admitted->complete (detail::result_access_t::failure<void> (error));
+        receiver.complete (detail::result_access_t::failure<encoded_payload_t> (error));
+        return;
+    }
+    const auto &channel = _options.admission.channel_name;
+    messaging::client_call_codec_t codec;
+    auto header = codec.create_envelope_view (messaging::message_kind_t::request, channel,
+                                              packet_name, timeout, content_type);
+    if (!metadata.empty ())
+        header.metadata = metadata;
+    std::string correlation_id (header.correlation_id);
+    if (client_server_trace_enabled ()) {
+        trace_client_server ("client-request-submit",
+                             "channel=" + channel + " correlation=" + correlation_id);
+    }
+    auto header_msg = messaging::envelope_codec_t{}.encode_header (header);
+    if (client_server_trace_enabled ()) {
+        trace_client_server ("client-request-wire",
+                             "channel=" + channel + " correlation=" + correlation_id
+                               + " packet=" + std::string (packet_name)
+                               + " payload_bytes=" + std::to_string (body.size ()) + " wire_bytes="
+                               + std::to_string (header_msg.size () + body.size ()));
+    }
+    struct reply_decoder_t
+    {
+        detail::request_callback_t<const result_t<encoded_payload_t> &> deliver;
+        std::string correlation_id;
+
+        void operator() (const result_t<detail::backend::raw_request_completion_t> &raw)
+        {
+            if (client_server_trace_enabled ()) {
+                trace_client_server ("client-request-complete",
+                                     "correlation=" + correlation_id
+                                       + " ok=" + std::to_string (static_cast<int> (bool (raw))));
+            }
+            if (!raw) {
+                deliver (detail::result_access_t::failure<encoded_payload_t> (raw.exception ()));
+                return;
+            }
+            const auto &completion = raw.value ();
+            if (completion.terminal != zlink::request_result_t::ok) {
+                if (const auto terminal = messaging::request_failure_mapper_t{}.transport_terminal (
+                      completion.terminal)) {
+                    deliver (detail::result_access_t::failure<encoded_payload_t> (
+                      client_server_operation_exception (*terminal, "ClientServer request")));
+                    return;
+                }
+                deliver (detail::result_access_t::failure<encoded_payload_t> (
+                  messaging::map_request_result_exception (completion.terminal,
+                                                           "ClientServer request")));
+                return;
+            }
+            const auto &parts = completion.parts;
+            std::span<const std::byte> header_bytes;
+            std::span<const std::byte> body_bytes;
+            if (parts.size () == 1) {
+                const auto view = messaging::view_single_part (parts.front ());
+                if (!view) {
+                    deliver (detail::result_access_t::failure<encoded_payload_t> (
+                      messaging::request_failure_mapper_t{}.error_header_exception (
+                        "protocol_error", "ClientServer reply has an invalid part count",
+                        "ClientServer request")));
+                    return;
+                }
+                header_bytes = view->header;
+                body_bytes = view->body;
+            } else if (parts.size () == 2) {
+                header_bytes = parts[0].bytes ();
+                body_bytes = parts[1].bytes ();
+            } else {
+                deliver (detail::result_access_t::failure<encoded_payload_t> (
+                  messaging::request_failure_mapper_t{}.error_header_exception (
+                    "protocol_error", "ClientServer reply has an invalid part count",
+                    "ClientServer request")));
+                return;
+            }
+            const auto reply_header =
+              messaging::envelope_codec_t{}.decode_header_view (header_bytes, false);
+            if (!reply_header) {
+                deliver (detail::result_access_t::failure<encoded_payload_t> (
+                  messaging::request_failure_mapper_t{}.error_header_exception (
+                    "protocol_error",
+                    reply_header.error () != nullptr ? reply_header.error ()->what ()
+                                                     : "ClientServer reply envelope is malformed",
+                    "ClientServer request")));
+                return;
+            }
+            const auto &reply = reply_header.value ();
+            if (reply.kind == messaging::message_kind_t::error) {
+                deliver (detail::result_access_t::failure<encoded_payload_t> (
+                  messaging::request_failure_mapper_t{}.error_header_exception (
+                    reply.error_code.value_or ("request_failed"),
+                    reply.error_message.value_or ("ClientServer request failed"),
+                    "ClientServer request")));
+                return;
+            }
+            if (reply.kind != messaging::message_kind_t::response
+                || reply.correlation_id != correlation_id) {
+                deliver (detail::result_access_t::failure<encoded_payload_t> (
+                  messaging::request_failure_mapper_t{}.error_header_exception (
+                    "protocol_error", "ClientServer reply kind or correlation does not match",
+                    "ClientServer request")));
+                return;
+            }
+            deliver (
+              result_t<encoded_payload_t>::success (detail::encoded_payload_from_raw (body_bytes)));
+        }
+    };
+    auto on_complete =
+      receiver.complete
+        .template capture<const result_t<detail::backend::raw_request_completion_t> &> (
+          reply_decoder_t{receiver.complete.borrow (), std::move (correlation_id)});
+    route.port->request_parts (messaging::record_parts (std::move (header_msg), std::move (body)),
+                               timeout, route.admission, std::move (receiver.admitted), deadline,
+                               std::move (on_complete));
 }
 
 request_task_t<client_server_request_completion_t>
@@ -1687,7 +1874,8 @@ raw_client_server_client_t::request (const route_t &route,
     if (parts.size () != 2) {
         co_return protocol_failure ("ClientServer reply has an invalid part count");
     }
-    const auto reply_header = messaging::envelope_codec_t{}.decode_header (parts.front (), false);
+    const auto reply_header =
+      messaging::envelope_codec_t{}.decode_header_view (parts.front (), false);
     if (!reply_header) {
         co_return protocol_failure (reply_header.error () != nullptr
                                       ? reply_header.error ()->what ()

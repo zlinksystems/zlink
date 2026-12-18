@@ -191,6 +191,39 @@ struct handler_key_t
     }
 };
 
+// Borrowed form of handler_key_t so a lookup compares in place instead of copying three strings.
+struct handler_key_view_t
+{
+    std::string_view channel_name;
+    std::string_view topic;
+    std::string_view packet_name;
+};
+
+struct handler_key_less_t
+{
+    using is_transparent = void;
+
+    static handler_key_view_t view (const handler_key_t &key) noexcept
+    {
+        return {key.channel_name, key.topic, key.packet_name};
+    }
+    static handler_key_view_t view (const handler_key_view_t &key) noexcept { return key; }
+
+    template <typename TLeft, typename TRight>
+    bool operator() (const TLeft &left_key, const TRight &right_key) const noexcept
+    {
+        const auto left = view (left_key);
+        const auto right = view (right_key);
+        if (left.channel_name != right.channel_name)
+            return left.channel_name < right.channel_name;
+        if (left.topic != right.topic)
+            return left.topic < right.topic;
+        return left.packet_name < right.packet_name;
+    }
+};
+
+using handler_map_t = std::map<handler_key_t, handler_entry_t, handler_key_less_t>;
+
 handler_key_t make_handler_key (std::string_view channel_name,
                                 std::string_view topic,
                                 std::string_view packet_name,
@@ -201,10 +234,9 @@ handler_key_t make_handler_key (std::string_view channel_name,
             std::string (packet_name)};
 }
 
-const handler_entry_t *
-find_by_channel_packet (const std::map<handler_key_t, handler_entry_t> &handlers,
-                        std::string_view channel_name,
-                        std::string_view packet_name)
+const handler_entry_t *find_by_channel_packet (const handler_map_t &handlers,
+                                               std::string_view channel_name,
+                                               std::string_view packet_name)
 {
     for (const auto &[_, entry] : handlers) {
         if (entry.descriptor.channel_name == channel_name
@@ -215,19 +247,19 @@ find_by_channel_packet (const std::map<handler_key_t, handler_entry_t> &handlers
     return nullptr;
 }
 
-const handler_entry_t *find_handler_entry (const std::map<handler_key_t, handler_entry_t> &handlers,
+const handler_entry_t *find_handler_entry (const handler_map_t &handlers,
                                            std::string_view channel_name,
                                            std::string_view topic,
                                            std::string_view packet_name,
                                            bool allow_packet_fallback)
 {
-    const auto found = handlers.find (make_handler_key (channel_name, topic, packet_name));
+    const auto found = handlers.find (handler_key_view_t{channel_name, topic, packet_name});
     if (found != handlers.end ()) {
         return &found->second;
     }
     if (!topic.empty ()) {
-        const auto event = handlers.find (
-          make_handler_key (channel_name, topic, packet_name, handler_kind_t::event));
+        // An event is registered without a topic key.
+        const auto event = handlers.find (handler_key_view_t{channel_name, {}, packet_name});
         if (event != handlers.end () && event->second.descriptor.kind == handler_kind_t::event) {
             return &event->second;
         }
@@ -239,12 +271,11 @@ const handler_entry_t *find_handler_entry (const std::map<handler_key_t, handler
 
 /// Fills the routing-derived fields the caller left open so every handler sees the same context
 /// regardless of which dispatch surface produced it.
-inbound_message_context_t resolve_inbound_context (const inbound_message_context_t &inbound,
-                                                   const handler_descriptor_t &descriptor,
-                                                   std::string_view channel_name,
-                                                   std::string_view packet_name)
+void resolve_inbound_context_in_place (inbound_message_context_t &resolved,
+                                       const handler_descriptor_t &descriptor,
+                                       std::string_view channel_name,
+                                       std::string_view packet_name)
 {
-    inbound_message_context_t resolved = inbound;
     if (!resolved.message.channel_name && !channel_name.empty ()) {
         resolved.message.channel_name = std::string (channel_name);
     }
@@ -255,6 +286,15 @@ inbound_message_context_t resolve_inbound_context (const inbound_message_context
     if (resolved.topic.empty ()) {
         resolved.topic = descriptor.topic;
     }
+}
+
+inbound_message_context_t resolve_inbound_context (const inbound_message_context_t &inbound,
+                                                   const handler_descriptor_t &descriptor,
+                                                   std::string_view channel_name,
+                                                   std::string_view packet_name)
+{
+    inbound_message_context_t resolved = inbound;
+    resolve_inbound_context_in_place (resolved, descriptor, channel_name, packet_name);
     return resolved;
 }
 
@@ -262,7 +302,7 @@ class handler_registry_state_t
 {
   public:
     std::stop_source wait_stop;
-    std::map<handler_key_t, handler_entry_t> handlers;
+    handler_map_t handlers;
     std::shared_ptr<const filter_list_t> filters = std::make_shared<const filter_list_t> ();
     handler_registry_t::failure_observer_t failure_observer;
 };
@@ -496,6 +536,48 @@ handler_registry_t::invoke_async (std::string_view channel_name,
     }
 }
 
+namespace
+{
+result_t<zlink::message_t> normalize_handler_outcome (result_t<zlink::message_t> outcome)
+{
+    if (outcome)
+        return outcome;
+    try {
+        std::rethrow_exception (outcome.exception ());
+    }
+    catch (const framework_exception_t &) {
+        return detail::current_exception_result<zlink::message_t> ();
+    }
+    catch (...) {
+        return result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
+                                                    "handler threw an exception");
+    }
+}
+
+task_t<zlink::message_t> await_handler_outcome (
+  const handler_registry_t *registry,
+  const handler_descriptor_t *descriptor,
+  task_t<zlink::message_t> pending,
+  std::function<void (const handler_descriptor_t &, const framework_exception_t &)> emit)
+{
+    (void) registry;
+    std::optional<result_t<zlink::message_t>> outcome;
+    try {
+        outcome.emplace (result_t<zlink::message_t>::success (co_await pending));
+    }
+    catch (const framework_exception_t &) {
+        outcome.emplace (detail::current_exception_result<zlink::message_t> ());
+    }
+    catch (...) {
+        outcome.emplace (result_t<zlink::message_t>::failure (
+          framework_error_kind_t::internal_failure, "handler threw an exception"));
+    }
+    if (!*outcome && outcome->error () != nullptr)
+        emit (*descriptor, *outcome->error ());
+    co_return std::move (*outcome);
+}
+} // namespace
+
 task_t<zlink::message_t>
 handler_registry_t::invoke_on_handler_executor (std::string channel_name,
                                                 std::string topic,
@@ -508,33 +590,64 @@ handler_registry_t::invoke_on_handler_executor (std::string channel_name,
     const auto *entry =
       detail::find_handler_entry (_state->handlers, channel_name, topic, packet_name, true);
     if (entry == nullptr)
-        co_return result_t<zlink::message_t>::failure (framework_error_kind_t::not_found,
-                                                       "handler is not registered");
-    auto owned_inbound = detail::resolve_inbound_context (
-      std::exchange (inbound, {}), entry->descriptor, channel_name, packet_name);
-    result_t<zlink::message_t> result = result_t<zlink::message_t>::failure (
-      framework_error_kind_t::internal_failure, "handler failed");
-    try {
-        result = result_t<zlink::message_t>::success (co_await invoke_filters_async (
-          dispatch_kind_for (entry->descriptor.kind), services, serializers, owned_inbound.message,
-          [&services, &serializers, entry, &message, &owned_inbound] {
-              if (owned_inbound.before_application_handler) {
-                  auto before = std::exchange (owned_inbound.before_application_handler, {});
+        return task_t<zlink::message_t> (result_t<zlink::message_t>::failure (
+          framework_error_kind_t::not_found, "handler is not registered"));
+    detail::resolve_inbound_context_in_place (inbound, entry->descriptor, channel_name,
+                                              packet_name);
+    if (!_state->filters->empty ()) {
+        auto keep_services = std::make_shared<service_provider_t> (services);
+        auto keep_message = std::make_shared<zlink::message_t> (std::move (message));
+        auto keep_inbound =
+          std::make_shared<detail::inbound_message_context_t> (std::move (inbound));
+        auto pending = invoke_filters_async (
+          dispatch_kind_for (entry->descriptor.kind), *keep_services, serializers,
+          keep_inbound->message, [keep_services, &serializers, entry, keep_message, keep_inbound] {
+              if (keep_inbound->before_application_handler) {
+                  auto before = std::exchange (keep_inbound->before_application_handler, {});
                   before ();
               }
-              return entry->invoker (services, serializers, message, owned_inbound);
-          }));
+              return entry->invoker (*keep_services, serializers, *keep_message, *keep_inbound);
+          });
+        if (!pending.await_ready ()) {
+            return await_handler_outcome (
+              this, &entry->descriptor, std::move (pending),
+              [this] (const handler_descriptor_t &desc, const framework_exception_t &err) {
+                  emit_failure (desc, err);
+              });
+        }
+        auto outcome = normalize_handler_outcome (std::move (pending).result ());
+        if (!outcome && outcome.error () != nullptr)
+            emit_failure (entry->descriptor, *outcome.error ());
+        return task_t<zlink::message_t> (std::move (outcome));
+    }
+    const detail::ambient_context_scope_t invocation (nullptr, this,
+                                                      _state->wait_stop.get_token ());
+    std::optional<result_t<zlink::message_t>> outcome;
+    try {
+        if (inbound.before_application_handler) {
+            auto before = std::exchange (inbound.before_application_handler, {});
+            before ();
+        }
+        auto pending = entry->invoker (services, serializers, message, inbound);
+        if (!pending.await_ready ()) {
+            return await_handler_outcome (
+              this, &entry->descriptor, std::move (pending),
+              [this] (const handler_descriptor_t &desc, const framework_exception_t &err) {
+                  emit_failure (desc, err);
+              });
+        }
+        outcome.emplace (normalize_handler_outcome (std::move (pending).result ()));
     }
     catch (const framework_exception_t &) {
-        result = detail::current_exception_result<zlink::message_t> ();
+        outcome.emplace (detail::current_exception_result<zlink::message_t> ());
     }
     catch (...) {
-        result = result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                      "handler threw an exception");
+        outcome.emplace (result_t<zlink::message_t>::failure (
+          framework_error_kind_t::internal_failure, "handler threw an exception"));
     }
-    if (!result && result.error () != nullptr)
-        emit_failure (entry->descriptor, *result.error ());
-    co_return result;
+    if (!*outcome && outcome->error () != nullptr)
+        emit_failure (entry->descriptor, *outcome->error ());
+    return task_t<zlink::message_t> (std::move (*outcome));
 }
 
 void handler_registry_t::bind_codecs (serializer_registry_t &serializers)

@@ -404,7 +404,14 @@ void raw_route_port_t::request_impl (
             stages.emplace (submit_request_once (
               [&] { return std::move (operation).timeout (timeout).async (); }));
         }
-        observe_request_completion (std::move (*stages), finish, std::move (admission), admitted);
+        observe_request_completion (
+          std::move (*stages),
+          [finish = std::move (finish)] (result_t<raw_request_completion_t> completion) mutable {
+              if (completion)
+                  runtime::messaging::normalize_single_part (completion.value ().parts);
+              finish (std::move (completion));
+          },
+          std::move (admission), admitted);
     }
     catch (const std::exception &error) {
         finish (raw_request_failure_result (error, raw_request_failure_phase_t::initial_admission));

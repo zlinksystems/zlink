@@ -316,6 +316,10 @@ class envelope_codec_t
     // header_text_t owns its text; do not retain an uncopied view past the input lifetime or a
     // co_await.
     result_t<envelope_header_t>
+    decode_header_view (std::span<const std::byte> bytes,
+                        bool capture_flow = true,
+                        std::optional<envelope_header_t> *rejection_context = nullptr) const;
+    result_t<envelope_header_t>
     decode_header_view (const zlink::message_t &message,
                         bool capture_flow = true,
                         std::optional<envelope_header_t> *rejection_context = nullptr) const;
@@ -325,6 +329,9 @@ class envelope_codec_t
                         std::optional<envelope_header_t> *rejection_context = nullptr) const;
     result_t<encoded_payload_t> decode_body_view (const message_parts_t &parts) const;
     result_t<zlink::message_t> decode_body (const message_parts_t &parts) const;
+    // Moves the body part out when parts owns a vector, leaving part 0 (header) intact for error
+    // reporting; falls back to copying when parts borrows external storage.
+    result_t<zlink::message_t> take_body (message_parts_t &parts) const;
 
   private:
     friend class client_call_codec_t;

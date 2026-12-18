@@ -57,8 +57,12 @@ void trace_client_server_runtime_failure (const dispatch_options_t &options,
                                           std::string_view stage,
                                           std::string_view error) noexcept
 {
-    const auto *trace = std::getenv ("ZLINK_CPP_CLIENT_SERVER_TRACE");
-    if (trace == nullptr || std::string_view (trace) == "0" || std::string_view (trace).empty ())
+    static const bool enabled = [] {
+        const auto *trace = std::getenv ("ZLINK_CPP_CLIENT_SERVER_TRACE");
+        return trace != nullptr && std::string_view (trace) != "0"
+               && !std::string_view (trace).empty ();
+    }();
+    if (!enabled)
         return;
     detail::format_diagnostic_stderr (
       [&] (std::ostream &line) {

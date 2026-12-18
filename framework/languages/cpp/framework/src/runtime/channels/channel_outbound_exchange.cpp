@@ -380,8 +380,8 @@ class channel_native_client_t
                                             | zlink::monitor_event::disconnected);
             monitor_poller.add (monitor, zlink::poll_event_flag_t::pollin, 1);
             wake.attach (monitor_poller);
-            port = std::make_shared<detail::backend::raw_dealer_port_t> (
-              socket, mutex, &monitor_poller, 2);
+            port = std::make_shared<detail::backend::raw_dealer_port_t> (socket, mutex,
+                                                                         &monitor_poller, 2);
             monitor_poller.modify (*socket, zlink::poll_event_flag_t::pollout
                                               | zlink::poll_event_flag_t::pollcompletion);
         }
@@ -785,10 +785,10 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
     /* Coroutine on a caller-owned object: copy the shared state into the
      * frame so resumes after the owner unwinds never touch `this`. */
     const auto state = _state;
-    const auto deadline = std::chrono::steady_clock::now ()
-                          + (timeout > std::chrono::milliseconds::zero ()
-                               ? timeout
-                               : state->request_timeout (channel_name));
+    const auto deadline =
+      std::chrono::steady_clock::now ()
+      + (timeout > std::chrono::milliseconds::zero () ? timeout
+                                                      : state->request_timeout (channel_name));
     auto submit_flow = runtime::flow_context_t::enter_current_or_create (
       flow_origin_t::application, detail::message_flow_tracer_t (state->dispatch).mode ());
     channel_runtime_t runtime (state);
@@ -819,7 +819,7 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
             requester != index.client_server_requesters.end ()) {
             try {
                 auto serialized = encode_payload (*state->serializers);
-                auto payload = detail::encoded_payload_to_raw (serialized.payload);
+                auto payload = detail::encoded_payload_to_raw (std::move (serialized.payload));
                 if (client->max_message_size && client->max_message_size->bytes () > 0
                     && static_cast<std::int64_t> (payload.size ())
                          > client->max_message_size->bytes ()) {
@@ -827,9 +827,21 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
                       framework_error_kind_t::internal_failure,
                       "channel message exceeds configured max message size");
                 }
-                auto submission = detail::request_submission (
-                  requester->second (call_packet_name, std::move (serialized.content_type),
-                                     std::move (payload), deadline, metadata));
+                auto selected = detail::request_task_access_t::receive_internal<zlink::message_t> (
+                  [&] (auto receiver) {
+                      requester->second (
+                        call_packet_name, serialized.content_type, std::move (payload), deadline,
+                        metadata,
+                        receiver.template project<encoded_payload_t> (
+                          [] (const result_t<encoded_payload_t> &reply) {
+                              if (!reply)
+                                  return detail::result_access_t::failure<zlink::message_t> (
+                                    reply.exception ());
+                              return result_t<zlink::message_t>::success (
+                                detail::encoded_payload_to_raw (reply.value ()));
+                          }));
+                  });
+                auto submission = detail::request_submission (std::move (selected));
                 // Classify admission before publishing it, while retaining the
                 // request frame until the physical reply finishes cleanup.
                 detail::observe_task_terminal (
@@ -1004,7 +1016,7 @@ channel_outbound_exchange_t::submit_send (std::string channel_name,
             sender != index.client_server_senders.end ()) {
             try {
                 auto serialized = encode_payload (*state->serializers);
-                auto payload = detail::encoded_payload_to_raw (serialized.payload);
+                auto payload = detail::encoded_payload_to_raw (std::move (serialized.payload));
                 if (client->max_message_size && client->max_message_size->bytes () > 0
                     && static_cast<std::int64_t> (payload.size ())
                          > client->max_message_size->bytes ()) {
@@ -1012,8 +1024,8 @@ channel_outbound_exchange_t::submit_send (std::string channel_name,
                       framework_error_kind_t::internal_failure,
                       "channel message exceeds configured max message size");
                 }
-                co_await sender->second (call_packet_name, std::move (serialized.content_type),
-                                    std::move (payload), metadata);
+                co_await sender->second (call_packet_name, serialized.content_type,
+                                         std::move (payload), metadata);
                 if (detail::message_flow_tracer_t (state->dispatch)
                       .enabled_for (message_flow_outcome_t::sent)) {
                     detail::message_flow_tracer_t (state->dispatch)

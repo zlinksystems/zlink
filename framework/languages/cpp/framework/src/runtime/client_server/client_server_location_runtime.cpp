@@ -559,18 +559,19 @@ void client_server_location_runtime_t::start_client (const channel_snapshot_t &c
     entry->snapshot = channel;
     entry->routing_id = client_routing_id (channel);
     _clients.emplace (channel.name, entry);
-    _channel_runtime.bind_client_server_transport (
+    _channel_runtime.bind_client_server_receiver_transport (
       channel.name,
-      [this, entry] (std::string packet_name, std::string content_type, zlink::message_t message,
-                     std::map<std::string, std::string> metadata) {
-          return send (*entry, std::move (packet_name), std::move (content_type),
-                       std::move (message), std::move (metadata));
+      [this, entry] (std::string_view packet_name, std::string_view content_type,
+                     detail::wire_body_t message,
+                     const std::map<std::string, std::string> &metadata) {
+          return send (*entry, packet_name, content_type, std::move (message), metadata);
       },
-      [this, entry] (std::string packet_name, std::string content_type, zlink::message_t message,
-                     std::chrono::steady_clock::time_point deadline,
-                     std::map<std::string, std::string> metadata) {
-          return request (*entry, std::move (packet_name), std::move (content_type),
-                          std::move (message), deadline, std::move (metadata));
+      [this, entry] (std::string_view packet_name, std::string_view content_type,
+                     detail::wire_body_t message, std::chrono::steady_clock::time_point deadline,
+                     const std::map<std::string, std::string> &metadata,
+                     detail::request_receiver_t<encoded_payload_t> receiver) {
+          request (entry, packet_name, content_type, std::move (message), deadline, metadata,
+                   std::move (receiver));
       });
 }
 
@@ -666,53 +667,117 @@ void client_server_location_runtime_t::run_transport_turns ()
     }
 }
 
-task_t<void> client_server_location_runtime_t::send (client_channel_t &channel,
-                                                     std::string packet_name,
-                                                     std::string content_type,
-                                                     zlink::message_t message,
-                                                     std::map<std::string, std::string> metadata)
+task_t<void>
+client_server_location_runtime_t::send (client_channel_t &channel,
+                                        std::string_view packet_name,
+                                        std::string_view content_type,
+                                        detail::wire_body_t message,
+                                        const std::map<std::string, std::string> &metadata)
 {
-    const auto *selected = co_await select_ready (channel);
-    const auto submitted = co_await selected->owner->send (
-      selected->route, std::move (packet_name), std::move (content_type), std::move (message),
-      std::move (metadata));
-    if (submitted != zlink::submit_result_t::ok) {
-        throw runtime::messaging::map_submit_result_exception (submitted,
-                                                               "ClientServer send failed");
+    try {
+        if (const auto *selected = try_select_ready (channel)) {
+            return selected->owner->send_mapped (selected->route, packet_name, content_type,
+                                                 std::move (message), metadata);
+        }
     }
-    co_return;
+    catch (...) {
+        return task_t<void> (detail::current_exception_result<void> ());
+    }
+    message.own ();
+    return send_slow (channel, std::string (packet_name), std::string (content_type),
+                      std::move (message), metadata);
 }
 
-request_task_t<zlink::message_t>
-client_server_location_runtime_t::request (client_channel_t &channel,
-                                           std::string packet_name,
-                                           std::string content_type,
-                                           zlink::message_t message,
-                                           std::chrono::steady_clock::time_point deadline,
-                                           std::map<std::string, std::string> metadata)
+task_t<void>
+client_server_location_runtime_t::send_slow (client_channel_t &channel,
+                                             std::string packet_name,
+                                             std::string content_type,
+                                             detail::wire_body_t message,
+                                             std::map<std::string, std::string> metadata)
 {
-    const target_t *selected;
+    const auto *selected = co_await select_ready (channel);
+    co_await selected->owner->send_mapped (selected->route, packet_name, content_type,
+                                           std::move (message), metadata);
+}
+
+namespace
+{
+struct detached_client_server_request_t
+{
+    struct promise_type
+    {
+        detached_client_server_request_t get_return_object () noexcept { return {}; }
+        std::suspend_never initial_suspend () noexcept { return {}; }
+        std::suspend_never final_suspend () noexcept { return {}; }
+        void return_void () noexcept {}
+        void unhandled_exception () noexcept { std::terminate (); }
+    };
+};
+} // namespace
+
+void client_server_location_runtime_t::request (
+  const std::shared_ptr<client_channel_t> &channel,
+  std::string_view packet_name,
+  std::string_view content_type,
+  detail::wire_body_t message,
+  std::chrono::steady_clock::time_point deadline,
+  const std::map<std::string, std::string> &metadata,
+  detail::request_receiver_t<encoded_payload_t> receiver)
+{
+    const target_t *selected = nullptr;
     try {
-        selected = co_await select_ready (channel, deadline);
+        selected = try_select_ready (*channel, deadline);
     }
-    catch (const framework_exception_t &error) {
-        co_return detail::result_access_t::failure<zlink::message_t> (error);
+    catch (...) {
+        const auto failure = detail::current_exception_result<encoded_payload_t> ();
+        receiver.admitted->complete (detail::result_access_t::failure<void> (failure.exception ()));
+        receiver.complete (failure);
+        return;
     }
-    auto completion = co_await detail::request_submission (
-      selected->owner->request (selected->route, std::move (packet_name), std::move (content_type),
-                                std::move (message), deadline, std::move (metadata)));
-    if (completion.terminal != foundation::operation_terminal_t::completed) {
-        co_return detail::result_access_t::failure<zlink::message_t> (
-          client_server_operation_exception (completion.terminal, "ClientServer request"));
+    if (selected) {
+        selected->owner->request_with_receiver (selected->route, packet_name, content_type,
+                                                std::move (message), deadline, metadata,
+                                                std::move (receiver));
+        return;
     }
-    if (completion.error_code) {
-        const auto error = runtime::messaging::request_failure_mapper_t{}.error_header_exception (
-          *completion.error_code, completion.error_message.value_or ("ClientServer request failed"),
-          "ClientServer request");
-        co_return detail::result_access_t::failure<zlink::message_t> (error);
+    message.own ();
+    [] (client_server_location_runtime_t *self, std::shared_ptr<client_channel_t> owned_channel,
+        std::string owned_packet, std::string owned_content_type, detail::wire_body_t owned_message,
+        std::chrono::steady_clock::time_point req_deadline,
+        std::map<std::string, std::string> owned_metadata,
+        detail::request_receiver_t<encoded_payload_t> req_receiver)
+      -> detached_client_server_request_t {
+        try {
+            const auto *target = co_await self->select_ready (*owned_channel, req_deadline);
+            target->owner->request_with_receiver (target->route, owned_packet, owned_content_type,
+                                                  std::move (owned_message), req_deadline,
+                                                  owned_metadata, std::move (req_receiver));
+        }
+        catch (...) {
+            const auto failure = detail::current_exception_result<encoded_payload_t> ();
+            req_receiver.admitted->complete (
+              detail::result_access_t::failure<void> (failure.exception ()));
+            req_receiver.complete (failure);
+        }
+    }(this, channel, std::string (packet_name), std::string (content_type), std::move (message),
+      deadline, metadata, std::move (receiver));
+}
+
+const client_server_location_runtime_t::target_t *
+client_server_location_runtime_t::try_select_ready (
+  client_channel_t &channel, std::optional<std::chrono::steady_clock::time_point> deadline)
+{
+    if (_stop->stop_requested ())
+        throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                     "ClientServer runtime is stopping");
+    if (deadline && std::chrono::steady_clock::now () >= *deadline)
+        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
+                                     "ClientServer admission deadline expired");
+    if (const auto *plan = channel.published.load (std::memory_order_acquire)) {
+        if (const auto index = plan->selector.next_precomputed ())
+            return &plan->targets[*index];
     }
-    /* The response envelope body is the reply payload as-is. */
-    co_return std::move (completion.payload);
+    return nullptr;
 }
 
 void client_server_location_runtime_t::client_channel_t::publish_selection ()
@@ -723,7 +788,8 @@ void client_server_location_runtime_t::client_channel_t::publish_selection ()
     std::vector<weighted_candidate_t> candidates;
     // connections and the selector both order candidates by connection key.
     for (const auto &[key, connection] : connections) {
-        if (!connection.route.port || connection.descriptor.state != framework_runtime_state_t::serving
+        if (!connection.route.port
+            || connection.descriptor.state != framework_runtime_state_t::serving
             || connection.descriptor.weight == 0)
             continue;
         candidates.push_back ({key, static_cast<std::uint32_t> (connection.descriptor.weight),
@@ -805,23 +871,22 @@ client_server_location_runtime_t::select_ready_locked (
 {
     const auto found = select_channel_locked (channel_name);
     if (!found)
-        return result_t<const target_t *>::failure (
-          found.error_kind (), found.error ()->what ());
+        return result_t<const target_t *>::failure (found.error_kind (), found.error ()->what ());
     if (deadline && std::chrono::steady_clock::now () >= *deadline)
-        return result_t<const target_t *>::failure (
-          framework_error_kind_t::deadline_exceeded, "ClientServer admission deadline expired");
+        return result_t<const target_t *>::failure (framework_error_kind_t::deadline_exceeded,
+                                                    "ClientServer admission deadline expired");
     auto &channel = *found.value ();
     if (const auto plan = channel.published.load (std::memory_order_relaxed)) {
         if (const auto index = plan->selector.select_owned ())
             return result_t<const target_t *>::success (&plan->targets[*index]);
     }
-    const bool has_admitted_target =
-      std::any_of (channel.connections.begin (), channel.connections.end (),
-                   [] (const auto &entry) { return entry.second.route.admitted_state.has_value (); });
-    const auto kind = has_admitted_target ? framework_error_kind_t::unavailable
-                                          : framework_error_kind_t::not_found;
-    return result_t<const target_t *>::failure (
-      kind, "ClientServer has no selectable target snapshot");
+    const bool has_admitted_target = std::any_of (
+      channel.connections.begin (), channel.connections.end (),
+      [] (const auto &entry) { return entry.second.route.admitted_state.has_value (); });
+    const auto kind =
+      has_admitted_target ? framework_error_kind_t::unavailable : framework_error_kind_t::not_found;
+    return result_t<const target_t *>::failure (kind,
+                                                "ClientServer has no selectable target snapshot");
 }
 
 task_t<void> client_server_location_runtime_t::complete_ready_waiters ()

@@ -23,6 +23,7 @@
 #include <vector>
 
 #include <zlink/Contracts/Messaging/received.hpp>
+#include "runtime/dispatch/adaptive_mutex.hpp"
 #include "runtime/dispatch/application_record.hpp"
 #include "runtime/dispatch/application_job_queue.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -284,18 +285,37 @@ struct service_mailbox_record_t
         record.before_application_handler = std::move (before_application_handler);
         return record;
     }
-    static service_mailbox_record_t
-    from_received (std::string owner, service_mailbox_domain_t domain, zlink::received_t received)
+    static service_mailbox_record_t from_received (std::string owner,
+                                                   service_mailbox_domain_t domain,
+                                                   zlink::received_t received,
+                                                   bool copy_source_routing_id = true)
     {
         service_mailbox_record_t record{};
         record.owner = std::move (owner);
         record.domain = domain;
         record._received = std::move (received);
-        if (record._received.routing_id ())
+        // The native routing id travels with the received frame; the byte copy is for records
+        // that outlive it.
+        if (copy_source_routing_id && record._received.routing_id ())
             record.source_routing_id = record._received.routing_id ()->to_bytes ();
         return record;
     }
     const std::vector<zlink::message_t> &parts () const { return _received.parts (); }
+    // True when a retained wire frame exists, without materializing the parts vector. A record
+    // whose lazy single frame was moved out keeps the optional engaged but its message invalid.
+    bool has_received_parts () const
+    {
+        if (_received.is_single_part ())
+            return _received.first_part ().valid ();
+        return !_received.parts ().empty ();
+    }
+    // Size of the retained single wire frame, or nullopt when the frames are a vector.
+    std::optional<std::size_t> single_received_size () const
+    {
+        if (_received.is_single_part ())
+            return _received.first_part ().size ();
+        return std::nullopt;
+    }
     bool decode_bound_session_push (const service::v1::BoundSessionSend &send, bool capture_flow);
     std::pair<detail::stream_header_t, zlink::message_t> take_bound_session_frame ();
     // The service prefix stays immutable between whole-parts replacements.
@@ -341,7 +361,8 @@ struct service_mailbox_record_t
     void classify (protocol::service_wire_header_t header) const;
 
   private:
-    zlink::received_t _received;
+    // Read-only accessors below may look at a lazy single part without materializing a vector.
+    mutable zlink::received_t _received;
     // Only native ingress writes received storage, before classification or publication.
     friend class raw_mesh_node_owner_t;
 
@@ -434,6 +455,11 @@ class service_mailbox_t
     // claim can see it.
     bool try_enqueue (service_mailbox_record_t &&record,
                       const std::function<void ()> &admitted = {});
+    // Same as try_enqueue for a record whose owner key travels beside it, so the queued record
+    // carries no owner string that the draining thread would free.
+    bool try_enqueue_for_owner (const std::string &owner,
+                                service_mailbox_record_t &&record,
+                                const std::function<void ()> &admitted = {});
     // The consumer may move ordinary originals into its batch before the claim lock
     // is released. It must not reenter the mailbox. Relocation originals
     // stay in their slots until their individual producer take.
@@ -572,16 +598,15 @@ class service_mailbox_t
                         std::size_t byte_budget,
                         const claimed_t &claimed,
                         bool queued,
-                        std::unique_lock<std::mutex> &lock);
+                        std::unique_lock<adaptive_mutex_t> &lock,
+                        std::shared_ptr<service_mailbox_claim_t> fresh = nullptr);
     static std::size_t retained_bytes (const service_mailbox_record_t &record);
     static service_mailbox_record_t *slot_locked (const claim_handle_t &handle);
     static bool next_locked (const claim_handle_t &handle);
 
-    void notify_application_ready ();
-
     struct state_t
     {
-        mutable std::mutex mutex;
+        mutable adaptive_mutex_t mutex;
         domain_t application;
         domain_t infrastructure;
         bool closed = false;
@@ -594,7 +619,8 @@ class service_mailbox_t
     static bool settle_once (service_mailbox_claim_t &claim, std::size_t index) noexcept;
     static bool settles_last (service_mailbox_claim_t &claim, std::size_t count) noexcept;
     static bool finish_locked (state_t &state, const service_mailbox_claim_t &claim);
-    static void notify_application_ready_owned (const std::shared_ptr<state_t> &state);
+    static void dispatch_application_ready (const std::shared_ptr<state_t> &state,
+                                            application_ready_batch_t &ready);
     static application_ready_batch_t take_application_ready_locked (state_t &state);
     std::shared_ptr<state_t> _state = std::make_shared<state_t> ();
     utc_clock_t _utc_clock = [] { return std::chrono::system_clock::now (); };
@@ -653,6 +679,9 @@ struct service_mailbox_claim_t
     friend class service_mailbox_t;
     std::weak_ptr<service_mailbox_t::state_t> _mailbox;
     std::atomic_size_t _remaining{0};
+    // Independent claims splice their already-transferred slot node here under the claim lock
+    // so iterators remain valid while node deallocation and settlement need no mailbox lock.
+    std::list<service_mailbox_record_t> _retired;
 };
 
 inline std::string service_mailbox_t::application_owner (const host::ready_record_t &owner)

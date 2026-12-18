@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/messaging/single_part_wire.hpp"
 #include "channel_runtime.hpp"
 
 #include <zlink/framework/contracts/configuration/framework_options.hpp>
@@ -120,32 +121,6 @@ node_transport_t resolve_node_transport (const std::shared_ptr<channel_runtime_s
       std::atomic_load_explicit (&state->node_transports, std::memory_order_acquire);
     const auto found = index->nodes.find (mesh_name);
     return found == index->nodes.end () ? node_transport_t{} : found->second.transport;
-}
-
-// `select` picks the ClientServer map and the RouteMesh map of one operation kind from the
-// published channel transport index. Reading the snapshot keeps every route send and request
-// off the state lane (server spec 01-submit-and-completion §2: no lock shared between calls).
-template <typename TSelectTransports>
-auto resolve_route_client_channel_transport (const std::shared_ptr<channel_runtime_state_t> &state,
-                                             const std::string &channel_name,
-                                             TSelectTransports select)
-{
-    const auto &[client_server_transports, route_mesh_transports] =
-      select (state->transport_index ());
-    using route_client_channel_transport_t =
-      std::variant<typename std::decay_t<decltype (client_server_transports)>::mapped_type,
-                   typename std::decay_t<decltype (route_mesh_transports)>::mapped_type>;
-    const auto client_server_transport = client_server_transports.find (channel_name);
-    if (client_server_transport != client_server_transports.end ()) {
-        return std::optional<route_client_channel_transport_t> (route_client_channel_transport_t (
-          std::in_place_index<0>, client_server_transport->second));
-    }
-    const auto route_mesh_transport = route_mesh_transports.find (channel_name);
-    if (route_mesh_transport != route_mesh_transports.end ()) {
-        return std::optional<route_client_channel_transport_t> (
-          route_client_channel_transport_t (std::in_place_index<1>, route_mesh_transport->second));
-    }
-    return std::optional<route_client_channel_transport_t> ();
 }
 
 std::optional<channel_runtime_state_t::spot_mesh_request_t>
@@ -643,9 +618,10 @@ result_t<void> channel_runtime_t::cancel_outbound_request (std::uint64_t request
 void channel_runtime_t::close ()
 {
     close_native_channel_transports (_state);
-    _state->lane.run_checked ([&] {
-        _state->publish_channel_transports ([] (auto &index) { index.closed = true; });
-    }).get ();
+    _state->lane
+      .run_checked (
+        [&] { _state->publish_channel_transports ([] (auto &index) { index.closed = true; }); })
+      .get ();
     drain ();
 }
 
@@ -810,6 +786,46 @@ void channel_runtime_t::bind_mesh_channel_transport (
 
 void channel_runtime_t::bind_client_server_transport (
   std::string channel_name,
+  channel_runtime_state_t::legacy_client_server_send_t send,
+  channel_runtime_state_t::legacy_client_server_request_t request)
+{
+    channel_runtime_state_t::client_server_send_t adapted_send;
+    if (send) {
+        adapted_send =
+          [send = std::move (send)] (std::string_view packet_name, std::string_view content_type,
+                                     detail::wire_body_t body,
+                                     const std::map<std::string, std::string> &metadata) {
+              return send (std::string (packet_name), std::string (content_type),
+                           (body.own (), std::move (body.message)), metadata);
+          };
+    }
+    channel_runtime_state_t::client_server_request_t adapted_request;
+    if (request) {
+        adapted_request =
+          [request = std::move (request)] (std::string_view packet_name,
+                                           std::string_view content_type, detail::wire_body_t body,
+                                           std::chrono::steady_clock::time_point deadline,
+                                           const std::map<std::string, std::string> &metadata,
+                                           request_receiver_t<encoded_payload_t> receiver) {
+              auto selected = request (std::string (packet_name), std::string (content_type),
+                                       (body.own (), std::move (body.message)), deadline, metadata);
+              auto projected = receiver.template project<zlink::message_t> (
+                [] (const result_t<zlink::message_t> &reply) -> result_t<encoded_payload_t> {
+                    if (!reply)
+                        return detail::result_access_t::failure<encoded_payload_t> (
+                          reply.exception ());
+                    return result_t<encoded_payload_t>::success (
+                      detail::encoded_payload_from_raw (reply.value ()));
+                });
+              projected.observe (std::move (selected));
+          };
+    }
+    bind_client_server_receiver_transport (std::move (channel_name), std::move (adapted_send),
+                                           std::move (adapted_request));
+}
+
+void channel_runtime_t::bind_client_server_receiver_transport (
+  std::string channel_name,
   channel_runtime_state_t::client_server_send_t send,
   channel_runtime_state_t::client_server_request_t request)
 {
@@ -874,9 +890,12 @@ dispatch_options_t channel_runtime_t::dispatch_options () const
 
 void channel_runtime_t::mark_auto_connect_active ()
 {
-    _state->lane.run_checked ([&] {
-        _state->publish_channel_transports ([] (auto &index) { index.auto_connect_active = true; });
-    }).get ();
+    _state->lane
+      .run_checked ([&] {
+          _state->publish_channel_transports (
+            [] (auto &index) { index.auto_connect_active = true; });
+      })
+      .get ();
 }
 
 void channel_runtime_t::drain () noexcept
@@ -904,14 +923,11 @@ void channel_runtime_t::set_server_weight (const std::string &channel_name, int 
         throw std::invalid_argument ("service weight must be in range 0..10000");
     _state->lane
       .run_checked ([&] {
-          auto overrides =
-            std::make_shared<std::map<std::string, int>> (*std::atomic_load_explicit (
-              &_state->server_peer_weight_overrides, std::memory_order_acquire));
-          overrides->insert_or_assign (channel_name, value);
-          std::atomic_store_explicit (
-            &_state->server_peer_weight_overrides,
-            std::shared_ptr<const std::map<std::string, int>> (std::move (overrides)),
-            std::memory_order_release);
+          auto next = _state->server_peer_weight_versions.back ();
+          next.insert_or_assign (channel_name, value);
+          _state->server_peer_weight_versions.push_back (std::move (next));
+          _state->server_peer_weight_overrides.store (&_state->server_peer_weight_versions.back (),
+                                                      std::memory_order_release);
           if (_state->server_options_changed)
               _state->server_options_changed ();
       })
@@ -932,8 +948,9 @@ void channel_runtime_t::bind_server_options_changed (std::function<void ()> noti
 std::optional<int>
 channel_runtime_t::server_peer_weight_override (const std::string &channel_name) const
 {
-    const auto overrides =
-      std::atomic_load_explicit (&_state->server_peer_weight_overrides, std::memory_order_acquire);
+    const auto *overrides = _state->server_peer_weight_overrides.load (std::memory_order_acquire);
+    if (overrides->empty ())
+        return std::nullopt;
     const auto found = overrides->find (channel_name);
     return found == overrides->end () ? std::optional<int>{} : std::optional<int>{found->second};
 }
@@ -1086,56 +1103,92 @@ route_client_t::submit_send_erased (const std::shared_ptr<detail::route_client_s
     }
 }
 
-task_t<void>
-route_client_t::submit_channel_send_erased (std::shared_ptr<detail::route_client_state_t> state,
-                                            std::string channel_name,
-                                            std::string packet_name,
-                                            std::type_index message_type,
-                                            payload_encoder_t encode_payload,
-                                            const route_send_call_t::metadata_map_t &metadata)
+namespace
 {
-    // The call can be destroyed while the sender suspends. Own the values used
-    // by the sent trace after completion; metadata and the encoder are consumed before it.
-    auto submit_flow = runtime::flow_context_t::enter_current_or_create (
-      flow_origin_t::application,
-      state && state->runtime ? detail::message_flow_tracer_t (state->runtime->dispatch).mode ()
-                              : message_flow_log_mode_t::off);
-    if (!state || !state->runtime || state->serializers == nullptr) {
-        throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                     "route client is not configured");
-    }
-    const auto channel_transport = detail::resolve_route_client_channel_transport (
-      state->runtime, channel_name, [] (const auto &index) {
-          return std::tie (index.client_server_senders, index.mesh_channel_senders);
-      });
-    if (!channel_transport) {
-        throw framework_exception_t (framework_error_kind_t::not_found,
-                                     "ChannelName '" + channel_name + "' is not registered");
-    }
-    // The transport boundary: this task is the public route send result. Both paths
-    // run the encoder before the first suspension, so callers may pass a borrowed encoder.
+
+task_t<void> trace_channel_send_after_await (task_t<void> pending,
+                                             std::shared_ptr<detail::route_client_state_t> state,
+                                             std::string channel_name,
+                                             std::string packet_name)
+{
     try {
-        if (const auto *client_server = std::get_if<0> (&*channel_transport)) {
-            auto serialized = encode_payload (*state->serializers);
-            co_await (*client_server) (packet_name, std::move (serialized.content_type),
-                                       detail::encoded_payload_to_raw (serialized.payload),
-                                       metadata);
-            if (detail::message_flow_tracer_t (state->runtime->dispatch)
-                  .enabled_for (message_flow_outcome_t::sent)) {
-                detail::message_flow_tracer_t (state->runtime->dispatch)
-                  .trace (message_flow_outcome_t::sent, [&] {
-                      return message_flow_event_t{.outcome = message_flow_outcome_t::sent,
-                                                  .surface = dispatch_error_surface_t::channel,
-                                                  .message_kind = dispatch_message_kind_t::send,
-                                                  .packet_name = packet_name,
-                                                  .channel_name = channel_name,
-                                                  .channel_route_kind =
-                                                    std::string ("client_server")};
-                  });
-            }
-            co_return;
+        co_await pending;
+        if (detail::message_flow_tracer_t (state->runtime->dispatch)
+              .enabled_for (message_flow_outcome_t::sent)) {
+            detail::message_flow_tracer_t (state->runtime->dispatch)
+              .trace (message_flow_outcome_t::sent, [&] {
+                  return message_flow_event_t{.outcome = message_flow_outcome_t::sent,
+                                              .surface = dispatch_error_surface_t::channel,
+                                              .message_kind = dispatch_message_kind_t::send,
+                                              .packet_name = packet_name,
+                                              .channel_name = channel_name,
+                                              .channel_route_kind = std::string ("client_server")};
+              });
         }
-        const auto &sender = std::get<1> (*channel_transport);
+    }
+    catch (const framework_exception_t &) {
+        throw;
+    }
+    catch (const std::exception &error) {
+        throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
+    }
+}
+
+task_t<void> await_mesh_channel_send (task_t<result_t<void>> pending)
+{
+    try {
+        (co_await pending).value ();
+    }
+    catch (const framework_exception_t &) {
+        throw;
+    }
+    catch (const std::exception &error) {
+        throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
+    }
+}
+
+} // namespace
+
+task_t<void> route_client_t::submit_channel_send_erased (
+  const std::shared_ptr<detail::route_client_state_t> &state,
+  const std::string &channel_name,
+  const std::string &packet_name,
+  std::type_index message_type,
+  payload_encoder_t encode_payload,
+  const route_send_call_t::metadata_map_t &metadata)
+{
+    try {
+        auto submit_flow = runtime::flow_context_t::enter_current_or_create (
+          flow_origin_t::application,
+          state && state->runtime ? detail::message_flow_tracer_t (state->runtime->dispatch).mode ()
+                                  : message_flow_log_mode_t::off);
+        if (!state || !state->runtime || state->serializers == nullptr) {
+            return task_t<void> (result_t<void>::failure (framework_error_kind_t::protocol_error,
+                                                          "route client is not configured"));
+        }
+        const auto &index = state->runtime->transport_index ();
+        if (const auto client_server = index.client_server_senders.find (channel_name);
+            client_server != index.client_server_senders.end ()) {
+            auto serialized = [&] {
+                detail::borrow_payload_scope_t borrow (runtime::messaging::wire_mode () == 2);
+                return encode_payload (*state->serializers);
+            }();
+            auto pending = client_server->second (
+              packet_name, serialized.content_type,
+              detail::encoded_payload_to_wire_body (std::move (serialized.payload)), metadata);
+            if (!detail::message_flow_tracer_t (state->runtime->dispatch)
+                   .enabled_for (message_flow_outcome_t::sent)) {
+                return pending;
+            }
+            return trace_channel_send_after_await (std::move (pending), state, channel_name,
+                                                   packet_name);
+        }
+        const auto mesh_sender = index.mesh_channel_senders.find (channel_name);
+        if (mesh_sender == index.mesh_channel_senders.end ()) {
+            return task_t<void> (
+              result_t<void>::failure (framework_error_kind_t::not_found,
+                                       "ChannelName '" + channel_name + "' is not registered"));
+        }
         runtime::messaging::client_call_codec_t codec;
         auto header = codec.create_envelope (runtime::messaging::message_kind_t::command,
                                              channel_name, packet_name);
@@ -1159,13 +1212,14 @@ route_client_t::submit_channel_send_erased (std::shared_ptr<detail::route_client
         }
         auto parts =
           codec.encode_payload_parts (std::move (header), encode_payload (*state->serializers));
-        (co_await sender (std::move (parts))).value ();
+        return await_mesh_channel_send (mesh_sender->second (std::move (parts)));
     }
     catch (const framework_exception_t &) {
-        throw;
+        return task_t<void> (detail::current_exception_result<void> ());
     }
     catch (const std::exception &error) {
-        throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
+        return task_t<void> (
+          result_t<void>::failure (framework_error_kind_t::internal_failure, error.what ()));
     }
 }
 
@@ -1512,16 +1566,16 @@ void route_client_t::submit_request_reply_message_erased (
     }
 }
 
-request_task_t<zlink::message_t> route_client_t::submit_channel_request_reply_message_erased (
+void route_client_t::submit_channel_request_reply_message_erased (
   const std::shared_ptr<detail::route_client_state_t> &state_ref,
   std::string channel_name,
   std::string packet_name,
   std::type_index request_type,
   payload_encoder_t encode_payload,
   std::chrono::milliseconds timeout,
-  std::map<std::string, std::string> metadata)
-try {
-    // The reply owns this copy: the referenced state lives in the call closure.
+  const std::map<std::string, std::string> &metadata,
+  detail::request_receiver_t<encoded_payload_t> receiver)
+{
     const auto started = std::chrono::steady_clock::now ();
     const auto state = state_ref;
     auto submit_flow = runtime::flow_context_t::enter_current_or_create (
@@ -1530,64 +1584,57 @@ try {
                               : message_flow_log_mode_t::off);
     const auto ambient_context = detail::capture_ambient_context ();
     if (!state || !state->runtime || state->serializers == nullptr) {
-        return result_t<zlink::message_t>::failure (framework_error_kind_t::protocol_error,
-                                                    "route client is not configured");
+        throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                     "route client is not configured");
     }
-    auto channel_transport = detail::resolve_route_client_channel_transport (
-      state->runtime, channel_name, [] (const auto &index) {
-          return std::tie (index.client_server_requesters, index.mesh_channel_requesters);
-      });
-    if (!channel_transport) {
-        return result_t<zlink::message_t>::failure (framework_error_kind_t::not_found,
-                                                    "ChannelName '" + channel_name
-                                                      + "' is not registered");
-    }
+    const auto &index = state->runtime->transport_index ();
     const auto effective_timeout = timeout > std::chrono::milliseconds::zero ()
                                      ? timeout
                                      : state->runtime->default_request_timeout;
-    if (const auto *client_server = std::get_if<0> (&*channel_transport)) {
-        try {
-            auto serialized = encode_payload (*state->serializers);
-            const auto ambient_guard = detail::enter_ambient_context (ambient_context);
-            if (detail::message_flow_tracer_t (state->runtime->dispatch)
-                  .enabled_for (message_flow_outcome_t::sent)) {
-                detail::message_flow_tracer_t (state->runtime->dispatch)
-                  .trace (message_flow_outcome_t::sent, [&] {
-                      return message_flow_event_t{.outcome = message_flow_outcome_t::sent,
-                                                  .surface = dispatch_error_surface_t::channel,
-                                                  .message_kind = dispatch_message_kind_t::request,
-                                                  .packet_name = packet_name,
-                                                  .channel_name = channel_name,
-                                                  .channel_route_kind =
-                                                    std::string ("client_server")};
-                  });
-            }
-            auto selected = (*client_server) (packet_name, std::move (serialized.content_type),
-                                              detail::encoded_payload_to_raw (serialized.payload),
-                                              started + effective_timeout, std::move (metadata));
-            // The selected callable stays owned until its terminal.
-            return detail::project_request_reply<zlink::message_t> (
-              selected, [transport = std::move (*channel_transport)] (
-                          const result_t<zlink::message_t> &reply) {
-                  (void) transport;
-                  return reply;
+    if (const auto client_server = index.client_server_requesters.find (channel_name);
+        client_server != index.client_server_requesters.end ()) {
+        auto serialized = [&] {
+            detail::borrow_payload_scope_t borrow (runtime::messaging::wire_mode () == 2);
+            return encode_payload (*state->serializers);
+        }();
+        const auto ambient_guard = detail::enter_ambient_context (ambient_context);
+        if (detail::message_flow_tracer_t (state->runtime->dispatch)
+              .enabled_for (message_flow_outcome_t::sent)) {
+            detail::message_flow_tracer_t (state->runtime->dispatch)
+              .trace (message_flow_outcome_t::sent, [&] {
+                  return message_flow_event_t{.outcome = message_flow_outcome_t::sent,
+                                              .surface = dispatch_error_surface_t::channel,
+                                              .message_kind = dispatch_message_kind_t::request,
+                                              .packet_name = packet_name,
+                                              .channel_name = channel_name,
+                                              .channel_route_kind = std::string ("client_server")};
               });
         }
-        catch (const framework_exception_t &error) {
-            return detail::result_access_t::failure<zlink::message_t> (error);
+        try {
+            client_server->second (
+              packet_name, serialized.content_type,
+              detail::encoded_payload_to_wire_body (std::move (serialized.payload)),
+              started + effective_timeout, metadata, std::move (receiver));
+        }
+        catch (const framework_exception_t &) {
+            throw;
         }
         catch (const std::exception &error) {
-            return result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                        error.what ());
+            throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
         }
+        return;
     }
-    const auto &requester = std::get<1> (*channel_transport);
+    const auto mesh_requester = index.mesh_channel_requesters.find (channel_name);
+    if (mesh_requester == index.mesh_channel_requesters.end ()) {
+        throw framework_exception_t (framework_error_kind_t::not_found,
+                                     "ChannelName '" + channel_name + "' is not registered");
+    }
     runtime::messaging::message_parts_t parts;
-    try {
+    {
         runtime::messaging::client_call_codec_t codec;
         auto header = codec.create_envelope (runtime::messaging::message_kind_t::request,
                                              channel_name, packet_name, effective_timeout);
-        header.metadata = std::move (metadata);
+        header.metadata = metadata;
         if (detail::message_flow_tracer_t (state->runtime->dispatch)
               .enabled_for (message_flow_outcome_t::sent)) {
             detail::message_flow_tracer_t (state->runtime->dispatch)
@@ -1608,50 +1655,48 @@ try {
         parts =
           codec.encode_payload_parts (std::move (header), encode_payload (*state->serializers));
     }
-    catch (const framework_exception_t &error) {
-        return detail::result_access_t::failure<zlink::message_t> (error);
-    }
 
     const auto ambient_guard = detail::enter_ambient_context (ambient_context);
     try {
-        auto selected = requester (std::move (parts), effective_timeout);
-        // The reply decodes the selected operation's terminal once (hot path
-        // E5) and owns the selected callable until that terminal.
-        return detail::project_request_reply<zlink::message_t> (
-          selected,
-          [state, transport = std::move (*channel_transport), packet_name = std::move (packet_name),
+        auto selected = mesh_requester->second (std::move (parts), effective_timeout);
+        using mesh_reply_t = result_t<runtime::messaging::message_parts_t>;
+        auto projected = receiver.template project<mesh_reply_t> (
+          [state, transport = mesh_requester->second, packet_name = std::move (packet_name),
            channel_name = std::move (channel_name)] (
-            const result_t<result_t<runtime::messaging::message_parts_t>> &terminal)
-            -> result_t<zlink::message_t> {
+            const result_t<mesh_reply_t> &terminal) -> result_t<encoded_payload_t> {
               (void) transport;
               try {
+                  if (!terminal) {
+                      return detail::propagate_failure<encoded_payload_t> (
+                        terminal, "RouteMesh channel request failed");
+                  }
                   const auto &reply = terminal.value ();
                   runtime::messaging::envelope_codec_t envelope;
                   if (!reply) {
-                      return detail::propagate_failure<zlink::message_t> (
+                      return detail::propagate_failure<encoded_payload_t> (
                         reply, "RouteMesh channel request failed");
                   }
                   if (reply.value ().size () == 0)
-                      return result_t<zlink::message_t>::success ({});
+                      return result_t<encoded_payload_t>::success ({});
                   auto reply_header = envelope.decode_header_view (reply.value (), false);
                   if (!reply_header) {
-                      return result_t<zlink::message_t>::failure (
+                      return result_t<encoded_payload_t>::failure (
                         reply_header.error_kind (),
                         reply_header.error () ? reply_header.error ()->what ()
                                               : "RouteMesh channel reply header decode failed");
                   }
                   if (reply_header.value ().kind == runtime::messaging::message_kind_t::error) {
                       runtime::messaging::request_failure_mapper_t failure_mapper;
-                      return detail::result_access_t::failure<zlink::message_t> (
+                      return detail::result_access_t::failure<encoded_payload_t> (
                         failure_mapper.error_header_exception (
                           reply_header.value ().error_code.value_or ("request_failed"),
                           reply_header.value ().error_message.value_or (
                             "RouteMesh channel request failed"),
                           "RouteMesh channel request"));
                   }
-                  auto body = envelope.decode_body (reply.value ());
+                  auto body = envelope.decode_body_view (reply.value ());
                   if (!body) {
-                      return detail::propagate_failure<zlink::message_t> (
+                      return detail::propagate_failure<encoded_payload_t> (
                         body, "RouteMesh channel reply body decode failed");
                   }
                   if (detail::message_flow_tracer_t (state->runtime->dispatch)
@@ -1672,27 +1717,24 @@ try {
                               std::nullopt};
                         });
                   }
-                  return result_t<zlink::message_t>::success (body.value ());
+                  return result_t<encoded_payload_t>::success (std::move (body.value ()));
               }
               catch (const framework_exception_t &error) {
-                  return detail::result_access_t::failure<zlink::message_t> (error);
+                  return detail::result_access_t::failure<encoded_payload_t> (error);
               }
               catch (const std::exception &error) {
-                  return result_t<zlink::message_t>::failure (
+                  return result_t<encoded_payload_t>::failure (
                     framework_error_kind_t::internal_failure, error.what ());
               }
           });
+        projected.observe (std::move (selected));
     }
-    catch (const framework_exception_t &error) {
-        return detail::result_access_t::failure<zlink::message_t> (error);
+    catch (const framework_exception_t &) {
+        throw;
     }
     catch (const std::exception &error) {
-        return result_t<zlink::message_t>::failure (framework_error_kind_t::internal_failure,
-                                                    error.what ());
+        throw framework_exception_t (framework_error_kind_t::internal_failure, error.what ());
     }
-}
-catch (...) {
-    return request_task_t<zlink::message_t> (detail::current_exception_result<zlink::message_t> ());
 }
 
 void route_client_t::submit_spot_request_reply_message_erased (

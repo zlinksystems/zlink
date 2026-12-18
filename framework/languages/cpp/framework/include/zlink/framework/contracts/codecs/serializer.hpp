@@ -10,6 +10,7 @@
 
 #include <zlink/Contracts/Messaging/message.hpp>
 #include <zlink/framework/contracts/detail/message_name.hpp>
+#include <zlink/framework/contracts/codecs/wire_body.hpp>
 #include <zlink/framework/contracts/errors/error.hpp>
 #include <zlink/framework/codecs/json.hpp>
 
@@ -20,6 +21,7 @@
 #include <stdexcept>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -58,6 +60,7 @@ encoded_payload_t encoded_payload_from_raw (std::span<const std::byte> bytes);
 encoded_payload_t encoded_payload_from_raw (zlink::message_t &&message);
 zlink::message_t encoded_payload_to_raw (const encoded_payload_t &payload);
 zlink::message_t encoded_payload_to_raw (encoded_payload_t &&payload);
+wire_body_t encoded_payload_to_wire_body (encoded_payload_t &&payload);
 
 template <typename T> struct service_packet_codec_t;
 
@@ -153,6 +156,7 @@ class encoded_payload_t
     friend encoded_payload_t detail::encoded_payload_from_raw (zlink::message_t &&message);
     friend zlink::message_t detail::encoded_payload_to_raw (const encoded_payload_t &payload);
     friend zlink::message_t detail::encoded_payload_to_raw (encoded_payload_t &&payload);
+    friend detail::wire_body_t detail::encoded_payload_to_wire_body (encoded_payload_t &&payload);
 
     explicit encoded_payload_t (zlink::message_t &&message) : _storage (std::move (message))
     {
@@ -160,18 +164,9 @@ class encoded_payload_t
             throw std::bad_alloc ();
     }
 
-    static encoded_payload_t from_text (std::string text)
+    static encoded_payload_t from_text (std::string_view text)
     {
-        auto storage = std::make_unique<std::string> (std::move (text));
-        const auto data =
-          std::as_writable_bytes (std::span<char> (storage->data (), storage->size ()));
-        auto message = zlink::advanced::external_message_t::from (
-          data, [] (void *, void *hint) { delete static_cast<std::string *> (hint); },
-          storage.get ());
-        if (!message.valid ())
-            throw std::bad_alloc ();
-        storage.release ();
-        return encoded_payload_t (std::move (message));
+        return from_bytes (std::as_bytes (std::span<const char> (text.data (), text.size ())));
     }
 
     zlink::message_t to_raw () const
@@ -220,6 +215,18 @@ inline encoded_payload_t encoded_payload_from_raw (zlink::message_t &&message)
 inline zlink::message_t encoded_payload_to_raw (const encoded_payload_t &payload)
 {
     return payload.to_raw ();
+}
+
+inline wire_body_t encoded_payload_to_wire_body (encoded_payload_t &&payload)
+{
+    wire_body_t body;
+    if (const auto *view = std::get_if<std::span<const std::byte>> (&payload._storage)) {
+        body.borrowed = *view;
+        body.is_borrowed = true;
+        return body;
+    }
+    body.message = encoded_payload_to_raw (std::move (payload));
+    return body;
 }
 
 inline zlink::message_t encoded_payload_to_raw (encoded_payload_t &&payload)
@@ -378,6 +385,44 @@ class serializer_registry_t
                                                + "': " + error);
     }
 
+    template <typename T> static encoded_payload_t encode_default_json (const T &value)
+    {
+        static_assert (zlink::detail::json_profile::validate_type<T> ());
+        thread_local std::string scratch;
+        std::string error;
+        if (!zlink::detail::json_profile::try_encode (value, scratch, &error)) {
+            if (scratch.capacity () > 65536)
+                std::string{}.swap (scratch);
+            throw_json_failure<T> (detail::failure_origin_t::payload_encode, error);
+        }
+        if (detail::borrow_payload_scope_t::active () && scratch.capacity () <= 65536)
+            return detail::encoded_payload_from_raw (
+              std::as_bytes (std::span<const char> (scratch.data (), scratch.size ())));
+        auto payload = encoded_payload_t::from_text (scratch);
+        if (scratch.capacity () > 65536)
+            std::string{}.swap (scratch);
+        return payload;
+    }
+
+    template <typename T> static T decode_default_json (const encoded_payload_t &payload)
+    {
+        static_assert (zlink::detail::json_profile::validate_type<T> ());
+        const auto bytes = payload.bytes ();
+        const auto *begin = reinterpret_cast<const char *> (bytes.data ());
+        const auto *end = begin == nullptr ? begin : begin + bytes.size ();
+        std::string error;
+        auto decoded = zlink::detail::json_profile::try_decode<T> (begin, end, &error);
+        if (!decoded)
+            throw_json_failure<T> (detail::failure_origin_t::payload_decode, error);
+        return std::move (*decoded);
+    }
+
+    template <typename T>
+    static constexpr bool is_default_json_type_v =
+      !requires { detail::service_packet_codec_t<T>::make_serializer (); }
+      && !detail::extension_serializer_traits_t<T>::available
+      && zlink::detail::json_profile::is_json_candidate<T> ();
+
     template <typename T> serializer_t<T> make_serializer () const
     {
         const auto type = std::type_index (typeid (T));
@@ -398,26 +443,9 @@ class serializer_registry_t
                     if constexpr (zlink::detail::json_profile::is_json_candidate<T> ()) {
                         static_assert (zlink::detail::json_profile::validate_type<T> ());
                         return serializer_t<T> (
-                          [] (const T &value) {
-                              std::string error;
-                              auto encoded =
-                                zlink::detail::json_profile::try_encode (value, &error);
-                              if (!encoded)
-                                  throw_json_failure<T> (detail::failure_origin_t::payload_encode,
-                                                         error);
-                              return encoded_payload_t::from_text (std::move (*encoded));
-                          },
+                          [] (const T &value) { return encode_default_json<T> (value); },
                           [] (const encoded_payload_t &payload) {
-                              const auto bytes = payload.bytes ();
-                              const auto *begin = reinterpret_cast<const char *> (bytes.data ());
-                              const auto *end = begin == nullptr ? begin : begin + bytes.size ();
-                              std::string error;
-                              auto decoded =
-                                zlink::detail::json_profile::try_decode<T> (begin, end, &error);
-                              if (!decoded)
-                                  throw_json_failure<T> (detail::failure_origin_t::payload_decode,
-                                                         error);
-                              return std::move (*decoded);
+                              return decode_default_json<T> (payload);
                           },
                           zlink::detail::json_profile::content_type);
                     } else {
@@ -515,9 +543,69 @@ struct serializer_registry_access_t
 
     static void freeze (serializer_registry_t &registry) noexcept { registry.freeze (); }
     static bool frozen (const serializer_registry_t &registry) noexcept;
+    static bool only_default_serializers (const serializer_registry_t &registry) noexcept;
     template <typename T> static serializer_t<T> bind (const serializer_registry_t &registry)
     {
         return registry.make_serializer<T> ();
+    }
+    template <typename T>
+    static bool uses_direct_default_json (const serializer_registry_t &registry) noexcept
+    {
+        if constexpr (serializer_registry_t::template is_default_json_type_v<T>)
+            return only_default_serializers (registry);
+        else
+            return false;
+    }
+    template <typename T>
+    static constexpr bool is_default_json_type_v =
+      serializer_registry_t::template is_default_json_type_v<T>;
+    template <typename T>
+    static serialized_payload_t
+    serialize_direct_with_content_type (const serializer_registry_t &registry, const T &value)
+    {
+        if constexpr (serializer_registry_t::template is_default_json_type_v<T>) {
+            if (only_default_serializers (registry)) {
+                return serialized_payload_t{
+                  serializer_registry_t::template encode_default_json<T> (value),
+                  zlink::detail::json_profile::content_type};
+            }
+        }
+        return registry.template get<T> ().serialize_with_content_type (value);
+    }
+    template <typename T>
+    static encoded_payload_t serialize_direct (const serializer_registry_t &registry,
+                                               const T &value)
+    {
+        if constexpr (serializer_registry_t::template is_default_json_type_v<T>) {
+            if (only_default_serializers (registry))
+                return serializer_registry_t::template encode_default_json<T> (value);
+        }
+        return registry.template get<T> ().serialize (value);
+    }
+    template <typename T>
+    static T deserialize_direct (const serializer_registry_t &registry,
+                                 const encoded_payload_t &payload)
+    {
+        if constexpr (serializer_registry_t::template is_default_json_type_v<T>) {
+            if (only_default_serializers (registry))
+                return serializer_registry_t::template decode_default_json<T> (payload);
+        }
+        return registry.template get<T> ().deserialize (payload);
+    }
+    template <typename T>
+    static T deserialize_default_json_payload (const zlink::message_t &message,
+                                               std::string_view content_type)
+    {
+        if (!content_type.empty () && content_type != zlink::detail::json_profile::content_type)
+            throw framework_exception_t (
+              framework_error_kind_t::protocol_error,
+              "inbound content type does not match the typed handler codec");
+        return serializer_registry_t::template decode_default_json<T> (
+          encoded_payload_from_raw (message));
+    }
+    template <typename T> static encoded_payload_t serialize_default_json_payload (const T &value)
+    {
+        return serializer_registry_t::template encode_default_json<T> (value);
     }
 };
 
@@ -536,6 +624,8 @@ TPayload deserialize_typed_payload (const serializer_t<TPayload> &serializer,
 // Standalone invocations before host startup retain the ordinary registry path.
 template <typename TRequest, typename TReply = void> struct handler_codec_plan_t
 {
+    bool request_direct_json = false;
+    bool reply_direct_json = false;
     std::optional<serializer_t<TRequest>> request;
     using reply_t =
       std::conditional_t<std::is_void_v<TReply>, std::monostate, serializer_t<TReply>>;
@@ -544,14 +634,28 @@ template <typename TRequest, typename TReply = void> struct handler_codec_plan_t
     {
         if (!serializer_registry_access_t::frozen (serializers))
             return;
-        request = serializer_registry_access_t::bind<TRequest> (serializers);
-        if constexpr (!std::is_void_v<TReply>)
-            reply = serializer_registry_access_t::bind<TReply> (serializers);
+        if (serializer_registry_access_t::uses_direct_default_json<TRequest> (serializers)) {
+            request_direct_json = true;
+        } else {
+            request = serializer_registry_access_t::bind<TRequest> (serializers);
+        }
+        if constexpr (!std::is_void_v<TReply>) {
+            if (serializer_registry_access_t::uses_direct_default_json<TReply> (serializers))
+                reply_direct_json = true;
+            else
+                reply = serializer_registry_access_t::bind<TReply> (serializers);
+        }
     }
     TRequest deserialize (serializer_registry_t &serializers,
                           const zlink::message_t &message,
                           std::string_view wire_type) const
     {
+        if constexpr (serializer_registry_access_t::template is_default_json_type_v<TRequest>) {
+            if (request_direct_json) {
+                return serializer_registry_access_t::deserialize_default_json_payload<TRequest> (
+                  message, wire_type);
+            }
+        }
         return request
                  ? deserialize_typed_payload (*request, message, wire_type)
                  : deserialize_typed_payload (serializers.get<TRequest> (), message, wire_type);
@@ -559,6 +663,11 @@ template <typename TRequest, typename TReply = void> struct handler_codec_plan_t
     template <typename TValue>
     encoded_payload_t serialize (serializer_registry_t &serializers, const TValue &value) const
     {
+        if constexpr (!std::is_void_v<TReply>
+                      && serializer_registry_access_t::template is_default_json_type_v<TReply>) {
+            if (reply_direct_json)
+                return serializer_registry_access_t::serialize_default_json_payload<TReply> (value);
+        }
         return reply ? reply->serialize (value) : serializers.get<TValue> ().serialize (value);
     }
 };

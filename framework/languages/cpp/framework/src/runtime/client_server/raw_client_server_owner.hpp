@@ -131,7 +131,7 @@ class raw_client_server_server_t
     std::optional<zlink::poll_event_flag_t> poll (std::chrono::milliseconds timeout,
                                                   bool accept_application_receive = true);
     void signal_activity () noexcept;
-    std::optional<client_server_pump_result_t> consume_control (const zlink::received_t &received);
+    std::optional<client_server_pump_result_t> consume_control (zlink::received_t &received);
     void record_application_activity (const std::vector<received_application_record_t> &records);
     void observe_monitor_event (const zlink::monitor_event_t &event);
     std::optional<mesh::service_liveness_registry_t::clock_t::time_point>
@@ -294,6 +294,11 @@ class raw_client_server_client_t
                                          std::string content_type,
                                          zlink::message_t body,
                                          std::map<std::string, std::string> metadata = {});
+    task_t<void> send_mapped (const route_t &route,
+                              std::string_view packet_name,
+                              std::string_view content_type,
+                              detail::wire_body_t body,
+                              const std::map<std::string, std::string> &metadata);
     request_task_t<client_server_request_completion_t>
     request (const route_t &route,
              std::string packet_name,
@@ -301,6 +306,13 @@ class raw_client_server_client_t
              zlink::message_t body,
              std::chrono::steady_clock::time_point deadline,
              std::map<std::string, std::string> metadata = {});
+    void request_with_receiver (const route_t &route,
+                                std::string_view packet_name,
+                                std::string_view content_type,
+                                detail::wire_body_t body,
+                                std::chrono::steady_clock::time_point deadline,
+                                const std::map<std::string, std::string> &metadata,
+                                detail::request_receiver_t<encoded_payload_t> receiver);
 
   private:
     struct control_reply_state_t;

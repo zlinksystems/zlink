@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/messaging/single_part_wire.hpp"
 #include "../utils/available_processor_count.hpp"
 
 #include "runtime/channels/channel_host_service.hpp"
@@ -258,9 +259,14 @@ class channel_host_service_t::server_loop_t
                       _source->router ().recv (_received, zlink::recv_flags_t::dontwait);
                     if (rc != static_cast<int> (zlink::recv_result_t::ok))
                         break;
+                    // A single-part wire record stays one Core message until the handler thread
+                    // splits it, so this thread allocates no slice holders or part vectors.
                     std::size_t bytes = 0;
-                    for (const auto &part : _received.parts ())
-                        bytes += part.size ();
+                    if (_received.is_single_part ())
+                        bytes = _received.first_part ().size ();
+                    else
+                        for (const auto &part : _received.parts ())
+                            bytes += part.size ();
                     budget.account (bytes);
                     if (auto control = _source->consume_control (_received)) {
                         _received.close ();
@@ -321,16 +327,18 @@ class channel_host_service_t::server_loop_t
 
     void enqueue_application (zlink::received_t &received, application_job_queue_t::permit_t permit)
     {
-        auto application_job =
-          std::make_shared<application_job_queue_t::permit_t> (std::move (permit));
+        // The owner key and routing id stay beside the record or in the received frame, so the
+        // queued record owns no extra heap object for the draining thread to free.
         auto record = mesh::service_mailbox_record_t::from_received (
-          _channel_name, mesh::service_mailbox_domain_t::application, std::move (received));
-        record.before_application_handler = [application_job] {
-            application_job->release_for_handler_entry ();
-        };
-        auto parts = messaging::message_parts_t (record.take_parts ());
+          std::string{}, mesh::service_mailbox_domain_t::application, std::move (received), false);
+        // The permit travels inside the record: no shared control block or std::function is
+        // allocated here and freed by the draining thread.
+        record.application_permit.emplace (std::move (permit));
         detail::message_flow_tracer_t flow (_runtime.dispatch_options_ref ());
         if (flow.enabled_for (message_flow_outcome_t::received)) {
+            auto parts_items = record.take_parts ();
+            messaging::normalize_single_part (parts_items);
+            auto parts = messaging::message_parts_t (std::move (parts_items));
             auto header = messaging::envelope_codec_t{}.decode_header_view (parts, true);
             if (header && header.value ().kind != messaging::message_kind_t::publish) {
                 auto flow_scope =
@@ -399,10 +407,11 @@ class channel_host_service_t::server_loop_t
                                 });
                 }
             }
+            record.replace_parts (std::move (parts).take_items ());
         }
-        record.replace_parts (std::move (parts).take_items ());
-        if (!_source->mailbox ().try_enqueue (
-              std::move (record), [application_job] { application_job->mark_queued (); }))
+        if (!_source->mailbox ().try_enqueue_for_owner (
+              _channel_name, std::move (record),
+              [&record] { record.application_permit->mark_queued (); }))
             report_dispatch_rejection (record, true);
     }
 
@@ -446,11 +455,20 @@ class channel_host_service_t::server_loop_t
 
     void dispatch_application (mesh::service_mailbox_record_t record)
     {
-        auto routing_id = record.source_routing_id.empty ()
-                            ? std::optional<zlink::routing_id_t>{}
-                            : std::optional<zlink::routing_id_t> (record.source_rid ());
+        auto routing_id = record.routing_id ()
+                            ? std::optional<zlink::routing_id_t> (record.source_rid ())
+                            : std::optional<zlink::routing_id_t>{};
         auto reply_token = record.reply_token ();
-        auto parts = messaging::message_parts_t (record.take_parts ());
+        auto parts_items = record.take_parts ();
+        messaging::normalize_single_part (parts_items);
+        auto parts = messaging::message_parts_t (std::move (parts_items));
+        std::function<void ()> before_handler = std::move (record.before_application_handler);
+        if (record.application_permit) {
+            before_handler = [job = std::make_shared<application_job_queue_t::permit_t> (
+                                std::move (*record.application_permit))] {
+                job->release_for_handler_entry ();
+            };
+        }
         try {
             auto scope = detail::service_scope_t::create (
               *_services, detail::service_scope_kind_t::handler_invocation);
@@ -474,8 +492,8 @@ class channel_host_service_t::server_loop_t
             };
             auto pending = _dispatcher.dispatch_server_message_in_handler (
               _channel_name, std::move (parts), *_services, *_serializers, *_handlers,
-              std::move (record.before_application_handler), std::move (scope),
-              _handler_executor.get (), std::move (finish), record.application_received_at ());
+              std::move (before_handler), std::move (scope), _handler_executor.get (),
+              std::move (finish), record.application_received_at ());
         }
         catch (...) {
             report_dispatch_failure (_runtime, _channel_name, parts, std::current_exception ());
@@ -485,12 +503,13 @@ class channel_host_service_t::server_loop_t
     void report_dispatch_rejection (mesh::service_mailbox_record_t &record,
                                     bool reply_to_rejected_request = false)
     {
-        auto parts = messaging::message_parts_t (record.take_parts ());
+        auto parts_items = record.take_parts ();
+        messaging::normalize_single_part (parts_items);
+        auto parts = messaging::message_parts_t (std::move (parts_items));
         auto decoded = messaging::envelope_codec_t{}.decode_header (
           parts, detail::message_flow_tracer_t (_runtime.dispatch_options_ref ()).flow_tracing ());
         const auto token = record.reply_token ();
-        const bool can_reply = reply_to_rejected_request && token
-                               && !record.source_routing_id.empty () && decoded
+        const bool can_reply = reply_to_rejected_request && token && record.routing_id () && decoded
                                && decoded.value ().kind == messaging::message_kind_t::request;
         if (can_reply) {
             detail::channel_reply_writer_t writer;
@@ -531,7 +550,7 @@ class channel_host_service_t::server_loop_t
                 messaging::message_parts_t parts)
     {
         try {
-            auto messages = std::move (parts).take_items ();
+            auto messages = messaging::join_single_part (std::move (parts).take_items ());
             auto operation =
               _source->router ().reply (routing_id, reply_token).message (messages[0]);
             for (std::size_t index = 1; index < messages.size (); ++index)

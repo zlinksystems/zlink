@@ -139,16 +139,25 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     void stop_clients ();
 
     task_t<void> send (client_channel_t &channel,
-                       std::string packet_name,
-                       std::string content_type,
-                       zlink::message_t message,
-                       std::map<std::string, std::string> metadata);
-    request_task_t<zlink::message_t> request (client_channel_t &channel,
-                                              std::string packet_name,
-                                              std::string content_type,
-                                              zlink::message_t message,
-                                              std::chrono::steady_clock::time_point deadline,
-                                              std::map<std::string, std::string> metadata);
+                       std::string_view packet_name,
+                       std::string_view content_type,
+                       detail::wire_body_t message,
+                       const std::map<std::string, std::string> &metadata);
+    task_t<void> send_slow (client_channel_t &channel,
+                            std::string packet_name,
+                            std::string content_type,
+                            detail::wire_body_t message,
+                            std::map<std::string, std::string> metadata);
+    void request (const std::shared_ptr<client_channel_t> &channel,
+                  std::string_view packet_name,
+                  std::string_view content_type,
+                  detail::wire_body_t message,
+                  std::chrono::steady_clock::time_point deadline,
+                  const std::map<std::string, std::string> &metadata,
+                  detail::request_receiver_t<encoded_payload_t> receiver);
+    const target_t *
+    try_select_ready (client_channel_t &channel,
+                      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
     task_t<const target_t *>
     select_ready (client_channel_t &channel,
                   std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
