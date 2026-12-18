@@ -554,6 +554,54 @@ public sealed partial class HostRelocationSealStageTests
             blockSourceClosingUntilDeadline: true
         );
 
+    // Location runtime 01 §9.2: after target CAS commits and before target
+    // finishes local publication/Ready, both remote direct (hop 0) ActorSend
+    // and local ActorSend on the target enter the temporary queue and replay
+    // on the target without rejection.
+    [Fact]
+    public async Task Commit_window_direct_and_local_actor_sends_replay_on_target()
+    {
+        var trace = new RelocationBehaviorTrace();
+        trace.ReleaseSealStageWork.TrySetResult();
+        CommitResponseGateStore? commitStore = null;
+        await RunBoundMemberRelocationAsync(
+            trace,
+            async context =>
+            {
+                var relocation = context.StartRelocation();
+                try
+                {
+                    await commitStore!.Committed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    await context
+                        .SessionServices.GetRequiredService<ZLinkStoreLocationResolvers>()
+                        .InvalidateActorRouteAsync(new(context.ActorId));
+                    await context.SendFromSessionNodeAsync("direct-early-send");
+                    await context
+                        .Target.Services.GetRequiredService<IZLinkActorClient>()
+                        .SendToActor(context.ActorId, new SealStageWork("local-early-send"))
+                        .Async();
+                    Assert.DoesNotContain("overlapHandlerStarted", trace.Events);
+                }
+                finally
+                {
+                    commitStore?.Release.TrySetResult();
+                }
+
+                var result = await relocation.WaitAsync(TimeSpan.FromSeconds(15));
+                Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, result.Outcome);
+                Assert.Equal(ZLinkFrameworkRelocationReason.None, result.Reason);
+                await trace.WaitAsync("sealStagePushed:direct-early-send@target");
+                await trace.WaitAsync("sealStagePushed:local-early-send@target");
+            },
+            (inner, actorId, sourceRid) =>
+                commitStore = new CommitResponseGateStore(
+                    inner,
+                    actorId,
+                    snapshot => snapshot.Allocation.Descriptor.Rid != sourceRid
+                )
+        );
+    }
+
     private static async Task RunHeldMemberWorkReplayAsync(
         bool heldAfterPayload,
         bool holdTargetCommitResponse,
