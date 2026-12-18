@@ -161,12 +161,13 @@ application record([ClientServer Channel §5.3](03-client-server-channel.ko.md#5
   있고, 없으면 head 뒤 bytes는 0 byte여야 한다(validator 규칙 `payload-descriptor-frame`). Command가 payload를
   허용하는지(`forbidden`·`optional`·`required`)는 `.proto`가 정하고 validator가 descriptor 유무와 대조한다.
   ClientServer application record의 payload는 head 뒤 bytes 전부이며 항상 있다(0 byte 가능).
-- **한 part로 두는 이유:** record마다 Core admission·pipe 쓰기·codec 일을 한 번으로 줄인다. 2026-12-18 ws1
-  같은 실행 비교에서 C++ ClientServer는 head·payload 두 part일 때 binding 대비 request 74.5%·send 74.0%, 한 part일
-  때 91.9%·80.5%였다(#56, 사용자 결정 2026-12-18).
+- **한 part로 두는 이유:** record마다 Core admission·pipe 쓰기·codec 일을 한 번으로 줄인다. binding에 고정 96 B 헤더를
+  둘째 part로 붙이기만 해도 같은 실행 안에서 request -24%p·send -21%p였다(2026-12-18 ws1, #56 a56lad L0→L1). C++ Framework는
+  두 part일 때 binding 대비 request 74.5%·send 74.0%, 한 part일 때 91.9%·80.5%였다(서로 다른 실행이며 클럭 고정 전 값,
+  같은 실행 대조는 #56에 기록). 사용자 결정 2026-12-18.
 - **Head length는 고정 4 byte다.** 송신 측이 payload를 먼저 쓰고 그 앞에 head와 길이를 채우려면 길이 필드의
-  크기가 미리 정해져 있어야 하기 때문이다. Relocation record처럼 head에 정해진 byte 상한이 없는 record도 담을 수
-  있게 3 byte가 아니라 4 byte로 둔다.
+  크기가 미리 정해져 있어야 하기 때문이다. 이 장은 head 상한을 숫자로 정하지 않으므로(아래 "Decode 검증과 크기
+  상한"), 길이 필드 크기가 따로 상한이 되지 않게 3 byte가 아니라 4 byte로 둔다.
 
 Head는 `ServiceRecord` message 하나다. head(command ID와 command body)와 metadata가 head 안에 함께 있다.
 metadata는 command message의 `MetadataFrame` 필드이며 필드가 있으면 metadata가 있는 것이다. kind 뒤에
