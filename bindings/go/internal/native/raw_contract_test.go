@@ -118,6 +118,7 @@ func TestRawCore11AllowlistMatchesHeadersAndCgo(t *testing.T) {
 
 	var source strings.Builder
 	var preambles strings.Builder
+	preambles.WriteString(nativeShimHeaders(t))
 	for _, path := range implementationGoFiles(t) {
 		content, readErr := os.ReadFile(path)
 		if readErr != nil {
