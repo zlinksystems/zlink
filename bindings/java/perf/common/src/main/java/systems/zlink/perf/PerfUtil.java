@@ -242,6 +242,10 @@ public final class PerfUtil {
         return PerfMetricHeader.isPubSubMarker(message, size, phase);
     }
 
+    public static boolean isActivePubSubPayload(Message message, int expectedSize) {
+        return PerfMetricHeader.isActivePubSubPayload(message, expectedSize);
+    }
+
     public static int headerPhase(Message message, int expectedSize) {
         return PerfMetricHeader.phase(message, expectedSize);
     }
