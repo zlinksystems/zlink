@@ -15,6 +15,7 @@ namespace perf_multi_measurement
 {
 static const uint64_t settle_ns = 500000000ULL;
 static constexpr std::chrono::nanoseconds settle_duration (settle_ns);
+static constexpr std::chrono::milliseconds phase_drain_limit (60000);
 static const uint64_t recheck_below_ms = 1;
 static const uint64_t max_wait_ms = 50;
 static const uint64_t ns_per_ms = 1000000ULL;

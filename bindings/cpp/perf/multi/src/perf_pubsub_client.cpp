@@ -31,8 +31,6 @@ static const char *k_topic = "bench";
 static const uint32_t k_run_id = 1U;
 static constexpr auto k_receive_poll = std::chrono::milliseconds (100);
 static constexpr auto k_drain_quiet = std::chrono::milliseconds (50);
-// PERF_MULTI_TEST_POLICY.md §5.1: Multi PUBSUB receive drain watchdog.
-static constexpr auto k_drain_duration = std::chrono::seconds (60);
 using steady_clock = std::chrono::steady_clock;
 struct phase_config_t
 {
@@ -254,7 +252,7 @@ class pubsub_client_bench_t
                          steady_clock::time_point deadline, steady_clock::time_point last,
                          steady_clock::time_point done, bool paced = false)
     {
-        const auto limit = deadline + k_drain_duration;
+        const auto limit = deadline + perf_multi_measurement::phase_drain_limit;
         return done != steady_clock::time_point () && done < limit
                && (std::all_of (seen.begin (), seen.end (), [] (bool stopped) { return stopped; })
                    || ((paced || now >= deadline) && std::min (now, limit) - std::max (last, done) >= k_drain_quiet));
@@ -267,7 +265,7 @@ class pubsub_client_bench_t
         auto last_payload = steady_clock::now ();
         const auto active_deadline =
           last_payload + std::chrono::seconds (_phase_cfg.active_seconds);
-        const auto drain_deadline = active_deadline + k_drain_duration;
+        const auto drain_deadline = active_deadline + perf_multi_measurement::phase_drain_limit;
         steady_clock::time_point done_at;
         while (true) {
             if (!observe_done (publisher_done, done_at))
@@ -327,7 +325,7 @@ class pubsub_client_bench_t
         auto last_payload = steady_clock::now ();
         const auto deadline = last_payload + perf_multi_measurement::settle_duration
                               + std::chrono::seconds (_settings.latency_duration_seconds);
-        const auto drain_deadline = deadline + k_drain_duration;
+        const auto drain_deadline = deadline + perf_multi_measurement::phase_drain_limit;
         *invalid_reason_out = "paced_drain_timeout";
         while (true) {
             if (!observe_done (publisher_done, done_at))

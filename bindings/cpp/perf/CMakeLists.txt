@@ -236,6 +236,23 @@ if(ZLINK_CPP_REGISTER_CTEST AND UNIX AND NOT WIN32)
     endforeach()
   endif()
 
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(perf_cpp_drain_trace SHARED "${PERF_ROOT_DIR}/multi/tests/perf_drain_trace.cpp")
+    target_compile_features(perf_cpp_drain_trace PRIVATE cxx_std_20)
+    target_include_directories(perf_cpp_drain_trace PRIVATE
+      "${PERF_CORE_INCLUDE_DIR}" "${PERF_ROOT_DIR}/multi/common")
+    target_link_libraries(perf_cpp_drain_trace PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+    foreach(scenario IN ITEMS control delay)
+      add_test(NAME perf_cpp_reqrep_drain_${scenario}
+        COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/multi/tests/perf_drain_contract.py"
+          $<TARGET_FILE:cpp_comp_src_dealer_router_reqrep_server>
+          $<TARGET_FILE:cpp_comp_src_dealer_router_reqrep_client>
+          $<TARGET_FILE:perf_cpp_drain_trace> ${scenario})
+      set_tests_properties(perf_cpp_reqrep_drain_${scenario} PROPERTIES
+        LABELS "perf-regression" TIMEOUT 25)
+    endforeach()
+  endif()
+
   add_test(NAME perf_cpp_multi_dealer_dealer_runtime_smoke
     COMMAND /bin/bash -lc
       "PERF_FAIL_FAST=1 PERF_TIMEOUT_SECONDS=20 ${PERF_ROOT_DIR}/run_binding_multi.sh --reuse-build --pattern DEALER_DEALER --transports tcp --msg-sizes 64 --duration 1 --runs 1 --clients 2 --connect-concurrency 2 --results-tag ctest_cpp_multi_dealer_dealer_runtime_smoke"
