@@ -423,6 +423,7 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
     let firstUnpolledSend = 0;
     let delayedActive;
     let lateActive = 0;
+    let pacedAcceptedOnDelayedSocket = false;
     const fenceReplies = [];
     const fenced = [];
 
@@ -459,7 +460,12 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
       pacedSends.push([index, header.sentTsNs]);
       if (pacedSends.length <= options.clients) {
         let admit;
-        const admitted = new Promise((resolve) => { admit = resolve; });
+        const admitted = new Promise((resolve) => {
+          admit = () => {
+            if (index === 0) pacedAcceptedOnDelayedSocket = true;
+            resolve();
+          };
+        });
         admissions.push(admit);
         return { result: zlink.SubmitResult.Backpressured, admitted, reply: admitted.then(reply) };
       }
@@ -527,9 +533,12 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
           }
           if (delayedActive) {
             now += BigInt(waitMs) * 1_000_000n;
-            if (now >= delayedActive.timeoutAt) delayedActive.timeout();
+            if (now >= delayedActive.timeoutAt) {
+              delayedActive.timeout?.();
+              delayedActive.timeout = null;
+            }
             if (now >= delayedActive.receiveAt) {
-              lateActive += Number(pacedSends.some(([index]) => index === 0));
+              lateActive += Number(pacedAcceptedOnDelayedSocket);
               delayedActive = undefined;
               for (const echo of fenceReplies) echo();
             }
@@ -570,7 +579,7 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
 
     assert.deepEqual(activeSendsPerPoll, [[0, 1]]);
     if (delayReceive) {
-      assert.ok(pacedSends.length > 0, 'paced never started');
+      assert.ok(pacedAcceptedOnDelayedSocket, 'paced was never admitted on the delayed socket');
       assert.equal(delayedActive, undefined, 'server never received the delayed active request');
       assert.equal(lateActive, 0, 'active requests received after paced admission on the same socket');
       assert.deepEqual(fenced.sort(), [0, 1]);

@@ -135,7 +135,9 @@ async function runRoutedSendSendRounds({
   msgSize,
   runId,
   activeStopNs,
-  replyDrain,
+  sendDrainStopNs = null,
+  sendDrainNs = 0n,
+  replyDrain = null,
   submit = sendPayload,
   drainReplies = async (_timeoutMs = 0, _submitDue = null, _deadlineNs = null, _phase = PHASE_ACTIVE) => {},
   yieldTurn = sleepImmediate,
@@ -146,7 +148,7 @@ async function runRoutedSendSendRounds({
   const send = (index, phase) => {
     stampPayload(payloads[index], { phase, runId, msgSize, seq: seq++ });
     const submission = submit(sockets[index], routerClient, measurementRecords[index]);
-    replyDrain.submitted(index);
+    replyDrain?.submitted(index);
     return submission;
   };
   while (nowNs() < activeStopNs) {
@@ -155,25 +157,27 @@ async function runRoutedSendSendRounds({
     await drainReplies(senders.waitMs(submitted));
     await yieldTurn();
   }
-  const deadline = activeStopNs + PHASE_DRAIN_LIMIT_NS;
+  const deadline = sendDrainStopNs ?? (nowNs() + sendDrainNs);
   const drain = async (rotation, phase) => {
-    while (rotation.blockedCount || replyDrain.pending) {
+    while (rotation.blockedCount || replyDrain?.pending) {
       rotation.checkFailure();
       const waitMs = pollTimeoutUntil(deadline, MAX_PACED_WAIT_MS, nowNs());
-      if (!waitMs) break;
+      if (!waitMs) throw new Error(`multi routed echo drain timed out (phase=${phase})`);
       await drainReplies(waitMs, null, deadline, phase);
       await yieldTurn();
     }
     rotation.checkFailure();
-    if (nowNs() >= deadline) throw new Error(`multi routed echo drain timed out (phase=${phase})`);
   };
   await drain(senders, PHASE_ACTIVE);
   const active = { sent: seq - 1n, accepted: senders.acceptedCount };
 
-  // One sweep submits one fence per socket through the existing admission path.
-  const fences = new SenderRotation(null, deadline, sockets.length, nowNs);
-  fences.submitDue((index) => send(index, PHASE_DRAIN_FENCE), 1);
-  await drain(fences, PHASE_DRAIN_FENCE);
+  if (replyDrain) {
+    // One sweep submits one fence per socket through the existing admission path.
+    const fences = new SenderRotation(null, deadline, sockets.length, nowNs);
+    fences.submitDue((index) => send(index, PHASE_DRAIN_FENCE), 1);
+    await drain(fences, PHASE_DRAIN_FENCE);
+    if (nowNs() >= deadline) throw new Error(`multi routed echo drain timed out (phase=${PHASE_DRAIN_FENCE})`);
+  }
   return active;
 }
 
@@ -339,6 +343,7 @@ async function runRoutedSendSendClient({ options, pattern, routerClient }) {
       msgSize: options.msgSize,
       runId,
       activeStopNs,
+      sendDrainStopNs: activeStopNs + PHASE_DRAIN_LIMIT_NS,
       replyDrain,
       drainReplies: drainReadyReplies
     });

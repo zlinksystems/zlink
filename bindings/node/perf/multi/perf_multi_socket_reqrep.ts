@@ -206,21 +206,16 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     }
     draining = true;
     const drainStopNs = activeStopNs + PHASE_DRAIN_LIMIT_NS;
-    const drainCompletions = async (admissions, deadlineNs, checkFailure = () => {}) => {
-      while ((pending.size > 0 || admissions() > 0)
-             && currentEpochNs() < deadlineNs && !requestFailure) {
-        checkFailure();
+    const drainActiveCompletions = async () => {
+      while ((pending.size > 0 || blocked.size > 0)
+             && currentEpochNs() < drainStopNs && !requestFailure) {
         waitPollerOne(
-          completionPoller, completionEvents, pollTimeoutUntil(deadlineNs, MAX_PACED_WAIT_MS)
+          completionPoller, completionEvents, pollTimeoutUntil(drainStopNs, MAX_PACED_WAIT_MS)
         );
         await sleepImmediate();
       }
-      checkFailure();
       if (requestFailure) throw requestFailure;
-      return pending.size === 0 && admissions() === 0;
-    };
-    const drainActiveCompletions = async () => {
-      if (!await drainCompletions(() => blocked.size, drainStopNs) || currentEpochNs() >= drainStopNs) {
+      if (pending.size > 0 || blocked.size > 0 || currentEpochNs() >= drainStopNs) {
         throw new Error('request active drain timed out');
       }
     };
@@ -255,9 +250,15 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
 
     draining = true;
     const pacedDrainStopNs = currentEpochNs() + drainNs;
-    const drained = await drainCompletions(
-      () => senders.blockedCount, pacedDrainStopNs, () => senders.checkFailure()
-    );
+    while ((pending.size > 0 || senders.blockedCount > 0)
+           && currentEpochNs() < pacedDrainStopNs && !requestFailure) {
+      senders.checkFailure();
+      waitPollerOne(completionPoller, completionEvents, pollTimeoutUntil(pacedDrainStopNs, MAX_PACED_WAIT_MS));
+      await sleepImmediate();
+    }
+    senders.checkFailure();
+    if (requestFailure) throw requestFailure;
+    const drained = pending.size === 0 && senders.blockedCount === 0;
 
     const latencyResult = await latencyCollector.finish();
     printDiagnostic({
