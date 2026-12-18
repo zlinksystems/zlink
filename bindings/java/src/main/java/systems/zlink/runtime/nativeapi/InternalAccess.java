@@ -11,7 +11,6 @@ import systems.zlink.contracts.eventing.SocketMonitor;
 import systems.zlink.contracts.eventing.ZlinkTimer;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
-import systems.zlink.contracts.messaging.TopicMessage;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.RouterSocket;
@@ -382,24 +381,6 @@ public final class InternalAccess {
                                         Runnable onTerminalState) {
         return ContractAccess.receivedLazy(routingId, firstPart, cursor,
             replyTokenValue, hasReplyToken, replySender, onTerminalState);
-    }
-
-    public static TopicMessage topicMessage(RoutingId routingId,
-                                            String topicId,
-                                            Message[] parts) {
-        return ContractAccess.topicMessage(routingId, topicId, parts);
-    }
-
-    public static void topicMessageAdoptSingle(TopicMessage target,
-                                               RoutingId routingId,
-                                               String topicId,
-                                               Message part) {
-        ContractAccess.topicMessageAdoptSingle(target, routingId, topicId, part);
-    }
-
-    public static Message topicMessagePrepareReusableSinglePart(
-      TopicMessage target) {
-        return ContractAccess.topicMessagePrepareReusableSinglePart(target);
     }
 
     public static void receivedForceMaterialize(Received received) {
