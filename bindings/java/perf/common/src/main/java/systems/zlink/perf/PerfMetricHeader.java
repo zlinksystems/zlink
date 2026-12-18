@@ -115,7 +115,8 @@ final class PerfMetricHeader {
         if (phase != PerfUtil.PHASE_WARMUP
             && phase != PerfUtil.PHASE_ACTIVE
             && phase != PerfUtil.PHASE_LATENCY
-            && phase != PerfUtil.PHASE_COOLDOWN) {
+            && phase != PerfUtil.PHASE_COOLDOWN
+            && phase != PerfUtil.PHASE_DRAIN_FENCE) {
             return false;
         }
         return true;

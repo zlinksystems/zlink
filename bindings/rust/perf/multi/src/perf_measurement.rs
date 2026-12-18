@@ -3,8 +3,8 @@ use std::io::{self, BufRead};
 // PERF_MULTI_TEST_POLICY §5.1 uses the same limit for sender and reply turns.
 pub const MAX_BURST_PER_SENDER: usize = 64;
 
-// PERF_MULTI_TEST_POLICY.md §5.1: Multi PUBSUB receive drain watchdog.
-pub const PUBSUB_DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+// PERF_MULTI_TEST_POLICY.md §5.1: Multi phase drain deadline.
+pub const PHASE_DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Default)]
 pub struct SenderRotation {

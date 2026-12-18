@@ -288,18 +288,75 @@ pub fn run_client(config: ReqRepConfig) {
                 .expect("request completion poller add"),
         }
     }
-    let mut completion_events = vec![PollEvent::default(); sockets.len().max(1)];
+    let result = measure_requests(
+        config,
+        args.msg_size,
+        settings.duration_seconds,
+        common::resolve_multi_reqrep_timeout(),
+        sockets.len(),
+        &completion_poller,
+        |slot, message, timeout| sockets[slot].submit_request(message, timeout),
+    );
+    if let Some(socket) = sockets.first() {
+        match socket {
+            RequestClientSocket::Dealer(socket) => common::print_multi_auto_hwm_detail(
+                socket,
+                "endpoint",
+                &args.transport,
+                args.msg_size,
+                "dealer",
+            ),
+            RequestClientSocket::Router { socket, .. } => common::print_multi_auto_hwm_detail(
+                socket,
+                "endpoint",
+                &args.transport,
+                args.msg_size,
+                "router",
+            ),
+        }
+    }
 
-    let request_timeout = common::resolve_multi_reqrep_timeout();
-    let payload_size = args.msg_size.max(common::HEADER_SIZE);
-    let active_seconds = settings.duration_seconds;
+    common::print_result(
+        config.pattern,
+        &args.transport,
+        args.msg_size,
+        settings.duration_seconds,
+        &result,
+    );
+    // PERF_MULTI_TEST_POLICY.md:379,386-388 / PERF_POLICY.md:483-486 - emit
+    // CLIENT_DONE, keep the request completion target sockets open, and close
+    // them only after the runner has stopped the server and sent STOP.
+    // C reference: bindings/c/perf/multi/common/perf_multi_socket_reqrep.hpp:792,:722-731.
+    println!("CLIENT_DONE,{}", args.msg_size);
+    io::stdout().flush().ok();
+    if !wait_for_runner_stop_after_done() {
+        panic!("runner closed stdin before STOP after CLIENT_DONE");
+    }
+}
+
+fn measure_requests(
+    config: ReqRepConfig,
+    message_size: usize,
+    active_seconds: u64,
+    paced_timeout: Duration,
+    slots: usize,
+    completion_poller: &Poller,
+    mut submit: impl FnMut(usize, Message, Duration) -> Result<RequestSubmission, ZlinkError>,
+) -> common::StatsResult {
+    let mut completion_events = vec![PollEvent::default(); slots.max(1)];
+    let payload_size = message_size.max(common::HEADER_SIZE);
     let latency_seconds = common::latency_seconds(active_seconds);
     let mut active_received = 0;
     let mut active_sends = 0;
     let mut schedule = None;
     let mut payload = vec![0u8; payload_size];
-    let result = loop {
+    loop {
         let paced = active_received > 0;
+        let request_timeout = if paced {
+            paced_timeout
+        } else {
+            common::PHASE_DRAIN_LIMIT
+        };
         let duration = if paced {
             common::SETTLE_NS + latency_seconds * common::SECOND_NS
         } else {
@@ -314,15 +371,15 @@ pub fn run_client(config: ReqRepConfig) {
             ));
         }
         let mut sender = 0;
-        let mut sequences = vec![1u64; sockets.len()];
-        let mut requests = common::ConcurrentTasks::new(sockets.len());
-        let mut admissions = common::ConcurrentTasks::<AdmissionTask>::new(sockets.len());
+        let mut sequences = vec![1u64; slots];
+        let mut requests = common::ConcurrentTasks::new(slots);
+        let mut admissions = common::ConcurrentTasks::<AdmissionTask>::new(slots);
         let mut latency = common::LatencyStats::new();
         let mut paced_received = 0;
         let sample_start = schedule.as_ref().map(|s| s.epoch + common::SETTLE_NS);
         let mut complete_reply = |completion| {
             paced_received +=
-                process_completion(completion, args.msg_size, end, sample_start, &mut latency);
+                process_completion(completion, message_size, end, sample_start, &mut latency);
         };
 
         // Submit once per socket per turn, then progress both admission and reply
@@ -330,15 +387,14 @@ pub fn run_client(config: ReqRepConfig) {
         let submit_end = common::now_ns() + duration;
         while common::now_ns() < submit_end {
             let mut progressed = false;
-            for _ in 0..sockets.len() {
+            for _ in 0..slots {
                 let now = common::now_ns();
                 if now >= submit_end || schedule.as_ref().is_some_and(|schedule| !schedule.due(now))
                 {
                     break;
                 }
                 let socket_index = sender;
-                sender = (sender + 1) % sockets.len();
-                let socket = &sockets[socket_index];
+                sender = (sender + 1) % slots;
                 if admissions.is_pending(socket_index) {
                     continue;
                 }
@@ -351,12 +407,11 @@ pub fn run_client(config: ReqRepConfig) {
                     } else {
                         common::PHASE_ACTIVE
                     },
-                    args.msg_size as u32,
+                    message_size as u32,
                     sequence,
                 );
                 let message = Message::try_from(payload.as_slice()).expect("request payload");
-                let submission = socket
-                    .submit_request(message, request_timeout)
+                let submission = submit(socket_index, message, request_timeout)
                     .unwrap_or_else(|error| panic!("request submit failed: {error}"));
                 let result = submission.result;
                 progressed |= result == SubmitResult::Ok;
@@ -403,42 +458,90 @@ pub fn run_client(config: ReqRepConfig) {
             }
         }
 
-        let drain_deadline =
-            Instant::now() + common::resolve_multi_reqrep_drain_timeout(request_timeout);
-        while (requests.any_pending() || admissions.any_pending())
-            && Instant::now() < drain_deadline
-        {
-            let admission_ready = admissions.poll_ready();
-            let mut progressed = !admission_ready.is_empty();
-            for (_, result) in admission_ready {
-                result.unwrap_or_else(|error| panic!("request admission failed: {error}"));
-                if let Some(schedule) = &mut schedule {
-                    schedule.admit(common::now_ns());
+        let drain_end = if paced {
+            common::now_ns()
+                + common::resolve_multi_reqrep_drain_timeout(request_timeout).as_nanos() as u64
+        } else {
+            submit_end + common::PHASE_DRAIN_LIMIT.as_nanos() as u64
+        };
+        let mut fencing = false;
+        loop {
+            let mut receive = |reply: Result<Vec<Message>, ZlinkError>| {
+                if fencing {
+                    let parts =
+                        reply.unwrap_or_else(|error| panic!("request fence failed: {error}"));
+                    assert!(
+                        common::is_drain_fence(common::message_payload(&parts), message_size),
+                        "invalid request fence reply"
+                    );
+                } else {
+                    complete_reply(reply);
+                }
+            };
+            while (requests.any_pending() || admissions.any_pending())
+                && common::now_ns() < drain_end
+            {
+                let admission_ready = admissions.poll_ready();
+                let mut progressed = !admission_ready.is_empty();
+                for (_, result) in admission_ready {
+                    result.unwrap_or_else(|error| panic!("request admission failed: {error}"));
+                    if let Some(schedule) = &mut schedule {
+                        schedule.admit(common::now_ns());
+                    }
+                }
+                progressed |= requests.poll_ready_with(|_, reply| receive(reply)) > 0;
+                if requests.any_pending() || admissions.any_pending() {
+                    let wait_ms = if progressed {
+                        0
+                    } else {
+                        common::wait_ms(common::now_ns(), drain_end).min(50)
+                    };
+                    completion_poller
+                        .wait(&mut completion_events, wait_ms)
+                        .expect("request completion drain wait");
+                    requests.poll_ready_with(|_, reply| receive(reply));
                 }
             }
-            progressed |= requests.poll_ready_with(|_, reply| complete_reply(reply)) > 0;
-            if requests.any_pending() || admissions.any_pending() {
-                let wait_ms = if progressed {
-                    0
-                } else {
-                    common::poll_timeout_until(drain_deadline).min(50)
-                };
-                completion_poller
-                    .wait(&mut completion_events, wait_ms)
-                    .expect("request completion drain wait");
-                requests.poll_ready_with(|_, reply| complete_reply(reply));
+            assert!(
+                !requests.any_pending()
+                    && !admissions.any_pending()
+                    && (paced || common::now_ns() < drain_end),
+                "request completion drain timed out"
+            );
+            if paced || fencing {
+                break;
+            }
+
+            // Terminal active replies can include timeouts. Confirm each peer
+            // received the active requests before allowing the paced phase.
+            fencing = true;
+            for (slot, sequence) in sequences.iter().copied().enumerate() {
+                let now = common::now_ns();
+                let remaining =
+                    Duration::from_nanos(drain_end.saturating_sub(now)).as_millis() as u64;
+                assert!(remaining > 0, "request fence drain timed out");
+                common::encode_header_at(
+                    &mut payload,
+                    common::PHASE_DRAIN_FENCE,
+                    message_size as u32,
+                    sequence,
+                    now,
+                );
+                let message = Message::try_from(payload.as_slice()).expect("request fence payload");
+                let submission = submit(slot, message, Duration::from_millis(remaining))
+                    .unwrap_or_else(|error| panic!("request fence submit failed: {error}"));
+                if submission.result == SubmitResult::Backpressured {
+                    admissions.insert(slot, submission.admitted);
+                }
+                requests.push(submission.reply);
             }
         }
-        assert!(
-            !requests.any_pending() && !admissions.any_pending(),
-            "request completion drain timed out"
-        );
 
         let mut result = latency.finish();
         if let Some(schedule) = &schedule {
             schedule.print(
                 config.pattern,
-                args.msg_size,
+                message_size,
                 (active_sends, active_received, active_seconds),
                 paced_received,
                 latency_seconds,
@@ -448,41 +551,6 @@ pub fn run_client(config: ReqRepConfig) {
         }
         active_received = result.count;
         assert!(active_sends > 0 && active_received > 0, "no active replies");
-    };
-    if let Some(socket) = sockets.first() {
-        match socket {
-            RequestClientSocket::Dealer(socket) => common::print_multi_auto_hwm_detail(
-                socket,
-                "endpoint",
-                &args.transport,
-                args.msg_size,
-                "dealer",
-            ),
-            RequestClientSocket::Router { socket, .. } => common::print_multi_auto_hwm_detail(
-                socket,
-                "endpoint",
-                &args.transport,
-                args.msg_size,
-                "router",
-            ),
-        }
-    }
-
-    common::print_result(
-        config.pattern,
-        &args.transport,
-        args.msg_size,
-        settings.duration_seconds,
-        &result,
-    );
-    // PERF_MULTI_TEST_POLICY.md:379,386-388 / PERF_POLICY.md:483-486 - emit
-    // CLIENT_DONE, keep the request completion target sockets open, and close
-    // them only after the runner has stopped the server and sent STOP.
-    // C reference: bindings/c/perf/multi/common/perf_multi_socket_reqrep.hpp:792,:722-731.
-    println!("CLIENT_DONE,{}", args.msg_size);
-    io::stdout().flush().ok();
-    if !wait_for_runner_stop_after_done() {
-        panic!("runner closed stdin before STOP after CLIENT_DONE");
     }
 }
 
@@ -571,6 +639,165 @@ fn process_completion(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn observe_drain(inject_delay: bool, check_timeouts: bool) {
+        use std::sync::atomic::AtomicUsize;
+
+        let active_successes = Arc::new(AtomicUsize::new(0));
+        let active_timeouts = Arc::new(AtomicUsize::new(0));
+        let paced_timeouts = Arc::new(AtomicUsize::new(0));
+        let ctx = zlink::Context::new().unwrap();
+        let router = ctx.create_router_socket().unwrap();
+        let dealer = ctx.create_dealer_socket().unwrap();
+        ctx.options().set_auto_hwm_enabled(false).unwrap();
+        for options in [router.common_options(), dealer.common_options()] {
+            options.set_send_high_water_mark(1 << 20).unwrap();
+            options.set_receive_high_water_mark(1 << 20).unwrap();
+        }
+        let client_id = RoutingId::from(b"drain-client".as_slice());
+        dealer.set_routing_id(&client_id).unwrap();
+        let endpoint = "inproc://perf-request-drain-fence";
+        router.bind(endpoint).unwrap();
+        dealer.connect(endpoint).unwrap();
+        let poller = Poller::new().unwrap();
+        poller.add_socket(&dealer, POLLCOMPLETION, 0).unwrap();
+        let sender = RequestClientSocket::Dealer(dealer);
+        let first_active = std::sync::OnceLock::new();
+        let first_paced = AtomicBool::new(false);
+        let stop = AtomicBool::new(false);
+        let (delayed, late_active) = thread::scope(|scope| {
+            let server = scope.spawn({
+                let stop = &stop;
+                let first_active = &first_active;
+                let first_paced = &first_paced;
+                move || {
+                    let poller = Poller::new().unwrap();
+                    poller.add_socket(&router, POLLIN, 0).unwrap();
+                    let mut events = [PollEvent::default()];
+                    let mut delayed = false;
+                    let mut stalled_active = false;
+                    let mut stalled_paced = false;
+                    let mut late_active = 0;
+                    let mut request = zlink::Received::empty();
+                    while !stop.load(Ordering::Acquire) {
+                        if poller.wait(&mut events, 10).unwrap() == 0 {
+                            continue;
+                        }
+                        if inject_delay
+                            && !delayed
+                            && first_active.get().is_some_and(|start: &Instant| {
+                                start.elapsed() >= Duration::from_millis(800)
+                            })
+                        {
+                            delayed = true;
+                            thread::sleep(Duration::from_millis(900));
+                        }
+                        if check_timeouts && !stalled_active && first_active.get().is_some() {
+                            stalled_active = true;
+                            thread::sleep(Duration::from_millis(300));
+                        }
+                        if check_timeouts && !stalled_paced && first_paced.load(Ordering::Acquire) {
+                            stalled_paced = true;
+                            thread::sleep(Duration::from_millis(300));
+                        }
+                        if router.recv(&mut request, RecvFlags::DONT_WAIT).unwrap() {
+                            assert_eq!(
+                                request.routing_id().unwrap().as_bytes(),
+                                client_id.as_bytes()
+                            );
+                            let phase =
+                                common::decode_phase(common::message_payload(request.parts()));
+                            if phase == common::PHASE_ACTIVE && first_paced.load(Ordering::Acquire)
+                            {
+                                late_active += 1;
+                            }
+                            assert!(reply_request(&request, stop));
+                        }
+                    }
+                    (delayed, late_active)
+                }
+            });
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                measure_requests(
+                    ReqRepConfig::dealer_router(),
+                    64,
+                    1,
+                    Duration::from_millis(200),
+                    1,
+                    &poller,
+                    |_, message, timeout| {
+                        let phase = common::decode_phase(message.as_bytes());
+                        let mut submission = sender.submit_request(message, timeout)?;
+                        assert_eq!(submission.result, SubmitResult::Ok);
+                        if phase == common::PHASE_ACTIVE {
+                            first_active.get_or_init(Instant::now);
+                            // Keep fixture admissions below HWM during the receive stall.
+                            thread::sleep(Duration::from_millis(1));
+                        } else if phase == common::PHASE_LATENCY {
+                            first_paced.store(true, Ordering::Release);
+                        }
+                        if check_timeouts {
+                            let active_successes = Arc::clone(&active_successes);
+                            let active_timeouts = Arc::clone(&active_timeouts);
+                            let paced_timeouts = Arc::clone(&paced_timeouts);
+                            let reply = submission.reply;
+                            submission.reply = Box::pin(async move {
+                                let result = reply.await;
+                                let timed_out = matches!(&result, Err(ZlinkError::Request(error))
+                                    if error.code() == zlink::RequestResult::TimedOut);
+                                if phase == common::PHASE_ACTIVE && result.is_ok() {
+                                    active_successes.fetch_add(1, Ordering::Relaxed);
+                                } else if phase == common::PHASE_ACTIVE && timed_out {
+                                    active_timeouts.fetch_add(1, Ordering::Relaxed);
+                                } else if phase == common::PHASE_LATENCY && timed_out {
+                                    paced_timeouts.fetch_add(1, Ordering::Relaxed);
+                                }
+                                result
+                            });
+                        }
+                        Ok(submission)
+                    },
+                )
+            }));
+            stop.store(true, Ordering::Release);
+            let observed = server.join().unwrap();
+            result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            observed
+        });
+        let paced = first_paced.load(Ordering::Acquire);
+        println!(
+            "delay={inject_delay}, paced admission={paced}, late active requests on same route={late_active}"
+        );
+        assert!(paced);
+        assert_eq!(delayed, inject_delay);
+        assert_eq!(late_active, 0);
+        if check_timeouts {
+            let successes = active_successes.load(Ordering::Relaxed);
+            let active = active_timeouts.load(Ordering::Relaxed);
+            let paced = paced_timeouts.load(Ordering::Relaxed);
+            println!(
+                "300 ms delay: active successes={successes}, active timeouts={active}, paced timeouts={paced}"
+            );
+            assert!(paced > 0);
+            assert!(successes > 0);
+            assert_eq!(active, 0);
+        }
+    }
+
+    #[test]
+    fn request_drain_control_reaches_paced() {
+        observe_drain(false, false);
+    }
+
+    #[test]
+    fn request_drain_settles_the_server_before_paced_admission() {
+        observe_drain(true, false);
+    }
+
+    #[test]
+    fn active_request_survives_receive_delay() {
+        observe_drain(false, true);
+    }
 
     #[test]
     fn request_timeout_is_excluded() {

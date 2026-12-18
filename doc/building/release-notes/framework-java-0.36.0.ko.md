@@ -32,7 +32,12 @@ dependencies {
 
 릴리스 태그는 [`framework-java/v0.36.0`](https://github.com/zlink-systems/zlink/releases/tag/framework-java%2Fv0.36.0)입니다.
 
+## 공개 API 변경
+
+- `ZLinkStreamConnectorOptions`의 `maxSendPayloadSize`·`maxReceivePayloadSize`와 그 `int` 인자를 받던 생성자를 제거했습니다. connector는 메시지 한 건의 크기에 한도를 두지 않고, 메시지 크기 상한은 서버 `MaxMessageSize`만 둡니다(stream-connector 공통 스펙 §4.7). 0.35.x에서 이 옵션을 쓰던 코드는 그 설정을 지워야 합니다. (#6793, e621f9a79d)
+- 같은 변경으로 오류 코드 `ZLinkStreamErrorCode.FRAME_TOO_LARGE`를 제거했고, `ZLinkStreamCompressionCodec.decompress(byte[] payload, int maxDecompressedSize)`는 `decompress(byte[] payload)`가 됐습니다. 압축 해제 결과에도 크기 상한을 두지 않습니다. (#6793)
+
 ## 동작 변화 후보
 
-- 확인된 공개 API 파괴 변경은 없습니다. #6607은 `ZLINK_UDP_NATIVE_DIR`, JAR resource, `java.library.path` 순서로 issuer를 찾습니다. JAR와 `java.library.path`에 서로 다른 native issuer가 있는 구성은 호환성을 확인해야 합니다.
+- 위 connector 크기 옵션 제거 말고는 확인된 공개 API 파괴 변경이 없습니다. #6607은 `ZLINK_UDP_NATIVE_DIR`, JAR resource, `java.library.path` 순서로 issuer를 찾습니다. JAR와 `java.library.path`에 서로 다른 native issuer가 있는 구성은 호환성을 확인해야 합니다.
 - #6620은 Java binding의 send 예약 gate를 제거하며 닫힌 socket에서 multipart send를 할 때의 예외 종류는 유지합니다. 고정된 Java binding 1.30.0에는 이 변경이 포함됩니다. 그 밖의 사용자 오류 차이는 확인되지 않았습니다.

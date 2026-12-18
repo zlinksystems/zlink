@@ -87,7 +87,7 @@ class PerfMultiRoutedSendCoordinatorTest {
                     }, (index, draining, onReply) -> {
                         assertEquals(128, drainer.drain(index, draining, onReply));
                         throw turnFinished;
-                    }, Duration.ofSeconds(1), "test paced receive turn", schedule));
+                    }, () -> System.nanoTime() + TimeUnit.SECONDS.toNanos(1), "test paced receive turn", schedule));
             assertSame(turnFinished, failure);
             assertEquals(128, received[0]);
         }
@@ -135,7 +135,7 @@ class PerfMultiRoutedSendCoordinatorTest {
                         return 0;
                     }
                     return 1;
-                }, Duration.ofSeconds(1), "test active admissions", null);
+                }, () -> System.nanoTime() + TimeUnit.SECONDS.toNanos(1), "test active admissions", null);
 
             assertEquals(2, submissions.get());
             assertTrue(pending.isDone(), "the drain completed the pending admission");
@@ -281,7 +281,7 @@ class PerfMultiRoutedSendCoordinatorTest {
 
         int[] turns = {0};
         long drained = coordinator.awaitPendingWhileReceiving(
-            Duration.ofSeconds(5), "test teardown drain", 0L, waitMillis -> {
+            System.nanoTime() + TimeUnit.SECONDS.toNanos(5), "test teardown drain", 0L, waitMillis -> {
                 if (++turns[0] == 3) {
                     stage.complete(null);
                     return 1;
@@ -303,13 +303,13 @@ class PerfMultiRoutedSendCoordinatorTest {
 
         int[] turns = {0};
         long drained = coordinator.awaitPendingWhileReceiving(
-            Duration.ofSeconds(5), "test teardown drain", 0L,
+            System.nanoTime() + TimeUnit.SECONDS.toNanos(5), "test teardown drain", 0L,
             waitMillis -> ++turns[0] < 3 ? 0 : 64);
 
         assertEquals(3, turns[0]);
         assertEquals(64L, drained);
         assertThrows(IllegalStateException.class, () -> coordinator.awaitPendingWhileReceiving(
-            Duration.ofSeconds(1), "extra echo", 65, wait -> 0));
+            System.nanoTime() + TimeUnit.SECONDS.toNanos(1), "extra echo", 65, wait -> 0));
     }
 
     @Test
@@ -320,7 +320,7 @@ class PerfMultiRoutedSendCoordinatorTest {
 
         IllegalStateException failure = assertThrows(IllegalStateException.class,
             () -> coordinator.awaitPendingWhileReceiving(
-                Duration.ZERO, "test active drain", 0L,
+                System.nanoTime(), "test active drain", 0L,
                 waitMillis -> { throw new AssertionError("drain deadline already expired"); }));
 
         assertEquals("test active drain timed out", failure.getMessage());
@@ -335,7 +335,7 @@ class PerfMultiRoutedSendCoordinatorTest {
         int[] turns = {0};
         IllegalStateException failure = assertThrows(IllegalStateException.class,
             () -> coordinator.awaitPendingWhileReceiving(
-                Duration.ofMillis(200), "test teardown drain", 0L,
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(200), "test teardown drain", 0L,
                 waitMillis -> {
                     turns[0]++;
                     return 0;

@@ -26,7 +26,7 @@ from perf_multi_measurement import (
     PHASE_LATENCY,
     NS_PER_SECOND,
     SETTLE_SECONDS,
-    PUBSUB_DRAIN_LIMIT_SECONDS,
+    PHASE_DRAIN_LIMIT_SECONDS,
     Schedule,
     latency_duration,
     phase_commands,
@@ -109,7 +109,7 @@ def main(argv=None):
 
             done(PHASE_LATENCY)
             prefix = f"PHASE_COMPLETE,{args.msg_size},"
-            deadline = time.monotonic() + PUBSUB_DRAIN_LIMIT_SECONDS + duration
+            deadline = time.monotonic() + PHASE_DRAIN_LIMIT_SECONDS + duration
             while time.monotonic() < deadline:
                 command, _ = commands.get(timeout=max(0, deadline - time.monotonic()))
                 if command.startswith(prefix):

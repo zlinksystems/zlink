@@ -11,6 +11,7 @@ internal static partial class PerfRunner
     internal static readonly byte[] MultiStopToken = StopToken.Bytes;
 
     internal const int MaxBurstPerSender = 64;
+    internal const int PhaseDrainLimitSeconds = 60;
     internal const ulong MultiSettleNs = 500_000_000UL;
 
     internal struct MultiSenderRotation(int senderCount)
@@ -56,6 +57,7 @@ internal static partial class PerfRunner
         Active = 1,
         Cooldown = 2,
         Latency = 3,
+        DrainFence = 4,
     }
 
     internal static string NormalizePerfPattern(string pattern)

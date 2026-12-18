@@ -867,7 +867,8 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
      * 메시지를 거부한다. Idle과 운영 seal의 수락 계약은 그대로 유지한다.
      * claim은 수락한 작업의 terminal에서 leave_callback이 해제한다. */
     bool admit (bool claim = false,
-                const instance_spot_retained_message_t *retained_record = nullptr);
+                const instance_spot_retained_message_t *retained_record = nullptr,
+                std::string_view actor_request_packet_name = {});
     framework_exception_t admission_error () const;
     static framework_exception_t target_not_found (std::string message);
     // Admits a timer callback claim; payload is selected in its execution turn.
@@ -1009,7 +1010,8 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
   private:
     // The seal check behind admit and admit_timer_fire; runs on the owner lane.
     bool admit_core (bool claim,
-                     const instance_spot_retained_message_t *retained_record = nullptr) noexcept;
+                     const instance_spot_retained_message_t *retained_record = nullptr,
+                     std::string_view actor_request_packet_name = {}) noexcept;
 
     std::shared_ptr<spot_serial_executor_t>
     ensure_spot_serial_executor_on_lane (runtime::state_lane_t &state_lane);

@@ -252,7 +252,9 @@ class application_poller_coordinator_t
                                     const std::vector<TTask> &senders_,
                                     TDispatch &&dispatch_,
                                     perf_multi_measurement::schedule_t *pace_ = NULL,
-                                    const std::function<bool ()> &drained_ = {})
+                                    const std::function<bool ()> &drained_ = {},
+                                    std::chrono::steady_clock::time_point drain_limit_ =
+                                      std::chrono::steady_clock::time_point::max ())
     {
         const auto all_senders_done = [&senders_] {
             return std::all_of (
@@ -280,7 +282,9 @@ class application_poller_coordinator_t
             const auto current = clock_t::now ();
             if (current >= active_deadline_) {
                 if (drain_deadline == clock_t::time_point::max ())
-                    drain_deadline = current + drain_timeout_;
+                    drain_deadline = std::min (current + drain_timeout_, drain_limit_);
+                if (current >= drain_limit_)
+                    return false;
                 if (all_senders_done () && (!drained_ || drained_ ()))
                     return true;
             }

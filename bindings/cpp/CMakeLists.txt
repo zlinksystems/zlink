@@ -8,12 +8,12 @@ get_filename_component(ZLINK_CPP_BINDINGS_DIR "${CMAKE_CURRENT_LIST_DIR}" ABSOLU
 get_filename_component(ZLINK_REPO_ROOT_DIR "${ZLINK_CPP_BINDINGS_DIR}/../.." ABSOLUTE)
 
 set(ZLINK_CORE_DIR "${ZLINK_REPO_ROOT_DIR}/core" CACHE PATH "Path to zlink core")
-set(ZLINK_CPP_CORE_VERSION "1.31.0" CACHE STRING
+set(ZLINK_CPP_CORE_VERSION "1.32.0" CACHE STRING
     "Exact Core package version required by this C++ binding")
 set(ZLINK_CPP_CORE_BUILD_DIR "${ZLINK_REPO_ROOT_DIR}/core/build" CACHE PATH
     "Path to an existing zlink core build directory")
 set(ZLINK_CPP_CORE_PACKAGE_PREFIX "" CACHE PATH
-    "Path to an installed Zlink 1.31.0 Core release prefix")
+    "Path to an installed Zlink 1.32.0 Core release prefix")
 option(ZLINK_CPP_USE_CORE_BUILD_RUNTIME
   "Require the targeted core/build runtime instead of an installed Core package"
   OFF)
@@ -221,7 +221,7 @@ function(zlink_cpp_ensure_core_target out_target_var out_runtime_dir_var)
 
   message(FATAL_ERROR
     "No zlink core runtime found for this platform. "
-    "Expected an installed Core 1.31.0 package, an existing libzlink target, "
+    "Expected an installed Core 1.32.0 package, an existing libzlink target, "
     "or a targeted source build under ${ZLINK_CPP_CORE_BUILD_DIR}.")
 endfunction()
 
@@ -593,7 +593,8 @@ if(ZLINK_CPP_BUILD_TESTS)
         test_cpp_contract_writable_token_delivery
         test_cpp_contract_invalid_wait_token_errno
         test_cpp_contract_late_invalid_wait_token
-        test_cpp_contract_completion_drain_order)
+        test_cpp_contract_completion_drain_order
+        test_cpp_contract_completion_lookup)
       add_cpp_contract_test(${test_name} "tests/contract/${test_name}.cpp")
       target_include_directories(${test_name} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
       target_link_options(${test_name} PRIVATE
@@ -601,6 +602,10 @@ if(ZLINK_CPP_BUILD_TESTS)
         "LINKER:--wrap=zlink_request"
         "LINKER:--wrap=zlink_completion_recv")
     endforeach()
+    target_sources(test_cpp_contract_completion_lookup PRIVATE
+      src/Runtime/Messaging/completion_owner.cpp)
+    target_compile_definitions(test_cpp_contract_completion_lookup PRIVATE
+      ZLINK_CPP_COMPLETION_TEST_HOOKS)
     target_link_options(test_cpp_contract_concurrent_close PRIVATE
       "LINKER:--wrap=zlink_ctx_term"
       "LINKER:--wrap=zlink_timer_destroy"

@@ -36,7 +36,12 @@ Framework 0.36.0 uses the .NET binding 1.30.1 and Core 1.30.0.
 
 The release tag is [`framework-dotnet/v0.36.0`](https://github.com/zlink-systems/zlink/releases/tag/framework-dotnet%2Fv0.36.0).
 
+## Public API Changes
+
+- Removed `MaxSendPayloadSize` and `MaxReceivePayloadSize` from `ZlinkStreamConnectorOptions`, and the same options from the Unity WebGL connector. The connector puts no limit on the size of a message; only the server `MaxMessageSize` limits message size (stream-connector common spec §4.7). Code that used these options on 0.35.x must remove them. (#6793, ed0bf8cb4d)
+- The same change removed the error code `ZlinkStreamErrorCode.FrameTooLarge`, and `IZlinkStreamCompressionCodec.Decompress(payload, maxDecompressedPayloadSize)` became `Decompress(payload)`. Decompressed results have no size limit either. (#6793, 556836de58)
+
 ## Behavior Change Candidates
 
-- No confirmed public API breaking change was identified. #6601 moves the UDP issuer files from the Framework package to the binding package. Deployment procedures that directly reference native files in the Framework nupkg should be checked; the effect on users who depend on `Zlink` normally is not confirmed.
+- Apart from the connector size options removal above, no confirmed public API breaking change was identified. #6601 moves the UDP issuer files from the Framework package to the binding package. Deployment procedures that directly reference native files in the Framework nupkg should be checked; the effect on users who depend on `Zlink` normally is not confirmed.
 - #6621 removes the send reservation in the .NET binding and leaves close-race decisions to Core. The pinned .NET binding 1.30.1 includes this change; whether users see an error difference has not been confirmed.

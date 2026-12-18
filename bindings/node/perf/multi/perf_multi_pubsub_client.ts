@@ -16,7 +16,7 @@ const {
   PHASE_ACTIVE,
   PHASE_LATENCY,
   SETTLE_NS,
-  MULTI_DRAIN_LIMIT_NS,
+  PHASE_DRAIN_LIMIT_NS,
   pacedLatencySeconds,
   latencySampleNs,
   summarizePacedMetrics
@@ -135,7 +135,7 @@ async function main() {
         const activeCounts = new Array(subs.length).fill(0);
         const stopped = new Set();
         let lastPayloadNs = activeStartNs;
-        const drainDeadlineNs = activeStopNs + MULTI_DRAIN_LIMIT_NS;
+        const drainDeadlineNs = activeStopNs + PHASE_DRAIN_LIMIT_NS;
         while (true) {
           // Synchronous socket polls need an event-loop turn for stdin control.
           await yieldToEventLoop();
@@ -187,7 +187,7 @@ async function main() {
         const latencyDurationNs = BigInt(Math.floor(latencySeconds * 1e9));
         const pacedStartNs = monotonicNs();
         const phaseDeadlineNs = pacedStartNs + SETTLE_NS + latencyDurationNs;
-        const pacedDrainDeadlineNs = phaseDeadlineNs + MULTI_DRAIN_LIMIT_NS;
+        const pacedDrainDeadlineNs = phaseDeadlineNs + PHASE_DRAIN_LIMIT_NS;
         const pacedStopped = new Set();
         let drained = true;
         lastPayloadNs = pacedStartNs;

@@ -919,6 +919,12 @@ baseline과 별도 결과를 만들며, 한 실행에서 언어 하나와 mode �
 - **Request는 logical stream마다 typed echo 검증이 끝난 뒤 같은 stream에 다음 request를 낸다.**
   두 측정의 동시 미완료 request 수가 logical stream 수 이하로 같아야 하기 때문이다. 이 셀만
   §4.3의 "reply를 기다리지 않는다"를 따르지 않는다.
+- **두 측정 모두 `PerfEchoRequest`를 logical stream마다 한 번 만들어 두고, operation마다 `sequence`·
+  `correlationId`·`sentTicks`만 바꾼다(phase가 바뀌면 `phase`·`resetSeq`도). 직렬화와 전송은 operation마다
+  한다.** 요청 값의 조립(문자열·Base64 payload 복사)은 binding·Framework 계층이 아니라 harness의 비용이고,
+  두 측정이 같은 방식으로 해야 차이가 Framework 계층의 비용만 되기 때문이다(2026-12-18 사용자 결정).
+  Framework는 같은 typed 값을 기본 serializer로 매번 직렬화하고, binding은 같은 JSON 엔진으로 매번
+  직렬화한다.
 - **Send는 두 측정 모두 logical stream마다 그 stream의 이전 send admission 뒤에 다음 send를 시작한다
   (§4.3).** 동시에 admission을 기다리는 send는 logical stream 수까지 존재한다. Source 전체를 한 loop로
   돌며 send마다 admission을 기다리면 동시 수가 1이 되어, 한쪽만 그렇게 하면 제출 방식의 차이가 결과에

@@ -15,12 +15,12 @@ title: "Service Wire Protobuf Schema"
 > the rules for writing the `.proto` and the two things the `.proto` cannot express: the byte layout of
 > the durable envelope and the record layout and limits of the relocation logical stream. This chapter
 > lists no command table, field list, field number, or enum value — open the `.proto` for those. The
-> frame layout and the meaning of each command belong to
+> record layout and the meaning of each command belong to
 > [06. Service Wire Protocol](06-wire-protocol.en.md). One principle governs all of it: use the standard
 > protobuf generator and parser as they are, and do not build byte rules on top of them. The semantic
 > rules are owned in one place, the generated validator.
 >
-> **Related contracts** — [06. Service Wire Protocol](06-wire-protocol.en.md) (frame layout, command
+> **Related contracts** — [06. Service Wire Protocol](06-wire-protocol.en.md) (record layout, command
 > list, size bounds, verification requirements) ·
 > [Message model §5](../00-foundation/05-message-model.en.md#5-the-framework-json-v1-typed-payload-profile)
 > (typed payload JSON) ·
@@ -30,7 +30,7 @@ title: "Service Wire Protobuf Schema"
 |---|---|
 | [1. Normative File and Consumers](#1-normative-file-and-consumers) | where the `.proto` lives, the generators, the consumers |
 | [2. Package and Version](#2-package-and-version) | package name, `wire_major`, required capability |
-| [3. Message Layout](#3-message-layout) | `ServiceRecord`, the command oneof, the metadata and payload frames |
+| [3. Message Layout](#3-message-layout) | `ServiceRecord`, the command oneof, the metadata and the payload |
 | [4. Field Numbers and Enums](#4-field-numbers-and-enums) | numbering, `reserved`, enum numbers |
 | [5. Integer Types](#5-integer-types) | how to choose varint or fixed, and the field comment |
 | [6. Presence and Wrappers](#6-presence-and-wrappers) | `optional`, message presence, `oneof`, no wrapper messages |
@@ -82,24 +82,24 @@ The package is `zlink.framework.service.v1` and the C# namespace is `Zlink.Frame
 
 ## 3. Message Layout
 
-`ServiceRecord` is a message with a single `oneof command`, and it is the unit serialized into the first frame.
+`ServiceRecord` is a message with a single `oneof command`, and it is the unit serialized into the head of a record ([06 §2](06-wire-protocol.en.md#record-layout)).
 The field number inside the oneof is the command ID, and each command has its own message (`Hello`, `NodeSend`, ...).
 
 - **The command ID equals the oneof field number.** A new command uses a number that has not been used.
 - **Unused command IDs are `reserved`.** `ServiceRecord` declares the unused ID ranges as `reserved`, and they are
   never reused for another meaning. Which IDs are reserved and why is owned by the command table of
   [06 §3](06-wire-protocol.en.md#3-command-space); the `.proto` `reserved` declarations must match it (the generation check of [§12](#12-verification-requirements) compares them).
-- **The first frame carries the head and the metadata together.** Metadata is a `MetadataFrame` field of the command
+- **The head carries the command and the metadata together.** Metadata is a `MetadataFrame` field of the command
   message, and metadata is present when the field is present. The validator rejects a `MetadataFrame` with no entries; absent
   metadata has one form only, the absent field. There is no flag byte that determines the frame
   structure ([06 §2](06-wire-protocol.en.md#2-record-framing-and-decode)).
 - **A command that does not allow metadata has no `metadata` field in the `.proto`.** The schema expresses the
   prohibition, so there is no separate validator rule.
-- **The application payload is not carried inside `ServiceRecord`.** The payload is a separate frame next to the first
-  frame, and its content is the raw bytes the serializer produced. The Framework does not copy the payload bytes into
+- **The application payload is not carried inside `ServiceRecord`.** The payload is the bytes that follow the head in the
+  record, and its content is the raw bytes the serializer produced. The Framework does not copy the payload bytes into
   `ServiceRecord` or into any other envelope. The packet name and the content type of the payload are carried by fields of
-  the command message in the first frame. Whether a command's payload frame is `forbidden`, `optional`, or `required` is
-  fixed by the message comment in the `.proto`, and the validator checks it against the frame count.
+  the command message in the head. Whether a command's payload is `forbidden`, `optional`, or `required` is
+  fixed by the message comment in the `.proto`, and the validator checks it against the presence of `payload_descriptor`.
 - **Presence replaces control bits that carry meaning.** What the old flags byte fixed is expressed by the existence of a
   message or by an individual field. Whether a bound session tail is present is fact by the existence of the
   `bound_session_tail` message, and no `bool` copy of the same fact exists ([§6](#6-presence-and-wrappers)).
@@ -171,8 +171,8 @@ there is no per-field table.
 - **The validator checks required fields.** A missing required scalar reads as the implicit default (0, empty), so for a
   field whose default is out of range the range check catches the absence, and for a field whose default is valid the field is
   made `optional` to distinguish it.
-- **Two parties share the size bounds.** The maximum size of one frame is enforced by the transport before allocation and
-  bounds the allocation during parse. The first frame and the payload frame have separate bounds. The item bounds inside
+- **Two parties share the size bounds.** The maximum size of a record is enforced by the transport before allocation and
+  bounds the allocation during parse. The head and the payload have separate bounds (the head size is known from the head length before parse). The item bounds inside
   them (for example the metadata total and the negotiated payload size) are checked by the validator after parse. The values
   are listed in [06 §2 "Decode Validation and Size Limits"](06-wire-protocol.en.md#decode-validation-and-size-limits).
 
@@ -182,7 +182,7 @@ The validator applies the semantic rules to a message after parse completes. The
 from the same `.proto` and rule names.
 
 - **What it owns.** Presence of required fields, ranges and bounds, closed enums, UTF-8 byte length and NUL, order and
-  uniqueness of lists, agreement between a `oneof` case and an external context, the per-command payload frame policy, and
+  uniqueness of lists, agreement between a `oneof` case and an external context, the per-command payload policy, and
   those of the 32 `semanticConstraints` that are decided by fields alone.
 - **A rule has a name, a target field, and a check.** When a rule changes, the `.proto` comment and the validator rule change in
   the same change.
@@ -195,8 +195,8 @@ from the same `.proto` and rule names.
   ([06 §2](06-wire-protocol.en.md#2-record-framing-and-decode)). A record that fails validation does not reach the application.
 - **Sameness is compared by parsed value.** A rule that decides "the same content", such as a retransmission check or a
   descriptor update, compares parsed values, not bytes. Byte comparison is used only in golden tests.
-- **`payload-descriptor-frame`.** A command that carries a payload frame has a payload frame only when `payload_descriptor` is present,
-  and has `payload_descriptor` only when a payload frame is present. Both directions are checked ([06 §2](06-wire-protocol.en.md#2-record-framing-and-decode)).
+- **`payload-descriptor-frame`.** For a command that carries a payload, when `payload_descriptor` is present the bytes after the head
+  (possibly 0 bytes) are the payload, and when it is absent the bytes after the head must be 0 bytes. Both directions are checked ([06 §2](06-wire-protocol.en.md#2-record-framing-and-decode)).
 - **One place owns the validator rules.** The same rule is not rewritten in runtime code. When a rule is needed, add its name to
   the `.proto` comment and regenerate the validator.
 
@@ -231,7 +231,7 @@ the body becomes protobuf.
 - **`authority-payload-v1` (`ZLAU`) does not change.** It is the `payload` of a Location Store authority record, so it lives as long as
   the object. It keeps formatVersion `1` and its current body layout; its format is owned by the authority record `payload` in
   [Location runtime §3.4](../05-location-relocation/01-location-runtime.en.md#34-how-different-languages-read-and-write-the-same-redis-record) and the shared golden.
-- **An application payload carried by a Store value lives inside the body.** A Store value has no payload frame, so the body's
+- **An application payload carried by a Store value lives inside the body.** A Store value is not a wire record and has no payload after a head, so the body's
   `payload` bytes field carries the payload, and the same body's `payload_descriptor` carries the packet name and content type.
   `instance-activation-recovery-v2` and `creation-operation-terminal-v2` work this way.
 - **`creation-operation-terminal-v2` is the protobuf message bytes as is, with no envelope.** An old v1 value starts with the version byte `1`,

@@ -21,6 +21,7 @@ import systems.zlink.framework.perf.Measurement
 import systems.zlink.framework.perf.ObjectsReadiness
 import systems.zlink.framework.perf.PayloadPattern
 import systems.zlink.framework.perf.PerfEchoReply
+import systems.zlink.framework.perf.PerfEchoRequest
 import systems.zlink.framework.perf.Polling
 import systems.zlink.framework.perf.RoleConfig
 import systems.zlink.framework.perf.ServerApplication
@@ -35,7 +36,9 @@ internal class KotlinChannelEchoOnlyScenario(
     private val channelRuntime: ZLinkClientServerRuntime,
     private val readiness: ObjectsReadiness,
 ) {
+    private val comparison = config.scenario() == "stream-clientserver-comparison"
     private lateinit var sequences: AtomicLongArray
+    private var comparisonRequests: Array<PerfEchoRequest> = emptyArray()
 
     companion object {
         fun run(config: RoleConfig) {
@@ -62,7 +65,14 @@ internal class KotlinChannelEchoOnlyScenario(
                                 channel
                                     .server()
                                     .listen(URI.create(config.listenerEndpoint()).port)
-                                    .addHandlerGroup(if (config.scenario() == "stream-clientserver-comparison" && config.mode() == "send") COMPARISON_SEND_GROUP else BASELINE_GROUP)
+                                    .addHandlerGroup(
+                                        if (
+                                            config.scenario() == "stream-clientserver-comparison" &&
+                                                config.mode() == "send"
+                                        )
+                                            COMPARISON_SEND_GROUP
+                                        else BASELINE_GROUP
+                                    )
                         }
                     }
                     .bean(KotlinChannelEchoHandler::class.java)
@@ -121,17 +131,46 @@ internal class KotlinChannelEchoOnlyScenario(
             )
             .await()
         sequences = AtomicLongArray(config.workload().logicalStreams())
+        if (comparison) {
+            comparisonRequests =
+                Array(config.workload().logicalStreams()) { stream ->
+                    measurement.request(stream, 0, false)
+                }
+        }
         val request = measurement.request(0, sequences.incrementAndGet(0), true)
-        if (config.scenario() == "stream-clientserver-comparison" && config.mode() == "send") {
+        if (comparison && config.mode() == "send") {
             client.kotlin().sendToChannel(config.channelName(), request).await()
-            measurement.setupEvidence(listOf(Evidence.of("sendAdmission", "Kotlin route sendToChannel().await", request.correlationId())))
+            measurement.setupEvidence(
+                listOf(
+                    Evidence.of(
+                        "sendAdmission",
+                        "Kotlin route sendToChannel().await",
+                        request.correlationId(),
+                    )
+                )
+            )
         } else {
-            val reply = client.kotlin().requestToChannel<PerfEchoReply>(config.channelName(), request)
-                .timeout(measurement.callTimeout()).await()
+            val reply =
+                client
+                    .kotlin()
+                    .requestToChannel<PerfEchoReply>(config.channelName(), request)
+                    .timeout(measurement.callTimeout())
+                    .await()
             PayloadPattern.validateIdentity(request, reply)
             measurement.pattern().validate(reply.payload())
-            measurement.setupEvidence(listOf(Evidence.of("typedProbeEcho", "Kotlin route requestToChannel<PerfEchoReply>().await",
-                mapOf("correlationId" to request.correlationId(), "receivedTicks" to reply.receivedTicks(), "clockDomainId" to reply.clockDomainId()))))
+            measurement.setupEvidence(
+                listOf(
+                    Evidence.of(
+                        "typedProbeEcho",
+                        "Kotlin route requestToChannel<PerfEchoReply>().await",
+                        mapOf(
+                            "correlationId" to request.correlationId(),
+                            "receivedTicks" to reply.receivedTicks(),
+                            "clockDomainId" to reply.clockDomainId(),
+                        ),
+                    )
+                )
+            )
         }
         readiness.set(
             true,
@@ -147,33 +186,48 @@ internal class KotlinChannelEchoOnlyScenario(
         )
     }
 
-    fun run(): CompletionStage<Void> =
-        if (config.scenario() == "stream-clientserver-comparison" && config.mode() == "send") runSends()
+    fun run(): CompletionStage<Void> {
+        val phase = measurement.phase()
+        val resetSeq = measurement.resetSeq()
+        comparisonRequests.forEach { it.updatePhase(phase, resetSeq) }
+        return if (comparison && config.mode() == "send") runSends()
         else Streams.launchRequests(config, measurement, this::issue)
+    }
 
     private fun issue(stream: Int): Optional<CompletionLoop.Iteration<PerfEchoReply>> {
         if (!measurement.canIssue()) return Optional.empty()
-        val request = measurement.request(stream, sequences.incrementAndGet(stream), false)
+        val sequence = sequences.incrementAndGet(stream)
+        val request =
+            if (comparison) comparisonRequests[stream]
+            else measurement.request(stream, sequence, false)
         val started = measurement.beginOperation("request")
         if (started < 0) return Optional.empty()
-        val sent = request.withSentTicks(started)
-        val call: CompletionStage<PerfEchoReply> = try {
-            client.kotlin().requestToChannel<PerfEchoReply>(config.channelName(), sent)
-                .timeout(measurement.callTimeout()).submit()
-        } catch (error: RuntimeException) {
-            CompletableFuture.failedFuture(error)
-        }
-        return Optional.of(CompletionLoop.Iteration(call) { reply, error ->
-            if (error == null) {
-                try {
-                    PayloadPattern.validateIdentity(sent, reply)
-                    measurement.pattern().validate(reply.payload())
-                    measurement.completeOperation(started)
-                } catch (invalid: RuntimeException) {
-                    measurement.completeOperation(started, invalid)
-                }
-            } else measurement.completeOperation(started, error)
-        })
+        val sent =
+            if (comparison) request.also { it.updateOperation(sequence, started) }
+            else request.withSentTicks(started)
+        val call: CompletionStage<PerfEchoReply> =
+            try {
+                client
+                    .kotlin()
+                    .requestToChannel<PerfEchoReply>(config.channelName(), sent)
+                    .timeout(measurement.callTimeout())
+                    .submit()
+            } catch (error: RuntimeException) {
+                CompletableFuture.failedFuture(error)
+            }
+        return Optional.of(
+            CompletionLoop.Iteration(call) { reply, error ->
+                if (error == null) {
+                    try {
+                        PayloadPattern.validateIdentity(sent, reply)
+                        measurement.pattern().validate(reply.payload())
+                        measurement.completeOperation(started)
+                    } catch (invalid: RuntimeException) {
+                        measurement.completeOperation(started, invalid)
+                    }
+                } else measurement.completeOperation(started, error)
+            }
+        )
     }
 
     private fun runSends(): CompletionStage<Void> = completionStage {
@@ -181,13 +235,13 @@ internal class KotlinChannelEchoOnlyScenario(
             repeat(config.workload().logicalStreams()) { stream ->
                 launch(Dispatchers.IO) {
                     while (measurement.canIssue()) {
-                        val request =
-                            measurement.request(stream, sequences.incrementAndGet(stream), false)
+                        val sequence = sequences.incrementAndGet(stream)
+                        val request = comparisonRequests[stream]
                         val started = measurement.beginOperation("send")
                         if (started < 0) break
                         try {
-                            val sent = request.withSentTicks(started)
-                            client.kotlin().sendToChannel(config.channelName(), sent).await()
+                            request.updateOperation(sequence, started)
+                            client.kotlin().sendToChannel(config.channelName(), request).await()
                             measurement.completeOperation(started)
                         } catch (error: Exception) {
                             measurement.completeOperation(started, error)

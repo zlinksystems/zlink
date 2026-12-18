@@ -13,7 +13,9 @@ perf_dir_text = str(PERF_DIR)
 if perf_dir_text not in sys.path:
     sys.path.insert(0, perf_dir_text)
 
-from perf_multi_measurement import MAX_BURST_PER_SENDER, wait_ms
+from perf_multi_measurement import (
+    MAX_BURST_PER_SENDER, PHASE_DRAIN_LIMIT_SECONDS, read_metric_header, wait_ms,
+)
 
 from perf_stop_token import (
     STOP_TOKEN,
@@ -23,14 +25,12 @@ from perf_stop_token import (
 
 from perf_metrics import (
     active_message_latency_ns,
-    HEADER_MAGIC,
     HEADER_SIZE,
     LatencySampler,
     benchmark_run_id,
     build_report_path,
     configure_tls_client,
     configure_tls_server,
-    decode_header,
     extract_metric_payload,
     latency_ns_from_message,
     new_payload,
@@ -220,29 +220,15 @@ def track_relay_send_task(task, pending_tasks, on_send_done):
 
 def received_has_stop_token(received):
     parts = received.parts
-    if len(parts) != 1:
-        return False
-    data = parts[0].data
-    return len(data) == len(STOP_TOKEN) and data == STOP_TOKEN
+    return len(parts) == 1 and len(parts[0]) == len(STOP_TOKEN) and parts[0].data == STOP_TOKEN
 
 
-def received_metric_payload(received, *, expected_size=None):
-    if not received:
-        return memoryview(b"")
+def received_metric_header(received, buffer, size, run_id):
     parts = received.parts
     expected_count = measurement_part_count()
-    if len(parts) != expected_count or (expected_count == 2 and len(parts[1].data) != 0):
-        return memoryview(b"")
-    return metric_payload_data(parts[0].data, expected_size=expected_size)
-
-
-def metric_payload_data(data, *, expected_size=None):
-    if expected_size is not None and len(data) != expected_size:
-        return memoryview(b"")
-    header = decode_header(data)
-    if header is not None and header["magic"] == HEADER_MAGIC:
-        return data
-    return memoryview(b"")
+    if len(parts) != expected_count or (expected_count == 2 and len(parts[1]) != 0):
+        return None
+    return read_metric_header(parts[0], buffer, size, run_id)
 
 
 def parse_client_args(argv, *, pattern):
@@ -369,6 +355,7 @@ def resolve_multi_monitor_hwm_bytes(environment=None, *, cli_value=None):
 
 
 def resolve_multi_reqrep_timeout_ms():
+    # PERF_MULTI_REQREP_TIMEOUT_MS configures paced requests only.
     return _env_int("PERF_MULTI_REQREP_TIMEOUT_MS", 200)
 
 
@@ -400,9 +387,12 @@ def resolve_multi_timeout_seconds(duration_seconds, latency_seconds, pattern, tr
     paced = 2 * int(latency_seconds)
     if pattern == "PUBSUB":
         # PERF_MULTI_TEST_POLICY.md §5.1: allow both receive drains.
-        from perf_multi_measurement import PUBSUB_DRAIN_LIMIT_SECONDS
-
-        paced += 2 * PUBSUB_DRAIN_LIMIT_SECONDS
+        paced += 2 * PHASE_DRAIN_LIMIT_SECONDS
+    elif pattern in {
+        "DEALER_ROUTER", "ROUTER_ROUTER", "DEALER_ROUTER_REQREP", "ROUTER_ROUTER_REQREP",
+    }:
+        # The process watchdog must cover the client's active drain window.
+        paced += PHASE_DRAIN_LIMIT_SECONDS
     if transport in {"tls", "wss"} and size >= 131072 and pattern != "STREAM":
         return max(90, int(duration * 6.0 + paced) + 30)
     return max(45, int(duration * 3.0 + paced) + 20)
@@ -548,6 +538,7 @@ class MultiSendTurnCoordinator:
             raise ValueError("socket_count must be positive")
         self._completion_poller = completion_poller
         self._completion_events = completion_events
+        self._submit_result = _require_zlink().SubmitResult
         self._pending = [None] * socket_count
         self._next = 0
         self._burst = 0
@@ -563,8 +554,6 @@ class MultiSendTurnCoordinator:
             self.accepted += 1
 
     def _submit_round(self, active_deadline, submit):
-        zlink_mod = _require_zlink()
-        self._deadline = active_deadline
         submitted = 0
         visited = 0
         while visited < len(self._pending):
@@ -579,16 +568,20 @@ class MultiSendTurnCoordinator:
                 self._burst = 0
                 visited += 1
                 continue
-            submission = submit(index)
             submitted += 1
-            if submission.result == zlink_mod.SubmitResult.OK:
+            if self.submit_once(index, submit):
                 self._burst += 1
-                self._record_admission()
-            elif submission.result == zlink_mod.SubmitResult.BACKPRESSURED:
-                self._pending[index] = submission.admitted
-            else:
-                raise RuntimeError(f"multi send returned submit result {submission.result}")
         return submitted
+
+    def submit_once(self, index, submit):
+        submission = submit(index)
+        if submission.result == self._submit_result.OK:
+            self._record_admission()
+            return True
+        if submission.result == self._submit_result.BACKPRESSURED:
+            self._pending[index] = submission.admitted
+            return False
+        raise RuntimeError(f"multi send returned submit result {submission.result}")
 
     def _resume_ready(self):
         for index, admission in enumerate(self._pending):
@@ -608,10 +601,12 @@ class MultiSendTurnCoordinator:
         return any(admission is not None for admission in self._pending)
 
     async def run(
-        self, active_deadline, submit, *, dispatch=None, drain_timeout_ms, schedule=None, outstanding=None
+        self, active_deadline, submit, *, dispatch=None, drain_timeout_ms, schedule=None,
+        outstanding=None, drain_deadline=None,
     ):
         """Drive shared sends and public completion polling for one phase."""
         self._schedule = schedule
+        self._deadline = active_deadline
         counter = schedule if schedule is not None else self
 
         while time.monotonic() < active_deadline:
@@ -625,15 +620,19 @@ class MultiSendTurnCoordinator:
             self.poll_once(dispatch, 0 if progressed else wait_ms(now, until))
             await asyncio.sleep(0)
 
-        drain_deadline = time.monotonic() + drain_timeout_ms / 1000
+        if drain_deadline is None:
+            drain_deadline = time.monotonic() + drain_timeout_ms / 1000
+        await self.drain(drain_deadline, dispatch=dispatch, outstanding=outstanding)
+        return self.accepted
+
+    async def drain(self, deadline, *, dispatch, outstanding):
         while self.has_pending() or (outstanding and outstanding()):
             now = time.monotonic()
-            if now >= drain_deadline:
+            if now >= deadline:
                 raise TimeoutError("multi send or echo drain timed out")
-            self.poll_once(dispatch, wait_ms(now, drain_deadline))
+            self.poll_once(dispatch, wait_ms(now, deadline))
             await asyncio.sleep(0)
         self.poll_once(dispatch)
-        return self.accepted
 
 
 class RoutedReplySender:

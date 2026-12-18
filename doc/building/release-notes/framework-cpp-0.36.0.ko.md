@@ -48,6 +48,11 @@ Framework 0.36.0은 C++ binding 1.30.1과 Core 1.30.0을 사용합니다.
 
 릴리스 태그는 [`framework-cpp/v0.36.0`](https://github.com/zlink-systems/zlink/releases/tag/framework-cpp%2Fv0.36.0)입니다.
 
+## 공개 API 변경
+
+- `zlink::stream_connector::connector_options_t`의 `max_send_payload_size`·`max_receive_payload_size`를 제거했습니다. connector는 메시지 한 건의 크기에 한도를 두지 않고, 메시지 크기 상한은 서버 `MaxMessageSize`만 둡니다(stream-connector 공통 스펙 §4.7). 0.35.x에서 이 옵션을 쓰던 코드는 그 설정을 지워야 합니다. (#6793, d901301e19)
+- 같은 변경으로 오류 코드 `error_code_t::frame_too_large`(Unreal `EZLinkStreamErrorCode::FrameTooLarge`)를 제거했고, `compression_codec_t::decompress(payload, max_decompressed_size)`는 `decompress(payload)`가 됐습니다. 압축 해제 결과에도 크기 상한을 두지 않습니다. (#6793, 56ec62322a)
+
 ## 동작 변화 후보
 
-- 확인된 공개 API 파괴 변경은 없습니다. #6652는 mesh가 없고 TLS와 WebSocket을 사용하지 않는 Stream node의 내부 transport를 바꿉니다. 기존 Asio 경로의 연결 수명·오류·주소 동작에 의존하는 사용자는 호환성을 확인해야 합니다. PR은 drain 거절, Actor detach, session 주소를 Core 경로에 맞췄다고 설명합니다.
+- 위 connector 크기 옵션 제거 말고는 확인된 공개 API 파괴 변경이 없습니다. #6652는 mesh가 없고 TLS와 WebSocket을 사용하지 않는 Stream node의 내부 transport를 바꿉니다. 기존 Asio 경로의 연결 수명·오류·주소 동작에 의존하는 사용자는 호환성을 확인해야 합니다. PR은 drain 거절, Actor detach, session 주소를 Core 경로에 맞췄다고 설명합니다.
