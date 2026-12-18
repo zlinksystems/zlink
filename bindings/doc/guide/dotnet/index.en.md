@@ -346,7 +346,7 @@ caller must remain available.
 | `PairRecv` | PAIR send/receive |
 | `DealerRouterRecv` | DEALER/ROUTER routing |
 | `RequestReplyAsync` | Async request/reply |
-| `PubSubRecv` | PUB/SUB topics |
+| `PubSubRecv` | XPUB/SUB topics |
 | `MonitorRecv` | Socket monitor |
 | `StreamRecv`, `StreamPacketCallback` | STREAM RAW/PACKET pull (legacy sample-directory name) |
 
