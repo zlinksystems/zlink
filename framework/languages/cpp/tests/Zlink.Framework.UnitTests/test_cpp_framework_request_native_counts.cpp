@@ -563,8 +563,16 @@ TEST (RequestNativeCounts, RealRoundTripReportsSourceNativeCallsPerRequest)
     // handles, and two external views. The binding adopts the completed Core
     // part without initializing a placeholder, so it adds exactly one close.
     constexpr std::size_t closes_per_request = initializations_per_request + 1;
-    native_call_scope_t calls (service_control_message);
-    for (std::size_t i = 0; i < requests; ++i) {
+    // Each peer sends its first liveness probe immediately after admission.
+    // Send both probes before the unmeasured round trip so that its ingress
+    // turns process the initial control traffic on the same connection.
+    const auto admitted_at = std::chrono::steady_clock::now ();
+    source.native_node ().transport ().tick_liveness (admitted_at).result ().value ();
+    target.native_node ().transport ().tick_liveness (admitted_at).result ().value ();
+    std::optional<native_call_scope_t> measured (std::in_place, service_control_message);
+    for (std::size_t i = 0; i <= requests; ++i) {
+        if (i == 1)
+            measured.emplace (service_control_message);
         auto reply =
           client.request_to_node ("native-count", target_status.routing_id (), count_payload_t{})
             .timeout (5s)
@@ -613,12 +621,15 @@ TEST (RequestNativeCounts, RealRoundTripReportsSourceNativeCallsPerRequest)
         EXPECT_EQ (reply.result ().value ().value, 41);
         // Keep source cleanup in the measured window before excluding the next
         // target turn. These are lifecycle counts, not elapsed-time budgets.
-        ASSERT_TRUE (calls.wait_for_closes ((i + 1) * closes_per_request, deadline))
-          << "request=" << i + 1 << " init=" << calls[0] + calls[1] + calls[2]
-          << " copy=" << calls[3] << " close=" << calls[4];
+        const auto &calls = *measured;
+        const auto completed_in_scope = i == 0 ? 1 : i;
+        ASSERT_TRUE (calls.wait_for_closes (completed_in_scope * closes_per_request, deadline))
+          << "request=" << i << " init=" << calls[0] + calls[1] + calls[2] << " copy=" << calls[3]
+          << " close=" << calls[4];
     }
     source.stop ();
     fw::tests::count_native_calls.store (false);
+    const auto &calls = *measured;
     std::printf (
       "source-native requests=%zu init=%zu init_size=%zu init_data=%zu copy=%zu "
       "close=%zu poller_wait=%zu (excludes service controls; includes source shutdown)\n",
