@@ -1070,8 +1070,9 @@ bindings/java/perf/run_benchmarks_multi.sh --pattern ALL
 - 측정 줄 하나의 프로세스는 L3 캐시 하나 안의 cpuset에 `taskset -c`로 고정하고, 그 cpuset의 물리 코어를 측정 밖 프로세스와
   나눠 쓰지 않는다(`thread_siblings_list`·`cache/index3/shared_cpu_list`로 확인). 측정 밖의 상시 프로세스(측정 게이트 등)는
   다른 L3의 코어에 둔다. ws1(Ryzen 9 8945HX)은 측정 `8-15,24-31`(L3 #1과 그 SMT 짝), 그 밖 `0-7,16-23`(L3 #0)이다.
-  두 L3에 걸치거나 측정 밖 프로세스와 SMT 짝을 나눠 쓰면 같은 바이너리도 크게 흔들린다(2026-12-18 ws1 `8-31`에서
-  같은 A 바이너리 binding 287k→346k, F/B1h ±15%p. 사용자 결정 2026-12-18). 이 cpuset을 바꾼 기록과 그 전 기록의 절대값은 비교하지 않는다.
+  이전 ws1 측정 cpuset `8-31`은 두 L3에 걸치고 `16-23`이 `0-7`의 SMT 짝이라 측정 밖 프로세스와 물리 코어를 나눠 썼다.
+  병렬 측정 줄(§2.1)에 이미 둔 원칙(줄 하나는 L3 하나, SMT 짝을 다른 일과 나누지 않음)을 단일 줄에도 같게 둔다(사용자 결정
+  2026-12-18). 이 cpuset을 바꾼 기록과 그 전 기록의 절대값은 비교하지 않는다.
 - 시작 직전 다른 프로세스가 쓰는 CPU가 1코어 미만이 되도록 기다린다. 직전 측정 실행이 끝난 직후 3초 `/proc/stat`
   표본으로 busy 코어 수를 재고, 다른 측정 프로세스(`run_benchmarks`·`perf_*`·`pyzmq_bench`)와
   빌드 프로세스(`cc1plus`·`rustc`·`ninja`·`javac` 등)가 0개일 때만 시작한다(`bindings/tools/baseline_campaign.py`의 `gated_run`).
