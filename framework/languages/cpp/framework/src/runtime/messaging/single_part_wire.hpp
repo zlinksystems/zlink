@@ -32,7 +32,7 @@ inline int wire_mode () noexcept
 {
     static const int mode = [] {
         const char *value = std::getenv ("ZLINK_CPP_SINGLE_PART");
-        const int parsed = value == nullptr ? 0 : std::atoi (value);
+        const int parsed = value == nullptr ? 2 : std::atoi (value);
         if (parsed != 0)
             std::fprintf (stderr, "zlink-cpp single-part wire mode=%d\n", parsed);
         return parsed;
