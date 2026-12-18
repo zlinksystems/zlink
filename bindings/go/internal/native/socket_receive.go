@@ -18,6 +18,13 @@ func reusableTopicBuffer(buffer []byte) []byte {
 	return buffer[:cap(buffer)]
 }
 
+func receivedTopic(previous string, topic []byte) string {
+	if previous == string(topic) {
+		return previous
+	}
+	return string(topic)
+}
+
 func recvTopicWithRetry(
 	buffer *[]byte,
 	call func(*C.char, C.size_t, *C.size_t) (C.zlink_recv_result_t, error),
@@ -53,7 +60,7 @@ func recvTopicMessageInto(
 		return err
 	}
 	out.routingID = routingIDFromC(record.source)
-	out.topic = string(topicBuf[:int(record.topic_size)])
+	out.lastTopic = receivedTopic(out.lastTopic, topicBuf[:int(record.topic_size)])
 	out.parts = parts
 	return nil
 }
