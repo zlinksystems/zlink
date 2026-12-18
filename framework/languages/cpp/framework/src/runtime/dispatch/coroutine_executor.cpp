@@ -32,39 +32,19 @@ std::mutex &executor_mutex ()
 // immutable once published; null means the host accepts no continuations.
 struct host_state_t
 {
-    coroutine_executor_t *executor;
+    std::shared_ptr<coroutine_executor_t> executor;
     std::weak_ptr<detail::completion_dispatcher_borrow_t::element_type> dispatcher;
 };
 
-std::atomic<const host_state_t *> &published_state ()
+std::atomic<std::shared_ptr<const host_state_t>> &published_state ()
 {
-    static std::atomic<const host_state_t *> state{nullptr};
+    static std::atomic<std::shared_ptr<const host_state_t>> state;
     return state;
 }
 
-// Readers may still hold a state or executor pointer they loaded before a
-// shutdown; both stay allocated (drained, without threads) for the process.
-std::vector<std::unique_ptr<host_state_t>> &retired_states ()
+std::shared_ptr<coroutine_executor_t> &executor_instance ()
 {
-    static std::vector<std::unique_ptr<host_state_t>> states;
-    return states;
-}
-
-std::vector<std::unique_ptr<coroutine_executor_t>> &retired_executors ()
-{
-    static std::vector<std::unique_ptr<coroutine_executor_t>> executors;
-    return executors;
-}
-
-std::unique_ptr<coroutine_executor_t> &executor_instance ()
-{
-    static std::unique_ptr<coroutine_executor_t> executor;
-    return executor;
-}
-
-std::atomic<coroutine_executor_t *> &executor_fast_path ()
-{
-    static std::atomic<coroutine_executor_t *> executor{nullptr};
+    static std::shared_ptr<coroutine_executor_t> executor;
     return executor;
 }
 
@@ -98,8 +78,7 @@ coroutine_executor_t &ensure_executor_locked ()
     if (!executor) {
         const auto workers =
           configured_worker_count () == 0 ? default_worker_count () : configured_worker_count ();
-        executor = std::make_unique<coroutine_executor_t> (workers);
-        executor_fast_path ().store (executor.get (), std::memory_order_release);
+        executor = std::make_shared<coroutine_executor_t> (workers);
     }
     return *executor;
 }
@@ -112,22 +91,17 @@ void publish_state_locked ()
         published_state ().store (nullptr, std::memory_order_release);
         return;
     }
-    auto state = std::make_unique<host_state_t> (
-      host_state_t{executor.get (), executor->completion_dispatcher ()});
-    published_state ().store (state.get (), std::memory_order_release);
-    retired_states ().push_back (std::move (state));
+    published_state ().store (
+      std::make_shared<host_state_t> (host_state_t{executor, executor->completion_dispatcher ()}),
+      std::memory_order_release);
 }
 
-void retire_executor (std::unique_ptr<coroutine_executor_t> executor) noexcept
+void retire_executor (std::shared_ptr<coroutine_executor_t> executor) noexcept
 {
-    if (!executor)
-        return;
-    executor->drain ();
-    // Readers borrow through the published weak reference; the retained
-    // executor must not keep the host's completion dispatcher alive.
-    std::lock_guard lock (executor_mutex ());
-    executor->bind_completion_dispatcher ({});
-    retired_executors ().push_back (std::move (executor));
+    if (executor) {
+        executor->drain ();
+        executor->bind_completion_dispatcher ({});
+    }
 }
 
 } // namespace
@@ -210,18 +184,17 @@ std::shared_ptr<offload_executor_t> transport_workers ()
                                                  "zlink-poller");
 }
 
-coroutine_executor_t &handler_coroutine_executor ()
+std::shared_ptr<coroutine_executor_t> handler_coroutine_executor ()
 {
-    auto *ready = executor_fast_path ().load (std::memory_order_acquire);
-    if (ready != nullptr) {
-        return *ready;
-    }
+    if (const auto state = published_state ().load (std::memory_order_acquire))
+        return state->executor;
     std::lock_guard lock (executor_mutex ());
     if (!executor_instance () && executor_shutdown_requested ()) {
         throw framework_exception_t (framework_error_kind_t::shutting_down,
                                      "handler coroutine executor is shut down");
     }
-    return ensure_executor_locked ();
+    (void) ensure_executor_locked ();
+    return executor_instance ();
 }
 
 void configure_handler_coroutine_executor (std::size_t worker_count,
@@ -232,13 +205,12 @@ void configure_handler_coroutine_executor (std::size_t worker_count,
     if (worker_count == 0) {
         worker_count = default_worker_count ();
     }
-    std::unique_ptr<coroutine_executor_t> stopped_executor;
+    std::shared_ptr<coroutine_executor_t> stopped_executor;
     {
         std::lock_guard lock (executor_mutex ());
         ++executor_owner_count ();
         auto &executor = executor_instance ();
         if (executor_shutdown_requested () && executor) {
-            executor_fast_path ().store (nullptr, std::memory_order_release);
             stopped_executor = std::move (executor);
         }
         if (executor) {
@@ -256,7 +228,7 @@ void configure_handler_coroutine_executor (std::size_t worker_count,
 
 void shutdown_handler_coroutine_executor () noexcept
 {
-    std::unique_ptr<coroutine_executor_t> executor;
+    std::shared_ptr<coroutine_executor_t> executor;
     {
         std::lock_guard lock (executor_mutex ());
         auto &owners = executor_owner_count ();
@@ -267,7 +239,6 @@ void shutdown_handler_coroutine_executor () noexcept
             return;
         }
         executor_shutdown_requested () = true;
-        executor_fast_path ().store (nullptr, std::memory_order_release);
         executor = std::move (executor_instance ());
         publish_state_locked ();
     }
@@ -286,7 +257,7 @@ capture_host_continuation_scheduler (bool scope_exit_only,
     // Execution gate §13: a Store chain awaited by an infrastructure wait
     // resumes on the thread that completes each Store step, not behind
     // application handlers.
-    const auto *state = runtime::published_state ().load (std::memory_order_acquire);
+    const auto state = runtime::published_state ().load (std::memory_order_acquire);
     if (state == nullptr)
         return {};
     if (dispatcher != nullptr)
@@ -298,7 +269,7 @@ capture_host_continuation_scheduler (bool scope_exit_only,
     // snapshot grants no execution authority on the completing thread.
     const bool caller_owned_turn = caller_job != nullptr || current_held_serial_turn () != nullptr;
     return [caller_job, scope_exit_only, caller_owned_turn] (std::function<void ()> &&work) {
-        const auto *state = runtime::published_state ().load (std::memory_order_acquire);
+        const auto state = runtime::published_state ().load (std::memory_order_acquire);
         if (state == nullptr) {
             throw framework_exception_t (
               framework_error_kind_t::shutting_down,
@@ -309,7 +280,7 @@ capture_host_continuation_scheduler (bool scope_exit_only,
             turns->push_back (std::move (work));
             return;
         }
-        auto *configured = state->executor;
+        const auto &configured = state->executor;
         const bool completion_turn =
           can_reuse_completion_turn (configured->is_current (), caller_job, caller_owned_turn);
         if (runtime::state_lane_t::current () != nullptr
@@ -338,7 +309,7 @@ task_scheduler_t capture_scope_exit_scheduler ()
 
 completion_dispatcher_borrow_t borrow_host_dispatcher ()
 {
-    const auto *state = runtime::published_state ().load (std::memory_order_acquire);
+    const auto state = runtime::published_state ().load (std::memory_order_acquire);
     return state ? state->dispatcher.lock () : completion_dispatcher_borrow_t{};
 }
 

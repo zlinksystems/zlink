@@ -1697,11 +1697,11 @@ int main (int argc, char **argv)
     ok &= file_does_not_contain (root / "connector/core/src/runtime/connector_runtime.hpp", "recv(",
                                  "C++ connector runtime must not expose raw recv state");
     ok &= file_contains (root / "framework/src/runtime/handlers/handler_registry.cpp",
-                         "runtime::handler_coroutine_executor ().submit");
+                         "runtime::handler_coroutine_executor ()->submit");
     ok &= file_contains (root / "framework/src/runtime/handlers/handler_registry.cpp",
                          "co_await runtime::await_task_result");
     ok &= file_contains (root / "framework/src/runtime/http/http_request_pipeline.cpp",
-                         "handler_coroutine_executor ().submit");
+                         "handler_coroutine_executor ()->submit");
     ok &= file_contains (root / "framework/src/runtime/http/http_request_pipeline.cpp",
                          "co_await await_task_result");
     ok &= file_contains (root / "framework/src/runtime/spots/spot_runtime.cpp",

@@ -282,7 +282,7 @@ TEST (ZLinkFrameworkSyncSubmit, AsyncChannelHandlerRejectsBeforeAndAfterSuspensi
     // The single worker reaches this queued barrier only after the handler
     // suspends. Completion then resumes it on this application thread.
     std::promise<const void *> suspended;
-    runtime::handler_coroutine_executor ().post_native_continuation (
+    runtime::handler_coroutine_executor ()->post_native_continuation (
       [&] { suspended.set_value (detail::application_job_context_t::current ()); });
     EXPECT_EQ (nullptr, suspended.get_future ().get ());
     EXPECT_EQ (nullptr, detail::application_job_context_t::current ());

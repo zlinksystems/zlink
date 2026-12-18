@@ -81,6 +81,7 @@ class pool_asio_executor_t
     }
     pool_asio_executor_t (pool_asio_executor_t &&other) noexcept :
         _owner (other._owner),
+        _lifetime (std::move (other._lifetime)),
         _possibly (other._possibly),
         _tracked (std::exchange (other._tracked, false))
     {
@@ -152,16 +153,18 @@ class pool_asio_executor_t
     void swap (pool_asio_executor_t &other) noexcept
     {
         std::swap (_owner, other._owner);
+        _lifetime.swap (other._lifetime);
         std::swap (_possibly, other._possibly);
         std::swap (_tracked, other._tracked);
     }
 
     coroutine_executor_t *_owner;
+    std::shared_ptr<coroutine_executor_t> _lifetime;
     bool _possibly;
     bool _tracked;
 };
 
-class coroutine_executor_t
+class coroutine_executor_t : public std::enable_shared_from_this<coroutine_executor_t>
 {
   public:
     explicit coroutine_executor_t (std::size_t worker_count = 1);
@@ -244,7 +247,10 @@ class coroutine_executor_t
 inline pool_asio_executor_t::pool_asio_executor_t (coroutine_executor_t &owner,
                                                    bool possibly,
                                                    bool tracked) noexcept :
-    _owner (&owner), _possibly (possibly), _tracked (tracked)
+    _owner (&owner),
+    _lifetime (owner.weak_from_this ().lock ()),
+    _possibly (possibly),
+    _tracked (tracked)
 {
     if (_tracked)
         _owner->add_asio_work ();
@@ -278,7 +284,7 @@ template <typename Function> void pool_asio_executor_t::execute (Function &&func
     _owner->post_asio ([shared] { (*shared) (); });
 }
 
-coroutine_executor_t &handler_coroutine_executor ();
+std::shared_ptr<coroutine_executor_t> handler_coroutine_executor ();
 std::shared_ptr<offload_executor_t> transport_workers ();
 // Installs the Framework runtime's execution and ambient context hooks. The
 // host calls it when its runtime starts; without it Framework tasks behave as

@@ -299,7 +299,7 @@ class stream_allocation_test_access_t
            * constructing that coroutine so a STREAM callback cannot enter an
            * Actor delivery turn inline; the Actor runtime then selects its
            * PerActor or SpotWide execution gate as usual. */
-                  auto offloaded = runtime::handler_coroutine_executor ().submit<void> (
+                  auto offloaded = runtime::handler_coroutine_executor ()->submit<void> (
                     [dispatcher = std::move (dispatcher), actor = std::move (actor),
                      actor_context = std::move (actor_context),
                      relay_header = std::move (relay_header), payload,
@@ -450,7 +450,7 @@ class stream_allocation_test_access_t
             }
             auto actor_context = std::make_shared<actor_context_t> (context ());
             return request_task_t<zlink::message_t> (
-              runtime::handler_coroutine_executor ().submit<zlink::message_t> (
+              runtime::handler_coroutine_executor ()->submit<zlink::message_t> (
                 [state = _state, dispatcher = std::move (dispatcher), actor = _ref,
                  actor_context = std::move (actor_context), relay_header = std::move (relay_header),
                  payload, relay_source = std::move (relay_source), timeout,

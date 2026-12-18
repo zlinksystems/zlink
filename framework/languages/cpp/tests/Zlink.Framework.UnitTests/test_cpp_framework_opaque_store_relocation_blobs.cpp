@@ -90,7 +90,7 @@ TEST (CppFrameworkOpaqueRelocationStore, ProviderTasksYieldHandlerWorkerUntilCom
                 completion.set_value (result.has_value ());
             });
         };
-        handler_coroutine_executor ().post_native_continuation ([&] {
+        handler_coroutine_executor ()->post_native_continuation ([&] {
             if (operation == 0)
                 observe (repository.get_relocation ("held"));
             else if (operation == 1)
@@ -99,7 +99,7 @@ TEST (CppFrameworkOpaqueRelocationStore, ProviderTasksYieldHandlerWorkerUntilCom
                 observe (repository.delete_relocation ("held"));
         });
         entered.wait ();
-        handler_coroutine_executor ().post_native_continuation ([&probe] { probe.set_value (); });
+        handler_coroutine_executor ()->post_native_continuation ([&probe] { probe.set_value (); });
         const bool yielded = probed.wait_for (300ms) == std::future_status::ready;
         provider.read_completion.complete (
           result_t<blob_read_result_t>::success (blob_missing_t{}));

@@ -1699,7 +1699,7 @@ TEST (ZLinkStateLane, PendingResultOutsideLaneDoesNotWaitForAnotherExecutor)
     std::promise<void> lane_entered;
     std::promise<void> lane_release;
     auto lane_released = lane_release.get_future ();
-    handler_coroutine_executor ().post_native_continuation ([&] {
+    handler_coroutine_executor ()->post_native_continuation ([&] {
         host_entered.set_value ();
         host_released.wait ();
     });
@@ -1736,7 +1736,7 @@ TEST (ZLinkStateLane, OperationDispatcherCompletesInternalWrappersWithoutAnother
     std::promise<void> entered;
     std::promise<void> release;
     auto released = release.get_future ();
-    handler_coroutine_executor ().post_native_continuation ([&] {
+    handler_coroutine_executor ()->post_native_continuation ([&] {
         entered.set_value ();
         released.wait ();
     });
