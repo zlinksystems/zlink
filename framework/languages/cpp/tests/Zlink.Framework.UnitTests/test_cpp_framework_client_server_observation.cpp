@@ -4,6 +4,7 @@
 #include "runtime/diagnostics/topology_projection.hpp"
 #include "runtime/host/hosted_service_lifecycle.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/mesh/service_topology_registry.hpp"
 
 #include <zlink/framework.hpp>
 

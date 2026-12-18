@@ -2745,6 +2745,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_client_server_observation
     tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_observation.cpp
     "framework-unit;framework-regression;framework-client-server;framework-monitoring")
+  target_include_directories(test_cpp_framework_client_server_observation PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR})
+  add_dependencies(test_cpp_framework_client_server_observation
+    zlink_framework_service_wire_proto)
   add_executable(test_cpp_framework_client_server_manual_snapshot
     tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_manual_snapshot.cpp)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_client_server_manual_snapshot)
