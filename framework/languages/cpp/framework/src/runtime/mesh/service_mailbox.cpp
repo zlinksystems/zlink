@@ -419,7 +419,7 @@ service_mailbox_t::claim_owner_locked (domain_t &source,
                                        std::size_t byte_budget,
                                        const claimed_t &claimed,
                                        bool queued,
-                                       std::unique_lock<adaptive_mutex_t> &lock,
+                                       std::unique_lock<std::mutex> &lock,
                                        std::shared_ptr<service_mailbox_claim_t> fresh)
 {
     const auto found = source.owners.find (owner);

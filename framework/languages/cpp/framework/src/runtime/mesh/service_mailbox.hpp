@@ -23,7 +23,6 @@
 #include <vector>
 
 #include <zlink/Contracts/Messaging/received.hpp>
-#include "runtime/dispatch/adaptive_mutex.hpp"
 #include "runtime/dispatch/application_record.hpp"
 #include "runtime/dispatch/application_job_queue.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -599,7 +598,7 @@ class service_mailbox_t
                         std::size_t byte_budget,
                         const claimed_t &claimed,
                         bool queued,
-                        std::unique_lock<adaptive_mutex_t> &lock,
+                        std::unique_lock<std::mutex> &lock,
                         std::shared_ptr<service_mailbox_claim_t> fresh = nullptr);
     static std::size_t retained_bytes (const service_mailbox_record_t &record);
     static service_mailbox_record_t *slot_locked (const claim_handle_t &handle);
@@ -607,7 +606,7 @@ class service_mailbox_t
 
     struct state_t
     {
-        mutable adaptive_mutex_t mutex;
+        mutable std::mutex mutex;
         domain_t application;
         domain_t infrastructure;
         bool closed = false;
