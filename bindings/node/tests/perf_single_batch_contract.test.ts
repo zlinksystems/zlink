@@ -435,8 +435,14 @@ test('single WSS PUBSUB delivers two wire parts of 1024 and 0 bytes', { timeout:
   t.mock.method(zlink, 'createSubSocket', (ctx: Parameters<typeof createSubSocket>[0]) => {
     const socket = createSubSocket(ctx);
     const subscribe = socket.subscribe.bind(socket);
+    const close = socket.close.bind(socket);
     t.mock.method(socket, 'subscribe', (message: TopicMessage, flags?: ReceiveFlags) => {
-      assert.equal(socket.options.recvTimeout, -1);
+      const timeout = socket.options.recvTimeout;
+      if (flags === RecvFlags.None && received >= multipartBatchSize) {
+        assert.ok(Number.isFinite(timeout) && timeout > 0, 'active blocking receive needs a finite positive timeout');
+      } else {
+        assert.equal(timeout, -1);
+      }
       const result = subscribe(message, flags);
       if (result) {
         assertMeasurementParts(message.parts);
@@ -444,6 +450,13 @@ test('single WSS PUBSUB delivers two wire parts of 1024 and 0 bytes', { timeout:
         onReceive();
       }
       return result;
+    });
+    t.mock.method(socket, 'close', () => {
+      try {
+        assert.equal(socket.options.recvTimeout, -1);
+      } finally {
+        close();
+      }
     });
     return socket;
   });

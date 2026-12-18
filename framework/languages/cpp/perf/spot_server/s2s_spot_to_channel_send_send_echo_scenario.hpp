@@ -44,7 +44,7 @@ class s2s_send_send_spot_t final : public perf_spot_base_t<s2s_send_send_spot_t>
                 _role.metrics.count ("spot.applicationHandlerEntries");
             probe = measurement.phase () == "setup"; // the setup probe is no measured operation
             started = now_ticks ();
-            if (!probe && !measurement.begin_operation (started, "send"))
+            if (!probe && !measurement.begin_operation (started, direction_t::send))
                 co_return drive_reply_t{false, std::nullopt};
             request.sent_ticks = dec (started);
             // §13: register immediately before the first public send.

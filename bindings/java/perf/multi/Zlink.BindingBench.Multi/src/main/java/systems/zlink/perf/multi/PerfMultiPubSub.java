@@ -399,17 +399,17 @@ final class PerfMultiPubSub {
                         }
                         continue;
                     }
-                    PerfUtil.Header header = PerfUtil.decodeHeader(payload, size, receivedAt);
-                    if (header == null || header.sentTsNanos() == 0) {
-                        continue;
-                    }
                     if (phase == PHASE_ACTIVE) {
-                        if (header.phase() == PHASE_ACTIVE && receivedAt < deadline) {
+                        if (receivedAt < deadline && PerfUtil.isActivePubSubPayload(payload, size)) {
                             measured[index]++;
                             metrics.recordEvent();
                         }
-                    } else if (PerfMultiPacing.recordLatencySample(metrics, header, receivedAt)) {
-                        measured[index]++;
+                    } else {
+                        PerfUtil.Header header = PerfUtil.decodeHeader(payload, size, receivedAt);
+                        if (header != null && header.sentTsNanos() != 0
+                                && PerfMultiPacing.recordLatencySample(metrics, header, receivedAt)) {
+                            measured[index]++;
+                        }
                     }
                 }
             }

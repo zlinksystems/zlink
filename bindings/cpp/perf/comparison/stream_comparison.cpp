@@ -116,7 +116,9 @@ void run_source (const std::string &mode,
                  int warmup,
                  int duration,
                  int drain_timeout_ms,
-                 const std::string &endpoint)
+                 const std::string &endpoint,
+                 const std::string &run,
+                 const std::string &cell)
 {
     zlink::context_t context;
     configure_hwm (context);
@@ -131,8 +133,8 @@ void run_source (const std::string &mode,
     source_t source{socket,
                     std::chrono::milliseconds (drain_timeout_ms),
                     mode,
-                    std::to_string (getpid ()) + "-" + std::to_string (ticks ()),
-                    mode + "-" + std::to_string (size),
+                    run,
+                    cell,
                     payload_pattern (size),
                     std::vector<uint64_t> (static_cast<size_t> (streams))};
     source.requests.reserve (streams);
@@ -194,14 +196,15 @@ int main (int argc, char **argv)
 {
     using namespace perf::comparison;
     try {
-        if (argc == 3)
-            run_peer (argv[1], decimal<int> (argv[2]));
-        else if (argc == 8)
+        if ((argc != 5 && argc != 10) || !*argv[argc - 2] || !*argv[argc - 1])
+            throw std::runtime_error (
+              "expected target or source workload arguments with run and cell IDs");
+        if (argc == 5)
+            run_peer (argv[1], decimal<int> (argv[2]), argv[3], argv[4]);
+        else
             run_source (argv[1], decimal<int> (argv[2]), decimal<int> (argv[3]),
                         decimal<int> (argv[4]), decimal<int> (argv[5]), decimal<int> (argv[6]),
-                        argv[7]);
-        else
-            throw std::runtime_error ("expected target or source workload arguments");
+                        argv[7], argv[8], argv[9]);
         return 0;
     }
     catch (const std::exception &error) {
