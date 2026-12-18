@@ -6,13 +6,21 @@ namespace Systems.Zlink;
 
 internal static class PublishTopicEncoding
 {
-    internal static byte[] GetNullTerminatedUtf8(string topic)
+    internal const int StackBufferSize = 256;
+
+    internal static ReadOnlySpan<byte> EncodeNullTerminatedUtf8(string topic,
+        Span<byte> scratch)
     {
-        var byteCount = Encoding.UTF8.GetByteCount(topic);
-        var encoded = new byte[byteCount + 1];
-        var written = Encoding.UTF8.GetBytes(topic.AsSpan(),
-            encoded.AsSpan(0, byteCount));
-        encoded[written] = 0;
+        var text = topic.AsSpan();
+        if (text.Length < scratch.Length
+            && Encoding.UTF8.TryGetBytes(text, scratch[..^1], out int written))
+        {
+            scratch[written] = 0;
+            return scratch[..(written + 1)];
+        }
+
+        var encoded = new byte[checked(Encoding.UTF8.GetByteCount(text) + 1)];
+        Encoding.UTF8.GetBytes(text, encoded);
         return encoded;
     }
 }

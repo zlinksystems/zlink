@@ -79,16 +79,18 @@ internal sealed partial class SocketKernel
         {
             NativeMessageParts.MoveToNative(parts, nativeParts, paramName,
                 ref built);
-            var publishTopicUtf8 = kind == MultipartSubmitKind.Publish
-                ? PublishTopicEncoding.GetNullTerminatedUtf8(topic!)
-                : null;
             int rc;
             if (kind == MultipartSubmitKind.Publish)
+            {
+                Span<byte> scratch = stackalloc byte[PublishTopicEncoding.StackBufferSize];
+                var publishTopicUtf8 =
+                    PublishTopicEncoding.EncodeNullTerminatedUtf8(topic!, scratch);
                 fixed (byte* topicPtr = publishTopicUtf8)
                 {
                     rc = NativeMethods.zlink_publish_utf8(handle,
                         topicPtr, ref nativeParts[0], (nuint)built, flags);
                 }
+            }
             else
                 rc = kind switch
                 {
@@ -135,7 +137,7 @@ internal sealed partial class SocketKernel
                 ? SendSingleResultCore(part, flags)
                 : SubmitSingle(part, flags),
             MultipartSubmitKind.Publish => mapNoWaitResult
-                ? PublishNoWaitSingleCore(topic!, part)
+                ? MapSendResult(SubmitPublishSingleCore(topic!, part, flags))
                 : SubmitSinglePublish(topic!, part, flags),
             MultipartSubmitKind.TargetedSend => mapNoWaitResult
                 ? SendSingleResultCore(ref routingId, part, flags)

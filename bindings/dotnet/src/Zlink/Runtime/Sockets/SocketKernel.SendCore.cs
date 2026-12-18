@@ -51,46 +51,22 @@ internal sealed partial class SocketKernel
     private void PublishSingleCore(string topic, Message message,
         int flags)
     {
-        PublishSingleCore(PublishTopicEncoding.GetNullTerminatedUtf8(topic),
-            message, flags);
+        var rc = SubmitPublishSingleCore(topic, message, flags);
+        if (rc != 0)
+            throw ZlinkException.CreateSubmitException((SubmitResult)rc);
     }
 
-    private unsafe void PublishSingleCore(byte[] topicUtf8, Message message,
+    private unsafe int SubmitPublishSingleCore(string topic, Message message,
         int flags)
     {
+        Span<byte> scratch = stackalloc byte[PublishTopicEncoding.StackBufferSize];
+        var topicUtf8 = PublishTopicEncoding.EncodeNullTerminatedUtf8(topic, scratch);
         var handle = _handle.SubmitHandle(out var context);
         fixed (byte* topicPtr = topicUtf8)
         {
             var submitter = new PublishSingleSubmitter(handle, topicPtr, flags);
-            var rc = SubmitSingleGuarded(message, ref submitter, context);
-            if (rc != 0)
-                throw ZlinkException.CreateSubmitException((SubmitResult)rc);
+            return SubmitSingleGuarded(message, ref submitter, context);
         }
-    }
-
-    private SendResult PublishNoWaitSingleCore(string topic, Message message)
-    {
-        return PublishNoWaitSingleCore(
-            PublishTopicEncoding.GetNullTerminatedUtf8(topic), message);
-    }
-
-    private unsafe SendResult PublishNoWaitSingleCore(byte[] topicUtf8,
-        Message message)
-    {
-        var handle = _handle.SubmitHandle(out var context);
-        fixed (byte* topicPtr = topicUtf8)
-        {
-            var submitter = new PublishSingleSubmitter(handle, topicPtr,
-                DontWaitFlag);
-            var rc = SubmitSingleGuarded(message, ref submitter, context);
-            return MapSendResult(rc);
-        }
-    }
-
-    private byte[] GetValidatedPublishTopicUtf8(string topic, string paramName)
-    {
-        BoundaryValidation.ValidateTopicOrFilterUtf8(topic, paramName);
-        return PublishTopicEncoding.GetNullTerminatedUtf8(topic);
     }
 
     private unsafe void SendSingleCore(ref ZlinkRoutingId routingId,

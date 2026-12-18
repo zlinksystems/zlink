@@ -137,14 +137,6 @@ internal sealed partial class SocketKernel : IDisposable
             NativeMessageParts.AsSpan(parts, ref copied), nameof(parts));
     }
 
-    private void PublishPartsWithFlags(string topic, IReadOnlyList<Message> parts,
-        int flags)
-    {
-        Message[]? copied = null;
-        PublishCore(topic, NativeMessageParts.AsSpan(parts, ref copied), flags,
-            nameof(parts));
-    }
-
     private SendResult PublishNoWaitParts(string topic,
         IReadOnlyList<Message> parts)
     {

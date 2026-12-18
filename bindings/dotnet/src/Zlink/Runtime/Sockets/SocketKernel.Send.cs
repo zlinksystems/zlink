@@ -237,18 +237,18 @@ internal sealed partial class SocketKernel : IDisposable
         EnsureSupports(nameof(Publish), SocketTypePolicy.SocketCapability.Publish);
         if (message == null)
             throw new ArgumentNullException(nameof(message));
-        var topicUtf8 = GetValidatedPublishTopicUtf8(topic, nameof(topic));
-        PublishSingleCore(topicUtf8, message, (int)flags);
+        BoundaryValidation.ValidateNoNulString(topic, nameof(topic));
+        PublishSingleCore(topic, message, (int)flags);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void PublishMessageUnchecked(string topic, Message message,
         SendFlags flags = SendFlags.None)
     {
-        var topicUtf8 = GetValidatedPublishTopicUtf8(topic, nameof(topic));
+        BoundaryValidation.ValidateNoNulString(topic, nameof(topic));
         if (message == null)
             throw new ArgumentNullException(nameof(message));
-        PublishSingleCore(topicUtf8, message, (int)flags);
+        PublishSingleCore(topic, message, (int)flags);
     }
 
     internal SendResult PublishNoWaitResult(string topic, Message message)
@@ -257,15 +257,15 @@ internal sealed partial class SocketKernel : IDisposable
             SocketTypePolicy.SocketCapability.Publish);
         if (message == null)
             throw new ArgumentNullException(nameof(message));
-        var topicUtf8 = GetValidatedPublishTopicUtf8(topic, nameof(topic));
-        return PublishNoWaitSingleCore(topicUtf8, message);
+        BoundaryValidation.ValidateNoNulString(topic, nameof(topic));
+        return MapSendResult(SubmitPublishSingleCore(topic, message, DontWaitFlag));
     }
 
     public void Publish(string topic, IReadOnlyList<Message> parts,
         SendFlags flags = SendFlags.None)
     {
         EnsureSupports(nameof(Publish), SocketTypePolicy.SocketCapability.Publish);
-        BoundaryValidation.ValidateTopicOrFilterUtf8(topic, nameof(topic));
+        BoundaryValidation.ValidateNoNulString(topic, nameof(topic));
         RequestReplySupport.EnsureParts(parts, nameof(parts));
 
         Message[]? copied = null;
@@ -277,7 +277,7 @@ internal sealed partial class SocketKernel : IDisposable
     {
         EnsureSupports(nameof(PublishNoWaitResult),
             SocketTypePolicy.SocketCapability.Publish);
-        BoundaryValidation.ValidateTopicOrFilterUtf8(topic, nameof(topic));
+        BoundaryValidation.ValidateNoNulString(topic, nameof(topic));
         RequestReplySupport.EnsureParts(parts, nameof(parts));
         return PublishNoWaitParts(topic, parts);
     }
