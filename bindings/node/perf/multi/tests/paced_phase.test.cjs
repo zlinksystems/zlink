@@ -7,6 +7,7 @@ const { constants } = require('node:os');
 const { readFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const { runInThisContext } = require('node:vm');
+const { promiseHooks } = require('node:v8');
 const metrics = require('../../../dist-tools/perf/common/perf_metrics');
 const {
   targetRate,
@@ -409,7 +410,12 @@ test('REQREP visits every sender in each active and paced WebSocket turn',
 test('REQREP completes an active request after a 300 ms receive delay',
   { timeout: 2_000 }, () => checkReqRepTurns('tcp', 64, 2, true, true));
 
-async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = false, phaseTimeouts = false) {
+test('REQREP reports an error from closing an active reply',
+  { timeout: 2_000 }, () => checkReqRepTurns('tcp', 64, 2, false, false, new Error('close failed')));
+
+async function checkReqRepTurns(
+  transport, msgSize, turnLimit, delayReceive = false, phaseTimeouts = false, closeError
+) {
     const zlink = require('@zlink-systems/zlink');
     const options = { clients: 2, msgSize, duration: 0.1, transport };
     const output = [];
@@ -430,11 +436,19 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
     let pacedAcceptedOnDelayedSocket = false;
     const fenceReplies = [];
     const fenced = [];
+    let activePromises = 0;
+    let stopCounting;
 
     function submit(index, payload, timeoutMs) {
       const header = metrics.decodeMetricHeader(payload);
-      const reply = () => [{ data: () => payload }];
+      const reply = () => [{
+        data: () => payload,
+        close() { if (closeError) throw closeError; }
+      }];
       if (header.phase === PHASE_ACTIVE) {
+        if (!stopCounting) {
+          stopCounting = promiseHooks.onInit(() => { activePromises += 1; });
+        }
         activeSends.push(index);
         if (delayReceive && index === 0) {
           return {
@@ -530,6 +544,8 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
         connectClients: async () => {},
         waitPollerOne(_poller, _events, waitMs) {
           if (activeSendsPerPoll.length * turnLimit < options.clients) {
+            stopCounting?.();
+            stopCounting = undefined;
             activeSendsPerPoll.push(activeSends);
             activeSends = [];
             if (activeSendsPerPoll.length * turnLimit >= options.clients) {
@@ -572,19 +588,27 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
     const oldPartCount = process.env.PERF_PART_COUNT;
     process.env.PERF_PART_COUNT = '1';
     try {
-      await loadRunner(
+      const running = loadRunner(
         '../../../dist-tools/perf/multi/perf_multi_socket_reqrep', mock,
         `runSocketReqRepClient({
           options: ${JSON.stringify(options)}, pattern: 'DEALER_ROUTER_REQREP', routerClient: false
         })`,
         logger
       );
+      if (closeError) {
+        await assert.rejects(running, (error) => error === closeError);
+        return;
+      }
+      await running;
     } finally {
+      stopCounting?.();
       if (oldPartCount === undefined) delete process.env.PERF_PART_COUNT;
       else process.env.PERF_PART_COUNT = oldPartCount;
     }
 
     assert.deepEqual(activeSendsPerPoll, [[0, 1]]);
+    // For each submit, count the reply, the async collector and its await.
+    assert.equal(activePromises, 3 * options.clients, 'Promises created during active submit');
     if (delayReceive) {
       assert.ok(pacedAcceptedOnDelayedSocket, 'paced was never admitted on the delayed socket');
       assert.equal(delayedActive, undefined, 'server never received the delayed active request');
