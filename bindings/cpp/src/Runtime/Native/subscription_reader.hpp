@@ -9,7 +9,9 @@
 #include <zlink/Contracts/Messaging/message.hpp>
 #include <zlink/Contracts/Messaging/topic_message.hpp>
 
+#include <array>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -60,7 +62,9 @@ template <typename ReceiveMessage>
 [[nodiscard]] int read_subscription_message (topic_message_t &message_out_,
                                              ReceiveMessage &&receive_message_)
 {
-    std::vector<char> topic_buffer (256u);
+    std::array<char, 256> inline_topic;
+    std::vector<char> overflow_topic;
+    std::span<char> topic_buffer = inline_topic;
     std::vector<zlink_msg_t> native_parts (native_part_stack_capacity);
     const zlink_routing_id_t *source_rid = nullptr;
     size_t topic_length = 0;
@@ -77,8 +81,10 @@ template <typename ReceiveMessage>
             errno = EPROTO;
             return -1;
         }
-        if (topic_length > topic_buffer.size ())
-            topic_buffer.resize (topic_length);
+        if (topic_length > topic_buffer.size ()) {
+            overflow_topic.resize (topic_length);
+            topic_buffer = overflow_topic;
+        }
         if (part_count > native_parts.size ())
             native_parts.resize (part_count);
     }
