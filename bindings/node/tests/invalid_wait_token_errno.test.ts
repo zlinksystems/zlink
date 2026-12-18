@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import test from 'node:test';
+import { mockCompletionDrain } from './completion_poller';
 import assert from 'node:assert/strict';
 import { constants } from 'node:os';
 
@@ -36,11 +37,11 @@ for (const kind of ['send', 'request']) {
       owner.native = {
         socketSubmitSend: (_handle: unknown, _parts: unknown, _rid: unknown, _flags: number, token: bigint) => submit(token),
         socketSubmitRequest: (_handle: unknown, _rid: unknown, _parts: unknown, _timeout: number, _flags: number, token: bigint) => submit(token),
-        socketCompletionRecv: () => {
+        socketCompletionDrain: mockCompletionDrain(() => {
           const completion = writable;
           writable = null;
           return completion;
-        },
+        }),
       };
       const submitOperation = () => kind === 'send'
         ? owner.submitSend(message, null)

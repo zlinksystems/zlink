@@ -288,8 +288,9 @@ internal static class PerfMultiSocketReqRep
         }
         bool HasCompletionError() => Volatile.Read(ref hasCompletionError) != 0;
 
-        void RecordAdmission()
+        void RecordAdmission(ClientSlot slot)
         {
+            slot.NextSeq++;
             long nowTicks = Stopwatch.GetTimestamp();
             schedule?.Accepted(EpochNsFromTimestamp(nowTicks));
             if (nowTicks < metricDeadline)
@@ -331,7 +332,6 @@ internal static class PerfMultiSocketReqRep
                     request = request.Message(tail);
                 submission = request.Timeout(requestTimeout).Async();
             }
-            slot.NextSeq = seq + 1;
             if (s_debugEnabled)
                 DebugLogLimited(ref s_debugClientSubmitLogs,
                     $"socket_reqrep_client: submitted seq={seq}");
@@ -347,7 +347,7 @@ internal static class PerfMultiSocketReqRep
                 try
                 {
                     await submission.Admitted.ConfigureAwait(false);
-                    RecordAdmission();
+                    RecordAdmission(slot);
                 }
                 catch (Exception ex)
                 {
@@ -450,7 +450,7 @@ internal static class PerfMultiSocketReqRep
                 {
                     RequestSubmission submission = Submit(slot);
                     if (submission.Result == SubmitResult.Ok)
-                        RecordAdmission();
+                        RecordAdmission(slot);
                     else if (submission.Result == SubmitResult.Backpressured)
                         slot.BeginAdmission();
                     Interlocked.Increment(ref pendingRequests);

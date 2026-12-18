@@ -123,7 +123,7 @@ request_submission_t request_submit_operation_t::async () &&
         }
         throw;
     }
-    const bool admitted = runtime->completion->start_async_request (entry);
+    const bool admitted = runtime->completion->start_async_request (std::move (entry));
     detail::async_result_state_t<void> *const admitted_result = &bundle->admitted;
     detail::async_result_state_t<std::vector<message_t>> *const reply_result = &bundle->reply;
     return {admitted ? ZLINK_SUBMIT_OK : ZLINK_SUBMIT_BACKPRESSURED,

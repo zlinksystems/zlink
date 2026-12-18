@@ -52,10 +52,14 @@ class probe_session_t final : public fw::packet_stream_session_t
         co_return;
     }
     fw::task_t<void> on_packet (fw::stream_t &stream,
-                                const fw::session_message_context_t &,
+                                const fw::session_message_context_t &context,
                                 const fw::message_t &payload) override
     {
         std::call_once (_connected, [&] { _session.set_value (stream); });
+        if (context.packet_name == "Kind6ClientProbe") {
+            line ("CLIENT_PUSH", payload.decode<probe_payload_t> ().value);
+            co_return;
+        }
         co_await stream.reply_packet (fw::message_t::from (payload.decode<probe_payload_t> ()))
           .async ();
     }
@@ -142,6 +146,13 @@ int client (const char *endpoint)
         fields >> command >> value;
         if (command == "CLOSE")
             break;
+        if (command == "SEND_UNRELIABLE") {
+            auto send = connector.send (probe_payload_t{value});
+            send.packet_name ("Kind6ClientProbe");
+            send.unreliable (255);
+            send.submit ();
+            continue;
+        }
         auto reply = connector.request (probe_payload_t{value})
                        .packet_name ("Kind6Control")
                        .submit<probe_payload_t> ();

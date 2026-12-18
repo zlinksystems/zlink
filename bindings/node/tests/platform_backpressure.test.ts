@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import test from 'node:test';
+import { mockCompletionDrain } from './completion_poller';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -51,7 +52,7 @@ for (const [platform, again, deadlock] of [['linux', 11, 35], ['darwin', 35, 11]
         owner.native = {
           socketSubmitSend: (_h: unknown, _p: unknown, _r: unknown, _f: number, token: bigint) => submit(token),
           socketSubmitRequest: (_h: unknown, _r: unknown, _p: unknown, _t: number, _f: number, token: bigint) => submit(token),
-          socketCompletionRecv: () => queue.shift() ?? null,
+          socketCompletionDrain: mockCompletionDrain(() => queue.shift() ?? null),
         };
         try {
           const submission = kind === 'send'

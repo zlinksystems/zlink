@@ -27,3 +27,11 @@ Applications keep the provider active until the host has stopped and its collect
 have been removed; Framework does not flush or shut down the provider.
 
 See [package dependencies](packaging/README.md) for the consumer build requirements.
+
+## Stream connector one-way sends
+
+Use `connector.send(message).unreliable(channel).submit()` on TCP, TLS, WS, or WSS.
+The channel is a `std::uint8_t`. `unreliable()` updates the call in place, and
+each connection keeps only the latest unsent packet on each channel. The encoded
+header and payload can total up to 890 bytes. Combining `unreliable()` with
+`compress()` reports `validation_failed` through `on_error` and sends no packet.

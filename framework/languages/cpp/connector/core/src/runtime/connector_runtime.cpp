@@ -982,6 +982,12 @@ send_call_t &send_call_t::compress ()
     return *this;
 }
 
+send_call_t &send_call_t::unreliable (std::uint8_t channel)
+{
+    _unreliable_channel = channel;
+    return *this;
+}
+
 void send_call_t::submit ()
 {
     if (!_state) {
@@ -991,7 +997,8 @@ void send_call_t::submit ()
         detail::publish_stream_error (_state, *_packet.error ());
         return;
     }
-    detail::submit_send (detail::state_from (_state), std::move (_packet.value ()), _actor_binding);
+    detail::submit_send (detail::state_from (_state), std::move (_packet.value ()), _actor_binding,
+                         _unreliable_channel);
 }
 
 connector_t::connector_t () : connector_t (connector_options_t{})

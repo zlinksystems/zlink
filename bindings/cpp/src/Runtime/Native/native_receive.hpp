@@ -69,22 +69,11 @@ struct recv_envelope_t
     int receive_native_parts ()
     {
         if (native_part_count == 1u) {
-            message_t part;
-            if (!part.valid ())
-                return -1;
-            detail::throw_if_failed<config_error_t> (
-              adopt_native_part (part, native_parts[0]));
-            receive_single_part (std::move (part));
+            receive_single_part (adopt_native_message (native_parts[0]));
         } else {
             reserve_parts (native_part_count);
-            for (size_t i = 0; i < native_part_count; ++i) {
-                message_t part;
-                if (!part.valid ())
-                    return -1;
-                detail::throw_if_failed<config_error_t> (
-                  adopt_native_part (part, native_parts[i]));
-                receive_part (std::move (part));
-            }
+            for (size_t i = 0; i < native_part_count; ++i)
+                receive_part (adopt_native_message (native_parts[i]));
         }
 
         release_native_parts ();

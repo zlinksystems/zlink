@@ -530,6 +530,7 @@ if(ZLINK_CPP_BUILD_TESTS)
     test_cpp_contract_lifecycle_rules.cpp
     test_cpp_contract_concurrent_close.cpp
     test_cpp_contract_router_selected_route.cpp
+    test_cpp_contract_completion_join.cpp
     test_cpp_perf_application_ready_queue.cpp
   )
   foreach(test_source IN LISTS ZLINK_CPP_CONTRACT_TEST_SOURCES)
@@ -546,6 +547,9 @@ if(ZLINK_CPP_BUILD_TESTS)
     ${CMAKE_CURRENT_LIST_DIR}/src
   )
   target_include_directories(test_cpp_contract_exact_request_target PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/src
+  )
+  target_include_directories(test_cpp_contract_completion_join PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/src
   )
 
