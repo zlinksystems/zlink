@@ -23,7 +23,7 @@ fun main() {
                         SampleSupport.waitConnected(serverMonitor, clientMonitor)
 
                         Message.from(SampleSupport.PAIR_PAYLOAD).use { outbound ->
-                            client.send().message(outbound).submit()
+                            client.send().message(outbound).submit().admitted().toCompletableFuture().join()
                         }
 
                         Received().use { received ->

@@ -25,7 +25,7 @@ fun main() = runBlocking {
                         SampleSupport.waitConnected(routerMonitor, dealerMonitor)
 
                         Message.from(SampleSupport.DEALER_REQUEST).use { request ->
-                            dealer.send().message(request).submit().await()
+                            dealer.send().message(request).submit().admitted().await()
                         }
 
                         Received().use { received ->
