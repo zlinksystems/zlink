@@ -10,7 +10,7 @@ import "C"
 
 type TopicMessage struct {
 	routingID RoutingID
-	topic     string
+	lastTopic string // Independent of the scratch buffer and retained across record resets.
 	parts     []*Message
 	topicBuf  []byte
 	receive   receiveBuffer
@@ -28,10 +28,10 @@ func (t *TopicMessage) HasRoutingID() bool {
 }
 
 func (t *TopicMessage) Topic() string {
-	if t == nil {
+	if t == nil || len(t.parts) == 0 {
 		return ""
 	}
-	return t.topic
+	return t.lastTopic
 }
 
 func (t *TopicMessage) Parts() []*Message {
@@ -64,7 +64,6 @@ func (t *TopicMessage) SinglePartOrError() (*Message, error) {
 
 func (t *TopicMessage) clearRecord() {
 	t.routingID = RoutingID{}
-	t.topic = ""
 	t.parts = nil
 }
 
