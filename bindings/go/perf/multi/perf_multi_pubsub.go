@@ -20,7 +20,6 @@ const (
 	perfStopSendMaxAttempts = 5
 )
 
-// PERF_MULTI_TEST_POLICY.md §5.1: Multi PUBSUB receive drain watchdog.
 func runMultiPubSubServer(cfg multiConfig) {
 	ctx, err := perfcommon.NewMultiServerContext()
 	perfcommon.Must(err)
