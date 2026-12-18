@@ -2,6 +2,7 @@
 
 #include "runtime/backend/raw_dealer_port.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
+#include <zlink/framework/detail/deadline_scheduler.hpp>
 
 #include <zlink/Contracts/Eventing/poll_event.hpp>
 #include <zlink/Contracts/Eventing/poller.hpp>
@@ -60,6 +61,54 @@ task_t<zlink::submit_result_t> raw_dealer_port_t::send_result (const raw_message
 
 namespace
 {
+
+// The binding's reply timeout starts at admission. A parked dealer request
+// keeps the original Framework deadline through both admission and reply.
+template <typename TCompletion>
+void observe_dealer_request_completion (
+  request_submission_stages_t stages,
+  TCompletion completion,
+  runtime::mesh::service_liveness_registry_t::connection_t admission,
+  std::shared_ptr<task_completion_source_t<void>> admitted,
+  std::chrono::steady_clock::time_point deadline)
+{
+    if (!stages.admission) {
+        observe_request_completion (std::move (stages), std::move (completion),
+                                    std::move (admission), std::move (admitted));
+        return;
+    }
+
+    struct pending_t
+    {
+        explicit pending_t (TCompletion callback) : completion (std::move (callback)) {}
+
+        void finish (result_t<raw_request_completion_t> result)
+        {
+            if (!settled.exchange (true, std::memory_order_acq_rel))
+                completion (std::move (result));
+        }
+
+        TCompletion completion;
+        std::atomic_bool settled{false};
+    };
+    auto pending = std::make_shared<pending_t> (std::move (completion));
+    auto timer = std::make_shared<deadline_state_t> ();
+    deadline_scheduler_t::instance ().schedule (deadline, timer, [weak = std::weak_ptr (pending)] {
+        if (const auto current = weak.lock ()) {
+            current->finish (detail::boundary_failure<raw_request_completion_t> (
+              detail::boundary_error_t::timed_out, "request deadline expired"));
+        }
+    });
+    observe_request_completion (
+      std::move (stages),
+      [pending = std::move (pending),
+       timer = std::move (timer)] (result_t<raw_request_completion_t> result) {
+          timer->cancelled.store (true, std::memory_order_release);
+          pending->finish (std::move (result));
+      },
+      std::move (admission), std::move (admitted));
+}
+
 
 task_t<zlink::submit_result_t> await_dealer_send_result (zlink::async_result_t<void> pending)
 {
@@ -201,12 +250,12 @@ try {
         }
         auto stages =
           submit_request_once ([&] { return std::move (operation).timeout (remaining).async (); });
-        observe_request_completion (
+        observe_dealer_request_completion (
           std::move (stages),
           [source] (result_t<raw_request_completion_t> completion) {
               source->complete (std::move (completion));
           },
-          std::move (admission), admitted);
+          std::move (admission), admitted, expires_at);
     }
     catch (const zlink::submit_error_t &error) {
         source->complete (
@@ -263,12 +312,12 @@ void raw_dealer_port_t::request_message (
             auto operation = std::move (socket->request ()).message (message);
             return std::move (operation).timeout (remaining).async ();
         });
-        observe_request_completion (
+        observe_dealer_request_completion (
           std::move (stages),
           [finish = std::move (finish)] (result_t<raw_request_completion_t> result) mutable {
               finish (result);
           },
-          std::move (admission), std::move (admitted));
+          std::move (admission), std::move (admitted), expires_at);
     }
     catch (const zlink::submit_error_t &error) {
         finish (raw_request_failure_result (error, raw_request_failure_phase_t::initial_admission));

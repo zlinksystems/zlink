@@ -726,7 +726,7 @@ void verify_backpressured_send_waits_for_admission ()
     auto &scheduler = zlink::framework::detail::deadline_scheduler_t::instance ();
     const auto before = scheduler.scheduled_count ();
     auto request = source_port.request (request_parts (), raw_request_capacity_timeout);
-    assert (scheduler.scheduled_count () == before);
+    assert (scheduler.scheduled_count () == before + 1);
     std::atomic_int terminals{0};
     std::promise<void> terminal_observed;
     auto observed = terminal_observed.get_future ();
