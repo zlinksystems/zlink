@@ -89,6 +89,7 @@ internal sealed class PerfMultiAdmissionSignal
 internal sealed class PerfMultiEchoReplyDrain
 {
     private long _pending;
+    private bool[]? _fenceReceived;
 
     internal long Pending => Volatile.Read(ref _pending);
 
@@ -132,6 +133,29 @@ internal sealed class PerfMultiEchoReplyDrain
             if (readyCount > 0)
                 dispatch(readyCount);
         }
+    }
+
+    internal async Task FenceAsync(long deadlineTicks, int slotCount,
+        Action<int> submit, Func<Task> drain)
+    {
+        _fenceReceived = new bool[slotCount];
+        for (int i = 0; i < slotCount; i++)
+        {
+            if (Stopwatch.GetTimestamp() >= deadlineTicks)
+                throw new TimeoutException("Multi echo drain fence timed out.");
+            submit(i);
+        }
+        await drain().ConfigureAwait(false);
+        if (Stopwatch.GetTimestamp() >= deadlineTicks)
+            throw new TimeoutException("Multi echo drain fence timed out.");
+    }
+
+    internal void FenceReceived(int slotIndex)
+    {
+        if (_fenceReceived![slotIndex])
+            throw new InvalidOperationException("Duplicate echo drain fence response.");
+        _fenceReceived[slotIndex] = true;
+        Received();
     }
 
     internal static long DeadlineAfter(long activeDeadlineTicks, int timeoutMs)
