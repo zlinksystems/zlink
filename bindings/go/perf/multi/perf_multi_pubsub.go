@@ -21,8 +21,6 @@ const (
 )
 
 // PERF_MULTI_TEST_POLICY.md §5.1: Multi PUBSUB receive drain watchdog.
-const pubSubDrainLimit = 60 * time.Second
-
 func runMultiPubSubServer(cfg multiConfig) {
 	ctx, err := perfcommon.NewMultiServerContext()
 	perfcommon.Must(err)
@@ -122,7 +120,7 @@ func runMultiPubSubServer(cfg multiConfig) {
 	done(perfcommon.PhaseLatency)
 	prefix := fmt.Sprintf("PHASE_COMPLETE,%d,", cfg.msgSize)
 	control := pubSubPhaseControl()
-	deadline := time.After(pubSubDrainLimit + multiLatencyDuration(cfg.duration))
+	deadline := time.After(phaseDrainLimit + multiLatencyDuration(cfg.duration))
 	for {
 		select {
 		case <-deadline:
@@ -248,7 +246,7 @@ func runMultiPubSubClient(cfg multiConfig, endpoint string) perfcommon.Result {
 	sampleCounts := make([]uint64, len(subs))
 	receivePhase := func(phase uint8, duration time.Duration) bool {
 		window := activeDeadline(duration)
-		limit := window.StopAt.Add(pubSubDrainLimit)
+		limit := window.StopAt.Add(phaseDrainLimit)
 		lastPayload := window.ActiveAt
 		done := time.Time{}
 		stopped := make([]bool, len(subs))

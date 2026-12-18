@@ -11,6 +11,7 @@ import (
 const (
 	maxBurstPerSender = 64
 	settle            = 500 * time.Millisecond
+	phaseDrainLimit   = 60 * time.Second
 	recheckBelowMs    = 1
 	maxWaitMs         = 50
 )
