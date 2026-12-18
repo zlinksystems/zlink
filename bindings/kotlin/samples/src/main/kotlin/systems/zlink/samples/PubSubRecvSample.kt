@@ -1,5 +1,5 @@
 // 자립형 가이드 예제: XPUB에서 구독 이벤트를 받은 뒤 SUB에 발행한다.
-//   bindings/java/gradlew -p . :kotlin-samples:runPubSubRecvSample --no-daemon
+//   bindings/java/gradlew -p bindings/java :kotlin-samples:runPubSubRecvSample --no-daemon
 package systems.zlink.samples
 
 import systems.zlink.contracts.core.Zlink

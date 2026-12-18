@@ -84,7 +84,7 @@ jobs:
               bindings/cpp/*) cpp=true ;;
               bindings/perf/*|framework/perf/tests/*) cpp=true ;;
               bindings/c/*) c=true ;;
-              bindings/java/*) java=true ;;
+              bindings/java/*|bindings/kotlin/*) java=true ;;
               bindings/node/*) node=true ;;
               bindings/doc/*) docs=true ;;
               # A change to this workflow runs every check, enabled or in trial.
