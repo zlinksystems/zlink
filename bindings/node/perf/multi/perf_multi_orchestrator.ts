@@ -15,7 +15,7 @@ const {
 } = require('./perf_multi_common');
 const { monotonicMs } = require('../common/perf_metrics');
 const {
-  MULTI_DRAIN_LIMIT_NS, PHASE_ACTIVE, PHASE_LATENCY, SETTLE_NS, pacedLatencySeconds
+  PHASE_DRAIN_LIMIT_NS, PHASE_ACTIVE, PHASE_LATENCY, SETTLE_NS, pacedLatencySeconds
 } = require('./perf_multi_measurement');
 const { resolveMultiConnectReadyTimeoutMs } = require('../common/perf_args');
 
@@ -637,11 +637,11 @@ function resolveMultiTimeoutSeconds(args) {
   const msgSize = Math.max(Number(args.msgSize) || 0, 64);
   if (args.pattern === 'STREAM' || args.pattern === 'PUBSUB') {
     const latencyDuration = Number(args.latencyDuration ?? duration);
-    const drainBudget = args.pattern === 'PUBSUB' ? 2 * Number(MULTI_DRAIN_LIMIT_NS) / 1e9 : 0;
+    const drainBudget = args.pattern === 'PUBSUB' ? 2 * Number(PHASE_DRAIN_LIMIT_NS) / 1e9 : 0;
     return Math.max(45, Math.floor(duration * 3) + 2 * latencyDuration + 20) + drainBudget;
   }
   const pacedBudget = Number(SETTLE_NS) / 1e9
-    + pacedLatencySeconds(duration, args.latencyDuration) + Number(MULTI_DRAIN_LIMIT_NS) / 1e9;
+    + pacedLatencySeconds(duration, args.latencyDuration) + Number(PHASE_DRAIN_LIMIT_NS) / 1e9;
   if ((args.transport === 'tls' || args.transport === 'wss') && msgSize >= 131072) {
     return Math.max(90, Math.floor(duration * 6) + 30) + pacedBudget;
   }
