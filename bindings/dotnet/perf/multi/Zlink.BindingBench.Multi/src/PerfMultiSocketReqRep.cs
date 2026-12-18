@@ -288,12 +288,12 @@ internal static class PerfMultiSocketReqRep
         }
         bool HasCompletionError() => Volatile.Read(ref hasCompletionError) != 0;
 
-        void RecordAdmission(ClientSlot slot, PerfPhase requestPhase)
+        void RecordAdmission(ClientSlot slot)
         {
             slot.NextSeq++;
-            if (requestPhase == PerfPhase.DrainFence)
+            if (phase == PerfPhase.DrainFence)
                 return;
-            onAdmission?.Invoke(requestPhase);
+            onAdmission?.Invoke(phase);
             long nowTicks = Stopwatch.GetTimestamp();
             schedule?.Accepted(EpochNsFromTimestamp(nowTicks));
             if (nowTicks < metricDeadline)
@@ -309,12 +309,11 @@ internal static class PerfMultiSocketReqRep
             }
         }
 
-        RequestSubmission Submit(ClientSlot slot, PerfPhase requestPhase,
-            TimeSpan timeout)
+        RequestSubmission Submit(ClientSlot slot)
         {
             long sentTicks = Stopwatch.GetTimestamp();
             ulong seq = slot.NextSeq;
-            StampMetricHeader(slot.Payload, RunId, requestPhase,
+            StampMetricHeader(slot.Payload, RunId, phase,
                 msgSize, seq, EpochNsFromTimestamp(sentTicks));
             using Message message = Message.From(slot.Payload);
             using Message? tail = PerfSocketIo.MeasurementPartCount == 2
@@ -326,7 +325,7 @@ internal static class PerfMultiSocketReqRep
                     .Request(ServerRoutingId).Message(message);
                 if (tail != null)
                     request = request.Message(tail);
-                submission = request.Timeout(timeout).Async();
+                submission = request.Timeout(requestTimeout).Async();
             }
             else
             {
@@ -334,7 +333,7 @@ internal static class PerfMultiSocketReqRep
                     .Message(message);
                 if (tail != null)
                     request = request.Message(tail);
-                submission = request.Timeout(timeout).Async();
+                submission = request.Timeout(requestTimeout).Async();
             }
             if (s_debugEnabled)
                 DebugLogLimited(ref s_debugClientSubmitLogs,
@@ -343,7 +342,7 @@ internal static class PerfMultiSocketReqRep
         }
 
         async Task ObserveRequestAsync(ClientSlot slot,
-            RequestSubmission submission, PerfPhase requestPhase)
+            RequestSubmission submission)
         {
             // Retire the request after both stages have been observed.
             if (submission.Result == SubmitResult.Backpressured)
@@ -351,7 +350,7 @@ internal static class PerfMultiSocketReqRep
                 try
                 {
                     await submission.Admitted.ConfigureAwait(false);
-                    RecordAdmission(slot, requestPhase);
+                    RecordAdmission(slot);
                 }
                 catch (Exception ex)
                 {
@@ -380,8 +379,8 @@ internal static class PerfMultiSocketReqRep
                         out header)
                     && header.RunId == RunId
                     && header.MsgSize == (uint)msgSize
-                    && header.Phase == (uint)requestPhase;
-                if (requestPhase == PerfPhase.DrainFence)
+                    && header.Phase == (uint)phase;
+                if (phase == PerfPhase.DrainFence)
                 {
                     if (!matches || replyPayload.AsReadOnlySpan().Length != slot.Payload.Length)
                         throw new InvalidOperationException("Invalid request/reply drain fence response.");
@@ -416,7 +415,7 @@ internal static class PerfMultiSocketReqRep
                 }
             }
             catch (ZlinkRequestException ex)
-                when (requestPhase != PerfPhase.DrainFence
+                when (phase != PerfPhase.DrainFence
                     && (ex.Result == ZlinkRequestException.ErrorCode.TimedOut
                     || (ex.Result == ZlinkRequestException.ErrorCode.Terminated
                         && Stopwatch.GetTimestamp() >= metricDeadline)))
@@ -437,15 +436,15 @@ internal static class PerfMultiSocketReqRep
             }
         }
 
-        bool SubmitAndObserve(ClientSlot slot, PerfPhase requestPhase, TimeSpan timeout)
+        bool SubmitAndObserve(ClientSlot slot)
         {
-            RequestSubmission submission = Submit(slot, requestPhase, timeout);
+            RequestSubmission submission = Submit(slot);
             if (submission.Result == SubmitResult.Ok)
-                RecordAdmission(slot, requestPhase);
+                RecordAdmission(slot);
             else if (submission.Result == SubmitResult.Backpressured)
                 slot.BeginAdmission();
             Interlocked.Increment(ref pendingRequests);
-            _ = ObserveRequestAsync(slot, submission, requestPhase);
+            _ = ObserveRequestAsync(slot, submission);
             return submission.Result == SubmitResult.Ok;
         }
 
@@ -473,7 +472,7 @@ internal static class PerfMultiSocketReqRep
                     continue;
                 try
                 {
-                    submittedAny |= SubmitAndObserve(slot, phase, requestTimeout);
+                    submittedAny |= SubmitAndObserve(slot);
                 }
                 catch (Exception ex)
                 {
@@ -519,12 +518,16 @@ internal static class PerfMultiSocketReqRep
         DrainRequests();
         if (active)
         {
+            // The active observers have retired before switching the shared
+            // submission and completion path to the fence phase.
+            phase = PerfPhase.DrainFence;
             foreach (ClientSlot slot in slots)
             {
                 int remainingMs = PerfMultiAdmissionSignal.RemainingTimeoutMilliseconds(drainDeadline);
                 if (remainingMs == 0)
                     throw new TimeoutException("Multi request/reply drain fence timed out.");
-                _ = SubmitAndObserve(slot, PerfPhase.DrainFence, TimeSpan.FromMilliseconds(remainingMs));
+                requestTimeout = TimeSpan.FromMilliseconds(remainingMs);
+                _ = SubmitAndObserve(slot);
             }
             DrainRequests();
             if (Stopwatch.GetTimestamp() >= drainDeadline)
