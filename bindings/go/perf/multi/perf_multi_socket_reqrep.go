@@ -228,6 +228,7 @@ func runMultiReqRepClients(cfg multiConfig, clientCtx *zlink.Context, clients []
 		perfcommon.Must(fmt.Errorf("multi reqrep client auto-HWM recalc: %w", err))
 	}
 	timeout := 200 * time.Millisecond
+	// PERF_MULTI_REQREP_TIMEOUT_MS configures paced requests only.
 	if value, err := strconv.Atoi(os.Getenv("PERF_MULTI_REQREP_TIMEOUT_MS")); err == nil && value > 0 {
 		timeout = time.Duration(value) * time.Millisecond
 	}
@@ -276,7 +277,11 @@ type requestPoller interface {
 	Wait([]zlink.PollEvent, time.Duration) (int, error)
 }
 
-func runMultiReqRepWindow(cfg multiConfig, slots []requestSlot, poller requestPoller, timeout time.Duration, schedule *multiSchedule) (uint64, uint64, perfcommon.Result) {
+func runMultiReqRepWindow(cfg multiConfig, slots []requestSlot, poller requestPoller, pacedTimeout time.Duration, schedule *multiSchedule) (uint64, uint64, perfcommon.Result) {
+	timeout := phaseDrainLimit
+	if schedule != nil {
+		timeout = pacedTimeout
+	}
 	events := make([]zlink.PollEvent, len(slots))
 	ready, cancel := context.WithCancel(context.Background())
 	cancel()
