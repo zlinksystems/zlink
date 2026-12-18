@@ -110,7 +110,7 @@ def main(argv=None):
                                     if received_has_stop_token(recv_storage):
                                         remaining -= 1
                                         continue
-                                    data = received_metric_payload(recv_storage, expected_size=args.msg_size)
+                                    data = received_metric_payload(recv_storage)
                                     if data:
                                         count += record_receive(
                                             data, args.msg_size, run_id, observed, deadline,

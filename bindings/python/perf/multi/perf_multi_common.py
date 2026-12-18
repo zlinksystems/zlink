@@ -23,14 +23,12 @@ from perf_stop_token import (
 
 from perf_metrics import (
     active_message_latency_ns,
-    HEADER_MAGIC,
     HEADER_SIZE,
     LatencySampler,
     benchmark_run_id,
     build_report_path,
     configure_tls_client,
     configure_tls_server,
-    decode_header,
     extract_metric_payload,
     latency_ns_from_message,
     new_payload,
@@ -226,23 +224,14 @@ def received_has_stop_token(received):
     return len(data) == len(STOP_TOKEN) and data == STOP_TOKEN
 
 
-def received_metric_payload(received, *, expected_size=None):
+def received_metric_payload(received):
     if not received:
         return memoryview(b"")
     parts = received.parts
     expected_count = measurement_part_count()
     if len(parts) != expected_count or (expected_count == 2 and len(parts[1].data) != 0):
         return memoryview(b"")
-    return metric_payload_data(parts[0].data, expected_size=expected_size)
-
-
-def metric_payload_data(data, *, expected_size=None):
-    if expected_size is not None and len(data) != expected_size:
-        return memoryview(b"")
-    header = decode_header(data)
-    if header is not None and header["magic"] == HEADER_MAGIC:
-        return data
-    return memoryview(b"")
+    return parts[0].data
 
 
 def parse_client_args(argv, *, pattern):

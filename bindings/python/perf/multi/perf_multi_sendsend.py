@@ -72,7 +72,7 @@ async def run_echo(args, pattern, sockets, run_id, *, routing_id=None):
                             break
                         observed = time.monotonic_ns()
                         with msg:
-                            data = received_metric_payload(msg, expected_size=args.msg_size)
+                            data = received_metric_payload(msg)
                             header = metric_header(data, args.msg_size, run_id)
                             if header is None or header[0] != phase:
                                 continue
