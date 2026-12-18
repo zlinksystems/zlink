@@ -8,7 +8,6 @@
 #include <zlink/framework/contracts/channels/detail/fanout_topic.hpp>
 #include <zlink/framework/contracts/channels/call.hpp>
 #include <zlink/framework/contracts/codecs/serializer.hpp>
-#include <zlink/framework/contracts/codecs/wire_body.hpp>
 #include <zlink/framework/contracts/configuration/app.hpp>
 #include <zlink/framework/contracts/configuration/configuration.hpp>
 #include <zlink/framework/contracts/configuration/endpoint_connections.hpp>

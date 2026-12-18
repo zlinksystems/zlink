@@ -5,6 +5,7 @@
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/protocol/record_envelope.hpp"
 
 #include <channel-header-v1.pb.h>
 #include <google/protobuf/wire_format_lite.h>
@@ -1058,6 +1059,13 @@ bool envelope_header_t::can_correlate_reply () const noexcept
     return valid_correlation_id (correlation_id);
 }
 
+zlink::message_t envelope_codec_t::encode_channel_record (const envelope_header_t &header,
+                                                          std::span<const std::byte> payload) const
+{
+    const auto head = encode_header (header);
+    return protocol::encode_record (protocol::record_kind_t::channel, head.bytes (), payload);
+}
+
 zlink::message_t envelope_codec_t::encode_header (const envelope_header_t &header) const
 {
     return encode_header (header, header.content_type);
@@ -1189,7 +1197,8 @@ result_t<zlink::message_t> envelope_codec_t::take_body (message_parts_t &parts) 
 namespace zlink::framework::runtime::protocol
 {
 
-zlink::message_t application_envelope_encoder_t::encode_service_payload () const
+zlink::message_t application_envelope_encoder_t::encode_service_payload (
+  const service_head_writer_t &write_head) const
 {
     using namespace messaging;
     return encode_application_envelope_message (
@@ -1197,7 +1206,7 @@ zlink::message_t application_envelope_encoder_t::encode_service_payload () const
       [plan = _state.get ()] (std::span<std::byte> destination) {
           serialize_header_into (plan->header, destination, plan->fixed_fields);
       },
-      _state->body.bytes ());
+      _state->body.bytes (), write_head);
 }
 
 } // namespace zlink::framework::runtime::protocol

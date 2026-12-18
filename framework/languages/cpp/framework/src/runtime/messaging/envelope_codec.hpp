@@ -292,6 +292,9 @@ class envelope_codec_t
                                 std::move (encoded));
     }
 
+    zlink::message_t encode_channel_record (const envelope_header_t &header,
+                                            std::span<const std::byte> payload) const;
+
     zlink::message_t encode_header (const envelope_header_t &header) const;
     /* capture_flow gates the observation-only flow pair (flow-correlation §4):
      * at Off the decoder neither validates nor retains flowId/flowOrigin, so

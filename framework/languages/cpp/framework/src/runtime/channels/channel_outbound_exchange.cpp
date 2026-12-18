@@ -15,6 +15,7 @@
 #include "runtime/transport/listener_identity.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/protocol/record_envelope.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 
@@ -78,20 +79,11 @@ bool has_connection (const channel_capability_snapshot_t *capability)
                || !capability->connect_endpoints.empty ());
 }
 
-bool exceeds_configured_max_message_size (const runtime::messaging::message_parts_t &parts,
+bool exceeds_configured_max_message_size (std::size_t size,
                                           const channel_capability_snapshot_t &capability) noexcept
 {
-    if (!capability.max_message_size) {
-        return false;
-    }
-    const auto limit = capability.max_message_size->bytes ();
-    if (limit <= 0) {
-        return false;
-    }
-    const auto &items = parts.items ();
-    return std::any_of (items.begin (), items.end (), [limit] (const zlink::message_t &part) {
-        return static_cast<std::int64_t> (part.size ()) > limit;
-    });
+    return capability.max_message_size && capability.max_message_size->bytes () > 0
+           && size > static_cast<std::size_t> (capability.max_message_size->bytes ());
 }
 
 bool can_wait_for_client_endpoint (const channel_runtime_state_t::channel_transport_index_t &index,
@@ -240,8 +232,8 @@ class channel_native_client_t
 
     ~channel_native_client_t () { close (); }
 
-    request_task_t<runtime::messaging::message_parts_t>
-    request (const runtime::messaging::message_parts_t &parts, std::chrono::milliseconds timeout)
+    request_task_t<runtime::messaging::message_parts_t> request (zlink::message_t wire,
+                                                                 std::chrono::milliseconds timeout)
     {
         const auto deadline = std::chrono::steady_clock::now () + timeout;
         if (_closed.load (std::memory_order_acquire)) {
@@ -268,12 +260,16 @@ class channel_native_client_t
                 transport = _transport;
             }
             auto admitted = co_await detail::request_admission_source_t{};
-            std::vector<zlink::message_t> messages{parts[0], parts[1]};
+            std::vector<zlink::message_t> messages;
+            messages.push_back (std::move (wire));
             auto reply = co_await transport->port->request (std::move (messages), timeout, {},
                                                             admitted, deadline);
             if (reply.terminal != zlink::request_result_t::ok)
                 throw runtime::messaging::map_request_result_exception (reply.terminal,
                                                                         "channel request");
+            const auto record = runtime::protocol::decode_record (
+              reply.parts, runtime::protocol::record_kind_t::channel);
+            runtime::protocol::retain_record_fields (reply.parts, record, true);
             co_return runtime::messaging::message_parts_t (std::move (reply.parts));
         }
         catch (const std::exception &) {
@@ -283,7 +279,7 @@ class channel_native_client_t
         }
     }
 
-    task_t<void> send (const runtime::messaging::message_parts_t &parts,
+    task_t<void> send (zlink::message_t wire,
                        const std::string &packet_name,
                        std::optional<std::string> correlation_id)
     {
@@ -300,8 +296,6 @@ class channel_native_client_t
          * copy the frames (and the trace identifiers used by the catch
          * blocks) into the coroutine frame before the first co_await
          * (session-reconnect-and-coroutine-lifetime doc). */
-        zlink::message_t send_header = parts[0];
-        zlink::message_t send_body = parts[1];
         const std::string trace_packet_name = packet_name;
         try {
             std::shared_ptr<transport_t> transport;
@@ -323,11 +317,7 @@ class channel_native_client_t
                     throw detail::make_boundary_exception (detail::boundary_error_t::shutdown,
                                                            "channel native client is closed");
                 }
-                pending.emplace (transport->socket->send ()
-                                   .message (send_header)
-                                   .message (send_body)
-                                   .async ()
-                                   .admitted);
+                pending.emplace (transport->socket->send ().message (wire).async ().admitted);
             }
             co_await std::move (*pending);
             co_return;
@@ -909,7 +899,9 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
             runtime::messaging::envelope_codec_t envelope;
             auto parts = encode_channel_payload_parts (header, request_type, encode_payload,
                                                        *state->serializers);
-            if (exceeds_configured_max_message_size (parts, *client)) {
+            auto wire = runtime::protocol::encode_record_parts (
+              runtime::protocol::record_kind_t::channel, parts.items ());
+            if (exceeds_configured_max_message_size (wire.size (), *client)) {
                 co_return result_t<zlink::message_t>::failure (
                   framework_error_kind_t::internal_failure,
                   "channel message exceeds configured max message size");
@@ -932,9 +924,9 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
                                                          "channel native client selection failed");
             }
             auto native_client = native_selection.value ();
-            auto native_reply = co_await detail::request_submission (
-              native_client->request (parts, std::chrono::ceil<std::chrono::milliseconds> (
-                                               deadline - std::chrono::steady_clock::now ())));
+            auto native_reply = co_await detail::request_submission (native_client->request (
+              std::move (wire), std::chrono::ceil<std::chrono::milliseconds> (
+                                  deadline - std::chrono::steady_clock::now ())));
             auto validation = validate_channel_native_reply (native_reply);
             if (!validation) {
                 co_return validation.error () != nullptr
@@ -1061,7 +1053,9 @@ channel_outbound_exchange_t::submit_send (std::string channel_name,
             header.metadata = metadata;
             auto parts = encode_channel_payload_parts (header, message_type, encode_payload,
                                                        *state->serializers);
-            if (exceeds_configured_max_message_size (parts, *client)) {
+            auto wire = runtime::protocol::encode_record_parts (
+              runtime::protocol::record_kind_t::channel, parts.items ());
+            if (exceeds_configured_max_message_size (wire.size (), *client)) {
                 throw framework_exception_t (framework_error_kind_t::internal_failure,
                                              "channel message exceeds configured max message size");
             }
@@ -1076,7 +1070,7 @@ channel_outbound_exchange_t::submit_send (std::string channel_name,
                 }
                 return slot;
             });
-            co_await native_client->send (parts, call_packet_name,
+            co_await native_client->send (std::move (wire), call_packet_name,
                                           header.correlation_id.empty ()
                                             ? std::nullopt
                                             : std::make_optional (header.correlation_id));
@@ -1159,7 +1153,9 @@ channel_outbound_exchange_t::submit_publish (std::string channel_name,
             header.metadata = metadata;
             auto parts = encode_channel_payload_parts (header, event_type, encode_payload,
                                                        *state->serializers);
-            if (exceeds_configured_max_message_size (parts, *publisher)) {
+            if (std::ranges::any_of (parts.items (), [&] (const auto &part) {
+                    return exceeds_configured_max_message_size (part.size (), *publisher);
+                })) {
                 throw framework_exception_t (framework_error_kind_t::internal_failure,
                                              "channel message exceeds configured max message size");
             }

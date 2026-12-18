@@ -63,6 +63,16 @@ result_t<runtime::messaging::message_parts_t> channel_packet_dispatcher_t::dispa
 
 namespace
 {
+runtime::messaging::message_parts_t
+encode_reply_record (const runtime::messaging::envelope_header_t &header,
+                     const zlink::message_t &body)
+{
+    std::vector<zlink::message_t> parts;
+    parts.push_back (
+      runtime::messaging::envelope_codec_t{}.encode_channel_record (header, body.bytes ()));
+    return runtime::messaging::message_parts_t (std::move (parts));
+}
+
 result_t<runtime::messaging::message_parts_t>
 complete_channel_request (const channel_runtime_t &runtime,
                           std::string channel_name,
@@ -89,9 +99,9 @@ complete_channel_request (const channel_runtime_t &runtime,
               header.correlation_id,
               reply.error () ? std::make_exception_ptr (*reply.error ()) : std::exception_ptr{}};
         });
-        return result_t<runtime::messaging::message_parts_t>::success (writer.reply_raw_envelope (
-          writer.create_error_header (std::move (channel_name), header, error),
-          zlink::message_t::from ("")));
+        return result_t<runtime::messaging::message_parts_t>::success (
+          encode_reply_record (writer.create_error_header (std::move (channel_name), header, error),
+                               zlink::message_t::from ("")));
     }
     if (flow.enabled_for (message_flow_outcome_t::replied)) {
         flow.trace (message_flow_outcome_t::replied,
@@ -112,10 +122,10 @@ complete_channel_request (const channel_runtime_t &runtime,
                         return event;
                     });
     }
-    return result_t<runtime::messaging::message_parts_t>::success (writer.reply_raw_envelope (
-      writer.create_reply_header (runtime::messaging::message_kind_t::response,
-                                  std::move (channel_name), header),
-      reply.value ()));
+    return result_t<runtime::messaging::message_parts_t>::success (
+      encode_reply_record (writer.create_reply_header (runtime::messaging::message_kind_t::response,
+                                                       std::move (channel_name), header),
+                           reply.value ()));
 }
 
 result_t<runtime::messaging::message_parts_t>
@@ -353,8 +363,8 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
                 framework_exception_t error (body.error_kind (), body.error ()
                                                                    ? body.error ()->what ()
                                                                    : "channel body decode failed");
-                return finish_result (result_t<runtime::messaging::message_parts_t>::success (
-                  writer.reply_raw_envelope (
+                return finish_result (
+                  result_t<runtime::messaging::message_parts_t>::success (encode_reply_record (
                     writer.create_error_header (std::move (channel_name), header.value (), error),
                     zlink::message_t::from (""))));
             }

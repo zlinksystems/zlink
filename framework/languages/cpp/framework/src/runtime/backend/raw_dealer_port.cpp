@@ -2,7 +2,6 @@
 
 #include "runtime/backend/raw_dealer_port.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
-#include "runtime/messaging/single_part_wire.hpp"
 
 #include <zlink/Contracts/Eventing/poll_event.hpp>
 #include <zlink/Contracts/Eventing/poller.hpp>
@@ -118,7 +117,6 @@ raw_dealer_port_t::send_result (std::vector<zlink::message_t> messages)
     if (messages.empty ())
         throw std::invalid_argument ("raw dealer send requires message parts");
     try {
-        messages = runtime::messaging::join_single_part (std::move (messages));
         auto *socket = _socket.load (std::memory_order_acquire);
         if (!socket)
             return task_t<zlink::submit_result_t> (
@@ -136,26 +134,6 @@ raw_dealer_port_t::send_result (std::vector<zlink::message_t> messages)
     catch (const zlink::submit_error_t &error) {
         return task_t<zlink::submit_result_t> (
           result_t<zlink::submit_result_t>::success (error.result ()));
-    }
-}
-
-task_t<void> raw_dealer_port_t::send_parts_mapped (std::vector<zlink::message_t> parts,
-                                                   const char *failure_context)
-{
-    if (parts.size () == 1)
-        return send_message_mapped (std::move (parts.front ()), failure_context);
-    try {
-        auto *socket = _socket.load (std::memory_order_acquire);
-        if (!socket)
-            return terminated_send_mapped (failure_context);
-        auto operation = std::move (socket->send ()).message (parts[0]);
-        for (std::size_t index = 1; index < parts.size (); ++index)
-            operation = std::move (operation).message (parts[index]);
-        return finish_send_mapped (std::move (operation), failure_context);
-    }
-    catch (const zlink::submit_error_t &error) {
-        return task_t<void> (detail::result_access_t::failure<void> (
-          runtime::messaging::map_submit_result_exception (error.result (), failure_context)));
     }
 }
 
@@ -194,7 +172,6 @@ raw_dealer_port_t::request (std::vector<zlink::message_t> messages,
 try {
     if (messages.empty () || timeout <= std::chrono::milliseconds::zero ())
         throw std::invalid_argument ("raw dealer request requires parts and timeout");
-    messages = runtime::messaging::join_single_part (std::move (messages));
     const auto wait_owner = detail::current_wait_owner ();
     const auto expires_at = deadline ? *deadline : std::chrono::steady_clock::now () + timeout;
     auto source = std::make_shared<task_completion_source_t<raw_request_completion_t>> ();
@@ -227,8 +204,6 @@ try {
         observe_request_completion (
           std::move (stages),
           [source] (result_t<raw_request_completion_t> completion) {
-              if (completion)
-                  runtime::messaging::normalize_single_part (completion.value ().parts);
               source->complete (std::move (completion));
           },
           std::move (admission), admitted);
@@ -247,8 +222,8 @@ catch (...) {
       detail::current_exception_result<raw_request_completion_t> ());
 }
 
-void raw_dealer_port_t::request_parts (
-  std::vector<zlink::message_t> parts,
+void raw_dealer_port_t::request_message (
+  zlink::message_t message,
   std::chrono::milliseconds timeout,
   runtime::mesh::service_liveness_registry_t::connection_t admission,
   std::shared_ptr<task_completion_source_t<void>> admitted,
@@ -285,9 +260,7 @@ void raw_dealer_port_t::request_parts (
             return;
         }
         auto stages = submit_request_once ([&] {
-            auto operation = std::move (socket->request ()).message (parts[0]);
-            for (std::size_t index = 1; index < parts.size (); ++index)
-                operation = std::move (operation).message (parts[index]);
+            auto operation = std::move (socket->request ()).message (message);
             return std::move (operation).timeout (remaining).async ();
         });
         observe_request_completion (

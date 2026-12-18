@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "runtime/messaging/single_part_wire.hpp"
+#include "runtime/protocol/record_envelope.hpp"
 #include "../utils/available_processor_count.hpp"
 
 #include "runtime/channels/channel_host_service.hpp"
@@ -337,7 +337,9 @@ class channel_host_service_t::server_loop_t
         detail::message_flow_tracer_t flow (_runtime.dispatch_options_ref ());
         if (flow.enabled_for (message_flow_outcome_t::received)) {
             auto parts_items = record.take_parts ();
-            messaging::normalize_single_part (parts_items);
+            const auto wire =
+              protocol::decode_record (parts_items, protocol::record_kind_t::channel);
+            protocol::retain_record_fields (parts_items, wire, true);
             auto parts = messaging::message_parts_t (std::move (parts_items));
             auto header = messaging::envelope_codec_t{}.decode_header_view (parts, true);
             if (header && header.value ().kind != messaging::message_kind_t::publish) {
@@ -407,7 +409,10 @@ class channel_host_service_t::server_loop_t
                                 });
                 }
             }
-            record.replace_parts (std::move (parts).take_items ());
+            std::vector<zlink::message_t> traced_record;
+            traced_record.push_back (
+              protocol::encode_record_parts (protocol::record_kind_t::channel, parts.items ()));
+            record.replace_parts (std::move (traced_record));
         }
         if (!_source->mailbox ().try_enqueue_for_owner (
               _channel_name, std::move (record),
@@ -460,7 +465,8 @@ class channel_host_service_t::server_loop_t
                             : std::optional<zlink::routing_id_t>{};
         auto reply_token = record.reply_token ();
         auto parts_items = record.take_parts ();
-        messaging::normalize_single_part (parts_items);
+        const auto wire = protocol::decode_record (parts_items, protocol::record_kind_t::channel);
+        protocol::retain_record_fields (parts_items, wire, true);
         auto parts = messaging::message_parts_t (std::move (parts_items));
         std::function<void ()> before_handler = std::move (record.before_application_handler);
         if (record.application_permit) {
@@ -504,7 +510,8 @@ class channel_host_service_t::server_loop_t
                                     bool reply_to_rejected_request = false)
     {
         auto parts_items = record.take_parts ();
-        messaging::normalize_single_part (parts_items);
+        const auto wire = protocol::decode_record (parts_items, protocol::record_kind_t::channel);
+        protocol::retain_record_fields (parts_items, wire, true);
         auto parts = messaging::message_parts_t (std::move (parts_items));
         auto decoded = messaging::envelope_codec_t{}.decode_header (
           parts, detail::message_flow_tracer_t (_runtime.dispatch_options_ref ()).flow_tracing ());
@@ -516,10 +523,12 @@ class channel_host_service_t::server_loop_t
             framework_exception_t error (
               framework_error_kind_t::shutting_down,
               "ClientServer is shutting down and rejects application work");
+            std::vector<zlink::message_t> reply_parts;
+            reply_parts.push_back (messaging::envelope_codec_t{}.encode_channel_record (
+              writer.create_error_header (_channel_name, decoded.value (), error),
+              std::as_bytes (std::span (std::string_view ("null")))));
             reply (record.source_rid (), *token,
-                   writer.reply_raw_envelope (
-                     writer.create_error_header (_channel_name, decoded.value (), error),
-                     zlink::message_t::from ("")));
+                   messaging::message_parts_t (std::move (reply_parts)));
         }
         detail::dispatch_error_reporter_t (_runtime.dispatch_options_ref ()).report_lazy ([&] {
             message_dispatch_error_event_t event{
@@ -547,15 +556,11 @@ class channel_host_service_t::server_loop_t
 
     void reply (const zlink::routing_id_t &routing_id,
                 const zlink::reply_token_t &reply_token,
-                messaging::message_parts_t parts)
+                const messaging::message_parts_t &parts)
     {
         try {
-            auto messages = messaging::join_single_part (std::move (parts).take_items ());
-            auto operation =
-              _source->router ().reply (routing_id, reply_token).message (messages[0]);
-            for (std::size_t index = 1; index < messages.size (); ++index)
-                operation = std::move (operation).message (messages[index]);
-            std::move (operation).submit ();
+            auto wire = parts[0];
+            _source->router ().reply (routing_id, reply_token).message (wire).submit ();
         }
         catch (...) {
             const auto error = std::current_exception ();

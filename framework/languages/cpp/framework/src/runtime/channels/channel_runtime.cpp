@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "runtime/messaging/single_part_wire.hpp"
 #include "channel_runtime.hpp"
 
 #include <zlink/framework/contracts/configuration/framework_options.hpp>
@@ -1170,7 +1169,7 @@ task_t<void> route_client_t::submit_channel_send_erased (
         if (const auto client_server = index.client_server_senders.find (channel_name);
             client_server != index.client_server_senders.end ()) {
             auto serialized = [&] {
-                detail::borrow_payload_scope_t borrow (runtime::messaging::wire_mode () == 2);
+                detail::borrow_payload_scope_t borrow;
                 return encode_payload (*state->serializers);
             }();
             auto pending = client_server->second (
@@ -1594,7 +1593,7 @@ void route_client_t::submit_channel_request_reply_message_erased (
     if (const auto client_server = index.client_server_requesters.find (channel_name);
         client_server != index.client_server_requesters.end ()) {
         auto serialized = [&] {
-            detail::borrow_payload_scope_t borrow (runtime::messaging::wire_mode () == 2);
+            detail::borrow_payload_scope_t borrow;
             return encode_payload (*state->serializers);
         }();
         const auto ambient_guard = detail::enter_ambient_context (ambient_context);

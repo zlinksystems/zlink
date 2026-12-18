@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
+
+#include "runtime/messaging/wire_body.hpp"
 #include <atomic>
 #include <variant>
 

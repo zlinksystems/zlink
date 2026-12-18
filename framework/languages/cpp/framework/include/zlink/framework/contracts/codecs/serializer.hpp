@@ -10,7 +10,6 @@
 
 #include <zlink/Contracts/Messaging/message.hpp>
 #include <zlink/framework/contracts/detail/message_name.hpp>
-#include <zlink/framework/contracts/codecs/wire_body.hpp>
 #include <zlink/framework/contracts/errors/error.hpp>
 #include <zlink/framework/codecs/json.hpp>
 
@@ -60,6 +59,14 @@ encoded_payload_t encoded_payload_from_raw (std::span<const std::byte> bytes);
 encoded_payload_t encoded_payload_from_raw (zlink::message_t &&message);
 zlink::message_t encoded_payload_to_raw (const encoded_payload_t &payload);
 zlink::message_t encoded_payload_to_raw (encoded_payload_t &&payload);
+struct wire_body_t;
+
+inline bool &borrow_payload_active () noexcept
+{
+    static thread_local bool value = false;
+    return value;
+}
+
 wire_body_t encoded_payload_to_wire_body (encoded_payload_t &&payload);
 
 template <typename T> struct service_packet_codec_t;
@@ -215,18 +222,6 @@ inline encoded_payload_t encoded_payload_from_raw (zlink::message_t &&message)
 inline zlink::message_t encoded_payload_to_raw (const encoded_payload_t &payload)
 {
     return payload.to_raw ();
-}
-
-inline wire_body_t encoded_payload_to_wire_body (encoded_payload_t &&payload)
-{
-    wire_body_t body;
-    if (const auto *view = std::get_if<std::span<const std::byte>> (&payload._storage)) {
-        body.borrowed = *view;
-        body.is_borrowed = true;
-        return body;
-    }
-    body.message = encoded_payload_to_raw (std::move (payload));
-    return body;
 }
 
 inline zlink::message_t encoded_payload_to_raw (encoded_payload_t &&payload)
@@ -395,7 +390,7 @@ class serializer_registry_t
                 std::string{}.swap (scratch);
             throw_json_failure<T> (detail::failure_origin_t::payload_encode, error);
         }
-        if (detail::borrow_payload_scope_t::active () && scratch.capacity () <= 65536)
+        if (detail::borrow_payload_active () && scratch.capacity () <= 65536)
             return detail::encoded_payload_from_raw (
               std::as_bytes (std::span<const char> (scratch.data (), scratch.size ())));
         auto payload = encoded_payload_t::from_text (scratch);

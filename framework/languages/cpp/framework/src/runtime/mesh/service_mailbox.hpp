@@ -300,6 +300,7 @@ struct service_mailbox_record_t
             record.source_routing_id = record._received.routing_id ()->to_bytes ();
         return record;
     }
+    zlink::received_t &receive_target () noexcept { return _received; }
     const std::vector<zlink::message_t> &parts () const { return _received.parts (); }
     // True when a retained wire frame exists, without materializing the parts vector. A record
     // whose lazy single frame was moved out keeps the optional engaged but its message invalid.

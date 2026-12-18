@@ -569,7 +569,8 @@ TEST (CppFrameworkRouteClientChannelRouting, ResolvesRouteMeshAndClientServerCha
           return zlink::framework::task_t<void> (zlink::framework::result_t<void>::success ());
       },
       [&] (std::string packet_name, std::string content_type, zlink::message_t payload,
-           std::chrono::steady_clock::time_point deadline, std::map<std::string, std::string> metadata) {
+           std::chrono::steady_clock::time_point deadline,
+           std::map<std::string, std::string> metadata) {
           const auto decoded = serializers.get<route_request_t> ().deserialize (
             zlink::framework::detail::encoded_payload_from_raw (payload));
           if (packet_name != route_request_t::packet_name
@@ -873,9 +874,9 @@ TEST (CppFrameworkRouteClientChannelRouting, ChannelTransportLookupDoesNotEnterS
           ++sends;
           co_return;
       },
-      [observer = spot_lookup_copy_observer_t (request_lane_copies),
-       &requests] (std::string, std::string, zlink::message_t, std::chrono::steady_clock::time_point,
-                   std::map<std::string, std::string>) -> request_task_t<zlink::message_t> {
+      [observer = spot_lookup_copy_observer_t (request_lane_copies), &requests] (
+        std::string, std::string, zlink::message_t, std::chrono::steady_clock::time_point,
+        std::map<std::string, std::string>) -> request_task_t<zlink::message_t> {
           ++requests;
           co_await detail::request_admitted_t{};
           co_return zlink::message_t::from (std::string ("2"));

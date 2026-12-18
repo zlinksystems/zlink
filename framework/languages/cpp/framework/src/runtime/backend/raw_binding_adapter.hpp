@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
-#include "runtime/messaging/single_part_wire.hpp"
 #include "runtime/backend/raw_route_port.hpp"
 #include "runtime/backend/received_activity.hpp"
 #include "runtime/foundation/operation_registry.hpp"

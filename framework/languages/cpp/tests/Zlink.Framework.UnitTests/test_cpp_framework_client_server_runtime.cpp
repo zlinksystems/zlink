@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "runtime/protocol/record_envelope.hpp"
 #include "channel-header-v1.pb.h"
 #include "mailbox_claim_fixture.hpp"
 #include "same_owner_claim_controls.hpp"
@@ -80,6 +81,23 @@ struct client_server_location_runtime_test_access_t
 
 namespace client_server = zlink::framework::runtime::client_server;
 namespace protocol = zlink::framework::runtime::protocol;
+zlink::message_t channel_record (std::string_view head, const zlink::message_t &body)
+{
+    return protocol::encode_record (protocol::record_kind_t::channel,
+                                    std::as_bytes (std::span (head)), body.bytes ());
+}
+
+template <class Parts> protocol::record_view_t view_reply (const Parts &parts)
+{
+    return protocol::decode_record (parts, protocol::record_kind_t::channel);
+}
+
+std::string_view reply_body (const std::vector<zlink::message_t> &parts)
+{
+    const auto payload = view_reply (parts).payload;
+    return {reinterpret_cast<const char *> (payload.data ()), payload.size ()};
+}
+
 using namespace std::chrono_literals;
 
 using namespace zlink::framework::test;
@@ -802,8 +820,9 @@ struct overlap_batch_t
         source.connect (server->endpoint ());
         auto admission = await_overlap_wire_reply (
           source.request ()
-            .message (zlink::message_t::from (protocol::encode_client_server_client_admission (
-              protocol::service_command_t::kHello, {"overlap", "default", 16 * 1024 * 1024})))
+            .message (zlink::message_t::from (
+              protocol::encode_control_record (protocol::encode_client_server_client_admission (
+                protocol::service_command_t::kHello, {"overlap", "default", 16 * 1024 * 1024}))))
             .timeout (5s)
             .async ()
             .reply);
@@ -936,15 +955,13 @@ void verify_client_server_terminal_overlap_matrix (int selected = -1)
                             if (request)
                                 result.emplace (await_overlap_wire_reply (
                                   batch.source.request ()
-                                    .message (zlink::message_t::from (header))
-                                    .message (std::move (body))
+                                    .message (channel_record (header, std::move (body)))
                                     .timeout (5s)
                                     .async ()
                                     .reply));
                             else
                                 assert (batch.source.send ()
-                                          .message (zlink::message_t::from (header))
-                                          .message (std::move (body))
+                                          .message (channel_record (header, std::move (body)))
                                           .async ()
                                           .result
                                         == ZLINK_SUBMIT_OK);
@@ -988,8 +1005,8 @@ void verify_client_server_terminal_overlap_matrix (int selected = -1)
                             auto reply = second->result_for (5s);
                             assert (reply);
                             assert (*reply);
-                            assert (reply->value ().size () == 2);
-                            assert (nlohmann::json::parse (reply->value ()[1].to_string ())
+                            assert (reply->value ().size () == 1);
+                            assert (nlohmann::json::parse (reply_body (reply->value ()))
                                       .get<std::string> ()
                                     == std::string (4096, '2'));
                         }
@@ -1037,15 +1054,16 @@ void verify_client_server_terminal_overlap_matrix (int selected = -1)
                         }
                         if (first) {
                             auto reply = first->result_for (5s);
-                            assert (reply && *reply && reply->value ().size () == 2);
-                            auto header = zlink::framework::runtime::messaging::envelope_codec_t{}
-                                            .decode_header (reply->value ()[0]);
+                            assert (reply && *reply && reply->value ().size () == 1);
+                            auto header =
+                              zlink::framework::runtime::messaging::envelope_codec_t{}
+                                .decode_header (view_reply (reply->value ()).head, false);
                             assert (header);
                             assert ((header.value ().kind
                                      == zlink::framework::runtime::messaging::message_kind_t::error)
                                     == fail_first);
                             if (!fail_first)
-                                assert (nlohmann::json::parse (reply->value ()[1].to_string ())
+                                assert (nlohmann::json::parse (reply_body (reply->value ()))
                                           .get<std::string> ()
                                         == std::string (4096, '1'));
                         }
@@ -1380,11 +1398,17 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
       protocol::service_command_t::kHello, {"metadata", "default", 16 * 1024 * 1024});
     const auto admitted =
       await_metadata_wire_reply (
-        source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply)
+        source.request ()
+          .message (zlink::message_t::from (protocol::encode_control_record (hello)))
+          .timeout (5s)
+          .async ()
+          .reply)
         .result ();
     assert (admitted && admitted.value ().size () == 1);
     assert (protocol::decode_client_server_server_admission (
-              bytes (admitted.value ().front ().to_string ()), protocol::service_command_t::kAdmit)
+              protocol::record_octets (
+                protocol::decode_record (admitted.value (), protocol::record_kind_t::service).head),
+              protocol::service_command_t::kAdmit)
               .channel_name
             == "metadata");
     // Transport liveness §3: the admitted raw peer answers the initial probe.
@@ -1392,13 +1416,13 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
     zlink::received_t probe;
     assert (source.recv (probe) == 0);
     assert (probe.parts ().size () == 1);
-    const auto liveness =
-      protocol::service_liveness (zlink::framework::test::decode_service_control (
-        protocol::message_bytes (probe.parts ().front ())));
+    const auto liveness = protocol::service_liveness (
+      zlink::framework::test::decode_service_control (protocol::record_octets (
+        protocol::decode_record (probe.parts (), protocol::record_kind_t::service).head)));
     assert (liveness.kind == protocol::service_command_t::kLivenessProbe && liveness.probe_id != 0);
     (void) source.send ()
-      .message (zlink::message_t::from (
-        protocol::encode_liveness (protocol::service_command_t::kLivenessAck, liveness.probe_id)))
+      .message (zlink::message_t::from (protocol::encode_control_record (
+        protocol::encode_liveness (protocol::service_command_t::kLivenessAck, liveness.probe_id))))
       .async ();
     zlink::framework::runtime::messaging::envelope_header_t valid_envelope;
     valid_envelope.kind = zlink::framework::runtime::messaging::message_kind_t::command;
@@ -1412,12 +1436,10 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
     for (const auto &bad : invalid_metadata_headers ()) {
         const auto previous = metadata_send_handler_t::calls.load (std::memory_order_acquire);
         (void) source.send ()
-          .message (zlink::message_t::from (bad))
-          .message (zlink::message_t::from ("{}"))
+          .message (channel_record (bad, zlink::message_t::from ("{}")))
           .async ();
         (void) source.send ()
-          .message (zlink::message_t::from (valid))
-          .message (zlink::message_t::from ("{}"))
+          .message (channel_record (valid, zlink::message_t::from ("{}")))
           .async ();
         const auto deadline = std::chrono::steady_clock::now () + 5s;
         while (metadata_send_handler_t::calls.load (std::memory_order_acquire) == previous
@@ -1434,34 +1456,34 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
                                               .encode_header (valid_request_envelope)
                                               .to_string ());
     const auto response =
-      await_metadata_wire_reply (source.request ()
-                                   .message (zlink::message_t::from (valid_request))
-                                   .message (zlink::message_t::from ("{}"))
-                                   .timeout (5s)
-                                   .async ()
-                                   .reply)
+      await_metadata_wire_reply (
+        source.request ()
+          .message (channel_record (valid_request, zlink::message_t::from ("{}")))
+          .timeout (5s)
+          .async ()
+          .reply)
         .result ();
-    assert (response && response.value ().size () == 2);
+    assert (response && response.value ().size () == 1);
     const auto reply_header =
       zlink::framework::runtime::messaging::envelope_codec_t{}.decode_header (
-        response.value ().front (), false);
+        view_reply (response.value ()).head, false);
     assert (reply_header && reply_header.value ().metadata.empty ());
-    assert (nlohmann::json::parse (response.value ()[1].to_string ()) == "tenant-42");
+    assert (nlohmann::json::parse (reply_body (response.value ())) == "tenant-42");
     {
         for (const auto &bad_request : invalid_metadata_headers (true)) {
             const auto calls = metadata_request_handler_t::calls.load ();
             const auto rejected =
-              await_metadata_wire_reply (source.request ()
-                                           .message (zlink::message_t::from (bad_request))
-                                           .message (zlink::message_t::from ("{}"))
-                                           .timeout (5s)
-                                           .async ()
-                                           .reply)
+              await_metadata_wire_reply (
+                source.request ()
+                  .message (channel_record (bad_request, zlink::message_t::from ("{}")))
+                  .timeout (5s)
+                  .async ()
+                  .reply)
                 .result ();
-            assert (rejected && rejected.value ().size () == 2);
+            assert (rejected && rejected.value ().size () == 1);
             const auto error =
               zlink::framework::runtime::messaging::envelope_codec_t{}.decode_header (
-                rejected.value ().front (), false);
+                view_reply (rejected.value ()).head, false);
             assert (error
                     && error.value ().kind
                          == zlink::framework::runtime::messaging::message_kind_t::error);
@@ -1471,23 +1493,25 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
         }
     }
     const auto calls = metadata_request_handler_t::calls.load ();
-    const auto malformed = await_metadata_wire_reply (source.request ()
-                                                        .message (zlink::message_t::from ("{"))
-                                                        .message (zlink::message_t::from ("{}"))
-                                                        .timeout (5s)
-                                                        .async ()
-                                                        .reply)
-                             .result ();
-    assert (malformed && malformed.value ().size () == 2);
-    const auto fallback = zlink::framework::runtime::messaging::envelope_codec_t{}.decode_header (
-      malformed.value ().front (), false);
+    const auto malformed =
+      await_metadata_wire_reply (source.request ()
+                                   .message (channel_record ("{", zlink::message_t::from ("{}")))
+                                   .timeout (5s)
+                                   .async ()
+                                   .reply)
+        .result ();
+    assert (malformed && malformed.value ().size () == 1);
+    const auto envelope =
+      protocol::decode_record (malformed.value (), protocol::record_kind_t::channel);
+    const auto fallback =
+      zlink::framework::runtime::messaging::envelope_codec_t{}.decode_header (envelope.head, false);
     assert (fallback
             && fallback.value ().kind
                  == zlink::framework::runtime::messaging::message_kind_t::error);
     assert (fallback.value ().channel_name == "metadata");
     assert (fallback.value ().content_type
             == zlink::framework::runtime::messaging::envelope_codec_t::default_content_type);
-    assert (malformed.value ()[1].to_string () == "null");
+    assert (zlink::message_t::from (envelope.payload).to_string () == "null");
     assert (metadata_request_handler_t::calls.load () == calls);
 }
 
@@ -1528,7 +1552,11 @@ void verify_invalid_metadata_is_a_protocol_error ()
     const auto hello = protocol::encode_client_server_client_admission (
       protocol::service_command_t::kHello, {"metadata", "default", 16 * 1024 * 1024});
     auto admission = await_metadata_wire_reply (
-      source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply);
+      source.request ()
+        .message (zlink::message_t::from (protocol::encode_control_record (hello)))
+        .timeout (5s)
+        .async ()
+        .reply);
     pump (client_server::client_server_pump_result_t::infrastructure);
     assert (admission.result ());
     zlink::framework::runtime::messaging::envelope_header_t valid_envelope;
@@ -1540,10 +1568,7 @@ void verify_invalid_metadata_is_a_protocol_error ()
     const auto valid = std::string (zlink::framework::runtime::messaging::envelope_codec_t{}
                                       .encode_header (valid_envelope)
                                       .to_string ());
-    (void) source.send ()
-      .message (zlink::message_t::from (valid))
-      .message (zlink::message_t::from ("{}"))
-      .async ();
+    (void) source.send ().message (channel_record (valid, zlink::message_t::from ("{}"))).async ();
     pump (client_server::client_server_pump_result_t::application);
     using zlink::framework::runtime::mesh::service_mailbox_domain_t;
     const auto claim = zlink::framework::test::claim_mailbox (
@@ -1552,8 +1577,7 @@ void verify_invalid_metadata_is_a_protocol_error ()
     assert (server.mailbox ().release (*claim));
     for (const auto &bad : invalid_metadata_headers ()) {
         (void) source.send ()
-          .message (zlink::message_t::from (bad))
-          .message (zlink::message_t::from ("{}"))
+          .message (channel_record (bad, zlink::message_t::from ("{}")))
           .async ();
         pump (client_server::client_server_pump_result_t::protocol_error);
         assert (server.mailbox ().pending_messages (service_mailbox_domain_t::application) == 0);
@@ -1634,7 +1658,11 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
     const auto hello = protocol::encode_client_server_client_admission (
       protocol::service_command_t::kHello, {"receive-turn", "default", 16 * 1024 * 1024});
     auto admission = await_metadata_wire_reply (
-      source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply);
+      source.request ()
+        .message (zlink::message_t::from (protocol::encode_control_record (hello)))
+        .timeout (5s)
+        .async ()
+        .reply);
     const auto deadline = std::chrono::steady_clock::now () + 5s;
     auto admitted = client_server::client_server_pump_result_t::no_data;
     while (admitted != client_server::client_server_pump_result_t::infrastructure
@@ -1656,10 +1684,10 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
                                        .encode_header (receive_header)
                                        .to_string ());
     for (std::size_t index = 0; index < queued_records; ++index) {
-        const auto submitted = source.send ()
-                                 .message (zlink::message_t::from (header))
-                                 .message (zlink::message_t::from (std::to_string (index)))
-                                 .async ();
+        const auto submitted =
+          source.send ()
+            .message (channel_record (header, zlink::message_t::from (std::to_string (index))))
+            .async ();
         assert (submitted.result == ZLINK_SUBMIT_OK);
     }
     const auto readable_deadline = std::chrono::steady_clock::now () + 5s;
@@ -1836,7 +1864,11 @@ void verify_client_server_closed_reply_finishes_without_server_lane ()
     const auto hello = protocol::encode_client_server_client_admission (
       protocol::service_command_t::kHello, {"closed-reply", "default", 16 * 1024 * 1024});
     auto admission = await_metadata_wire_reply (
-      source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply);
+      source.request ()
+        .message (zlink::message_t::from (protocol::encode_control_record (hello)))
+        .timeout (5s)
+        .async ()
+        .reply);
     pump (client_server::client_server_pump_result_t::infrastructure);
     assert (admission.result ());
 
@@ -1850,8 +1882,7 @@ void verify_client_server_closed_reply_finishes_without_server_lane ()
                                        .encode_header (closed_header)
                                        .to_string ());
     auto pending = source.request ()
-                     .message (zlink::message_t::from (header))
-                     .message (zlink::message_t::from ("{}"))
+                     .message (channel_record (header, zlink::message_t::from ("{}")))
                      .timeout (5s)
                      .async ();
     pump (client_server::client_server_pump_result_t::application);
@@ -1913,7 +1944,11 @@ void verify_sealed_client_server_rejects_request ()
     const auto hello = protocol::encode_client_server_client_admission (
       protocol::service_command_t::kHello, {"sealed-request", "default", 16 * 1024 * 1024});
     auto admission = await_metadata_wire_reply (
-      source.request ().message (zlink::message_t::from (hello)).timeout (5s).async ().reply);
+      source.request ()
+        .message (zlink::message_t::from (protocol::encode_control_record (hello)))
+        .timeout (5s)
+        .async ()
+        .reply);
     pump (client_server::client_server_pump_result_t::infrastructure);
     assert (admission.result ());
 
@@ -1927,18 +1962,18 @@ void verify_sealed_client_server_rejects_request ()
     const auto header = std::string (zlink::framework::runtime::messaging::envelope_codec_t{}
                                        .encode_header (sealed_header)
                                        .to_string ());
-    auto pending = await_metadata_wire_reply (source.request ()
-                                                .message (zlink::message_t::from (header))
-                                                .message (zlink::message_t::from ("{}"))
-                                                .timeout (5s)
-                                                .async ()
-                                                .reply);
+    auto pending =
+      await_metadata_wire_reply (source.request ()
+                                   .message (channel_record (header, zlink::message_t::from ("{}")))
+                                   .timeout (5s)
+                                   .async ()
+                                   .reply);
     pump (client_server::client_server_pump_result_t::backpressured);
     const auto response = pending.result ();
-    assert (response && response.value ().size () == 2);
+    assert (response && response.value ().size () == 1);
     const auto reply_header =
       zlink::framework::runtime::messaging::envelope_codec_t{}.decode_header (
-        response.value ().front (), false);
+        view_reply (response.value ()).head, false);
     assert (reply_header
             && reply_header.value ().kind
                  == zlink::framework::runtime::messaging::message_kind_t::error);

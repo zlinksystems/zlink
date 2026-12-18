@@ -407,8 +407,6 @@ void raw_route_port_t::request_impl (
         observe_request_completion (
           std::move (*stages),
           [finish = std::move (finish)] (result_t<raw_request_completion_t> completion) mutable {
-              if (completion)
-                  runtime::messaging::normalize_single_part (completion.value ().parts);
               finish (std::move (completion));
           },
           std::move (admission), admitted);

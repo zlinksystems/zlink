@@ -247,8 +247,8 @@ int verify_outbound_submission (
           return zlink::framework::task_t<void> (
             zlink::framework::detail::result_access_t::failure<void> (cancellation));
       },
-      [cancellation] (std::string, std::string, zlink::message_t, std::chrono::steady_clock::time_point,
-                      std::map<std::string, std::string>) {
+      [cancellation] (std::string, std::string, zlink::message_t,
+                      std::chrono::steady_clock::time_point, std::map<std::string, std::string>) {
           return zlink::framework::request_task_t<zlink::message_t> (
             zlink::framework::detail::result_access_t::failure<zlink::message_t> (cancellation));
       });

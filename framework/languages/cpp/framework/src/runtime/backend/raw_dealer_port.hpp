@@ -40,9 +40,6 @@ class raw_dealer_port_t
              std::shared_ptr<task_completion_source_t<void>> admitted = {},
              std::optional<std::chrono::steady_clock::time_point> deadline = {});
     task_t<zlink::submit_result_t> send_result (std::vector<zlink::message_t> messages);
-    task_t<void> send_parts_mapped (std::vector<zlink::message_t> parts,
-                                    const char *failure_context);
-    // One-part form of send_parts_mapped: no part vector is allocated for the common joined record.
     task_t<void> send_message_mapped (zlink::message_t message, const char *failure_context);
     task_t<raw_request_completion_t>
     request (std::vector<zlink::message_t> messages,
@@ -50,8 +47,8 @@ class raw_dealer_port_t
              runtime::mesh::service_liveness_registry_t::connection_t admission = {},
              std::shared_ptr<task_completion_source_t<void>> admitted = {},
              std::optional<std::chrono::steady_clock::time_point> deadline = {});
-    void request_parts (
-      std::vector<zlink::message_t> parts,
+    void request_message (
+      zlink::message_t message,
       std::chrono::milliseconds timeout,
       runtime::mesh::service_liveness_registry_t::connection_t admission,
       std::shared_ptr<task_completion_source_t<void>> admitted,

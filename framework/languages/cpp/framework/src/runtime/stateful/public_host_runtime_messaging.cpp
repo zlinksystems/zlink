@@ -441,7 +441,7 @@ task_t<void> spot_handle_t::publish (
     std::exception_ptr first_failure;
     if (!targets.empty ()) {
         const auto encoded = _host->encode_application (parts);
-        std::optional<std::array<zlink::message_t, 2>> prepared;
+        std::optional<zlink::message_t> prepared;
         for (const auto &target : targets) {
             try {
                 if (!prepared)
@@ -630,7 +630,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::send_bound_session (
   std::uint64_t expected_binding_generation,
   std::uint64_t authority_owner_generation,
   std::uint64_t owner_lease_generation,
-  std::variant<protocol::application_payload_t, zlink::message_t> application,
+  protocol::application_payload_t application,
   zlink::framework::detail::backend::raw_send_stage_trace_t trace,
   std::optional<std::uint8_t> channel)
 {
