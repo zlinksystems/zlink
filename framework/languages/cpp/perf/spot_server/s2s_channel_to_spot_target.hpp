@@ -29,7 +29,7 @@ class s2s_send_echo_spot_t final : public perf_spot_base_t<s2s_send_echo_spot_t>
             if (!message.return_channel || message.return_channel->empty ())
                 throw validation_error_t ("IdentityMismatch", "No return Channel in the request.");
             const auto reply = payload_pattern_t::reply (message, received);
-            measurement.record_application_call (message, "send");
+            measurement.record_application_call (message, direction_t::send);
             co_await _route.send_to_channel (*message.return_channel, reply).async ();
             if (measurement.phase () == "setup")
                 measurement.set_setup_evidence (json::array ({{{"kind", "typedProbeReply"}, {"source", "Spot packet handler -> send_to_channel"},

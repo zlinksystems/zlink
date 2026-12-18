@@ -88,7 +88,7 @@ class perf_entry_spot_t final : public fw::entry_spot_t<perf_actor_t>
         try {
             measurement.validate_request (request, _role.config.channel_name);
             const auto reply = payload_pattern_t::reply (request, received);
-            measurement.record_application_call (request, "send");
+            measurement.record_application_call (request, direction_t::send);
             co_await _route.send_to_channel (*request.return_channel, reply).async ();
             if (measurement.phase () == "setup")
                 measurement.set_setup_evidence (
