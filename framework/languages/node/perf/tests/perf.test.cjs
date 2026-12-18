@@ -151,12 +151,14 @@ test('comparison Channel send has an independent pending admission per stream', 
   const pending = [];
   const client = {
     sendToChannel(_channel, request) {
+      if (request.phase === 'warmup') return { submit: () => Promise.resolve() };
       return { submit: () => new Promise(resolve => pending.push({ stream: request.clientId, resolve })) };
     }
   };
   const scenario = new ChannelEchoOnlyScenario(client, measurement, roleConfig, undefined, {
     snapshot: () => ({ isReady: true, readyTargetCount: 1 })
   }, new ObjectsReadiness(false, ''));
+  await scenario.prepare();
   const running = scenario.run();
   const tick = () => new Promise(resolve => setImmediate(resolve));
   try {
@@ -170,6 +172,68 @@ test('comparison Channel send has an independent pending admission per stream', 
     for (const operation of pending) operation.resolve();
     await running;
   }
+});
+
+test('comparison Channel reuses its typed request with identical JSON across phases', async (t) => {
+  const { stringifyFrameworkJsonV1 } = require(
+    path.join(
+      path.dirname(require.resolve('@zlink-systems/framework')),
+      'runtime/messaging/framework-json-v1.js'
+    )
+  );
+  const roleConfig = config({
+    role: 'channel',
+    scenario: 'stream-clientserver-comparison',
+    mode: 'send',
+    topology: 'clientserver',
+    channelName: 'echo',
+    workload: { ...config().workload, logicalStreams: 1, payloadSize: 1024 }
+  });
+  let now = 1000n;
+  t.mock.method(PerfClock, 'now', () => now);
+  const measurement = openMeasurement(roleConfig);
+  let probe = true;
+  const requests = [];
+  const client = {
+    sendToChannel(_channel, request) {
+      return {
+        submit: async () => {
+          if (probe) return;
+          const fresh = measurement.request(0, requests.length + 2);
+          assert.deepEqual(
+            Buffer.from(stringifyFrameworkJsonV1(request)),
+            Buffer.from(stringifyFrameworkJsonV1(fresh))
+          );
+          requests.push(request);
+          now = measurement.end;
+        }
+      };
+    }
+  };
+  const scenario = new ChannelEchoOnlyScenario(
+    client,
+    measurement,
+    roleConfig,
+    undefined,
+    {
+      snapshot: () => ({ isReady: true, readyTargetCount: 1 })
+    },
+    new ObjectsReadiness(false, '')
+  );
+  await scenario.prepare();
+  probe = false;
+  for (const [phase, reset] of [
+    ['warmup', '0'],
+    ['measured', '1']
+  ]) {
+    measurement.currentPhase = phase;
+    measurement.currentResetSeq = reset;
+    measurement.end = now + 10n;
+    await scenario.run();
+  }
+  assert.equal(measurement.hasErrors, false);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0], requests[1]);
 });
 
 test('STREAM comparison Channel source reuses each slot only after its typed echo', async (t) => {

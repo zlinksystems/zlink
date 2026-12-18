@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../channel_server/channel_echo_only_scenario.hpp"
 #include "../subscriber_server/fanout_receipts.hpp"
 #include <perf/server/fanout_support.hpp>
 #include <perf/server/stream_loops.hpp>
@@ -24,6 +25,38 @@ void require (bool condition, const char *message)
 {
     if (!condition)
         throw std::runtime_error (message);
+}
+
+void comparison_json_reuse ()
+{
+    auto serializer = fw::serializer_registry_t ().get<echo_request_t> ();
+    echo_request_t request{
+      "run", "cell",  "0",          "warmup",     3,     "0", "cell/warmup/3/0",
+      "0",   "clock", std::nullopt, std::nullopt, "YWJj"};
+    for (const auto phase : {"warmup", "measured"}) {
+        const bool warmup = std::string_view (phase) == "warmup";
+        const auto reset = warmup ? "0" : "1";
+        const std::uint64_t sequence = warmup ? 7 : 8;
+        const std::int64_t sent = warmup ? 101 : 202;
+        const echo_request_t fresh{"run",
+                                   "cell",
+                                   reset,
+                                   phase,
+                                   3,
+                                   dec (sequence),
+                                   std::string ("cell/") + phase + "/3/" + dec (sequence),
+                                   dec (sent),
+                                   "clock",
+                                   std::nullopt,
+                                   std::nullopt,
+                                   "YWJj"};
+        request.phase = phase;
+        request.reset_seq = reset;
+        update_comparison_operation (request, sequence, sent);
+        require (serializer.serialize (fresh).to_bytes ()
+                   == serializer.serialize (request).to_bytes (),
+                 "comparison request JSON changed");
+    }
 }
 
 role_config_t config ()
@@ -565,6 +598,7 @@ int main ()
 {
     zlink::framework::completion_owner_t completion_owner;
     try {
+        comparison_json_reuse ();
         test_terminal_window_and_inflight_accounting ("stream-clientserver-comparison");
         test_terminal_window_and_inflight_accounting ("channel-echo-only");
         test_request_stream_boundary (false);

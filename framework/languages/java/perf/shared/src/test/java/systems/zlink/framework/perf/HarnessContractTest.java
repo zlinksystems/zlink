@@ -1,5 +1,6 @@
 package systems.zlink.framework.perf;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -8,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -25,6 +27,71 @@ import java.util.concurrent.TimeUnit;
 // The harness contract of the perf README §4, §13, §15: what the .NET HarnessContractTests check,
 // for the Java harness.
 class HarnessContractTest {
+    private record OriginalEchoRequest(
+            String runId,
+            String cellId,
+            String resetSeq,
+            String phase,
+            int clientId,
+            String sequence,
+            String correlationId,
+            String sentTicks,
+            String clockDomainId,
+            @Nullable String returnSpotId,
+            @Nullable String returnChannel,
+            String payload) {}
+
+    @Test
+    void comparisonRequestRetainsOriginalRecordJsonAcrossPhases() {
+        var serializer = new systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer();
+        String payload = Base64.getEncoder().encodeToString(new byte[1024]);
+        var reused =
+                new PerfEchoRequest(
+                        "run",
+                        "cell",
+                        "0",
+                        "warmup",
+                        3,
+                        "0",
+                        "cell/warmup/3/0",
+                        "0",
+                        "clock",
+                        null,
+                        null,
+                        payload);
+        for (String phase : List.of("warmup", "measured")) {
+            boolean warmup = phase.equals("warmup");
+            String reset = warmup ? "0" : "1";
+            String sequence = warmup ? "7" : "8";
+            long ticks = warmup ? 101 : 202;
+            String correlation = "cell/" + phase + "/3/" + sequence;
+            var fresh =
+                    new OriginalEchoRequest(
+                            "run",
+                            "cell",
+                            reset,
+                            phase,
+                            3,
+                            sequence,
+                            correlation,
+                            Long.toString(ticks),
+                            "clock",
+                            null,
+                            null,
+                            payload);
+            reused.updatePhase(phase, reset);
+            reused.updateOperation(Long.parseLong(sequence), ticks);
+            var expected = serializer.serialize(fresh);
+            var actual = serializer.serialize(reused);
+            assertArrayEquals(expected.bytes(), actual.bytes());
+            assertArrayEquals(
+                    actual.bytes(),
+                    serializer
+                            .serialize(serializer.deserialize(actual, PerfEchoRequest.class))
+                            .bytes());
+        }
+    }
+
     @Test
     void comparisonSendSubmitsEveryStreamWhileAdmissionsArePending() throws Exception {
         var config = config("java", 0, null, 1, 1, "stream-clientserver-comparison", "send");

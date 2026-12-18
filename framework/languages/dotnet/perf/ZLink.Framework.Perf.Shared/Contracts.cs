@@ -8,20 +8,27 @@ public record Identity
 {
     public required string runId { get; init; }
     public required string cellId { get; init; }
-    public required string resetSeq { get; init; }
-    public required string phase { get; init; }
+    public required string resetSeq { get; set; }
+    public required string phase { get; set; }
 }
 
 public sealed record PerfEchoRequest : Identity
 {
     public required int clientId { get; init; }
-    public required string sequence { get; init; }
-    public required string correlationId { get; init; }
-    public required string sentTicks { get; init; }
+    public required string sequence { get; set; }
+    public required string correlationId { get; set; }
+    public required string sentTicks { get; set; }
     public required string clockDomainId { get; init; }
     public required string? returnSpotId { get; init; }
     public required string? returnChannel { get; init; }
     public required string payload { get; init; }
+
+    public void UpdateComparisonOperation(ulong serial, long ticks)
+    {
+        sequence = DecimalText.Of(serial);
+        correlationId = $"{cellId}/{phase}/{clientId}/{sequence}";
+        sentTicks = DecimalText.Of(ticks);
+    }
 }
 
 public sealed record PerfEchoReply : Identity

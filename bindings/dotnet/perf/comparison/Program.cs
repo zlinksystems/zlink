@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Systems.Zlink;
 
@@ -45,6 +46,9 @@ static async Task RunSource(
     var runId = Guid.NewGuid().ToString("N");
     var cellId = $"{mode}-{size}";
     var sequences = new ulong[concurrency];
+    var streamRequests = new JsonObject[concurrency];
+    for (int clientId = 0; clientId < concurrency; clientId++)
+        streamRequests[clientId] = Comparison.StreamRequest(runId, cellId, clientId, payload);
     var timeout = TimeSpan.FromMilliseconds(drainTimeoutMs);
     var events = new PollEvent[1];
     long submitted = 0;
@@ -107,19 +111,22 @@ static async Task RunSource(
         async Task RunStream(int clientId)
         {
             await Task.Yield();
+            var dto = streamRequests[clientId];
+            Comparison.SetPhase(dto, phase);
             while (Stopwatch.GetTimestamp() < end)
             {
                 long issued = Stopwatch.GetTimestamp();
-                var id = Comparison.Identity(runId, cellId, phase, clientId, ++sequences[clientId]);
-                var request = new EchoRequest(
-                    id,
-                    Comparison.Ticks(),
-                    Comparison.ClockDomain,
-                    null,
-                    null,
-                    payload
+                var serial = checked(++sequences[clientId]).ToString(CultureInfo.InvariantCulture);
+                using var message = Message.From(
+                    Comparison.EncodeOperation(
+                        dto,
+                        cellId,
+                        phase,
+                        clientId,
+                        serial,
+                        Comparison.Ticks()
+                    )
                 );
-                using var message = Comparison.Encode(request);
                 int depth = Interlocked.Increment(ref active);
                 for (
                     int peak = Volatile.Read(ref windowPeak);
@@ -138,13 +145,14 @@ static async Task RunSource(
                         var reply = await Request(message, Comparison.Decode<EchoReply>)
                             .WaitAsync(drain.Token);
                         if (
-                            reply
-                                != new EchoReply(
-                                    id,
-                                    reply.ReceivedTicks,
-                                    reply.ClockDomainId,
-                                    payload
-                                )
+                            reply.RunId != dto["runId"]!.GetValue<string>()
+                            || reply.CellId != dto["cellId"]!.GetValue<string>()
+                            || reply.ResetSeq != dto["resetSeq"]!.GetValue<string>()
+                            || reply.Phase != dto["phase"]!.GetValue<string>()
+                            || reply.ClientId != dto["clientId"]!.GetValue<int>()
+                            || reply.Sequence != dto["sequence"]!.GetValue<string>()
+                            || reply.CorrelationId != dto["correlationId"]!.GetValue<string>()
+                            || reply.Payload != dto["payload"]!.GetValue<string>()
                             || !Comparison.ValidTicks(reply.ReceivedTicks)
                             || string.IsNullOrEmpty(reply.ClockDomainId)
                         )
@@ -354,8 +362,51 @@ internal static class Comparison
                 .ToArray()
         );
 
-    internal static Message Encode<T>(T value) =>
-        Message.From(JsonSerializer.SerializeToUtf8Bytes(value, Json));
+    internal static JsonObject StreamRequest(
+        string runId,
+        string cellId,
+        int clientId,
+        string payload
+    ) =>
+        JsonSerializer
+            .SerializeToNode(
+                new EchoRequest(
+                    Identity(runId, cellId, "warmup", clientId, 0),
+                    "0",
+                    ClockDomain,
+                    null,
+                    null,
+                    payload
+                ),
+                Json
+            )!
+            .AsObject();
+
+    internal static void SetPhase(JsonObject request, string phase)
+    {
+        request["phase"] = phase;
+        request["resetSeq"] = phase == "warmup" ? "0" : "1";
+    }
+
+    internal static byte[] EncodeOperation(
+        JsonObject request,
+        string cell,
+        string phase,
+        int stream,
+        string sequence,
+        string ticks
+    )
+    {
+        request["sequence"] = sequence;
+        request["correlationId"] = $"{cell}/{phase}/{stream}/{sequence}";
+        request["sentTicks"] = ticks;
+        return EncodeBytes(request);
+    }
+
+    internal static byte[] EncodeBytes<T>(T value) =>
+        JsonSerializer.SerializeToUtf8Bytes(value, Json);
+
+    internal static Message Encode<T>(T value) => Message.From(EncodeBytes(value));
 
     internal static T Decode<T>(Message message) =>
         JsonSerializer.Deserialize<T>(message.AsReadOnlySpan(), Json)

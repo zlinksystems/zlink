@@ -68,11 +68,22 @@ class channel_send_handler_t
     role_t &_role;
 };
 
+inline void
+update_comparison_operation (echo_request_t &request, std::uint64_t sequence, std::int64_t started)
+{
+    request.sequence = dec (sequence);
+    request.correlation_id = request.cell_id + "/" + request.phase + "/"
+                             + std::to_string (request.client_id) + "/" + request.sequence;
+    request.sent_ticks = dec (started);
+}
+
 class channel_echo_only_scenario_t
 {
   public:
     explicit channel_echo_only_scenario_t (role_t &role) :
-        _role (role), _sequences (*role.config.workload.logical_streams)
+        _role (role),
+        _comparison (role.config.scenario == "stream-clientserver-comparison"),
+        _sequences (*role.config.workload.logical_streams)
     {
     }
 
@@ -107,15 +118,21 @@ class channel_echo_only_scenario_t
               return true;
           },
           "a ready Channel target");
+        if (_comparison) {
+            const auto streams = *config.workload.logical_streams;
+            _comparison_requests.reserve (streams);
+            for (int stream = 0; stream < streams; ++stream)
+                _comparison_requests.push_back (measurement.request (stream, 0));
+        }
         auto &route = _role.service<fw::route_client_t> ();
         const auto request = measurement.request (0, _sequences.next (0), true);
         if (config.mode == "send") {
             route.send_to_channel (*config.channel_name, request).async ().result ().value ();
-            measurement.set_setup_evidence (json::array ({{{"kind", "sendAdmission"},
-                                                           {"source", "route_client_t.send_to_channel.async"},
-                                                           {"observedValue", request.correlation_id}}}));
-        }
-        else {
+            measurement.set_setup_evidence (
+              json::array ({{{"kind", "sendAdmission"},
+                             {"source", "route_client_t.send_to_channel.async"},
+                             {"observedValue", request.correlation_id}}}));
+        } else {
             const auto reply = route.request_to_channel (*config.channel_name, request)
                                  .timeout (measurement.call_timeout ())
                                  .async<echo_reply_t> ()
@@ -141,6 +158,15 @@ class channel_echo_only_scenario_t
 
     void run (const loops_t &loops)
     {
+        if (_comparison) {
+            auto &measurement = _role.measurement;
+            const auto phase = measurement.phase ();
+            const auto reset_seq = measurement.reset_seq ();
+            for (auto &request : _comparison_requests) {
+                request.phase = phase;
+                request.reset_seq = reset_seq;
+            }
+        }
         if (_role.config.mode == "send")
             spawn_stream_loops (loops, _role, [this] (int stream) { return send (stream); });
         else
@@ -153,18 +179,36 @@ class channel_echo_only_scenario_t
         auto &measurement = _role.measurement;
         auto &route = _role.service<fw::route_client_t> ();
         const auto &config = _role.config;
-        auto request = measurement.request (stream, _sequences.next (stream));
+        const auto sequence = _sequences.next (stream);
         std::int64_t started = 0;
         if (!measurement.begin_operation (started, "request"))
             return std::nullopt;
+        if (_comparison) {
+            auto &request = comparison_request (stream, sequence, started);
+            try {
+                auto pending = route.request_to_channel (*config.channel_name, request)
+                                 .timeout (measurement.call_timeout ())
+                                 .async<echo_reply_t> ();
+                auto admitted = pending.admitted ();
+                return request_iteration_t{
+                  std::move (admitted),
+                  observe_cached_reply (std::move (pending), stream, started)};
+            }
+            catch (...) {
+                measurement.complete_operation (started, std::current_exception ());
+                return std::nullopt;
+            }
+        }
+        auto request = measurement.request (stream, sequence);
         request.sent_ticks = dec (started);
         try {
             auto pending = route.request_to_channel (*config.channel_name, request)
                              .timeout (measurement.call_timeout ())
                              .async<echo_reply_t> ();
             auto admitted = pending.admitted ();
-            return request_iteration_t{std::move (admitted),
-                                       observe_reply (std::move (pending), std::move (request), started)};
+            return request_iteration_t{
+              std::move (admitted),
+              observe_reply (std::move (pending), std::move (request), started)};
         }
         catch (...) {
             measurement.complete_operation (started, std::current_exception ());
@@ -172,7 +216,8 @@ class channel_echo_only_scenario_t
         }
     }
 
-    fw::task_t<void> observe_reply (fw::request_task_t<echo_reply_t> pending, echo_request_t request,
+    fw::task_t<void> observe_reply (fw::request_task_t<echo_reply_t> pending,
+                                    echo_request_t request,
                                     std::int64_t started)
     {
         std::exception_ptr error;
@@ -187,18 +232,47 @@ class channel_echo_only_scenario_t
         _role.measurement.complete_operation (started, error);
     }
 
+    fw::task_t<void> observe_cached_reply (fw::request_task_t<echo_reply_t> pending,
+                                           int stream,
+                                           std::int64_t started)
+    {
+        std::exception_ptr error;
+        try {
+            const auto reply = co_await pending;
+            payload_pattern_t::validate_identity (_comparison_requests[stream], reply);
+            _role.measurement.pattern ().validate (reply.payload);
+        }
+        catch (...) {
+            error = std::current_exception ();
+        }
+        _role.measurement.complete_operation (started, error);
+    }
+
+    echo_request_t &comparison_request (int stream, std::uint64_t sequence, std::int64_t started)
+    {
+        auto &request = _comparison_requests[stream];
+        update_comparison_operation (request, sequence, started);
+        return request;
+    }
+
     fw::task_t<void> send (int stream)
     {
         auto &measurement = _role.measurement;
         auto &route = _role.service<fw::route_client_t> ();
-        auto request = measurement.request (stream, _sequences.next (stream));
+        const auto sequence = _sequences.next (stream);
         std::int64_t started = 0;
         if (!measurement.begin_operation (started, "send"))
             co_return;
-        request.sent_ticks = dec (started);
         std::exception_ptr error;
         try {
-            co_await route.send_to_channel (*_role.config.channel_name, request).async ();
+            if (_comparison) {
+                auto &request = comparison_request (stream, sequence, started);
+                co_await route.send_to_channel (*_role.config.channel_name, request).async ();
+            } else {
+                auto request = measurement.request (stream, sequence);
+                request.sent_ticks = dec (started);
+                co_await route.send_to_channel (*_role.config.channel_name, request).async ();
+            }
         }
         catch (...) {
             error = std::current_exception ();
@@ -207,6 +281,8 @@ class channel_echo_only_scenario_t
     }
 
     role_t &_role;
+    const bool _comparison;
     stream_sequences_t _sequences;
+    std::vector<echo_request_t> _comparison_requests;
 };
 } // namespace perf

@@ -15,6 +15,7 @@ struct source_t
     std::chrono::milliseconds timeout;
     std::string mode, run, cell, payload;
     std::vector<uint64_t> sequence;
+    std::vector<stream_request_t> requests{};
     application_ready_queue_t queue{};
     int64_t start = 0, end = 0;
     double depth_area = 0;
@@ -36,20 +37,14 @@ detached_async_task_t submit_stream (source_t &source, int stream, std::string_v
 {
     ++source.streams_running;
     try {
+        auto &request = source.requests[stream];
         while (true) {
             co_await source.queue.schedule ();
             const auto sent = ticks ();
             if (sent >= source.end || source.error)
                 break;
             const identity_t id{source.run, source.cell, phase, stream, ++source.sequence[stream]};
-            json_t dto;
-            id.encode (dto);
-            dto.text ("sentTicks", std::to_string (sent));
-            dto.text ("clockDomainId", clock_domain);
-            dto.null ("returnSpotId");
-            dto.null ("returnChannel");
-            dto.payload (source.payload);
-            auto message = zlink::message_t::from (dto.serialize ());
+            auto message = zlink::message_t::from (request.serialize (id, sent));
             ++source.submitted;
             source.change_depth (1, sent);
             if (source.mode == "request") {
@@ -140,6 +135,10 @@ void run_source (const std::string &mode,
                     mode + "-" + std::to_string (size),
                     payload_pattern (size),
                     std::vector<uint64_t> (static_cast<size_t> (streams))};
+    source.requests.reserve (streams);
+    for (int stream = 0; stream < streams; ++stream)
+        source.requests.emplace_back (identity_t{source.run, source.cell, "warmup", stream, 0},
+                                      source.payload);
     const auto drain = static_cast<int64_t> (drain_timeout_ms) * 1000000;
     const auto barrier = [&] (const std::string &command) {
         acknowledge (source, command);
@@ -149,6 +148,9 @@ void run_source (const std::string &mode,
         source.completed = 0;
         source.depth_area = 0;
         source.window_peak = 0;
+        const std::string_view reset = identity_t{source.run, source.cell, phase, 0, 0}.reset ();
+        for (auto &request : source.requests)
+            request.set_phase (phase, reset);
         source.start = ticks ();
         source.end = source.start + static_cast<int64_t> (span) * 1000000000;
         const auto applied_hwm = context.core_hwm_budget_snapshot ().total_applied_hwm_bytes ();

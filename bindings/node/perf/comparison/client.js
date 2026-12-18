@@ -9,12 +9,13 @@ const {
   createContext,
   runtime,
   payloadPattern,
-  identity,
+  streamRequest,
+  setPhase,
+  encodeOperation,
   validateIdentity,
   validTicks,
   request,
   print,
-  clockDomainId,
   ticks,
   seconds,
 } = require("./common");
@@ -48,6 +49,9 @@ async function run(
     const cellId = [mode, size].join("-");
     const payload = payloadPattern(size);
     const sequences = Array(concurrency).fill(0);
+    const streamRequests = sequences.map((_, clientId) =>
+      streamRequest(runId, cellId, clientId, payload),
+    );
     let submitted = 0;
     let peakInFlight = 0;
     const nsPerMs = 1000000n;
@@ -93,22 +97,10 @@ async function run(
         context.getCoreHwmBudgetSnapshot().totalAppliedHwmBytes,
       );
       const lanes = sequences.map(async (_, clientId) => {
+        const message = streamRequests[clientId];
+        setPhase(message, phase);
         for (let issued = ticks(); issued < end; issued = ticks()) {
-          const message = {
-            ...identity(
-              runId,
-              cellId,
-              phase,
-              clientId,
-              String(++sequences[clientId]),
-            ),
-            sentTicks: String(issued),
-            clockDomainId,
-            returnSpotId: null,
-            returnChannel: null,
-            payload,
-          };
-          const body = JSON.stringify(message);
+          const body = encodeOperation(message, ++sequences[clientId], issued);
           peak = Math.max(peak, ++active);
           submitted++;
           try {
