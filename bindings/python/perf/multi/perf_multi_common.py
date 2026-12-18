@@ -13,7 +13,7 @@ perf_dir_text = str(PERF_DIR)
 if perf_dir_text not in sys.path:
     sys.path.insert(0, perf_dir_text)
 
-from perf_multi_measurement import MAX_BURST_PER_SENDER, wait_ms
+from perf_multi_measurement import MAX_BURST_PER_SENDER, read_metric_header, wait_ms
 
 from perf_stop_token import (
     STOP_TOKEN,
@@ -23,14 +23,12 @@ from perf_stop_token import (
 
 from perf_metrics import (
     active_message_latency_ns,
-    HEADER_MAGIC,
     HEADER_SIZE,
     LatencySampler,
     benchmark_run_id,
     build_report_path,
     configure_tls_client,
     configure_tls_server,
-    decode_header,
     extract_metric_payload,
     latency_ns_from_message,
     new_payload,
@@ -220,29 +218,15 @@ def track_relay_send_task(task, pending_tasks, on_send_done):
 
 def received_has_stop_token(received):
     parts = received.parts
-    if len(parts) != 1:
-        return False
-    data = parts[0].data
-    return len(data) == len(STOP_TOKEN) and data == STOP_TOKEN
+    return len(parts) == 1 and len(parts[0]) == len(STOP_TOKEN) and parts[0].data == STOP_TOKEN
 
 
-def received_metric_payload(received, *, expected_size=None):
-    if not received:
-        return memoryview(b"")
+def received_metric_header(received, buffer, size, run_id):
     parts = received.parts
     expected_count = measurement_part_count()
-    if len(parts) != expected_count or (expected_count == 2 and len(parts[1].data) != 0):
-        return memoryview(b"")
-    return metric_payload_data(parts[0].data, expected_size=expected_size)
-
-
-def metric_payload_data(data, *, expected_size=None):
-    if expected_size is not None and len(data) != expected_size:
-        return memoryview(b"")
-    header = decode_header(data)
-    if header is not None and header["magic"] == HEADER_MAGIC:
-        return data
-    return memoryview(b"")
+    if len(parts) != expected_count or (expected_count == 2 and len(parts[1]) != 0):
+        return None
+    return read_metric_header(parts[0], buffer, size, run_id)
 
 
 def parse_client_args(argv, *, pattern):

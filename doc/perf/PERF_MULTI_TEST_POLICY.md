@@ -750,6 +750,13 @@ latency는 패턴 유형에 따라 측정 방식을 분리한다.
 - PUBSUB의 publisher는 drain 완료 신호를 받은 뒤 paced 송신을 시작한다. subscriber는
   위 표본 구간의 메시지를 받은 대로 모은다. 규칙은
   [PERF_POLICY.md "PUBSUB multi latency"](PERF_POLICY.md#pubsub-multi-latency)를 따른다.
+- SENDSEND·REQREP처럼 client가 요청을 보내고 같은 연결로 응답을 받는 패턴의 active 뒤 drain은, active 단계에
+  제출한 요청이 client에서 모두 끝난 것(응답·실패·timeout)만으로 끝나지 않는다. 각 client 연결은 그 뒤 같은 연결로
+  drain fence 요청 하나를 보내고, 그 응답을 받은 뒤에 paced 단계를 시작한다. 한 연결의 요청은 순서대로 상대에
+  도착하므로 fence 응답은 그 연결의 앞 단계 요청을 상대가 모두 받았다는 경계다. timeout으로 끝난 active 요청이
+  상대에 늦게 도착해 paced 요청 앞에 끼면 paced latency에 앞 단계 비용이 섞이기 때문이다(2026-12-18, #25).
+  fence 요청과 응답은 처리량·latency 표본에 넣지 않는다. 상한은 active 종료 후 60초이고, 상한 안에 모든 연결의
+  fence 응답을 받지 못하면 그 칸 전체가 실패다. 이 규칙은 C 기준 러너가 소유하고 다른 언어 러너는 같은 의미로 따른다.
 - PUBSUB의 paced 단계 drain도 같은 60초 상한을 가진다. 상한에 도달하면 case는 실패하지 않고 throughput을 유지하며
   latency만 `invalid:paced_drain_timeout`으로 기록한다. PUBSUB에서 case 전체 `fail`은 active 단계 상한뿐이다.
   이 예외는 PUBSUB에만 적용한다. 그 밖의 패턴(SENDSEND·REQREP 등)은 C 기준 러너처럼 paced drain 상한에 도달하면

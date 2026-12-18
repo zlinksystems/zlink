@@ -963,11 +963,13 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         if (state is not null)
             AddAvailableSnapshot(
                 unfinished,
-                state.RunStateAsync(() => state.SpotNodes.Values.ToArray()),
+                state.RunStateAsync(() =>
+                    (state.SpotNodes.Values.ToArray(), state.StreamNodes.Values.ToArray())
+                ),
                 "runtime-state",
                 static (nodes, result) =>
                 {
-                    foreach (var node in nodes)
+                    foreach (var node in nodes.Item1)
                         AddAvailableSnapshot(
                             result,
                             node.Catalog.SnapshotPendingCloseNamesAsync(),
@@ -978,6 +980,27 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                                     list.Add(new($"close-transaction:{spot}", "spot-node-catalog"));
                             }
                         );
+                    foreach (var streamNode in nodes.Item2)
+                    {
+                        var owner = $"stream-node:{streamNode.NodeName}";
+                        AddAvailableSnapshot(
+                            result,
+                            streamNode.SnapshotPendingSessionsAsync(),
+                            owner,
+                            (pending, list) =>
+                            {
+                                foreach (var sessionId in pending.SampleIds)
+                                    list.Add(new($"stream-session:{sessionId}", owner));
+                                if (pending.TotalCount > pending.SampleIds.Length)
+                                    list.Add(
+                                        new(
+                                            $"stream-session-overflow count={pending.TotalCount - pending.SampleIds.Length}",
+                                            owner
+                                        )
+                                    );
+                            }
+                        );
+                    }
                 }
             );
 

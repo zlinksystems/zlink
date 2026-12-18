@@ -528,8 +528,8 @@ int send_public_router_reply_with_wait (
                 && last_admission
                      != zlink::pipe_message_admission_inactive)
                 return -1;
-            // A first-frame detach leaves every input part untouched. Keep
-            // waiting for the same logical pair/RID within the entry snapshot.
+            // The physical attempt rolled back any staged prefix. Wait for
+            // progress on the same logical pair/RID before retrying the record.
         } else if (errno != ENOTCONN && errno != EHOSTUNREACH
                    && errno != EAGAIN) {
             return -1;

@@ -19,6 +19,15 @@ internal sealed class ZLinkStoreLifetime(object provider)
         }
     }
 
+    // Test seam: enter the gate and report whether no Store call is pending; pair with ExitGate.
+    internal bool EnterGateAndIsIdle()
+    {
+        Monitor.Enter(_gate);
+        return _pending.Count == 0;
+    }
+
+    internal void ExitGate() => Monitor.Exit(_gate);
+
     internal static bool IsCallCancellation(Exception error, CancellationToken caller) =>
         error is ShutdownCancellation
         || (error is OperationCanceledException && caller.IsCancellationRequested);

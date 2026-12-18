@@ -24,6 +24,8 @@ import { runRequestStreams, until } from '../server-support/wait';
 // JSON payloads: 1024/4096, request/ordinary. Connector/Actor/Spot/worker/fanout metrics do not apply.
 export class ChannelEchoOnlyScenario {
   private sequences: number[] = [];
+  private comparisonRequests: PerfEchoRequest[] = [];
+  private readonly comparison: boolean;
 
   constructor(
     private readonly client: ZLinkRouteClient,
@@ -32,7 +34,9 @@ export class ChannelEchoOnlyScenario {
     private readonly meshRuntime: ZLinkRouteMeshRuntime,
     private readonly channelRuntime: ZLinkClientServerRuntime,
     private readonly readiness: ObjectsReadiness
-  ) {}
+  ) {
+    this.comparison = useComparisonSlots(config);
+  }
 
   async prepare(): Promise<void> {
     const { config, measurement } = this;
@@ -62,6 +66,8 @@ export class ChannelEchoOnlyScenario {
         'the Channel target to be ready'
       );
       this.sequences = new Array<number>(config.workload.logicalStreams as number).fill(0);
+      if (this.comparison)
+        this.comparisonRequests = this.sequences.map((_, stream) => measurement.request(stream, 0));
       const request = measurement.request(0, ++this.sequences[0], true);
       if (config.mode === 'send') {
         await this.client.sendToChannel(config.channelName!, request).submit();
@@ -106,20 +112,33 @@ export class ChannelEchoOnlyScenario {
     }
   }
 
-  run = (): Promise<void> =>
-    runRequestStreams(
+  run = (): Promise<void> => {
+    const { phase, resetSeq } = this.measurement;
+    for (const request of this.comparisonRequests) {
+      request.phase = phase;
+      request.resetSeq = resetSeq;
+    }
+    return runRequestStreams(
       this.config.workload.logicalStreams as number,
       () => this.measurement.canIssue,
       (stream) => this.loop(stream),
       (error) => this.measurement.recordDiagnostic(error),
-      useComparisonSlots(this.config)
+      this.comparison
     );
+  };
 
   private loop(stream: number) {
     const { config, measurement } = this;
-    const request = measurement.request(stream, ++this.sequences[stream]);
+    const sequence = ++this.sequences[stream];
+    const request = this.comparison
+      ? this.comparisonRequests[stream]
+      : measurement.request(stream, sequence);
     const started = measurement.beginOperation(config.mode === 'send' ? 'send' : 'request');
     if (started === undefined) return Promise.resolve();
+    if (this.comparison) {
+      request.sequence = DecimalText.of(sequence);
+      request.correlationId = `${request.cellId}/${request.phase}/${stream}/${request.sequence}`;
+    }
     request.sentTicks = DecimalText.of(started);
     if (config.mode === 'send') return this.send(request, started);
     const pending = this.client

@@ -74,6 +74,17 @@ class Schedule:
 def metric_header(data, size, run_id):
     if len(data) != max(size, HEADER_SIZE):
         return None
+    return _validated_metric_header(data, size, run_id)
+
+
+def read_metric_header(part, buffer, size, run_id):
+    if len(part) != max(size, HEADER_SIZE):
+        return None
+    part.read_into(buffer)
+    return _validated_metric_header(buffer, size, run_id)
+
+
+def _validated_metric_header(data, size, run_id):
     fields = _decode_header_fields(data)
     if fields is None:
         return None
@@ -83,9 +94,7 @@ def metric_header(data, size, run_id):
     return phase, seq, sent_ts_ns
 
 
-def record_receive(data, size, run_id, observed, deadline, sampler, divisor=1, *, sample_start=None, window_time=None, header=None):
-    if header is None:
-        header = metric_header(data, size, run_id)
+def record_receive(header, observed, deadline, sampler, divisor=1, *, sample_start=None, window_time=None):
     if header is None:
         return False
     phase, _seq, sent_ts_ns = header

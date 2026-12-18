@@ -60,6 +60,29 @@ function identity(runId, cellId, phase, clientId, sequence) {
   };
 }
 
+function streamRequest(runId, cellId, clientId, payload) {
+  return {
+    ...identity(runId, cellId, "warmup", clientId, "0"),
+    sentTicks: "0",
+    clockDomainId,
+    returnSpotId: null,
+    returnChannel: null,
+    payload,
+  };
+}
+
+function setPhase(message, phase) {
+  message.phase = phase;
+  message.resetSeq = phase === "warmup" ? "0" : "1";
+}
+
+function encodeOperation(message, sequence, sentTicks) {
+  message.sequence = String(sequence);
+  message.correlationId = `${message.cellId}/${message.phase}/${message.clientId}/${message.sequence}`;
+  message.sentTicks = String(sentTicks);
+  return JSON.stringify(message);
+}
+
 function validateIdentity(expected, actual) {
   for (const key of identityKeys) {
     if (expected[key] !== actual[key])
@@ -134,6 +157,9 @@ module.exports = {
   runtime,
   payloadPattern,
   identity,
+  streamRequest,
+  setPhase,
+  encodeOperation,
   validateIdentity,
   validateRequest,
   reply,

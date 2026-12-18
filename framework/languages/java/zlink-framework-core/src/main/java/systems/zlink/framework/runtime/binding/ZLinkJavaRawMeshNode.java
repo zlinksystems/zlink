@@ -292,6 +292,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         CompletableFuture<Void> submission() {
             return submission;
         }
+
+        // Diagnostic reads (failure messages); outside the descriptor lane the value may be stale.
+        ZLinkServiceNodeDescriptor snapshot() {
+            return snapshot;
+        }
+
+        CompletableFuture<Void> admitSubmission() {
+            return admitSubmission;
+        }
     }
 
     final Map<RoutingId, HelloExchange> helloExchanges = new ConcurrentHashMap<>();

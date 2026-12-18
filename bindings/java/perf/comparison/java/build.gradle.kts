@@ -18,6 +18,15 @@ sourceSets.named("main") {
     java.srcDir("../shared/src/main/java")
 }
 
+sourceSets.named("test") { java.srcDir("../shared/src/test/java") }
+
+dependencies {
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.11.4")
+}
+
+tasks.test { useJUnitPlatform() }
+
 application {
     applicationName = "zlink-binding-comparison-java"
     mainClass.set("systems.zlink.perf.comparison.JavaComparison")

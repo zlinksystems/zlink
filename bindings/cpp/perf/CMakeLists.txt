@@ -144,6 +144,11 @@ if(UNIX AND NOT APPLE)
       "${PERF_ROOT_DIR}/comparison/write_build_provenance.py"
       "$<TARGET_FILE:cpp_binding_stream_comparison>")
   if(ZLINK_CPP_REGISTER_CTEST)
+    add_executable(cpp_binding_comparison_json_test
+      "${PERF_ROOT_DIR}/comparison/comparison_json_test.cpp")
+    configure_perf_target(cpp_binding_comparison_json_test "comparison")
+    target_link_libraries(cpp_binding_comparison_json_test PRIVATE yyjson::yyjson)
+    add_test(NAME perf_cpp_binding_comparison_json COMMAND cpp_binding_comparison_json_test)
     add_test(NAME perf_cpp_binding_comparison_wire
       COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/comparison/test_wire.py"
         --runner $<TARGET_FILE:cpp_binding_stream_comparison>)
