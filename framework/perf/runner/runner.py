@@ -202,11 +202,13 @@ class OwnedProcesses:
         # Popen handles are the only process authority. Never search by process name or prefix.
         termination_requested = set()
         killed = set()
+        # A target starts before the process that sends to it. Stop one at a time from the last
+        # start, so requests still in flight at the window end get their replies.
         for _, process in reversed(self.processes):
-            if process.poll() is None:
-                termination_requested.add(process)
-                process.terminate()
-        for _, process in reversed(self.processes):
+            if process.poll() is not None:
+                continue
+            termination_requested.add(process)
+            process.terminate()
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:

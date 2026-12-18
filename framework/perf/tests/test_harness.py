@@ -159,6 +159,47 @@ class OwnedProcessCleanupTests(unittest.TestCase):
                     self.assertFalse(issues)
 
 
+    @unittest.skipUnless(os.name == "posix", "The stop order is observed through SIGTERM handlers")
+    def test_cleanup_stops_the_requesting_process_while_its_target_still_runs(self):
+        # The target starts first. A request left in flight at the window end needs its reply.
+        target = ("import pathlib, signal, sys, time; ready, stopped = map(pathlib.Path, sys.argv[1:]); "
+                  "signal.signal(signal.SIGTERM, lambda *_: (stopped.touch(), sys.exit(0))); "
+                  "ready.touch(); time.sleep(30)")
+        source = """import pathlib, signal, sys, time
+ready, stopped = map(pathlib.Path, sys.argv[1:])
+def stop(*_):
+    until = time.monotonic() + 1
+    while time.monotonic() < until:
+        if stopped.exists():
+            sys.exit(9)
+        time.sleep(0.01)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+ready.touch()
+time.sleep(30)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            cell = Path(directory)
+            (cell / "logs").mkdir()
+            (cell / "tmp").mkdir()
+            owner = OwnedProcesses(cell, None)
+            stopped = cell / "tmp" / "target-stopped"
+            for name, script in (("target", target), ("source", source)):
+                ready = cell / "tmp" / f"{name}-ready"
+                process = owner.start(name, [sys.executable, "-c", script, str(ready), str(stopped)])
+                deadline = time.monotonic() + 5
+                while not ready.exists() and time.monotonic() < deadline:
+                    self.assertIsNone(process.poll(), f"{name} exited before registering its handler")
+                    time.sleep(0.01)
+                self.assertTrue(ready.exists(), f"{name} did not become ready")
+
+            self.assertFalse(owner.cleanup())
+            self.assertTrue(stopped.exists())
+            entries = json.loads((cell / "cleanup.json").read_text())["ownedProcesses"]
+            self.assertEqual([(entry["name"], entry["exitCode"], entry["killed"]) for entry in entries],
+                             [("target", 0, False), ("source", 0, False)])
+
+
 class ListenerOwnershipTests(unittest.TestCase):
     def test_roles_only_request_os_binding_and_have_no_runner_reservation(self):
         args = options(["single", "--scenario", "pubsub-fanout-echo", "--subscriber-count", "2", *COMMON])

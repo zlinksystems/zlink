@@ -98,7 +98,7 @@ Object role과 Store 필요성은 [MeshNode 계약][mesh]을 따르며, Store가
 | reset | 제출 정지·잔여 작업 종료 뒤 모든 참여자의 같은 resetSeq 응답을 확인한다 | 제외 |
 | measured | 시작 barrier를 통과한 owner가 monotonic duration 동안 부하를 실행한다 | 포함 |
 | report | Window가 끝나면 새 operation 없이 owner별 원본과 histogram을 수집해 셀 결과를 만든다 | 제외 |
-| cleanup | 이번 셀이 소유한 client/server를 종료하고 run 소유 자원을 정리한다 | 제외 |
+| cleanup | 이번 셀이 소유한 client/server를 나중에 시작한 것부터 하나씩 종료하고 run 소유 자원을 정리한다. 요청을 보낸 쪽이 끝날 때까지 답하는 쪽이 살아 있어야 window 끝에 남은 요청이 답을 받는다 | 제외 |
 
 ### 4.1 Window와 reset
 
