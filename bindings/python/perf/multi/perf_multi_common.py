@@ -355,6 +355,7 @@ def resolve_multi_monitor_hwm_bytes(environment=None, *, cli_value=None):
 
 
 def resolve_multi_reqrep_timeout_ms():
+    # PERF_MULTI_REQREP_TIMEOUT_MS configures paced requests only.
     return _env_int("PERF_MULTI_REQREP_TIMEOUT_MS", 200)
 
 

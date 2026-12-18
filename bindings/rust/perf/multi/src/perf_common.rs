@@ -1221,6 +1221,7 @@ pub fn resolve_multi_monitor_hwm_bytes() -> u64 {
 }
 
 pub fn resolve_multi_reqrep_timeout() -> Duration {
+    // PERF_MULTI_REQREP_TIMEOUT_MS configures paced requests only.
     Duration::from_millis(env_or("PERF_MULTI_REQREP_TIMEOUT_MS", DEFAULT_TIMEOUT_MS).max(1) as u64)
 }
 

@@ -260,11 +260,10 @@ final class PerfMultiSocketReqRep {
         long activeNs = config.durationSeconds() * NS_PER_SECOND;
         int latencySeconds = PerfUtil.intEnv("PERF_MULTI_LATENCY_DURATION_SECONDS",
             config.durationSeconds());
-        int requestTimeoutMs = resolveRequestTimeoutMs();
-        Duration timeout = Duration.ofMillis(requestTimeoutMs);
+        Duration pacedTimeout = Duration.ofMillis(resolveRequestTimeoutMs());
         int clientCount = clients.size();
         long drainNs = Math.max(PerfMultiRoutedSendCoordinator.sendDrainTimeout().toNanos(),
-            timeout.toNanos() * 4);
+            pacedTimeout.toNanos() * 4);
         SubmitDiagnostics diagnostics;
         try (payloadTemplates;
              PerfSocketPollSet completionPoller = PerfSocketPollSet.fromSockets(
@@ -282,6 +281,8 @@ final class PerfMultiSocketReqRep {
             for (int phase : new int[]{PHASE_ACTIVE, PHASE_LATENCY}) {
                 payloadTemplates.startPhase();
                 boolean paced = phase == PHASE_LATENCY;
+                Duration timeout = paced ? pacedTimeout
+                    : Duration.ofNanos(PerfMultiPacing.PHASE_DRAIN_LIMIT_NS);
                 long epoch = System.nanoTime();
                 var schedule = paced ? new PerfMultiPacing.Schedule(epoch, heavy == null
                     ? PerfMultiPacing.targetRate(metrics.eventCount(), config.durationSeconds())
@@ -756,6 +757,7 @@ final class PerfMultiSocketReqRep {
     }
 
     private static int resolveRequestTimeoutMs() {
+        // PERF_MULTI_REQREP_TIMEOUT_MS configures paced requests only.
         String configured = System.getenv("PERF_MULTI_REQREP_TIMEOUT_MS");
         if (configured == null || configured.isBlank()) {
             return 200;

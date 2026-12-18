@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -12,14 +13,19 @@ import (
 )
 
 type drainObservation struct {
-	paced      atomic.Bool
-	delayed    bool
-	lateActive int
-	fences     int
+	paced           atomic.Bool
+	delayed         bool
+	lateActive      int
+	fences          int
+	checkTimeouts   bool
+	activeSuccesses int
+	activeTimeouts  int
+	pacedTimeouts   int
 }
 
 func observeDrainServer(server *zlink.RouterSocket, route zlink.RoutingID, stop <-chan struct{}, stall bool, observation *drainObservation, echo func(*zlink.Received) error) error {
 	var firstActive time.Time
+	var stalledActive, stalledPaced bool
 	var received zlink.Received
 	defer received.Close()
 	for {
@@ -31,6 +37,14 @@ func observeDrainServer(server *zlink.RouterSocket, route zlink.RoutingID, stop 
 		if stall && !observation.delayed && !firstActive.IsZero() && time.Since(firstActive) >= 800*time.Millisecond {
 			observation.delayed = true
 			time.Sleep(900 * time.Millisecond)
+		}
+		if observation.checkTimeouts && !stalledActive && !firstActive.IsZero() {
+			stalledActive = true
+			time.Sleep(300 * time.Millisecond)
+		}
+		if observation.checkTimeouts && !stalledPaced && observation.paced.Load() {
+			stalledPaced = true
+			time.Sleep(300 * time.Millisecond)
 		}
 		ok, err := server.Recv(&received, zlink.RecvFlagsDontWait)
 		if err != nil {
@@ -70,9 +84,13 @@ func observeDrainServer(server *zlink.RouterSocket, route zlink.RoutingID, stop 
 func testDrainFence(t *testing.T, pattern string, echo func(*zlink.Received) error, run func(*zlink.DealerSocket, multiConfig, *drainObservation)) {
 	t.Helper()
 	for _, tc := range []struct {
-		name  string
-		stall bool
-	}{{"control", false}, {"receive_stall", true}} {
+		name          string
+		stall         bool
+		checkTimeouts bool
+	}{{"control", false, false}, {"receive_stall", true, false}, {"phase_timeouts", false, true}} {
+		if tc.checkTimeouts && pattern != "DEALER_ROUTER_REQREP" {
+			continue
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, err := zlink.NewContext()
 			if err != nil {
@@ -99,7 +117,7 @@ func testDrainFence(t *testing.T, pattern string, echo func(*zlink.Received) err
 
 			stop := make(chan struct{})
 			done := make(chan error, 1)
-			observation := new(drainObservation)
+			observation := &drainObservation{checkTimeouts: tc.checkTimeouts}
 			go func() { done <- observeDrainServer(server, route, stop, tc.stall, observation, echo) }()
 			defer func() {
 				close(stop)
@@ -116,6 +134,13 @@ func testDrainFence(t *testing.T, pattern string, echo func(*zlink.Received) err
 				}
 			}()
 			run(client, multiConfig{pattern: pattern, transport: "inproc", clients: 1, msgSize: 64, duration: time.Second}, observation)
+			if tc.checkTimeouts {
+				t.Logf("300 ms delay: active successes=%d, active timeouts=%d, paced timeouts=%d",
+					observation.activeSuccesses, observation.activeTimeouts, observation.pacedTimeouts)
+				if observation.activeSuccesses == 0 || observation.activeTimeouts != 0 || observation.pacedTimeouts == 0 {
+					t.Error("unexpected phase timeout outcomes")
+				}
+			}
 		})
 	}
 }
@@ -158,7 +183,32 @@ func (r *observedDrainRequest) Submit(ctx context.Context) (zlink.RequestSubmiss
 			time.Sleep(time.Millisecond)
 		}
 	}
+	if err == nil && r.observation.checkTimeouts {
+		submission = observedReply{submission, r.observation, r.phase}
+	}
 	return submission, err
+}
+
+type observedReply struct {
+	zlink.RequestSubmission
+	observation *drainObservation
+	phase       uint8
+}
+
+func (r observedReply) Reply(ctx context.Context) ([]*zlink.Message, error) {
+	parts, err := r.RequestSubmission.Reply(ctx)
+	var requestErr *zlink.RequestError
+	timedOut := errors.As(err, &requestErr) && requestErr.Result == zlink.RequestTimedOut
+	if r.phase == perfcommon.PhaseActive && err == nil {
+		r.observation.activeSuccesses++
+	}
+	if r.phase == perfcommon.PhaseActive && timedOut {
+		r.observation.activeTimeouts++
+	}
+	if r.phase == perfcommon.PhaseLatency && timedOut {
+		r.observation.pacedTimeouts++
+	}
+	return parts, err
 }
 
 func TestReqRepDrainFence(t *testing.T) {
@@ -175,5 +225,6 @@ func TestReqRepDrainFence(t *testing.T) {
 		_, _, active := runMultiReqRepWindow(cfg, slots, poller, timeout, nil)
 		schedule := newMultiSchedule(time.Now(), active.Count, cfg.duration)
 		runMultiReqRepWindow(cfg, slots, poller, timeout, schedule)
+
 	})
 }

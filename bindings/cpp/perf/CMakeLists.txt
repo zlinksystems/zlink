@@ -258,6 +258,13 @@ if(ZLINK_CPP_REGISTER_CTEST AND UNIX AND NOT WIN32)
       set_tests_properties(perf_cpp_sendsend_drain_${scenario} PROPERTIES
         LABELS "perf-regression" TIMEOUT 25)
     endforeach()
+    add_test(NAME perf_cpp_reqrep_phase_timeouts
+      COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/multi/tests/perf_drain_contract.py"
+        $<TARGET_FILE:cpp_comp_src_dealer_router_reqrep_server>
+        $<TARGET_FILE:cpp_comp_src_dealer_router_reqrep_client>
+        $<TARGET_FILE:perf_cpp_drain_trace> timeouts)
+    set_tests_properties(perf_cpp_reqrep_phase_timeouts PROPERTIES
+      LABELS "perf-regression" TIMEOUT 25)
   endif()
 
   add_test(NAME perf_cpp_multi_dealer_dealer_runtime_smoke

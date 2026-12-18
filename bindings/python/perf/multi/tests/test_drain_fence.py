@@ -20,6 +20,15 @@ from perf_multi_measurement import PHASE_ACTIVE, PHASE_DRAIN_FENCE, PHASE_LATENC
 @pytest.mark.parametrize("inject_delay", [False, True], ids=["control", "900ms-delay"])
 @pytest.mark.parametrize("reqrep", [True, False], ids=["reqrep", "sendsend"])
 def test_paced_starts_after_connection_fences(monkeypatch, inject_delay, reqrep):
+    check_phase_boundary(monkeypatch, inject_delay, reqrep)
+
+
+def test_reqrep_phase_timeouts(monkeypatch):
+    monkeypatch.setenv("PERF_MULTI_REQREP_TIMEOUT_MS", "200")
+    check_phase_boundary(monkeypatch, False, True, check_timeouts=True)
+
+
+def check_phase_boundary(monkeypatch, inject_delay, reqrep, *, check_timeouts=False):
     run_id = 1
     size = 64
     first_active = None
@@ -28,6 +37,8 @@ def test_paced_starts_after_connection_fences(monkeypatch, inject_delay, reqrep)
     fences = Counter()
     fences_at_paced_start = None
     delayed = False
+    stalled = set()
+    outcomes = Counter()
     server = reqrep_server if reqrep else relay
     client = reqrep_client if reqrep else echo_client
     submit_owner = reqrep_client if reqrep else sendsend
@@ -39,6 +50,13 @@ def test_paced_starts_after_connection_fences(monkeypatch, inject_delay, reqrep)
         nonlocal first_active, fences_at_paced_start
         phase, _, _ = metric_header(payload, size, run_id)
         submission = submit(sock, payload, **kwargs)
+        if check_timeouts and phase in (PHASE_ACTIVE, PHASE_LATENCY):
+            def record_outcome(reply):
+                error = reply.exception()
+                outcome = "success" if error is None else error.result
+                outcomes[phase, outcome] += 1
+
+            submission.reply.add_done_callback(record_outcome)
         if submission.result == zlink.SubmitResult.OK:
             if phase == PHASE_ACTIVE:
                 if first_active is None:
@@ -57,6 +75,13 @@ def test_paced_starts_after_connection_fences(monkeypatch, inject_delay, reqrep)
             if time.monotonic() >= first_active + 0.8:
                 delayed = True
                 time.sleep(0.9)
+        if check_timeouts:
+            if first_active is not None and PHASE_ACTIVE not in stalled:
+                stalled.add(PHASE_ACTIVE)
+                time.sleep(0.3)
+            if paced_routes and PHASE_LATENCY not in stalled:
+                stalled.add(PHASE_LATENCY)
+                time.sleep(0.3)
         request = receive(*args, **kwargs)
         if request is not None:
             phase, _, _ = metric_header(request.parts[0].data, size, run_id)
@@ -109,3 +134,13 @@ def test_paced_starts_after_connection_fences(monkeypatch, inject_delay, reqrep)
     assert paced_routes == {b"CLIENT-0", b"CLIENT-1"}
     assert len(late_active) == 0
     assert fences_at_paced_start == fences == {route: 1 for route in paced_routes}
+
+    if check_timeouts:
+        active_timeouts = outcomes[PHASE_ACTIVE, zlink.RequestResult.TIMED_OUT]
+        paced_timeouts = outcomes[PHASE_LATENCY, zlink.RequestResult.TIMED_OUT]
+        active_successes = outcomes[PHASE_ACTIVE, "success"]
+        print(f"300 ms delay: active successes={active_successes}, "
+              f"active timeouts={active_timeouts}, paced timeouts={paced_timeouts}")
+        assert stalled == {PHASE_ACTIVE, PHASE_LATENCY}
+        assert paced_timeouts > 0
+        assert active_successes > 0 and active_timeouts == 0
