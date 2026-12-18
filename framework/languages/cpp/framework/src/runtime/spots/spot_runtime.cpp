@@ -2,6 +2,7 @@
 
 #include "spot_runtime_internal.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/timers/timer_runtime.hpp"
 #include <zlink/framework/contracts/configuration/zlink_builder.hpp>
 #include <zlink/framework/contracts/channels/call.hpp>
@@ -432,11 +433,16 @@ bool spot_context_state_t::idle_quiescent () const
     return true;
 }
 
-bool spot_context_state_t::admit_core (
-  bool claim, const instance_spot_retained_message_t *retained_record) noexcept
+bool spot_context_state_t::admit_core (bool claim,
+                                       const instance_spot_retained_message_t *retained_record,
+                                       std::string_view actor_request_packet_name) noexcept
 {
+    // Host relocation §14 waits for the session barrier before closing Spots.
     if ((claim && node
-         && (node->host_draining () || node->stopping.load (std::memory_order_acquire)))
+         && (node->stopping.load (std::memory_order_acquire)
+             || (node->host_draining ()
+                 && actor_request_packet_name
+                      != runtime::protocol::session_disconnected_packet_name)))
         || admission_sealed || (closed && claim && !retained_record))
         return false;
     if (claim)
@@ -445,10 +451,12 @@ bool spot_context_state_t::admit_core (
 }
 
 bool spot_context_state_t::admit (bool claim,
-                                  const instance_spot_retained_message_t *retained_record)
+                                  const instance_spot_retained_message_t *retained_record,
+                                  std::string_view actor_request_packet_name)
 {
-    return state_sync (
-      [this, claim, retained_record] { return admit_core (claim, retained_record); });
+    return state_sync ([this, claim, retained_record, actor_request_packet_name] {
+        return admit_core (claim, retained_record, actor_request_packet_name);
+    });
 }
 
 framework_exception_t spot_context_state_t::target_not_found (std::string message)
