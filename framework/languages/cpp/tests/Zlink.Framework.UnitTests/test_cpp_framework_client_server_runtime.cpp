@@ -1978,6 +1978,7 @@ void verify_sealed_client_server_rejects_request ()
             && reply_header.value ().kind
                  == zlink::framework::runtime::messaging::message_kind_t::error);
     assert (reply_header.value ().error_code == "shutting_down");
+    assert (reply_body (response.value ()) == "null");
     assert (server.mailbox ().pending_messages (
               zlink::framework::runtime::mesh::service_mailbox_domain_t::application)
             == 0);

@@ -935,13 +935,9 @@ task_t<bool> raw_client_server_server_t::reply (const mesh::service_mailbox_reco
     if (!port)
         co_return false;
     zlink::framework::detail::channel_reply_writer_t writer;
-    auto header = writer.create_error_header (decoded_header.channel_name, decoded_header, error);
-    //  The error reply body is the JSON literal `null`, matching the other
-    //  language runtimes' error envelope emission.
-    std::vector<zlink::message_t> parts;
-    parts.push_back (messaging::envelope_codec_t{}.encode_channel_record (
-      header, std::as_bytes (std::span (std::string_view ("null")))));
-    co_return port->reply (request.source_rid (), *request.reply_token (), parts);
+    auto parts = writer.reply_error_record (decoded_header.channel_name, decoded_header, error);
+    co_return port->reply (request.source_rid (), *request.reply_token (),
+                           std::move (parts).take_items ());
 }
 
 bool raw_client_server_server_t::byte_vector_less_t::operator() (

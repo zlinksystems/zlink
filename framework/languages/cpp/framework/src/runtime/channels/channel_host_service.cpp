@@ -523,12 +523,8 @@ class channel_host_service_t::server_loop_t
             framework_exception_t error (
               framework_error_kind_t::shutting_down,
               "ClientServer is shutting down and rejects application work");
-            std::vector<zlink::message_t> reply_parts;
-            reply_parts.push_back (messaging::envelope_codec_t{}.encode_channel_record (
-              writer.create_error_header (_channel_name, decoded.value (), error),
-              std::as_bytes (std::span (std::string_view ("null")))));
             reply (record.source_rid (), *token,
-                   messaging::message_parts_t (std::move (reply_parts)));
+                   writer.reply_error_record (_channel_name, decoded.value (), error));
         }
         detail::dispatch_error_reporter_t (_runtime.dispatch_options_ref ()).report_lazy ([&] {
             message_dispatch_error_event_t event{

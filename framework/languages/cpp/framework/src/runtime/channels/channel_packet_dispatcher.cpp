@@ -100,8 +100,7 @@ complete_channel_request (const channel_runtime_t &runtime,
               reply.error () ? std::make_exception_ptr (*reply.error ()) : std::exception_ptr{}};
         });
         return result_t<runtime::messaging::message_parts_t>::success (
-          encode_reply_record (writer.create_error_header (std::move (channel_name), header, error),
-                               zlink::message_t::from ("")));
+          writer.reply_error_record (channel_name, header, error));
     }
     if (flow.enabled_for (message_flow_outcome_t::replied)) {
         flow.trace (message_flow_outcome_t::replied,
@@ -363,10 +362,8 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
                 framework_exception_t error (body.error_kind (), body.error ()
                                                                    ? body.error ()->what ()
                                                                    : "channel body decode failed");
-                return finish_result (
-                  result_t<runtime::messaging::message_parts_t>::success (encode_reply_record (
-                    writer.create_error_header (std::move (channel_name), header.value (), error),
-                    zlink::message_t::from (""))));
+                return finish_result (result_t<runtime::messaging::message_parts_t>::success (
+                  writer.reply_error_record (channel_name, header.value (), error)));
             }
             return finish_result (detail::propagate_failure<runtime::messaging::message_parts_t> (
               body, "channel body decode failed"));
