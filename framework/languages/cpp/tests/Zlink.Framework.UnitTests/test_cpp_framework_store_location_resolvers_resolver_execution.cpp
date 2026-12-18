@@ -271,7 +271,7 @@ class yielding_user_spot_client_t final : public zlink::framework::hosted_servic
         auto done = completed.get_future ();
         std::atomic_int remaining{2};
         for (const auto spot_id : yielding_spot_ids) {
-            fw::runtime::handler_coroutine_executor ()->post_native_continuation (
+            fw::runtime::handler_coroutine_executor ().post_native_continuation (
               [&manager, &remaining, &completed, spot_id] {
                   auto pending = manager.get_or_create (fw::spot_id_t (spot_id), "room").async ();
                   fw::detail::observe_task_completion (
@@ -283,7 +283,7 @@ class yielding_user_spot_client_t final : public zlink::framework::hosted_servic
               });
         }
         both_handlers_entered = store.wait_for_handlers ();
-        fw::runtime::handler_coroutine_executor ()->post_native_continuation (
+        fw::runtime::handler_coroutine_executor ().post_native_continuation (
           [&probe] { probe.set_value (); });
         worker_available =
           probed.wait_for (std::chrono::milliseconds (300)) == std::future_status::ready;
@@ -417,7 +417,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
     std::promise<void> all_resolved;
     auto finished = all_resolved.get_future ();
     for (int index = 0; index < requests; ++index) {
-        fw::runtime::handler_coroutine_executor ()->post_native_continuation ([&] {
+        fw::runtime::handler_coroutine_executor ().post_native_continuation ([&] {
             (void) resolve_on_handler_executor (resolvers, resolved, remaining, all_resolved);
         });
     }

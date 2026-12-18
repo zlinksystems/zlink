@@ -56,7 +56,7 @@ int main ()
 {
     // Standalone handler execution must not retain a dispatcher until static
     // executor destruction. Provider registrations own their completion turns.
-    assert (!zlink::framework::runtime::handler_coroutine_executor ()->completion_dispatcher ());
+    assert (!zlink::framework::runtime::handler_coroutine_executor ().completion_dispatcher ());
     zlink::framework::runtime::shutdown_handler_coroutine_executor ();
     {
         auto configured = zlink::framework::app_t::create ();
@@ -99,14 +99,5 @@ int main ()
     scheduler ([&] { resumed.set_value (); });
     result.get ();
     runtime::shutdown_handler_coroutine_executor ();
-    for (int host = 0; host != 4; ++host) {
-        runtime::configure_handler_coroutine_executor (2);
-        auto borrowed = runtime::handler_coroutine_executor ();
-        std::weak_ptr retired (borrowed);
-        runtime::shutdown_handler_coroutine_executor ();
-        assert (!retired.expired ());
-        borrowed.reset ();
-        assert (retired.expired ());
-    }
     return 0;
 }

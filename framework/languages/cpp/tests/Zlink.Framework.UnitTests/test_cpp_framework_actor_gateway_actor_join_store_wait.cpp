@@ -106,7 +106,7 @@ int remote_actor_join_store_read_does_not_wait_for_handler_workers ()
     std::promise<void> worker_entered;
     std::promise<void> release_worker;
     auto released = release_worker.get_future ().share ();
-    runtime::handler_coroutine_executor ()->post_native_continuation ([&worker_entered, released] {
+    runtime::handler_coroutine_executor ().post_native_continuation ([&worker_entered, released] {
         worker_entered.set_value ();
         released.wait ();
     });

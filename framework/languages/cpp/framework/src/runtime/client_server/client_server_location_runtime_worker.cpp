@@ -186,7 +186,7 @@ struct client_server_location_runtime_t::transport_role_t final : offload_execut
     void dispatch_remaining () override
     {
         if (!turns.empty ())
-            handler_coroutine_executor ()->post_native_continuations (turns);
+            handler_coroutine_executor ().post_native_continuations (turns);
     }
 
     client_server_location_runtime_t &runtime;

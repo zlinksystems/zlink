@@ -100,7 +100,7 @@ struct client_server_location_runtime_test_access_t
     static task_t<void> drain (client_server_location_runtime_t &runtime,
                                std::shared_ptr<raw_client_server_server_t> server)
     {
-        return handler_coroutine_executor ()->submit<void> (
+        return handler_coroutine_executor ().submit<void> (
           [&runtime, server] { return runtime.drain_server_owner (server, "overlap"); });
     }
 

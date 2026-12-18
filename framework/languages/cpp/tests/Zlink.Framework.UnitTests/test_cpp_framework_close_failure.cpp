@@ -611,7 +611,7 @@ int main (int argc, char **argv)
         std::promise<void> executor_entered;
         std::promise<void> executor_release;
         auto release = executor_release.get_future ().share ();
-        zlink::framework::runtime::handler_coroutine_executor ()->post_native_continuation (
+        zlink::framework::runtime::handler_coroutine_executor ().post_native_continuation (
           [&, release] {
               executor_entered.set_value ();
               release.wait ();

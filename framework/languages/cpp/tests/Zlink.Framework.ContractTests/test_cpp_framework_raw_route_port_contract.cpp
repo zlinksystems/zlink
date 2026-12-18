@@ -465,7 +465,7 @@ void verify_binding_completion_bypasses_handler_executor ()
     std::condition_variable blocker_changed;
     bool blocker_started = false;
     bool release_blocker = false;
-    zlink::framework::runtime::handler_coroutine_executor ()->post_native_continuation ([&] {
+    zlink::framework::runtime::handler_coroutine_executor ().post_native_continuation ([&] {
         std::unique_lock lock (blocker_mutex);
         blocker_started = true;
         blocker_changed.notify_all ();

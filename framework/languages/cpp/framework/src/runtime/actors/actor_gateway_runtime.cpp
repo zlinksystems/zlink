@@ -1663,7 +1663,7 @@ task_t<void> session_actor_t::relay_internal (
            * constructing that coroutine so a STREAM callback cannot enter an
            * Actor delivery turn inline; the Actor runtime then selects its
            * PerActor or SpotWide execution gate as usual. */
-          auto offloaded = runtime::handler_coroutine_executor ()->submit<void> (
+          auto offloaded = runtime::handler_coroutine_executor ().submit<void> (
             [dispatcher = std::move (dispatcher), actor = std::move (actor),
              actor_context = std::move (actor_context), relay_header = std::move (relay_header),
              payload,
@@ -1834,7 +1834,7 @@ request_task_t<message_t> session_actor_t::relay_request_internal (
     }
     auto actor_context = std::make_shared<actor_context_t> (context ());
     return request_task_t<message_t> (
-      runtime::handler_coroutine_executor ()->submit<message_t> (
+      runtime::handler_coroutine_executor ().submit<message_t> (
         [state = _state, dispatcher = std::move (dispatcher), actor = _ref,
          actor_context = std::move (actor_context), relay_header = std::move (relay_header),
          payload, relay_source = std::move (relay_source), timeout, admitted,
