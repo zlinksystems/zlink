@@ -85,6 +85,6 @@ func recvSubscriptionEventInto(
 	}
 	out.routingID = routingIDFromC(rid)
 	out.subscribed = subscribed != 0
-	out.topic = string(topicBuf[:int(topicLen)])
+	out.topic = receivedTopic(out.topic, topicBuf[:int(topicLen)])
 	return nil
 }
