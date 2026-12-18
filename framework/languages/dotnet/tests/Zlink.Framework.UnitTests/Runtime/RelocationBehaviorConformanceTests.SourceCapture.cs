@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Errors;
@@ -19,6 +21,12 @@ public sealed partial class RelocationBehaviorConformanceTests
         bool rejectPrepare
     )
     {
+        using var flowListener = Environment.GetEnvironmentVariable(
+            RelocationBehaviorHost.FlowPathEnvironmentVariable
+        )
+            is { } flowPath
+            ? new TestHostMessageFlowListener(flowPath)
+            : null;
         const string mesh = RelocationBehaviorHost.MeshName;
         const string inventoryPrefix = "zlink:v11:";
         var timeout = TimeSpan.FromSeconds(10);
@@ -31,6 +39,27 @@ public sealed partial class RelocationBehaviorConformanceTests
         var store = new ZLinkInMemoryProviderLocationStore();
         var repository = new ZLinkProviderLocationRepository(store);
         var roots = new SynchronizedRelocationStore();
+        var interruptionSamples = new ConcurrentQueue<double>();
+        using var metrics = new MeterListener
+        {
+            InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Name == "zlink.relocation.interruption")
+                    listener.EnableMeasurementEvents(instrument);
+            },
+        };
+        metrics.SetMeasurementEventCallback<double>(
+            (_, value, tags, _) =>
+            {
+                foreach (var tag in tags)
+                    if (
+                        tag.Key == "unit_kind"
+                        && Equals(tag.Value, instanceSpot ? "instance_spot" : "user_spot")
+                    )
+                        interruptionSamples.Enqueue(value);
+            }
+        );
+        metrics.Start();
         var transport = new CanonicalRelocationTransportProbe(trace)
         {
             PrepareRejection = rejectPrepare
@@ -43,7 +72,6 @@ public sealed partial class RelocationBehaviorConformanceTests
                 }
                 : null,
         };
-        transport.ReleaseCutoverSend.TrySetResult();
 
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
@@ -163,16 +191,24 @@ public sealed partial class RelocationBehaviorConformanceTests
             );
             Assert.Equal(initial.StoreVersion, representative.Entry.ExpectedStoreVersion);
             Assert.Equal(initial.Payload.ToArray(), representative.Payload.ToArray());
+            transport.ReleasePrepareCall.TrySetResult();
+            if (!rejectPrepare)
+            {
+                await transport.CutoverSendStarted.Task.WaitAsync(timeout);
+                Assert.Empty(interruptionSamples);
+            }
         }
         finally
         {
             transport.ReleasePrepareCall.TrySetResult();
+            transport.ReleaseCutoverSend.TrySetResult();
             await relocation;
         }
 
         var outcome = (await relocation).Outcome;
         if (rejectPrepare)
         {
+            Assert.Empty(interruptionSamples);
             Assert.Equal(ZLinkFrameworkRelocationOutcome.Blocked, outcome);
             var restored = await ReadSourceAsync();
             Assert.Null(restored.Relocation);
@@ -186,6 +222,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         }
         else
         {
+            Assert.Single(interruptionSamples);
             Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, outcome);
             Assert.Equal(target.LocalNodeRid, (await ReadSourceAsync()).Allocation.Descriptor.Rid);
         }

@@ -48,6 +48,11 @@ Choose a Framework archive for your platform from the [GitHub Release](https://g
 
 The release tag is [`framework-cpp/v0.36.0`](https://github.com/zlink-systems/zlink/releases/tag/framework-cpp%2Fv0.36.0).
 
+## Public API Changes
+
+- Removed `max_send_payload_size` and `max_receive_payload_size` from `zlink::stream_connector::connector_options_t`. The connector puts no limit on the size of a message; only the server `MaxMessageSize` limits message size (stream-connector common spec §4.7). Code that used these options on 0.35.x must remove them. (#6793, d901301e19)
+- The same change removed the error code `error_code_t::frame_too_large` (Unreal `EZLinkStreamErrorCode::FrameTooLarge`), and `compression_codec_t::decompress(payload, max_decompressed_size)` became `decompress(payload)`. Decompressed results have no size limit either. (#6793, 56ec62322a)
+
 ## Behavior Change Candidates
 
-- No confirmed public API breaking change was identified. #6652 changes the internal transport for Stream nodes without a mesh when TLS and WebSocket are disabled. Users relying on connection lifetime, errors, or address behavior from the former Asio path should check compatibility. The PR says drain rejection, Actor detach, and session addresses were aligned with the Core path.
+- Apart from the connector size options removal above, no confirmed public API breaking change was identified. #6652 changes the internal transport for Stream nodes without a mesh when TLS and WebSocket are disabled. Users relying on connection lifetime, errors, or address behavior from the former Asio path should check compatibility. The PR says drain rejection, Actor detach, and session addresses were aligned with the Core path.

@@ -164,6 +164,13 @@ poller wait 이후 hot path는 poller가 ready로 보고한 source만 처리해�
     completion을 계속 진행한다. HWM은 send admission queue를 제한하고, reply를
     기다리는 request 수는 실제 admission과 completion 속도로 정해진다.
     응답을 받아야 다음 request를 보내는 1:1 ping-pong으로 직렬화하지 않는다.
+  - **active 단계의 request timeout은 측정 장치가 아니라 정리용 상한이다.** 값은 active 뒤 drain 상한과 같은
+    60초다. 미결 수를 고정하지 않는 이 제출 방식에서 짧은 timeout(예: 200 ms)을 두면 상대 앞에 쌓인 요청이 timeout으로
+    실패해, 더 깊이 쌓는 client가 성공 수를 잃을 수 있다. 2026-12-18 #25 측정(같은 C 서버, C WSS 1 KiB)에서 소켓당 최대
+    미결은 C client 829~1,025건, C++ 160~501건이었고 C 쪽에서만 active timeout이 크게 났다. 미결 깊이와 서버 수신 지연이
+    함께 움직였고 Core 결함 후보는 관측되지 않아, 이 설명이 우세하다(확정은 아님, start d25stall report 5차 절).
+    사용자 결정 2026-12-18.
+    처리량은 지금처럼 active 창 안에 끝난 성공만 센다. paced 단계의 request timeout은 기존 값(C 기준 러너 기본값)을 유지한다.
   - C reference는 public callback request terminal로 제출하고, 같은 active
     poller에 requester socket을 `POLLCOMPLETION` 단독으로 등록한다. 이 등록은
     reply progress와 completion callback drain을 public poller loop에 묶는다.
@@ -750,6 +757,13 @@ latency는 패턴 유형에 따라 측정 방식을 분리한다.
 - PUBSUB의 publisher는 drain 완료 신호를 받은 뒤 paced 송신을 시작한다. subscriber는
   위 표본 구간의 메시지를 받은 대로 모은다. 규칙은
   [PERF_POLICY.md "PUBSUB multi latency"](PERF_POLICY.md#pubsub-multi-latency)를 따른다.
+- SENDSEND·REQREP처럼 client가 요청을 보내고 같은 연결로 응답을 받는 패턴의 active 뒤 drain은, active 단계에
+  제출한 요청이 client에서 모두 끝난 것(응답·실패·timeout)만으로 끝나지 않는다. 각 client 연결은 그 뒤 같은 연결로
+  drain fence 요청 하나를 보내고, 그 응답을 받은 뒤에 paced 단계를 시작한다. 한 연결의 요청은 순서대로 상대에
+  도착하므로 fence 응답은 그 연결의 앞 단계 요청을 상대가 모두 받았다는 경계다. timeout으로 끝난 active 요청이
+  상대에 늦게 도착해 paced 요청 앞에 끼면 paced latency에 앞 단계 비용이 섞이기 때문이다(2026-12-18, #25).
+  fence 요청과 응답은 처리량·latency 표본에 넣지 않는다. 상한은 active 종료 후 60초이고, 상한 안에 모든 연결의
+  fence 응답을 받지 못하면 그 칸 전체가 실패다. 이 규칙은 C 기준 러너가 소유하고 다른 언어 러너는 같은 의미로 따른다.
 - PUBSUB의 paced 단계 drain도 같은 60초 상한을 가진다. 상한에 도달하면 case는 실패하지 않고 throughput을 유지하며
   latency만 `invalid:paced_drain_timeout`으로 기록한다. PUBSUB에서 case 전체 `fail`은 active 단계 상한뿐이다.
   이 예외는 PUBSUB에만 적용한다. 그 밖의 패턴(SENDSEND·REQREP 등)은 C 기준 러너처럼 paced drain 상한에 도달하면

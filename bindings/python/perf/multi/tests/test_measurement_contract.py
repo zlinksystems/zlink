@@ -5,7 +5,7 @@ import pytest
 import zlink
 
 import perf_multi_common as common
-from perf_multi_measurement import PHASE_LATENCY, Schedule, record_receive
+from perf_multi_measurement import PHASE_LATENCY, Schedule, metric_header, record_receive
 
 
 def test_pending_sends_do_not_advance_schedule():
@@ -51,7 +51,7 @@ def test_latency_uses_send_window():
         data = common.stamp_payload(
             common.new_payload(64), PHASE_LATENCY, run_id=1, sent_ts_ns=sent
         )
-        record_receive(data, 64, 1, 250, 200, sampler, 2, sample_start=100)
+        record_receive(metric_header(data, 64, 1), 250, 200, sampler, 2, sample_start=100)
     assert sampler.count == 2
 
 

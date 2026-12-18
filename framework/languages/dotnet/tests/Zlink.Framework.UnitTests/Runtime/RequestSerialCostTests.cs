@@ -15,6 +15,9 @@ public sealed class RequestSerialCostTests(ITestOutputHelper output)
 {
     private const int Iterations = 1000;
 
+    // Smallest managed object on a 64-bit runtime: header, method table, one field.
+    private const int MinObjectBytes = 24;
+
     // Spec 08 §4.3 W1-W3: inbound admission is one runtime lane turn and the
     // drain seal read it makes. Both decisions run in their owners' turns
     // without a per-request closure or delegate.
@@ -207,6 +210,7 @@ public sealed class RequestSerialCostTests(ITestOutputHelper output)
             Control();
         }
         var accepted = 0;
+        var closest = long.MaxValue;
         for (var sample = 0; sample < 12; sample++)
         {
             long actual = 0;
@@ -222,13 +226,23 @@ public sealed class RequestSerialCostTests(ITestOutputHelper output)
             output.WriteLine(
                 $"direct reply decode {actual / Iterations} B/op; reply owner control {baseline / Iterations} B/op"
             );
-            // The claim is per operation. The smallest object adds at least
-            // Iterations * 24 bytes, while a one-time runtime allocation inside
-            // the window does not change the per-operation value.
-            Assert.Equal(baseline / Iterations, actual / Iterations);
+            // The claim is per operation. An allocation the decode makes on
+            // every call adds at least Iterations * MinObjectBytes to every
+            // sample. A one-time runtime allocation inside one window (about
+            // 2 KB on either side) moves that sample's per-operation average
+            // across an integer-division boundary, so samples are compared by
+            // byte difference and the claim is judged by the closest sample:
+            // the decode adds its own allocation only if even that sample
+            // differs by half a minimum object per operation.
+            closest = Math.Min(closest, Math.Abs(actual - baseline));
             accepted++;
         }
         Assert.True(accepted > 0);
+        output.WriteLine($"closest sample differs by {closest} B per {Iterations}");
+        Assert.True(
+            closest < Iterations * MinObjectBytes / 2,
+            $"direct reply decode differs from the reply owner control by {closest}B per {Iterations}"
+        );
 
         long Decode()
         {

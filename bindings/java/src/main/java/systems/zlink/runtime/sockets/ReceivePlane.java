@@ -18,8 +18,6 @@ import systems.zlink.runtime.nativeapi.NativeRoutingIds;
 import systems.zlink.runtime.nativeapi.RecvScratch;
 
 final class ReceivePlane {
-    private static final ContractAccess.ReceivedAccess RECEIVED_ACCESS =
-        ContractAccess.receivedAccessForRuntime();
     private final NativeSocketRuntime socket;
     private final ThreadLocal<MultipartReceiveState> multipartReceiveState =
         ThreadLocal.withInitial(MultipartReceiveState::new);
@@ -38,21 +36,13 @@ final class ReceivePlane {
         try {
             prepareRecvLikeOperation();
             RecvScratch scratch = socket.recvScratch();
-            Message[] parts = receivePartsOrNull(handle, scratch, flags,
-                flags == ReceiveFlag.DONTWAIT);
-            if (parts == null) {
+            if (!receive(handle, scratch, flags, flags == ReceiveFlag.DONTWAIT)) {
                 return false;
             }
-            boolean adopted = false;
-            try {
-                populate(result, parts, null, 0L, false);
-                adopted = true;
-                return true;
-            } finally {
-                if (!adopted) {
-                    Message.closeAll(parts);
-                }
-            }
+            ContractAccess.nativeMessageAccessForRuntime().populateReceive(
+                result, scratch.partsOut.get(ValueLayout.ADDRESS, 0),
+                scratch.partCountOut.get(ValueLayout.JAVA_LONG, 0));
+            return true;
         } finally {
             socket.socketCore().releaseNativeCall();
         }
@@ -233,6 +223,15 @@ final class ReceivePlane {
     private Message[] receivePartsOrNull(MemorySegment handle, RecvScratch scratch,
                                          ReceiveFlag flags,
                                          boolean allowNoData) {
+        return receive(handle, scratch, flags, allowNoData)
+            ? InternalAccess.messageFromOwnedMessageVector(
+                scratch.partsOut.get(ValueLayout.ADDRESS, 0),
+                scratch.partCountOut.get(ValueLayout.JAVA_LONG, 0))
+            : null;
+    }
+
+    private boolean receive(MemorySegment handle, RecvScratch scratch,
+                            ReceiveFlag flags, boolean allowNoData) {
         int rc = flags == ReceiveFlag.DONTWAIT
             ? Native.recvNoWaitCritical(handle,
                 scratch.sourceRidOut, scratch.partsOut,
@@ -240,32 +239,13 @@ final class ReceivePlane {
             : Native.recv(handle, scratch.sourceRidOut,
                 scratch.partsOut, scratch.partCountOut, flags.getValue());
         if (rc == RecvResult.OK.value()) {
-            return InternalAccess.messageFromOwnedMessageVector(
-                scratch.partsOut.get(ValueLayout.ADDRESS, 0),
-                scratch.partCountOut.get(ValueLayout.JAVA_LONG, 0));
+            return true;
         }
         int errno = Native.errno();
         RecvResult result = RecvResult.fromValue(rc);
         if (allowNoData && result == RecvResult.NO_DATA) {
-            return null;
+            return false;
         }
         throw new ZlinkRecvException(result, errno);
-    }
-
-    private static void populate(Received target, Message[] parts,
-                                 byte[] routingIdBytes,
-                                 long replyTokenValue,
-                                 boolean hasReplyToken) {
-        if (parts.length == 1) {
-            RECEIVED_ACCESS.populateRoutedSinglePart(target, routingIdBytes,
-                parts[0], replyTokenValue, hasReplyToken, null, null);
-        } else if (parts.length == 2) {
-            RECEIVED_ACCESS.populateRoutedTwoParts(target, routingIdBytes,
-                parts[0], parts[1], replyTokenValue, hasReplyToken, null,
-                null);
-        } else {
-            RECEIVED_ACCESS.populateRoutedParts(target, routingIdBytes, parts,
-                replyTokenValue, hasReplyToken, null, null);
-        }
     }
 }

@@ -524,6 +524,8 @@ internal abstract partial class ZLinkSpotActivation
 
         RegisterWithoutSynchronizationContext(() =>
         {
+            Func<ZLinkSpotActorFrameBatch, ZLinkInboundOperationAdmission, bool> queueActorFrames =
+                TryQueueActorFrames;
             ZLinkSpotNativeDispatchRouter.Attach(
                 NativeSpot,
                 async receivedMessages =>
@@ -564,14 +566,7 @@ internal abstract partial class ZLinkSpotActivation
                         actorParts,
                         payloadOwner
                     );
-                    if (dispatchable.Count == 0)
-                    {
-                        dispatchable.Dispose();
-                        return;
-                    }
-
-                    if (!QueueActorFrames(dispatchable))
-                        dispatchable.Dispose();
+                    _dispatcher.AdmitActorFrames(dispatchable, queueActorFrames);
                 }
             );
 
@@ -1868,30 +1863,23 @@ internal abstract partial class ZLinkSpotActivation
         return true;
     }
 
-    private bool QueueActorFrames(ZLinkSpotActorFrameBatch frames)
+    private bool TryQueueActorFrames(
+        ZLinkSpotActorFrameBatch frames,
+        ZLinkInboundOperationAdmission operationAdmission
+    )
     {
-        var operationAdmission = _runtime.TryEnterInboundOperation(countAsRequest: false);
-        if (!operationAdmission.Accepted)
-            return false;
-
         var acceptedOperation = operationAdmission.CaptureOperation();
-        if (
-            _serial.TryRunDetached(
-                "user-spot-actor-frames",
-                async ct =>
-                {
-                    using (operationAdmission.Lease)
-                    using (ZLinkFrameworkRuntime.EnterAcceptedOperation(acceptedOperation))
-                        await _dispatcher
-                            .DispatchActorFramesAsync(frames, _serial, ct)
-                            .ConfigureAwait(false);
-                }
-            )
-        )
-            return true;
-
-        operationAdmission.Lease.Dispose();
-        return false;
+        return _serial.TryRunDetached(
+            "user-spot-actor-frames",
+            async ct =>
+            {
+                using (operationAdmission.Lease)
+                using (ZLinkFrameworkRuntime.EnterAcceptedOperation(acceptedOperation))
+                    await _dispatcher
+                        .DispatchActorFramesAsync(frames, _serial, ct)
+                        .ConfigureAwait(false);
+            }
+        );
     }
 
     private async ValueTask DispatchSubscriptionsAsync(CancellationToken cancellationToken)

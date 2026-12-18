@@ -13,7 +13,7 @@ const {
   stampPayload
 } = require('../../../dist-tools/perf/common/perf_metrics');
 const measurement = require('../../../dist-tools/perf/multi/perf_multi_measurement');
-const { MULTI_DRAIN_LIMIT_NS } = measurement;
+const { PHASE_DRAIN_LIMIT_NS } = measurement;
 const { forwardMultiPhase } = require('../../../dist-tools/perf/multi/perf_multi_orchestrator');
 
 test('runner forwards PUBSUB phase signals to the peer', () => {
@@ -170,7 +170,7 @@ async function runPubsubClient(scenario) {
     },
     '@zlink-systems/zlink': zlink,
     './perf_multi_runtime': runtime,
-    './perf_multi_measurement': { ...measurement, MULTI_DRAIN_LIMIT_NS: 1_000_000_000n }
+    './perf_multi_measurement': { ...measurement, PHASE_DRAIN_LIMIT_NS: 1_000_000_000n }
   };
   await runInNewContext(
     readFileSync(clientPath, 'utf8'),
@@ -288,7 +288,7 @@ test('PUBSUB server bounds drain waits, waits for PHASE_PACED and preserves a bl
   const serverRequire = createRequire(serverPath);
   const durationSeconds = 1;
   const connectReadyTimeoutMs = 10_000;
-  const activeDrainWaitMs = Number(MULTI_DRAIN_LIMIT_NS) / 1e6 + connectReadyTimeoutMs;
+  const activeDrainWaitMs = Number(PHASE_DRAIN_LIMIT_NS) / 1e6 + connectReadyTimeoutMs;
   const pacedDrainWaitMs = activeDrainWaitMs + durationSeconds * 1000;
   for (const scenario of ['timeout', 'ready', 'backpressure']) {
     const replyToActive = scenario !== 'timeout';

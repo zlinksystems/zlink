@@ -384,16 +384,17 @@ reply의 연결 정보를 원래 ClientServer request의 값으로 바꾸지 않
 
 ### 5.3 Application record 계약
 
-ClientServer application record의 header frame은 `framework/runtime/wire/schema/channel-header-v1.proto`의
-`ChannelHeader` message를 protobuf로 encoding한 bytes다. 네 runtime의 header codec은 이 `.proto`에서 공식
+ClientServer application record는 Core message 한 part이며 kind `0x02`, head length, head, payload 순서다
+([wire protocol §2](06-wire-protocol.ko.md#record-구성)). Head는 `framework/runtime/wire/schema/channel-header-v1.proto`의
+`ChannelHeader` message를 protobuf로 encoding한 bytes이고, head 뒤 bytes 전부가 업무 payload다. 네 runtime의 header codec은 이 `.proto`에서 공식
 protobuf 생성기로 만든다([wire protocol §1](06-wire-protocol.ko.md#1-schema와-생성-경계)). Header의 `metadata`
 field는 [application metadata](02-channel-messaging.ko.md#9-metadata와-관측)를 `MetadataEntry`(key, value)
 목록으로 담는다. Entry가 없으면 빈 metadata다. 송신은 key의 UTF-8 byte 오름차순으로 쓰고, 수신은 순서와
 관계없이 받는다. 문자·크기 상한·오류·reply 규칙은 channel messaging §9를 따르며, 그 절의 전체 크기는
-`metadata` entry 하나를 field 13으로 encoding한 길이(field tag와 length prefix 포함)를 모든 entry에 대해 더한 값이다. 업무 payload frame에는 metadata를 넣지 않는다.
+`metadata` entry 하나를 field 13으로 encoding한 길이(field tag와 length prefix 포함)를 모든 entry에 대해 더한 값이다. 업무 payload에는 metadata를 넣지 않는다.
 
 <a id="envelope-header-grammar"></a>
-**Header 문법.** Header frame을 `ChannelHeader`로 parse하지 못하면 protocol error이며, 문자열 field의 UTF-8 위반도 이
+**Header 문법.** Head를 `ChannelHeader`로 parse하지 못하면 protocol error이며, 문자열 field의 UTF-8 위반도 이
 parse 실패에 속한다(네 runtime의 protobuf parser가 판정한다). 그 request에 reply를
 보낼지는 [channel messaging §8](02-channel-messaging.ko.md#reply-route-remains)이 정한다.
 

@@ -144,6 +144,11 @@ if(UNIX AND NOT APPLE)
       "${PERF_ROOT_DIR}/comparison/write_build_provenance.py"
       "$<TARGET_FILE:cpp_binding_stream_comparison>")
   if(ZLINK_CPP_REGISTER_CTEST)
+    add_executable(cpp_binding_comparison_json_test
+      "${PERF_ROOT_DIR}/comparison/comparison_json_test.cpp")
+    configure_perf_target(cpp_binding_comparison_json_test "comparison")
+    target_link_libraries(cpp_binding_comparison_json_test PRIVATE yyjson::yyjson)
+    add_test(NAME perf_cpp_binding_comparison_json COMMAND cpp_binding_comparison_json_test)
     add_test(NAME perf_cpp_binding_comparison_wire
       COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/comparison/test_wire.py"
         --runner $<TARGET_FILE:cpp_binding_stream_comparison>)
@@ -229,6 +234,37 @@ if(ZLINK_CPP_REGISTER_CTEST AND UNIX AND NOT WIN32)
       set_tests_properties(perf_cpp_stream_${regression} PROPERTIES
         LABELS "perf-regression" TIMEOUT 40)
     endforeach()
+  endif()
+
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(perf_cpp_drain_trace SHARED "${PERF_ROOT_DIR}/multi/tests/perf_drain_trace.cpp")
+    target_compile_features(perf_cpp_drain_trace PRIVATE cxx_std_20)
+    target_include_directories(perf_cpp_drain_trace PRIVATE
+      "${PERF_CORE_INCLUDE_DIR}" "${PERF_ROOT_DIR}/multi/common")
+    target_link_libraries(perf_cpp_drain_trace PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+    foreach(scenario IN ITEMS control delay)
+      add_test(NAME perf_cpp_reqrep_drain_${scenario}
+        COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/multi/tests/perf_drain_contract.py"
+          $<TARGET_FILE:cpp_comp_src_dealer_router_reqrep_server>
+          $<TARGET_FILE:cpp_comp_src_dealer_router_reqrep_client>
+          $<TARGET_FILE:perf_cpp_drain_trace> ${scenario})
+      set_tests_properties(perf_cpp_reqrep_drain_${scenario} PROPERTIES
+        LABELS "perf-regression" TIMEOUT 25)
+      add_test(NAME perf_cpp_sendsend_drain_${scenario}
+        COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/multi/tests/perf_drain_contract.py"
+          $<TARGET_FILE:cpp_comp_src_dealer_router_server>
+          $<TARGET_FILE:cpp_comp_src_dealer_router_client>
+          $<TARGET_FILE:perf_cpp_drain_trace> ${scenario})
+      set_tests_properties(perf_cpp_sendsend_drain_${scenario} PROPERTIES
+        LABELS "perf-regression" TIMEOUT 25)
+    endforeach()
+    add_test(NAME perf_cpp_reqrep_phase_timeouts
+      COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/multi/tests/perf_drain_contract.py"
+        $<TARGET_FILE:cpp_comp_src_dealer_router_reqrep_server>
+        $<TARGET_FILE:cpp_comp_src_dealer_router_reqrep_client>
+        $<TARGET_FILE:perf_cpp_drain_trace> timeouts)
+    set_tests_properties(perf_cpp_reqrep_phase_timeouts PROPERTIES
+      LABELS "perf-regression" TIMEOUT 25)
   endif()
 
   add_test(NAME perf_cpp_multi_dealer_dealer_runtime_smoke

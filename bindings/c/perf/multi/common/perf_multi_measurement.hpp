@@ -20,8 +20,8 @@ static const int max_wait_ms = 50;
 static const uint64_t ns_per_ms = 1000000ULL;
 
 static const size_t max_burst_per_sender = 64;
-// PERF_MULTI_TEST_POLICY.md §5.1: Multi PUBSUB receive drain watchdog.
-static const int pubsub_drain_limit_ms = 60000;
+// PERF_MULTI_TEST_POLICY.md §5.1: Multi phase drain watchdog.
+static const int phase_drain_limit_ms = 60000;
 
 // Keep the current burst across poll turns until it fills or the sender yields.
 class sender_rotation_t

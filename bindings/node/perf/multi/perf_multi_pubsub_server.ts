@@ -27,7 +27,7 @@ const {
   PHASE_ACTIVE,
   PHASE_LATENCY,
   PHASE_WARMUP,
-  MULTI_DRAIN_LIMIT_NS,
+  PHASE_DRAIN_LIMIT_NS,
   SharedSchedule,
   pacedLatencySeconds,
   printDiagnostic,
@@ -95,7 +95,7 @@ async function main() {
         clearTimeout(timer);
       }
     };
-    const drainWaitMs = Number(MULTI_DRAIN_LIMIT_NS) / 1e6 + resolveMultiConnectReadyTimeoutMs();
+    const drainWaitMs = Number(PHASE_DRAIN_LIMIT_NS) / 1e6 + resolveMultiConnectReadyTimeoutMs();
     while (true) {
       const line = await nextCommand();
       if (line === null) break;

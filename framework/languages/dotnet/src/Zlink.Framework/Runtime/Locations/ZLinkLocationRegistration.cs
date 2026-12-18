@@ -12,6 +12,32 @@ internal sealed class ZLinkLocationRegistration
     private readonly Dictionary<object, ZLinkStoreLifetime> _lifetimes = new(
         ReferenceEqualityComparer.Instance
     );
+
+    // Test seam: while holding every lifetime gate, run the action only if no Store call is pending,
+    // so the idle check and the action are one step. Returns null when a call is still pending.
+    internal Task? RunIfStoreIdle(Func<Task> action)
+    {
+        lock (_storeGate)
+        {
+            var entered = new List<ZLinkStoreLifetime>();
+            try
+            {
+                var idle = true;
+                foreach (var lifetime in _lifetimes.Values)
+                {
+                    idle &= lifetime.EnterGateAndIsIdle();
+                    entered.Add(lifetime);
+                }
+                return idle ? action() : null;
+            }
+            finally
+            {
+                foreach (var lifetime in entered)
+                    lifetime.ExitGate();
+            }
+        }
+    }
+
     internal CancellationTokenSource ShutdownDeadline { get; } = new();
 
     internal bool HandedOffStoreCalls

@@ -10,7 +10,7 @@ title: "Service wire protocol"
 >
 > **계약 소유** — `framework/runtime/wire/schema/service-wire-v1.proto`가 command ID, message 구성,
 > 필드 번호·타입과 enum 값을 정하는 유일한 기준이다. 다른 구현이 상호운용을 위해 의존하는
-> frame 구성(어느 frame에 무엇이 오는가)과 크기 상한은 이 장에서 **계약 서술**이다 — `.proto`와
+> record 구성(kind·head·payload가 어느 자리에 오는가)과 크기 상한은 이 장에서 **계약 서술**이다 — `.proto`와
 > 다르면 `.proto`에 맞춰 이 장을 고친다. 필드의 byte 표현은 표준 protobuf가 정하므로 이 장은
 > 적지 않는다. 그 message를 읽고 만드는 절차(어느 함수가 message를 재사용하고 parse를 몇 번 하는가)는
 > **구현 서술**이다 — `.proto`가 바뀌면 절차도 따라간다. 이 장은 문장마다 결정·재량 표시를 따로
@@ -25,7 +25,7 @@ title: "Service wire protocol"
 | 절 | 다루는 내용 |
 |---|---|
 | [1. Schema와 생성 경계](#1-schema와-생성-경계) | 규범 `.proto` 기준, 생성 코드의 소유 범위, 계층별 형식 소유, `.proto` 작성 규칙, validator, Location Store authority key 형식(저장 형식 문서로 이동) |
-| [2. Record framing과 decode](#2-record-framing과-decode) | frame 구성(첫 frame과 payload frame), parse 뒤 검증, payload 크기 상한 |
+| [2. Record framing과 decode](#2-record-framing과-decode) | record 구성(kind·head length·head·payload 한 part), parse 뒤 검증, payload 크기 상한 |
 | [3. Command space](#3-command-space) | 53개 command 목록과 역할, Message Follow와 session 교체 notification |
 | [4. Admission과 connection fence](#4-admission과-connection-fence) | hello/admit/reject 절차, DescriptorRevision ordering, ClientServer 방향 |
 | [5. Service liveness](#5-service-liveness) | livenessProbe/Ack 주기, Classic fanout beacon, subscriber ready 판정 |
@@ -106,7 +106,7 @@ canonical wire와 그 생성물은 `zlink-wire` 저장소가 소유하고, 각 �
 | ClientServer application record | protobuf `ChannelHeader` channel envelope | Client가 send/request를 시작하고 Server가 handler 실행과 reply를 담당하는 단방향 service 경계인 [ClientServer Channel](../00-foundation/02-glossary.ko.md#clientserver-channel)([상세](03-client-server-channel.ko.md))의 application-record 계약이 이 envelope의 값 검증과 의미를 소유한다. |
 | Internal mesh command와 relocation 직접 전송 stream | `service-wire-v1.proto` protobuf message | 표준 생성기가 만든 message가 command record를 소유하며 `relocation-envelope-v2`은 [07 §11](07-service-wire-schema.ko.md#11-relocation-logical-stream)의 record 연속이다. |
 | Durable envelope body | protobuf body를 가진 envelope(magic·format version 2·CRC-32C) | 저장소에 남는 bytes. [07 §10](07-service-wire-schema.ko.md#10-durable-envelope)이 소유한다. |
-| Application payload bytes | opaque, application 소유 bytes | Framework는 payload frame의 경계만 검증하며 bytes에 업무 의미를 부여하지 않는다. |
+| Application payload bytes | opaque, application 소유 bytes | Framework는 payload의 경계만 검증하며 bytes에 업무 의미를 부여하지 않는다. |
 
 ### `.proto` 작성 규칙
 
@@ -132,32 +132,47 @@ validator 소유 범위, 잘못된 입력의 처리, durable envelope와 relocat
 
 ## 2. Record framing과 decode
 
-### Frame 구성
+### Record 구성
 
-ROUTER routing identity는 raw binding이 소비하는 transport envelope다. Service codec은 이를 application frame에
-복사하지 않는다. Service record는 다음 순서의 multipart로 구성한다 — 이 순서는 다른 구현이 상호운용을 위해
-그대로 의존하는 계약 서술이고, 그 bytes를 만드는 절차는 표준 protobuf 생성기와 생성된 validator가 소유하는
-구현 서술이다.
+ROUTER routing identity는 raw binding이 소비하는 transport envelope다. Service codec은 이를 application
+bytes에 복사하지 않는다. **Framework record 하나는 Core message 한 part다.** Service record와 ClientServer
+application record([ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약))가 같은
+배치를 쓴다 — 이 배치는 다른 구현이 상호운용을 위해 그대로 의존하는 계약 서술이고, head bytes를 만드는 절차는
+표준 protobuf 생성기와 생성된 validator가 소유하는 구현 서술이다.
 
 ```text
-frame 0                          frame 1
-+---------------------------+    +----------------------------+
-| ServiceRecord (protobuf)  |    | application payload        |
-| command + metadata        |    | serializer가 만든 raw bytes |
-+---------------------------+    +----------------------------+
-   항상 있다                       command이 정한다
++--------+-------------------+------------------------+--------------------------------+
+| kind   | head length       | head                   | application payload            |
+| 1 byte | 4 byte big-endian | protobuf, head length  | 나머지 bytes, serializer raw    |
++--------+-------------------+------------------------+--------------------------------+
 ```
 
-Frame 0은 `ServiceRecord` message 하나다. head(command ID와 command body)와 metadata가 한 frame에 함께 있다.
-metadata는 command message의 `MetadataFrame` 필드이며 필드가 있으면 metadata가 있는 것이다. record 앞에
+| kind | head | 쓰는 곳 |
+|---|---|---|
+| `0x01` | `ServiceRecord` | service wire record(RouteMesh 전부, ClientServer infrastructure command) |
+| `0x02` | `ChannelHeader`([§1](#1-schema와-생성-경계)의 `channel-header-v1.proto`) | ClientServer application record |
+
+- **Record는 한 part다.** 두 part 이상인 Core message, 5 byte보다 짧은 message, 위 표에 없는 kind, message
+  끝을 넘는 head length는 parse 실패이며 protocol error다. 이 변경 전 형식(head와 payload를 별도 frame으로 보내는
+  record)을 보내는 node는 첫 record인 `hello`부터 이 규칙으로 거절된다.
+- **Head 뒤의 bytes가 application payload다.** Payload는 head 안에 넣지 않는다. 큰 typed payload를 head로
+  복사하지 않기 위해서다. Service record에서는 packet name과 content type을 head의 command message
+  `payload_descriptor` 필드(`PayloadDescriptor`)가 싣는다. 이 필드가 있으면 head 뒤 bytes가 payload이며 0 byte일 수
+  있고, 없으면 head 뒤 bytes는 0 byte여야 한다(validator 규칙 `payload-descriptor-frame`). Command가 payload를
+  허용하는지(`forbidden`·`optional`·`required`)는 `.proto`가 정하고 validator가 descriptor 유무와 대조한다.
+  ClientServer application record의 payload는 head 뒤 bytes 전부이며 항상 있다(0 byte 가능).
+- **한 part로 두는 이유:** record마다 Core admission·pipe 쓰기·codec 일을 한 번으로 줄인다. binding에 고정 96 B 헤더를
+  둘째 part로 붙이기만 해도 같은 실행 안에서 request -24%p·send -21%p였다(2026-12-18 ws1, #56 a56lad L0→L1). 같은 C++ Framework
+  바이너리를 한 실행 안에서 한 part·두 part로 번갈아 잰 8셀(ws1 3.0 GHz, cpuset 8-15·24-31)에서 한 part가 4쌍 모두 앞섰다:
+  binding 한 part 대비 send 중앙값 +13.90%p(+7.97~+14.54), request +8.41%p(+6.55~+8.85)(#56 v56wire). 사용자 결정 2026-12-18.
+- **Head length는 고정 4 byte다.** 송신 측이 payload를 먼저 쓰고 그 앞에 head와 길이를 채우려면 길이 필드의
+  크기가 미리 정해져 있어야 하기 때문이다. 이 장은 head 상한을 숫자로 정하지 않으므로(아래 "Decode 검증과 크기
+  상한"), 길이 필드 크기가 따로 상한이 되지 않게 3 byte가 아니라 4 byte로 둔다.
+
+Head는 `ServiceRecord` message 하나다. head(command ID와 command body)와 metadata가 head 안에 함께 있다.
+metadata는 command message의 `MetadataFrame` 필드이며 필드가 있으면 metadata가 있는 것이다. kind 뒤에
 magic, major, flags byte는 없다. wire 버전은 `hello`의 `wire_major` 한 곳에서만 확인한다([4. Admission과
 connection fence](#4-admission과-connection-fence)).
-
-Application payload는 `ServiceRecord`에 담지 않는 별도 frame이다. 큰 typed payload를 record 안으로 복사하지
-않기 위해서다. payload frame의 내용은 serializer가 만든 raw bytes이고, packet name과 content type은 frame 0의
-command message의 `payload_descriptor` 필드(`PayloadDescriptor`)가 싣는다. payload frame이 있으면 이 필드가 있고, 없으면 없다
-(validator 규칙 `payload-descriptor-frame`). command가 payload frame을 허용하는지(`forbidden`·`optional`·`required`)는
-`.proto`가 정하고 validator가 frame 수와 대조한다.
 
 이어지는 command body의 필드와 번호는 `.proto`의 message가 정한다([07 §3](07-service-wire-schema.ko.md#3-message-구성)).
 이전에 flag byte가 담던 사실은 다음이 대신한다.
@@ -167,7 +182,7 @@ command message의 `payload_descriptor` 필드(`PayloadDescriptor`)가 싣는다
   tail은 source session RID, binding generation, session sequence 세 필드로 이루어진다.
 - extension이 있는가: command body의 extension 필드 존재.
 
-`.proto`가 정하지 않은 command이거나 허용하지 않는 payload frame 구성이거나 validator 규칙을 어긴 record는
+`.proto`가 정하지 않은 command이거나 허용하지 않는 payload 구성이거나 validator 규칙을 어긴 record는
 application dispatch 전에 protocol error로 거부한다. parse에 실패한 record도 같다.
 
 Protocol error로 거부할 record가 parse에 성공해 command와 correlation을 읽을 수 있고 transport가 원래 request의
@@ -178,7 +193,7 @@ correlation을 확보할 수 없는 record는 폐기하고 protocol error를 관
 
 ### Decode 검증과 크기 상한
 
-- 각 frame의 최대 크기는 transport가 allocation 전에 강제하며 parse 중의 할당을 묶는다. 첫 frame(`ServiceRecord`)과 payload frame은 상한을 따로 둔다. 생성된 validator가 parse 뒤에 필수 필드, 범위·상한, 닫힌 enum, UTF-8 byte 길이와 NUL, 목록의 정렬·유일, item 수를 검사한다([07 §7](07-service-wire-schema.ko.md#7-closed-enum과-값의-검증)).
+- Record의 최대 크기는 transport가 allocation 전에 강제하며 parse 중의 할당을 묶는다. Head 크기는 head length 필드로 parse 전에 알 수 있으므로 head와 payload의 상한을 따로 둔다. 생성된 validator가 parse 뒤에 필수 필드, 범위·상한, 닫힌 enum, UTF-8 byte 길이와 NUL, 목록의 정렬·유일, item 수를 검사한다([07 §7](07-service-wire-schema.ko.md#7-closed-enum과-값의-검증)).
 - Application metadata의 크기는 어느 command가 싣든 한 가지 계산으로 잰다. [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)처럼 entry 하나를 `ChannelHeader` field 13으로 encoding한 길이(field tag와 length prefix 포함)를 모든 entry에 대해 더하고, 그 합이 1,024 byte를 넘을 수 없다. `MetadataFrame` 필드를 쓰는 command(16·17·23·24·25·39)도 parse한 entry에 같은 계산을 적용한다. 그래서 한 command에서 받아들인 metadata는 Message Follow 등으로 다른 command(예: 39 → 21·22)에 옮겨도 상한 안에 있다.
 - Metadata가 유효한지는 위 계산으로만 판단한다.
 - Application payload의 `.proto` 절대 상한은 `applicationPayloadAbsoluteBytes`인 4,294,966,774 byte다.
@@ -198,14 +213,14 @@ ClientServer complete-message 상한은 startup admission에서 정한다.
 ### Typed payload envelope
 
 Typed payload는 packet name, contract 정보(content type)와 serializer payload를 보존한다. packet name과 content type은
-frame 0의 command message 필드가 싣고, serializer payload는 payload frame의 raw bytes다. 받는 쪽은 payload frame을
+head의 command message 필드가 싣고, serializer payload는 head 뒤 raw bytes다. 받는 쪽은 payload를
 parse하지 않고 보관하며 payload를 소비하는 곳에서만 해석한다. Application code에 raw frame 조합, codec table 또는
 maintenance field를 노출하지 않는다.
 
 ### Framework multipart application profile
 
 여러 Framework message part를 하나의 application payload로 전달하는 service messaging command에서는 application payload에 공통 profile을 사용한다. 이 payload의 packet name은 `ZLinkFrameworkMultipart`이고 content type은
-`application/x-zlink-multipart`로 고정한다. 실제 application message의 bytes는 payload frame 안에
+`application/x-zlink-multipart`로 고정한다. 실제 application message의 bytes는 payload 안에
 있는 part 순서로 그대로 보존한다. part는 opaque bytes이며, 이 profile은 part별 packet name이나
 content type을 wire에 싣지 않는다.
 
@@ -256,7 +271,7 @@ Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`
 다른 의미로 재사용하지 않는다. 괄호 안의 이전 command 이름은 호환 진단용 이름일 뿐 decode하거나
 전송하는 command가 아니다.
 
-| ID | Command | 계층 | application payload frame | metadata | 전송 형태 | 역할 |
+| ID | Command | 계층 | application payload | metadata | 전송 형태 | 역할 |
 |---:|---|---|---|---|---|---|
 | 1 | `hello` | infrastructure | 없음 | — | `send` | 이 연결을 받아 달라고 자기 descriptor를 제안한다 |
 | 2 | `admit` | infrastructure | 없음 | — | `send` | selected connection 승인 |
@@ -279,7 +294,7 @@ Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`
 | 28 | `actorJoin` | infrastructure | 선택 | — | `request` | Actor가 어느 Spot에 속하는지 나타내는 [Actor membership](../00-foundation/02-glossary.ko.md#actor-membership) proposal |
 | 29 | `actorLeft` | infrastructure | 없음 | — | `send` | Actor leave commit |
 | 30 | `relocationReady` | infrastructure | 없음 | — | `reply` | temporary queue·Restore와 relay 수신 준비 reply |
-| 31 | `relocationData` | infrastructure | 선택 | — | `send` | capture 뒤 ingress-hold relay record 전달. 그 record의 application payload가 있으면 payload frame으로 싣는다 |
+| 31 | `relocationData` | infrastructure | 선택 | — | `send` | capture 뒤 ingress-hold relay record 전달. 그 record의 application payload가 있으면 payload로 싣는다 |
 | 32 | reserved (`relocationAck`) | — | — | — | — | 제거된 per-message ACK·numeric high-water command |
 | 33 | `replyRelay` | infrastructure | 선택 | — | `send` | terminal completion relay |
 | 34 | `relocationCutover` | infrastructure | 없음 | — | `send` | boundary 전 relay 전송 완료를 알리는 one-way control |
@@ -305,7 +320,7 @@ Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`
 | 54 | `boundSessionClose` | infrastructure | 없음 | — | `request` | current binding의 physical connection close를 Session owner에 요청한다 |
 | 55 | `instanceSpotFollow` | application | 필수 | 허용 | `send` | Message Follow로 전달하는 Ready Instance Spot one-way(operation ID·reply route 필드 없음). [Location runtime §7.3](../05-location-relocation/01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다) |
 
-표의 "계층"·"application payload frame"·"metadata" 열은 `.proto`의 message 주석과 `metadata` 필드 유무를 그대로 옮긴 것이다. "전송 형태" 열도 `.proto` message 주석 `transfer`를 옮긴 것이며 생성 `COMMANDS`의 같은 필드가 이 값을 갖는다. `request`는 Core request로 보내고 terminal을 command 20 `reply`로 받는다(예외: `relocationPrepare`는 §10대로 `relocationReady`·`relocationFailed`를 Core reply로 받는다). `reply`는 받은 request의 Core reply로만 보낸다. `send`는 Core send이며 Core reply가 없다 — 다른 command로 답하는 control(예: `sessionRelocationSeal`→`sessionRelocationSealed`, `replyRelay`→`replyRelayAck`, `livenessProbe`→`livenessAck`)도 둘 다 `send`다. `operationKind`는 `instanceSpot`의 `operation_kind`가 `REQUEST`이면 `request`, 아니면 `send`다. 수신자는 record가 온 Core 범주(request·send)가 이 값과 다르면 protocol error로 거부하며, 이 분류를 command 이름 목록으로 따로 두지 않고 생성 `COMMANDS`에서 읽는다. `actorSend`·`actorRequest`는 선택적 `bound_session_tail`도 가진다.
+표의 "계층"·"application payload"·"metadata" 열은 `.proto`의 message 주석과 `metadata` 필드 유무를 그대로 옮긴 것이다. "전송 형태" 열도 `.proto` message 주석 `transfer`를 옮긴 것이며 생성 `COMMANDS`의 같은 필드가 이 값을 갖는다. `request`는 Core request로 보내고 terminal을 command 20 `reply`로 받는다(예외: `relocationPrepare`는 §10대로 `relocationReady`·`relocationFailed`를 Core reply로 받는다). `reply`는 받은 request의 Core reply로만 보낸다. `send`는 Core send이며 Core reply가 없다 — 다른 command로 답하는 control(예: `sessionRelocationSeal`→`sessionRelocationSealed`, `replyRelay`→`replyRelayAck`, `livenessProbe`→`livenessAck`)도 둘 다 `send`다. `operationKind`는 `instanceSpot`의 `operation_kind`가 `REQUEST`이면 `request`, 아니면 `send`다. 수신자는 record가 온 Core 범주(request·send)가 이 값과 다르면 protocol error로 거부하며, 이 분류를 command 이름 목록으로 따로 두지 않고 생성 `COMMANDS`에서 읽는다. `actorSend`·`actorRequest`는 선택적 `bound_session_tail`도 가진다.
 **application 계층 command만 application handler로 들어간다.** infrastructure command는 runtime이
 자기들끼리 주고받으며 application queue에 넣지 않는다. 알 수 없는 command, 반대 direction의
 infrastructure command와 topology에서 허용하지 않은 command도 마찬가지로 넣지 않는다.
@@ -316,7 +331,7 @@ Command별 body 필드는 `.proto`의 message를 따르고, direction은 이 장
 
 #### Body 구성
 
-`messageFollow`는 응답을 기다리지 않는 infrastructure record다. metadata와 application payload frame을 허용하지 않으며,
+`messageFollow`는 응답을 기다리지 않는 infrastructure record다. metadata와 application payload을 허용하지 않으며,
 `MessageFollow` message 하나를 담는다. 필드에는 source route, target route, hop count,
 relay 시점의 queue count·byte, 원래 operation ID와 원래 reply route ID가 있다. 두 queue 값은
 포화 방식으로 기록하는 `uint32` 진단 snapshot이다. `UINT32_MAX`는 실제 건수 또는 queue byte가 이 값
@@ -340,7 +355,7 @@ relay 시점의 queue count·byte, 원래 operation ID와 원래 reply route ID�
 `boundSessionReplaced`는 [Session–Actor binding §6](../04-session/02-session-actor-binding.ko.md#6-rebind와-이전-연결-교체)의
 중복 bind 결정이 받아들임이고 새 Actor binding을 current로 확정한 뒤 이전 session owner에 보내는 one-way
 infrastructure record다. Actor authority source fence와 이전 session owner의 lifecycle·binding identity를
-전달하며 metadata, application payload frame과 ACK를 사용하지 않는다. 보내는 node가 Actor authority target과 일치하는지
+전달하며 metadata, application payload과 ACK를 사용하지 않는다. 보내는 node가 Actor authority target과 일치하는지
 확인하고, 받는 node에서는 이전 session owner identity를 local target fence로 검사한다. 전송과 이전 owner의
 callback·연결 종료는 새 bind terminal을 지연시키거나 되돌리지 않는다. 이전 owner는 retired identity와
 일치하는 record만 적용한다. 이전 session의 종료 시점(callback terminal 뒤 `100 ms`)은
@@ -375,7 +390,7 @@ physical pipe 선택·교체는 [Core ROUTER §10.1](../../../../../../../core/d
 
 - ClientServer connection은 application이 붙인 채널 이름인 [ChannelName](../00-foundation/02-glossary.ko.md#channelname) 하나와 client-to-server 방향을 고정한다.
 - ClientServer connection에서 service wire record는 infrastructure command에만 사용한다. client는 `hello`를 Core request로 시작하고 liveness 쌍을 주고받으며, server는 그 hello request의 reply leg로만 `admit`/`reject`를 돌려주고 `update`와 liveness를 push한다.
-- ClientServer connection의 application record는 service wire command를 사용하지 않는다. 네 runtime이 channel messaging에 공유하는 channel envelope — `[protobuf ChannelHeader, payload]` 두 frame record — 를 탄다. request는 Core request envelope을 타고 response/error는 그 reply leg로 돌아오며, one-way command는 plain send다. `channelSend`(18)/`channelRequest`(19)와 command 20 reply는 RouteMesh connection에서만 오간다. RouteMesh의 `channelSend`(18)/`channelRequest`(19)와 `spotSend`(21)/`spotRequest`(22)가 싣는 application payload의 첫 part도 같은 `ChannelHeader`다.
+- ClientServer connection의 application record는 service wire command를 사용하지 않는다. 네 runtime이 channel messaging에 공유하는 channel envelope — kind `0x02`, head `ChannelHeader`, 뒤에 payload인 한 part record([§2](#record-구성)) — 를 탄다. request는 Core request envelope을 타고 response/error는 그 reply leg로 돌아오며, one-way command는 plain send다. `channelSend`(18)/`channelRequest`(19)와 command 20 reply는 RouteMesh connection에서만 오간다. RouteMesh의 `channelSend`(18)/`channelRequest`(19)와 `spotSend`(21)/`spotRequest`(22)가 싣는 application payload의 첫 part도 같은 `ChannelHeader`다.
 - ClientServer application metadata의 내부 wire 표현은 [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)이 정한다.
 - RouteMesh의 `channelSend`(18)·`channelRequest`(19)·`spotSend`(21)·`spotRequest`(22)는 application metadata를 application payload 첫 part인 `ChannelHeader`의 metadata(field 13)에만 싣고, 값 검증·정렬·1,024 byte 계산은 [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)을 따른다. 이 네 command message에는 `metadata` 필드가 없으며, 별도 metadata나 header와 metadata 중 하나를 고르는 처리는 없다. `.proto`가 이 금지를 표현한다. 다른 application command의 metadata 표현은 이 규칙으로 바뀌지 않는다.
 - node 여럿이 이름으로 서로를 찾는 [RouteMesh](../00-foundation/02-glossary.ko.md#routemesh)의 record를 ClientServer connection에 재사용하거나 반대로 재사용하면 protocol error다.
@@ -542,7 +557,7 @@ Recovery pointer를 지우기까지의 순서는 다음과 같다.
 - User Spot remote close는 command 48을 사용한다.
 - Source node lifecycle과 operation identity 외에 닫을 대상을 정확히 가리키는 Spot ID와 object generation(`spot_id`, `spot_object_generation`), target node lifecycle, AuthorityOwnerGeneration과 StoreVersion을 보낸다.
 - Target은 current authority와 [Actor membership](../00-foundation/02-glossary.ko.md#actor-membership)과 relocation state를 수용 판단 전에 검사한다.
-- 두 command는 RouteMesh infrastructure command이며 metadata와 payload frame을 허용하지 않는다.
+- 두 command는 RouteMesh infrastructure command이며 metadata와 payload를 허용하지 않는다.
 
 #### Reply envelope
 
@@ -657,7 +672,7 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
   재시도하지 않는다. 실패하면 target은 자신의 부분 chunk와 준비 자원을 정리한 뒤 대응하는
   Prepare에 command 53 `relocationFailed`를 reply로 보낸다. source memory에서 capture한 payload는 명시적 실패 전에는 즉시 복원할 수 있다. Relay-ready 뒤 cutover submit 결과나 source를 가리키는 이전 read만으로 source dispatch를 열지 않는다. [공통 relocation §4.4](../05-location-relocation/04-relocation-flow.ko.md#44-ordered-relay와-one-way-cutover)의 source `Preserve` fence가 확인되면 보관 작업을 source에서 재개하고, target commit이 확인되면 source로 되돌리지 않는다.
 - Command 31 `relocationData`는 capture 뒤 ingress hold의 application record만 같은 ordered
-  connection으로 운반한다. 그 record의 application payload는 다른 command와 같이 payload frame의 raw bytes로 싣고,
+  connection으로 운반한다. 그 record의 application payload는 다른 command와 같이 head 뒤 raw bytes로 싣고,
   packet name과 content type은 frozen record의 `payload_descriptor`가 싣는다(`payload-descriptor-frame`, [07 §8](07-service-wire-schema.ko.md#8-생성된-validator)). Saved queue 작업이나 timer는 결코 담지 않으며 그것들은 오직 command
   52 chunk로만 이동한다. Saved queue prefix와 timer를 포함하지 않으며 record별 ACK나
   numeric high-water를 만들지 않는다.
@@ -687,7 +702,7 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
   frozen record bytes(`.proto`의 frozen record를 직렬화한 bytes)를 보낸 순서대로 이어 붙인 것이다. Command header, 다른 field와 wire framing은 넣지
   않는다. `boundary_record_count`는 그 record의 수다.
 - `Hello.wire_major`는 `2`이고 required capability는 `framework-service-v15`이다 — service wire를 자체 byte 배치에서
-  protobuf message로 바꾸며 v14에서 올렸다(v14는 channel envelope header를 JSON에서 protobuf `ChannelHeader`로
+  protobuf message로 바꾸고 record를 Core message 한 part(kind·head length·head·payload, [§2](#record-구성))로 합치며 v14에서 올렸다(v14는 channel envelope header를 JSON에서 protobuf `ChannelHeader`로
   바꾸며 v13에서 올렸고, v13은 command 52·53과 Prepare·Cutover manifest field 때문에 v12에서 올렸다). 네 runtime을
   동시에 승급한다.
 - Command 52 record 하나의 chunk bytes와 `receive_chunk_limit_bytes`는 `relocationChunkBytes`(67,108,864 byte = 64 MiB) 이하다.

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
+using System.Diagnostics.CodeAnalysis;
+using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Systems.Zlink.Runtime.Native;
 using Systems.Zlink.Runtime.Sockets.Internal;
@@ -17,12 +20,29 @@ internal sealed class CompletionOwner
     private readonly SocketType _socketType;
     private List<CompletionEntry>? _retries;
 
-    private long _nextContext;
+    private static readonly bool s_platformValidated = ValidatePlatform();
 
-    internal CompletionOwner(SocketHandle handle, SocketType socketType)
+    private static bool ValidatePlatform()
     {
+        if (IntPtr.Size != 8)
+            throw new PlatformNotSupportedException(
+                "zlink .NET binding requires a 64-bit platform (doc/building/platforms.ko.md)");
+        if ((ulong)SlotLimitFor(MaxSegmentCount) > IndexMask)
+            throw new InvalidOperationException(
+                "all slot indices + 1 must fit in IndexBits with 0 reserved for empty");
+        return true;
+    }
+
+    internal CompletionOwner(SocketHandle handle, SocketType socketType,
+        int maxSegments = MaxSegmentCount)
+    {
+        _ = s_platformValidated;
         _handle = handle;
         _socketType = socketType;
+        _segmentCount = maxSegments <= 0
+            ? 1
+            : (maxSegments < MaxSegmentCount ? maxSegments : MaxSegmentCount);
+        _slotLimit = SlotLimitFor(_segmentCount);
     }
 
     internal SendSubmission SendAsync(RoutingId? target,
@@ -37,16 +57,15 @@ internal sealed class CompletionOwner
         // the pre-return completion inside the entry, as request does.
         var hasPublicOwner = HasPublicOwner();
         SendCompletionEntry? entry = null;
-        var context = IntPtr.Zero;
         if (hasPublicOwner || cancellationToken.CanBeCanceled)
         {
-            context = NextContext();
             entry = new SendCompletionEntry(this, target, cancellationToken);
-            Register(entry, context);
+            Register(entry);
         }
         try
         {
-            var attempt = SubmitSend(target, parts, DontWait, context);
+            var attempt = SubmitSend(target, parts, DontWait,
+                entry?.Context ?? IntPtr.Zero);
             if (attempt.Succeeded)
             {
                 if (attempt.CompletionId != 0)
@@ -153,6 +172,7 @@ internal sealed class CompletionOwner
                 {
                     // Core retains only the token. Snapshot the request only
                     // after refusal so the admitted path remains unchanged.
+                    entry.PrepareAdmissionWait();
                     retained = RequestReplySupport.CloneParts(parts);
                     RequestReplySupport.ConsumeParts(parts);
                     entry.Arm(attempt.CompletionId, retained);
@@ -373,13 +393,11 @@ internal sealed class CompletionOwner
         }
     }
 
-    private void WakePublicWaiters()
+    private void WakePublicWaiters() => ForEachSlot(false, static entry =>
     {
-        foreach (ref var bucket in _buckets.AsSpan())
-            for (var link = Volatile.Read(ref bucket); link?.Entry is { } entry; link = link.Next)
-                if (entry is RequestCompletionEntry request)
-                    request.WakePublicWaiter();
-    }
+        if (entry is RequestCompletionEntry request)
+            request.WakePublicWaiter();
+    });
 
     internal readonly struct ReplyResult(
         TaskCompletionSource<IReadOnlyList<Message>> source, IReadOnlyList<Message> parts)
@@ -429,7 +447,7 @@ internal sealed class CompletionOwner
 
     internal CompletionDrainResult Drain(object owner, ReplyBatch replies)
     {
-        if (Volatile.Read(ref _buckets[0]) == Sealed ||
+        if (Volatile.Read(ref _closed) != 0 ||
             Volatile.Read(ref _consumer) is not PublicRegistration registration ||
             registration.Owner != owner ||
             Interlocked.CompareExchange(ref _consumer, registration.Active, registration) != registration)
@@ -522,80 +540,231 @@ internal sealed class CompletionOwner
                 "STREAM sends contain exactly one message part.", nameof(parts));
     }
 
-    // Core treats user_context as an opaque value. The registry roots entries;
-    // monotonically increasing socket-local identities never reuse a GCHandle
-    // address and require no managed/native handle-table round trip.
-    private IntPtr NextContext() =>
-        checked((IntPtr)Interlocked.Increment(ref _nextContext));
+    // Supported platforms are 64-bit only (doc/building/platforms.ko.md).
+    // - Context key: (generation << 24) | index  (generation in [1, 2^40 - 1], never 0)
+    // - Free head:   (tag << 24) | (index + 1)   (low 24 bits == 0 means empty)
+    // Segments 0..17 hold 64 << s slots each, totaling (64 << 18) - 64 = 16,777,152
+    // slots, so every valid (index + 1) fits in 24 bits with 0 reserved for empty.
+    private const int IndexBits = 24;
+    private const int GenerationBits = 64 - IndexBits;
+    private const int TagBits = 64 - IndexBits;
+    private const ulong IndexMask = (1UL << IndexBits) - 1;
+    private const ulong GenerationMask = (1UL << GenerationBits) - 1;
+    private const ulong TagStep = 1UL << IndexBits;
+    private const int FirstSegmentShift = 6;
+    private const int FirstSegment = 1 << FirstSegmentShift;
+    private const int MaxSegmentCount = 18;
 
-    // Immutable chains let a drain keep its snapshot while a submitter
-    // retires an unrelated operation in the same bucket.
-    private sealed class Link(CompletionEntry? entry, Link? next)
+    private struct Slot
     {
-        internal readonly CompletionEntry? Entry = entry;
-        internal readonly Link? Next = next;
+        internal CompletionEntry? Entry;
+        internal ulong Generation;
+        internal uint NextFree;
+    }
 
-        // A failed exchange returns the next snapshot to search. Rebuild
-        // only its prefix and keep the shared suffix intact.
-        internal void Remove(CompletionOwner owner, CompletionEntry target)
+    private readonly int _segmentCount;
+    private readonly int _slotLimit;
+    // Segments grow geometrically (64, 128, 256, ...) and stay fixed for the
+    // owner lifetime, so readers index directly with zero RMW.
+    private readonly Slot[]?[] _segments = new Slot[]?[MaxSegmentCount];
+    // Monotonic bump counter for never-used slots in [0, _slotLimit].
+    private int _allocated;
+    // Tagged free slot stack: (40-bit tag << 24) | (index + 1); low 24 bits == 0 is empty.
+    private long _free;
+    private int _closed;
+    // Test-only hooks for deterministic interleaving and allocation-failure tests.
+    private Action? _beforePopFreeCas;
+    private Action? _afterPopFreeEmpty;
+    private Action<int>? _beforeSegmentAllocate;
+
+    private static int SlotLimitFor(int segments) =>
+        (FirstSegment << segments) - FirstSegment;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int SegmentOf(int index, out int offset)
+    {
+        if ((uint)index < FirstSegment)
         {
-            ref var bucket = ref owner.Bucket(target.Context);
-            Link? head = this;
-            Stack<CompletionEntry>? prefix = null;
-            while (head is not null)
+            offset = index;
+            return 0;
+        }
+        var position = (uint)index + FirstSegment;
+        var segment = (31 - BitOperations.LeadingZeroCount(position)) - FirstSegmentShift;
+        offset = (int)(position - ((uint)FirstSegment << segment));
+        return segment;
+    }
+
+    private static int SegmentOfIndex(int index) => SegmentOf(index, out _);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong NextGeneration(ulong current)
+    {
+        var next = (current + 1UL) & GenerationMask;
+        return next != 0UL ? next : 1UL;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static IntPtr EncodeKey(ulong generation, int index) =>
+        unchecked((IntPtr)((generation << IndexBits) | (uint)index));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool DecodeKey(IntPtr key, int slotLimit, out int index)
+    {
+        var raw = unchecked((ulong)key);
+        if ((raw >> IndexBits) == 0UL)
+        {
+            index = 0;
+            return false;
+        }
+        index = (int)(raw & IndexMask);
+        return (uint)index < (uint)slotLimit;
+    }
+
+    private void AdvanceFreeTagForTest(ulong delta)
+    {
+        var head = unchecked((ulong)Volatile.Read(ref _free));
+        while (true)
+        {
+            var next = ((head & ~IndexMask) + (delta << IndexBits)) | (head & IndexMask);
+            var witnessed = unchecked((ulong)Interlocked.CompareExchange(
+                ref _free, unchecked((long)next), unchecked((long)head)));
+            if (witnessed == head)
+                return;
+            head = witnessed;
+        }
+    }
+
+    private Slot[] EnsureSegment(int segment)
+    {
+        var slots = Volatile.Read(ref _segments[segment]);
+        if (slots is not null)
+            return slots;
+        _beforeSegmentAllocate?.Invoke(segment);
+        var fresh = new Slot[FirstSegment << segment];
+        return Interlocked.CompareExchange(ref _segments[segment], fresh, null) ?? fresh;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int TryPopFree(out Slot[]? slots, out int offset)
+    {
+        var head = unchecked((ulong)Volatile.Read(ref _free));
+        while (true)
+        {
+            var encoded = (uint)(head & IndexMask);
+            if (encoded == 0)
             {
-                var current = head;
-                while (current?.Entry is { } other && other != target)
+                slots = null;
+                offset = 0;
+                return -1;
+            }
+            var index = (int)(encoded - 1);
+            var segment = SegmentOf(index, out offset);
+            var segSlots = Volatile.Read(ref _segments[segment])!;
+            var nextEncoded = Volatile.Read(ref segSlots[offset].NextFree);
+            var next = ((head & ~IndexMask) + TagStep) | nextEncoded;
+            _beforePopFreeCas?.Invoke();
+            var witnessed = unchecked((ulong)Interlocked.CompareExchange(
+                ref _free, unchecked((long)next), unchecked((long)head)));
+            if (witnessed == head)
+            {
+                slots = segSlots;
+                return index;
+            }
+            head = witnessed;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void PushFree(int index, ref Slot slot)
+    {
+        var head = unchecked((ulong)Volatile.Read(ref _free));
+        while (true)
+        {
+            Volatile.Write(ref slot.NextFree, (uint)(head & IndexMask));
+            var next = ((head & ~IndexMask) + TagStep) | (uint)(index + 1);
+            var witnessed = unchecked((ulong)Interlocked.CompareExchange(
+                ref _free, unchecked((long)next), unchecked((long)head)));
+            if (witnessed == head)
+                return;
+            head = witnessed;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int ReserveSlotSlow(out Slot[] slots, out int offset)
+    {
+        while (true)
+        {
+            _afterPopFreeEmpty?.Invoke();
+            var current = Volatile.Read(ref _allocated);
+            if (current >= _slotLimit)
+            {
+                // Re-check the free stack after observing the allocation limit
+                // so a concurrent release is not rejected as OutOfMemory.
+                var popped = TryPopFree(out var poppedSlots, out offset);
+                if (popped >= 0)
                 {
-                    (prefix ??= new()).Push(other);
-                    current = current.Next;
+                    slots = poppedSlots!;
+                    return popped;
                 }
-                if (current?.Entry != target)
-                    return;
-                var replacement = current.Next;
-                while (prefix is { Count: > 0 })
-                    replacement = new Link(prefix.Pop(), replacement);
-                var observed = Interlocked.CompareExchange(ref bucket, replacement, head);
-                if (observed == head)
-                    return;
-                head = observed;
+                throw new ZlinkSubmitException(SubmitResult.OutOfMemory, ErrorCode.ENoMem);
+            }
+            // Install the backing segment before advancing _allocated so an
+            // allocation failure never orphans the slot index.
+            var targetSegment = SegmentOf(current, out offset);
+            slots = EnsureSegment(targetSegment);
+            if (Interlocked.CompareExchange(ref _allocated, current + 1, current) == current)
+                return current;
+            var retryPop = TryPopFree(out var retrySlots, out offset);
+            if (retryPop >= 0)
+            {
+                slots = retrySlots!;
+                return retryPop;
             }
         }
     }
 
-    private static readonly Link Sealed = new(null, null);
-    private readonly Link?[] _buckets = new Link?[32];
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowTerminated() =>
+        throw new ZlinkSubmitException(SubmitResult.Terminated, (int)ErrorCode.EShutdown);
 
-    private ref Link? Bucket(IntPtr context) =>
-        ref _buckets[(int)((long)context & (_buckets.Length - 1))];
-
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private CompletionEntry? Find(IntPtr context)
     {
-        for (var link = Volatile.Read(ref Bucket(context)); link?.Entry is { } entry; link = link.Next)
-            if (entry.Context == context)
-                return entry;
-        return null;
+        if (Volatile.Read(ref _closed) != 0 ||
+            !DecodeKey(context, _slotLimit, out var index))
+            return null;
+        var segment = SegmentOf(index, out var offset);
+        var slots = Volatile.Read(ref _segments[segment]);
+        if (slots is null)
+            return null;
+        var entry = Volatile.Read(ref slots[offset].Entry);
+        return entry is not null && entry.Context == context ? entry : null;
     }
 
-    private void Register(CompletionEntry entry, IntPtr context = default)
+    private void Register(CompletionEntry entry)
     {
         _handle.EnsureSubmitOpen();
-        entry.Context = context == IntPtr.Zero ? NextContext() : context;
-        ref var bucket = ref Bucket(entry.Context);
-        while (true)
-        {
-            var head = Volatile.Read(ref bucket);
-            if (head == Sealed)
-                throw new ZlinkSubmitException(SubmitResult.Terminated, (int)ErrorCode.EShutdown);
-            if (Interlocked.CompareExchange(ref bucket, new Link(entry, head), head) == head)
-                break;
-        }
+        if (Volatile.Read(ref _closed) != 0)
+            ThrowTerminated();
+
+        var index = TryPopFree(out var slots, out var offset);
+        if (index < 0)
+            index = ReserveSlotSlow(out slots, out offset);
+        ref var slot = ref slots![offset];
+        var generation = NextGeneration(slot.Generation);
+        slot.Generation = generation;
+        entry.SlotSegment = slots;
+        entry.Context = EncodeKey(generation, index);
+        Volatile.Write(ref slot.Entry, entry);
+        Interlocked.MemoryBarrier();
 
         try
         {
             _handle.EnsureSubmitOpen();
-            if (Volatile.Read(ref _buckets[0]) == Sealed)
-                throw new ZlinkSubmitException(SubmitResult.Terminated, (int)ErrorCode.EShutdown);
+            if (Volatile.Read(ref _closed) != 0)
+                ThrowTerminated();
             entry.Start();
         }
         catch
@@ -605,20 +774,45 @@ internal sealed class CompletionOwner
         }
     }
 
-    private void Remove(CompletionEntry entry) =>
-        Volatile.Read(ref Bucket(entry.Context))?.Remove(this, entry);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void Remove(CompletionEntry entry)
+    {
+        var slots = entry.SlotSegment;
+        if (slots is null)
+            return;
+        var index = (int)(unchecked((ulong)entry.Context) & IndexMask);
+        var offset = index - (slots.Length - FirstSegment);
+        ref var slot = ref slots[offset];
+        if (Interlocked.CompareExchange(ref slot.Entry, null, entry) == entry)
+            PushFree(index, ref slot);
+    }
+
+    private void ForEachSlot(bool detach, Action<CompletionEntry> action)
+    {
+        var remaining = Volatile.Read(ref _allocated);
+        for (var s = 0; s < _segmentCount && remaining > 0; s++)
+        {
+            var size = FirstSegment << s;
+            var count = remaining < size ? remaining : size;
+            remaining -= count;
+            var slots = Volatile.Read(ref _segments[s]);
+            if (slots is null)
+                continue;
+            for (var i = 0; i < count; i++)
+            {
+                var entry = detach
+                    ? Interlocked.Exchange(ref slots[i].Entry, null)
+                    : Volatile.Read(ref slots[i].Entry);
+                if (entry is not null)
+                    action(entry);
+            }
+        }
+    }
 
     internal void CompleteClose()
     {
-        foreach (ref var bucket in _buckets.AsSpan())
-        {
-            var link = Interlocked.Exchange(ref bucket, Sealed);
-            while (link?.Entry is { } entry)
-            {
-                entry.FailLifecycle();
-                link = link.Next;
-            }
-        }
+        Interlocked.Exchange(ref _closed, 1);
+        ForEachSlot(true, static entry => entry.FailLifecycle());
     }
 
     private void FailDrainWaits(RecvResult result)
@@ -628,9 +822,7 @@ internal sealed class CompletionOwner
             CompleteClose();
             return;
         }
-        foreach (ref var bucket in _buckets.AsSpan())
-            for (var link = Volatile.Read(ref bucket); link?.Entry is { } entry; link = link.Next)
-                entry.FailDrainWait();
+        ForEachSlot(false, static entry => entry.FailDrainWait());
     }
 
     private bool HasPublicOwner() =>
@@ -830,7 +1022,9 @@ internal sealed class CompletionOwner
         private ulong _id;
         protected Message[]? _retained;
         private CancellationTokenRegistration _registration;
-        private ManualResetEvent? _join;
+        private Turn? _joiners;
+
+        internal Slot[]? SlotSegment;
 
         public IntPtr Context { get; set; }
         protected CancellationToken Cancellation => cancellation;
@@ -927,9 +1121,22 @@ internal sealed class CompletionOwner
                         failure ??= Shutdown(next == Reply);
                     Finish(failure, cancelled, detached: destination == Detached);
                 }
-                if (Volatile.Read(ref _join) is not null)
-                    Interlocked.Exchange(ref _join, null)?.Set();
+                SignalJoiners();
                 return;
+            }
+        }
+
+        private void SignalJoiners()
+        {
+            if (Volatile.Read(ref _joiners) is null)
+                return;
+            var head = Interlocked.Exchange(ref _joiners, null);
+            while (head is not null)
+            {
+                var next = head.Next;
+                head.Next = null;
+                head.Wake(true);
+                head = next;
             }
         }
 
@@ -938,15 +1145,28 @@ internal sealed class CompletionOwner
             var state = Volatile.Read(ref _state);
             if ((state & Phase) is not (Calling or Admitting))
                 return state;
-            // Only the drain can arrive early. Whichever side detaches this
-            // one-shot event takes responsibility for the wake-up.
-            using var signal = new ManualResetEvent(false);
-            Interlocked.Exchange(ref _join, signal);
-            state = Volatile.Read(ref _state);
-            if ((state & Phase) is Calling or Admitting ||
-                Interlocked.CompareExchange(ref _join, null, signal) is null)
+            while (true)
+            {
+                var turn = new Turn();
+                using var signal = turn.Signal;
+                Turn? head;
+                do
+                {
+                    head = Volatile.Read(ref _joiners);
+                    turn.Next = head;
+                } while (Interlocked.CompareExchange(ref _joiners, turn, head) != head);
+                state = Volatile.Read(ref _state);
+                if ((state & Phase) is not (Calling or Admitting))
+                {
+                    SignalJoiners();
+                    signal.WaitOne();
+                    return state;
+                }
                 signal.WaitOne();
-            return Volatile.Read(ref _state);
+                state = Volatile.Read(ref _state);
+                if ((state & Phase) is not (Calling or Admitting))
+                    return state;
+            }
         }
 
         internal void FailLifecycle() => Stop(false);
@@ -1126,8 +1346,9 @@ internal sealed class CompletionOwner
 
     private sealed class RequestCompletionEntry : CompletionEntry
     {
+        private static readonly TaskCompletionSource CompletedAdmission = CreateCompletedAdmission();
         private readonly uint _timeoutMs;
-        private readonly TaskCompletionSource? _admitted;
+        private TaskCompletionSource? _admitted;
         private readonly TaskCompletionSource<IReadOnlyList<Message>> _reply = new(
             TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1140,7 +1361,23 @@ internal sealed class CompletionOwner
             uint timeoutMs, CancellationToken cancellation) : base(owner, target, cancellation)
         {
             _timeoutMs = timeoutMs;
-            _admitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            // Cancellation in Calling can cancel Admitted before admission is published.
+            _admitted = cancellation.CanBeCanceled
+                ? new(TaskCreationOptions.RunContinuationsAsynchronously)
+                : CompletedAdmission;
+        }
+
+        private static TaskCompletionSource CreateCompletedAdmission()
+        {
+            var admission = new TaskCompletionSource();
+            admission.SetResult();
+            return admission;
+        }
+
+        internal void PrepareAdmissionWait()
+        {
+            if (ReferenceEquals(_admitted, CompletedAdmission))
+                _admitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
         internal Task Admitted => _admitted!.Task;
@@ -1166,7 +1403,11 @@ internal sealed class CompletionOwner
                 turn.Wake(false);
         }
 
-        protected override void Admit() => _admitted?.TrySetResult();
+        protected override void Admit()
+        {
+            if (_admitted is { Task.IsCompleted: false })
+                _admitted.TrySetResult();
+        }
 
         protected override void Settle(Exception? failure, bool cancelled,
             IReadOnlyList<Message>? parts, ReplyBatch replies)

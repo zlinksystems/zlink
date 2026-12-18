@@ -308,7 +308,7 @@ ends.
 The `.proto` defines the common wire form of the notification record. Command
 50 `MessageFollow` in `service-wire-v1.proto` carries the source and
 target route fences, hop count, queue accounting at relay time, the original
-operation ID, and reply route. Metadata and an application payload frame aren't allowed.
+operation ID, and reply route. Metadata and an application payload aren't allowed.
 
 The `.proto` fixes only the record form. After relaying and receiving it, each
 runtime must verify the source route's object generation, authority

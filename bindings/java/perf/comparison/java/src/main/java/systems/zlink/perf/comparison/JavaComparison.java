@@ -3,6 +3,8 @@ package systems.zlink.perf.comparison;
 
 import static systems.zlink.perf.comparison.Comparison.JSON;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.eventing.PollEventFlags;
@@ -11,7 +13,6 @@ import systems.zlink.contracts.eventing.Poller;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.DealerSocket;
 import systems.zlink.perf.comparison.Comparison.EchoReply;
-import systems.zlink.perf.comparison.Comparison.EchoRequest;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -37,6 +38,7 @@ public final class JavaComparison {
     private final String runId = UUID.randomUUID().toString();
     private final String cellId;
     private final long[] sequences;
+    private final ObjectNode[] streamRequests;
     private long submitted;
     private int peak;
 
@@ -47,6 +49,11 @@ public final class JavaComparison {
         payload = Comparison.payload(size);
         cellId = mode + "-" + size;
         sequences = new long[streams];
+        streamRequests = new ObjectNode[streams];
+        for (int stream = 0; stream < streams; stream++) {
+            streamRequests[stream] =
+                    Comparison.streamRequest(runId, cellId, stream, CLOCK, payload);
+        }
     }
 
     public static void main(String[] args) throws Exception {
@@ -142,6 +149,9 @@ public final class JavaComparison {
         var inflight = new InflightWindow(start, end);
         long completed = 0;
         int active = 0;
+        for (int stream = 0; stream < streamRequests.length; stream++) {
+            Comparison.setPhase(streamRequests[stream], phase);
+        }
         while (System.nanoTime() < end || active > 0) {
             Integer stream;
             while ((stream = settled.poll()) != null) {
@@ -154,17 +164,12 @@ public final class JavaComparison {
             while (!ready.isEmpty() && System.nanoTime() < end) {
                 int slot = ready.remove();
                 long issued = System.nanoTime();
-                var dto =
-                        EchoRequest.create(
-                                runId,
-                                cellId,
-                                phase,
-                                slot,
-                                ++sequences[slot],
-                                Long.toString(issued),
-                                CLOCK,
-                                payload);
-                try (var message = Message.from(JSON.writeValueAsBytes(dto))) {
+                ObjectNode dto = streamRequests[slot];
+                String serial = Long.toUnsignedString(++sequences[slot]);
+                try (var message =
+                        Message.from(
+                                Comparison.encodeOperation(
+                                        dto, cellId, phase, slot, serial, issued))) {
                     CompletableFuture<Long> terminal;
                     if (mode.equals("request")) {
                         terminal =
@@ -175,10 +180,11 @@ public final class JavaComparison {
                                                         if (parts.size() != 1)
                                                             throw new IllegalStateException(
                                                                     "expected one reply part");
-                                                        dto.validateReply(
+                                                        EchoReply echo =
                                                                 JSON.readValue(
                                                                         parts.getFirst().data(),
-                                                                        EchoReply.class));
+                                                                        EchoReply.class);
+                                                        Comparison.validateReply(dto, echo);
                                                         return System.nanoTime();
                                                     } catch (java.io.IOException error) {
                                                         throw new java.io.UncheckedIOException(

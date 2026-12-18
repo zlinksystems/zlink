@@ -7,6 +7,8 @@
 
 #include <zlink.h>
 
+#include <vector>
+
 namespace zlink
 {
 namespace detail
@@ -14,6 +16,8 @@ namespace detail
 
 struct message_access_t
 {
+    static message_t uninitialized () noexcept { return message_t (message_t::no_init_t{}); }
+
     static zlink_msg_t *native (message_t &message_) noexcept
     {
         return reinterpret_cast<zlink_msg_t *> (message_._storage.data ());
@@ -29,11 +33,6 @@ struct message_access_t
     static bool &has_payload (message_t &message_) noexcept { return message_._has_payload; }
 
     static const bool &valid (const message_t &message_) noexcept { return message_._valid; }
-
-    static const bool &has_payload (const message_t &message_) noexcept
-    {
-        return message_._has_payload;
-    }
 
     static void close_noexcept (message_t &message_) noexcept { message_.close_noexcept (); }
 };
@@ -65,9 +64,20 @@ inline void adopt_native_message (message_t &message_, zlink_msg_t *src_)
       message_access_t::native (message_)) > 0;
 }
 
-inline bool has_payload (const message_t &message_) noexcept
+inline message_t adopt_native_message (zlink_msg_t &src_)
 {
-    return message_access_t::has_payload (message_);
+    auto part = message_access_t::uninitialized ();
+    adopt_native_message (part, &src_);
+    return part;
+}
+
+inline std::vector<message_t> adopt_native_parts (zlink_msg_t *parts_, size_t count_)
+{
+    std::vector<message_t> parts;
+    parts.reserve (count_);
+    for (size_t i = 0; i < count_; ++i)
+        parts.push_back (adopt_native_message (parts_[i]));
+    return parts;
 }
 
 inline void refresh_payload_presence (message_t &message_) noexcept

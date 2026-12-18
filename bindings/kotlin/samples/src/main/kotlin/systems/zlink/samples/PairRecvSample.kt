@@ -1,5 +1,5 @@
 // 자립형 가이드 예제: PAIR 소켓으로 메시지를 보내고 recv로 받는다.
-//   bindings/java/gradlew -p . :kotlin-samples:runPairRecvSample --no-daemon
+//   bindings/java/gradlew -p bindings/java :kotlin-samples:runPairRecvSample --no-daemon
 package systems.zlink.samples
 
 import systems.zlink.contracts.core.Zlink
@@ -23,7 +23,7 @@ fun main() {
                         SampleSupport.waitConnected(serverMonitor, clientMonitor)
 
                         Message.from(SampleSupport.PAIR_PAYLOAD).use { outbound ->
-                            client.send().message(outbound).submit()
+                            client.send().message(outbound).submit().admitted().toCompletableFuture().join()
                         }
 
                         Received().use { received ->

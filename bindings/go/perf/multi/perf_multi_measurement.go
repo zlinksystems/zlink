@@ -11,6 +11,8 @@ import (
 const (
 	maxBurstPerSender = 64
 	settle            = 500 * time.Millisecond
+	// PERF_MULTI_TEST_POLICY.md §5.1: drain watchdog after a phase (PUBSUB receive, SENDSEND·REQREP fence).
+	phaseDrainLimit   = 60 * time.Second
 	recheckBelowMs    = 1
 	maxWaitMs         = 50
 )

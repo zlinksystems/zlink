@@ -614,8 +614,11 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
     std::optional<runtime::protocol::actor_route_fence_t> phase_authority_fence;
     std::optional<actor_dispatch_admission_token_t::phase_snapshot_t::warm_materialization_t>
       warm_materialization;
+    const auto actor_request_packet_name =
+      message_kind == stream_message_kind_t::request ? packet_name : std::string_view{};
     if (admission_token) {
-        const auto phase = admission_token->acquire_dispatch_phase (actor_ref);
+        const auto phase =
+          admission_token->acquire_dispatch_phase (actor_ref, actor_request_packet_name);
         if (!phase) {
             co_return detail::propagate_failure<std::optional<zlink::message_t>> (
               phase, "actor dispatch admission failed");
@@ -860,8 +863,8 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
         plan.spot_instance = plan.context_state->spot_instance;
         plan.mesh_name = plan.context_state->mesh_name;
         if (admission_token) {
-            const auto inherited =
-              admission_token->inherit_materialized_context (plan.context_state);
+            const auto inherited = admission_token->inherit_materialized_context (
+              plan.context_state, actor_request_packet_name);
             if (!inherited) {
                 return detail::propagate_failure<actor_dispatch_plan_t> (
                   inherited, "actor dispatch lifecycle admission failed");

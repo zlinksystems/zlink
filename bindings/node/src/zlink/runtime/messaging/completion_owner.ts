@@ -19,7 +19,7 @@ import type {
   SendSubmission,
 } from '../../contracts/messaging/operations';
 import { normalizeOperationPayload } from '../buffers/message_conversion';
-import { consumeAcceptedSendMessage } from './message_snapshot';
+import { consumeAcceptedNativeMessage } from './message_snapshot';
 import { createError } from '../errors/error_mapping';
 import { withRuntimeErrorMessage } from '../errors/error_state';
 import { constants } from 'node:os';
@@ -312,7 +312,7 @@ export class CompletionOwner {
     }
 
     if (result.result === SubmitResult.Ok) {
-      consumeSubmittedMessages(payload, consumeAcceptedSendMessage);
+      consumeSubmittedMessages(payload, consumeAcceptedNativeMessage);
       if (result.completionId !== 0n) {
         throw submitError(
           SubmitResult.InternalError,
@@ -403,7 +403,7 @@ export class CompletionOwner {
           'successful request returned no completion id'
         );
       }
-      consumeSubmittedMessages(payload);
+      consumeSubmittedMessages(payload, consumeAcceptedNativeMessage);
       const entry = this.createEntry<Message[]>('request', token, true, 'admitted');
       this.publish(entry, result.completionId);
       return {
@@ -494,7 +494,7 @@ export class CompletionOwner {
     if (result.result !== SubmitResult.Ok) {
       throw submitError(result.result, result.nativeErrno, 'send failed');
     }
-    consumeSubmittedMessages(payload, consumeAcceptedSendMessage);
+    consumeSubmittedMessages(payload, consumeAcceptedNativeMessage);
     if (result.completionId !== 0n) {
       throw submitError(
         SubmitResult.InternalError,
@@ -520,15 +520,9 @@ export class CompletionOwner {
 
   drain(caller?: object): number {
     if (this.publicOwner !== null && this.publicOwner !== caller) return 0;
-    let processed = 0;
-    for (;;) {
-      const completion = this.native.socketCompletionRecv(
-        this.handle, DONTWAIT, Buffer.allocUnsafe, createNativeCompletion
-      ) as NativeCompletion | null;
-      if (!completion) break;
-      this.capture(completion);
-      processed += 1;
-    }
+    const processed = this.native.socketCompletionDrain(
+      this.handle, Buffer.allocUnsafe, this.captureDrained
+    );
     // Resubmission can enqueue another WRITABLE immediately. It belongs to
     // the next drain, after this queue has reached NO_DATA.
     try {
@@ -538,6 +532,16 @@ export class CompletionOwner {
     }
     return processed;
   }
+
+  private readonly captureDrained = (
+    kind: number, completionId: bigint, userContext: bigint, _peer: Buffer | null | undefined,
+    sendResult: number, terminalErrno: number, requestResult: number, parts?: Buffer[]
+  ): unknown => {
+    this.capture(createNativeCompletion(
+      kind, completionId, userContext, null, sendResult, terminalErrno, requestResult, parts
+    ));
+    return this.handle;
+  };
 
   hasManagedWritableWait(): boolean {
     return this.managedWritableWaitCount !== 0;

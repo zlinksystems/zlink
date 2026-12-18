@@ -4,6 +4,7 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+    <ProjectReference Include="../../../../../bindings/dotnet/perf/comparison/Zlink.BindingComparison.csproj" />
     <ProjectReference Include="../ZLink.Framework.Perf.Shared/ZLink.Framework.Perf.Shared.csproj" />
     <ProjectReference Include="../ZLink.Framework.Perf.ServerSupport/ZLink.Framework.Perf.ServerSupport.csproj" />
     <ProjectReference Include="../ZLink.Framework.Perf.SubscriberServer/ZLink.Framework.Perf.SubscriberServer.csproj" />

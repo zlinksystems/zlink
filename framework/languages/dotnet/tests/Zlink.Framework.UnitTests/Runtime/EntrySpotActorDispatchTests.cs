@@ -2859,6 +2859,116 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task StaleManagedIngress_CanAdmitRejectsEarlyAdmissionWithoutTargetStage()
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, _) = await CreateStartedRuntimeAsync(node);
+        try
+        {
+            var actorRef = new ZLinkBackendActorRef(node.RoutingId, "actor-stale-no-stage", 41);
+            var actor = RegisterProbeActor(runtime, actorRef);
+            var ingress = new ActorMessageFollowIngress(
+                RoutingId.From("caller-node"),
+                43,
+                string.Empty,
+                new ActorRef(actor.ActorId, actorRef.Generation, "entry", node.RoutingId),
+                new MeshOperationId(47, 53),
+                0,
+                1,
+                2,
+                1,
+                0,
+                0,
+                default,
+                Array.Empty<Message>(),
+                null
+            )
+            {
+                EarlyAdmission = new EarlyActorIngressAdmission(
+                    static () => false,
+                    static () => { },
+                    null,
+                    CancellationToken.None
+                ),
+            };
+
+            Assert.False(ZLinkActorHandoffIngress.CanAdmitStaleManagedIngress(runtime, ingress));
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task TryCaptureTargetIngress_NotSealedLeavesTargetAdmissionUnset()
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, _) = await CreateStartedRuntimeAsync(node);
+        try
+        {
+            var actorRef = new ZLinkBackendActorRef(node.RoutingId, "actor-target-not-sealed", 59);
+            var actor = RegisterProbeActor(runtime, actorRef);
+            var state = runtime.GetOrCreateActorState(actor.ActorId);
+            var source = new ZLinkServiceWireCodec.RequestSourceFence(
+                "caller-owner",
+                61,
+                RoutingId.From("caller-node"),
+                67
+            );
+            var messages = new[]
+            {
+                Message.From(
+                    ZLinkStreamProtocolDefaults.EncodeHeader(CreateHeader("target-send")).Span
+                ),
+                Message.From(Encoding.UTF8.GetBytes("body")),
+            };
+            var parts = CreateStaleManagedParts(
+                actorRef,
+                source,
+                new MeshOperationId(71, 73),
+                messages,
+                flags: 0
+            );
+            var index = 1;
+            Assert.True(
+                ZLinkSpotActorFrameReader.TryRead(
+                    ZLinkApplicationJobOrigin.Remote,
+                    parts,
+                    ref index,
+                    parts[0],
+                    captureFlow: false,
+                    out var frame
+                )
+            );
+            try
+            {
+                Assert.Equal(
+                    ZLinkActorHandoffCaptureResult.NotSealed,
+                    state.Handoff.TryCaptureTargetIngress(
+                        "unsealed-handoff",
+                        frame,
+                        runtime,
+                        out var authorization
+                    )
+                );
+                Assert.Null(authorization);
+                Assert.Null(frame.TargetAdmission);
+            }
+            finally
+            {
+                frame.Dispose();
+                for (; index < parts.Count; index++)
+                    parts[index].Message.Dispose();
+            }
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task ActorMessageFollowerToRelay_PreservesExactDirectRouteAndPayload()
     {
         var localNode = new CapturingSpotNode();
@@ -6707,11 +6817,13 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     [InlineData(0, 1, true, 0)]
     [InlineData(1, 0, true, 1)]
     [InlineData(2, 2, false, 0)]
+    [InlineData(0, 1, true, 0, true)]
     public async Task Spot_retire_scheduler_reconciles_uncertain_stage_boundary(
         int publishModeValue,
         int expectedKnowledgeValue,
         bool expectedSourceTerminalized,
-        int expectedAbortCalls
+        int expectedAbortCalls,
+        bool stageReturnsWithoutCutover = false
     )
     {
         var publishMode = (SchedulerProbePublishMode)publishModeValue;
@@ -6726,8 +6838,22 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
                     "The scheduler probe authority store is not initialized."
                 ),
             relocationRepository,
-            publishMode
+            publishMode,
+            stageReturnsWithoutCutover
         );
+        var interruptionSamples = new ConcurrentQueue<double>();
+        using var metrics = new MeterListener
+        {
+            InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Name == "zlink.relocation.interruption")
+                    listener.EnableMeasurementEvents(instrument);
+            },
+        };
+        metrics.SetMeasurementEventCallback<double>(
+            (_, value, _, _) => interruptionSamples.Enqueue(value)
+        );
+        metrics.Start();
         var node = new CapturingSpotNode();
         var (runtime, _) = await CreateStartedRuntimeAsync(
             node,
@@ -6796,6 +6922,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             Assert.Equal(1, target.StageCalls);
             Assert.Equal(1, target.PublishCalls);
             Assert.Equal(expectedAbortCalls, target.AbortCalls);
+            Assert.Empty(interruptionSamples);
         }
         finally
         {
@@ -14990,7 +15117,8 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
     private sealed class SchedulerProbeTarget(
         Func<IZLinkLocationRepository> authorityStore,
         IZLinkRelocationRepository relocationStore,
-        SchedulerProbePublishMode publishMode
+        SchedulerProbePublishMode publishMode,
+        bool stageReturnsWithoutCutover = false
     ) : IZLinkSpotRetireTarget
     {
         private ZLinkPreparedSpotRetireStaging? _staging;
@@ -15030,6 +15158,7 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             ZLinkSpotRetireReservation reservation,
             ZLinkPreparedSpotRetireStaging relocation,
             Func<ValueTask<IReadOnlyList<ZLinkRelocationQueuedJob>>> freezeBoundary,
+            Action cutoverTerminal,
             DateTimeOffset deadline,
             CancellationToken cancellationToken
         )
@@ -15038,9 +15167,9 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             await freezeBoundary();
             _staging = relocation;
             StageCalls++;
-            // The command boundary is already published by the scheduler. The
-            // missing response must therefore enter reconciliation, even when
-            // the transport reports cancellation.
+            if (stageReturnsWithoutCutover)
+                return;
+            // An indeterminate Stage result requires authority reconciliation.
             throw new OperationCanceledException(
                 "The Stage acknowledgement was not observed.",
                 cancellationToken

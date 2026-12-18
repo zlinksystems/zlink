@@ -7,9 +7,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import jdk.jfr.consumer.RecordingFile;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 import systems.zlink.contracts.sockets.PubSocket;
 
 import systems.zlink.perf.PerfUtil;
@@ -60,23 +64,56 @@ class PerfMultiPubSubMeasurementTest {
     @Test
     @Timeout(15)
     void subscriberDrainsThroughMarkerOrIdle() throws Exception {
-        runSubscriber(false);
-        runSubscriber(true);
+        runSubscriber(false, null);
+        runSubscriber(true, null);
     }
 
-    private static void runSubscriber(boolean withSample) throws Exception {
+    @Test
+    @Timeout(20)
+    void activeSubscriberDoesNotAllocateHeaders(@TempDir Path directory) throws Exception {
+        Path recording = directory.resolve("active.jfr");
+        runSubscriber(false, recording);
+        long allocations = 0;
+        boolean recordedStack = false;
+        try (var events = new RecordingFile(recording)) {
+            while (events.hasMoreEvents()) {
+                var event = events.readEvent();
+                if (!event.getEventType().getName().equals("jdk.ObjectAllocationOutsideTLAB")
+                        || event.getStackTrace() == null) {
+                    continue;
+                }
+                recordedStack = true;
+                if (event.getClass("objectClass").getName().equals(PerfUtil.Header.class.getName())
+                        && event.getStackTrace().getFrames().stream()
+                                .anyMatch(frame -> frame.getMethod().getName().equals("receivePhase"))) {
+                    allocations++;
+                }
+            }
+        }
+        assertTrue(recordedStack, "no allocation stacks recorded");
+        assertEquals(0, allocations, "headers allocated during the active phase");
+    }
+
+    private static void runSubscriber(boolean withSample, Path recording) throws Exception {
         try (var context = PerfUtil.newContext(CONFIG);
                 var publisher = context.createPubSocket()) {
             publisher.bind("tcp://127.0.0.1:*");
-            var builder = new ProcessBuilder(
-                    Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                    "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
-                    PerfMain.class.getName(), "--multi-client", "PUBSUB", "tcp", "64",
-                    "--endpoint", publisher.options().lastEndpoint(), "--clients", "1", "--duration", "1");
+            var command = new ArrayList<String>();
+            command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+            if (recording != null) {
+                command.addAll(List.of("-XX:TieredStopAtLevel=1", "-XX:-UseTLAB",
+                        "-XX:StartFlightRecording=settings=none,+jdk.ObjectAllocationOutsideTLAB#enabled=true,+jdk.ObjectAllocationOutsideTLAB#stackTrace=true,"
+                                + "dumponexit=true,filename=" + recording));
+            }
+            command.addAll(List.of("--enable-native-access=ALL-UNNAMED",
+                    "-cp", System.getProperty("java.class.path"), PerfMain.class.getName(),
+                    "--multi-client", "PUBSUB", "tcp", "64", "--endpoint",
+                    publisher.options().lastEndpoint(), "--clients", "1", "--duration", "1"));
+            var builder = new ProcessBuilder(command);
             builder.environment().put("PERF_MULTI_LATENCY_DURATION_SECONDS", "1");
             builder.environment().put("PERF_PART_COUNT", "2");
             Process client = builder.redirectErrorStream(true).start();
-            client.onExit().orTimeout(6, TimeUnit.SECONDS)
+            client.onExit().orTimeout(recording == null ? 6 : 15, TimeUnit.SECONDS)
                     .exceptionally(timeout -> client.destroyForcibly());
             try (var input = client.outputWriter(); var output = client.inputReader()) {
                 var lines = new StringBuilder();
@@ -93,7 +130,9 @@ class PerfMultiPubSubMeasurementTest {
                         input.write("PHASE_DONE,64,1\n");
                         input.flush();
                     } else if (line.startsWith("PHASE_DRAINED,64,")) {
-                        publish(publisher, PerfUtil.PHASE_WARMUP, 33, PerfUtil.nowNs());
+                        if (recording == null) {
+                            publish(publisher, PerfUtil.PHASE_WARMUP, 33, PerfUtil.nowNs());
+                        }
                         if (withSample) {
                             Thread.sleep(600);
                             publish(publisher, PerfUtil.PHASE_LATENCY, 34, PerfUtil.nowNs() - 50_000_000);
@@ -108,6 +147,9 @@ class PerfMultiPubSubMeasurementTest {
                 assertEquals(0, client.exitValue(), report);
                 assertTrue(report.contains("PHASE_COMPLETE,64," + (withSample ? 1 : 0)), report);
                 assertTrue(report.contains("RESULT,current,PUBSUB,tcp,64,throughput,"), report);
+                if (recording != null) {
+                    assertTrue(report.contains("PHASE_DRAINED,64,32\n"), report);
+                }
                 for (String metric : new String[] {"latency", "latency_p95", "latency_p99"}) {
                     String prefix = "RESULT,current,PUBSUB,tcp,64," + metric + ",";
                     String value = report.lines().filter(row -> row.startsWith(prefix))

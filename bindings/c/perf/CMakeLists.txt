@@ -161,7 +161,16 @@ endif()
                            tests/test_relay_completion_progress.cpp)
     add_current_bench_multi(perf_reqrep_reply_progress_test
                            tests/test_reqrep_reply_progress.cpp)
+    add_current_bench_multi(perf_multi_reqrep_drain_test
+                           multi/tests/test_perf_multi_reqrep_drain.cpp)
     if(ZLINK_C_REGISTER_CTEST)
+        add_test(NAME perf_multi_reqrep_drain_control COMMAND perf_multi_reqrep_drain_test)
+        add_test(NAME perf_multi_reqrep_drain_delayed COMMAND perf_multi_reqrep_drain_test delayed)
+        add_test(NAME perf_multi_reqrep_phase_timeouts COMMAND perf_multi_reqrep_drain_test timeouts)
+        set_tests_properties(perf_multi_reqrep_drain_control perf_multi_reqrep_drain_delayed
+                             perf_multi_reqrep_phase_timeouts
+            PROPERTIES LABELS "perf-regression" TIMEOUT 15
+            ENVIRONMENT "PERF_MULTI_REQREP_TIMEOUT_MS=200")
         if(UNIX)
             find_package(Python3 REQUIRED COMPONENTS Interpreter)
             add_test(NAME perf_c_pubsub_received_latency
@@ -182,7 +191,8 @@ endif()
             LABELS "perf-metric"
             TIMEOUT 30)
         add_test(NAME perf_multi_echo_pacing_test COMMAND perf_multi_echo_pacing_test)
-        set_tests_properties(perf_multi_echo_pacing_test PROPERTIES
+        add_test(NAME perf_multi_echo_drain_test COMMAND perf_multi_echo_pacing_test drain)
+        set_tests_properties(perf_multi_echo_pacing_test perf_multi_echo_drain_test PROPERTIES
             LABELS "perf-regression"
             TIMEOUT 30)
         add_test(NAME perf_relay_completion_progress_test

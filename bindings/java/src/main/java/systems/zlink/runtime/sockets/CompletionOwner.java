@@ -49,8 +49,10 @@ final class CompletionOwner implements AutoCloseable {
     private static final int SEND_NOT_FOUND = 801;
     private static final int SEND_NOT_CONNECTED = 802;
     private static final int RECV_DONT_WAIT = 1;
+    private static final CompletionStage<Void> COMPLETED_ADMISSION =
+        CompletableFuture.completedStage(null);
     private static final SendSubmission COMPLETED_SEND =
-        new SendSubmissionValue(SubmitResult.OK, CompletableFuture.completedStage(null));
+        new SendSubmissionValue(SubmitResult.OK, COMPLETED_ADMISSION);
     private static final SubmitAttempt IMMEDIATE_OK = new SubmitAttempt(SubmitResult.OK, 0, 0L);
 
     // Thread-local native headers never escape a submit/drain. Public messages
@@ -90,8 +92,7 @@ final class CompletionOwner implements AutoCloseable {
 
     private final NativeSocketRuntime socket;
     private final SocketCore core;
-    private final AtomicLong nextContext = new AtomicLong(1);
-    private final Registry pending = new Registry();
+    final Registry pending;
     private final ArrayDeque<Pending<?>> retries = new ArrayDeque<>();
     // Core grants the completion bit to one poller. Its old snapshot may
     // still be draining after a successful destroy and a new registration.
@@ -120,8 +121,13 @@ final class CompletionOwner implements AutoCloseable {
     Observer observer = Observer.NONE;
 
     CompletionOwner(NativeSocketRuntime socket, SocketCore core) {
+        this(socket, core, Registry.MAX_SEGMENT_COUNT);
+    }
+
+    CompletionOwner(NativeSocketRuntime socket, SocketCore core, int maxSegments) {
         this.socket = Objects.requireNonNull(socket, "socket");
         this.core = Objects.requireNonNull(core, "core");
+        this.pending = new Registry(maxSegments);
     }
 
     SendSubmission submitSend(RoutingId target, List<Message> parts) {
@@ -243,11 +249,10 @@ final class CompletionOwner implements AutoCloseable {
      */
     NoWaitAttempt trackNoWaitSend(NoWaitSubmitter submitter) {
         Objects.requireNonNull(submitter, "submitter");
-        long token = nextContextToken();
+        core.ensureOpenForSubmit();
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment idOut = arena.allocate(ValueLayout.JAVA_LONG);
-            int result = submitter.submit(MemorySegment.ofAddress(token),
-                idOut);
+            int result = submitter.submit(MemorySegment.NULL, idOut);
             int errno = result == SubmitResult.OK.value()
                 ? 0 : Native.errno();
             SubmitResult submitted = SubmitResult.fromValue(result);
@@ -314,10 +319,8 @@ final class CompletionOwner implements AutoCloseable {
                 ? idOut.get(ValueLayout.JAVA_LONG, 0) : 0L;
             return id == 0 ? IMMEDIATE_OK : new SubmitAttempt(SubmitResult.OK, 0, id);
         } finally {
-            for (int index = submitted ? initialized : 0;
-                 index < initialized; index++) {
-                NativeMessage.messageClose(nativeParts.asSlice(
-                    partSize * index, partSize));
+            if (!submitted && initialized != 0) {
+                NativeMessage.multipartClose(nativeParts, initialized);
             }
         }
     }
@@ -358,7 +361,10 @@ final class CompletionOwner implements AutoCloseable {
 
     private <T> Pending<T> register(PendingKind kind, RoutingId target,
                                     int timeoutMs) {
-        Pending<T> entry = new Pending<>(nextContextToken(), kind, target, timeoutMs);
+        core.ensureOpenForSubmit();
+        if (consumer.get() == ENDED)
+            throw closedSubmit();
+        Pending<T> entry = new Pending<>(kind, target, timeoutMs);
         pending.add(entry);
         if (core.isClosed() || consumer.get() == ENDED) {
             var failure = closedSubmit();
@@ -372,78 +378,244 @@ final class CompletionOwner implements AutoCloseable {
         return new ZlinkSubmitException(SubmitResult.TERMINATED, NativeErrno.ESHUTDOWN);
     }
 
-    private long nextContextToken() {
-        core.ensureOpenForSubmit();
-        long token = nextContext.getAndIncrement();
-        return token != 0 ? token : nextContext.getAndIncrement();
+    // Test-only hooks for deterministic interleaving and allocation failure
+    // probes. In production only NONE is loaded so the JIT eliminates calls.
+    interface RegistryHook {
+        RegistryHook NONE = new RegistryHook() {};
+
+        default void beforePopFreeCas() {}
+        default void afterPopFreeEmpty() {}
+        default void beforeSegmentAllocate(int segment) {}
     }
 
-    // Readers retain a stable snapshot. Only the prefix before a removed
-    // identity needs copying, even when concurrent inserts change the head.
-    // The last entry is its own one-element list. Only a collision needs a link.
-    sealed interface Bucket {
-        Pending<?> entry();
-        Bucket next();
-    }
+    static final class Registry {
+        // Supported platforms are 64-bit only (doc/building/platforms.ko.md).
+        // - Context key: (generation << 24) | index  (generation in [1, 2^40 - 1], never 0)
+        // - Free head:   (tag << 24) | (index + 1)   (low 24 bits == 0 means empty)
+        // Segments 0..17 hold 64 << s slots each, totaling (64 << 18) - 64 = 16,777,152
+        // slots, so every valid (index + 1) fits in 24 bits with 0 reserved for empty.
+        static final int INDEX_BITS = 24;
+        static final int GENERATION_BITS = 64 - INDEX_BITS;
+        static final int TAG_BITS = 64 - INDEX_BITS;
+        static final long INDEX_MASK = (1L << INDEX_BITS) - 1L;
+        static final long GENERATION_MASK = (1L << GENERATION_BITS) - 1L;
+        static final long TAG_STEP = 1L << INDEX_BITS;
+        static final int FIRST_SEGMENT = 64;
+        static final int MAX_SEGMENT_COUNT = 18;
+        private static final int FIRST_SEGMENT_LEADING_ZEROS =
+            Long.numberOfLeadingZeros(FIRST_SEGMENT);
+        private static final VarHandle SLOT_NEXT_FREE;
+        private static final VarHandle SLOT_ENTRY;
 
-    private record Link(Pending<?> entry, Bucket next) implements Bucket {}
-
-    private static final class Registry {
-        private static final Link SEALED = new Link(null, null);
-        private final AtomicReferenceArray<Bucket> buckets = new AtomicReferenceArray<>(64);
-
-        private int index(long token) {
-            return (int) token & (buckets.length() - 1);
-        }
-
-        void add(Pending<?> entry) {
-            int i = index(entry.token);
-            Bucket head;
-            do {
-                head = buckets.get(i);
-                if (head == SEALED)
-                    throw closedSubmit();
-            } while (!buckets.compareAndSet(i, head, prepend(entry, head)));
-        }
-
-        private static Bucket prepend(Pending<?> entry, Bucket next) {
-            return next == null ? entry : new Link(entry, next);
-        }
-
-        Pending<?> find(long token) {
-            for (Bucket p = buckets.get(index(token)); p != null && p != SEALED; p = p.next())
-                if (p.entry().token == token)
-                    return p.entry();
-            return null;
-        }
-
-        void remove(Pending<?> entry) {
-            int i = index(entry.token);
-            while (true) {
-                Bucket head = buckets.get(i);
-                if (head == SEALED)
-                    return;
-                Bucket at = head;
-                Bucket prefix = null;
-                while (at != null && at.entry() != entry) {
-                    prefix = prepend(at.entry(), prefix);
-                    at = at.next();
-                }
-                if (at == null)
-                    return;
-                Bucket next = at.next();
-                for (; prefix != null; prefix = prefix.next())
-                    next = prepend(prefix.entry(), next);
-                if (buckets.compareAndSet(i, head, next))
-                    return;
+        static {
+            if (ValueLayout.ADDRESS.byteSize() != Long.BYTES) {
+                throw new ExceptionInInitializerError(
+                    "zlink Java binding requires a 64-bit platform (doc/building/platforms.ko.md)");
+            }
+            if (slotLimitFor(MAX_SEGMENT_COUNT) > INDEX_MASK) {
+                throw new ExceptionInInitializerError(
+                    "all slot indices + 1 must fit in INDEX_BITS with 0 reserved for empty");
+            }
+            try {
+                MethodHandles.Lookup lookup = MethodHandles.lookup();
+                SLOT_NEXT_FREE = lookup.findVarHandle(Slot.class, "nextFree", int.class);
+                SLOT_ENTRY = lookup.findVarHandle(Slot.class, "entry", Pending.class);
+            } catch (ReflectiveOperationException failure) {
+                throw new ExceptionInInitializerError(failure);
             }
         }
 
+        // A slot stays in its segment for the lifetime of the owner so
+        // non-blocking readers can load nextFree or entry without invalidation.
+        static final class Slot {
+            final int index;
+            int nextFree;
+            long generation;
+            volatile Pending<?> entry;
+
+            Slot(int index) {
+                this.index = index;
+            }
+        }
+
+        private final int segmentCount;
+        private final int slotLimit;
+        private final AtomicReferenceArray<Slot[]> segments =
+            new AtomicReferenceArray<>(MAX_SEGMENT_COUNT);
+        private final AtomicInteger allocated = new AtomicInteger();
+        private final AtomicLong free = new AtomicLong();
+        RegistryHook hook = RegistryHook.NONE;
+
+        Registry() {
+            this(MAX_SEGMENT_COUNT);
+        }
+
+        Registry(int maxSegments) {
+            this.segmentCount = maxSegments <= 0
+                ? 1
+                : Math.min(maxSegments, MAX_SEGMENT_COUNT);
+            this.slotLimit = slotLimitFor(this.segmentCount);
+        }
+
+        static int slotLimitFor(int segments) {
+            return (FIRST_SEGMENT << segments) - FIRST_SEGMENT;
+        }
+
+        static int segmentOfIndex(int index) {
+            long position = Integer.toUnsignedLong(index) + FIRST_SEGMENT;
+            return FIRST_SEGMENT_LEADING_ZEROS - Long.numberOfLeadingZeros(position);
+        }
+
+        static long nextGeneration(long current) {
+            long next = (current + 1L) & GENERATION_MASK;
+            return next != 0L ? next : 1L;
+        }
+
+        static long encodeKey(long generation, int index) {
+            return (generation << INDEX_BITS) | Integer.toUnsignedLong(index);
+        }
+
+        static int decodeKey(long key, int slotLimit) {
+            if ((key >>> INDEX_BITS) == 0L)
+                return -1;
+            int index = (int) (key & INDEX_MASK);
+            return index < slotLimit ? index : -1;
+        }
+
+        int slotLimit() {
+            return slotLimit;
+        }
+
+        int allocatedCount() {
+            return allocated.get();
+        }
+
+        void advanceFreeTagForTest(long delta) {
+            long head = free.get();
+            while (true) {
+                long next = ((head & ~INDEX_MASK) + (delta << INDEX_BITS)) | (head & INDEX_MASK);
+                long witnessed = free.compareAndExchange(head, next);
+                if (witnessed == head)
+                    return;
+                head = witnessed;
+            }
+        }
+
+        private Slot slotAt(int index) {
+            if (index < 0 || index >= slotLimit)
+                return null;
+            int seg = segmentOfIndex(index);
+            Slot[] base = segments.getAcquire(seg);
+            if (base == null)
+                return null;
+            int segStart = (FIRST_SEGMENT << seg) - FIRST_SEGMENT;
+            return base[index - segStart];
+        }
+
+        private void ensureSegment(int seg) {
+            if (segments.getAcquire(seg) != null)
+                return;
+            hook.beforeSegmentAllocate(seg);
+            int size = FIRST_SEGMENT << seg;
+            int baseIndex = size - FIRST_SEGMENT;
+            Slot[] fresh = new Slot[size];
+            for (int i = 0; i < size; i++)
+                fresh[i] = new Slot(baseIndex + i);
+            segments.compareAndSet(seg, null, fresh);
+        }
+
+        private Slot tryPopFree() {
+            long head = free.get();
+            while (true) {
+                int encoded = (int) (head & INDEX_MASK);
+                if (encoded == 0)
+                    return null;
+                Slot top = slotAt(encoded - 1);
+                int nextEncoded = (int) SLOT_NEXT_FREE.getOpaque(top);
+                long nextHead = ((head & ~INDEX_MASK) + TAG_STEP)
+                    | Integer.toUnsignedLong(nextEncoded);
+                hook.beforePopFreeCas();
+                long witnessed = free.compareAndExchange(head, nextHead);
+                if (witnessed == head)
+                    return top;
+                head = witnessed;
+            }
+        }
+
+        private void pushFree(Slot slot) {
+            long head = free.get();
+            while (true) {
+                SLOT_NEXT_FREE.setOpaque(slot, (int) (head & INDEX_MASK));
+                long nextHead = ((head & ~INDEX_MASK) + TAG_STEP)
+                    | Integer.toUnsignedLong(slot.index + 1);
+                long witnessed = free.compareAndExchange(head, nextHead);
+                if (witnessed == head)
+                    return;
+                head = witnessed;
+            }
+        }
+
+        private Slot reserve() {
+            while (true) {
+                Slot slot = tryPopFree();
+                if (slot != null)
+                    return slot;
+                hook.afterPopFreeEmpty();
+                int index = allocated.get();
+                if (index >= slotLimit) {
+                    slot = tryPopFree();
+                    if (slot != null)
+                        return slot;
+                    throw new ZlinkSubmitException(SubmitResult.OUT_OF_MEMORY, NativeErrno.ENOMEM);
+                }
+                ensureSegment(segmentOfIndex(index));
+                if (allocated.compareAndSet(index, index + 1))
+                    return slotAt(index);
+            }
+        }
+
+        void add(Pending<?> entry) {
+            Slot slot = reserve();
+            long generation = nextGeneration(slot.generation);
+            slot.generation = generation;
+            entry.token = encodeKey(generation, slot.index);
+            entry.slot = slot;
+            SLOT_ENTRY.setVolatile(slot, entry);
+        }
+
+        Pending<?> find(long token) {
+            int index = decodeKey(token, slotLimit);
+            if (index < 0)
+                return null;
+            Slot slot = slotAt(index);
+            if (slot == null)
+                return null;
+            Pending<?> entry = (Pending<?>) SLOT_ENTRY.getAcquire(slot);
+            return entry != null && entry.token == token ? entry : null;
+        }
+
+        void remove(Pending<?> entry) {
+            Slot slot = entry.slot;
+            if (slot == null || !SLOT_ENTRY.compareAndSet(slot, entry, null))
+                return; // Shutdown detached the entry.
+            pushFree(slot);
+        }
+
         void seal() {
-            for (int i = 0; i < buckets.length(); i++) {
-                Bucket head = buckets.getAndSet(i, SEALED);
-                for (Bucket p = head; p != null && p != SEALED; p = p.next())
-                    p.entry().terminate();
+            // ENDED is set before this sweep. A registration missed here
+            // observes ENDED in register() after publishing its entry.
+            int remaining = allocated.get();
+            for (int seg = 0; remaining > 0 && seg < segmentCount; seg++) {
+                int length = Math.min(remaining, FIRST_SEGMENT << seg);
+                Slot[] base = segments.get(seg);
+                if (base != null) {
+                    for (int i = 0; i < length; i++) {
+                        Pending<?> entry = (Pending<?>) SLOT_ENTRY.getAndSet(base[i], null);
+                        if (entry != null)
+                            entry.terminate();
+                    }
+                }
+                remaining -= length;
             }
         }
     }
@@ -582,7 +754,9 @@ final class CompletionOwner implements AutoCloseable {
                 AttemptState current = entry.awaitPublication();
                 if (current.phase != Phase.DONE) {
                     try {
-                        result = readResult(completion, current.phase == Phase.REPLY);
+                        result = current.phase == Phase.REPLY
+                            ? readReply(completion, current.id)
+                            : readWritable(completion);
                     } catch (RuntimeException failure) {
                         result = failure;
                     }
@@ -596,38 +770,31 @@ final class CompletionOwner implements AutoCloseable {
             entry.capture(result);
     }
 
-    private Object readResult(MemorySegment completion, boolean request) {
-        int kindValue = completion.get(ValueLayout.JAVA_INT,
-            NativeLayouts.COMPLETION_KIND_OFFSET);
-        if (request) {
-            long completionId = completion.get(ValueLayout.JAVA_LONG,
-                NativeLayouts.COMPLETION_ID_OFFSET);
-            Object outcome;
-            if (kindValue != CompletionKind.REQUEST.value()) {
-                outcome = new ZlinkRequestException(
-                    RequestResult.PROTOCOL_ERROR);
-            } else {
-                RequestResult result = RequestResult.fromValue(completion.get(
-                    ValueLayout.JAVA_INT,
-                    NativeLayouts.COMPLETION_REQUEST_RESULT_OFFSET));
-                if (result != RequestResult.OK) {
-                    outcome = new ZlinkRequestException(result);
-                } else {
-                    MemorySegment parts = completion.get(ValueLayout.ADDRESS,
-                        NativeLayouts.COMPLETION_REPLY_PARTS_OFFSET);
-                    long count = completion.get(ValueLayout.JAVA_LONG,
-                        NativeLayouts.COMPLETION_REPLY_COUNT_OFFSET);
-                    Message[] replies = InternalAccess
-                        .messageFromOwnedMessageVectorShared(parts, count);
-                    List<Message> adopted = List.of(replies);
-                    observer.afterAdoption(adopted);
-                    outcome = adopted;
-                }
-            }
-            return new RequestCompletion(completionId, outcome);
+    private List<Message> readReply(MemorySegment completion, long expectedId) {
+        if (completion.get(ValueLayout.JAVA_INT, NativeLayouts.COMPLETION_KIND_OFFSET)
+                != CompletionKind.REQUEST.value()
+            || completion.get(ValueLayout.JAVA_LONG, NativeLayouts.COMPLETION_ID_OFFSET)
+                != expectedId) {
+            throw new ZlinkRequestException(RequestResult.PROTOCOL_ERROR);
         }
+        RequestResult result = RequestResult.fromValue(completion.get(
+            ValueLayout.JAVA_INT, NativeLayouts.COMPLETION_REQUEST_RESULT_OFFSET));
+        if (result != RequestResult.OK) {
+            throw new ZlinkRequestException(result);
+        }
+        MemorySegment parts = completion.get(ValueLayout.ADDRESS,
+            NativeLayouts.COMPLETION_REPLY_PARTS_OFFSET);
+        long count = completion.get(ValueLayout.JAVA_LONG,
+            NativeLayouts.COMPLETION_REPLY_COUNT_OFFSET);
+        List<Message> adopted = List.of(
+            InternalAccess.messageFromOwnedMessageVectorShared(parts, count));
+        observer.afterAdoption(adopted);
+        return adopted;
+    }
 
-        return new WritableCompletion(kindValue,
+    private WritableCompletion readWritable(MemorySegment completion) {
+        return new WritableCompletion(
+            completion.get(ValueLayout.JAVA_INT, NativeLayouts.COMPLETION_KIND_OFFSET),
             completion.get(ValueLayout.JAVA_LONG,
                 NativeLayouts.COMPLETION_ID_OFFSET),
             completion.get(ValueLayout.ADDRESS,
@@ -750,9 +917,6 @@ final class CompletionOwner implements AutoCloseable {
                                       int sendResult, int terminalErrno) {
     }
 
-    private record RequestCompletion(long completionId, Object outcome) {
-    }
-
     private record SendSubmissionValue(
             SubmitResult result,
             CompletionStage<Void> admission) implements SendSubmission {
@@ -768,7 +932,7 @@ final class CompletionOwner implements AutoCloseable {
             implements RequestSubmission {
         @Override
         public CompletionStage<Void> admitted() {
-            return admission.expose();
+            return admission == null ? COMPLETED_ADMISSION : admission.expose();
         }
 
         @Override
@@ -883,13 +1047,26 @@ final class CompletionOwner implements AutoCloseable {
     private static final AttemptState FAILED = new AttemptState(Phase.DONE, 0, CLOSING);
     private static final VarHandle STATE;
     private static final VarHandle VIEW;
+    private static final VarHandle JOINERS;
 
     static {
         try {
-            VIEW = MethodHandles.lookup().findVarHandle(Stage.class, "view", CompletableFuture.class);
-            STATE = MethodHandles.lookup().findVarHandle(Pending.class, "state", AttemptState.class);
+            MethodHandles.Lookup lookup = MethodHandles.lookup();
+            VIEW = lookup.findVarHandle(Stage.class, "view", CompletableFuture.class);
+            STATE = lookup.findVarHandle(Pending.class, "state", AttemptState.class);
+            JOINERS = lookup.findVarHandle(Pending.class, "joiners", WaiterNode.class);
         } catch (ReflectiveOperationException failure) {
             throw new ExceptionInInitializerError(failure);
+        }
+    }
+
+    private static final class WaiterNode {
+        final Thread thread;
+        WaiterNode next;
+        volatile boolean drained;
+
+        WaiterNode(Thread thread) {
+            this.thread = thread;
         }
     }
 
@@ -948,38 +1125,25 @@ final class CompletionOwner implements AutoCloseable {
         }
     }
 
-    private final class Pending<T> implements Bucket {
-        private final long token;
+    private final class Pending<T> {
+        private Registry.Slot slot;
+        private long token; // Assigned before registry publication.
         private final RoutingId target;
         private final int requestTimeoutMs;
         private volatile AttemptState state = FIRST;
-        private volatile Thread joiner;
+        private volatile WaiterNode joiners;
         private List<Message> retained = List.of();
         private final Stage<T> future;
         private Stage<Void> admitted;
 
-        Pending(long token, PendingKind kind, RoutingId target,
-                int requestTimeoutMs) {
-            this.token = token;
+        Pending(PendingKind kind, RoutingId target, int requestTimeoutMs) {
             this.target = target;
             this.requestTimeoutMs = requestTimeoutMs;
             future = kind == PendingKind.REQUEST ? new Stage<>(this, CANCEL_REPLY) : null;
-            if (future != null)
-                admitted = new Stage<>(this, CANCEL_ADMISSION);
         }
 
         CompletionStrand strand() {
             return strand;
-        }
-
-        @Override
-        public Pending<T> entry() {
-            return this;
-        }
-
-        @Override
-        public Bucket next() {
-            return null;
         }
 
         MemorySegment context() {
@@ -987,8 +1151,7 @@ final class CompletionOwner implements AutoCloseable {
         }
 
         void stage(List<Message> parts, long id) {
-            if (admitted == null)
-                admitted = new Stage<>(this, CANCEL_ADMISSION);
+            admitted = new Stage<>(this, CANCEL_ADMISSION);
             retained = retainParts(parts);
             closeParts(parts);
             publish(Phase.WRITABLE, id, false);
@@ -1016,8 +1179,6 @@ final class CompletionOwner implements AutoCloseable {
                     admitted.settle(null, null, publishing.claims);
                 if ((publishing.claims & CANCEL_REPLY) != 0)
                     future.settle(null, null, publishing.claims);
-            } else if (phase == Phase.REPLY) {
-                admitted.complete(null);
             }
             do {
                 current = state;
@@ -1034,43 +1195,47 @@ final class CompletionOwner implements AutoCloseable {
             if (current.phase != Phase.CALL && current.phase != Phase.PUBLISHING)
                 return current;
             boolean interrupted = false;
-            joiner = Thread.currentThread();
-            while (true) {
-                current = state;
-                if (current.phase != Phase.CALL && current.phase != Phase.PUBLISHING)
-                    break;
-                LockSupport.park(this);
-                interrupted |= Thread.interrupted();
+            WaiterNode node = null;
+            try {
+                while (true) {
+                    if (node == null || node.drained) {
+                        node = new WaiterNode(Thread.currentThread());
+                        while (true) {
+                            WaiterNode head = joiners;
+                            node.next = head;
+                            if (JOINERS.compareAndSet(this, head, node))
+                                break;
+                        }
+                    }
+                    current = state;
+                    if (current.phase != Phase.CALL && current.phase != Phase.PUBLISHING)
+                        return current;
+                    LockSupport.park(this);
+                    interrupted |= Thread.interrupted();
+                }
+            } finally {
+                if (interrupted)
+                    Thread.currentThread().interrupt();
             }
-            joiner = null;
-            if (interrupted)
-                Thread.currentThread().interrupt();
-            return current;
         }
 
         private void signalPublication() {
-            Thread thread = joiner;
-            if (thread != null)
-                LockSupport.unpark(thread);
+            if (joiners == null)
+                return;
+            WaiterNode head = (WaiterNode) JOINERS.getAndSet(this, null);
+            for (WaiterNode node = head; node != null; node = node.next) {
+                node.drained = true;
+                LockSupport.unpark(node.thread);
+            }
         }
 
         void capture(Object result) {
-            AttemptState current = state;
             if (result instanceof Throwable failure) {
                 finish(null, failure, true);
-            } else if (result instanceof RequestCompletion reply) {
-                if (current.phase == Phase.DONE) {
-                    closeCapturedValue(reply);
-                } else if (reply.completionId != current.id) {
-                    closeCapturedValue(reply);
-                    finish(null, new ZlinkRequestException(RequestResult.PROTOCOL_ERROR), true);
-                } else if (reply.outcome instanceof Throwable failure) {
-                    finish(null, failure, true);
-                } else {
-                    finish(reply.outcome, null, true);
-                }
+            } else if (result instanceof WritableCompletion writable) {
+                captureWritable(writable);
             } else {
-                captureWritable((WritableCompletion) result);
+                finish(result, null, true);
             }
         }
 
@@ -1187,7 +1352,7 @@ final class CompletionOwner implements AutoCloseable {
                     failure.addSuppressed(closeFailure);
                 }
             }
-            if (admitted == null)
+            if (admitted == null && future == null)
                 return true;
             if (drain)
                 observer.beforeHandoff();
@@ -1197,7 +1362,7 @@ final class CompletionOwner implements AutoCloseable {
 
         private void complete(Object value, Throwable failure, int cancellations) {
             try {
-                if (!admitted.isDone())
+                if (admitted != null && !admitted.isDone())
                     admitted.settle(null, failure, cancellations);
                 if (future != null) {
                     @SuppressWarnings("unchecked")
@@ -1206,7 +1371,8 @@ final class CompletionOwner implements AutoCloseable {
                         closeCapturedValue(typed);
                 }
             } finally {
-                admitted.entry = null;
+                if (admitted != null)
+                    admitted.entry = null;
                 if (future != null)
                     future.entry = null;
                 if (future != null && !waiters.isEmpty())
@@ -1216,9 +1382,6 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     private static void closeCapturedValue(Object value) {
-        if (value instanceof RequestCompletion completion) {
-            value = completion.outcome();
-        }
         if (!(value instanceof List<?> values)) {
             return;
         }

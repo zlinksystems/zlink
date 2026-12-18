@@ -67,7 +67,7 @@ fn main() {
         &args,
         &poller,
         sockets.len(),
-        drain_ns,
+        common::PHASE_DRAIN_LIMIT.as_nanos() as u64,
         common::SendPhase {
             echo: true,
             end: common::now_ns() + active_seconds * common::SECOND_NS,

@@ -71,6 +71,79 @@ internal sealed class ZLinkActorInboundPipeline(
         }
     }
 
+    internal void AdmitInbound(
+        ZLinkSpotActorFrameBatch frames,
+        Func<ZLinkSpotActorFrameBatch, ZLinkInboundOperationAdmission, bool> enqueue
+    )
+    {
+        if (frames.Count == 0)
+        {
+            frames.Dispose();
+            return;
+        }
+
+        var admission = runtime.TryEnterInboundOperation(countAsRequest: false);
+        if (admission.Accepted)
+        {
+            if (enqueue(frames, admission))
+                return;
+            admission.Lease.Dispose();
+            ScheduleReject(frames, CreateShuttingDownError());
+            return;
+        }
+
+        // Host relocation §15 and Session-Actor binding §7: while Draining
+        // (sealed for shutdown while the runtime is still running),
+        // session_disconnected control frames proceed in the Actor turn and
+        // non-control frames end immediately with ShuttingDown.
+        if (runtime.DrainAdmission.IsSealedForShutdown)
+        {
+            if (runtime.IsStarted)
+            {
+                var (controlFrames, rejectedFrames) = frames.Partition(static frame =>
+                    ZLinkActorBoundSessionRelay.IsSessionDisconnectedPacket(frame.Header)
+                );
+                if (controlFrames is not null)
+                {
+                    var controlAdmission = new ZLinkInboundOperationAdmission(
+                        true,
+                        ZLinkFrameworkRuntime.ZLinkRuntimeOperationLease.None
+                    );
+                    if (!enqueue(controlFrames, controlAdmission))
+                        ScheduleReject(controlFrames, CreateShuttingDownError());
+                }
+                if (rejectedFrames is not null)
+                    ScheduleReject(rejectedFrames, CreateShuttingDownError());
+                return;
+            }
+
+            ScheduleReject(frames, CreateShuttingDownError());
+            return;
+        }
+
+        // Spot address messaging §9 defines no reply for a refusal that is not
+        // the shutdown seal (closed owner execution, stale ambient operation);
+        // the frame is dropped as before until the spec decides it (#30).
+        frames.Dispose();
+    }
+
+    private void ScheduleReject(ZLinkSpotActorFrameBatch frames, ZLinkFrameworkException error)
+    {
+        if (
+            !runtime.TryRunDetached(
+                "actor-inbound-reject",
+                cancellationToken => RejectAsync(frames, error, cancellationToken)
+            )
+        )
+            frames.Dispose();
+    }
+
+    private static ZLinkFrameworkException CreateShuttingDownError() =>
+        new(ZLinkFrameworkErrorKind.ShuttingDown, "Actor dispatch is shutting down.")
+        {
+            Origin = ZLinkErrorOrigin.Framework,
+        };
+
     internal async ValueTask RejectAsync(
         ZLinkSpotActorFrameBatch frames,
         ZLinkFrameworkException error,
@@ -1193,7 +1266,6 @@ internal sealed class ZLinkEntrySpotActorInboundEndpoint(ZLinkFrameworkRuntime r
 }
 
 internal sealed class ZLinkUserSpotActorInboundEndpoint(
-    ZLinkFrameworkRuntime runtime,
     ZLinkSpotActorMembership actors,
     ZLinkSpotActorPacketDispatcher dispatcher
 ) : IZLinkActorInboundEndpoint

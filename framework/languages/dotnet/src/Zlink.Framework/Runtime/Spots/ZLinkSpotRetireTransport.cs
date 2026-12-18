@@ -221,6 +221,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         ZLinkSpotRetireReservation reservation,
         ZLinkPreparedSpotRetireStaging relocation,
         Func<ValueTask<IReadOnlyList<ZLinkRelocationQueuedJob>>> freezeBoundary,
+        Action cutoverTerminal,
         DateTimeOffset deadline,
         CancellationToken cancellationToken
     )
@@ -330,7 +331,8 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     reservation.TargetDescriptor.Rid,
                     data,
                     cutover,
-                    cancellationToken
+                    cancellationToken,
+                    cutoverTerminal
                 )
                 .ConfigureAwait(false);
             return;

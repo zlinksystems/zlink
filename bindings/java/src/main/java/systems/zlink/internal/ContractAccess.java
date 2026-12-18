@@ -252,9 +252,8 @@ public final class ContractAccess {
         void adoptSingle(TopicMessage target, RoutingId routingId,
                          String topicId, Message part);
 
-        Message prepareReusableSinglePart(TopicMessage target);
-
-        void adoptFrom(TopicMessage target, TopicMessage source);
+        void adoptParts(TopicMessage target, RoutingId routingId,
+                        String topicId, Message[] parts);
     }
 
     public interface MessageAccess {
@@ -335,6 +334,8 @@ public final class ContractAccess {
         int refCount(Object msg);
 
         Message[] materializeVector(Object parts, long count, boolean pooled);
+
+        void populateReceive(Received target, Object parts, long count);
 
         Message materializeSingleVectorShared(Object parts);
 
@@ -659,29 +660,6 @@ public final class ContractAccess {
                                         Runnable onTerminalState) {
         return receivedAccess().createLazy(routingId, firstPart, cursor,
             replyTokenValue, hasReplyToken, replySender, onTerminalState);
-    }
-
-    public static TopicMessage topicMessage(RoutingId routingId,
-                                            String topicId,
-                                            Message[] parts) {
-        return topicMessageAccess().create(routingId, topicId, parts);
-    }
-
-    public static void topicMessageAdoptSingle(TopicMessage target,
-                                               RoutingId routingId,
-                                               String topicId,
-                                               Message part) {
-        topicMessageAccess().adoptSingle(target, routingId, topicId, part);
-    }
-
-    public static void topicMessageAdoptFrom(TopicMessage target,
-                                             TopicMessage source) {
-        topicMessageAccess().adoptFrom(target, source);
-    }
-
-    public static Message topicMessagePrepareReusableSinglePart(
-      TopicMessage target) {
-        return topicMessageAccess().prepareReusableSinglePart(target);
     }
 
     public static void subscriptionEventAdoptFrom(SubscriptionEvent target,

@@ -26,8 +26,9 @@ from perf_multi_common import (
 )
 
 from perf_multi_measurement import (
-    NS_PER_SECOND, PHASE_ACTIVE, PHASE_LATENCY, SETTLE_SECONDS, Schedule,
-    latency_duration, record_receive, wait_ms,
+    NS_PER_SECOND, PHASE_ACTIVE, PHASE_DRAIN_FENCE, PHASE_DRAIN_LIMIT_SECONDS,
+    PHASE_LATENCY, SETTLE_SECONDS, Schedule,
+    latency_duration, metric_header, record_receive, wait_ms,
 )
 
 
@@ -65,7 +66,7 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
     args = parse_client_args(argv, pattern=pattern.lower())
     run_id = benchmark_run_id()
     payloads = [new_payload(args.msg_size) for _ in range(args.clients)]
-    timeout_s = max(0.001, resolve_multi_reqrep_timeout_ms() / 1000.0)
+    paced_timeout_s = max(0.001, resolve_multi_reqrep_timeout_ms() / 1000.0)
     drain_timeout_s = max(
         0.001, resolve_multi_reqrep_drain_timeout_ms() / 1000.0
     )
@@ -107,6 +108,7 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                     completion_poller.add_socket(sock, zlink.PollEventFlag.POLLCOMPLETION, index)
 
                 async def run_phase(schedule=None, sampler=None):
+                    timeout_s = PHASE_DRAIN_LIMIT_SECONDS if schedule is None else paced_timeout_s
                     completed = accepted = failed = 0
                     failures = []
                     pending = set()
@@ -123,10 +125,15 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                         time.monotonic_ns() + int(duration * NS_PER_SECOND)
                         if schedule is None else sample_start + latency_duration(args.duration) * NS_PER_SECOND
                     )
-                    send_deadline = time.monotonic() + duration
+                    send_deadline = (
+                        deadline_ns / NS_PER_SECOND if schedule is None else time.monotonic() + duration
+                    )
 
-                    def admit():
+                    def admit(index):
                         nonlocal accepted
+                        if phase == PHASE_DRAIN_FENCE:
+                            return
+                        seqs[index] += 1
                         when = time.monotonic()
                         if schedule is not None:
                             schedule.admit(when)
@@ -136,23 +143,31 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                     def receive_reply(reply):
                         nonlocal completed, failed
                         pending.remove(reply)
-                        if reply.cancelled():
-                            return
                         parts = None
                         try:
-                            parts = reply.result()
-                            if len(parts) != measurement_part_count() or (
-                                len(parts) == 2 and len(parts[1].data)
-                            ):
+                            if reply.cancelled():
+                                if phase == PHASE_DRAIN_FENCE:
+                                    raise RuntimeError("request drain fence reply cancelled")
                                 return
-                            if record_receive(
-                                parts[0].data, args.msg_size, run_id, time.monotonic_ns(),
-                                deadline_ns, sampler, 2, sample_start=sample_start,
+                            parts = reply.result()
+                            observed = time.monotonic_ns()
+                            header = None
+                            if len(parts) == measurement_part_count() and (
+                                len(parts) != 2 or not len(parts[1].data)
                             ):
+                                header = metric_header(parts[0].data, args.msg_size, run_id)
+                            if phase == PHASE_DRAIN_FENCE:
+                                if header is None or header[0] != phase:
+                                    raise RuntimeError("invalid request drain fence reply")
+                                return
+                            if record_receive(header, observed, deadline_ns, sampler, 2, sample_start=sample_start):
                                 completed += 1
                         except zlink.RequestError as exc:
-                            failed += 1
-                            if exc.result not in (zlink.RequestResult.TIMED_OUT, zlink.RequestResult.TERMINATED):
+                            if phase != PHASE_DRAIN_FENCE:
+                                failed += 1
+                            if phase == PHASE_DRAIN_FENCE or exc.result not in (
+                                zlink.RequestResult.TIMED_OUT, zlink.RequestResult.TERMINATED
+                            ):
                                 failures.append(exc)
                         except Exception as exc:
                             # Propagate callback errors on the owning loop after cleanup.
@@ -165,60 +180,73 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                         if admission is not None and admission.done():
                             admission.result()
                             admissions[index] = None
-                            admit()
+                            admit(index)
 
-                    next_sender = 0
-                    drain_deadline = None
-                    try:
-                        while not failures:
+                    def submit(index, request_timeout):
+                        payload = stamp_payload(
+                            payloads[index], phase=phase, run_id=run_id, seq=seqs[index]
+                        )
+                        submission = submit_managed_request(
+                            sockets[index], payload,
+                            routing_id=b"SERVER" if routed_request else None,
+                            timeout_s=request_timeout,
+                        )
+                        reply = submission.reply
+                        pending.add(reply)
+                        reply.add_done_callback(receive_reply)
+                        if submission.result == zlink.SubmitResult.BACKPRESSURED:
+                            admissions[index] = submission.admitted
+                            return False
+                        admit(index)
+                        return True
+
+                    async def poll(timeout):
+                        ready = completion_poller.wait(events, timeout)
+                        for offset in range(ready):
+                            settle_admission(events.slot(offset))
+                        await asyncio.sleep(0)
+
+                    async def drain(deadline):
+                        while not failures and (pending or any(admissions)):
                             now = time.monotonic()
-                            if drain_deadline is None and now >= send_deadline:
-                                drain_deadline = now + drain_timeout_s
-                            progressed = False
-                            if drain_deadline is not None:
-                                if not pending and not any(admissions):
-                                    break
-                                if now >= drain_deadline:
-                                    raise TimeoutError("request completion drain timed out")
-                                until = drain_deadline
-                            else:
-                                until = send_deadline
-                                for _ in sockets:
-                                    now = time.monotonic()
-                                    if now >= send_deadline or (schedule and not schedule.due(now)):
-                                        break
-                                    index = next_sender
-                                    next_sender = (index + 1) % len(sockets)
-                                    if admissions[index] is not None:
-                                        continue
-                                    payload = stamp_payload(
-                                        payloads[index], phase=phase, run_id=run_id, seq=seqs[index]
-                                    )
-                                    seqs[index] += 1
-                                    submission = submit_managed_request(
-                                        sockets[index], payload,
-                                        routing_id=b"SERVER" if routed_request else None,
-                                        timeout_s=timeout_s,
-                                    )
-                                    reply = submission.reply
-                                    pending.add(reply)
-                                    reply.add_done_callback(receive_reply)
-                                    if submission.result == zlink.SubmitResult.BACKPRESSURED:
-                                        admissions[index] = submission.admitted
-                                    else:
-                                        progressed = True
-                                        admit()
-                                if schedule and not schedule.due(time.monotonic()):
-                                    until = min(until, schedule.next())
-
-                            ready = completion_poller.wait(
-                                events, 0 if progressed else wait_ms(time.monotonic(), until)
-                            )
-                            for offset in range(ready):
-                                settle_admission(events.slot(offset))
-                            await asyncio.sleep(0)
+                            if now >= deadline:
+                                raise TimeoutError("request completion drain timed out")
+                            await poll(wait_ms(now, deadline))
                         if failures:
                             raise failures[0]
+
+                    next_sender = 0
+                    try:
+                        while not failures and time.monotonic() < send_deadline:
+                            progressed = False
+                            until = send_deadline
+                            for _ in sockets:
+                                now = time.monotonic()
+                                if now >= send_deadline or (schedule and not schedule.due(now)):
+                                    break
+                                index = next_sender
+                                next_sender = (index + 1) % len(sockets)
+                                if admissions[index] is None and submit(index, timeout_s):
+                                    progressed = True
+                            if schedule and not schedule.due(time.monotonic()):
+                                until = min(until, schedule.next())
+                            await poll(0 if progressed else wait_ms(time.monotonic(), until))
+
+                        drain_deadline = (
+                            send_deadline + PHASE_DRAIN_LIMIT_SECONDS
+                            if schedule is None else time.monotonic() + drain_timeout_s
+                        )
+                        await drain(drain_deadline)
+                        if schedule is None:
+                            phase = PHASE_DRAIN_FENCE
+                            for index in range(len(sockets)):
+                                remaining = drain_deadline - time.monotonic()
+                                if remaining <= 0:
+                                    raise TimeoutError("request drain fence timed out")
+                                submit(index, remaining)
+                            await drain(drain_deadline)
+                            if time.monotonic() >= drain_deadline:
+                                raise TimeoutError("request drain fence timed out")
                     finally:
                         if pending:
                             remaining = tuple(pending)

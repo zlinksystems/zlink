@@ -79,10 +79,14 @@ internal static class CompletionOwnerTestAccess
     {
         // Callers observe the registry at a barrier or after the operation.
         var entries = new List<object>();
-        foreach (var head in (Array)Field(owner, "_buckets"))
-            for (var link = head; link is not null; link = Field(link, "Next"))
-                if (Field(link, "Entry") is { } entry)
+        foreach (Array? segment in (Array)Field(owner, "_segments"))
+        {
+            if (segment is null)
+                continue;
+            foreach (object slot in segment)
+                if (Field(slot, "Entry") is { } entry)
                     entries.Add(entry);
+        }
         return entries.ToArray();
     }
 }
