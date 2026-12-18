@@ -10,6 +10,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.internal.ContractAccess;
 import systems.zlink.internal.NativeErrorCodes;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -24,15 +25,7 @@ public final class TopicMessage implements AutoCloseable {
     // immutable List per message (parity with Received.populateRoutedSinglePart
     // zero-realloc reuse).
     private ArrayList<Message> reusableSingle;
-    // A receive candidate is never published through parts(). Once it is
-    // adopted, the former public part becomes the next candidate. Keeping the
-    // two roles separate preserves the caller-provided result until a later
-    // receive succeeds.
-    private Message reusableSinglePart;
-    // The published single part is kept separately from the List view. The
-    // DONT_WAIT receive path alternates it with reusableSinglePart, so it does
-    // not need to inspect the public List on every successful receive.
-    private Message publishedSinglePart;
+    private List<Message> reusableSingleView;
 
     static {
         ContractAccess.register(new ContractAccess.TopicMessageAccess() {
@@ -49,15 +42,10 @@ public final class TopicMessage implements AutoCloseable {
             }
 
             @Override
-            public Message prepareReusableSinglePart(TopicMessage target) {
-                return target.prepareReusableSinglePart();
+            public void adoptParts(TopicMessage target, RoutingId routingId,
+                                   String topicId, Message[] parts) {
+                target.adoptParts(routingId, topicId, parts);
             }
-
-            @Override
-            public void adoptFrom(TopicMessage target, TopicMessage source) {
-                target.adoptFrom(source);
-            }
-
         });
     }
 
@@ -71,83 +59,32 @@ public final class TopicMessage implements AutoCloseable {
         this.parts = parts == null ? List.of() : List.of(parts);
     }
 
-    // Hot-path adopt for the common single-part subscribe result. Avoids the
-    // intermediate fresh TopicMessage + Message[] + List.of allocations that
-    // adoptFrom(subscribe(...)) incurs per message.
     void adoptSingle(RoutingId routingId, String topicId, Message part) {
-        Message previous = publishedSinglePart;
-        if (previous == null
-            || !ContractAccess.messageIsReusable(previous)) {
-            previous = null;
-            closePartsExcept(part, null);
-        }
+        close();
         ArrayList<Message> slot = reusableSingle;
         if (slot == null) {
             slot = new ArrayList<>(1);
             reusableSingle = slot;
+            reusableSingleView = Collections.unmodifiableList(slot);
             slot.add(part);
         } else if (slot.isEmpty()) {
             slot.add(part);
         } else {
             slot.set(0, part);
         }
-        reusableSinglePart = previous;
-        publishedSinglePart = part;
         this.routingId = routingId;
         this.topic = topicId == null ? "" : topicId;
-        this.parts = slot;
+        this.parts = reusableSingleView;
         this.closed = false;
     }
 
-    Message prepareReusableSinglePart() {
-        Message part = reusableSinglePart;
-        if (part == null || !ContractAccess.messageIsReusable(part)) {
-            part = new Message();
-        } else {
-            ContractAccess.messageResetReusable(part);
-        }
-        reusableSinglePart = part;
-        return part;
-    }
-
-    private void closePartsExcept(Message keep, Message retain) {
-        if (closed || parts == null || parts.isEmpty()) {
-            return;
-        }
-        RuntimeException failure = null;
-        for (Message part : parts) {
-            if (part == keep || part == retain) {
-                continue;
-            }
-            try {
-                part.closeFromOwner();
-            } catch (RuntimeException ex) {
-                if (failure == null)
-                    failure = ex;
-            }
-        }
-        if (failure != null)
-            throw failure;
-    }
-
-    void adoptFrom(TopicMessage source) {
-        if (source == this)
-            return;
-        if (reusableSinglePart != null && source.parts != null
-            && source.parts.contains(reusableSinglePart)) {
-            reusableSinglePart = null;
-        }
+    void adoptParts(RoutingId routingId, String topicId, Message[] parts) {
+        List<Message> ownedParts = List.of(parts);
         close();
-        this.routingId = source.routingId;
-        this.topic = source.topic;
-        this.parts = source.parts;
+        this.routingId = routingId;
+        this.topic = topicId == null ? "" : topicId;
+        this.parts = ownedParts;
         this.closed = false;
-        this.publishedSinglePart = null;
-        source.routingId = null;
-        source.topic = "";
-        source.parts = List.of();
-        source.closed = true;
-        source.publishedSinglePart = null;
     }
 
     public Optional<RoutingId> getRoutingId() {
@@ -189,25 +126,14 @@ public final class TopicMessage implements AutoCloseable {
             return;
         closed = true;
         RuntimeException failure = null;
-        for (Message part : parts) {
+        for (int index = 0; index < parts.size(); index++) {
             try {
-                part.closeFromOwner();
+                parts.get(index).closeFromOwner();
             } catch (RuntimeException ex) {
                 if (failure == null)
                     failure = ex;
             }
         }
-        if (reusableSinglePart != null
-            && (parts == null || !parts.contains(reusableSinglePart))) {
-            try {
-                reusableSinglePart.closeFromOwner();
-            } catch (RuntimeException ex) {
-                if (failure == null)
-                    failure = ex;
-            }
-        }
-        reusableSinglePart = null;
-        publishedSinglePart = null;
         if (failure != null)
             throw failure;
     }
