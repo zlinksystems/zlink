@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.cfg.CoercionAction;
 import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.type.LogicalType;
 import com.sun.management.OperatingSystemMXBean;
 
@@ -43,6 +44,41 @@ final class Comparison {
                                                     CoercionInputShape.Boolean,
                                                     CoercionAction.Fail))
                     .build();
+
+    static ObjectNode streamRequest(
+            String run, String cell, int stream, String domain, String payload) {
+        return JSON.valueToTree(
+                EchoRequest.create(run, cell, "warmup", stream, 0, "0", domain, payload));
+    }
+
+    static void setPhase(ObjectNode dto, String phase) {
+        dto.put("phase", phase);
+        dto.put("resetSeq", phase.equals("warmup") ? "0" : "1");
+    }
+
+    static byte[] encodeOperation(
+            ObjectNode dto, String cell, String phase, int stream, String serial, long ticks)
+            throws IOException {
+        dto.put("sequence", serial);
+        dto.put("correlationId", cell + "/" + phase + "/" + stream + "/" + serial);
+        dto.put("sentTicks", Long.toString(ticks));
+        return JSON.writeValueAsBytes(dto);
+    }
+
+    static void validateReply(ObjectNode request, EchoReply echo) {
+        if (!request.path("runId").asText().equals(echo.runId())
+                || !request.path("cellId").asText().equals(echo.cellId())
+                || !request.path("resetSeq").asText().equals(echo.resetSeq())
+                || !request.path("phase").asText().equals(echo.phase())
+                || request.path("clientId").asInt() != echo.clientId()
+                || !request.path("sequence").asText().equals(echo.sequence())
+                || !request.path("correlationId").asText().equals(echo.correlationId())
+                || !request.path("payload").asText().equals(echo.payload())
+                || !validTicks(echo.receivedTicks())
+                || echo.clockDomainId() == null
+                || echo.clockDomainId().isEmpty())
+            throw new IllegalStateException("invalid reply identity or payload");
+    }
 
     record EchoRequest(
             String runId,
@@ -120,14 +156,6 @@ final class Comparison {
                     ticks,
                     domain,
                     payload);
-        }
-
-        void validateReply(EchoReply echo) {
-            if (!echo.equals(reply(echo.receivedTicks, echo.clockDomainId))
-                    || !validTicks(echo.receivedTicks)
-                    || echo.clockDomainId == null
-                    || echo.clockDomainId.isEmpty())
-                throw new IllegalStateException("invalid reply identity or payload");
         }
     }
 
