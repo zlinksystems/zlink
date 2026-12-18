@@ -4,7 +4,7 @@ using Zlink.Framework.Runtime.Execution;
 
 namespace Zlink.Framework.Runtime.Host;
 
-internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
+internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor, IDisposable
 {
     private readonly IZLinkRuntimeFailureReporter _failureReporter;
     private readonly ZLinkDrainExecutionOperations _operations;
@@ -17,6 +17,9 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
     private readonly CancellationTokenSource _shutdownDeadline;
     private readonly object _shutdownGate = new();
     private (DateTimeOffset WallTime, TimeSpan MonotonicTime)? _shutdownAt;
+    private IDisposable? _shutdownDeadlineTimer;
+    private bool _shutdownFinished;
+    private int _deadlineCallbackThreadId;
 
     public ZLinkFrameworkDrainExecutor(
         ZLinkFrameworkRuntime runtime,
@@ -94,10 +97,55 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
                 return false;
             var deadline = _timeProvider.GetElapsedTime(0, _timeProvider.GetTimestamp()) + timeout;
             _shutdownAt = (_timeProvider.GetUtcNow() + timeout, deadline);
-            _ = ZLinkDeadlineDelay.Schedule(deadline, _timeProvider, _shutdownDeadline.Cancel);
+            if (!_shutdownFinished)
+                _shutdownDeadlineTimer = ZLinkDeadlineDelay.Schedule(
+                    deadline,
+                    _timeProvider,
+                    OnShutdownDeadlineExpired
+                );
             return true;
         }
     }
+
+    private void OnShutdownDeadlineExpired()
+    {
+        lock (_shutdownGate)
+        {
+            if (_shutdownFinished)
+                return;
+            _shutdownDeadlineTimer = null;
+            _deadlineCallbackThreadId = Environment.CurrentManagedThreadId;
+        }
+        try
+        {
+            _shutdownDeadline.Cancel();
+        }
+        finally
+        {
+            lock (_shutdownGate)
+            {
+                _deadlineCallbackThreadId = 0;
+                Monitor.PulseAll(_shutdownGate);
+            }
+        }
+    }
+
+    public void FinishShutdownDeadline()
+    {
+        IDisposable? timer;
+        lock (_shutdownGate)
+        {
+            _shutdownFinished = true;
+            timer = _shutdownDeadlineTimer;
+            _shutdownDeadlineTimer = null;
+            var currentThreadId = Environment.CurrentManagedThreadId;
+            while (_deadlineCallbackThreadId != 0 && _deadlineCallbackThreadId != currentThreadId)
+                Monitor.Wait(_shutdownGate);
+        }
+        timer?.Dispose();
+    }
+
+    public void Dispose() => FinishShutdownDeadline();
 
     public ValueTask<ZLinkDrainForceReason?> ExecuteAsync(
         TimeSpan deadline,
@@ -357,7 +405,10 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
             if (_operations.HasLocationRuntime)
                 await _operations.StopLocation(deadlineToken).ConfigureAwait(false);
             if (intent == ZLinkFrameworkLifecycleIntent.Shutdown)
+            {
                 await CloseRegisteredStoresAsync().ConfigureAwait(false);
+                FinishShutdownDeadline();
+            }
             return Result(null);
         }
         catch (ZLinkDrainForceException failure)
@@ -560,62 +611,72 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
         // for the same sessions here would consume the entire force budget
         // before that owner can perform the actual bounded teardown.
         var failures = new List<Exception>();
-        await CaptureAsync(
-                "stop_mesh_monitoring",
-                () => new ValueTask(_stopMeshMonitoring()),
-                failures
-            )
-            .ConfigureAwait(false);
-        if (_operations.HasAutoConnect)
-            await CaptureAsync(
-                    "stop_auto_connect",
-                    () => _operations.StopAutoConnect(cancellationToken),
-                    failures
-                )
-                .ConfigureAwait(false);
-        await CaptureAsync(
-                "force_runtime",
-                () => _operations.ForceStopRuntime(cancellationToken),
-                failures
-            )
-            .ConfigureAwait(false);
-        var ownerCleanupFailed = false;
-        if (_operations.HasLocationRuntime)
+        try
         {
-            // OwnerCleanupFailed already consumed this operation's terminal.
-            // Forced teardown still closes the remaining location resources.
-            if (reason != ZLinkDrainForceReason.OwnerCleanupFailed)
-            {
-                try
-                {
-                    await _operations.CleanupOwner(cancellationToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException error)
-                    when (cancellationToken.IsCancellationRequested)
-                {
-                    failures.Add(error);
-                }
-                catch (Exception error)
-                {
-                    ownerCleanupFailed = true;
-                    failures.Add(error);
-                    LogCleanupFailure("cleanup_owner", error);
-                }
-            }
             await CaptureAsync(
-                    "stop_location",
-                    () => _operations.StopLocation(cancellationToken),
+                    "stop_mesh_monitoring",
+                    () => new ValueTask(_stopMeshMonitoring()),
                     failures
                 )
                 .ConfigureAwait(false);
+            if (_operations.HasAutoConnect)
+                await CaptureAsync(
+                        "stop_auto_connect",
+                        () => _operations.StopAutoConnect(cancellationToken),
+                        failures
+                    )
+                    .ConfigureAwait(false);
+            await CaptureAsync(
+                    "force_runtime",
+                    () => _operations.ForceStopRuntime(cancellationToken),
+                    failures
+                )
+                .ConfigureAwait(false);
+            var ownerCleanupFailed = false;
+            if (_operations.HasLocationRuntime)
+            {
+                // OwnerCleanupFailed already consumed this operation's terminal.
+                // Forced teardown still closes the remaining location resources.
+                if (reason != ZLinkDrainForceReason.OwnerCleanupFailed)
+                {
+                    try
+                    {
+                        await _operations.CleanupOwner(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException error)
+                        when (cancellationToken.IsCancellationRequested)
+                    {
+                        failures.Add(error);
+                    }
+                    catch (Exception error)
+                    {
+                        ownerCleanupFailed = true;
+                        failures.Add(error);
+                        LogCleanupFailure("cleanup_owner", error);
+                    }
+                }
+                await CaptureAsync(
+                        "stop_location",
+                        () => _operations.StopLocation(cancellationToken),
+                        failures
+                    )
+                    .ConfigureAwait(false);
+            }
+            await CloseRegisteredStoresAsync(failures).ConfigureAwait(false);
+            if (ownerCleanupFailed)
+                throw new ZLinkDrainForceException(
+                    ZLinkDrainForceReason.OwnerCleanupFailed,
+                    failures
+                );
+            if (failures.Count == 1)
+                throw failures[0];
+            if (failures.Count > 1)
+                throw new AggregateException(failures);
         }
-        await CloseRegisteredStoresAsync(failures).ConfigureAwait(false);
-        if (ownerCleanupFailed)
-            throw new ZLinkDrainForceException(ZLinkDrainForceReason.OwnerCleanupFailed, failures);
-        if (failures.Count == 1)
-            throw failures[0];
-        if (failures.Count > 1)
-            throw new AggregateException(failures);
+        finally
+        {
+            FinishShutdownDeadline();
+        }
     }
 
     private async ValueTask CloseRegisteredStoresAsync(List<Exception>? failures = null)

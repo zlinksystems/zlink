@@ -105,6 +105,8 @@ internal interface IZLinkDrainExecutor
 
     void RequestShutdown(TimeSpan deadline) { }
 
+    void FinishShutdownDeadline() { }
+
     ValueTask<ZLinkDrainForceReason?> ExecuteAsync(
         TimeSpan deadline,
         CancellationToken deadlineToken
@@ -208,6 +210,8 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
     internal CancellationToken ShutdownCancellationToken => _executor.ShutdownCancellationToken;
 
     internal DateTimeOffset? ShutdownDeadline => _executor.ShutdownDeadline;
+
+    internal void FinishShutdownDeadline() => _executor.FinishShutdownDeadline();
 
     public ValueTask<ZLinkDrainResult> DrainAsync(CancellationToken cancellationToken = default) =>
         DrainAsync(
@@ -340,7 +344,7 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
                 committedUnitCount: 0
             )
             .ConfigureAwait(false);
-        _terminal.TrySetResult(forced);
+        PublishTerminal(forced);
         return forced;
     }
 
@@ -462,7 +466,7 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
 
         if (intent != ZLinkFrameworkLifecycleIntent.Relocate || result is not Drained)
         {
-            _terminal.TrySetResult(result);
+            PublishTerminal(result);
         }
         return result;
     }
@@ -615,5 +619,11 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
         Action? Start
     );
 
-    public void Dispose() { }
+    private void PublishTerminal(ZLinkDrainResult result)
+    {
+        _executor.FinishShutdownDeadline();
+        _terminal.TrySetResult(result);
+    }
+
+    public void Dispose() => _executor.FinishShutdownDeadline();
 }

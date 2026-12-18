@@ -165,7 +165,7 @@ public final class ZLinkJavaRawMeshNodeTesting {
                             .append(" helloDone=")
                             .append(done(exchange.submission()))
                             .append(" admitDone=")
-                            .append(done(admitSubmission(exchange)))
+                            .append(done(exchange.admitSubmission()))
                             .append("} ");
                 });
         out.append("]");
@@ -212,27 +212,7 @@ public final class ZLinkJavaRawMeshNodeTesting {
     }
 
     private static Object snapshotRevision(ZLinkJavaRawMeshNode.HelloExchange exchange) {
-        var snapshot = field(exchange, "snapshot");
-        return snapshot instanceof ZLinkServiceNodeDescriptor descriptor
-                ? descriptor.descriptorRevision()
-                : "none";
-    }
-
-    private static java.util.concurrent.CompletableFuture<Void> admitSubmission(
-            ZLinkJavaRawMeshNode.HelloExchange exchange) {
-        @SuppressWarnings("unchecked")
-        var future =
-                (java.util.concurrent.CompletableFuture<Void>) field(exchange, "admitSubmission");
-        return future;
-    }
-
-    private static Object field(ZLinkJavaRawMeshNode.HelloExchange exchange, String name) {
-        try {
-            var field = ZLinkJavaRawMeshNode.HelloExchange.class.getDeclaredField(name);
-            field.setAccessible(true);
-            return field.get(exchange);
-        } catch (ReflectiveOperationException failure) {
-            return null;
-        }
+        var snapshot = exchange.snapshot();
+        return snapshot == null ? "none" : snapshot.descriptorRevision();
     }
 }

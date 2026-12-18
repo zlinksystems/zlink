@@ -207,45 +207,66 @@ public sealed class BoundSessionCloseOrderTests
             );
             var runtime = app.Services.GetRequiredService<IZLinkFrameworkRuntime>();
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            // A stalled login reports which phase stalled and the pool state, so a
+            // slow machine (starved thread pool) is told apart from a listener
+            // that never answers. The deadline and what is asserted are unchanged.
             async Task<ZlinkStreamMessageKind> LoginAsync(string transport)
             {
+                var phase = "locate";
+                var clock = System.Diagnostics.Stopwatch.StartNew();
                 var endpoint = new Uri(
                     runtime
                         .GetListenerStatus(ZLinkListenerKind.Stream, "token-" + transport)
                         .Endpoint
                 );
-                var connection = await ZlinkStreamTransportFactory.ConnectAsync(
-                    new ZlinkStreamConnectorOptions
-                    {
-                        Endpoint = endpoint,
-                        SkipServerCertificateValidation = true,
-                    },
-                    deadline.Token
-                );
-                opened.Add(connection);
-                var header = new ZlinkStreamHeader(
-                    ZlinkStreamMessageKind.Request,
-                    ZlinkStreamCodec.Json,
-                    ZlinkStreamHeaderFlags.HasRequestSeq,
-                    new ZlinkStreamRequestSeq(1),
-                    nameof(DTokenNodeLogin),
-                    ZlinkStreamMetadata.Empty
-                );
-                await connection.WriteAsync(
-                    ZLinkStreamFrameCodec.Encode(
-                        ZLinkStreamProtocolDefaults.EncodeHeader(header).Span,
-                        ZLinkFrameworkJsonPayloadCodec.Serialize(
-                            new DTokenNodeLogin(token, 42, transport)
-                        )
-                    ),
-                    deadline.Token
-                );
-                while (true)
+                try
                 {
-                    var frame = await connection.ReadFrameAsync(deadline.Token);
-                    var kind = ZLinkStreamProtocolDefaults.DecodeHeader(frame.Header).Kind;
-                    if (kind != ZlinkStreamMessageKind.Control)
-                        return kind;
+                    phase = "connect";
+                    var connection = await ZlinkStreamTransportFactory.ConnectAsync(
+                        new ZlinkStreamConnectorOptions
+                        {
+                            Endpoint = endpoint,
+                            SkipServerCertificateValidation = true,
+                        },
+                        deadline.Token
+                    );
+                    opened.Add(connection);
+                    phase = "send login";
+                    var header = new ZlinkStreamHeader(
+                        ZlinkStreamMessageKind.Request,
+                        ZlinkStreamCodec.Json,
+                        ZlinkStreamHeaderFlags.HasRequestSeq,
+                        new ZlinkStreamRequestSeq(1),
+                        nameof(DTokenNodeLogin),
+                        ZlinkStreamMetadata.Empty
+                    );
+                    await connection.WriteAsync(
+                        ZLinkStreamFrameCodec.Encode(
+                            ZLinkStreamProtocolDefaults.EncodeHeader(header).Span,
+                            ZLinkFrameworkJsonPayloadCodec.Serialize(
+                                new DTokenNodeLogin(token, 42, transport)
+                            )
+                        ),
+                        deadline.Token
+                    );
+                    phase = "read reply";
+                    while (true)
+                    {
+                        var frame = await connection.ReadFrameAsync(deadline.Token);
+                        var kind = ZLinkStreamProtocolDefaults.DecodeHeader(frame.Header).Kind;
+                        if (kind != ZlinkStreamMessageKind.Control)
+                            return kind;
+                    }
+                }
+                catch (OperationCanceledException canceled) when (deadline.IsCancellationRequested)
+                {
+                    throw new TimeoutException(
+                        $"{transport} login stalled in '{phase}' for {clock.ElapsedMilliseconds} ms at {endpoint}; "
+                            + $"thread pool: {ThreadPool.ThreadCount} threads, "
+                            + $"{ThreadPool.PendingWorkItemCount} queued work items, "
+                            + $"{Environment.ProcessorCount} processors",
+                        canceled
+                    );
                 }
             }
 
