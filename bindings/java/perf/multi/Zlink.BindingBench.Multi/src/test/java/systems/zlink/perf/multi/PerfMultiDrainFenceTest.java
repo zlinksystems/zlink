@@ -12,11 +12,15 @@ import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
+import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.eventing.PollEventFlags;
+import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.RouterSocket;
@@ -30,16 +34,22 @@ class PerfMultiDrainFenceTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void reqrepWaitsForTheActiveReceiveBoundary(boolean delay) throws Exception {
-        runCase(true, delay);
+        runCase(true, delay, false);
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void sendsendWaitsForTheActiveReceiveBoundary(boolean delay) throws Exception {
-        runCase(false, delay);
+        runCase(false, delay, false);
     }
 
-    private static void runCase(boolean requestReply, boolean delay) throws Exception {
+    @Test
+    void activeRequestsSurviveReceiveDelayWithPacedTimeoutsUnchanged() throws Exception {
+        runCase(true, false, true);
+    }
+
+    private static void runCase(boolean requestReply, boolean delay, boolean checkTimeouts)
+        throws Exception {
         String pattern = requestReply ? "DEALER_ROUTER_REQREP" : "DEALER_ROUTER_SENDSEND";
         var config = PerfUtil.parseMultiArgs(new String[] {
             "--multi-client", pattern, "inproc", Integer.toString(SIZE),
@@ -64,7 +74,12 @@ class PerfMultiDrainFenceTest {
             }
 
             var stop = new AtomicBoolean();
-            var result = executor.submit(() -> observe(server, routes, stop, requestReply, delay));
+            var activeTimeouts = new AtomicInteger();
+            var activeSuccesses = new AtomicInteger();
+            var pacedTimeouts = new AtomicInteger();
+            var result = executor.submit(
+                () -> observe(server, routes, stop, requestReply, delay, checkTimeouts));
+
             try {
                 var metrics = new PerfUtil.Metrics(config);
                 var clients = List.of(first, second);
@@ -73,7 +88,23 @@ class PerfMultiDrainFenceTest {
                         (client, routed, payload, timeout, outstanding, completion) -> {
                             int phase = PerfUtil.headerPhase(payload, SIZE);
                             var submission = PerfMultiSocketReqRep.submit(client, routed, payload,
-                                timeout, outstanding, completion);
+                                timeout, outstanding, (parts, error) -> {
+                                    if (checkTimeouts) {
+                                        var cause = error == null ? null : PerfMultiAsyncSendLoop.completionCause(error);
+                                        boolean timedOut = cause instanceof ZlinkRequestException request
+                                            && request.getResult() == RequestResult.TIMED_OUT;
+                                        if (phase == PerfUtil.PHASE_ACTIVE) {
+                                            if (error == null) {
+                                                activeSuccesses.incrementAndGet();
+                                            } else if (timedOut) {
+                                                activeTimeouts.incrementAndGet();
+                                            }
+                                        } else if (phase == PerfUtil.PHASE_LATENCY && timedOut) {
+                                            pacedTimeouts.incrementAndGet();
+                                        }
+                                    }
+                                    completion.accept(parts, error);
+                                });
                             paceActiveFixture(phase);
                             return submission;
                         });
@@ -89,6 +120,13 @@ class PerfMultiDrainFenceTest {
                 }
             } finally {
                 stop.set(true);
+            }
+            if (checkTimeouts) {
+                System.out.printf("300 ms delay: active successes=%d, active timeouts=%d, paced timeouts=%d%n",
+                    activeSuccesses.get(), activeTimeouts.get(), pacedTimeouts.get());
+                assertTrue(pacedTimeouts.get() > 0);
+                assertTrue(activeSuccesses.get() > 0);
+                assertEquals(0, activeTimeouts.get());
             }
             assertEquals(delay, result.get(), "receive delay was injected");
             long pacedStart = routes.values().stream().filter(route -> route.firstPaced != 0)
@@ -118,9 +156,12 @@ class PerfMultiDrainFenceTest {
     }
 
     private static boolean observe(RouterSocket server, Map<RoutingId, Observation> routes,
-                                   AtomicBoolean stop, boolean requestReply, boolean injectDelay) throws Exception {
+                                   AtomicBoolean stop, boolean requestReply, boolean injectDelay,
+                                   boolean checkTimeouts) throws Exception {
         long firstActive = 0;
         boolean delayed = false;
+        boolean stalledActive = false;
+        boolean stalledPaced = false;
         try (var received = new Received();
              var poller = PerfSocketPollSet.fromSockets(List.of(server), PollEventFlags.POLLIN)) {
             while (!stop.get()) {
@@ -128,6 +169,15 @@ class PerfMultiDrainFenceTest {
                     && System.nanoTime() >= firstActive + DELAY_AT_NS) {
                     delayed = true;
                     Thread.sleep(900);
+                }
+                if (checkTimeouts && !stalledActive && firstActive != 0) {
+                    stalledActive = true;
+                    Thread.sleep(300);
+                }
+                if (checkTimeouts && !stalledPaced
+                    && routes.values().stream().anyMatch(route -> route.firstPaced != 0)) {
+                    stalledPaced = true;
+                    Thread.sleep(300);
                 }
                 if (!server.recv(received, RecvFlags.DONT_WAIT)) {
                     poller.poll(10);
