@@ -5,6 +5,7 @@ package systems.zlink.runtime.messaging;
 import systems.zlink.runtime.nativeapi.Native;
 import systems.zlink.internal.ContractAccess;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.runtime.nativeapi.NativeLayouts;
 import systems.zlink.runtime.nativeapi.NativeMessage;
 import java.lang.foreign.Arena;
@@ -124,6 +125,11 @@ final class NativeMessageRuntime {
                                                boolean pooled) {
                 return NativeMessageRuntime.materializeVector(
                     (MemorySegment) parts, count, pooled);
+            }
+
+            @Override
+            public void populateReceive(Received target, Object parts, long count) {
+                NativeMessageRuntime.populateReceive(target, (MemorySegment) parts, count);
             }
 
             @Override
@@ -315,6 +321,56 @@ final class NativeMessageRuntime {
 
     static int refCount(MemorySegment msg) {
         return NativeMessage.messageRefCount(msg);
+    }
+
+    private static void populateReceive(Received target, MemorySegment partsAddr,
+                                        long count) {
+        ContractAccess.ReceivedAccess access = ContractAccess.receivedAccessForRuntime();
+        if (count < 1 || count > 2 || partsAddr == null || partsAddr.address() == 0) {
+            Message[] parts = materializeVector(partsAddr, count, true);
+            boolean adopted = false;
+            try {
+                access.populateRoutedParts(target, null, parts, 0L, false, null, null);
+                adopted = true;
+            } finally {
+                if (!adopted) {
+                    Message.closeAll(parts);
+                }
+            }
+            return;
+        }
+
+        long messageSize = layoutSize();
+        MemorySegment parts = partsAddr.reinterpret(messageSize * count);
+        Message first = null;
+        Message second = null;
+        boolean adopted = false;
+        try {
+            first = ContractAccess.messageAdoptVectorPart(
+                parts.asSlice(0, messageSize), count == 2, true);
+            if (count == 1) {
+                access.populateRoutedSinglePart(target, null, first, 0L, false, null, null);
+            } else {
+                second = ContractAccess.messageAdoptVectorPart(
+                    parts.asSlice(messageSize, messageSize), false, true);
+                access.populateRoutedTwoParts(target, null, first, second, 0L, false, null, null);
+            }
+            adopted = true;
+        } finally {
+            if (!adopted) {
+                int built = second != null ? 2 : first != null ? 1 : 0;
+                closeRemaining(parts, built, count, messageSize);
+                try {
+                    if (first != null) {
+                        first.close();
+                    }
+                } finally {
+                    if (second != null) {
+                        second.close();
+                    }
+                }
+            }
+        }
     }
 
     static Message[] materializeVector(MemorySegment partsAddr,

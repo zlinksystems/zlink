@@ -335,6 +335,8 @@ public final class ContractAccess {
 
         Message[] materializeVector(Object parts, long count, boolean pooled);
 
+        void populateReceive(Received target, Object parts, long count);
+
         Message materializeSingleVectorShared(Object parts);
 
         Message materializeVectorPartShared(Object part, boolean hasMore);

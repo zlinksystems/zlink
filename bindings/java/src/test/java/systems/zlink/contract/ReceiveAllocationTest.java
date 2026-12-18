@@ -17,6 +17,7 @@ import org.junit.jupiter.api.io.TempDir;
 import systems.zlink.TestSupport;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.messaging.TopicMessage;
 import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.messaging.SubscriptionEvent;
@@ -29,6 +30,11 @@ class ReceiveAllocationTest {
     @Test
     void multipartSubscriptionDoesNotAllocateAnIntermediateTopicMessage() throws Exception {
         assertNoAllocations("topic", TopicMessage.class.getName(), "subscribe");
+    }
+
+    @Test
+    void multipartDealerReceiveDoesNotAllocateAnIntermediateMessageArray() throws Exception {
+        assertNoAllocations("dealer", Message[].class.getName(), "recvInto");
     }
 
     private void assertNoAllocations(String scenario, String allocatedClass, String method)
@@ -68,7 +74,9 @@ class ReceiveAllocationTest {
                         && frames.stream().anyMatch(frame ->
                                 frame.getMethod().getName().equals(method)
                                 && frame.getMethod().getType().getName().startsWith(
-                                        "systems.zlink.runtime.sockets."))) {
+                                        "systems.zlink.runtime.sockets."))
+                        && (!scenario.equals("dealer") || frames.getFirst().getMethod()
+                                .getName().equals("materializeVector"))) {
                     allocations++;
                 }
             }
@@ -78,7 +86,11 @@ class ReceiveAllocationTest {
     }
 
     public static void main(String[] args) {
-        receiveTopic();
+        if (args[0].equals("topic")) {
+            receiveTopic();
+        } else {
+            receiveDealer();
+        }
     }
 
     private static void receiveTopic() {
@@ -103,6 +115,36 @@ class ReceiveAllocationTest {
                 assertEquals("first", new String(target.firstPart().toByteArray(),
                         StandardCharsets.UTF_8));
                 assertFalse(sub.subscribe(target, RecvFlags.DONT_WAIT));
+                assertEquals(2, target.parts().size());
+                if (index == 0) {
+                    assertThrows(UnsupportedOperationException.class, target.parts()::clear);
+                    target.firstPart().move(detached);
+                }
+            }
+            assertEquals("first", new String(detached.toByteArray(), StandardCharsets.UTF_8));
+        }
+    }
+
+    private static void receiveDealer() {
+        try (var ctx = Zlink.createContext();
+                var sender = ctx.createDealerSocket();
+                var receiver = ctx.createDealerSocket();
+                var target = new Received();
+                var detached = new Message()) {
+            String endpoint = TestSupport.inprocEndpoint("dealer-allocation");
+            receiver.bind(endpoint);
+            sender.connect(endpoint);
+
+            for (int index = 0; index < DELIVERIES; index++) {
+                try (var first = Message.from("first"); var second = Message.from("second")) {
+                    sender.send().message(first).message(second).submit()
+                            .admitted().toCompletableFuture().join();
+                }
+                assertTrue(receiver.recv(target, RecvFlags.DONT_WAIT));
+                assertEquals(2, target.parts().size());
+                assertEquals("first", new String(target.firstPart().toByteArray(),
+                        StandardCharsets.UTF_8));
+                assertFalse(receiver.recv(target, RecvFlags.DONT_WAIT));
                 assertEquals(2, target.parts().size());
                 if (index == 0) {
                     assertThrows(UnsupportedOperationException.class, target.parts()::clear);
