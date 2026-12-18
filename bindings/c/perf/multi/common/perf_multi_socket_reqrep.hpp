@@ -83,7 +83,7 @@ struct client_state_t
     client_state_t () :
         poller (NULL),
         active_run_id (0),
-        phase (perf_multi_metric::phase_active),
+        draining_fence (false),
         accepted_count (0),
         schedule (NULL),
         latency_duration_seconds (0),
@@ -101,9 +101,16 @@ struct client_state_t
     {
     }
 
+    perf_multi_metric::phase_t metric_phase () const
+    {
+        if (draining_fence)
+            return perf_multi_metric::phase_drain_fence;
+        return schedule ? perf_multi_metric::phase_latency : perf_multi_metric::phase_active;
+    }
+
     void *poller;
     uint32_t active_run_id;
-    perf_multi_metric::phase_t phase;
+    bool draining_fence;
     uint64_t accepted_count;
     perf_multi_measurement::schedule_t *schedule;
     double latency_duration_seconds;
@@ -187,15 +194,14 @@ inline void record_request_completion (client_slot_t *slot,
     if (slot->outstanding > 0)
         --slot->outstanding;
 
-    const bool fence = state->phase == perf_multi_metric::phase_drain_fence;
     perf_multi_metric::header_t header;
-    const bool matched = result == ZLINK_REQUEST_OK && parts
-                         && perf_zlink_measurement_parts_valid (parts, part_count)
-                         && perf_multi_metric::decode_payload_header (
-                           zlink_msg_data (&parts[0]), zlink_msg_size (&parts[0]), &header)
-                         && perf_multi_metric::is_expected (
-                           header, state->active_run_id, state->phase, state->active_msg_size);
-    if (fence) {
+    const bool matched =
+      result == ZLINK_REQUEST_OK && parts && perf_zlink_measurement_parts_valid (parts, part_count)
+      && perf_multi_metric::decode_payload_header (zlink_msg_data (&parts[0]),
+                                                   zlink_msg_size (&parts[0]), &header)
+      && perf_multi_metric::is_expected (header, state->active_run_id, state->metric_phase (),
+                                         state->active_msg_size);
+    if (state->draining_fence) {
         if (!matched)
             state->fatal = true;
         return;
@@ -270,7 +276,7 @@ inline bool submit_request (const endpoint_config_t &config,
             slot->payload.assign (payload_size, 'c');
 
         if (!perf_multi_metric::stamp_payload (slot->payload.data (), payload_size, run_id,
-                                               slot->owner->phase, msg_size,
+                                               slot->owner->metric_phase (), msg_size,
                                                slot->next_seq, perf_multi_metric::now_ns ())) {
             return false;
         }
@@ -534,7 +540,7 @@ inline bool drain_pending_replies (const endpoint_config_t &config,
         if (!drain_ready_completions (state, event_count) || state->fatal)
             return false;
         const uint32_t retry_timeout_ms =
-          state->phase == perf_multi_metric::phase_drain_fence
+          state->draining_fence
             ? poll_timeout_until (deadline, perf_multi_measurement::phase_drain_limit_ms)
             : request_timeout_ms;
         if (retry_timeout_ms == 0)
@@ -553,12 +559,14 @@ inline bool drain_active_fences (const endpoint_config_t &config,
                                 size_t msg_size,
                                 const std::chrono::steady_clock::time_point &deadline)
 {
-    state->phase = perf_multi_metric::phase_drain_fence;
+    state->draining_fence = true;
     for (client_slot_t &slot : state->slots) {
         const uint32_t remaining_ms =
           poll_timeout_until (deadline, perf_multi_measurement::phase_drain_limit_ms);
+        bool blocked = false;
         if (remaining_ms == 0
-            || !submit_request (config, &slot, target_rid, run_id, msg_size, remaining_ms, NULL))
+            || !submit_request (config, &slot, target_rid, run_id, msg_size, remaining_ms, &blocked)
+            || (blocked && !slot.retained_request))
             return false;
     }
     return drain_pending_replies (config, state, target_rid, run_id, msg_size, 0, deadline)
@@ -590,7 +598,7 @@ inline bool run_measurement_window (const endpoint_config_t &config,
     }
 
     state->active_run_id = run_id;
-    state->phase = schedule ? perf_multi_metric::phase_latency : perf_multi_metric::phase_active;
+    state->draining_fence = false;
     state->schedule = schedule;
     state->latency_duration_seconds = settings.latency_duration_seconds;
     state->accepted_count = 0;
@@ -687,7 +695,7 @@ inline bool run_measurement_window (const endpoint_config_t &config,
             }
         }
         std::cerr << "[perf-multi-socket-reqrep] drain failed phase="
-                  << static_cast<unsigned int> (state->phase) << " size=" << msg_size
+                  << static_cast<unsigned int> (state->metric_phase ()) << " size=" << msg_size
                   << " waiting_slots=" << waiting_slots << "/" << state->slots.size ()
                   << " waiting_requests=" << waiting_requests
                   << " retained_requests=" << any_retained_request (*state)
