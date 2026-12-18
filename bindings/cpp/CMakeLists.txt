@@ -593,7 +593,8 @@ if(ZLINK_CPP_BUILD_TESTS)
         test_cpp_contract_writable_token_delivery
         test_cpp_contract_invalid_wait_token_errno
         test_cpp_contract_late_invalid_wait_token
-        test_cpp_contract_completion_drain_order)
+        test_cpp_contract_completion_drain_order
+        test_cpp_contract_completion_lookup)
       add_cpp_contract_test(${test_name} "tests/contract/${test_name}.cpp")
       target_include_directories(${test_name} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
       target_link_options(${test_name} PRIVATE
@@ -601,6 +602,10 @@ if(ZLINK_CPP_BUILD_TESTS)
         "LINKER:--wrap=zlink_request"
         "LINKER:--wrap=zlink_completion_recv")
     endforeach()
+    target_sources(test_cpp_contract_completion_lookup PRIVATE
+      src/Runtime/Messaging/completion_owner.cpp)
+    target_compile_definitions(test_cpp_contract_completion_lookup PRIVATE
+      ZLINK_CPP_COMPLETION_TEST_HOOKS)
     target_link_options(test_cpp_contract_concurrent_close PRIVATE
       "LINKER:--wrap=zlink_ctx_term"
       "LINKER:--wrap=zlink_timer_destroy"
