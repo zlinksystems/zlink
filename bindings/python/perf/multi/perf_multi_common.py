@@ -13,7 +13,9 @@ perf_dir_text = str(PERF_DIR)
 if perf_dir_text not in sys.path:
     sys.path.insert(0, perf_dir_text)
 
-from perf_multi_measurement import MAX_BURST_PER_SENDER, read_metric_header, wait_ms
+from perf_multi_measurement import (
+    MAX_BURST_PER_SENDER, PHASE_DRAIN_LIMIT_SECONDS, read_metric_header, wait_ms,
+)
 
 from perf_stop_token import (
     STOP_TOKEN,
@@ -384,9 +386,9 @@ def resolve_multi_timeout_seconds(duration_seconds, latency_seconds, pattern, tr
     paced = 2 * int(latency_seconds)
     if pattern == "PUBSUB":
         # PERF_MULTI_TEST_POLICY.md §5.1: allow both receive drains.
-        from perf_multi_measurement import PUBSUB_DRAIN_LIMIT_SECONDS
-
-        paced += 2 * PUBSUB_DRAIN_LIMIT_SECONDS
+        paced += 2 * PHASE_DRAIN_LIMIT_SECONDS
+    elif pattern in {"DEALER_ROUTER_REQREP", "ROUTER_ROUTER_REQREP"}:
+        paced += PHASE_DRAIN_LIMIT_SECONDS
     if transport in {"tls", "wss"} and size >= 131072 and pattern != "STREAM":
         return max(90, int(duration * 6.0 + paced) + 30)
     return max(45, int(duration * 3.0 + paced) + 20)

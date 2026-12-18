@@ -31,7 +31,7 @@ from perf_multi_measurement import (
     PHASE_ACTIVE,
     PHASE_LATENCY,
     SETTLE_SECONDS,
-    PUBSUB_DRAIN_LIMIT_SECONDS,
+    PHASE_DRAIN_LIMIT_SECONDS,
     active_receive,
     latency_duration,
     read_metric_header,
@@ -90,7 +90,7 @@ def main(argv=None):
 
                 def receive_phase(phase, seconds):
                     deadline = time.monotonic_ns() + int(seconds * NS_PER_SECOND)
-                    drain_end = deadline + PUBSUB_DRAIN_LIMIT_SECONDS * NS_PER_SECOND
+                    drain_end = deadline + PHASE_DRAIN_LIMIT_SECONDS * NS_PER_SECOND
                     last_payload = time.monotonic()
                     done_at = None
                     done_line = f"PHASE_DONE,{args.msg_size},{phase}"
