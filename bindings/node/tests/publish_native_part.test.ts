@@ -88,4 +88,3 @@ for (const kind of ['PUB', 'XPUB'] as const) {
     });
   }
 }
-
