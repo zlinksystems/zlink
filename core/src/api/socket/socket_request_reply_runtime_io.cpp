@@ -1375,14 +1375,15 @@ zlink::pipe_t *retain_reply_completion_pipe (
     return completion;
 }
 
-int send_completion_staged_frames_on_pipe (
-  zlink::pipe_t *completion_, zlink_msg_t *staged_parts_,
-  size_t staged_part_count_, zlink_msg_t *final_part_,
-  bool preserve_initial_failure_,
-  zlink::pipe_message_admission_t *first_admission_out_)
+int send_completion_staged_frames_on_pipe (zlink::pipe_t *completion_,
+                                           zlink_msg_t *staged_parts_,
+                                           size_t staged_part_count_,
+                                           zlink_msg_t *final_part_,
+                                           bool preserve_admission_failure_,
+                                           zlink::pipe_message_admission_t *admission_out_)
 {
-    if (first_admission_out_)
-        *first_admission_out_ = zlink::pipe_message_admission_invalid;
+    if (admission_out_)
+        *admission_out_ = zlink::pipe_message_admission_invalid;
     const bool valid_staged_range =
       staged_part_count_ == 0 || staged_parts_ != NULL;
     if (!completion_ || !valid_staged_range || !final_part_
@@ -1429,9 +1430,8 @@ int send_completion_staged_frames_on_pipe (
           completion_->get_transport_connection_id ();
         if (transport_connection_id == 0
             || !completion_->is_lifecycle_active ()) {
-            if (first_admission_out_)
-                *first_admission_out_ =
-                  zlink::pipe_message_admission_inactive;
+            if (admission_out_)
+                *admission_out_ = zlink::pipe_message_admission_inactive;
             errno = EAGAIN;
             rc = -1;
         }
@@ -1453,31 +1453,27 @@ int send_completion_staged_frames_on_pipe (
 #ifdef ZLINK_BUILD_TESTS
             const bool force_failure =
               i != 0 && test_take_request_reply_write_failure_after_prefix ();
-            if (!force_failure)
+            if (!force_failure) {
 #endif
-                written = i + 1 < total_part_count
-                            ? completion_->write (
-                                msg, i == 0 ? &admission : NULL,
-                                zlink::pipe_write_complete_record)
-                          : total_part_count > 1
-                            ? completion_->write_and_flush (
-                                msg, i == 0 ? &admission : NULL,
-                                zlink::pipe_write_complete_record)
-                            : completion_->write_and_flush_if_transport_connection (
-                                msg, transport_connection_id,
-                                i == 0 ? &admission : NULL);
-            if (i == 0 && first_admission_out_)
-                *first_admission_out_ = admission;
+                if (i + 1 < total_part_count)
+                    written =
+                      completion_->write (msg, &admission, zlink::pipe_write_complete_record);
+                else if (total_part_count > 1)
+                    written = completion_->write_and_flush (msg, &admission,
+                                                            zlink::pipe_write_complete_record);
+                else
+                    written = completion_->write_and_flush_if_transport_connection (
+                      msg, transport_connection_id, &admission);
+#ifdef ZLINK_BUILD_TESTS
+            }
+#endif
             if (!written) {
                 const int write_errno = errno;
                 completion_->rollback ();
-                // Before the first frame moves, a disappearing completion
-                // route is retryable within the caller's SNDTIMEO budget.
-                // Once a prefix moved, rollback prevents wire admission.
-                // Surface the exact runtime failure while the caller's
-                // complete original reply remains retained outside this
-                // physical attempt.
-                if (preserve_initial_failure_ && i == 0) {
+                // The caller retains the whole reply for another attempt.
+                if (admission_out_)
+                    *admission_out_ = admission;
+                if (preserve_admission_failure_) {
                     switch (admission) {
                         case zlink::pipe_message_admission_hwm_full:
                         case zlink::pipe_message_admission_transport_wait:
@@ -1488,7 +1484,7 @@ int send_completion_staged_frames_on_pipe (
                             errno = EMSGSIZE;
                             break;
                         default:
-                            errno = write_errno != 0 ? write_errno : EIO;
+                            errno = i == 0 && write_errno != 0 ? write_errno : EIO;
                             break;
                     }
                 } else
