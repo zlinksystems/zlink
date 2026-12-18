@@ -18,7 +18,7 @@ public sealed class LocationStoreOperationMetricsTests
         var repository = new ZLinkProviderLocationRepository(provider);
         await repository.EnsureStoreFormatAsync(CancellationToken.None);
         provider.Failure = new IOException("backend unavailable");
-        var runtime = new ZLinkLocationRuntime(new ZLinkLocationOptions(), repository);
+        await using var runtime = new ZLinkLocationRuntime(new ZLinkLocationOptions(), repository);
         Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
         Assert.Equal(["compare_exchange"], samples);
         AssertClosed(samples);
@@ -34,7 +34,7 @@ public sealed class LocationStoreOperationMetricsTests
         using var listener = Listen(samples);
         var provider = new FailingProvider { Failure = null };
         var repository = new ZLinkProviderLocationRepository(provider);
-        var runtime = new ZLinkLocationRuntime(new ZLinkLocationOptions(), repository);
+        await using var runtime = new ZLinkLocationRuntime(new ZLinkLocationOptions(), repository);
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
         provider.Failure = new IOException("backend unavailable");
         if (operation == "lease_renew")
@@ -107,7 +107,7 @@ public sealed class LocationStoreOperationMetricsTests
             var samples = new List<string>();
             using var listener = Listen(samples);
             var store = new CallerFailureStore(failure);
-            var runtime = new ZLinkLocationRuntime(new ZLinkLocationOptions(), store);
+            await using var runtime = new ZLinkLocationRuntime(new ZLinkLocationOptions(), store);
             Assert.False(await runtime.RenewOwnerLeaseOnceAsync());
             Assert.Empty(samples);
         }
@@ -119,7 +119,7 @@ public sealed class LocationStoreOperationMetricsTests
         var samples = new List<string>();
         using var listener = Listen(samples);
         var store = new ConflictingClaimStore();
-        var runtime = new ZLinkLocationRuntime(new ZLinkLocationOptions(), store);
+        await using var runtime = new ZLinkLocationRuntime(new ZLinkLocationOptions(), store);
         await Assert.ThrowsAsync<ZLinkOwnerLeaseClaimRejectedException>(async () =>
             await runtime.RenewOwnerLeaseOnceAsync()
         );

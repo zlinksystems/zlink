@@ -597,6 +597,7 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
                 ZLinkFrameworkTerminationReason.TeardownFailed
             ),
         };
+        _lifecycle.FinishShutdownDeadline();
         return RunState(() =>
         {
             _terminationResult = result;
