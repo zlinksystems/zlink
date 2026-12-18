@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <memory>
 #include <type_traits>
+#include <thread>
 
 namespace perf
 {
@@ -103,37 +104,17 @@ struct logical_request_t
     std::atomic<logical_launch_t> launch;
 };
 
-struct bind_application_ready_queue_t
-{
-    perf::application_ready_queue_t &ready_queue;
-
-    bool await_ready () const noexcept { return false; }
-
-    template <typename TPromise>
-    bool await_suspend (std::coroutine_handle<TPromise> continuation_) const noexcept
-    {
-        continuation_.promise ().zlink_bind_continuation_scheduler (ready_queue);
-        return false;
-    }
-
-    void await_resume () const noexcept {}
-};
-
 template <typename SocketT> struct client_slot_t
 {
     std::unique_ptr<SocketT> socket;
     logical_request_t logical;
 };
 
-// This is an exceptional teardown path only.  A successfully accepted Core
-// close resolves every admitted request through its terminal reply callback;
-// keep the application queue alive until those callbacks have resumed and
-// destroyed the detached request coroutines.  Returning after a bounded wait
-// would leave the continuations with no queue owner.
+// The caller owns both the completion poller and exceptional teardown.
+// Successful close settles outstanding requests on the closing thread.
 template <typename SocketT>
 inline void close_requesters_and_drain (
   std::vector<std::unique_ptr<client_slot_t<SocketT>>> &slots_,
-  perf::application_ready_queue_t &ready_queue_,
   const std::shared_ptr<client_completion_state_t> &completion_)
 {
     for (const std::unique_ptr<client_slot_t<SocketT>> &slot : slots_) {
@@ -151,14 +132,10 @@ inline void close_requesters_and_drain (
                 if (err.result () != zlink::close_result_t::busy)
                     // Core did not accept close, so it has not promised a
                     // terminal callback for each live detached coroutine.
-                    // Destroying the queue in that state is unsafe.
+                    // The request frames still refer to runner state.
                     std::terminate ();
 
-                // A callback/API that entered before close admission is still
-                // active.  Service the application handoff and retry; there
-                // is deliberately no global teardown deadline.
-                (void) ready_queue_.wait_and_run_ready_round_until (
-                  std::chrono::steady_clock::now () + std::chrono::milliseconds (1));
+                std::this_thread::sleep_for (std::chrono::milliseconds (1));
             }
             catch (...) {
                 // Same fail-closed policy as a non-busy close result.
@@ -167,12 +144,8 @@ inline void close_requesters_and_drain (
         }
     }
 
-    // Close has synchronously handed every accepted request its terminal
-    // result.  This loop is quiescence, not a reply-timeout wait: it drains
-    // only the finite continuation handoffs already owned by this queue.
-    while (completion_->outstanding.load (std::memory_order_acquire) != 0) {
-        (void) ready_queue_.run_ready_round ();
-    }
+    if (completion_->outstanding.load (std::memory_order_acquire) != 0)
+        std::terminate ();
 }
 
 template <typename SocketT> class client_bench_t
@@ -194,7 +167,6 @@ template <typename SocketT> class client_bench_t
         _ctx (),
         _slots (),
         _monitors (),
-        _ready_queue (),
         _completion_poller (),
         _completion_events (),
         _completion (std::make_shared<client_completion_state_t> (msg_size_))
@@ -230,7 +202,7 @@ template <typename SocketT> class client_bench_t
         if (!drain_requests (drain_deadline) || !drain_active_fences (drain_deadline)) {
             std::cerr << "[perf-cpp-multi-reqrep] active drain failed size=" << _msg_size
                       << " outstanding=" << _completion->outstanding.load () << std::endl;
-            close_requesters_and_drain (_slots, _ready_queue, _completion);
+            close_requesters_and_drain (_slots, _completion);
             return false;
         }
 
@@ -270,7 +242,7 @@ template <typename SocketT> class client_bench_t
         const auto paced_drain_deadline =
           std::chrono::steady_clock::now () + std::chrono::milliseconds (drain_timeout_ms);
         if (!drain_requests (paced_drain_deadline)) {
-            close_requesters_and_drain (_slots, _ready_queue, _completion);
+            close_requesters_and_drain (_slots, _completion);
             return false;
         }
         const bench_latency_stats_t latency = _completion->latency.snapshot ();
@@ -379,7 +351,6 @@ template <typename SocketT> class client_bench_t
             _completion->fatal.store (true, std::memory_order_release);
             return false;
         }
-        (void) _ready_queue.run_ready_round ();
         return true;
     }
 
@@ -426,8 +397,8 @@ template <typename SocketT> class client_bench_t
 
         slot_.logical.launch.store (logical_launch_t::launching,
                                     std::memory_order_release);
-        submit_async_request (_ready_queue, *slot_.socket, _target_rid, &slot_.logical,
-                              timeout_, phase_, _completion, schedule_);
+        submit_async_request (*slot_.socket, _target_rid, &slot_.logical, timeout_, phase_,
+                              _completion, schedule_);
         switch (slot_.logical.launch.load (std::memory_order_acquire)) {
             case logical_launch_t::ready:
             case logical_launch_t::waiting_admission:
@@ -511,8 +482,7 @@ template <typename SocketT> class client_bench_t
     }
 
     static perf::detached_async_task_t
-    submit_async_request (perf::application_ready_queue_t &ready_queue_,
-                          SocketT &socket_,
+    submit_async_request (SocketT &socket_,
                           const zlink::routing_id_t &target_rid_,
                           logical_request_t *logical_,
                           std::chrono::milliseconds timeout_,
@@ -520,7 +490,6 @@ template <typename SocketT> class client_bench_t
                           std::shared_ptr<client_completion_state_t> completion_,
                           perf_multi_measurement::schedule_t *schedule_)
     {
-        co_await bind_application_ready_queue_t{ready_queue_};
         try {
             zlink::message_t request = zlink::message_t::from (
               std::as_bytes (std::span<const char> (
@@ -590,7 +559,6 @@ template <typename SocketT> class client_bench_t
     ctx_guard_t _ctx;
     std::vector<std::unique_ptr<client_slot_t<SocketT>>> _slots;
     std::vector<connect_monitor_t> _monitors;
-    perf::application_ready_queue_t _ready_queue;
     zlink::poller_t _completion_poller;
     std::vector<zlink::poll_event_t> _completion_events;
     std::shared_ptr<client_completion_state_t> _completion;
