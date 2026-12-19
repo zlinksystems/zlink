@@ -312,35 +312,41 @@ void zlink::socket_base_t::apply_physical_auto_hwm_plan (
                : recalc_reason_;
 }
 
-bool zlink::socket_base_t::auto_hwm_extend_plan_for_attached_pipe (
-  pipe_t *pipe_)
+void zlink::socket_base_t::plan_auto_hwm_for_attached_pipe (pipe_t *pipe_, bool already_attached_)
 {
     ctx_t *ctx = get_ctx ();
-    if (!ctx || !pipe_)
-        return false;
+    if (!ctx || pipe_->get_transport_lane () == transport_lane_completion)
+        return;
+    if (already_attached_ && !ctx->auto_hwm_request_pending ())
+        return;
 
     //  A pipe owns exactly two directions, so the policies live in a fixed
     //  array: the attach path allocates nothing and can throw nothing.
     physical_queue_endpoint_policy_t policies[2];
+    bool policy_enabled = false;
     {
         scoped_lock_t auto_hwm_lock (_auto_hwm_sync);
-        if (!_auto_hwm_policy_enabled)
-            return false;
+        policy_enabled = _auto_hwm_policy_enabled;
         policies[0] = make_auto_hwm_queue_policy_locked (
           pipe_->out_physical_queue (), true);
         policies[1] = make_auto_hwm_queue_policy_locked (
           pipe_->in_physical_queue (), false);
     }
+    if (!policy_enabled) {
+        ctx->schedule_auto_hwm_recalculate ();
+        return;
+    }
 
-    if (!ctx->auto_hwm_extend_plan_for_attach (policies, 2, this, pipe_))
-        return false;
+    if (!ctx->auto_hwm_extend_plan_for_attach (policies, 2, this, pipe_)) {
+        (void) ctx->auto_hwm_recalculate_now ();
+        return;
+    }
 
     //  The extension published the new level to this pipe only. Arm the
     //  debounce so the directions it did not visit converge on that level;
     //  the plan itself states that the work is owed, so this does not make a
     //  request that would push the next attach onto the full pass.
     ctx->schedule_auto_hwm_convergence ();
-    return true;
 }
 
 void zlink::socket_base_t::apply_extended_auto_hwm_plan (

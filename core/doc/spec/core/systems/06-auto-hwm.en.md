@@ -404,10 +404,11 @@ path holds the recalculation lock and proceeds in this order.
    plan.
 3. Under the registry lock, add the attaching directions to the plan's per-role direction counts
    and recompute the targets and the planned aggregate with the §2 distribution rule. The planned
-   aggregate includes every leftover byte to be assigned. An attaching direction has a new queue
-   ID, so in the leftover-byte order it follows every existing direction below its maximum, and
-   attaching directions follow each other in queue ID order. This step sets only the attaching
-   directions' targets; target changes of directions already attached are recorded by the debounced
+   aggregate includes every leftover byte to be assigned. As in §2, the leftover bytes go out in
+   ascending queue ID order over the attaching and the planned directions together. Connections do
+   not attach in queue ID order, so an attaching direction follows the directions below their
+   maximum that have a smaller queue ID and precedes those that have a larger one. This step sets
+   only the attaching directions' targets; target changes of directions already attached are recorded by the debounced
    recalculation.
 4. Release the registry lock and apply that pipe's HWM under the attaching pipe's endpoint lock.
 5. Record the plan and the direction counts under the socket's Auto-HWM lock.
@@ -421,7 +422,7 @@ following holds: zero or more than two directions; a disabled plan; a pending ge
 differs from the last applied one; copied plan inputs that differ from the current inputs; a
 recorded plan with no automatic direction, or an attaching direction whose role cannot be resolved;
 a manual direction or an unlimited manual HWM
-taking part; a new queue id inside the already planned id range; a queue that is not registered or
+taking part; an attaching direction that the plan already counts; a queue that is not registered or
 has no endpoint reference; overflow or shortfall in the direction count, the manual reservation,
 the minimum total, the data budget or the planned aggregate; a terminating context; or a failed
 allocation. Mixed roles among the automatic directions are not a fallback condition: the §2
