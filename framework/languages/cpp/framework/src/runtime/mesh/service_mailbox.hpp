@@ -528,6 +528,7 @@ class service_mailbox_t
     // yet taken are discarded.
     bool release (service_mailbox_claim_t &claim);
     void close ();
+    bool is_closed () const noexcept;
 
     // Includes originals in claimed slots that the infrastructure consumer has retained.
     bool any_pending_infrastructure (

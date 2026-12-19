@@ -232,6 +232,7 @@ void raw_client_server_server_t::start (const channel_capability_snapshot_t *man
             throw std::overflow_error ("ClientServer descriptor revision is exhausted");
         ++_options.descriptor.descriptor_revision;
         _options.descriptor.state = mesh::service_node_state_t::serving;
+        _draining.store (false, std::memory_order_release);
         if (_options.transport_poller) {
             _options.transport_poller->add (*_monitor, zlink::poll_event_flag_t::pollin,
                                             _options.transport_monitor_slot);
@@ -353,6 +354,8 @@ protocol::client_server_server_admission_t raw_client_server_server_t::revise_de
         ++descriptor.descriptor_revision;
         descriptor.state = next_state;
         descriptor.weight = next_weight;
+        _draining.store (descriptor.state == mesh::service_node_state_t::draining,
+                         std::memory_order_release);
         apply_effective_router_weight_owned ();
         if (_options.publish_descriptor)
             _options.publish_descriptor (descriptor);
@@ -546,7 +549,7 @@ void raw_client_server_server_t::report_protocol_error (
     });
 }
 
-void raw_client_server_server_t::report_fenced_send_drop (
+void raw_client_server_server_t::report_rejected_send_drop (
   const dispatch_options_t *dispatch_options,
   const messaging::envelope_header_t &context,
   const framework_exception_t &failure) const noexcept
@@ -667,7 +670,22 @@ raw_client_server_server_t::validate_inbound_record (
             result.reply_context = std::move (envelope);
             result.error_reply = fenced_error;
         } else {
-            report_fenced_send_drop (dispatch_options, envelope, fenced_error);
+            report_rejected_send_drop (dispatch_options, envelope, fenced_error);
+        }
+        return result;
+    }
+    // Spec 03-client-server-channel.ko.md §6:
+    // Drain rejects newly arriving requests with Rejected and drops & records one-way sends,
+    // while already-accepted requests finish and reply. Once the host closes the application
+    // queue (_mailbox.is_closed()), newly arriving requests end with ShuttingDown instead.
+    if (_draining.load (std::memory_order_acquire) && !_mailbox.is_closed ()) {
+        const framework_exception_t draining_error (
+          framework_error_kind_t::rejected, "ClientServer server is draining");
+        if (has_reply_token && received.routing_id ()) {
+            result.reply_context = std::move (envelope);
+            result.error_reply = draining_error;
+        } else {
+            report_rejected_send_drop (dispatch_options, envelope, draining_error);
         }
         return result;
     }

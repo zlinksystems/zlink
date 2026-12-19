@@ -178,9 +178,9 @@ class raw_client_server_server_t
                                 bool replied,
                                 const std::optional<messaging::envelope_header_t> &context,
                                 std::exception_ptr failure) const noexcept;
-    void report_fenced_send_drop (const dispatch_options_t *dispatch_options,
-                                  const messaging::envelope_header_t &context,
-                                  const framework_exception_t &failure) const noexcept;
+    void report_rejected_send_drop (const dispatch_options_t *dispatch_options,
+                                    const messaging::envelope_header_t &context,
+                                    const framework_exception_t &failure) const noexcept;
     validated_inbound_t validate_inbound_record (zlink::received_t &received,
                                                  bool capture_flow,
                                                  const dispatch_options_t *dispatch_options) noexcept;
@@ -224,6 +224,7 @@ class raw_client_server_server_t
     mutable std::mutex _peer_addrs_mutex;
     std::map<std::vector<std::uint8_t>, peer_addr_entry_t, byte_vector_less_t> _peer_remote_addrs;
     std::atomic_bool _fenced{false};
+    std::atomic_bool _draining{false};
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     std::atomic_bool _fail_next_monitor_drain{false};
 #endif

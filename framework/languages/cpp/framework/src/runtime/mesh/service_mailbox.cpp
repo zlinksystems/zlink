@@ -808,6 +808,12 @@ void service_mailbox_t::close ()
     _state->closed = true;
 }
 
+bool service_mailbox_t::is_closed () const noexcept
+{
+    std::lock_guard lock (_state->mutex);
+    return _state->closed;
+}
+
 bool service_mailbox_t::any_pending_infrastructure (
   const std::function<bool (const service_mailbox_record_t &)> &matches) const
 {
