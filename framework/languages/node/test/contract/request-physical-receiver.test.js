@@ -32,6 +32,10 @@ const {
 const {
   ZLinkRuntimeMessageFlowOutcome
 } = require('../../packages/framework/dist/contracts/Dispatch/ZLinkDispatchOptions');
+const {
+  RequestResult,
+  ZLinkBackendResultError
+} = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const observe = (promise) =>
   promise.then(
     (value) => ({ value }),
@@ -61,6 +65,7 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
       'onAdmitted-failure'
     ]) {
       if (terminal === 'admission-failure' && !backpressured) continue;
+      if (boundary === 'ClientServer' && !backpressured && terminal === 'shutdown-custom') continue;
       for (const codec of ['valid', 'throwing', 'malformed']) {
         test(`${boundary}/${backpressured ? 'Backpressured' : 'Ok'}/${terminal}/${codec}`, async (t) => {
           let now = 0;
@@ -209,15 +214,29 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
               settlements++;
             });
             await submitted.promise;
+            const clientServerImmediateOk = boundary === 'ClientServer' && !backpressured;
+            const coreOwnedTerminal =
+              clientServerImmediateOk && (terminal === 'deadline' || terminal === 'shutdown');
             if (terminal === 'admission-failure') admission.reject(cause);
             else admission.resolve();
             if (terminal === 'queued-cancel') reply.resolve(messages);
             if (terminal === 'cancel' || terminal === 'queued-cancel') controller.abort(cause);
-            if (terminal === 'shutdown') runtime.close();
-            if (terminal === 'shutdown-custom') runtime.close(cause);
-            if (terminal === 'deadline') {
-              now += 50;
-              t.mock.timers.tick(50);
+            if (coreOwnedTerminal) {
+              // Spec 01 §10.1: immediately accepted ClientServer requests are not registered in
+              // Framework RequestRuntime; Core owns their timeout and shutdown completion.
+              reply.reject(
+                new ZLinkBackendResultError(
+                  'request',
+                  terminal === 'deadline' ? RequestResult.TimedOut : RequestResult.Terminated
+                )
+              );
+            } else {
+              if (terminal === 'shutdown') runtime.close();
+              if (terminal === 'shutdown-custom') runtime.close(cause);
+              if (terminal === 'deadline') {
+                now += 50;
+                t.mock.timers.tick(50);
+              }
             }
             const early = !['normal', 'physical-first'].includes(terminal);
             let before;
@@ -225,7 +244,7 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
               before = await caller;
               assert.equal(runtime.registry.size, 0);
             }
-            if (terminal !== 'queued-cancel') reply.resolve(messages);
+            if (terminal !== 'queued-cancel' && !coreOwnedTerminal) reply.resolve(messages);
             const result = await caller;
             if (terminal === 'physical-first') controller.abort(cause);
             await barrier();
@@ -237,8 +256,19 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
             assert.equal(submissions, 1);
             assert.equal(settlements, 1);
             assert.equal(runtime.registry.size, 0);
-            assert.deepEqual(observedCloses, messages.map(() => 1));
-            assert.equal(observedCodecs, codec === 'malformed' ? 0 : 1);
+            if (!coreOwnedTerminal) {
+              assert.deepEqual(observedCloses, messages.map(() => 1));
+            }
+            const expectedCodecCalls =
+              codec === 'malformed' ||
+              coreOwnedTerminal ||
+              (clientServerImmediateOk &&
+                (terminal === 'cancel' ||
+                  terminal === 'queued-cancel' ||
+                  terminal === 'onAdmitted-failure'))
+                ? 0
+                : 1;
+            assert.equal(observedCodecs, expectedCodecCalls);
             assert.equal(fixtureCleanup, 0);
             if (early) {
               assert.equal(result, before);

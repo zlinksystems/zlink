@@ -64,6 +64,9 @@ const {
   ZLinkRuntimeMessageFlowOutcome
 } = require('../../packages/framework/dist/contracts/Dispatch/ZLinkDispatchOptions');
 const { isAbortError } = require('../../packages/framework/dist/runtime/abort');
+const {
+  endpointConnections
+} = require('../../packages/framework/dist/contracts/Configuration/RuntimeEndpointConnections');
 
 function deferred() {
   let resolve;
@@ -354,15 +357,21 @@ test('M5 & S2: sending before start fails InvalidOperation, after dispose fails 
   let hostDealerCreations = 0;
   let hostRouterCreations = 0;
   const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
+  const client = new framework.DefaultZLinkRouteClient(
+    registration,
+    host.routeTransport,
+    host.admission,
+    host.channelTransport
+  );
   // Before start -> InvalidOperation.
   await assert.rejects(
-    () => host.routeClient.sendToChannel('orders', { x: 1 }).submit(),
+    () => client.sendToChannel('orders', { x: 1 }).packet('Note').submit(),
     (err) =>
       err instanceof framework.ZLinkFrameworkException &&
       err.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
   );
   await assert.rejects(
-    () => host.routeClient.requestToChannel('orders', { x: 1 }).submit(),
+    () => client.requestToChannel('orders', { x: 1 }).packet('Ping').submit(),
     (err) =>
       err instanceof framework.ZLinkFrameworkException &&
       err.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
@@ -370,13 +379,13 @@ test('M5 & S2: sending before start fails InvalidOperation, after dispose fails 
   await host.start();
   await host.stop();
   await assert.rejects(
-    () => host.routeClient.sendToChannel('orders', { x: 1 }).submit(),
+    () => client.sendToChannel('orders', { x: 1 }).packet('Note').submit(),
     (err) =>
       err instanceof framework.ZLinkFrameworkException &&
       err.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown
   );
   await assert.rejects(
-    () => host.routeClient.requestToChannel('orders', { x: 1 }).submit(),
+    () => client.requestToChannel('orders', { x: 1 }).packet('Ping').submit(),
     (err) =>
       err instanceof framework.ZLinkFrameworkException &&
       err.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown
@@ -532,7 +541,10 @@ test('M6: router monitor drains once per wakeup batch (not per message) and drai
   let routerMonitorDrains = 0;
   const registration = framework.createFrameworkRegistration({
     channels: {
-      orders: { server: { bind: 'tcp://127.0.0.1:0', routingId: 'srv-m6' } }
+      orders: {
+        server: { bind: 'tcp://127.0.0.1:0', routingId: 'srv-m6' },
+        sendHandlers: [{ packetName: 'Note', handler: { handle() {} } }]
+      }
     }
   });
   const registry = new ZLinkChannelSocketRegistry(
@@ -573,7 +585,7 @@ test('M7: failed manual connect rolls back manualEndpoints so later reconciles d
   const registration = framework.createFrameworkRegistration({
     channels: {
       orders: {
-        client: {}
+        client: { manualConnections: [] }
       }
     }
   });
@@ -603,11 +615,9 @@ test('M7: failed manual connect rolls back manualEndpoints so later reconciles d
     { createDealerSocket: () => fakeDealer },
     {}
   );
+  const clientConfig = registration.channels.get('orders').client;
+  const handle = endpointConnections(clientConfig, clientConfig.manualConnections);
   sockets.startManualClientServerConnections();
-  const handle = framework.endpointConnections(
-    registration.channels.get('orders').client,
-    []
-  );
   assert.throws(() => handle.connect('tcp://127.0.0.1:19991'), /bad endpoint/);
   assert.deepEqual(connectAttempts, ['tcp://127.0.0.1:19991']);
 
@@ -642,7 +652,8 @@ test('M8: switching same-process Server local endpoint to manual disconnects old
     channels: {
       orders: {
         server: { bind: 'tcp://127.0.0.1:9876', routingId: 'srv-m8-order' },
-        client: {}
+        client: { manualConnections: [] },
+        sendHandlers: [{ packetName: 'Note', handler: { handle() {} } }]
       }
     }
   });
@@ -681,15 +692,13 @@ test('M8: switching same-process Server local endpoint to manual disconnects old
     { createDealerSocket: () => fakeDealer, createRouterSocket: () => fakeRouter },
     {}
   );
+  const clientConfig = registration.channels.get('orders').client;
+  const manualHandle = endpointConnections(clientConfig, clientConfig.manualConnections);
   sockets.startLocalClientServerConnections();
   sockets.startManualClientServerConnections();
   assert.deepEqual(ops, ['connect:tcp://127.0.0.1:9876']);
   ops.length = 0;
 
-  const manualHandle = framework.endpointConnections(
-    registration.channels.get('orders').client,
-    []
-  );
   manualHandle.connect('tcp://localhost:9876');
   assert.deepEqual(
     ops,
@@ -703,7 +712,7 @@ test('M8: switching same-process Server local endpoint to manual disconnects old
     channels: {
       orders: {
         server: { bind: 'tcp://127.0.0.1:0', routingId: 'srv-m8-live', weight: 100 },
-        client: {},
+        client: { manualConnections: [] },
         requestHandlers: [
           {
             packetName: 'Echo',
@@ -713,30 +722,41 @@ test('M8: switching same-process Server local endpoint to manual disconnects old
       }
     }
   });
+  const liveClientConfig = liveReg.channels.get('orders').client;
+  const connections = endpointConnections(
+    liveClientConfig,
+    liveClientConfig.manualConnections
+  );
   const host = new framework.ZLinkFrameworkRuntimeHost({ registration: liveReg });
   await host.start();
+  const liveClient = new framework.DefaultZLinkRouteClient(
+    liveReg,
+    host.routeTransport,
+    host.admission,
+    host.channelTransport
+  );
   try {
     const endpoint = host.channelRuntime.clientServerServerSocket('orders').lastEndpoint;
     const port = endpoint.split(':').pop();
     const manualAlias = `tcp://localhost:${port}`;
 
     // Before adding manual address: local endpoint works.
-    const r1 = await host.routeClient.requestToChannel('orders', { n: 1 }).packet('Echo').timeout(3_000).submit();
+    const r1 = await liveClient.requestToChannel('orders', { n: 1 }).packet('Echo').timeout(3_000).submit();
     assert.deepEqual(r1, { n: 1 });
 
     // Dynamically add manual address pointing to same-process Server.
-    const connections = host.channelRuntimeOptions.clientChannel('orders').manualConnections;
     connections.connect(manualAlias);
-    const r2 = await host.routeClient.requestToChannel('orders', { n: 2 }).packet('Echo').timeout(3_000).submit();
+    const r2 = await liveClient.requestToChannel('orders', { n: 2 }).packet('Echo').timeout(3_000).submit();
     assert.deepEqual(r2, { n: 2 });
 
     // Dynamically remove manual address -> falls back to local endpoint, requests keep succeeding.
     connections.disconnect(manualAlias);
-    const r3 = await host.routeClient.requestToChannel('orders', { n: 3 }).packet('Echo').timeout(3_000).submit();
+    const r3 = await liveClient.requestToChannel('orders', { n: 3 }).packet('Echo').timeout(3_000).submit();
     assert.deepEqual(r3, { n: 3 });
 
-    const status = host.monitoring.clientServerStatus('orders');
+    const status = host.clientServerRuntime.snapshot('orders');
     assert.equal(status.isReady, true);
+    assert.equal(status.readyTargetCount, 1);
   } finally {
     await host.stop();
   }
@@ -747,7 +767,8 @@ test('M9: publishDrainingServers waits for in-flight publishServers and publishe
   const registration = framework.createFrameworkRegistration({
     channels: {
       orders: {
-        server: { bind: 'tcp://127.0.0.1:0', routingId: 'srv-m9', weight: 100 }
+        server: { bind: 'tcp://127.0.0.1:0', routingId: 'srv-m9', weight: 100 },
+        sendHandlers: [{ packetName: 'Note', handler: { handle() {} } }]
       }
     },
     locations: { storeInstance: providerStore }
