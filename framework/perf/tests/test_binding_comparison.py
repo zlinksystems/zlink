@@ -238,7 +238,7 @@ class BindingComparisonTests(unittest.TestCase):
                            binding_mean=100.0, framework_mean=100.0,
                            core_sha="a" * 64, target_core_sha=None,
                            framework_cores=None,
-                           binding_gc=None, framework_gc=None,
+                           binding_gc=None, target_gc=None, framework_gc=None,
                            status="valid", baseline_eligible=True,
                            framework_kops=0.96, binding_ops=1000.0):
         source_prov = {
@@ -255,6 +255,8 @@ class BindingComparisonTests(unittest.TestCase):
             "loadedCoreSha256": core_sha if target_core_sha is None else target_core_sha,
             "loadedBindingSha256": "2" * 64,
         }
+        if target_gc is not None:
+            target_prov["gc"] = target_gc
         observation = {
             "transport": "DEALER-ROUTER",
             "language": language,
@@ -361,6 +363,20 @@ class BindingComparisonTests(unittest.TestCase):
         self.assertEqual(comparison["framework"]["operationsPerSecond"], 960.0)
         self.assertEqual(comparison["ratioNullReason"], "NOT_BASELINE_ELIGIBLE")
 
+    def test_missing_framework_rate_names_its_reason(self):
+        result, binding = self._comparison_inputs(framework_kops=None)
+        attach_binding_comparison(result, binding)
+        comparison = result["bindingComparison"]
+        self.assertEqual(result["status"], "valid")
+        self.assertIsNone(comparison["ratio"])
+        self.assertEqual(comparison["ratioNullReason"], "FRAMEWORK_RATE_MISSING")
+
+    def test_both_roles_keep_their_gc_mode(self):
+        source_gc, target_gc = {"server": True}, {"server": False}
+        provenance = self.result(source={"gc": source_gc}, target={"gc": target_gc})["provenance"]
+        self.assertEqual(provenance["source"]["gc"], source_gc)
+        self.assertEqual(provenance["target"]["gc"], target_gc)
+
     def test_binding_result_requires_inflight_mean(self):
         for bad_metrics in (None, {}, {"load.inflight.mean": -1}, {"load.inflight.mean": True}):
             with self.subTest(metrics=bad_metrics):
@@ -415,16 +431,18 @@ class BindingComparisonTests(unittest.TestCase):
         both_server = {"server-channel-1.json": server_gc, "server-channel-0.json": server_gc}
 
         failing_cases = (
-            (workstation_gc, both_server, "GcModeMismatch"),
-            (other_latency, both_server, "GcModeMismatch"),
-            (None, both_server, "GcModeMissing"),
-            (server_gc, {"server-channel-1.json": server_gc, "server-channel-0.json": None}, "GcModeMissing"),
-            (server_gc, {}, "GcModeMissing"),
+            (workstation_gc, server_gc, both_server, "GcModeMismatch"),
+            (server_gc, workstation_gc, both_server, "GcModeMismatch"),
+            (other_latency, other_latency, both_server, "GcModeMismatch"),
+            (None, server_gc, both_server, "GcModeMissing"),
+            (server_gc, None, both_server, "GcModeMissing"),
+            (server_gc, server_gc, {"server-channel-1.json": server_gc, "server-channel-0.json": None}, "GcModeMissing"),
+            (server_gc, server_gc, {}, "GcModeMissing"),
         )
-        for b_gc, f_gc, code in failing_cases:
-            with self.subTest(binding_gc=b_gc, framework_gc=f_gc):
+        for b_gc, t_gc, f_gc, code in failing_cases:
+            with self.subTest(binding_gc=b_gc, target_gc=t_gc, framework_gc=f_gc):
                 result, binding = self._comparison_inputs(
-                    language="dotnet", binding_gc=b_gc, framework_gc=f_gc)
+                    language="dotnet", binding_gc=b_gc, target_gc=t_gc, framework_gc=f_gc)
                 attach_binding_comparison(result, binding)
                 self.assertEqual(result["status"], "failed")
                 self.assertFalse(result["baselineEligible"])
@@ -432,14 +450,16 @@ class BindingComparisonTests(unittest.TestCase):
                 self.assertFalse(result["bindingComparison"]["gcComparison"]["matched"])
                 issue = next(item for item in result["reasons"] if item["code"] == code)
                 self.assertIn("binding.source=", issue["message"])
+                self.assertIn("binding.target=", issue["message"])
                 self.assertIn("framework.server-channel-0=", issue["message"])
 
         result, binding = self._comparison_inputs(
-            language="dotnet", binding_gc=server_gc, framework_gc=both_server)
+            language="dotnet", binding_gc=server_gc, target_gc=server_gc, framework_gc=both_server)
         attach_binding_comparison(result, binding)
         self.assertEqual(result["status"], "valid")
         self.assertTrue(result["bindingComparison"]["gcComparison"]["matched"])
-        self.assertEqual(result["bindingComparison"]["gcComparison"]["binding"]["source"], server_gc)
+        self.assertEqual(result["bindingComparison"]["gcComparison"]["binding"],
+                         {"source": server_gc, "target": server_gc})
         self.assertEqual(result["bindingComparison"]["gcComparison"]["frameworkRoles"]["server-channel-0"], server_gc)
         self.assertAlmostEqual(result["bindingComparison"]["ratio"], 0.96)
 
