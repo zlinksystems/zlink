@@ -1222,6 +1222,72 @@ public sealed class SingleDealerClientTests
         }
     }
 
+    [Fact]
+    public async Task ReceiveLoop_SurvivesStateChangedSubscriberException_AndObservesSubsequentTransitions()
+    {
+        var serverEndpoint = NextLoopbackEndpoint();
+        var serverServices = new ServiceCollection();
+        serverServices.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Server().Bind(serverEndpoint)
+        );
+        serverServices.AddSingleton<IZLinkRequestHandler<EchoReq, EchoRep>>(
+            new EchoHandler("srv")
+        );
+        await using var server = serverServices.BuildServiceProvider();
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+
+        var clientServices = new ServiceCollection();
+        clientServices.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Client().Connect(serverEndpoint)
+        );
+        await using var client = clientServices.BuildServiceProvider();
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+        var reportedErrors = new ConcurrentQueue<Exception>();
+        clientRuntime.ErrorSink.UnhandledCallbackException += ex => reportedErrors.Enqueue(ex);
+
+        await clientRuntime.StartAsync(CancellationToken.None);
+        try
+        {
+            var transport = clientRuntime.GetClientServerClientRuntime("work");
+            var notifications = 0;
+            var disconnectedObserved = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            transport.StateChanged += () =>
+            {
+                var count = Interlocked.Increment(ref notifications);
+                if (count == 1)
+                    throw new InvalidOperationException("subscriber-boom");
+                if (transport.ReadyCount == 0)
+                    disconnectedObserved.TrySetResult();
+            };
+
+            // Connect triggers the first StateChanged inside RunReceiveLoopAsync, which throws.
+            await serverRuntime.StartAsync(CancellationToken.None);
+            try
+            {
+                await WaitUntilAsync(
+                    () => Volatile.Read(ref notifications) >= 1 && transport.ReadyCount == 1,
+                    TimeSpan.FromSeconds(5)
+                );
+                Assert.Contains(reportedErrors, ex => ex.Message.Contains("subscriber-boom"));
+            }
+            finally
+            {
+                await serverRuntime.StopAsync(CancellationToken.None);
+            }
+
+            // Stopping the server must still be observed by the same receive loop.
+            await disconnectedObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, transport.ReadyCount);
+            Assert.True(Volatile.Read(ref notifications) >= 2);
+        }
+        finally
+        {
+            await clientRuntime.StopAsync(CancellationToken.None);
+        }
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
     {
         var deadline = Stopwatch.GetTimestamp();

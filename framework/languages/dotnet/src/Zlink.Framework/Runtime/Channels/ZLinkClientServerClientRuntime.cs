@@ -776,23 +776,16 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         var events = new ZLinkProcessExecutionPool.ReceiveEvent[2];
         var monitorBatch = new List<MonitorEvent>();
         using var unsolicitedStorage = Received.Create();
+        var consecutiveErrors = 0;
 
-        try
+        while (!cancellationToken.IsCancellationRequested)
         {
-            while (!cancellationToken.IsCancellationRequested)
+            try
             {
                 source.SetCancellationToken(cancellationToken);
-                int count;
-                try
-                {
-                    count = await source
-                        .WaitAsync(events, Timeout.InfiniteTimeSpan)
-                        .ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    break;
-                }
+                var count = await source
+                    .WaitAsync(events, Timeout.InfiniteTimeSpan)
+                    .ConfigureAwait(false);
 
                 var dealerReadable = false;
                 var connectChanged = false;
@@ -822,47 +815,64 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
                 IReadOnlyList<ConnectionAttempt>? attemptsSnapshot = null;
                 if (connectChanged || (monitorReadable && monitorBatch.Count > 0))
-                {
-                    try
-                    {
-                        attemptsSnapshot = _dealer.ConnectionAttemptsSnapshot();
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        break;
-                    }
-                }
+                    attemptsSnapshot = _dealer.ConnectionAttemptsSnapshot();
 
                 if (monitorBatch.Count > 0 || attemptsSnapshot is not null)
                 {
-                    var stateChanged = await _lane
-                        .RunAsync(() =>
-                        {
-                            var updated = false;
-                            if (monitorBatch.Count > 0)
-                                updated |= ApplyMonitorEventsOnLane(monitorBatch);
-                            if (attemptsSnapshot is not null)
-                                updated |= ApplyAttemptsSnapshotOnLane(attemptsSnapshot);
-                            return updated;
-                        })
-                        .ConfigureAwait(false);
-                    monitorBatch.Clear();
+                    bool stateChanged;
+                    try
+                    {
+                        stateChanged = await _lane
+                            .RunAsync(() =>
+                            {
+                                var updated = false;
+                                if (monitorBatch.Count > 0)
+                                    updated |= ApplyMonitorEventsOnLane(monitorBatch);
+                                if (attemptsSnapshot is not null)
+                                    updated |= ApplyAttemptsSnapshotOnLane(attemptsSnapshot);
+                                return updated;
+                            })
+                            .ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        monitorBatch.Clear();
+                        await source.ResumeAsync().ConfigureAwait(false);
+                    }
                     if (stateChanged)
                         NotifyStateChanged();
-                    await source.ResumeAsync().ConfigureAwait(false);
                 }
 
                 if (dealerReadable)
-                {
                     DrainUnsolicitedDealerData(unsolicitedStorage);
+
+                consecutiveErrors = 0;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+            catch (Exception exception)
+            {
+                _errorSink.ReportRuntimeTaskException(
+                    $"client-server-client:{_channelName}",
+                    exception
+                );
+                consecutiveErrors++;
+                var backoffMs = Math.Min(200, 10 << Math.Min(consecutiveErrors - 1, 4));
+                try
+                {
+                    await Task.Delay(backoffMs, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
                 }
             }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-        catch (ObjectDisposedException) { }
-        catch (Exception exception)
-        {
-            _errorSink.ReportRuntimeTaskException($"client-server-client:{_channelName}", exception);
         }
     }
 
@@ -1389,7 +1399,26 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
     }
 
-    private void NotifyStateChanged() => StateChanged?.Invoke();
+    private void NotifyStateChanged()
+    {
+        var handlers = StateChanged;
+        if (handlers is null)
+            return;
+        foreach (Action subscriber in handlers.GetInvocationList())
+        {
+            try
+            {
+                subscriber();
+            }
+            catch (Exception exception)
+            {
+                _errorSink.ReportRuntimeTaskException(
+                    $"client-server-client-state-changed:{_channelName}",
+                    exception
+                );
+            }
+        }
+    }
 
     private void RunState(Action action) => AwaitStateLane(_lane.RunAsync(action));
 
