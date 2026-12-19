@@ -234,6 +234,18 @@ final class ZLinkChannelSocketRegistry {
         }
     }
 
+    void setClientServerFenced(boolean fenced) {
+        for (ZLinkClientServerServerState serverState : List.copyOf(clientServerServers.values())) {
+            serverState.setFenced(fenced);
+        }
+    }
+
+    void setClientServerFencedSync(boolean fenced) {
+        for (ZLinkClientServerServerState serverState : List.copyOf(clientServerServers.values())) {
+            serverState.setFencedSync(fenced);
+        }
+    }
+
     void registerPublisher(
             String channelName, RoutingId routingId, ZLinkBackendPublisherSocket socket) {
         inTopologyTurn(

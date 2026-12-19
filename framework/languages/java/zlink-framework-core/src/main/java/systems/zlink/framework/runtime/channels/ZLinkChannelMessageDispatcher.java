@@ -22,6 +22,7 @@ import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 final class ZLinkChannelMessageDispatcher {
@@ -29,16 +30,27 @@ final class ZLinkChannelMessageDispatcher {
     private final ZLinkChannelHandlerInvoker invoker;
     private final ZLinkChannelDispatchReporter errors;
     private final ZLinkMessageFlowTracer flow;
+    private final Function<String, ZLinkClientServerServerState> serverStates;
 
     ZLinkChannelMessageDispatcher(
             ZLinkChannelDispatchRegistry registry,
             ZLinkChannelHandlerInvoker invoker,
             ZLinkChannelDispatchReporter errors,
             ZLinkMessageFlowTracer flow) {
+        this(registry, invoker, errors, flow, ignored -> null);
+    }
+
+    ZLinkChannelMessageDispatcher(
+            ZLinkChannelDispatchRegistry registry,
+            ZLinkChannelHandlerInvoker invoker,
+            ZLinkChannelDispatchReporter errors,
+            ZLinkMessageFlowTracer flow,
+            Function<String, ZLinkClientServerServerState> serverStates) {
         this.registry = registry;
         this.invoker = invoker;
         this.errors = errors;
         this.flow = flow;
+        this.serverStates = serverStates == null ? ignored -> null : serverStates;
     }
 
     private static final CompletableFuture<Void> COMPLETED = CompletableFuture.completedFuture(null);
@@ -90,19 +102,28 @@ final class ZLinkChannelMessageDispatcher {
             decodeFailure = failure;
             replyHeader = ZLinkChannelEnvelope.replyableHeader(failure);
         }
+        ZLinkClientServerServerState serverState = serverStates.apply(channelName);
+        boolean drainingReject =
+                !registry.isClosing() && serverState != null && !serverState.isAcceptingWork();
         if (isRequest && received.getRoutingId().isPresent() && replyHeader != null) {
             errors.replyError(
                     received,
                     ZLinkDispatchErrorSurface.CHANNEL,
                     ZLinkDispatchMessageKind.REQUEST,
-                    ZLinkDispatchErrorReason.SHUTDOWN,
+                    drainingReject
+                            ? ZLinkDispatchErrorReason.ACTIVATION_REJECTED
+                            : ZLinkDispatchErrorReason.SHUTDOWN,
                     packetName,
                     channelName,
                     received.getRoutingId().orElseThrow().toString(),
                     replyHeader,
                     new ZLinkFrameworkException(
-                            ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                            "channel runtime is closing",
+                            drainingReject
+                                    ? ZLinkFrameworkErrorKind.REJECTED
+                                    : ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                            drainingReject
+                                    ? "client/server host is draining"
+                                    : "channel runtime is closing",
                             decodeFailure));
         } else if (decodeFailure != null) {
             errors.report(
@@ -114,6 +135,17 @@ final class ZLinkChannelMessageDispatcher {
                     channelName,
                     null,
                     decodeFailure);
+        } else if (drainingReject) {
+            errors.report(
+                    ZLinkDispatchErrorSurface.CHANNEL,
+                    isRequest ? ZLinkDispatchMessageKind.REQUEST : ZLinkDispatchMessageKind.SEND,
+                    ZLinkDispatchErrorReason.ACTIVATION_REJECTED,
+                    ZLinkDispatchErrorAction.DROP,
+                    packetName,
+                    channelName,
+                    received.getRoutingId().map(RoutingId::toString).orElse(null),
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.REJECTED, "client/server host is draining"));
         }
     }
 
@@ -261,6 +293,44 @@ final class ZLinkChannelMessageDispatcher {
                         channelName,
                         null,
                         null);
+                return COMPLETED;
+            }
+            ZLinkClientServerServerState serverState = serverStates.apply(channelName);
+            if (serverState != null && !serverState.isAcceptingWork()) {
+                String sourceRid = received.getRoutingId().map(RoutingId::toString).orElse(null);
+                ZLinkFrameworkException rejected =
+                        new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.REJECTED,
+                                serverState.isFencedView()
+                                        ? "client/server host is fenced"
+                                        : "client/server host is draining");
+                if (isRequest
+                        && sourceRid != null
+                        && packet.header().canCorrelateReply()
+                        && record.tryBeginReply()) {
+                    errors.replyError(
+                            received,
+                            ZLinkDispatchErrorSurface.CHANNEL,
+                            ZLinkDispatchMessageKind.REQUEST,
+                            ZLinkDispatchErrorReason.ACTIVATION_REJECTED,
+                            packet.packetName(),
+                            channelName,
+                            sourceRid,
+                            packet.header(),
+                            rejected);
+                } else {
+                    errors.report(
+                            ZLinkDispatchErrorSurface.CHANNEL,
+                            isRequest
+                                    ? ZLinkDispatchMessageKind.REQUEST
+                                    : ZLinkDispatchMessageKind.SEND,
+                            ZLinkDispatchErrorReason.ACTIVATION_REJECTED,
+                            ZLinkDispatchErrorAction.DROP,
+                            packet.packetName(),
+                            channelName,
+                            sourceRid,
+                            rejected);
+                }
                 return COMPLETED;
             }
             String contentType = packet.header().contentType();

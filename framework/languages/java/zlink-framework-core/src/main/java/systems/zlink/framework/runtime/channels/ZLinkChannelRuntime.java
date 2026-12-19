@@ -123,7 +123,7 @@ public final class ZLinkChannelRuntime
     private final ZLinkMonitoringBackendAdapter fanoutMonitoringBackend;
     private final ZLinkDispatchErrorReporter dispatchErrors;
     private final ZLinkChannelDispatchReporter dispatchReporter;
-    private final ZLinkChannelMessageDispatcher messageDispatcher;
+    final ZLinkChannelMessageDispatcher messageDispatcher;
     private final ZLinkChannelRouteDispatcher routeDispatcher;
     private final Map<String, List<String>> fanoutApplicationTopics;
     private ZLinkFanoutLocationRuntime fanoutLocationRuntime;
@@ -139,6 +139,7 @@ public final class ZLinkChannelRuntime
     // virtual-thread lane receives at most one queued or running task from
     // that source regardless of timer frequency.
     final ExecutorService infrastructureExecutor;
+    private volatile AutoCloseable ownerAdmissionSubscription;
     private volatile boolean running = true;
 
     public record AutoConnectSurface(
@@ -678,7 +679,8 @@ public final class ZLinkChannelRuntime
                         dispatchRegistry,
                         channelHandlerInvoker,
                         dispatchReporter,
-                        dispatchErrors.flow());
+                        dispatchErrors.flow(),
+                        sockets::clientServerServerState);
         this.routeDispatcher =
                 new ZLinkChannelRouteDispatcher(
                         sockets,
@@ -1629,12 +1631,41 @@ public final class ZLinkChannelRuntime
         sockets.markClientServerDraining();
     }
 
+    public AutoCloseable bindOwnerAdmission(
+            systems.zlink.framework.runtime.locations.ZLinkLocationRuntime locationRuntime) {
+        Objects.requireNonNull(locationRuntime, "locationRuntime");
+        AutoCloseable subscription =
+                locationRuntime.addOwnerAdmissionListener(
+                        open -> sockets.setClientServerFenced(!open));
+        AutoCloseable previous = ownerAdmissionSubscription;
+        ownerAdmissionSubscription = subscription;
+        if (previous != null) {
+            try {
+                previous.close();
+            } catch (Exception ignored) {
+            }
+        }
+        return subscription;
+    }
+
+    long reportedDispatchErrorCount() {
+        return dispatchErrors.reportedCount();
+    }
+
     public CompletionStage<Void> awaitClientServerQuiescence() {
         return dispatchRegistry.awaitQuiescence();
     }
 
     private void closeCore(Long deadline)
             throws InterruptedException, TimeoutException, ExecutionException {
+        AutoCloseable subscription = ownerAdmissionSubscription;
+        ownerAdmissionSubscription = null;
+        if (subscription != null) {
+            try {
+                subscription.close();
+            } catch (Exception ignored) {
+            }
+        }
         markClientServerDraining();
         beginClose();
         // Location stop removes native connections, so settle their liveness callers first.

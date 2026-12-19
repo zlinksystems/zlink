@@ -41,6 +41,7 @@ final class ZLinkChannelDispatchRegistry {
             new HashMap<>();
 
     private final Map<String, ZLinkSerialExecutionQueue> internalQueues = new HashMap<>();
+    private volatile boolean closing;
 
     ZLinkChannelDispatchRegistry(Executor executor) {
         this(
@@ -212,7 +213,12 @@ final class ZLinkChannelDispatchRegistry {
                 .thenCompose(ignored -> handlerDrains.sealAndAwaitZero("channels"));
     }
 
+    boolean isClosing() {
+        return closing;
+    }
+
     void sealClosingAdmission() {
+        closing = true;
         queues().forEach(ZLinkSerialExecutionQueue::sealClosingAdmission);
         Stream.concat(clientServerQueues.values().stream(), routeQueues.values().stream())
                 .forEach(ZLinkApplicationExecutionScheduler.Owner::sealClosingAdmission);

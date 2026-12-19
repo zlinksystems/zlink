@@ -409,6 +409,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             channels.setCallFactories(channelCalls);
             topologyRuntime.attach(channels);
             channels.setHostStateSupplier(runtimeState::get);
+            if (this.locationRuntime != null) {
+                channels.bindOwnerAdmission(this.locationRuntime);
+            }
             if (!this.registration.meshNodes().isEmpty()) {
                 ZLinkMeshBackendAdapter meshAdapter =
                         backendFactory.createMeshAdapter(adapterOptions);
