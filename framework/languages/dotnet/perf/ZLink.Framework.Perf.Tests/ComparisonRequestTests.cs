@@ -67,6 +67,73 @@ public sealed class ComparisonRequestTests
         }
     }
 
+    [Fact]
+    public void FrameworkAndBindingOptionsProduceIdenticalBytesForSameObject()
+    {
+        var codec = Assembly
+            .Load("Zlink.Framework")
+            .GetType(
+                "Zlink.Framework.Runtime.Messaging.ZLinkFrameworkJsonPayloadCodec",
+                throwOnError: true
+            )!;
+        var serialize = codec.GetMethod(
+            "Serialize",
+            BindingFlags.Static | BindingFlags.NonPublic,
+            null,
+            [typeof(object), typeof(Type)],
+            null
+        )!;
+        var request = Fresh("warmup", "0", 7, 101, Comparison.Payload(1024));
+        var frameworkBytes = (byte[])serialize.Invoke(null, [request, typeof(PerfEchoRequest)])!;
+        var bindingBytes = Comparison.EncodeBytes(request);
+        Assert.Equal(frameworkBytes, bindingBytes);
+    }
+
+    [Fact]
+    public void FrameworkAndBindingRequestsMatchFieldsTypesValuesAndLength()
+    {
+        var codec = Assembly
+            .Load("Zlink.Framework")
+            .GetType(
+                "Zlink.Framework.Runtime.Messaging.ZLinkFrameworkJsonPayloadCodec",
+                throwOnError: true
+            )!;
+        var serialize = codec.GetMethod(
+            "Serialize",
+            BindingFlags.Static | BindingFlags.NonPublic,
+            null,
+            [typeof(object), typeof(Type)],
+            null
+        )!;
+        var payload = Comparison.Payload(1024);
+        var frameworkBytes = (byte[])
+            serialize.Invoke(null, [Fresh("warmup", "0", 7, 101, payload), typeof(PerfEchoRequest)])!;
+        var bindingBytes = Comparison.EncodeBytes(
+            new global::EchoRequest(
+                Comparison.Identity("run", "cell", "warmup", 3, 7),
+                "101",
+                "clock",
+                null,
+                null,
+                payload
+            )
+        );
+        Assert.Equal(frameworkBytes.Length, bindingBytes.Length);
+
+        using var frameworkDoc = System.Text.Json.JsonDocument.Parse(frameworkBytes);
+        using var bindingDoc = System.Text.Json.JsonDocument.Parse(bindingBytes);
+        var frameworkFields = frameworkDoc.RootElement.EnumerateObject()
+            .ToDictionary(p => p.Name, p => (p.Value.ValueKind, p.Value.GetRawText()));
+        var bindingFields = bindingDoc.RootElement.EnumerateObject()
+            .ToDictionary(p => p.Name, p => (p.Value.ValueKind, p.Value.GetRawText()));
+        Assert.Equal(frameworkFields.Count, bindingFields.Count);
+        foreach (var (name, expected) in frameworkFields)
+        {
+            Assert.True(bindingFields.TryGetValue(name, out var actual), name);
+            Assert.Equal(expected, actual);
+        }
+    }
+
     private static readonly (string Phase, string Reset, ulong Sequence, long Ticks)[] Cases =
     [
         ("warmup", "0", 7, 101),

@@ -2,8 +2,9 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
-    <!-- Match the Framework Channel role's Microsoft.NET.Sdk.Web default.
+    <!-- Match the Framework Channel role's Microsoft.NET.Sdk.Web default, which enables Server GC.
          Both net8.0 apps use the shared defaults for concurrent GC and tiered JIT/PGO. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
