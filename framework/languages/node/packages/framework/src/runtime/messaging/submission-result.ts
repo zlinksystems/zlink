@@ -5,18 +5,11 @@ import {
   requestResultToPublicErrorKind
 } from '../framework-errors-internal';
 import { ZLinkFrameworkException } from '../../contracts';
-import {
-  RequestResult,
-  SubmitResult,
-  isZLinkBackendResultError
-} from '../backend/runtime-values';
+import { RequestResult, SubmitResult, isZLinkBackendResultError } from '../backend/runtime-values';
 
 const EMSGSIZE_ERRNO = osConstants.errno.EMSGSIZE;
 
-export function isMessageSizeExceededSubmitFailure(
-  result: number,
-  nativeErrno?: number
-): boolean {
+export function isMessageSizeExceededSubmitFailure(result: number, nativeErrno?: number): boolean {
   return result === SubmitResult.InvalidArgument && nativeErrno === EMSGSIZE_ERRNO;
 }
 export enum ZLinkSubmitStatus {

@@ -315,8 +315,7 @@ function peerStatusForAvailability(
 ): ZLinkPeerStatus;
 function peerStatusForAvailability(
   descriptor:
-    | ClientServerTargetProjection
-    | Pick<FanoutPublisherDescriptor, 'publisherRoutingId' | 'state'>,
+    ClientServerTargetProjection | Pick<FanoutPublisherDescriptor, 'publisherRoutingId' | 'state'>,
   noReadyReason: ZLinkTopologyReason.NoReadyTarget | ZLinkTopologyReason.NoReadyPeer
 ): ZLinkClientServerTargetStatus | ZLinkPeerStatus {
   let state = ZLinkPeerState.NotConnected;

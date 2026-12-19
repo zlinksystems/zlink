@@ -8,11 +8,7 @@ import {
   requestResultToPublicErrorKind
 } from '../framework-errors-internal';
 import { remainingRequestTimeout } from '../messaging/request-deadline';
-import {
-  RequestResult,
-  SubmitResult,
-  isZLinkBackendResultError
-} from '../backend/runtime-values';
+import { RequestResult, SubmitResult, isZLinkBackendResultError } from '../backend/runtime-values';
 import type { Message } from '../../contracts/Common/Message';
 import {
   ZLinkSubmitStatus,

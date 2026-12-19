@@ -120,8 +120,13 @@ export function createZLinkRequest<TReply>(
       result.decode === identityRequestReply &&
       result.mapFailure === identityRequestReply
     ) {
-      const reply = deliverReply?.(result.pending as Promise<TReply>) ?? (result.pending as Promise<TReply>);
-      return Object.defineProperty(reply, 'admitted', COMPLETED_ADMISSION_PROPERTY) as ZLinkRequest<TReply>;
+      const reply =
+        deliverReply?.(result.pending as Promise<TReply>) ?? (result.pending as Promise<TReply>);
+      return Object.defineProperty(
+        reply,
+        'admitted',
+        COMPLETED_ADMISSION_PROPERTY
+      ) as ZLinkRequest<TReply>;
     }
     admission = new RequestAdmission();
     if (early.admitted) admission.confirm();

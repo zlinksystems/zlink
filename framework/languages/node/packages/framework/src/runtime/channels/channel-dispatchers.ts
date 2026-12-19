@@ -272,7 +272,13 @@ export class ZLinkChannelRequestDispatcher {
             'record'
           );
           try {
-            this.submitReplyParts(router, received.routingId, received.replyToken, errorParts, signal);
+            this.submitReplyParts(
+              router,
+              received.routingId,
+              received.replyToken,
+              errorParts,
+              signal
+            );
             this.options.dispatchErrors.report({
               surface: ZLinkDispatchErrorSurface.Channel,
               messageKind: ZLinkDispatchMessageKind.Request,

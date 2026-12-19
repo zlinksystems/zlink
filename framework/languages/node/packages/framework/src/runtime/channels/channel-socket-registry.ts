@@ -197,15 +197,17 @@ export class ZLinkChannelSocketRegistry {
     this.listenerRecords = listenerRecords ?? new ZLinkListenerRecords();
   }
 
-  dispose(
-    listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
-  ): Promise<void> {
+  dispose(listenerLingerDeadline?: {
+    readonly wallTime: Date;
+    readonly signal: AbortSignal;
+  }): Promise<void> {
     return this.disposal.run(() => this.disposeCore(listenerLingerDeadline));
   }
 
-  private async disposeCore(
-    listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
-  ): Promise<void> {
+  private async disposeCore(listenerLingerDeadline?: {
+    readonly wallTime: Date;
+    readonly signal: AbortSignal;
+  }): Promise<void> {
     for (const owner of this.manualClientServerOwners) {
       detachEndpointConnections(owner);
     }
@@ -605,7 +607,9 @@ export class ZLinkChannelSocketRegistry {
       const router = this.channelRouter(channelName);
       const identity = this.clientServerServerIdentity(channelName);
       const clientChannel = this.clientServerClientChannel(channelName);
-      const bindEndpoint = normalizeEndpoint(router.lastEndpoint ?? channel.server.bind ?? identity.endpoint);
+      const bindEndpoint = normalizeEndpoint(
+        router.lastEndpoint ?? channel.server.bind ?? identity.endpoint
+      );
       const parsedBind = parseTcpEndpoint(bindEndpoint);
       clientChannel.localServer = {
         endpoint: normalizeEndpoint(identity.endpoint),
@@ -834,10 +838,10 @@ export class ZLinkChannelSocketRegistry {
   }
 
   private drainUnexpectedClientDealerReceives(clientChannel: ClientServerClientChannel): void {
-    if (clientChannel.closing) return;
+    if (isClientChannelClosing(clientChannel)) return;
     let drained = 0;
     while (drained < CLIENT_DEALER_UNEXPECTED_RECV_BATCH_LIMIT) {
-      if (clientChannel.closing) return;
+      if (isClientChannelClosing(clientChannel)) return;
       let received: { close(): void } | undefined;
       try {
         received = clientChannel.dealer.recv(1);
@@ -859,7 +863,7 @@ export class ZLinkChannelSocketRegistry {
     }
     // Cap each drain turn so continuous unsolicited messages from one Server
     // never starve PollCompletion / request replies on the event loop.
-    if (!clientChannel.closing && !clientChannel.unexpectedDrainScheduled) {
+    if (!isClientChannelClosing(clientChannel) && !clientChannel.unexpectedDrainScheduled) {
       clientChannel.unexpectedDrainScheduled = true;
       setImmediate(() => {
         clientChannel.unexpectedDrainScheduled = false;
@@ -977,7 +981,10 @@ export class ZLinkChannelSocketRegistry {
           state
         };
         const existing = byRid.get(rid);
-        if (existing === undefined || (existing.state !== 'serving' && candidate.state === 'serving')) {
+        if (
+          existing === undefined ||
+          (existing.state !== 'serving' && candidate.state === 'serving')
+        ) {
           byRid.set(rid, candidate);
         }
       }
@@ -1350,8 +1357,9 @@ export class ZLinkChannelSocketRegistry {
 
   clientServerPeerAddress(channelName: string, routingId: unknown): string | undefined {
     if (routingId === undefined || routingId === null) return undefined;
-    const address = this.clientServerPeerAddresses.get(channelName)?.get(String(routingId))
-      ?.remoteAddr;
+    const address = this.clientServerPeerAddresses
+      .get(channelName)
+      ?.get(String(routingId))?.remoteAddr;
     return address !== undefined && address.length > 0 ? address : undefined;
   }
 
@@ -1665,12 +1673,17 @@ function requirePublicWeight(weight: number): void {
   }
 }
 
-function computeRemainingLingerMs(
-  deadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
-): number {
+function computeRemainingLingerMs(deadline?: {
+  readonly wallTime: Date;
+  readonly signal: AbortSignal;
+}): number {
   if (deadline === undefined || deadline.signal.aborted) return 0;
   const remaining = Math.ceil(deadline.wallTime.getTime() - Date.now());
   return remaining > 0 ? Math.min(remaining, 2_147_483_647) : 0;
+}
+
+function isClientChannelClosing(clientChannel: ClientServerClientChannel): boolean {
+  return clientChannel.closing;
 }
 
 function drainMonitor(monitor: ZLinkBackendSocketMonitor | undefined): void {

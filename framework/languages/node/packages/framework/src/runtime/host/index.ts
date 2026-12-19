@@ -1919,7 +1919,9 @@ export class ZLinkFrameworkRuntimeHost
           : {
               wallTime:
                 this.runtimeDeadline ??
-                new Date(Date.now() + Math.max(0, Math.ceil(this.shutdownDeadline!.at - performance.now()))),
+                new Date(
+                  Date.now() + Math.max(0, Math.ceil(this.shutdownDeadline!.at - performance.now()))
+                ),
               signal: this.shutdownDeadline!.controller.signal
             },
       shutdownSignal: this.shutdownDeadline!.controller.signal,
