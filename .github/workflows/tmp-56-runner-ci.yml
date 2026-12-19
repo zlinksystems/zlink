@@ -165,11 +165,6 @@ jobs:
             -DWITH_DOCS=OFF
           cmake --build "${RUNNER_TEMP}/framework-cpp-core-build" \
             --parallel "${BUILD_PARALLEL}" --target install
-          cmake -S core/udp -B "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl \
-            -DCMAKE_INSTALL_PREFIX="${ZLINK_LOCAL_PACKAGE_ROOT}/install/zlink-udp-issuer"
-          cmake --build "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" \
-            --parallel "${BUILD_PARALLEL}" --target install
 
       - name: Build the checkout C++ binding package
         env:
