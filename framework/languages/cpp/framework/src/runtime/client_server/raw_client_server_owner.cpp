@@ -1131,7 +1131,6 @@ std::size_t raw_client_server_client_t::drain_monitor_events_owned ()
             }
             if (event->connection_id != 0)
                 obs.connection_id = event->connection_id;
-            obs.ready = true;
             if (event->routing_id)
                 obs.server_rid = *event->routing_id;
         } else if (event->event == zlink::monitor_event::disconnected) {
@@ -1140,10 +1139,8 @@ std::size_t raw_client_server_client_t::drain_monitor_events_owned ()
                 auto &obs = found->second;
                 if (obs.connection_id == 0 || event->connection_id == 0
                     || obs.connection_id == event->connection_id) {
-                    obs.ready = false;
                     obs.connection_id = 0;
                     obs.weight.reset ();
-                    obs.server_rid.reset ();
                 }
             }
         } else if (event->event == zlink::monitor_event::peer_weight_changed) {
@@ -1161,6 +1158,20 @@ task_t<std::size_t> raw_client_server_client_t::drain_monitor_events ()
 {
     return _lane.run_task ([this] { return drain_monitor_events_owned (); });
 }
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+void raw_client_server_client_t::drop_monitor_events_for_tests ()
+{
+    _lane
+      .run_checked ([this] {
+          if (!_monitor || !_monitor->valid ())
+              return;
+          while (_monitor->recv (zlink::recv_flags_t::dontwait).has_value ()) {
+          }
+      })
+      .get ();
+}
+#endif
 
 task_t<std::vector<raw_client_server_client_t::target_observation_t>>
 raw_client_server_client_t::snapshot_targets_task ()
@@ -1184,17 +1195,21 @@ raw_client_server_client_t::snapshot_targets_task ()
         }
         std::vector<target_observation_t> result;
         result.reserve (_connected_endpoints.size ());
+        const bool active_socket = !_closed && _dealer && _dealer->valid ();
         for (const auto &ep : _connected_endpoints) {
             target_observation_t item;
             item.endpoint = ep;
             if (const auto found = _peer_observations.find (ep); found != _peer_observations.end ()) {
-                item.ready = found->second.ready;
                 item.server_rid = found->second.server_rid;
                 item.weight = found->second.weight;
             }
-            const bool active_socket = !_closed && _dealer && _dealer->valid ();
+            // Spec 05-transport-liveness.ko.md:277, 01-runtime-monitoring.ko.md:254-255:
+            // Derive ready from Core's connection_attempts_snapshot() (CONNECTED) rather than
+            // monitor events, which can be dropped under queue overflow.
+            const auto attempt = attempts.find (ep);
+            item.ready = active_socket && attempt != attempts.end ()
+                         && attempt->second == zlink::connection_attempt_state_t::connected;
             if (!item.ready) {
-                const auto attempt = attempts.find (ep);
                 item.connecting =
                   active_socket
                   && (attempt == attempts.end ()

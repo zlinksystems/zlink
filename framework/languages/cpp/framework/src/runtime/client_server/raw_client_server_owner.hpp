@@ -247,6 +247,9 @@ class raw_client_server_client_t
     // Never used for send/request routing or submission decisions.
     task_t<std::vector<target_observation_t>> snapshot_targets_task ();
     task_t<std::size_t> drain_monitor_events ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    void drop_monitor_events_for_tests ();
+#endif
     task_t<client_server_pump_result_t> pump_one ();
     task_t<std::size_t> last_pump_bytes_task () const;
 
@@ -270,7 +273,6 @@ class raw_client_server_client_t
   private:
     struct peer_observation_t
     {
-        bool ready = false;
         std::uint64_t connection_id = 0;
         std::optional<zlink::routing_id_t> server_rid;
         std::optional<int> weight;
