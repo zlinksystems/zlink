@@ -189,7 +189,25 @@ final class ZLinkTopologyRuntimeViewsTest {
                                 (proxy, method, arguments) -> {
                                     return switch (method.getName()) {
                                         case "supportsClientServerPoller" -> false;
-                                        case "connectionAttemptsSnapshot" -> java.util.List.of();
+                                        case "connectionAttemptsSnapshot" -> java.util.List.of(
+                                                new systems.zlink.contracts.sockets
+                                                        .ConnectionAttempt(
+                                                        "tcp://127.0.0.1:7001",
+                                                        1L,
+                                                        0L,
+                                                        0L,
+                                                        systems.zlink.contracts.sockets
+                                                                .ConnectionAttemptState
+                                                                .CONNECTING,
+                                                        new systems.zlink.contracts.sockets
+                                                                .ConnectionFailure(
+                                                                systems.zlink.contracts.sockets
+                                                                        .ConnectionFailureKind.NONE,
+                                                                systems.zlink.contracts.sockets
+                                                                        .ConnectionFailureStage
+                                                                        .NONE,
+                                                                0,
+                                                                0L)));
                                         case "setChannelName",
                                                 "configureClientServerOptions",
                                                 "connect",

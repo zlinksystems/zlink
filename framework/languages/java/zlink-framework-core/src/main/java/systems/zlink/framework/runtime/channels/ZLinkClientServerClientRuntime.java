@@ -235,8 +235,15 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                             if (closing) {
                                 return false;
                             }
-                            manualEndpoints.add(normalized);
-                            return reconcileEndpointsCore();
+                            boolean added = manualEndpoints.add(normalized);
+                            try {
+                                return reconcileEndpointsCore();
+                            } catch (RuntimeException | Error failure) {
+                                if (added) {
+                                    manualEndpoints.remove(normalized);
+                                }
+                                throw failure;
+                            }
                         });
         if (changed) {
             onTopologyChanged.run();
@@ -730,17 +737,25 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             ConnectionAttemptState attempt = attemptStates.get(endpoint);
             PeerMonitorState mon = monitorByEndpoint.get(endpoint);
             ZLinkClientServerServerDescriptor autoDesc = automaticByEndpoint.get(endpoint);
+            boolean ready = attempt == ConnectionAttemptState.CONNECTED;
+            // Spec 01-runtime-monitoring §5: when ready, prefer live monitor RID; when disconnected
+            // automatic target, prefer descriptor RID over stale monitor RID; disconnected manual
+            // target retains its last known RID while remaining in the connection set.
             RoutingId nodeRid =
-                    mon != null && mon.nodeRid != null
-                            ? mon.nodeRid
-                            : autoDesc != null ? autoDesc.serverRid() : null;
+                    ready
+                            ? (mon != null && mon.nodeRid != null
+                                    ? mon.nodeRid
+                                    : autoDesc != null ? autoDesc.serverRid() : null)
+                            : (autoDesc != null
+                                    ? autoDesc.serverRid()
+                                    : mon != null ? mon.nodeRid : null);
             if (nodeRid == null) {
-                // Spec 01-runtime-monitoring §5: manual target whose RID is not yet known is
-                // omitted from the target list. Never put the endpoint in the RID slot.
+                // Spec 01-runtime-monitoring §5: manual target that has never connected (RID not
+                // yet known) is omitted from the target list. Never put the endpoint in the RID
+                // slot.
                 continue;
             }
-            boolean ready = attempt == ConnectionAttemptState.CONNECTED;
-            boolean connecting = !ready;
+            boolean connecting = attempt == ConnectionAttemptState.CONNECTING;
             int weight = mon != null && mon.hasWeight ? mon.weight : DEFAULT_CORE_WEIGHT;
             ZLinkFrameworkRuntimeState hostState =
                     autoDesc != null ? autoDesc.state() : ZLinkFrameworkRuntimeState.SERVING;
@@ -753,11 +768,28 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
 
     private boolean reconcileEndpointsCore() {
         Set<String> desired = new LinkedHashSet<>();
-        desired.addAll(manualEndpoints);
-        if (localServer != null && !isLocalServerMergedIntoManualCore(localServer)) {
+        boolean localCoveredByManual = false;
+        for (String manual : manualEndpoints) {
+            if (localServer != null && matchesLocalServerCore(localServer, manual)) {
+                if (!localCoveredByManual) {
+                    desired.add(manual);
+                    localCoveredByManual = true;
+                }
+            } else {
+                desired.add(manual);
+            }
+        }
+        if (localServer != null && !localCoveredByManual) {
             desired.add(localServer.connectEndpoint());
         }
-        desired.addAll(automaticByEndpoint.keySet());
+        for (String autoEp : automaticByEndpoint.keySet()) {
+            if (localServer != null
+                    && localCoveredByManual
+                    && matchesLocalServerCore(localServer, autoEp)) {
+                continue;
+            }
+            desired.add(autoEp);
+        }
 
         boolean changed = false;
         List<String> toDisconnect = new ArrayList<>();
@@ -817,16 +849,9 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         return changed;
     }
 
-    private boolean isLocalServerMergedIntoManualCore(LocalServerEndpoint local) {
-        if (manualEndpoints.contains(local.connectEndpoint())) {
-            return true;
-        }
-        for (String manual : manualEndpoints) {
-            if (mergesSameProcessLoopback(local.boundEndpoint(), manual)) {
-                return true;
-            }
-        }
-        return false;
+    private boolean matchesLocalServerCore(LocalServerEndpoint local, String endpoint) {
+        return endpoint.equals(local.connectEndpoint())
+                || mergesSameProcessLoopback(local.boundEndpoint(), endpoint);
     }
 
     /**
@@ -1133,7 +1158,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
 
     private boolean applyMonitorEventCore(ZLinkBackendSocketMonitorEvent event) {
         String endpoint = ZLinkEndpointNotation.normalize(event.remoteAddress());
-        if (endpoint == null || endpoint.isBlank()) {
+        if (endpoint == null || endpoint.isBlank() || !connectedEndpoints.contains(endpoint)) {
             return false;
         }
         String name = event.event();
@@ -1187,7 +1212,11 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 // S3: stale disconnect for an earlier connectionId must not erase newer state.
                 return false;
             }
-            monitorByEndpoint.remove(endpoint);
+            // Spec 01-runtime-monitoring §5: keep last known RID while endpoint remains in the
+            // connection set; reset only connectionId and weight to initial values.
+            existing.connectionId = 0L;
+            existing.weight = DEFAULT_CORE_WEIGHT;
+            existing.hasWeight = false;
             return true;
         }
         return false;

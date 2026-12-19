@@ -5,21 +5,31 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.RequestSubmission;
+import systems.zlink.contracts.sockets.ConnectionAttempt;
+import systems.zlink.contracts.sockets.ConnectionAttemptState;
+import systems.zlink.contracts.sockets.ConnectionFailure;
+import systems.zlink.contracts.sockets.ConnectionFailureKind;
+import systems.zlink.contracts.sockets.ConnectionFailureStage;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.channels.ZLinkRequestStage;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.monitoring.ZLinkPeerState;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendPublisherSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRecvMode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscriberSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapter;
+import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetricProbe;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
@@ -28,12 +38,18 @@ import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -362,6 +378,372 @@ final class ZLinkClientServerReviewFixesTest {
             assertEquals(0, req.refCount(), "record must close on shutdown");
             assertTrue(admitted.isCancelled());
             assertTrue(reply.isCancelled());
+        }
+    }
+
+    @Test
+    void twoManualLoopbackAddressesToSameProcessServerOpenOneConnectionUsingFirst() {
+        List<String> connects = Collections.synchronizedList(new ArrayList<>());
+        List<String> disconnects = Collections.synchronizedList(new ArrayList<>());
+        StubDealerSocket dealer =
+                new StubDealerSocket() {
+                    @Override
+                    public void connect(String endpoint) {
+                        connects.add(endpoint);
+                    }
+
+                    @Override
+                    public void disconnect(String endpoint) {
+                        disconnects.add(endpoint);
+                    }
+                };
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "dup-manual", dealer, null, null, System::nanoTime)) {
+            client.setLocalServer("tcp://0.0.0.0:45123", "tcp://127.0.0.1:45123");
+            connects.clear();
+            disconnects.clear();
+
+            // Register localhost first, then 127.0.0.1 -> only localhost (first) must stay connected.
+            client.addManualEndpoint("tcp://localhost:45123");
+            client.addManualEndpoint("tcp://127.0.0.1:45123");
+
+            assertEquals(
+                    Set.of("tcp://localhost:45123"),
+                    client.connectedEndpointsSnapshot(),
+                    "same-process manual aliases must merge to 1 connection using the first address");
+            assertEquals(1, client.connectedEndpointCount());
+            assertEquals(List.of("tcp://localhost:45123"), connects);
+        }
+    }
+
+    @Test
+    void failedRuntimeManualConnectRollsBackManualEndpoints() {
+        AtomicInteger attempts = new AtomicInteger();
+        StubDealerSocket dealer =
+                new StubDealerSocket() {
+                    @Override
+                    public void connect(String endpoint) {
+                        attempts.incrementAndGet();
+                        if (endpoint.contains("bad-host")) {
+                            throw new IllegalArgumentException("invalid endpoint: " + endpoint);
+                        }
+                    }
+                };
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "rollback-manual", dealer, null, null, System::nanoTime)) {
+            client.addManualEndpoint("tcp://127.0.0.1:45200");
+            assertEquals(Set.of("tcp://127.0.0.1:45200"), client.connectedEndpointsSnapshot());
+
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> client.addManualEndpoint("tcp://bad-host:45201"));
+
+            // Subsequent unrelated reconcile must NOT re-attempt the failed manual endpoint.
+            int attemptsBefore = attempts.get();
+            client.addManualEndpoint("tcp://127.0.0.1:45202");
+            assertEquals(
+                    Set.of("tcp://127.0.0.1:45200", "tcp://127.0.0.1:45202"),
+                    client.connectedEndpointsSnapshot());
+            assertEquals(attemptsBefore + 1, attempts.get());
+        }
+    }
+
+    @Test
+    void lateMonitorEventsForRemovedEndpointAreIgnored() throws Exception {
+        AtomicInteger topologySignals = new AtomicInteger();
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events = new ConcurrentLinkedQueue<>();
+        AtomicReference<List<ConnectionAttempt>> attemptsRef = new AtomicReference<>(List.of());
+        PollerControlledDealer dealer = new PollerControlledDealer(events, attemptsRef);
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "late-mon", dealer, topologySignals::incrementAndGet, null, System::nanoTime)) {
+            client.addManualEndpoint("tcp://127.0.0.1:45300");
+            client.removeManualEndpoint("tcp://127.0.0.1:45300");
+            assertEquals(0, client.connectedEndpointCount());
+            int signalsBefore = topologySignals.get();
+
+            // Late CONNECTION_READY for already-removed endpoint must be ignored.
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            "CONNECTION_READY",
+                            Optional.of(RoutingId.from("ghost-srv")),
+                            "",
+                            "tcp://127.0.0.1:45300",
+                            0,
+                            0L,
+                            7L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitProcessedTurns(1);
+
+            assertEquals(signalsBefore, topologySignals.get(), "late monitor event must not signal topology");
+            assertTrue(client.targetSnapshots().isEmpty(), "removed endpoint must not appear in targets");
+        }
+    }
+
+    @Test
+    void disconnectedManualTargetRetainsLastRidAndResetWeightWhileAutoPrefersDescriptorRid()
+            throws Exception {
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events = new ConcurrentLinkedQueue<>();
+        ConnectionFailure noFailure =
+                new ConnectionFailure(
+                        ConnectionFailureKind.NONE, ConnectionFailureStage.NONE, 0, 0L);
+        AtomicReference<List<ConnectionAttempt>> attemptsRef =
+                new AtomicReference<>(
+                        List.of(
+                                new ConnectionAttempt(
+                                        "tcp://127.0.0.1:45400",
+                                        1L,
+                                        0L,
+                                        0L,
+                                        ConnectionAttemptState.CONNECTED,
+                                        noFailure),
+                                new ConnectionAttempt(
+                                        "tcp://127.0.0.1:45401",
+                                        1L,
+                                        0L,
+                                        0L,
+                                        ConnectionAttemptState.CONNECTED,
+                                        noFailure)));
+        PollerControlledDealer dealer = new PollerControlledDealer(events, attemptsRef);
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "disc-rid", dealer, null, null, System::nanoTime)) {
+            client.addManualEndpoint("tcp://127.0.0.1:45400");
+            client.replaceAutomaticDescriptors(
+                    List.of(
+                            new ZLinkClientServerServerDescriptor(
+                                    "disc-rid",
+                                    RoutingId.from("auto-desc-rid"),
+                                    1,
+                                    1,
+                                    "tcp://127.0.0.1:45401",
+                                    100,
+                                    ZLinkFrameworkRuntimeState.SERVING,
+                                    "default",
+                                    "owner",
+                                    1,
+                                    Instant.EPOCH)));
+
+            // Both connect with custom weights and known RIDs.
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            "CONNECTION_READY",
+                            Optional.of(RoutingId.from("manual-rid")),
+                            "",
+                            "tcp://127.0.0.1:45400",
+                            0,
+                            0L,
+                            10L));
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            "PEER_WEIGHT_CHANGED",
+                            Optional.of(RoutingId.from("manual-rid")),
+                            "",
+                            "tcp://127.0.0.1:45400",
+                            0,
+                            350L,
+                            10L));
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            "CONNECTION_READY",
+                            Optional.of(RoutingId.from("old-monitor-auto-rid")),
+                            "",
+                            "tcp://127.0.0.1:45401",
+                            0,
+                            0L,
+                            20L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitProcessedTurns(1);
+
+            // Now both disconnect and enter CONNECTING (reconnecting).
+            attemptsRef.set(
+                    List.of(
+                            new ConnectionAttempt(
+                                    "tcp://127.0.0.1:45400",
+                                    2L,
+                                    0L,
+                                    0L,
+                                    ConnectionAttemptState.CONNECTING,
+                                    noFailure),
+                            new ConnectionAttempt(
+                                    "tcp://127.0.0.1:45401",
+                                    2L,
+                                    0L,
+                                    0L,
+                                    ConnectionAttemptState.CONNECTING,
+                                    noFailure)));
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            "DISCONNECTED",
+                            Optional.of(RoutingId.from("manual-rid")),
+                            "",
+                            "tcp://127.0.0.1:45400",
+                            0,
+                            0L,
+                            10L));
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            "DISCONNECTED",
+                            Optional.of(RoutingId.from("old-monitor-auto-rid")),
+                            "",
+                            "tcp://127.0.0.1:45401",
+                            0,
+                            0L,
+                            20L));
+            dealer.triggerTurn(
+                    ZLinkBackendDealerSocket.EVENT_MONITOR_READY
+                            | ZLinkBackendDealerSocket.EVENT_CONNECTION_CHANGED);
+            dealer.awaitProcessedTurns(2);
+
+            List<ZLinkChannelSocketRegistry.ClientServerTargetSnapshot> snapshots =
+                    client.targetSnapshots();
+            assertEquals(
+                    2,
+                    snapshots.size(),
+                    "disconnected manual target must remain in target list with last RID");
+            var manualSnap = snapshots.get(0);
+            assertEquals(RoutingId.from("manual-rid"), manualSnap.nodeRid());
+            assertEquals(100, manualSnap.weight(), "disconnected manual weight must reset to 100");
+            assertTrue(manualSnap.connecting());
+            assertTrue(!manualSnap.ready());
+
+            var autoSnap = snapshots.get(1);
+            assertEquals(
+                    RoutingId.from("auto-desc-rid"),
+                    autoSnap.nodeRid(),
+                    "disconnected automatic target must prefer descriptor RID over stale monitor RID");
+        }
+    }
+
+    @Test
+    void nonConnectingTargetStateMapsToNotConnectedInsteadOfConnecting() throws Exception {
+        ZLinkChannelSocketRegistry sockets = new ZLinkChannelSocketRegistry();
+        ChannelRegistration channel = new ChannelRegistration("nc-chan", ChannelKind.CLIENT_SERVER);
+        channel.enableClient();
+        sockets.registerChannel(channel);
+
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events = new ConcurrentLinkedQueue<>();
+        AtomicReference<List<ConnectionAttempt>> attemptsRef =
+                new AtomicReference<>(
+                        List.of(
+                                new ConnectionAttempt(
+                                        "tcp://127.0.0.1:45500",
+                                        1L,
+                                        0L,
+                                        0L,
+                                        ConnectionAttemptState.ATTEMPT_FAILED,
+                                        new ConnectionFailure(
+                                                ConnectionFailureKind.REFUSED,
+                                                ConnectionFailureStage.TRANSPORT,
+                                                111,
+                                                0L))));
+        PollerControlledDealer dealer = new PollerControlledDealer(events, attemptsRef);
+        ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "nc-chan", dealer, sockets::signalTopologyChanged, null, System::nanoTime);
+        sockets.registerClientServerClient("nc-chan", client);
+        try {
+            sockets.replaceClientServerAutomaticDescriptors(
+                    "nc-chan",
+                    List.of(
+                            new ZLinkClientServerServerDescriptor(
+                                    "nc-chan",
+                                    RoutingId.from("nc-target"),
+                                    1,
+                                    1,
+                                    "tcp://127.0.0.1:45500",
+                                    100,
+                                    ZLinkFrameworkRuntimeState.SERVING,
+                                    "default",
+                                    "owner",
+                                    1,
+                                    Instant.EPOCH)));
+            ZLinkClientServerRuntimeView view =
+                    new ZLinkClientServerRuntimeView(
+                            sockets, () -> ZLinkFrameworkRuntimeState.SERVING);
+            var target = view.snapshot("nc-chan").targets().getFirst();
+            assertEquals(
+                    ZLinkPeerState.NOT_CONNECTED,
+                    target.state(),
+                    "ATTEMPT_FAILED target must project as NOT_CONNECTED, not CONNECTING");
+        } finally {
+            sockets.closeAll();
+        }
+    }
+
+    private static final class PollerControlledDealer extends StubDealerSocket {
+        private final ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events;
+        private final AtomicReference<List<ConnectionAttempt>> attempts;
+        private final ConcurrentLinkedQueue<Integer> wakeMasks = new ConcurrentLinkedQueue<>();
+        private final java.util.concurrent.Semaphore wakeSem = new java.util.concurrent.Semaphore(0);
+        private final AtomicInteger processedTurns = new AtomicInteger();
+        private volatile boolean closed;
+
+        PollerControlledDealer(
+                ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events,
+                AtomicReference<List<ConnectionAttempt>> attempts) {
+            this.events = events;
+            this.attempts = attempts;
+        }
+
+        void triggerTurn(int mask) {
+            wakeMasks.add(mask);
+            wakeSem.release();
+        }
+
+        void awaitProcessedTurns(int count) throws InterruptedException {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (processedTurns.get() < count && System.nanoTime() < deadline) {
+                Thread.sleep(5);
+            }
+            assertTrue(processedTurns.get() >= count, "poller turn did not complete");
+        }
+
+        @Override
+        public boolean supportsClientServerPoller() {
+            return true;
+        }
+
+        @Override
+        public int waitForClientServerEvents(Duration timeout) {
+            try {
+                if (!wakeSem.tryAcquire(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+                    return 0;
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return 0;
+            }
+            if (closed) {
+                return EVENT_OWNER_WAKE;
+            }
+            Integer mask = wakeMasks.poll();
+            if (mask != null) {
+                return mask;
+            }
+            return 0;
+        }
+
+        @Override
+        public void signalClientServerPoller() {
+            closed = true;
+            wakeSem.release();
+        }
+
+        @Override
+        public List<ConnectionAttempt> connectionAttemptsSnapshot() {
+            return attempts.get();
+        }
+
+        @Override
+        public ZLinkBackendSocketMonitorEvent recvMonitorDontWait() {
+            ZLinkBackendSocketMonitorEvent ev = events.poll();
+            if (ev == null) {
+                processedTurns.incrementAndGet();
+            }
+            return ev;
         }
     }
 
