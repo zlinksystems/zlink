@@ -283,10 +283,9 @@ This section applies to the candidate list and selection order of a RouteMesh pa
     candidate list and the selection order are prepared together ahead of time,
     and a call only reads them.
 
-### Framework Picks the Target and Core Manages the Connection
+### One Side Picks the Target on Each Path
 
-**The framework doesn't rebuild what Core already does.** So each path has exactly one side that
-picks the target.
+**The framework doesn't rebuild what Core already does.** On both paths Core manages the connections.
 
 | Path | Who picks the target | Why |
 |---|---|---|
@@ -297,8 +296,8 @@ On a path that uses a `DEALER`, no message is addressed to a particular Server, 
 business message or a check message.
 
 - **The framework doesn't manage the connection set belonging to one socket in
-  Core's place.** If the framework only passes the candidate endpoints and each
-  candidate's weight to Core, Core decides when to connect to each endpoint, when
+  Core's place.** If the Client's framework tells Core the candidate endpoints and each
+  Server sets its own weight in Core, Core decides when to connect to each endpoint, when
   to reconnect after a connection drops, and which of the currently-existing
   connections to send a message over. If the framework crosses this boundary and
   tries to also pick the target, it takes on connection lifetime, reconnect
@@ -664,7 +663,7 @@ the envelope header [parses as a `ChannelHeader`](03-client-server-channel.en.md
 If another header field is invalid in that case, the request completes with an error reply. If this condition
 is not met, no reply is built and the failure is recorded once in runtime observability information.
 
-For a ChannelName call, the framework selects one Server member. A member in a
+For a ChannelName call, the framework selects one Server on RouteMesh and Core selects it on ClientServer. A member in a
 draining state — finishing existing work while stopping new-work acceptance — is
 excluded from this selection candidate set, so it doesn't receive a new ChannelName
 message.

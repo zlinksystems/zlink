@@ -753,7 +753,7 @@ ClientServer에서는 request와 reply를 잇는 일을 Core가 하므로 이 �
 아니다. `flow_id`는 여러 message가 이어진 업무 흐름을 관측하는 별도 값이며
 request와 reply를 연결하는 기준으로 사용하지 않는다.
 
-Client는 reply가 도착하면 `correlation_id`를 현재 대기 중인 request의 값과
+RouteMesh와 STREAM에서 request를 보낸 쪽은 reply가 도착하면 `correlation_id`를 현재 대기 중인 request의 값과
 비교한다. 값이 일치할 때만 해당 request의 결과로 처리하며, 일치하는 request가
 없으면 늦게 도착한 reply로 판단하여 폐기한다.
 
@@ -1877,21 +1877,23 @@ generation을 확인해야 ready target으로 사용한다.
 <a id="manual-discovery"></a>
 ### Manual endpoint
 
-Application 설정으로 remote endpoint를 직접 등록하는 방식이다. Endpoint만으로
-신뢰하지 않고 실제 연결의 identity와 설정 조건을 다시 확인한다.
+Application 설정으로 remote endpoint를 직접 등록하는 방식이다. RouteMesh는 endpoint만으로
+신뢰하지 않고 실제 연결의 identity와 설정 조건을 다시 확인한다. ClientServer는 등록한 endpoint에 연결하며, 다른
+ChannelName의 message는 받은 Server가 거른다.
 
 | 항목 | 내용 |
 |---|---|
 | 형태 | Application-provided endpoint configuration |
 | .NET 표기 | Topology별 builder의 `Listen(string)`·manual peer·subscriber endpoint method에서 `string`으로 지정한다. |
 | 공개 구성 | Remote endpoint와 topology가 요구하는 expected identity 조건으로 구성된다. 양쪽 모두 Object Client이고 RouteMesh Channel Server membership도 없는 pair는 handshake admission에서 ready 전에 제외한다. |
-| 수명 | Host startup configuration 동안 고정한다. 연결이 필요한 pair의 reconnect는 transport admission을 다시 수행한다. 같은 endpoint와 configuration generation에서 제외한 pair는 설정이 바뀔 때까지 다시 연결하지 않는다. |
+| 수명 | Host startup configuration 동안 고정한다. RouteMesh에서 연결이 필요한 pair의 reconnect는 transport admission을 다시 수행한다. 같은 endpoint와 configuration generation에서 제외한 pair는 설정이 바뀔 때까지 다시 연결하지 않는다. |
 
 <a id="ready-target"></a>
 ### Ready target
 
 새로운 message를 받을 수 있는 target이다. RouteMesh에서는 listener와 transport 연결, identity 검사 및
-필요한 handler 등록이 끝난 node이고, ClientServer에서는 Core가 연결을 마쳤고 weight가 0보다 큰 Server다.
+필요한 handler 등록이 끝난 node이고, ClientServer에서는 Core가 연결을 마친 Server다. Weight가 `0`이면 ready여도
+새 호출의 후보가 아니다.
 
 | 항목 | 내용 |
 |---|---|
@@ -1958,7 +1960,7 @@ message를 제출한다. RouteMesh에서는 Framework가, ClientServer에서는 
 |---|---|
 | 형태 | Atomic target selection and submit operation |
 | .NET 표기 | Channel send/request call builder 내부 동작이며 선택된 Server identity를 중간 결과로 반환하지 않는다. |
-| 공개 구성 | Process-local ChannelName route, eligible ready target snapshot, weight와 drain filter로 구성된다. |
+| 공개 구성 | Process-local ChannelName route로 시작한다. RouteMesh는 eligible ready target snapshot과 weight·drain filter를 쓰고, ClientServer는 채널 `DEALER`에서 Core의 선택을 쓴다. |
 | 수명 | 한 submit operation 안에서 target 하나를 선택하고 message를 제출할 때 끝난다. |
 
 <a id="handler-namespace"></a>
@@ -2037,7 +2039,7 @@ Client가 send와 request를 시작하고 Server가 handler 실행과 reply를 �
 |---|---|
 | 형태 | Client-initiated service topology |
 | .NET 표기 | `IZLinkClientServerChannelRoleBuilder`, `IZLinkClientServerRuntime`, `ZLinkClientServerChannelSnapshot` |
-| 공개 구성 | ChannelName, Client·Server registration, Server descriptor·connection set, handler namespace와 select-one state로 구성된다. |
+| 공개 구성 | ChannelName, Client·Server registration, Server descriptor·connection set과 handler namespace로 구성된다. |
 | 수명 | Host registration lifecycle 동안 유지되며 Client와 Server 역할은 각각 최대 한 번 등록한다. |
 
 <a id="server-identity"></a>

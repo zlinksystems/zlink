@@ -802,8 +802,8 @@ observation ([ClientServer §5](../02-channel-transport/03-client-server-channel
 `correlation_id`. `flow_id` is a separate value for observing a business flow that
 chains several messages, and isn't used as the basis for linking a request and reply.
 
-When a reply arrives, the client compares `correlation_id` against the value of the
-currently pending request. It's only treated as that request's result if the values
+On RouteMesh and STREAM, when a reply arrives, the side that sent the request compares
+`correlation_id` against the value of the currently pending request. It's only treated as that request's result if the values
 match; if no pending request matches, it's judged a late-arriving reply and
 discarded.
 
@@ -1974,22 +1974,24 @@ target.
 ### Manual Endpoint
 
 A way of directly registering a remote endpoint through application configuration.
-The endpoint alone isn't trusted — the actual connection's identity and
-configuration condition are re-verified.
+RouteMesh doesn't trust the endpoint alone — the actual connection's identity and
+configuration condition are re-verified. ClientServer connects to the registered endpoint, and the
+receiving Server filters out a message for another ChannelName.
 
 | Item | Content |
 |---|---|
 | Shape | Application-provided endpoint configuration |
 | .NET notation | Specified as a `string` on each topology builder's `Listen(string)`, manual peer, or subscriber endpoint method. |
 | Public composition | Made of the remote endpoint and the expected-identity condition the topology requires. A pair where both sides are Object Client with no RouteMesh Channel Server membership is excluded from handshake admission before becoming ready. |
-| Lifetime | Fixed during host startup configuration. Reconnecting a pair that needs a connection re-runs transport admission. A pair excluded under the same endpoint and configuration generation isn't reconnected until the configuration changes. |
+| Lifetime | Fixed during host startup configuration. On RouteMesh, reconnecting a pair that needs a connection re-runs transport admission. A pair excluded under the same endpoint and configuration generation isn't reconnected until the configuration changes. |
 
 <a id="ready-target"></a>
 ### Ready Target
 
 A target that can receive new messages. On RouteMesh it is a node whose listener, transport
 connection, identity check, and required handler registration are all finished. On ClientServer it is
-a Server whose connection Core has completed and whose weight is above 0.
+a Server whose connection Core has completed. With weight `0` it is still ready but isn't a
+candidate for a new call.
 
 | Item | Content |
 |---|---|
@@ -2058,7 +2060,7 @@ The framework picks on RouteMesh, and Core's `DEALER` picks on ClientServer.
 |---|---|
 | Shape | Atomic target selection and submit operation |
 | .NET notation | Internal behavior of the Channel send/request call builder; doesn't return the selected Server identity as an intermediate result. |
-| Public composition | Made of the process-local ChannelName route, the eligible ready target snapshot, and weight/drain filters. |
+| Public composition | Starts from the process-local ChannelName route. RouteMesh uses the eligible ready target snapshot with weight/drain filters, and ClientServer uses Core's selection on the channel's `DEALER`. |
 | Lifetime | Ends once a single target is selected and the message is submitted within one submit operation. |
 
 <a id="handler-namespace"></a>
@@ -2141,7 +2143,7 @@ meaning both registrations exist together — it isn't a separate builder role.
 |---|---|
 | Shape | Client-initiated service topology |
 | .NET notation | `IZLinkClientServerChannelRoleBuilder`, `IZLinkClientServerRuntime`, `ZLinkClientServerChannelSnapshot` |
-| Public composition | Made of ChannelName, Client/Server registration, Server descriptor/connection set, handler namespace, and select-one state. |
+| Public composition | Made of ChannelName, Client/Server registration, Server descriptor/connection set, and handler namespace. |
 | Lifetime | Kept for the host registration lifecycle; Client and Server roles are each registered at most once. |
 
 <a id="server-identity"></a>

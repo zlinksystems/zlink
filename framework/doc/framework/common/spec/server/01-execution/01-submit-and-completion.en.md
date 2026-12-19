@@ -240,7 +240,8 @@ eligibility or source-local admission before any binding operation has started. 
 stage. It submits straight to the channel's `DEALER`, and Core picks, waits, and goes around a blocked
 Server ([ClientServer §4](../02-channel-transport/03-client-server-channel.en.md#4-weight-and-target-selection)).
 
-Starting the binding operation fixes the selected target. The binding owns resubmission and
+On RouteMesh and on calls that name a RID, starting the binding operation fixes the selected target. On ClientServer
+it is fixed when Core accepts the message into one Server's queue. The binding owns resubmission and
 completion after an HWM wait; the Framework does not reselect for capacity or resubmit the binding operation.
 There is no automatic resubmission after completion. Termination of a send wait follows [§7](#7-one-way-send-wait-termination-and-classic-fanout-send-timeout). A new select-one operation may choose members eligible when it starts.
 
@@ -458,7 +459,8 @@ result of a binding send is decided as in [§15](#15-consuming-binding-send-term
 A send admitted immediately completes with that result and creates no entry in the in-progress
 call table. No other completion path can contend for it — a one-way send has no timeout or
 cancellation input (§7), and shutdown does not change a result already decided. A send that
-waits for a later admission with `BACKPRESSURED`, and every request, registers an entry and
+waits for a later admission with `BACKPRESSURED`, and every request except a ClientServer request accepted at once
+([§10.1](#101-pending-entry-and-deadline-index)), registers an entry and
 decides completion authority with the take-out above. Either way the caller continuation
 follows the new-execution-turn condition of
 [§11](#11-the-execution-turn-of-the-completion-callback-implementation).
@@ -520,9 +522,10 @@ operation owner's deadline index.
 **For a ClientServer request, Core measures the time after it is sent.** When the binding accepts the submit at once
 (`OK`), one Core request timeout, given the remaining time, decides expiry, and Core and the binding decide once which
 of reply, timeout, and disconnect came first. The Framework doesn't register this request in the pending entry table or
-the deadline index. Core's time doesn't run while the request waits as `BACKPRESSURED`, so only then is an entry
-registered, and once the request is accepted it continues with the remaining time. Caller cancellation uses the binding's
-cancellation. The request is tied to one target and doesn't go through relocation, so what the other rules of this
+the deadline index. Core's time doesn't run while the request waits as `BACKPRESSURED`, and the binding's later
+resubmission still uses the timeout it was first given. So in that case an entry is registered and kept until the request
+ends, and the caller's wait ends when the original absolute deadline passes. Caller cancellation uses the binding's
+cancellation. The request ends with one Core request and doesn't go through relocation, so what the other rules of this
 section protect — bringing the results of several paths together under one `OperationId` — isn't needed.
 
 **A call that must learn from authority which mesh owns the entry may create the entry after the mesh is determined.**

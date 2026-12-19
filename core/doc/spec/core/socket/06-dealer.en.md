@@ -100,10 +100,11 @@ single run. With weights `100` and `300`, the repeating order is `second, first,
 three consecutive sends to the heavier peer followed by one send to the lighter peer. With enough
 messages, the selection frequency matches the configured ratio.
 
-For an ordinary `zlink_send()`, the selection procedure applies only to the message that a peer accepts. If the selected
-candidate has no write capacity, it is excluded for that attempt and the procedure applies to the
-peer that accepts the message instead. This fallback does not change the configured weight, and the
-peer returns to the candidate set when it reports write capacity again. A message rejected for
+For an ordinary `zlink_send()` and a `DONTWAIT` `zlink_request()`, the selection procedure applies only to the record that a
+peer accepts. If the selected candidate has no write capacity or has paused receiving (`PAUSED`), it leaves the candidate
+set for that attempt, and the procedure applies to the peer that accepts the record instead. For a request, a peer that has
+reached the limit on pending requests is treated the same way. This fallback does not change the configured weight, and the
+peer returns to the candidate set when the reason it was blocked clears. A record rejected for
 exceeding a size limit is not retried against another candidate, because every candidate would
 reject it for the same reason.
 
@@ -313,7 +314,7 @@ flag-specific submit result. Only a `NONE` call that selects a detached known po
 configured endpoint, and the selected endpoint does not change before the operation
 terminates.
 
-`DONTWAIT` makes one admission attempt and pins no endpoint. The wait token targets the whole request candidate set. A newly connected ROUTER candidate, restored write credit, or a weight changing from `0` to positive re-evaluates that set. Flag-specific submit results and resubmission follow [Socket Common request](README.en.md#request-and-reply).
+`DONTWAIT` makes one admission attempt and pins no endpoint. It skips a blocked candidate as described in [§3](#3-outbound-peer-selection) and returns a wait token only when no candidate can accept the request. The wait token targets the whole request candidate set. A newly connected ROUTER candidate, restored write credit, room freed when a pending request ends, or a weight changing from `0` to positive re-evaluates that set. Flag-specific submit results and resubmission follow [Socket Common request](README.en.md#request-and-reply).
 
 The reply timeout start and wait-token period follow
 [Socket Common request](README.en.md#request-and-reply). Request completion when
@@ -392,6 +393,7 @@ Verify the following using only the public surface: DEALER option set/get, `zlin
 - Two processes configured with the same peers and weights produce the same selection order when their candidate identifiers are distinct.
 - A reconnected peer starts again with accumulator `0` and retains its previous sorting position.
 - A peer that cannot accept a message because it has no write capacity is excluded only for that message and continues from its retained accumulator when it reports capacity again.
+- When one ROUTER is `PAUSED`, has no write capacity, or has reached the request limit, a `DONTWAIT` request is admitted at once without a wait token if another ROUTER can accept it.
 - A DONTWAIT SEND or REQUEST pins no endpoint. Candidate-set selection and wake edges follow the rule above; flag-specific submit results follow [Socket Common whole-message send](README.en.md#whole-message-send-and-pending-admission) and [request](README.en.md#request-and-reply).
 
 **Whole-message ownership and request completion**

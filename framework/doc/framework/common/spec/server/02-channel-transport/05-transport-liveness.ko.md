@@ -81,8 +81,8 @@ Transport 연결, service handshake와 identity 확인을 모두 통과하여 me
 사용할 수 있는 상태를 [ready](../00-foundation/02-glossary.ko.md#ready)라고 한다. Service ready의
 정의와 그 관찰 항목(§10)은 이 문서가 소유하며, topology·ClientServer·wire·MeshNode 문서는 ready를
 정의하지 않고 이 정의를 참조한다. RouteMesh는 ready가 된 시점부터 15초 deadline을
-적용한다. ClientServer의 ready와 끊김은 [§3.1](#31-clientserver는-core의-연결-관리를-쓴다)이 정하며, 이 절의 나머지는
-RouteMesh에 적용한다.
+적용한다. ClientServer의 연결 관리와 끊김은 [§3.1](#31-clientserver는-core의-연결-관리를-쓴다)이, ready의 조건은
+[§5](#5-ready와-장애-판정)가 정하며, 이 절의 나머지는 RouteMesh에 적용한다.
 
 Manual RouteMesh에서 양쪽 모두 Object Client이고 RouteMesh Channel Server membership도
 없는 pair는 handshake admission에서 `NotRequired` terminal로 끝낸다. 이는 liveness
@@ -174,7 +174,8 @@ Framework는 ClientServer의 Client와 Server socket 모두에 다음 [Core opti
 | `ZLINK_OPT_TCP_KEEPALIVE_CNT` | `2` | 두 번 답이 없으면 끊는다. |
 | `ZLINK_OPT_TCP_MAXRT` | `15000` | 보낸 것이 15초 동안 확인되지 않으면 끊는다. |
 
-운영체제가 지원하지 않는 항목은 그 운영체제의 기본 동작을 따른다. IPC와 inproc에는 적용되지 않는다.
+운영체제가 지원하지 않는 항목은 그 운영체제의 기본 동작을 따른다. Windows는 확인 횟수를 바꿀 수 없어(10회) 오가는
+것이 없는 연결의 끊김을 아는 데 1분 안팎이 걸린다. 보낸 것이 있으면 Windows에서도 15초다. IPC와 inproc에는 적용되지 않는다.
 두 쪽이 모두 보낼 것이 없는 연결은 얼마든지 유지되며, 받은 것이 없다는 이유로 Framework가 연결을 닫지 않는다.
 
 ## 4. Classic fanout
@@ -273,7 +274,7 @@ Remote endpoint와 identity를 찾도록 Store에 게시하는 정보를
 | 연결 방식 | Ready가 되기 위한 조건 |
 |---|---|
 | RouteMesh | Transport 연결, service handshake, identity·generation 검증과 handler 준비를 모두 끝낸다. RouteMesh의 service handshake는 현재 Core 선택 route에서 상대의 ADMIT를 받아 그 route와 기대 identity·generation이 일치함을 확인했을 때 끝나며, HELLO 수신·local 등록·ADMIT 송신만으로는 끝나지 않는다. Server membership 없는 RouteMesh Object Client pair는 ready 대상에서 제외한다. |
-| ClientServer | Core가 연결을 마쳤고 Server가 알린 weight가 0보다 크다([ClientServer §3.2](03-client-server-channel.ko.md#32-server-descriptor를-찾은-것만으로-ready가-되지는-않는다)). |
+| ClientServer | Core가 그 endpoint의 연결을 마쳤다. Weight는 ready를 바꾸지 않고 새 호출의 후보인지만 정한다. |
 | Classic fanout | Publisher별 SUB socket이 연결되고 descriptor 또는 manual endpoint 관계가 유효하며, 첫 정상 application record나 beacon을 받는다. |
 
 다음 조건을 확인하면 해당 connection을 ready target 목록에서 즉시 제거한다.
@@ -282,7 +283,6 @@ Remote endpoint와 identity를 찾도록 Store에 게시하는 정보를
 - ClientServer·Fanout connection에서 transport 오류 또는 disconnect event를 받았다. RouteMesh의
   disconnect event는 snapshot을 다시 조회하는 계기이며, 판정은 아래 선택 route 조건으로 한다.
 - RouteMesh peer deadline을 넘겼다.
-- ClientServer Server의 weight가 `0`이 되었다. 연결은 유지한다.
 - Fanout publisher가 15초 동안 아무 record도 보내지 않았다.
 - Identity, 같은 RID를 사용한 서로 다른 process 실행을 구분하는
   [lifecycle generation](../00-foundation/02-glossary.ko.md#lifecycle-generation) 또는 security 확인에
@@ -338,10 +338,10 @@ Connection loss 뒤 request와 one-way message의 재제출 경계는
 
 같은 endpoint의 transport reconnect는 [Core socket `zlink_connect`](../../../../../../../core/doc/spec/core/socket/README.ko.md#zlink_connect)가
 소유한다. Framework는 기존 configuration 또는 현재 discovery descriptor intent를 유지하고
-Core의 선택 route 준비 뒤 service handshake와 identity를 다시 확인한다.
+연결 방식마다 다음과 같이 복구한다.
 
-- RouteMesh는 service handshake와 identity 확인을 다시 수행한다.
-- ClientServer는 Core의 재연결이 끝나면 다시 후보가 된다. Framework가 더 하는 일은 없다.
+- RouteMesh는 Core의 선택 route가 준비되면 service handshake와 identity 확인을 다시 수행한다.
+- ClientServer는 Core의 재연결이 끝나면 다시 ready다. Framework가 더 하는 일은 없다.
 - Server membership 없는 RouteMesh Object Client pair의 `NotRequired` admission은 같은
   manual configuration generation에서는 다시 연결하지 않는다.
 - 이전 connection ID, reply route, session binding과 ready 상태를 재사용하지 않는다.
@@ -437,6 +437,7 @@ handler에 도달하는 값, connection·runtime snapshot이 보여주는 상태
 
 - 주고받는 업무 message가 없어도 연결이 유지되며, 그동안 Framework가 만든 message가 오가지 않는다.
 - Server 쪽 망을 끊으면 15초 안팎에 그 Server가 후보에서 빠지고, 그 연결의 대기 request만 `Unavailable`로 끝난다.
+  Windows에서 오가는 것이 없는 연결은 1분 안팎이다(§3.1).
 - Server가 다시 뜨면 Framework의 추가 동작 없이 다시 후보가 된다.
 - `PAUSED`인 Server의 연결을 Framework가 닫지 않는다.
 

@@ -247,9 +247,9 @@ Framework는 선택한 RID 또는 server identity를 application 결과로 반�
   - 후보 배열·정렬·집합 생성은 호출 경로에 두지 않는다. 후보 목록과 선택 순서를 함께
     준비해 두고, 호출은 읽기만 한다.
 
-### Framework가 target을 고르고 Core는 연결을 관리한다
+### Target을 고르는 쪽은 경로마다 하나다
 
-**Core에 있는 기능을 Framework가 다시 만들지 않는다.** 그래서 target을 고르는 쪽은 경로마다 하나다.
+**Core에 있는 기능을 Framework가 다시 만들지 않는다.** 연결은 두 경로 모두 Core가 관리한다.
 
 | 경로 | Target을 고르는 쪽 | 이유 |
 |---|---|---|
@@ -258,8 +258,8 @@ Framework는 선택한 RID 또는 server identity를 application 결과로 반�
 
 `DEALER`를 쓰는 경로에서는 업무 message든 확인용 message든 특정 Server를 지정해 보내지 않는다.
 
-- **Framework는 socket 하나에 속한 connection 집합을 Core 대신 관리하지 않는다.** Framework가
-  후보 endpoint와 각 후보의 weight만 Core에 전달하면, Core가 각 endpoint에 언제 연결할지,
+- **Framework는 socket 하나에 속한 connection 집합을 Core 대신 관리하지 않는다.** Client의 Framework가
+  후보 endpoint를 Core에 알리고 각 Server가 자기 weight를 Core에 설정하면, Core가 각 endpoint에 언제 연결할지,
   연결이 끊겼을 때 언제 다시 연결할지, 지금 있는 connection 중 어느 것으로 message를 보낼지를
   결정한다. 이 경계를 framework가 넘어서 대상까지 고르려 하면 연결 수명, 재연결 backoff, HWM과
   operation completion까지 함께 떠안는다. 후보마다 socket을 하나씩 만들어 framework가 고르는
@@ -594,7 +594,7 @@ Classic fanout publish에 적용하지 않는다.
 문자열이면 reply 경로가 남아 있다. 이때 다른 header field가 잘못되었으면 error reply로 완료한다. 이 조건을
 충족하지 못하면 reply를 만들지 않고 runtime 관측 정보에 실패를 한 번 기록한다.
 
-ChannelName 호출은 Framework가 Server member 하나를 선택한다. 기존 작업을 마치며 새 작업
+ChannelName 호출은 RouteMesh에서는 Framework가, ClientServer에서는 Core가 Server 하나를 선택한다. 기존 작업을 마치며 새 작업
 수락을 중단하는 drain 상태의 member는 이 선택 후보에서 제외하므로 새로운 ChannelName
 message를 보내지 않는다.
 

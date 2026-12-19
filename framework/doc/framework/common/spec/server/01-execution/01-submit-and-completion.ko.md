@@ -220,7 +220,8 @@ member 하나를 선택한다. Binding operation이 아직 시작되지 않은 r
 source-local admission 확인 단계에서만 다른 eligible member를 선택할 수 있다. ClientServer에는 이 단계가 없다.
 채널의 `DEALER`에 바로 제출하며, 선택과 대기와 우회는 Core가 한다([ClientServer §4](../02-channel-transport/03-client-server-channel.ko.md#4-weight와-target-선택)).
 
-Binding operation이 시작되면 선택한 target이 확정된다. HWM 대기 뒤의 재제출과
+RouteMesh와 RID 지정 호출에서는 binding operation이 시작되면 선택한 target이 확정되고, ClientServer에서는 Core가
+message를 한 Server의 큐에 받아들일 때 확정된다. HWM 대기 뒤의 재제출과
 완료는 binding이 소유하며 Framework는 용량을 이유로 target을 다시 선택하거나 binding operation을
 다시 제출하지 않는다. 완료 뒤에는 자동 재제출하지 않는다. Send 대기의 종료는 [§7](#7-one-way-send의-대기-종료와-classic-fanout-send-timeout)을 따른다. 새 select-one operation은 시작할 때 그 시점의 eligible member를 선택할 수 있다.
 
@@ -417,7 +418,7 @@ flowchart LR
 [§15](#15-binding-send-terminal-소비-구현)대로 확정한다. 즉시 admission된 send는 그 결과로
 완료하며 진행 중 호출 표에 항목을 만들지 않는다. 그 send에는 경쟁할 다른 완료 경로가
 없다 — one-way send에는 timeout·취소 입력이 없고(§7), 이미 확정된 결과는 종료로 바뀌지
-않는다. `BACKPRESSURED`로 나중의 admission을 기다리는 send와 모든 request는 항목을
+않는다. `BACKPRESSURED`로 나중의 admission을 기다리는 send와, 바로 수락된 ClientServer request([§10.1](#101-pending-entry와-deadline-인덱스))를 뺀 모든 request는 항목을
 등록하고 위의 꺼내기로 완료 권한을 확정한다. 어느 경우든 caller continuation은
 [§11](#11-완료-callback의-execution-turn-구현)의 새 execution turn 조건을 따른다.
 
@@ -475,8 +476,9 @@ deadline 인덱스가 확정한다.
 **ClientServer request는 보낸 뒤의 시간을 Core가 잰다.** Binding이 제출을 바로 수락하면(`OK`) 남은 시간을 넘겨받은
 Core의 request timeout 하나가 만료를 정하고, reply·timeout·연결 끊김 가운데 무엇이 먼저인지도 Core와 binding이
 한 번만 정한다. Framework는 이 request를 pending entry나 deadline 인덱스에 등록하지 않는다. `BACKPRESSURED`로
-기다리는 동안에는 Core의 시간이 흐르지 않으므로 그때만 entry를 등록하고, 수락되면 남은 시간으로 이어 간다.
-Caller cancellation은 binding의 취소를 쓴다. 한 target에 묶인 request이고 relocation을 거치지 않아서 이 절의
+기다리는 동안에는 Core의 시간이 흐르지 않고, 그 뒤의 재제출에도 binding이 처음 받은 timeout을 그대로 쓴다. 그래서
+이때는 entry를 등록해 request가 끝날 때까지 두고, 원래의 절대 deadline이 지나면 caller의 대기를 끝낸다.
+Caller cancellation은 binding의 취소를 쓴다. Core request 하나로 끝나고 relocation을 거치지 않아서 이 절의
 나머지 규칙이 지키려는 것(`OperationId`로 여러 경로의 결과를 하나로 모으기)이 필요 없기 때문이다.
 
 **Entry를 소유할 mesh를 authority에서 알아내야 하는 호출은 mesh가 정해진 뒤 entry를 만들 수 있다.** 그 전의 authority

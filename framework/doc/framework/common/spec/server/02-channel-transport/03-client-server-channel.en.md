@@ -169,7 +169,7 @@ sequenceDiagram
 
 In this flow, discovery only supplies the endpoints to connect to. A Server
 becomes a [ready target](../00-foundation/02-glossary.en.md#ready-target) once Core has
-completed the connection and the Server's weight is above 0
+completed the connection
 ([§3.2](#32-finding-the-server-descriptor-alone-does-not-make-it-ready)). The
 weight rule that picks the one Server receiving a call is defined in
 [§4](#4-weight-and-target-selection).
@@ -183,10 +183,15 @@ outbound connection toward the Client.
 In [automatic discovery](../00-foundation/02-glossary.en.md#automatic-discovery), the channel's
 `DEALER` connects once to each endpoint named by a valid Server
 [descriptor](../00-foundation/02-glossary.en.md#descriptor) of the same ChannelName. Connections
-are told apart only by the normalized endpoint. Connecting twice to one endpoint would
-make Core count that Server as two candidates and double its weight, so there is one
-connection even when a manual and an automatic source, or an old and a new descriptor,
-name the same endpoint.
+are told apart only by the normalized endpoint. There is one connection even when a manual
+and an automatic source, or an old and a new descriptor, name the same endpoint. Core treats a
+second connect to the same endpoint as a separate connection, which is either rejected as a
+duplicate RID and retried over and over, or counted as a second candidate for one Server.
+
+Normalization removes surrounding whitespace, lowercases the scheme and host, writes an IPv6 host
+in brackets, writes the port in decimal without leading zeros, and removes trailing `/` from the
+path. An IPv6 zone ID is kept as is, and for `ipc` only the scheme and whitespace change. Names
+aren't resolved, so `localhost` and `127.0.0.1` are different endpoints.
 
 - **When a descriptor disappears, the connection to its endpoint is closed.** Requests sent
   over that connection end as described in [§7](#7-server-restart).
@@ -266,11 +271,9 @@ ClientServer Server descriptor.
   such as weight or drain state, within the same lifecycle)
 
 The Client only uses a valid ClientServer Server descriptor for the same
-ChannelName. It finds the endpoint from this information and connects. The Server
-is a ready target when both of the following are true, and Core decides both.
-
-- Core has completed the connection (`CONNECTION_READY` in [Core monitoring](../../../../../../../core/doc/spec/core/06-monitoring.en.md)).
-- The weight the Server announced is above 0.
+ChannelName. It finds the endpoint from this information and connects.
+[Transport liveness §5](05-transport-liveness.en.md#5-ready-and-failure-determination) defines ready, and
+whether a new call can go to the Server also depends on its weight ([§4](#4-weight-and-target-selection)).
 
 The Client and Server exchange no verification message after connecting. Any Server of
 the same ChannelName may receive a business message, so the Client has no reason to
@@ -307,8 +310,10 @@ ChannelName, the Server doesn't run a handler and does the following.
 - A request ends with a `ProtocolError` error reply.
 - A one-way send is dropped. The sender's call may already have completed normally.
 - **An error log is written for every message.** It contains this Server's ChannelName, the
-  ChannelName in the message, and the sender's RID and address. Repeated messages from the same
+  ChannelName in the message, and the sender's RID and address. The address comes from Core
+  monitoring, so when it isn't known yet the log says so. Repeated messages from the same
   sender are neither reduced nor grouped.
+- The connection isn't closed for this reason, because the Client's Core would only connect again.
 
 ## 4. Weight and Target Selection
 
@@ -403,10 +408,10 @@ which request a reply belongs to. `correlation_id` in `ChannelHeader` is for fin
 its reply together in logs and observability, and isn't used to decide a result.
 
 A request goes to the one ready Server Core picked. It completes with whichever of reply, error,
-timeout, cancellation, or shutdown is confirmed first. Core's request timeout alone measures the
-time after sending. The framework measures the time spent waiting for a Server before sending and
-passes the remaining time to Core
-([Submit and completion §9](../01-execution/01-submit-and-completion.en.md#9-request-completion--the-completion-race-and-timeout-budget)).
+timeout, cancellation, or shutdown is confirmed first. For a request that goes out at once, Core's
+request timeout alone measures the time. The expiry of a request that waited for a Server it could be
+sent to is defined by
+[Submit and completion §10.1](../01-execution/01-submit-and-completion.en.md#101-pending-entry-and-deadline-index).
 
 If the Client DEALER doesn't receive earlier one-way DATA from the Server
 ROUTER in Core, or keeps receive flow `PAUSED`, a reply later on the same
@@ -575,7 +580,8 @@ stops computing additions and removals of new ClientServer Server descriptors.
 If a Server fails to renew its owner lease and the allowed time elapses, it
 stops accepting new business messages. This final time point is called the
 [`fencing deadline`](../00-foundation/02-glossary.en.md#fencing-deadline). At that point the Server
-sets the weight of its `ROUTER` socket to `0`. Once the Store
+sets the weight of its `ROUTER` socket to `0`, and restores the configured weight once it
+confirms a new valid lease. Once the Store
 recovers, the target list is re-aligned based on the latest descriptor
 revision and lifecycle generation.
 
@@ -611,8 +617,8 @@ provided by monitoring.
   Server has room.
 - When every Server has weight `0`, a call waits, and goes out when one of them becomes positive.
 - A Server that receives a message for another ChannelName doesn't run a handler. A request ends with
-  `ProtocolError`, and for every message the error log holds both ChannelNames and the sender's RID and
-  address.
+  `ProtocolError`, and for every message the error log holds both ChannelNames, the sender's RID, and the
+  address if it is known. The connection is kept.
 - RouteMesh's RID-comparison rule isn't used to decide the connection-start
   direction on a ClientServer Channel.
 - Automatic discovery uses a ClientServer Server descriptor, and it isn't used

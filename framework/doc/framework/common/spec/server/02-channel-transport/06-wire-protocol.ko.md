@@ -206,7 +206,8 @@ correlation을 확보할 수 없는 record는 폐기하고 protocol error를 관
 ClientServer complete-message 상한은 **받는 쪽 socket의 Core option `ZLINK_OPT_MAXMSGSIZE` 하나**가 정한다.
 
 - Core가 연결할 때 이 값을 상대에게 알리고, 보내는 쪽 Core가 넘는 message를 제출 때 거절한다([ZMP](../../../../../../../core/doc/spec/core/protocol/01-zmp.ko.md)).
-  Framework는 상한을 따로 협상하거나 message마다 다시 검사하지 않는다.
+  Framework는 상한을 따로 협상하거나 message마다 다시 검사하지 않는다. 이 거절을 받은 호출은
+  [`Rejected`](../00-foundation/07-framework-error-model.ko.md)로 끝난다.
 - 보내는 쪽에 설정한 상한은 자기가 받는 message에만 적용된다.
 - 받는 쪽 상한이 32 MiB이면 complete message가 32 MiB 이내인 17 MiB payload를 허용한다.
 - 같은 ChannelName의 Server들은 상한을 같게 설정한다. 다르면 상한이 큰 Server가 있어도 고른 Server의 상한으로 거절될 수 있다.
@@ -378,7 +379,7 @@ callback·연결 종료는 새 bind terminal을 지연시키거나 되돌리지 
 - `DescriptorRevision`만 같은 lifecycle에서 strictly increasing ordering을 가진다.
 - 같은 revision의 같은 descriptor 값은 멱등하고, 같은 revision의 다른 값이나 낮은 revision은 protocol error다. 같은 값인지는 parse한 값으로 비교한다.
 - `update`가 바꿀 수 있는 값은 기존 channel weight, runtime state, placement capacity와 maintenance wave뿐이다.
-- RID, topology, security identity, capability, application version과 normalized message 상한은 connection을 다시 admit해야 바뀐다.
+- RID, topology, security identity, capability와 application version은 connection을 다시 admit해야 바뀐다.
 
 ### Physical connection replacement
 
