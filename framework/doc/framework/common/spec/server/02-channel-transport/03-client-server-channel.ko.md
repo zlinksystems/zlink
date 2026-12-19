@@ -100,9 +100,8 @@ Client의 endpoint와 Server의 listener·handler 설정은 [§3](#3-server-endp
 Server가 받은 request의 reply는 Server가 새 업무 호출을 시작하는 것이 아니다.
 Client가 시작한 같은 request를 완료하는 반대 방향 transport message다.
 
-Server에서 message가 도착했지만 현재 기다리는 Client request와 식별 정보가
-일치하지 않으면 Framework는 어느 request의 reply인지 결정할 수 없다. 따라서
-application handler를 실행하거나 다른 request의 reply로 사용하지 않고 protocol
+Request와 reply를 잇는 일은 Core가 한다. 기다리는 request가 없는 reply는 Core가 폐기한다.
+Server가 reply가 아닌 message를 보내면 Client는 application handler를 실행하지 않고 protocol
 오류로 기록한다.
 
 같은 `ChannelName`의 Server는 여러 process에 등록할 수 있다. 같은 process에서
@@ -125,9 +124,12 @@ Client는 다음 source 중 하나 이상에서 Server endpoint를 얻는다.
 | Manual | Application이 `Connect(endpoint)`로 등록한다. | Manual endpoint만 사용하면 필요하지 않다. |
 | Automatic | 같은 [ChannelName](../00-foundation/02-glossary.ko.md#channelname)의 ClientServer Server descriptor를 조회한다. | Location Store가 필요하다. |
 
-Manual과 automatic source가 같은 Server RID와
-[lifecycle generation](../00-foundation/02-glossary.ko.md#lifecycle-generation)을 가리키면 Framework는
-연결 후보 하나로 합친다.
+Manual과 automatic source가 같은 endpoint를 가리키면 Framework는 연결 하나로 합친다.
+
+**Client는 ChannelName마다 `DEALER` socket 하나를 두고, 찾은 모든 Server의 `ROUTER` endpoint에
+연결한다.** Server 하나를 고르는 일, 보낼 수 있는 Server를 기다리는 일, 막힌 Server를 건너뛰는
+일은 Core의 `DEALER`가 한다. Framework는 Server 후보 목록이나 선택 순서를 따로 두지 않고,
+특정 Server를 지정해 message를 보내지 않는다.
 
 Endpoint 발견부터 target 선택까지는 Client, discovery source(manual 설정 또는
 automatic descriptor)와 Server 세 주체가 순서대로 관여한다.
@@ -139,17 +141,16 @@ sequenceDiagram
     participant Server as Server role
 
     Client->>Discovery: endpoint 조회(manual Connect 또는 automatic 조회)
-    Discovery-->>Client: Server RID·lifecycle generation과 endpoint
-    Client->>Server: transport 연결 시작(Client만 connection 시작)
-    Server-->>Client: identity·generation 확인 후 ready
-    Note over Client: ready + weight>0 + non-draining Server만 후보
-    Client->>Server: weight 비율로 선택한 Server에 send 또는 request
+    Discovery-->>Client: endpoint
+    Client->>Server: 채널의 DEALER가 endpoint에 연결(Client만 connection 시작)
+    Server-->>Client: 연결 완료와 weight 통지(Core)
+    Note over Client: Core가 연결되고 weight>0인 Server 가운데 하나를 고름
+    Client->>Server: send 또는 request
 ```
 
-이 흐름에서 discovery는 endpoint 후보를 만들 뿐이며, 실제 transport 연결에서
-identity와 generation을 다시 확인해야 [ready target](../00-foundation/02-glossary.ko.md#ready-target)(listener와
-transport 연결, identity 검사와 필요한 handler 등록이 끝나 새 message를 받을 수
-있는 target)이 된다([§3.2](#32-server-descriptor를-찾은-것만으로-ready가-되지는-않는다)).
+이 흐름에서 discovery는 연결할 endpoint를 줄 뿐이다. Core가 연결을 마치고 Server의 weight가
+0보다 커야 [ready target](../00-foundation/02-glossary.ko.md#ready-target)이
+된다([§3.2](#32-server-descriptor를-찾은-것만으로-ready가-되지는-않는다)).
 Ready target 가운데 실제로 호출을 받는 Server 하나를 고르는 weight 규칙은
 [§4](#4-weight와-target-선택)가 정의한다.
 
@@ -158,10 +159,13 @@ Ready target 가운데 실제로 호출을 받는 Server 하나를 고르는 wei
 Manual과 automatic discovery 모두 Client가 Server endpoint로 connection을 시작한다.
 Server는 Client endpoint를 찾거나 Client를 향한 outbound connection을 시작하지 않는다.
 
-[Automatic discovery](../00-foundation/02-glossary.ko.md#automatic-discovery)에서는 같은 ChannelName의 유효한 Server [descriptor](../00-foundation/02-glossary.ko.md#descriptor)마다 Server RID와
-lifecycle generation으로 구분한 connection intent를 하나 만든다. 여러 Server를 발견하면
-각 Server의 [ready](../00-foundation/02-glossary.ko.md#ready) connection을 독립적으로 유지하고, 업무 호출을 시작할 때 그중 하나를
-[§4의 weight 규칙](#4-weight와-target-선택)으로 선택한다.
+[Automatic discovery](../00-foundation/02-glossary.ko.md#automatic-discovery)에서는 같은 ChannelName의 유효한 Server [descriptor](../00-foundation/02-glossary.ko.md#descriptor)가
+가리키는 endpoint마다 채널의 `DEALER`를 한 번 연결한다. 연결은 정규화한 endpoint로만 구분한다.
+같은 endpoint를 두 번 연결하면 Core가 그 Server를 두 후보로 세어 weight가 두 배가 되므로, manual과
+automatic 또는 이전 descriptor와 새 descriptor가 같은 endpoint를 가리켜도 연결은 하나다.
+
+- **Descriptor가 사라지면 그 endpoint의 연결을 끊는다.** 그 연결로 나간 request는 [§7](#7-server-재시작)대로 끝난다.
+- **Draining으로 표시된 descriptor의 연결은 끊지 않는다.** 이미 보낸 request의 reply를 받아야 하기 때문이다.
 
 따라서 ClientServer Channel은 연결 방향이 정해진 비대칭 topology다. RouteMesh처럼 두
 [MeshNode](../00-foundation/02-glossary.ko.md#meshnode)의 RID를 비교하여 어느 쪽이 connection을 시작할지 정하지 않는다.
@@ -229,9 +233,14 @@ owner lease를 게시한다. [Owner](../00-foundation/02-glossary.ko.md#owner) l
 - [Descriptor revision](../00-foundation/02-glossary.ko.md#descriptor-revision)(같은 lifecycle 안에서 weight나
   drain state처럼 바뀔 수 있는 descriptor 정보의 version을 나타내는 증가하는 번호)
 
-Client는 같은 ChannelName의 유효한 ClientServer Server descriptor만 사용한다.
-이 등록 정보에서 endpoint를 찾은 뒤 실제 transport 연결에서 [Server identity](../00-foundation/02-glossary.ko.md#server-identity)와
-lifecycle generation이 같은지 다시 확인해야 ready target으로 사용한다.
+Client는 같은 ChannelName의 유효한 ClientServer Server descriptor만 사용한다. 이 정보에서 endpoint를
+찾아 연결하며, 다음 두 가지가 모두 참일 때 그 Server가 ready target이다. 둘 다 Core가 판정한다.
+
+- Core가 연결을 마쳤다([Core monitoring](../../../../../../../core/doc/spec/core/06-monitoring.ko.md)의 `CONNECTION_READY`).
+- Server가 알린 weight가 0보다 크다.
+
+Client와 Server는 연결을 맺은 뒤 확인용 message를 주고받지 않는다. 업무 message는 같은 ChannelName의
+Server라면 어느 것이 받아도 되므로, Client가 상대의 identity나 generation을 확인할 이유가 없다.
 
 ClientServer Server descriptor에는 다음 정보를 넣지 않는다.
 
@@ -248,15 +257,21 @@ descriptor를 RouteMesh peer 연결에 사용하지 않는다.
 활성화했는데 Location Store가 없으면 Server listener를 bind하기 전에 startup이
 실패한다.
 
-Manual connection도 실제 transport 연결에서 다음 정보를 확인한다.
+Manual connection은 descriptor를 사용하지 않는다. Server의 weight와 drain은 Core가 연결로 전달하므로
+([§4.2](#42-실행-중-target-선택-정보가-바뀌는-경우)) manual과 automatic이 같은 방법으로 안다.
 
-- ChannelName
-- Server RID와 lifecycle generation
-- Weight와 [drain state](../00-foundation/02-glossary.ko.md#drain과-draining)
-- Security identity
+<a id="wrong-channel"></a>
+### 3.4 다른 채널의 message가 왔을 때
 
-이 정보는 ClientServer 연결만 제어하며 [MeshNode descriptor](../00-foundation/02-glossary.ko.md#meshnode-descriptor)나 RouteMesh peer
-정보로 변환하지 않는다.
+Endpoint를 잘못 설정하면 다른 ChannelName의 Server에 연결될 수 있다. Core는 주소대로 연결할 뿐
+그 연결이 의도한 것인지 알 수 없다. **판정은 받은 Server의 Framework가 한다.** 업무 message마다
+[`ChannelHeader`](#53-application-record-계약)에 ChannelName이 있으므로, Server는 자기 ChannelName과
+다르면 handler를 실행하지 않고 다음과 같이 처리한다.
+
+- Request는 `ProtocolError`인 error reply로 끝낸다.
+- One-way send는 버린다. 보낸 쪽의 호출은 이미 정상으로 끝났을 수 있다.
+- **Message마다 오류 로그를 남긴다.** 이 Server의 ChannelName, message에 적힌 ChannelName, 보낸 쪽의
+  RID와 주소를 포함한다. 같은 상대가 계속 보내도 줄이거나 묶지 않는다.
 
 ## 4. Weight와 target 선택
 
@@ -267,9 +282,12 @@ Server weight는 선택 가능한 여러 Server 사이에서 새로운 send와 r
 이 [weight](../00-foundation/02-glossary.ko.md#weight)는 처리 가능한 동시 request 수나 Server의
 물리적 성능을 뜻하지 않는다. 예를 들어 다른 조건이 같은 Server A의 weight가
 `100`이고 Server B가 `50`이면, 반복되는 target 선택에서 A의 배정 비중을 B의 두
-배로 반영한다. 개별 request마다 A가 반드시 선택된다는 뜻은 아니다. 선택 순서는 [Channel messaging §3](02-channel-messaging.ko.md#3-target을-선택하는-방법--channelname-select-one-선택-순서가중-라운드로빈)이 정한다.
+배로 반영한다. 개별 request마다 A가 반드시 선택된다는 뜻은 아니다.
 
-ChannelName의 ready·drain eligibility와 weighted select-one 절차는 [Channel messaging §3](02-channel-messaging.ko.md#3-target을-선택하는-방법--channelname-select-one-선택-순서가중-라운드로빈)이 정한다.
+**선택은 Core의 `DEALER`가 한다.** Server는 자기 weight를 `ROUTER` socket의 `ZLINK_ROUTER_OPT_WEIGHT`로
+설정하고, Core가 이 값을 연결된 Client에 전달한다. 범위와 기본값은 Core option과 같다. 쓰기 여유가 없거나
+수신을 멈춘 Server는 그 message에 한해 건너뛰고, 여유가 있는 다른 Server가 받는다. 선택 절차는
+[Core DEALER §3](../../../../../../../core/doc/spec/core/socket/06-dealer.ko.md#3-outbound-peer-선택)이 소유한다.
 
 Drain은 Server를 안전하게 종료하거나 service 대상에서 제외하기 위해 새 send와
 request의 선택을 먼저 막고, 이미 Server가 받은 작업은 정해진 시간까지 마무리하는
@@ -278,11 +296,13 @@ drain은 기존 작업을 정리한 뒤 descriptor와 listener를 닫는 종료 
 
 Weight `0`은 Server role이나 기존 연결을 Client role로 바꾸지 않는다.
 
+연결된 Server가 없거나 모두 weight `0`이면 호출은 weight가 0보다 큰 Server가 생길 때까지 기다린다.
+기다림이 끝나는 조건은 [Channel 선택 결과](../00-foundation/06-framework-api.ko.md#channel-selection-result)가 정한다.
+
 ### 4.1 같은 process의 Server도 선택 후보이다
 
 동일한 `ChannelName`의 `Client`와 `Server`를 같은 process에 등록했다면 local
-Server도 listener bind와 service admission을 마친 뒤 remote Server와 같은 후보 집합에 들어간다.
-선택 자격과 순서는 [Channel messaging §3](02-channel-messaging.ko.md#3-target을-선택하는-방법--channelname-select-one-선택-순서가중-라운드로빈)이 정한다.
+Server도 채널의 `DEALER`가 그 endpoint에 연결되어 remote Server와 같은 후보가 된다.
 
 ```mermaid
 flowchart LR
@@ -301,8 +321,8 @@ flowchart LR
   cancellation, request와 reply를 연결하는 식별 정보, terminal completion 규칙을
   우회하지 않기 위해서다.
 
-Target 선택과 submit은 하나의 작업이다. Framework는 선택한 Server identity를
-application에 중간 결과로 반환하지 않는다.
+Target 선택과 submit은 Core의 한 작업이다. 어느 Server가 받았는지는 Client에 알려지지 않으며,
+받은 Server의 관측 정보에서 확인한다.
 
 - **Submit 뒤 연결 종료, timeout이나 cancellation이 발생해도 다른 Server로 같은
   request를 자동 재전송하지 않는다.** 첫 Server가 request를 이미 실행했지만 reply만
@@ -310,11 +330,15 @@ application에 중간 결과로 반환하지 않는다.
 
 ### 4.2 실행 중 target 선택 정보가 바뀌는 경우
 
-Server가 실행 중에 weight를 바꾸거나 drain을 시작하면 Client가 사용하는 target
-선택 정보가 달라진다. Server는 이 변경을 ClientServer Server descriptor에 기록하고
-[descriptor revision](../00-foundation/02-glossary.ko.md#descriptor-revision)을 증가시킨다. Client는 같은 lifecycle generation에서 더 큰
-revision만 적용한다. 따라서 늦게 도착한 이전 descriptor 때문에 drain 중인 Server가
-다시 선택 후보가 되거나, 변경 전 weight로 돌아가지 않는다.
+Server가 실행 중에 weight를 바꾸거나 drain을 시작하면 자기 `ROUTER` socket의 weight를 바꾼다.
+Drain이면 `0`이다. Core가 이 값을 연결된 모든 Client에 전달하고, Client의 `DEALER`는 다음 message부터
+반영한다. 이미 보낸 request의 연결과 reply는 바뀌지 않는다. Framework는 이 변경을 알리는 message를
+따로 보내지 않는다.
+
+Server는 같은 변경을 ClientServer Server descriptor에도 기록하고
+[descriptor revision](../00-foundation/02-glossary.ko.md#descriptor-revision)을 증가시킨다. Descriptor의 weight는 운영
+상태를 보여 주는 값이며 선택에는 쓰지 않는다. Client는 같은 lifecycle generation에서 더 큰 revision만
+적용한다.
 
 Local Server의 weight를 실행 중 변경할 때는 ChannelName으로 대상을 지정한다.
 Server RID와 endpoint는 monitoring에서 remote target을 구분하는 값이며 application이
@@ -324,14 +348,14 @@ local weight 변경 target으로 지정하지 않는다.
 
 Send는 ready Server 하나에 one-way message를 제출하며 reply token을 만들지 않는다.
 
-Reply correlation은 request와 이후 도착한 reply를 연결하기 위해 request를 보낼
-때 생성하는 식별값이다. Server는 reply에 같은 값을 포함하고, Client는 이 값을
-사용하여 reply가 어떤 request의 결과인지 확인한다.
+Request와 reply를 잇는 일은 Core의 request·reply 계약이 한다. Framework는 reply가 어느 request의
+결과인지 다시 확인하지 않는다. `ChannelHeader`의 `correlation_id`는 로그와 관측에서 request와 reply를
+함께 찾기 위한 값이며 결과를 정하는 데 쓰지 않는다.
 
-Request는 ready Server 하나를 선택한 뒤
-[reply correlation](../00-foundation/02-glossary.ko.md#reply-correlation)을 만든다. Reply, error,
-timeout, cancellation 또는 shutdown 가운데 먼저 확정된 결과 하나로 request를
-완료한다.
+Request는 Core가 고른 ready Server 하나로 간다. Reply, error, timeout, cancellation 또는 shutdown 가운데
+먼저 확정된 결과 하나로 request를 완료한다. 보낸 뒤의 시간 제한은 Core의 request timeout 하나가 잰다.
+보내기 전에 Server를 기다리는 시간은 Framework가 재며, 남은 시간을 Core에 넘긴다
+([Submit과 완료 §9](../01-execution/01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget)).
 
 Client DEALER가 Server ROUTER의 앞선 one-way DATA를 Core에서 receive하지 않거나 receive-flow를
 PAUSED로 유지하면 같은 connection 뒤의 reply도 늦어진다. 따라서 ClientServer request timeout이
@@ -343,17 +367,17 @@ reply가 결국 도착한다고 보장하지 않는다.
 sequenceDiagram
     participant Caller
     participant Client as Client runtime
-    participant Selector as Ready server selector
-    participant Server as Selected server
+    participant Core as Core DEALER
+    participant Server as Core가 고른 Server
     participant Handler as Request handler
 
     Caller->>Client: ChannelName과 request 제출
-    Client->>Selector: ready Server 선택 요청
-    Selector-->>Client: weight와 drain을 반영한 Server 하나 반환
-    Client->>Server: 요청 식별 정보를 포함한 request 전송
+    Client->>Core: request와 남은 시간 제출
+    Core->>Server: weight와 쓰기 여유로 고른 Server에 전송
     Server->>Handler: request와 reply token 전달
     Handler-->>Server: reply payload 반환
-    Server-->>Client: 같은 요청 식별 정보를 포함한 reply 전송
+    Server-->>Core: reply 전송
+    Core-->>Client: 그 request의 완료
     Client-->>Caller: request 결과 한 번 반환
 ```
 
@@ -425,8 +449,9 @@ protocol error로 처리한다.
 <a id="envelope-header-evolution"></a>
 **형식 변경 규칙.** 같은 service protocol version 안에서 허용하는 변경은 새 field 번호로 선택 field를 추가하는
 것 하나다. Field 번호 재사용, 타입이나 의미 변경, 필수 field 추가·삭제와 필수 여부 변경, enum 값 추가는
-service protocol version을 올리며, 다른 version의 peer는 hello에서 거절한다. 삭제한 field 번호는 `reserved`로
-막고 다시 쓰지 않는다.
+service protocol version을 올린다. ClientServer에는 version을 교환하는 절차가 없으므로, version을 올릴 때는
+application record의 kind 값도 새로 정한다([wire protocol §2](06-wire-protocol.ko.md#record-구성)). 모르는 kind를 받은
+쪽은 protocol error로 처리한다. 삭제한 field 번호는 `reserved`로 막고 다시 쓰지 않는다.
 
 이 문법은 field가 있어야 하는지와 그 값의 의미를 바꾸지 않는다. 그것은 이 문서와
 [channel messaging](02-channel-messaging.ko.md)의 각 절이 정한다.
@@ -436,7 +461,8 @@ service protocol version을 올리며, 다른 version의 peer는 hello에서 거
 Server drain은 새 요청을 막고 이미 받은 요청을 끝내는 절차이며 다음 순서로
 처리한다.
 
-1. Local ready 상태를 닫고 새로운 업무 message를 받지 않는다.
+1. Local ready 상태를 닫고 `ROUTER` socket의 weight를 `0`으로 바꾼다([§4.2](#42-실행-중-target-선택-정보가-바뀌는-경우)).
+   Manual Client와 automatic Client 모두 이 변경으로 새 호출을 다른 Server로 보낸다.
 2. ClientServer Server descriptor에 draining state와 더 큰 revision을 게시한다.
 3. 이미 수락한 handler와 request reply를 [deadline](../00-foundation/02-glossary.ko.md#deadline)까지 진행한다.
 4. 모든 최종 결과가 확정되면 ClientServer Server descriptor와
@@ -445,9 +471,7 @@ Server drain은 새 요청을 막고 이미 받은 요청을 끝내는 절차이
    Listener socket의 linger를 닫기 직전에 남은 deadline으로 두어 이를 Core에 맡기며, 남은 deadline이
    없으면 0으로 둔다. 정지 호출에 deadline이 없으면 Shutdown 기본 deadline을 쓴다.
 
-Manual Client에는 같은 drain state를 연결 control message로 알린다.
-
-- **Client가 drain state를 확인하기 직전에 request를 제출할 수 있다.** Server가 이
+- **Weight `0`이 Client에 닿기 직전에 request가 제출될 수 있다.** Server가 이
   request를 거부하면 무한히 기다리지 않고 유한한 rejected 결과로 완료한다. 제출
   시점과 확인 시점 사이의 경합에서도 caller가 결과를 무한정 기다리지 않게 하기
   위해서다.
@@ -457,27 +481,18 @@ Manual Client에는 같은 drain state를 연결 control message로 알린다.
 같은 Server identity가 다시 시작하면 이전 값과 다른 lifecycle generation을
 발급한다.
 
-- **이 값은 숫자 크기로 순서를 판단하지 않는다.** Endpoint가 같아도 이전 generation의
-  연결과 ClientServer Server descriptor를 새 target으로 사용하지 않는다. Generation은
-  값이 같은지만 비교하는 fence이기 때문이다.
+- **이 값은 숫자 크기로 순서를 판단하지 않는다.** Endpoint가 같아도 이전 generation의 ClientServer Server
+  descriptor를 사용하지 않는다. Generation은 값이 같은지만 비교하는 fence이기 때문이다.
 
-Client는 다음 순서로 교체한다.
+Client는 descriptor의 endpoint를 기준으로 연결을 맞춘다.
 
-1. 새 generation의 ClientServer Server descriptor를 찾는다.
-2. Transport 연결에서 identity와 generation을 다시 확인한다.
-3. 새 generation을 [ready target](../00-foundation/02-glossary.ko.md#ready-target)으로 만든다.
-4. 이전 generation의 연결을 제거한다.
+- **새 endpoint로 시작했으면** 새 endpoint에 연결하고, 이전 descriptor가 사라지면 이전 endpoint의 연결을 끊는다.
+- **같은 endpoint로 시작했으면** 아무것도 하지 않는다. 이전 process가 끝나면 Core가 끊김을 알고 같은
+  endpoint에 다시 연결한다.
 
-Client는 reply에 포함된 reply correlation을 현재 대기 중인 request의 값과
-비교한다.
-
-- **값이 일치할 때만 그 request의 결과로 처리한다.** 따라서 이전 generation에서 보낸
-  reply라도 원래 request가 아직 대기 중이면 그 request의 결과가 될 수 있다 — reply
-  correlation만으로 판단하고 어느 generation에서 왔는지는 판단에 쓰지 않기 때문이다.
-
-Timeout, cancellation 또는 Client 재시작으로 원래 request의 reply correlation이
-사라졌다면 늦게 도착한 reply를 폐기한다. 이후에 시작한 다른 request의 결과로
-사용하지 않는다.
+Server가 끊기거나 Client가 그 endpoint의 연결을 끊으면, 그 연결로 나가 reply를 기다리던 request만
+`Unavailable`로 끝난다. 다른 Server로 나간 request는 영향을 받지 않는다. 끝난 request의 늦은 reply는
+Core가 폐기하며 이후에 시작한 다른 request의 결과로 사용하지 않는다.
 
 ## 8. Location Store 장애
 
@@ -491,7 +506,8 @@ Location Store를 사용할 수 없게 되면 Client는 마지막으로 성공�
 
 Server가 owner lease를 갱신하지 못한 상태에서 허용된 시간이 지나면 새로운 업무
 message를 받지 않는다. 이 마지막 시점을
-[`fencing deadline`](../00-foundation/02-glossary.ko.md#fencing-deadline)이라 한다. Store가 복구되면
+[`fencing deadline`](../00-foundation/02-glossary.ko.md#fencing-deadline)이라 한다. Server는 이때 `ROUTER` socket의 weight를
+`0`으로 바꾼다. Store가 복구되면
 최신 descriptor revision과 lifecycle generation을 기준으로 target 목록을 다시
 맞춘다.
 
@@ -504,7 +520,7 @@ Server descriptor 조회와 owner lease 상태, monitoring이 제공하는 conne
 **Role과 등록**
 
 - Server에는 Client를 대상으로 새 업무 호출을 시작하는 public API가 없다.
-- Client request와 일치하지 않는 Server message를 application handler에 전달하지 않는다.
+- Server가 보낸 message 가운데 reply가 아닌 것을 application handler에 전달하지 않는다.
 - 같은 process의 동일한 ClientServer `ChannelName`에 `Client`와 `Server` 역할을 각각
   한 번 등록할 수 있다.
 - 동일한 ClientServer `ChannelName`과 동일한 역할의 중복 등록, 그리고 RouteMesh와의
@@ -513,19 +529,26 @@ Server descriptor 조회와 owner lease 상태, monitoring이 제공하는 conne
 **Endpoint 발견과 target 선택**
 
 - Manual과 automatic discovery 모두 Client만 Server로 connection을 시작한다.
-- 여러 Server를 발견하면 각 ready connection을 독립적으로 유지한다.
+- Server가 몇 개든 Client는 ChannelName마다 `DEALER` socket 하나를 쓴다.
+- Manual과 automatic이 같은 endpoint를 가리켜도 연결은 하나이며 그 Server의 배정 비중이 늘지 않는다.
+- Client와 Server 사이에 업무 message와 reply 말고 Framework가 만든 message가 오가지 않는다.
+- 한 Server가 수신을 멈췄거나 큐가 찼어도 여유 있는 다른 Server가 있으면 send와 request가 바로 나간다.
+- 모든 Server의 weight가 `0`이면 호출이 기다리고, 하나가 양수로 바뀌면 나간다.
+- 다른 ChannelName의 message를 받은 Server는 handler를 실행하지 않는다. Request는 `ProtocolError`로 끝나고,
+  message마다 오류 로그에 두 ChannelName과 보낸 쪽의 RID·주소가 남는다.
 - ClientServer Channel의 connection 시작 방향을 정할 때 RouteMesh의 RID 비교 규칙을
   사용하지 않는다.
 - Automatic discovery는 ClientServer Server descriptor를 사용하며, MeshNode descriptor와
   서로 바꾸어 사용하지 않는다.
 - Server weight는 `0`, 기본값 `100`과 상한 `10000`을 허용하고 `-1`과 `10001`은 startup
   설정과 runtime 변경에서 거부한다.
-- ChannelName Server 선택은 [Channel messaging §3](02-channel-messaging.ko.md#3-target을-선택하는-방법--channelname-select-one-선택-순서가중-라운드로빈)을 검증한다.
+- 여러 Server에 나뉘는 비율이 weight를 따르며, Framework에는 ClientServer용 선택 코드가 없다.
 - 선택된 local Server의 handler도 실제 transport를 거쳐 실행한다.
 
 **재시작과 장애**
 
-- 같은 identity가 재시작되면 새 lifecycle generation만 ready target이 된다.
+- Drain을 시작한 Server에는 새 호출이 가지 않고, 이미 보낸 request의 reply는 온다. Manual과 automatic이 같다.
+- Server 하나가 끊기면 그 Server로 나간 request만 `Unavailable`로 끝난다.
 - 이전 generation의 늦은 reply가 새 request를 완료하지 않는다.
 - Handler가 다른 송신 경로를 호출해도 원래 request는 한 번만 완료된다.
 - Store 장애가 이미 ready인 연결을 즉시 끊지 않는다.
