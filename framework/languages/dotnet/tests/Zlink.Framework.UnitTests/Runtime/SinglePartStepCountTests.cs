@@ -329,9 +329,17 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
         using var context = Systems.Zlink.Zlink.CreateContext();
         await using var node = new ZLinkManagedMeshNode(context, "step-mesh");
         var submittedParts = 0;
+        var packedWrites = 0;
+        var submitCount = 0;
+        var packedWriteAlloc = 0L;
+        var submitAlloc = 0L;
+        var packedWriteAtSubmit = 0;
         node.NativeTerminalReplySubmitOverride = (submit, _) =>
         {
             submittedParts++;
+            submitCount++;
+            packedWriteAtSubmit = packedWrites;
+            submitAlloc = GC.GetAllocatedBytesForCurrentThread();
             return SubmitResult.Ok;
         };
         using var router = context.CreateRouterSocket();
@@ -410,18 +418,24 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
 
             var samples = new List<long>();
             var startThread = Environment.CurrentManagedThreadId;
-            var beforeMsgAlloc = 0L;
             var collectionsBefore = PerCallAllocation.CollectionCounts();
-            for (var i = 0; i < total; i++)
+            ZLinkApplicationPayloadEnvelopeCodec.EncodingObserver.Value = name =>
             {
-                var packedWrites = 0;
-                ZLinkApplicationPayloadEnvelopeCodec.EncodingObserver.Value = name =>
+                if (name == "packed-write")
                 {
-                    if (name == "packed-write")
-                        packedWrites++;
-                };
-                try
+                    packedWrites++;
+                    packedWriteAlloc = GC.GetAllocatedBytesForCurrentThread();
+                }
+            };
+            try
+            {
+                for (var i = 0; i < total; i++)
                 {
+                    packedWrites = 0;
+                    submitCount = 0;
+                    packedWriteAlloc = 0;
+                    submitAlloc = 0;
+                    packedWriteAtSubmit = 0;
                     var parts = new[] { Message.From(reqHeaderBytes), Message.From(reqBodyBytes) };
                     var nativeReply = new ZLinkManagedMeshNode.NativeApplicationReply(
                         node,
@@ -429,7 +443,6 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
                         (ulong)(i + 1)
                     );
                     collectionsBefore = PerCallAllocation.CollectionCounts();
-                    beforeMsgAlloc = GC.GetAllocatedBytesForCurrentThread();
                     try
                     {
                         var dispatch = dispatcher.DispatchBatchAsync(
@@ -454,32 +467,34 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
                         ZLinkMessageParts.DisposeAll(parts);
                     }
                     Assert.Equal(startThread, Environment.CurrentManagedThreadId);
+                    Assert.Equal(1, packedWrites);
+                    Assert.Equal(1, submitCount);
+                    Assert.Equal(1, packedWriteAtSubmit);
                     if (
                         i >= warmup
                         && PerCallAllocation.CollectionCountsUnchanged(collectionsBefore)
                     )
-                        samples.Add(GC.GetAllocatedBytesForCurrentThread() - beforeMsgAlloc);
+                        samples.Add(submitAlloc - packedWriteAlloc);
                 }
-                finally
-                {
-                    ZLinkApplicationPayloadEnvelopeCodec.EncodingObserver.Value = null;
-                }
-                Assert.Equal(1, packedWrites);
+            }
+            finally
+            {
+                ZLinkApplicationPayloadEnvelopeCodec.EncodingObserver.Value = null;
             }
             await runner.StopAsync();
             Assert.Equal(total, submittedParts);
             Assert.NotEmpty(samples);
-            var minAlloc = samples.Min();
+            var maxBetweenAlloc = samples.Max();
+            var minBetweenAlloc = samples.Min();
             output.WriteLine(
-                $"RouteMesh native reply min alloc={minAlloc} B/call (valid={samples.Count})"
+                $"RouteMesh native reply alloc between packed-write and submit: min={minBetweenAlloc} B, max={maxBetweenAlloc} B (valid={samples.Count})"
             );
-            // RouteMesh reply must write directly into the final ServiceRecord without
-            // an intermediate EncodeMultipart Message (97190f2a9d: 4400 B/call, fixed: 4336 B/call).
-            const long maxRouteMeshReplyBytes = 4368;
-            Assert.True(
-                minAlloc <= maxRouteMeshReplyBytes,
-                $"RouteMesh native reply allocated {minAlloc} B/call (limit={maxRouteMeshReplyBytes})."
-            );
+            // Direct write must encode the payload directly into the already-allocated final
+            // ServiceRecord immediately before reply.Message(record) submission: zero bytes
+            // allocated between packed-write and NativeTerminalReplySubmitOverride. With an
+            // intermediate EncodeMultipart Message (96acbf8b61), head encoding and final record
+            // allocation happen after packed-write.
+            Assert.Equal(0, maxBetweenAlloc);
         }
         finally
         {
