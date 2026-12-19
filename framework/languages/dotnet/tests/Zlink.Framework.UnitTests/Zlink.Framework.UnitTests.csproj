@@ -179,6 +179,7 @@
         <Compile Include="Runtime/MeshMailboxReadinessTests.cs"/>
         <Compile Include="Runtime/MeshPermitHandoffTests.cs"/>
         <Compile Include="Runtime/IsolatedTestProcess.cs"/>
+        <Compile Include="Runtime/TestUnderlyingSocketPoller.cs"/>
         <Compile Include="Runtime/MeshReceiveWakeTests.cs"/>
         <Compile Include="Runtime/ReceiveClaimCostTests.cs"/>
         <Compile Include="Runtime/ReceiveClaimAuthorityFailureTests.cs"/>
