@@ -89,6 +89,7 @@ interface ClientServerEndpointPeerState {
   weight: number;
   ready: boolean;
   connectionId?: bigint;
+  closedConnectionId?: bigint;
   hasObservedWeight: boolean;
 }
 
@@ -804,13 +805,31 @@ export class ZLinkChannelSocketRegistry {
           hasObservedWeight: false
         };
         clientChannel.peersByEndpoint.set(endpoint, peer);
+      } else {
+        if (
+          event.connectionId !== undefined &&
+          ((peer.connectionId !== undefined && event.connectionId < peer.connectionId) ||
+            (peer.closedConnectionId !== undefined && event.connectionId <= peer.closedConnectionId))
+        ) {
+          return;
+        }
+        if (
+          peer.connectionId !== undefined &&
+          event.connectionId !== undefined &&
+          event.connectionId > peer.connectionId
+        ) {
+          peer.hasObservedWeight = false;
+          peer.weight = ZLINK_DEFAULT_PUBLIC_WEIGHT;
+        }
       }
       if (peer.routingId !== undefined && routingId !== undefined && peer.routingId !== routingId) {
         const prev = clientChannel.peersByRid.get(peer.routingId);
         if (prev?.endpoint === endpoint) clientChannel.peersByRid.delete(peer.routingId);
       }
       peer.ready = true;
-      peer.connectionId = event.connectionId;
+      if (event.connectionId !== undefined) {
+        peer.connectionId = event.connectionId;
+      }
       if (routingId !== undefined && routingId.length > 0) {
         peer.routingId = routingId;
         clientChannel.peersByRid.set(routingId, { endpoint, state: peer });
@@ -841,14 +860,21 @@ export class ZLinkChannelSocketRegistry {
           clientChannel.peersByRid.set(routingId, { endpoint, state: peer });
         }
       } else if (peer !== undefined) {
+        // Core DEALER xattach_pipe replays peer weight before ConnectionReady, so a
+        // reconnected server emits PeerAdmissionChanged with a newer connectionId > old.
+        // Fence strictly older or already-closed connectionIds, and accept newer ones.
         if (
-          event.connectionId === undefined ||
-          peer.connectionId === undefined ||
-          peer.connectionId === event.connectionId
+          event.connectionId !== undefined &&
+          ((peer.connectionId !== undefined && event.connectionId < peer.connectionId) ||
+            (peer.closedConnectionId !== undefined && event.connectionId <= peer.closedConnectionId))
         ) {
-          peer.weight = weight;
-          peer.hasObservedWeight = true;
+          return;
         }
+        if (event.connectionId !== undefined) {
+          peer.connectionId = event.connectionId;
+        }
+        peer.weight = weight;
+        peer.hasObservedWeight = true;
       }
       this.notifyClientServerTopology(clientChannel.channelName);
       return;
@@ -865,16 +891,26 @@ export class ZLinkChannelSocketRegistry {
       if (peer === undefined && routingId !== undefined) {
         peer = clientChannel.peersByRid.get(routingId)?.state;
       }
-      if (
-        peer !== undefined &&
-        (event.connectionId === undefined ||
+      if (peer !== undefined) {
+        if (
+          event.connectionId !== undefined &&
+          (peer.closedConnectionId === undefined || event.connectionId > peer.closedConnectionId)
+        ) {
+          peer.closedConnectionId = event.connectionId;
+        }
+        if (
+          event.connectionId === undefined ||
           peer.connectionId === undefined ||
-          peer.connectionId === event.connectionId)
-      ) {
-        peer.ready = false;
-        peer.hasObservedWeight = false;
-        peer.weight = ZLINK_DEFAULT_PUBLIC_WEIGHT;
-        this.notifyClientServerTopology(clientChannel.channelName);
+          event.connectionId >= peer.connectionId
+        ) {
+          if (event.connectionId !== undefined) {
+            peer.connectionId = event.connectionId;
+          }
+          peer.ready = false;
+          peer.hasObservedWeight = false;
+          peer.weight = ZLINK_DEFAULT_PUBLIC_WEIGHT;
+          this.notifyClientServerTopology(clientChannel.channelName);
+        }
       }
     }
   }

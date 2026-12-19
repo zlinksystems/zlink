@@ -988,3 +988,120 @@ test('S6: wrong-channel message emits only zlink.runtime.client_server.wrong_cha
   assert.equal(wrongLogs[0].severityNumber, SeverityNumber.ERROR);
   assert.equal(reported.length, 0, 'wrong-channel must not double-log via dispatchErrors.report');
 });
+
+test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect updates weight while stale connectionId is fenced', async () => {
+  const {
+    ZLinkSocketNativeEventType
+  } = require('../../packages/framework/dist/runtime/diagnostics/internal-event-contracts');
+  const registration = framework.createFrameworkRegistration({
+    channels: {
+      orders: {
+        client: { manualConnections: ['tcp://localhost:9977'] }
+      }
+    }
+  });
+  let emitMonitor;
+  const sockets = new ZLinkChannelSocketRegistry(
+    registration,
+    {
+      createDealerSocket: () => ({
+        nativeInstance: {},
+        immediate: false,
+        lingerMs: 0,
+        setChannelName() {},
+        setRoutingId() {},
+        connect() {},
+        disconnect() {},
+        submitSend: () => ({ result: SubmitResult.Ok, admitted: Promise.resolve() }),
+        submitRequest: () => ({
+          result: SubmitResult.Ok,
+          admitted: Promise.resolve(),
+          reply: Promise.resolve([])
+        }),
+        async dispose() {}
+      })
+    },
+    {},
+    {
+      openSocketMonitor: () => ({
+        nativeInstance: {},
+        async dispose() {},
+        drain: () => 0,
+        onEvent(handler) {
+          emitMonitor = handler;
+        }
+      })
+    }
+  );
+  try {
+    sockets.startManualClientServerConnections();
+    // Connection 1 connects with weight 250, then disconnects.
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.ConnectionReady,
+      readyEdge: true,
+      routingId: 'srv-lh-1',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 1n,
+      connectionId: 1n
+    });
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.PeerAdmissionChanged,
+      readyEdge: false,
+      routingId: 'srv-lh-1',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 250n,
+      connectionId: 1n
+    });
+    assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
+      { serverRoutingId: 'srv-lh-1', weight: 250, state: 'serving' }
+    ]);
+
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.Disconnected,
+      readyEdge: false,
+      routingId: 'srv-lh-1',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 0n,
+      connectionId: 1n
+    });
+
+    // Stale PeerAdmissionChanged from closed connection 1 must be ignored.
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.PeerAdmissionChanged,
+      readyEdge: false,
+      routingId: 'srv-lh-1',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 999n,
+      connectionId: 1n
+    });
+
+    // Reconnect (connection 2): Core DEALER xattach_pipe emits PeerAdmissionChanged(400) BEFORE ConnectionReady!
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.PeerAdmissionChanged,
+      readyEdge: false,
+      routingId: 'srv-lh-2',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 400n,
+      connectionId: 2n
+    });
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.ConnectionReady,
+      readyEdge: true,
+      routingId: 'srv-lh-2',
+      remoteAddr: 'tcp://localhost:9977',
+      localAddr: '',
+      value: 1n,
+      connectionId: 2n
+    });
+    assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
+      { serverRoutingId: 'srv-lh-2', weight: 400, state: 'serving' }
+    ]);
+  } finally {
+    await sockets.dispose();
+  }
+});
