@@ -2,6 +2,8 @@
 
 #include "client_server_single_dealer_test_support.hpp"
 
+#include <sstream>
+
 namespace
 {
 
@@ -212,6 +214,77 @@ TEST (ClientServerSingleDealer, HostnameEndpointReconnectRestoresReadyRidAndWeig
         });
     };
 
+    const auto t0 = std::chrono::steady_clock::now ();
+    const auto elapsed_ms = [t0] {
+        return std::chrono::duration_cast<std::chrono::milliseconds> (
+                 std::chrono::steady_clock::now () - t0)
+          .count ();
+    };
+
+    struct reconnect_diag_t
+    {
+        std::mutex mutex;
+        std::vector<std::string> lines;
+        void add (std::string line)
+        {
+            std::lock_guard lock (mutex);
+            if (lines.size () < 200u)
+                lines.push_back (std::move (line));
+        }
+        std::string dump ()
+        {
+            std::lock_guard lock (mutex);
+            std::ostringstream oss;
+            for (const auto &line : lines)
+                oss << "\n  " << line;
+            return oss.str ();
+        }
+    };
+    auto diag = std::make_shared<reconnect_diag_t> ();
+
+    const auto format_monitor_event = [elapsed_ms] (const char *side,
+                                                    const zlink::monitor_event_t &ev,
+                                                    const std::string *norm_ep = nullptr,
+                                                    const bool *matched = nullptr) {
+        std::ostringstream oss;
+        oss << "[" << elapsed_ms () << "ms] " << side
+            << "_mon event=" << static_cast<std::uint32_t> (ev.event)
+            << " flags=" << ev.flags << " value=" << ev.value
+            << " conn=" << ev.connection_id
+            << " rid=" << (ev.routing_id ? ev.routing_id->to_string () : std::string ("<none>"))
+            << " remote=" << ev.remote_addr << " local=" << ev.local_addr;
+        if (norm_ep && matched)
+            oss << " norm=" << *norm_ep << " matched=" << (*matched ? 1 : 0);
+        return oss.str ();
+    };
+
+    const auto format_attempts = [] (const std::vector<zlink::connection_attempt_t> &attempts) {
+        std::ostringstream oss;
+        oss << "n=" << attempts.size ();
+        for (const auto &a : attempts) {
+            oss << " {ep=" << a.endpoint << " intent=" << a.intent_id << " rev=" << a.revision
+                << " state=" << static_cast<std::uint32_t> (a.state)
+                << " fail_id=" << a.last_failure_id
+                << " fail_kind=" << static_cast<std::uint32_t> (a.last_failure.kind)
+                << " fail_stage=" << static_cast<std::uint32_t> (a.last_failure.stage)
+                << " errno=" << a.last_failure.normalized_errno
+                << " disc_reason=" << a.last_failure.disconnect_reason << "}";
+        }
+        return oss.str ();
+    };
+
+    const auto format_snapshot = [] (const fw::client_server_channel_snapshot_t &s) {
+        std::ostringstream oss;
+        oss << "is_ready=" << (s.is_ready ? 1 : 0) << " ready_cnt=" << s.ready_target_count
+            << " targets=" << s.targets.size ();
+        for (const auto &t : s.targets) {
+            oss << " {rid=" << t.node_rid.to_string ()
+                << " state=" << static_cast<int> (t.state)
+                << " weight=" << t.weight << "}";
+        }
+        return oss.str ();
+    };
+
     auto router1 = std::make_unique<zlink::router_socket_t> (ctx);
     router1->options ().linger (0ms);
     const auto rid1 = zlink::routing_id_t::from ("host-srv-1");
@@ -221,6 +294,8 @@ TEST (ClientServerSingleDealer, HostnameEndpointReconnectRestoresReadyRidAndWeig
     const auto bound_ep = router1->options ().last_endpoint ();
     const auto port_str = bound_ep.substr (bound_ep.rfind (':') + 1);
     const std::string localhost_ep = "tcp://localhost:" + port_str;
+    diag->add ("[" + std::to_string (elapsed_ms ()) + "ms] router1_bound bound_ep=" + bound_ep
+               + " localhost_ep=" + localhost_ep);
 
     std::atomic_bool stop1{false};
     auto th1 = make_responder (*router1, "S1", stop1);
@@ -233,12 +308,61 @@ TEST (ClientServerSingleDealer, HostnameEndpointReconnectRestoresReadyRidAndWeig
     running_app_t run_c (client);
     ASSERT_TRUE (run_c.wait_ready ());
 
-    auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
-    ASSERT_TRUE (wait_until ([&] {
+    auto &cs_runtime = dynamic_cast<cs::client_server_location_runtime_t &> (
+      prov.get_required<fw::client_server_runtime_t> ());
+    auto cli =
+      cs::client_server_location_runtime_test_access_t::client_owner (cs_runtime, "host-reconnect");
+
+    struct observer_clear_guard_t
+    {
+        std::shared_ptr<cs::raw_client_server_client_t> client;
+        ~observer_clear_guard_t ()
+        {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            if (client)
+                client->set_monitor_event_observer_for_tests ({});
+#endif
+        }
+    } observer_guard{cli};
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    if (cli) {
+        cli->set_monitor_event_observer_for_tests (
+          [diag, format_monitor_event] (const zlink::monitor_event_t &ev,
+                                        const std::string &norm_ep,
+                                        bool matched) {
+              diag->add (format_monitor_event ("cli", ev, &norm_ep, &matched));
+          });
+    }
+#endif
+
+    std::string last_attempts_sig;
+    std::string last_snapshot_sig;
+    const auto sample_state = [&] {
         const auto s = cs_runtime.snapshot ("host-reconnect");
+        const auto snap_sig = format_snapshot (s);
+        if (snap_sig != last_snapshot_sig) {
+            last_snapshot_sig = snap_sig;
+            diag->add ("[" + std::to_string (elapsed_ms ()) + "ms] snap " + snap_sig);
+        }
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (cli) {
+            const auto att_sig = format_attempts (cli->connection_attempts_for_tests ());
+            if (att_sig != last_attempts_sig) {
+                last_attempts_sig = att_sig;
+                diag->add ("[" + std::to_string (elapsed_ms ()) + "ms] attempts " + att_sig);
+            }
+        }
+#endif
+        return s;
+    };
+
+    ASSERT_TRUE (wait_until ([&] {
+        const auto s = sample_state ();
         return s.is_ready && s.ready_target_count == 1u && s.targets.size () == 1u
                && s.targets.front ().node_rid == rid1 && s.targets.front ().weight == 100;
-    }));
+    }))
+      << "initial connect failed:" << diag->dump ();
+    diag->add ("[" + std::to_string (elapsed_ms ()) + "ms] ready1");
 
     auto &channels = prov.get_required<fw::channel_client_t> ();
     {
@@ -249,32 +373,77 @@ TEST (ClientServerSingleDealer, HostnameEndpointReconnectRestoresReadyRidAndWeig
         ASSERT_TRUE (r);
         EXPECT_EQ ("S1", r.value ().server_tag);
     }
+    diag->add ("[" + std::to_string (elapsed_ms ()) + "ms] req1_ok");
 
     // Stop server 1 and restart server 2 on the SAME port with new RID and weight 200.
     stop1.store (true, std::memory_order_release);
     th1.join ();
     router1->close ();
     router1.reset ();
+    diag->add ("[" + std::to_string (elapsed_ms ()) + "ms] router1_closed");
 
-    ASSERT_TRUE (wait_until ([&] { return !cs_runtime.is_ready ("host-reconnect"); }, 5s));
+    ASSERT_TRUE (wait_until ([&] {
+        const auto s = sample_state ();
+        return !s.is_ready;
+    }, 5s))
+      << "did not become not_ready after router1 close:" << diag->dump ();
+    diag->add ("[" + std::to_string (elapsed_ms ()) + "ms] not_ready");
 
     auto router2 = std::make_unique<zlink::router_socket_t> (ctx);
     router2->options ().linger (0ms);
     const auto rid2 = zlink::routing_id_t::from ("host-srv-2");
     router2->set_routing_id (rid2);
     router2->options ().peer_weight (zlink::peer_weight_t::value (200));
+    auto router2_mon = router2->monitor_open (zlink::monitor_event::all);
     router2->bind (bound_ep);
+    diag->add ("[" + std::to_string (elapsed_ms ()) + "ms] router2_bound ep="
+               + router2->options ().last_endpoint ());
     std::atomic_bool stop2{false};
     auto th2 = make_responder (*router2, "S2", stop2);
     thread_stop_guard_t guard2{stop2, {&th2}};
 
+    const auto drain_router2_mon = [&] {
+        while (const auto ev = router2_mon.recv (zlink::recv_flags_t::dontwait))
+            diag->add (format_monitor_event ("srv2", *ev));
+    };
+
+    const auto build_failure_diag = [&] {
+        drain_router2_mon ();
+        const auto final_snap = cs_runtime.snapshot ("host-reconnect");
+        std::ostringstream oss;
+        oss << "\n--- reconnect diagnostics (elapsed=" << elapsed_ms () << "ms) ---";
+        oss << "\nfinal_snap: " << format_snapshot (final_snap);
+        if (cli) {
+            const auto eps = cli->connected_endpoints_task ().result ().value ();
+            oss << "\nconnected_endpoints:";
+            for (const auto &ep : eps)
+                oss << " " << ep;
+            const auto targets = cli->snapshot_targets_task ().result ().value ();
+            oss << "\nraw_targets(n=" << targets.size () << "):";
+            for (const auto &t : targets) {
+                oss << " {ep=" << t.endpoint << " ready=" << (t.ready ? 1 : 0)
+                    << " connecting=" << (t.connecting ? 1 : 0)
+                    << " rid=" << (t.server_rid ? t.server_rid->to_string () : std::string ("<none>"))
+                    << " weight=" << (t.weight ? std::to_string (*t.weight) : std::string ("<none>"))
+                    << "}";
+            }
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            oss << "\nfinal_attempts: " << format_attempts (cli->connection_attempts_for_tests ());
+#endif
+        }
+        oss << "\ntimeline:" << diag->dump ();
+        return oss.str ();
+    };
+
     ASSERT_TRUE (wait_until ([&] {
-        const auto s = cs_runtime.snapshot ("host-reconnect");
+        drain_router2_mon ();
+        const auto s = sample_state ();
         return s.is_ready && s.ready_target_count == 1u && s.targets.size () == 1u
                && s.targets.front ().state == fw::peer_state_t::ready
                && s.targets.front ().node_rid == rid2 && s.targets.front ().weight == 200;
     }, 5s))
-      << "client failed to restore ready/RID/weight after localhost server restart";
+      << "client failed to restore ready/RID/weight after localhost server restart"
+      << build_failure_diag ();
 
     {
         const auto r = channels.request ("host-reconnect", cs_echo_request_t{2, "b"})
@@ -289,6 +458,7 @@ TEST (ClientServerSingleDealer, HostnameEndpointReconnectRestoresReadyRidAndWeig
     run_c.join ();
     stop2.store (true, std::memory_order_release);
     th2.join ();
+    router2_mon.close ();
     router2->close ();
 }
 
