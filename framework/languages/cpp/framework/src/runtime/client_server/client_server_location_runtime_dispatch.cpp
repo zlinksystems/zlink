@@ -12,7 +12,6 @@
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include <runtime/locations/location_repository.hpp>
-#include "runtime/client_server/weighted_selector.hpp"
 #include "runtime/configuration/service_scope.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"

@@ -175,7 +175,11 @@ TEST (CppFrameworkChannelNoEligibleMember, PublicClientServerReadyWaitHasNoSendD
     EXPECT_EQ (framework_error_kind_t::deadline_exceeded, request_result->error_kind ());
 }
 
-TEST (CppFrameworkChannelNoEligibleMember, PublicClientServerWeightZeroEndsUnavailable)
+// Updated per 03-client-server-channel.ko.md §3.2, §4 and 06-framework-api.ko.md §6:
+// ClientServer delegates weight=0 waiting to Core's single DEALER socket. A request waits
+// until its deadline (deadline_exceeded) and a send waits until a weight>0 server appears
+// or shutdown (shutting_down), instead of failing immediately with unavailable.
+TEST (CppFrameworkChannelNoEligibleMember, PublicClientServerWeightZeroWaitsUntilDeadlineOrShutdown)
 {
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     auto server = fw::app_t::create ();
@@ -206,7 +210,10 @@ TEST (CppFrameworkChannelNoEligibleMember, PublicClientServerWeightZeroEndsUnava
     auto &runtime = provider.get_required<fw::client_server_runtime_t> ();
     const auto deadline = std::chrono::steady_clock::now () + 5s;
     auto status = runtime.snapshot ("selection-client-zero");
-    while (status.targets.empty () && std::chrono::steady_clock::now () < deadline) {
+    while ((status.targets.empty ()
+            || status.targets.front ().state != fw::peer_state_t::ready
+            || status.targets.front ().weight != 0)
+           && std::chrono::steady_clock::now () < deadline) {
         std::this_thread::yield ();
         status = runtime.snapshot ("selection-client-zero");
     }
@@ -214,18 +221,20 @@ TEST (CppFrameworkChannelNoEligibleMember, PublicClientServerWeightZeroEndsUnava
     EXPECT_FALSE (status.is_ready);
     ASSERT_EQ (0, status.targets.front ().weight);
     auto &channels = provider.get_required<fw::channel_client_t> ();
-    const auto started = std::chrono::steady_clock::now ();
-    const auto send =
-      channels.send ("selection-client-zero", std::string ("request")).async ().result ();
-    const auto request = channels.request ("selection-client-zero", std::string ("request"))
-                           .timeout (1s)
-                           .async<std::string> ()
-                           .result ();
-    EXPECT_EQ (framework_error_kind_t::unavailable, send.error_kind ())
-      << (send.error () ? send.error ()->what () : "no error");
-    EXPECT_EQ (framework_error_kind_t::unavailable, request.error_kind ())
-      << (request.error () ? request.error ()->what () : "no error");
-    EXPECT_LT (std::chrono::steady_clock::now () - started, 500ms);
+    auto send = channels.send ("selection-client-zero", std::string ("request")).async ();
+    auto request = channels.request ("selection-client-zero", std::string ("request"))
+                     .timeout (200ms)
+                     .async<std::string> ();
+    const auto request_result = request.result_for (2s);
+    const auto send_before_stop = send.result_for (200ms);
+    client.stop ();
+    const auto send_result = send.result ();
+    EXPECT_FALSE (send_before_stop.has_value ());
+    EXPECT_EQ (framework_error_kind_t::shutting_down, send_result.error_kind ())
+      << (send_result.error () ? send_result.error ()->what () : "no error");
+    ASSERT_TRUE (request_result.has_value ());
+    EXPECT_EQ (framework_error_kind_t::deadline_exceeded, request_result->error_kind ())
+      << (request_result->error () ? request_result->error ()->what () : "no error");
 }
 
 TEST (CppFrameworkChannelNoEligibleMember, ChannelNotFoundEndsUnavailable)

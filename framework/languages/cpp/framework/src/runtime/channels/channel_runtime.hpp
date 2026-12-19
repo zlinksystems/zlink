@@ -313,6 +313,7 @@ class channel_runtime_state_t
     std::atomic<const std::map<std::string, int> *> server_peer_weight_overrides{
       &server_peer_weight_versions.front ()};
     std::function<void ()> server_options_changed;
+    std::function<void ()> store_server_options_changed;
     std::map<std::string, std::uint64_t> weighted_discovery_cursors;
     std::map<std::string, std::string> last_discovery_request_endpoints;
     dispatch_options_t dispatch;
@@ -525,6 +526,12 @@ class channel_runtime_t
     {
         return runtime_failures_for (_state->monitoring);
     }
+    std::optional<logger_t<>> diagnostics_logger () const
+    {
+        if (!_state->monitoring)
+            return std::nullopt;
+        return _state->monitoring->diagnostics_logger;
+    }
     dispatch_options_t dispatch_options () const;
     const dispatch_options_t &dispatch_options_ref () const noexcept { return _state->dispatch; }
     void mark_auto_connect_active ();
@@ -535,6 +542,7 @@ class channel_runtime_t
                                std::string remote_address = {}) const;
     void set_server_weight (const std::string &channel_name, int value);
     void bind_server_options_changed (std::function<void ()> notify);
+    void bind_store_server_options_changed (std::function<void ()> notify);
     std::optional<int> server_peer_weight_override (const std::string &channel_name) const;
 
     static channel_runtime_t from (const message_bus_t &bus);

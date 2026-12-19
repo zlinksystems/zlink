@@ -946,6 +946,8 @@ void channel_runtime_t::set_server_weight (const std::string &channel_name, int 
                                                       std::memory_order_release);
           if (_state->server_options_changed)
               _state->server_options_changed ();
+          if (_state->store_server_options_changed)
+              _state->store_server_options_changed ();
       })
       .get ();
 }
@@ -957,6 +959,17 @@ void channel_runtime_t::bind_server_options_changed (std::function<void ()> noti
           _state->server_options_changed = std::move (notify);
           if (_state->server_options_changed)
               _state->server_options_changed ();
+      })
+      .get ();
+}
+
+void channel_runtime_t::bind_store_server_options_changed (std::function<void ()> notify)
+{
+    _state->lane
+      .run_checked ([&] {
+          _state->store_server_options_changed = std::move (notify);
+          if (_state->store_server_options_changed)
+              _state->store_server_options_changed ();
       })
       .get ();
 }

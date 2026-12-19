@@ -66,167 +66,24 @@ namespace protocol = zlink::framework::runtime::protocol;
 namespace runtime = zlink::framework::runtime;
 using namespace std::chrono_literals;
 
-void verify_client_server_stale_admission_reply_is_discarded ()
-{
-    /* Spec 51 §4 physical-connection replacement: an admission reply that
-     * settles after its physical pair terminated must not admit the client
-     * — the parked completion is fenced by the connection generation it
-     * was requested on and discarded on mismatch. */
-    protocol::client_server_server_admission_t server_descriptor{
-      "client-server-stale",
-      bytes ("server-s"),
-      41,
-      1,
-      100,
-      mesh::service_node_state_t::serving,
-      "security-s",
-      16u * 1024u * 1024u,
-      "tcp://127.0.0.1:0"};
-    auto server = std::make_unique<client_server::raw_client_server_server_t> (
-      zlink::framework::test::runtime_failure_options (
-        client_server::raw_client_server_server_options_t{{server_descriptor}}));
-    server->start ();
-    auto expected_server = server->descriptor ();
-    auto manual_server = expected_server;
-    manual_server.server_routing_id.clear ();
-    manual_server.lifecycle_generation = 0;
-    manual_server.descriptor_revision = 0;
-    client_server::raw_client_server_client_t client (
-      zlink::framework::test::runtime_failure_options (
-        client_server::raw_client_server_client_options_t{
-          bytes ("client-s"),
-          {expected_server.channel_name, "security-s", 16u * 1024u * 1024u},
-          std::move (manual_server)}));
-    client.start ();
-
-    /* Fire the hello request and let the server answer it, without ever
-     * pumping the client — the admit completion parks unapplied. */
-    const auto deadline = std::chrono::steady_clock::now () + 5s;
-    bool served_hello = false;
-    while (!served_hello && std::chrono::steady_clock::now () < deadline) {
-        (void) server->drain_monitor_events (std::chrono::steady_clock::now ());
-        (void) client.drain_monitor_events (std::chrono::steady_clock::now ()).result ().value ();
-        const auto pump = server->pump_one (std::chrono::steady_clock::now ()).result ().value ();
-        served_hello = pump == client_server::client_server_pump_result_t::infrastructure;
-        if (!served_hello)
-            std::this_thread::sleep_for (1ms);
-    }
-    assert (served_hello);
-    /* Give the admit reply time to settle into the parked state. */
-    std::this_thread::sleep_for (300ms);
-
-    /* Terminate the physical pair before the parked reply is applied, and
-     * bring up a replacement server on the same endpoint. The client
-     * reconnects (same connection identity bytes, new physical pair), but
-     * the replacement server never answers the new hello — so the only
-     * admission the client could apply is the stale parked one. */
-    const auto endpoint = expected_server.advertised_endpoint;
-    server->close ();
-    server.reset ();
-    auto replacement_descriptor = server_descriptor;
-    replacement_descriptor.advertised_endpoint = endpoint;
-    auto replacement = std::make_unique<client_server::raw_client_server_server_t> (
-      zlink::framework::test::runtime_failure_options (
-        client_server::raw_client_server_server_options_t{{replacement_descriptor}}));
-    replacement->start ();
-    /* Drain the client so it observes the disconnect and the reconnect to
-     * the replacement (new physical pair; fires a fresh hello the
-     * replacement deliberately leaves unanswered). */
-    const auto drain_until = std::chrono::steady_clock::now () + 2s;
-    while (std::chrono::steady_clock::now () < drain_until) {
-        (void) client.drain_monitor_events (std::chrono::steady_clock::now ()).result ().value ();
-        std::this_thread::sleep_for (10ms);
-    }
-
-    /* Applying the parked admit from the previous pair must discard it as
-     * stale — the client stays unadmitted until the replacement answers. */
-    const auto assert_deadline = std::chrono::steady_clock::now () + 800ms;
-    while (std::chrono::steady_clock::now () < assert_deadline) {
-        (void) client.pump_one (std::chrono::steady_clock::now ()).result ().value ();
-        assert (!client.ready ());
-        std::this_thread::sleep_for (10ms);
-    }
-    assert (!client.ready ());
-    replacement->close ();
-}
-
-void verify_client_server_close_drains_parked_control_reply ()
-{
-    zlink::framework::runtime::offload_executor_t infrastructure (1);
-    protocol::client_server_server_admission_t descriptor{"client-server-close-drain",
-                                                          bytes ("server-close-drain"),
-                                                          41,
-                                                          1,
-                                                          100,
-                                                          mesh::service_node_state_t::serving,
-                                                          "security-close-drain",
-                                                          1024 * 1024,
-                                                          "tcp://127.0.0.1:0"};
-    client_server::raw_client_server_server_t server (
-      zlink::framework::test::runtime_failure_options (
-        client_server::raw_client_server_server_options_t{descriptor}),
-      {}, &infrastructure);
-    server.start ();
-    const auto expected = server.descriptor ();
-    std::promise<void> entered;
-    auto callback_entered = entered.get_future ();
-    std::promise<void> release;
-    const auto released = release.get_future ().share ();
-    zlink::poller_t client_poller;
-    auto options = zlink::framework::test::runtime_failure_options (
-      client_server::raw_client_server_client_options_t{
-        bytes ("client-close-drain"),
-        {expected.channel_name, expected.security_identity, expected.effective_max_message_bytes},
-        expected});
-    options.transport_poller = &client_poller;
-    options.control_reply_parked = [&] {
-        // Only the reply lane invokes this hook now that binding owns the deadline.
-        assert (runtime::state_lane_t::current ());
-        entered.set_value ();
-        released.wait ();
-    };
-    client_server::raw_client_server_client_t client (std::move (options));
-    client.start ();
-    const auto deadline = std::chrono::steady_clock::now () + 5s;
-    while (callback_entered.wait_for (0ms) != std::future_status::ready
-           && std::chrono::steady_clock::now () < deadline) {
-        (void) client.drain_monitor_events (std::chrono::steady_clock::now ()).result ().value ();
-        (void) server.drain_monitor_events (std::chrono::steady_clock::now ());
-        (void) server.pump_one (std::chrono::steady_clock::now ()).result ().value ();
-        // Drive the binding completion owner without applying the parked reply.
-        zlink::poll_event_t event;
-        (void) client_poller.wait (&event, 1, 0ms);
-        std::this_thread::sleep_for (1ms);
-    }
-    const bool parked = callback_entered.wait_for (0ms) == std::future_status::ready;
-    if (!parked) {
-        release.set_value ();
-        assert (parked);
-        return;
-    }
-    auto closing = client.close_task ();
-    const bool waited_for_reply_lane = !closing.await_ready ();
-    // Release before asserting so a regression cannot strand the fixture's callback.
-    release.set_value ();
-    closing.result ().value ();
-    assert (waited_for_reply_lane);
-    client.close_task ().result ().value ();
-    server.close ();
-}
+// Deleted verify_client_server_stale_admission_reply_is_discarded,
+// verify_client_server_close_drains_parked_control_reply, and
+// verify_client_server_admits_before_monitor_drain per 03-client-server-channel.ko.md §3.2
+// and 06-wire-protocol.ko.md ("ClientServer 방향"): ClientServer no longer exchanges
+// Framework hello/admit/update/probe control records.
 
 void verify_client_server_plain_hello_is_rejected ()
 {
-    /* Spec 51 §4 (ClientServer direction): admission rides the Core
-     * request/reply envelope — the server answers hello only on the reply
-     * of the client's request. A plain routed hello cannot be answered
-     * and must end as a protocol error instead of a raw routed admit. */
+    /* Spec 06-wire-protocol.ko.md ("ClientServer 방향") and 03-client-server-channel.ko.md §3.2:
+     * ClientServer accepts only ChannelHeader records (kind=0x02). Any ServiceRecord (kind=0x01)
+     * such as hello must be rejected as a protocol error. */
     protocol::client_server_server_admission_t server_descriptor{
       "client-server-plain",
       bytes ("server-p"),
       41,
       1,
       100,
-      mesh::service_node_state_t::preparing,
+      mesh::service_node_state_t::serving,
       "security-p",
       16u * 1024u * 1024u,
       "tcp://127.0.0.1:0"};
@@ -249,9 +106,6 @@ void verify_client_server_plain_hello_is_rejected ()
     bool sent = false;
     auto send_task = port.send (hello_message);
     while (!send_task.await_ready () && std::chrono::steady_clock::now () < send_deadline) {
-        /* The binding's DONTWAIT send keeps an unready-target wait token.
-         * Its public poller owner must drain WRITABLE before the awaitable
-         * can resubmit and settle. */
         zlink::poll_event_t event;
         (void) dealer_poller.wait (&event, 1, 10ms);
     }
@@ -263,8 +117,8 @@ void verify_client_server_plain_hello_is_rejected ()
     auto result = client_server::client_server_pump_result_t::no_data;
     while (result == client_server::client_server_pump_result_t::no_data
            && std::chrono::steady_clock::now () < deadline) {
-        (void) server.drain_monitor_events (std::chrono::steady_clock::now ());
-        result = server.pump_one (std::chrono::steady_clock::now ()).result ().value ();
+        (void) server.drain_monitor_events ();
+        result = server.pump_one ().result ().value ();
         if (result == client_server::client_server_pump_result_t::no_data)
             std::this_thread::sleep_for (1ms);
     }
@@ -280,70 +134,42 @@ void verify_client_server_independent_raw_path ()
       41,
       1,
       100,
-      mesh::service_node_state_t::preparing,
+      mesh::service_node_state_t::serving,
       "security-a",
       16u * 1024u * 1024u,
       "tcp://127.0.0.1:0"};
     client_server::raw_client_server_server_t server (
       zlink::framework::test::runtime_failure_options (
         client_server::raw_client_server_server_options_t{server_descriptor}));
-    // A protobuf service head followed by a second part is an invalid record.
+    // Spec 06-wire-protocol.ko.md ("ClientServer 방향"): invalid/multi-part records are rejected.
     zlink::received_t application_candidate;
     application_candidate.parts ().push_back (zlink::message_t::from (
       protocol::encode_liveness (protocol::service_command_t::kLivenessProbe, 7)));
     application_candidate.parts ().push_back (zlink::message_t::allocate (0));
-    assert (server.consume_control (application_candidate)
-            == client_server::client_server_pump_result_t::protocol_error);
+    assert (!server.accept_manual_inbound (application_candidate));
     zlink::received_t invalid_control;
-    assert (server.consume_control (invalid_control)
-            == client_server::client_server_pump_result_t::protocol_error);
+    assert (!server.accept_manual_inbound (invalid_control));
     server.start ();
     auto expected_server = server.descriptor ();
-    auto manual_server = expected_server;
-    manual_server.server_routing_id.clear ();
-    manual_server.lifecycle_generation = 0;
-    manual_server.descriptor_revision = 0;
-    client_server::raw_client_server_client_options_t client_options{
-      bytes ("client-a"),
-      {expected_server.channel_name, "security-a", 16u * 1024u * 1024u},
-      std::move (manual_server)};
+    client_server::raw_client_server_client_options_t client_options;
+    client_options.client_routing_id = bytes ("client-a");
+    client_options.channel_name = expected_server.channel_name;
+    client_options.max_message_bytes = 16u * 1024u * 1024u;
     client_options.runtime_failures =
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> ();
     client_server::raw_client_server_client_t client (std::move (client_options));
     client.start ();
+    client.connect_endpoint (expected_server.advertised_endpoint);
     const auto deadline = std::chrono::steady_clock::now () + 5s;
-    while (!client.ready () && std::chrono::steady_clock::now () < deadline) {
-        const auto now = std::chrono::steady_clock::now ();
-        (void) server.drain_monitor_events (now);
-        (void) client.drain_monitor_events (now).result ().value ();
-        const auto server_pump = server.pump_one (now).result ().value ();
-        const auto client_pump = client.pump_one (now).result ().value ();
-        assert (server_pump != client_server::client_server_pump_result_t::protocol_error);
-        assert (client_pump != client_server::client_server_pump_result_t::protocol_error);
-        std::this_thread::sleep_for (1ms);
+    bool ready = false;
+    while (!ready && std::chrono::steady_clock::now () < deadline) {
+        (void) server.drain_monitor_events ();
+        const auto targets = client.snapshot_targets_task ().result ().value ();
+        ready = !targets.empty () && targets.front ().ready;
+        if (!ready)
+            std::this_thread::sleep_for (1ms);
     }
-    assert (client.ready ());
-
-    const auto liveness_base = std::chrono::steady_clock::now ();
-    const auto first_probe = client.tick_liveness (liveness_base + 5s).result ().value ();
-    assert (first_probe.probes.size () == 1);
-    client_server::client_server_pump_result_t probe_pump =
-      client_server::client_server_pump_result_t::no_data;
-    while (probe_pump == client_server::client_server_pump_result_t::no_data
-           && std::chrono::steady_clock::now () < deadline) {
-        probe_pump = server.pump_one (std::chrono::steady_clock::now ()).result ().value ();
-    }
-    assert (probe_pump == client_server::client_server_pump_result_t::infrastructure);
-    client_server::client_server_pump_result_t ack_pump =
-      client_server::client_server_pump_result_t::no_data;
-    while (ack_pump == client_server::client_server_pump_result_t::no_data
-           && std::chrono::steady_clock::now () < deadline) {
-        ack_pump = client.pump_one (std::chrono::steady_clock::now ()).result ().value ();
-    }
-    assert (ack_pump == client_server::client_server_pump_result_t::infrastructure);
-    const auto next_probe = client.tick_liveness (liveness_base + 10s).result ().value ();
-    assert (next_probe.probes.size () == 1);
-    assert (next_probe.probes.front ().probe_id != first_probe.probes.front ().probe_id);
+    assert (ready);
 
     assert (
       client.send ({"ClientServerSend", "application/json", bytes ("send")}).result ().value ()
@@ -352,7 +178,7 @@ void verify_client_server_independent_raw_path ()
       client_server::client_server_pump_result_t::no_data;
     while (send_pump != client_server::client_server_pump_result_t::application
            && std::chrono::steady_clock::now () < deadline) {
-        send_pump = server.pump_one (std::chrono::steady_clock::now ()).result ().value ();
+        send_pump = server.pump_one ().result ().value ();
     }
     assert (send_pump == client_server::client_server_pump_result_t::application);
     auto send_claim = zlink::framework::test::claim_mailbox (
@@ -377,7 +203,7 @@ void verify_client_server_independent_raw_path ()
       client_server::client_server_pump_result_t::no_data;
     while (request_pump != client_server::client_server_pump_result_t::application
            && std::chrono::steady_clock::now () < deadline) {
-        request_pump = server.pump_one (std::chrono::steady_clock::now ()).result ().value ();
+        request_pump = server.pump_one ().result ().value ();
     }
     assert (request_pump == client_server::client_server_pump_result_t::application);
     auto request_claim = zlink::framework::test::claim_mailbox (
@@ -391,7 +217,7 @@ void verify_client_server_independent_raw_path ()
               .value ());
     assert (server.mailbox ().release (*request_claim));
     while (!request_task.await_ready () && std::chrono::steady_clock::now () < deadline) {
-        const auto pump = client.pump_one (std::chrono::steady_clock::now ()).result ().value ();
+        const auto pump = client.pump_one ().result ().value ();
         assert (pump != client_server::client_server_pump_result_t::protocol_error);
         std::this_thread::sleep_for (1ms);
     }
@@ -411,7 +237,7 @@ void verify_client_server_independent_raw_path ()
     request_pump = client_server::client_server_pump_result_t::no_data;
     while (request_pump != client_server::client_server_pump_result_t::application
            && std::chrono::steady_clock::now () < deadline) {
-        request_pump = server.pump_one (std::chrono::steady_clock::now ()).result ().value ();
+        request_pump = server.pump_one ().result ().value ();
     }
     assert (request_pump == client_server::client_server_pump_result_t::application);
     request_claim = zlink::framework::test::claim_mailbox (
@@ -426,7 +252,7 @@ void verify_client_server_independent_raw_path ()
               .value ());
     assert (server.mailbox ().release (*request_claim));
     while (!rejected_task.await_ready () && std::chrono::steady_clock::now () < deadline) {
-        const auto pump = client.pump_one (std::chrono::steady_clock::now ()).result ().value ();
+        const auto pump = client.pump_one ().result ().value ();
         assert (pump != client_server::client_server_pump_result_t::protocol_error);
         std::this_thread::sleep_for (1ms);
     }
@@ -446,7 +272,7 @@ void verify_client_server_independent_raw_path ()
     auto large_claim = zlink::framework::test::claim_mailbox (
       server.mailbox (), mesh::service_mailbox_domain_t::application, 1, 2u * 1024u * 1024u);
     while (!large_claim && std::chrono::steady_clock::now () < large_deadline) {
-        const auto pump = server.pump_one (std::chrono::steady_clock::now ()).result ().value ();
+        const auto pump = server.pump_one ().result ().value ();
         assert (pump != client_server::client_server_pump_result_t::protocol_error);
         large_claim = zlink::framework::test::claim_mailbox (
           server.mailbox (), mesh::service_mailbox_domain_t::application, 1, 2u * 1024u * 1024u);
@@ -462,7 +288,7 @@ void verify_client_server_independent_raw_path ()
               .value ());
     assert (server.mailbox ().release (*large_claim));
     while (!large_task.await_ready () && std::chrono::steady_clock::now () < large_deadline) {
-        const auto pump = client.pump_one (std::chrono::steady_clock::now ()).result ().value ();
+        const auto pump = client.pump_one ().result ().value ();
         assert (pump != client_server::client_server_pump_result_t::protocol_error);
         std::this_thread::sleep_for (1ms);
     }
@@ -473,68 +299,6 @@ void verify_client_server_independent_raw_path ()
     assert (large_result.payload.size () == large_reply.size ());
     assert (std::memcmp (large_result.payload.data (), large_reply.data (), large_reply.size ())
             == 0);
-}
-
-void verify_client_server_admits_before_monitor_drain ()
-{
-    protocol::client_server_server_admission_t server_descriptor{
-      "client-server-monitor-order",
-      bytes ("server-monitor-order"),
-      41,
-      1,
-      100,
-      mesh::service_node_state_t::preparing,
-      "security-monitor-order",
-      1024 * 1024,
-      "tcp://127.0.0.1:0"};
-    client_server::raw_client_server_server_t server (
-      zlink::framework::test::runtime_failure_options (
-        client_server::raw_client_server_server_options_t{server_descriptor}));
-    server.start ();
-    const auto expected_server = server.descriptor ();
-
-    std::vector<std::unique_ptr<client_server::raw_client_server_client_t>> clients;
-    for (const auto &client_id : {"client-monitor-a", "client-monitor-b"}) {
-        clients.push_back (std::make_unique<client_server::raw_client_server_client_t> (
-          zlink::framework::test::runtime_failure_options (
-            client_server::raw_client_server_client_options_t{
-              bytes (client_id),
-              {expected_server.channel_name, expected_server.security_identity,
-               expected_server.effective_max_message_bytes},
-              expected_server})));
-        clients.back ()->start ();
-    }
-
-    const auto deadline = std::chrono::steady_clock::now () + 5s;
-    while (std::chrono::steady_clock::now () < deadline) {
-        const auto now = std::chrono::steady_clock::now ();
-        for (auto &client : clients) {
-            (void) client->drain_monitor_events (now).result ().value ();
-            const auto client_pump = client->pump_one (now).result ().value ();
-            assert (client_pump != client_server::client_server_pump_result_t::protocol_error);
-        }
-
-        // The server monitor queue is deliberately not drained here. A
-        // received hello already identifies the route that must receive the
-        // admission response.
-        const auto server_pump = server.pump_one (now).result ().value ();
-        assert (server_pump != client_server::client_server_pump_result_t::protocol_error);
-
-        bool all_ready = true;
-        for (auto &client : clients) {
-            (void) client->pump_one (now).result ().value ();
-            all_ready = all_ready && client->ready ();
-        }
-        if (all_ready)
-            break;
-        std::this_thread::sleep_for (1ms);
-    }
-
-    for (const auto &client : clients)
-        assert (client->ready ());
-    for (auto &client : clients)
-        client->close ();
-    server.close ();
 }
 
 void verify_client_server_weighted_selection ()

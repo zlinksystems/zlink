@@ -21,13 +21,12 @@
 
 #include <atomic>
 #include <condition_variable>
-#include <deque>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
-#include <future>
 #include <vector>
 
 namespace zlink::framework::runtime::client_server
@@ -42,7 +41,6 @@ framework_runtime_state_t client_server_framework_state (mesh::service_node_stat
  * while the queue has room. */
 task_t<bool>
 pump_server_transport (std::shared_ptr<raw_client_server_server_t> server,
-                       mesh::service_liveness_registry_t::clock_t::time_point now,
                        std::shared_ptr<application_job_queue_t> application_jobs,
                        std::shared_ptr<application_job_queue_t::permit_t> application_permit,
                        receive_batch_budget_t budget = {},
@@ -98,14 +96,8 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     friend struct client_server_location_runtime_test_access_t;
 
     struct server_entry_t;
-    struct client_connection_t;
     struct client_channel_t;
-    struct target_t;
-    // An aliasing pointer retains the published plan until submission or waiter delivery.
-    using selected_target_t = std::shared_ptr<const target_t>;
     struct pump_task_state_t;
-    struct ready_waiter_t;
-    struct snapshot_connection_t;
     struct snapshot_source_t;
     struct worker_lane_snapshot_t;
     struct worker_request_t;
@@ -145,11 +137,6 @@ class client_server_location_runtime_t final : public client_server_runtime_t
                        std::string_view content_type,
                        detail::wire_body_t message,
                        const std::map<std::string, std::string> &metadata);
-    task_t<void> send_slow (client_channel_t &channel,
-                            std::string packet_name,
-                            std::string content_type,
-                            detail::wire_body_t message,
-                            std::map<std::string, std::string> metadata);
     void request (const std::shared_ptr<client_channel_t> &channel,
                   std::string_view packet_name,
                   std::string_view content_type,
@@ -157,24 +144,7 @@ class client_server_location_runtime_t final : public client_server_runtime_t
                   std::chrono::steady_clock::time_point deadline,
                   const std::map<std::string, std::string> &metadata,
                   detail::request_receiver_t<encoded_payload_t> receiver);
-    selected_target_t
-    try_select_ready (client_channel_t &channel,
-                      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
-    task_t<selected_target_t>
-    select_ready (client_channel_t &channel,
-                  std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
-    result_t<client_channel_t *> select_channel_locked (const std::string &channel_name);
-    result_t<selected_target_t>
-    select_ready_locked (const std::string &channel_name,
-                         std::optional<std::chrono::steady_clock::time_point> deadline);
-    task_t<void> complete_ready_waiters ();
 
-    static std::uint32_t
-    effective_max_message_bytes (const channel_capability_snapshot_t &capability);
-    static std::vector<std::uint8_t> client_routing_id (const channel_snapshot_t &channel);
-    static protocol::client_server_server_admission_t
-    to_admission (const client_server_server_descriptor_t &descriptor,
-                  std::uint32_t effective_max_message_bytes);
     static client_server_server_descriptor_t
     to_descriptor (const protocol::client_server_server_admission_t &admission,
                    const location_owner_token_t &owner);
@@ -216,8 +186,7 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     std::size_t _server_pump_cursor = 0;
     std::size_t _client_pump_cursor = 0;
     std::vector<server_entry_t *> _server_pump_snapshot;
-    std::vector<client_connection_t *> _client_pump_snapshot;
-    std::vector<std::unique_ptr<ready_waiter_t>> _ready_waiters;
+    std::vector<client_channel_t *> _client_pump_snapshot;
     std::unique_ptr<zlink::poller_t> _transport_poller;
     std::shared_ptr<eventing::runtime_wake_timer_t> _wake_timer =
       std::make_shared<eventing::runtime_wake_timer_t> ();

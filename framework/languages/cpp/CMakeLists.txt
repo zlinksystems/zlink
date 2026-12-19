@@ -2750,6 +2750,17 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${CMAKE_CURRENT_BINARY_DIR})
   add_dependencies(test_cpp_framework_client_server_observation
     zlink_framework_service_wire_proto)
+  add_zlink_framework_test(
+    test_cpp_framework_client_server_single_dealer
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_single_dealer.cpp
+    "framework-unit;framework-contract;framework-client-server;framework-monitoring")
+  target_use_zlink_gtest_main(test_cpp_framework_client_server_single_dealer)
+  target_include_directories(test_cpp_framework_client_server_single_dealer PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR})
+  add_dependencies(test_cpp_framework_client_server_single_dealer
+    zlink_framework_service_wire_proto
+    zlink_framework_channel_header_proto)
   add_executable(test_cpp_framework_client_server_manual_snapshot
     tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_manual_snapshot.cpp)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_client_server_manual_snapshot)
@@ -3944,12 +3955,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       "framework-unit;framework-regression;framework-client-server;liveness")
     target_include_directories(test_cpp_framework_manual_source_threads PRIVATE
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
-    add_zlink_framework_test(
-      test_cpp_framework_client_server_control_submit
-      tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_control_submit.cpp
-      "framework-unit;framework-regression;framework-client-server;liveness")
-    target_include_directories(test_cpp_framework_client_server_control_submit PRIVATE
-      ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    # test_cpp_framework_client_server_control_submit deleted per 03-client-server-channel.ko.md §3.2, §4.2
+    # and 06-wire-protocol.ko.md ("ClientServer 방향"): ClientServer no longer exchanges Framework control frames.
     target_use_zlink_gtest_main(test_cpp_framework_manual_ingress_wait)
     target_include_directories(test_cpp_framework_manual_ingress_wait PRIVATE
       ${CMAKE_CURRENT_BINARY_DIR}

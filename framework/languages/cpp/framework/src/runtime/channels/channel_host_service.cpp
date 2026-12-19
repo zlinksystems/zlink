@@ -215,17 +215,8 @@ class channel_host_service_t::server_loop_t
         while (!_stop->load (std::memory_order_acquire)) {
             apply_runtime_options ();
             drain_monitor_events ();
-            const auto now = mesh::service_liveness_registry_t::clock_t::now ();
-            auto next = _source->advance_liveness (now);
-            const auto remaining = [&] {
-                return next
-                         ? std::max (std::chrono::milliseconds::zero (),
-                                     std::chrono::ceil<std::chrono::milliseconds> (
-                                       *next - mesh::service_liveness_registry_t::clock_t::now ()))
-                         : std::chrono::milliseconds (-1);
-            };
             try {
-                const auto readiness = _source->poll (remaining ());
+                const auto readiness = _source->poll (std::chrono::milliseconds (-1));
                 if (!readiness || *readiness == zlink::poll_event_flag_t::none)
                     continue;
             }
@@ -240,7 +231,7 @@ class channel_host_service_t::server_loop_t
               [this] { _source->signal_activity (); }, application_job_queue_t::origin_t::remote,
               static_cast<std::uint32_t> (dispatch_limits::receive_batch_messages));
             if (!permit) {
-                (void) _source->poll (remaining (), false);
+                (void) _source->poll (std::chrono::milliseconds (-1), false);
                 continue;
             }
             if (!*permit)
@@ -251,7 +242,6 @@ class channel_host_service_t::server_loop_t
             mailbox.begin_application_receive_turn ();
             try {
                 receive_batch_budget_t budget;
-                std::vector<client_server::received_application_activity_t> activity;
                 auto next_permit = (**permit).take ();
                 while (next_permit && budget.can_receive ()
                        && !_stop->load (std::memory_order_acquire)) {
@@ -270,21 +260,13 @@ class channel_host_service_t::server_loop_t
                         for (const auto &part : received.parts ())
                             bytes += part.size ();
                     budget.account (bytes);
-                    if (auto control = _source->consume_control (received)) {
-                        received.close ();
-                        next = _source->next_liveness_activity ();
-                    } else {
-                        if (next && received.routing_id ()) {
-                            activity.push_back ({*received.routing_id (),
-                                                 mesh::service_liveness_registry_t::clock_t::now (),
-                                                 received.route_generation ()});
-                        }
+                    if (_source->accept_manual_inbound (received, &_runtime.dispatch_options_ref ())) {
                         enqueue_application (incoming, std::move (next_permit));
+                    } else {
+                        received.close ();
                     }
                     next_permit = (**permit).take ();
                 }
-                if (!activity.empty ())
-                    _source->record_application_activity (activity);
             }
             catch (...) {
                 mailbox.end_application_receive_turn ();
@@ -302,6 +284,7 @@ class channel_host_service_t::server_loop_t
 
     bool wait_for_accepted_callbacks_until (std::chrono::steady_clock::time_point deadline)
     {
+        _shutdown_deadline = deadline;
         return _handler_executor->wait_for_application_until (deadline);
     }
 
@@ -313,7 +296,7 @@ class channel_host_service_t::server_loop_t
         _handler_executor->drain ();
         _source->mailbox ().bind_application_dispatch ({}, {});
         drain_monitor_events ();
-        _server_owners->finish_stop (_channel_name);
+        _server_owners->finish_stop (_channel_name, _shutdown_deadline);
         _source.reset ();
     }
 
@@ -579,8 +562,6 @@ class channel_host_service_t::server_loop_t
         const auto peer_weight = _runtime.server_peer_weight_override (_channel_name);
         if (!peer_weight || (_applied_peer_weight && *_applied_peer_weight == *peer_weight))
             return;
-        _source->router ().options ().peer_weight (
-          zlink::peer_weight_t::value (static_cast<std::uint32_t> (std::min (*peer_weight, 100))));
         _source->set_descriptor_weight (static_cast<std::uint32_t> (*peer_weight));
         _applied_peer_weight = *peer_weight;
     }
@@ -606,18 +587,6 @@ class channel_host_service_t::server_loop_t
             if (!kind) {
                 continue;
             }
-            if (!event->remote_addr.empty ()) {
-                if (*kind == detail::socket_event_kind_t::connected) {
-                    _pending_handshake_remotes.insert (event->remote_addr);
-                } else if (*kind == detail::socket_event_kind_t::connection_ready) {
-                    _pending_handshake_remotes.erase (event->remote_addr);
-                } else if (*kind == detail::socket_event_kind_t::disconnected
-                           && _pending_handshake_remotes.erase (event->remote_addr) != 0) {
-                    _runtime.publish_socket_event (_channel_name,
-                                                   detail::socket_event_kind_t::handshake_failed,
-                                                   event->local_addr, event->remote_addr);
-                }
-            }
             _runtime.publish_socket_event (_channel_name, *kind, event->local_addr,
                                            event->remote_addr);
         }
@@ -634,8 +603,8 @@ class channel_host_service_t::server_loop_t
     application_job_queue_t::supply_request_t _supply;
     std::shared_ptr<client_server::server_owner_registry_t> _server_owners;
     std::shared_ptr<client_server::raw_client_server_server_t> _source;
-    std::set<std::string> _pending_handshake_remotes;
     std::optional<int> _applied_peer_weight;
+    std::optional<std::chrono::steady_clock::time_point> _shutdown_deadline;
     std::unique_ptr<offload_executor_t> _handler_executor;
     offload_executor_t::retained_work_t _receive_turn;
 };

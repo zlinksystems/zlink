@@ -15,10 +15,10 @@
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include <runtime/locations/location_repository.hpp>
-#include "runtime/client_server/weighted_selector.hpp"
 #include "runtime/configuration/service_scope.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
+#include "runtime/transport/endpoint_notation.hpp"
 
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/Contracts/Eventing/poller.hpp>
@@ -42,17 +42,6 @@ namespace
 {
 std::atomic<std::uintptr_t> next_client_server_poller_slot{1};
 
-std::string connection_key (const client_server_server_descriptor_t &descriptor)
-{
-    return descriptor.server_rid.to_hex () + "|" + std::to_string (descriptor.lifecycle_generation);
-}
-
-
-std::string manual_connection_key (std::string_view endpoint)
-{
-    return "manual|" + std::string (endpoint);
-}
-
 void trace_client_server_runtime_failure (const dispatch_options_t &options,
                                           std::string_view stage,
                                           std::string_view error) noexcept
@@ -71,31 +60,18 @@ void trace_client_server_runtime_failure (const dispatch_options_t &options,
       detail::dispatch_options_access_t::telemetry_registration (options));
 }
 
-client_server_server_descriptor_t manual_descriptor (std::string_view channel_name,
-                                                     std::string_view endpoint)
-{
-    return client_server_server_descriptor_t{
-      .channel_name = std::string (channel_name),
-      .endpoint = std::string (endpoint),
-      .weight = 100,
-      .state = framework_runtime_state_t::serving,
-      .security_identity = std::string (location_runtime_worker::default_security_identity)};
-}
-
-
 framework_runtime_state_t current_state (const location_runtime_t &locations)
 {
     return locations.draining () ? framework_runtime_state_t::draining
                                  : framework_runtime_state_t::serving;
 }
 
-task_t<bool> pump_client_transport (std::shared_ptr<raw_client_server_client_t> client,
-                                    mesh::service_liveness_registry_t::clock_t::time_point now)
+task_t<bool> pump_client_transport (std::shared_ptr<raw_client_server_client_t> client)
 {
-    bool progressed = (co_await client->drain_monitor_events (now)) != 0;
+    bool progressed = (co_await client->drain_monitor_events ()) != 0;
     receive_batch_budget_t budget;
     while (budget.can_receive ()) {
-        const auto result = co_await client->pump_one (now);
+        const auto result = co_await client->pump_one ();
         if (result == client_server_pump_result_t::no_data
             || result == client_server_pump_result_t::backpressured)
             break;
@@ -104,8 +80,19 @@ task_t<bool> pump_client_transport (std::shared_ptr<raw_client_server_client_t> 
         if (budget.exhausted ())
             break;
     }
-    const auto tick = co_await client->tick_liveness (now);
-    co_return progressed || !tick.probes.empty () || !tick.timed_out_nodes.empty ();
+    co_return progressed;
+}
+
+bool should_keep_descriptor (const client_server_server_descriptor_t &existing,
+                             const client_server_server_descriptor_t &candidate) noexcept
+{
+    // Spec 03-client-server-channel.ko.md §4.2, §7: within the same server identity
+    // and lifecycle generation, only a higher descriptor revision supersedes the older one.
+    if (existing.server_rid == candidate.server_rid
+        && existing.lifecycle_generation == candidate.lifecycle_generation) {
+        return candidate.descriptor_revision < existing.descriptor_revision;
+    }
+    return false;
 }
 
 } // namespace
@@ -122,11 +109,6 @@ std::uintptr_t next_transport_poller_slot () noexcept
     return slot;
 }
 
-std::string stable_key (const client_server_server_descriptor_t &descriptor)
-{
-    return descriptor.server_rid.to_hex ();
-}
-
 // A runtime without a Location Store has no lease or polling options; the
 // defaults pace manual-endpoint reconciliation and bound the stop wait.
 const location_options_t &location_options_of (const location_runtime_t *locations)
@@ -140,20 +122,18 @@ const location_options_t &location_options_of (const location_runtime_t *locatio
 using location_runtime_worker::default_security_identity;
 using location_runtime_worker::location_options_of;
 using location_runtime_worker::next_transport_poller_slot;
-using location_runtime_worker::stable_key;
 
 task_t<bool>
 pump_server_transport (std::shared_ptr<raw_client_server_server_t> server,
-                       mesh::service_liveness_registry_t::clock_t::time_point now,
                        std::shared_ptr<application_job_queue_t> application_jobs,
                        std::shared_ptr<application_job_queue_t::permit_t> application_permit,
                        receive_batch_budget_t budget,
                        const dispatch_options_t *dispatch_options)
 {
-    bool progressed = (co_await server->drain_monitor_events_task (now)) != 0;
+    bool progressed = (co_await server->drain_monitor_events_task ()) != 0;
     std::vector<received_application_record_t> application_records;
     while (application_permit && budget.can_receive ()) {
-        const auto result = co_await server->pump_one (now, std::move (application_permit), &budget,
+        const auto result = co_await server->pump_one (std::move (application_permit), &budget,
                                                        &application_records, dispatch_options);
         if (result == client_server_pump_result_t::no_data
             || result == client_server_pump_result_t::backpressured)
@@ -166,8 +146,7 @@ pump_server_transport (std::shared_ptr<raw_client_server_server_t> server,
               std::make_shared<application_job_queue_t::permit_t> (std::move (*next));
     }
     (void) co_await server->enqueue_application_records (application_records, dispatch_options);
-    const auto tick = co_await server->tick_liveness (now);
-    co_return progressed || !tick.probes.empty () || !tick.timed_out_nodes.empty ();
+    co_return progressed;
 }
 
 struct client_server_location_runtime_t::transport_role_t final : offload_executor_t::role_t
@@ -364,6 +343,11 @@ task_t<bool> client_server_location_runtime_t::publish_servers_task (location_wr
 {
     if (!_locations)
         co_return true;
+    const bool usable = _locations->owner_lease_usable ();
+    for (auto &[_, server] : _servers) {
+        if (const auto raw = server->owner.lock ())
+            co_await raw->set_fenced_task (!usable);
+    }
     const auto owner = co_await _locations->current_owner_token_task ();
     if (!owner) {
         co_return std::none_of (_servers.begin (), _servers.end (), [] (const auto &entry) {
@@ -426,146 +410,91 @@ task_t<void> client_server_location_runtime_t::reconcile_task (
 }
 
 task_t<void> client_server_location_runtime_t::reconcile_channel_task (
-  client_channel_t &channel, const raw_client_server_client_t::transport_turn_t &transport_turn)
+  client_channel_t &channel, const raw_client_server_client_t::transport_turn_t &)
 {
-    std::map<std::string, client_server_server_descriptor_t> desired;
-    location_page_request_t page;
-    do {
-        if (!_store)
-            break;
-        const auto listed = co_await _store->list_client_servers (channel.snapshot.name, page);
-        for (const auto &descriptor : listed.items) {
-            if ((descriptor.state == framework_runtime_state_t::stopped)
-                || descriptor.state == framework_runtime_state_t::error)
-                continue;
-            if (!(co_await owner_is_live_task (descriptor)))
-                continue;
-            desired.insert_or_assign (connection_key (descriptor), descriptor);
-        }
-        page.continuation_token = listed.continuation_token;
-    } while (page.continuation_token);
-
-    for (const auto &endpoint : channel.snapshot.client.connect_endpoints) {
-        const auto discovered =
-          std::find_if (desired.begin (), desired.end (),
-                        [&] (const auto &entry) { return entry.second.endpoint == endpoint; });
-        if (discovered == desired.end ()) {
-            desired.emplace (manual_connection_key (endpoint),
-                             manual_descriptor (channel.snapshot.name, endpoint));
-        }
-    }
-    std::vector<std::shared_ptr<raw_client_server_client_t>> close;
-    for (const auto &[key, descriptor] : desired) {
-        bool exists = false;
-        {
-            co_await _lane.run_task ([&] {
-                const auto found = channel.connections.find (key);
-                if (found != channel.connections.end ()) {
-                    if (found->second.descriptor.endpoint != descriptor.endpoint
-                        || found->second.descriptor.server_rid != descriptor.server_rid
-                        || found->second.descriptor.lifecycle_generation
-                             != descriptor.lifecycle_generation
-                        || found->second.descriptor.weight != descriptor.weight
-                        || found->second.descriptor.state != descriptor.state) {
-                        found->second.descriptor = descriptor;
-                        channel.publish_selection ();
-                    }
-                    exists = true;
-                } else if (!key.starts_with ("manual|")) {
-                    const auto manual =
-                      channel.connections.find (manual_connection_key (descriptor.endpoint));
-                    if (manual != channel.connections.end ()) {
-                        auto connection = std::move (manual->second);
-                        channel.connections.erase (manual);
-                        connection.descriptor = descriptor;
-                        channel.connections.emplace (key, std::move (connection));
-                        channel.publish_selection ();
-                        exists = true;
-                    }
+    // Spec 03-client-server-channel.ko.md §3.1, §4.2, §7, §8:
+    // Reconcile merges manual endpoints, live automatic descriptors (including
+    // draining so in-flight replies are preserved), and the same-process local
+    // server into one normalized endpoint set, diffing connect/disconnect on the
+    // channel's single DEALER socket. Store outages preserve last known endpoints.
+    std::map<std::string, client_server_server_descriptor_t> discovered;
+    bool store_read_ok = false;
+    if (_store) {
+        try {
+            location_page_request_t page;
+            do {
+                const auto listed = co_await _store->list_client_servers (channel.snapshot.name,
+                                                                          page);
+                for (const auto &descriptor : listed.items) {
+                    if (descriptor.state == framework_runtime_state_t::stopped
+                        || descriptor.state == framework_runtime_state_t::error)
+                        continue;
+                    if (!(co_await owner_is_live_task (descriptor)))
+                        continue;
+                    const auto ep = transport::normalize_endpoint (descriptor.endpoint);
+                    if (ep.empty ())
+                        continue;
+                    const auto existing = discovered.find (ep);
+                    if (existing != discovered.end ()
+                        && should_keep_descriptor (existing->second, descriptor))
+                        continue;
+                    discovered.insert_or_assign (ep, descriptor);
                 }
-                return true;
-            });
+                page.continuation_token = listed.continuation_token;
+            } while (page.continuation_token);
+            store_read_ok = true;
         }
-        if (exists)
-            continue;
-        protocol::client_server_client_admission_t admission;
-        admission.channel_name = channel.snapshot.name;
-        admission.security_identity = std::string (default_security_identity);
-        admission.effective_max_message_bytes =
-          effective_max_message_bytes (channel.snapshot.client);
-        auto expected =
-          key.starts_with ("manual|")
-            ? protocol::client_server_server_admission_t{.channel_name = channel.snapshot.name,
-                                                         .security_identity =
-                                                           std::string (default_security_identity),
-                                                         .effective_max_message_bytes =
-                                                           admission.effective_max_message_bytes,
-                                                         .advertised_endpoint = descriptor.endpoint}
-            : to_admission (descriptor, admission.effective_max_message_bytes);
-        raw_client_server_client_options_t options{channel.routing_id, admission,
-                                                   std::move (expected)};
-        options.transport_poller = _transport_poller.get ();
-        options.transport_poller_slot = next_transport_poller_slot ();
-        options.transport_monitor_slot = next_transport_poller_slot ();
-        options.runtime_failures = _channel_runtime.runtime_failures ();
-        options.outbound_pending = _channel_runtime.outbound_pending_counter ();
-        options.control_reply_parked = [wake = _wake_timer] { wake->signal (); };
-        auto raw = std::make_shared<raw_client_server_client_t> (std::move (options),
-                                                                 _channel_runtime.core_context ());
-        co_await raw->start_task (transport_turn);
-        co_await _lane.run_task ([&] {
-            channel.connections.emplace (key, client_connection_t{descriptor, std::move (raw)});
-            return true;
-        });
+        catch (const std::exception &error) {
+            trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
+                                                 "reconcile-store-outage", error.what ());
+        }
+        catch (...) {
+            trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
+                                                 "reconcile-store-outage", "unknown exception");
+        }
     }
 
-    auto stale = co_await _lane.run_task ([&] {
-        std::vector<std::pair<std::string, std::shared_ptr<raw_client_server_client_t>>> result;
-        for (const auto &[key, connection] : channel.connections) {
-            if (desired.contains (key))
-                continue;
-            const auto stable = stable_key (connection.descriptor);
-            const auto replacement =
-              std::find_if (channel.connections.begin (), channel.connections.end (),
-                            [&] (const auto &candidate) {
-                                return desired.contains (candidate.first)
-                                       && stable_key (candidate.second.descriptor) == stable;
-                            });
-            result.emplace_back (
-              key, replacement == channel.connections.end () ? nullptr : replacement->second.owner);
-        }
-        return result;
-    });
-    std::vector<bool> remove;
-    remove.reserve (stale.size ());
-    for (const auto &[_, replacement] : stale) {
-        bool remove_stale = !replacement;
-        if (replacement)
-            remove_stale = co_await replacement->ready_task ();
-        remove.push_back (remove_stale);
-    }
-    if (!stale.empty ()) {
-        co_await _lane.run_task ([&] {
-            for (std::size_t i = 0; i < stale.size (); ++i) {
-                if (!remove[i])
-                    continue;
-                const auto found = channel.connections.find (stale[i].first);
-                close.push_back (found->second.owner);
-                channel.connections.erase (found);
+    const auto desired_endpoints = co_await _lane.run_task ([&] {
+        if (store_read_ok) {
+            std::map<std::string, client_server_server_descriptor_t> merged;
+            for (const auto &[ep, candidate] : discovered) {
+                const auto previous = channel.descriptors_by_endpoint.find (ep);
+                if (previous != channel.descriptors_by_endpoint.end ()
+                    && should_keep_descriptor (previous->second, candidate)) {
+                    merged.emplace (ep, previous->second);
+                } else {
+                    merged.emplace (ep, candidate);
+                }
             }
-            if (!close.empty ())
-                channel.publish_selection ();
-            return true;
-        });
+            channel.descriptors_by_endpoint = std::move (merged);
+        }
+        std::set<std::string> desired = channel.manual_endpoints;
+        for (const auto &[ep, _] : channel.descriptors_by_endpoint)
+            desired.insert (ep);
+        if (const auto local = _server_owners->published (channel.snapshot.name)) {
+            if (local->state != mesh::service_node_state_t::stopped
+                && local->state != mesh::service_node_state_t::error) {
+                const auto ep = transport::normalize_endpoint (local->advertised_endpoint);
+                if (!ep.empty ())
+                    desired.insert (ep);
+            }
+        }
+        return desired;
+    });
+
+    const auto connected = co_await channel.client->connected_endpoints_task ();
+    for (const auto &ep : desired_endpoints) {
+        if (!connected.contains (ep))
+            (void) co_await channel.client->connect_endpoint_task (ep);
     }
-    for (auto &owner : close)
-        co_await owner->close_task (transport_turn);
+    for (const auto &ep : connected) {
+        if (!desired_endpoints.contains (ep))
+            (void) co_await channel.client->disconnect_endpoint_task (ep);
+    }
 }
 
 task_t<void> client_server_location_runtime_t::pump ()
 {
-    /* The worker uses the same client snapshot for pumping and liveness scheduling. */
-    const auto now = mesh::service_liveness_registry_t::clock_t::now ();
     const auto take_completed =
       [] (const std::shared_ptr<pump_task_state_t> &state) -> std::optional<result_t<bool>> {
         if (!state || !state->task || !state->task->await_ready ())
@@ -622,7 +551,7 @@ task_t<void> client_server_location_runtime_t::pump ()
                     }
                     if (installed) {
                         auto task = std::make_shared<task_t<bool>> (pump_server_transport (
-                          raw, now, _application_jobs,
+                          raw, _application_jobs,
                           std::make_shared<application_job_queue_t::permit_t> (
                             std::move (*reserved)),
                           {}, &_channel_runtime.dispatch_options_ref ()));
@@ -641,29 +570,22 @@ task_t<void> client_server_location_runtime_t::pump ()
     if (!_client_pump_snapshot.empty ()) {
         const auto start = _client_pump_cursor % _client_pump_snapshot.size ();
         for (std::size_t offset = 0; offset < _client_pump_snapshot.size (); ++offset) {
-            auto &connection =
+            auto &channel =
               *_client_pump_snapshot[(start + offset) % _client_pump_snapshot.size ()];
-            if (const auto completed = take_completed (connection.pump_task)) {
-                connection.pump_task.reset ();
+            if (const auto completed = take_completed (channel.pump_task)) {
+                channel.pump_task.reset ();
             }
-            if (!connection.pump_task) {
+            if (!channel.pump_task && channel.client) {
                 auto state = std::make_shared<pump_task_state_t> ();
                 state->task =
-                  std::make_shared<task_t<bool>> (pump_client_transport (connection.owner, now));
-                connection.pump_task = state;
+                  std::make_shared<task_t<bool>> (pump_client_transport (channel.client));
+                channel.pump_task = state;
                 observe_pump (state);
-            } else {
-                // This turn's input (a parked control reply) may arrive after the busy pump
-                // read its queue. Like an in-flight worker turn, the busy pump then owns the
-                // next turn when it completes, so the input is not absorbed.
-                detail::observe_task_terminal (
-                  *connection.pump_task->task,
-                  [wake = _wake_timer] (const result_t<bool> &) { wake->signal (); });
             }
         }
         _client_pump_cursor = (start + 1) % _client_pump_snapshot.size ();
     }
-    return complete_ready_waiters ();
+    co_return;
 }
 
 task_t<client_server_location_runtime_t::worker_lane_snapshot_t>
@@ -671,64 +593,47 @@ client_server_location_runtime_t::run_worker_turn ()
 {
     auto snapshot = co_await _lane.run_task ([this] {
         worker_lane_snapshot_t result;
-        for (auto &[_, channel] : _clients) {
-            for (auto &[__, connection] : channel->connections) {
-                result.connections.push_back (&connection);
-                result.owners.push_back (connection.owner);
-            }
-        }
-        for (auto &[_, server] : _servers)
+        result.client_channels.reserve (_clients.size ());
+        for (auto &[_, channel] : _clients)
+            result.client_channels.push_back (channel.get ());
+        result.servers.reserve (_servers.size ());
+        for (auto &[channel_name, server] : _servers)
             if (auto owner = server->owner.lock ())
-                result.servers.push_back (std::move (owner));
-        for (const auto &waiter : _ready_waiters) {
-            if (waiter->deadline
-                && (!result.ready_deadline || *waiter->deadline < *result.ready_deadline))
-                result.ready_deadline = waiter->deadline;
-        }
+                result.servers.emplace_back (channel_name, std::move (owner));
         return result;
     });
-    std::vector<raw_client_server_client_t::pump_status_t> admitted_states;
-    admitted_states.reserve (snapshot.owners.size ());
-    const auto include_activity = [&snapshot] (auto activity) {
-        if (activity && (!snapshot.next_activity || *activity < *snapshot.next_activity))
-            snapshot.next_activity = *activity;
-    };
-    for (const auto &owner : snapshot.owners) {
-        const auto status = co_await owner->pump_status_task ();
-        admitted_states.push_back (status);
-        include_activity (status.next_activity);
-    }
-    for (const auto &server : snapshot.servers)
-        include_activity (co_await server->next_liveness_activity_task ());
-    co_await _lane.run_task ([this, &snapshot, states = std::move (admitted_states)] {
-        std::map<raw_client_server_client_t *, const raw_client_server_client_t::pump_status_t *>
-          current;
-        for (std::size_t i = 0; i < snapshot.owners.size (); ++i)
-            current.emplace (snapshot.owners[i].get (), &states[i]);
-        for (auto &[_, channel] : _clients) {
-            bool changed = false;
-            for (auto &[__, connection] : channel->connections) {
-                const auto status = current.find (connection.owner.get ());
-                if (status == current.end ())
-                    continue;
-                const auto &next = status->second->route;
-                if (next != connection.route) {
-                    connection.route = next;
-                    changed = true;
-                }
+    if (_locations && !snapshot.servers.empty ()) {
+        const bool usable = _locations->owner_lease_usable ();
+        const auto state = client_server_service_state (current_state (*_locations));
+        for (const auto &[channel_name, server] : snapshot.servers) {
+            co_await server->set_fenced_task (!usable);
+            if (const auto weight_override =
+                  _channel_runtime.server_peer_weight_override (channel_name)) {
+                (void) co_await server->revise_descriptor_task (
+                  state, static_cast<std::uint32_t> (*weight_override));
             }
-            if (changed)
-                channel->publish_selection ();
         }
-        return true;
-    });
-    _client_pump_snapshot = std::move (snapshot.connections);
-    snapshot.owners.clear ();
+        if (usable)
+            snapshot.fencing_deadline = _locations->owner_lease_observation ();
+    }
+    // Connect any same-process local server that started after initial reconcile.
+    for (auto *channel : snapshot.client_channels) {
+        if (!channel->client)
+            continue;
+        if (const auto local = _server_owners->published (channel->snapshot.name)) {
+            if (local->state != mesh::service_node_state_t::stopped
+                && local->state != mesh::service_node_state_t::error) {
+                const auto ep = transport::normalize_endpoint (local->advertised_endpoint);
+                if (!ep.empty ())
+                    (void) co_await channel->client->connect_endpoint_task (ep);
+            }
+        }
+    }
+    _client_pump_snapshot = std::move (snapshot.client_channels);
     snapshot.servers.clear ();
     co_await pump ();
     co_await publish_snapshot_changes ();
     co_return snapshot;
 }
-
 
 } // namespace zlink::framework::runtime::client_server

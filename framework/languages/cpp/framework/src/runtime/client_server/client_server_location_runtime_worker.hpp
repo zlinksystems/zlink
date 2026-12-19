@@ -5,7 +5,12 @@
 #include "runtime/client_server/client_server_location_runtime.hpp"
 #include "runtime/client_server/raw_client_server_owner.hpp"
 #include "runtime/execution/task_result.hpp"
-#include "runtime/client_server/weighted_selector.hpp"
+
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
 
 namespace zlink::framework::runtime::client_server::location_runtime_worker
 {
@@ -13,7 +18,6 @@ namespace zlink::framework::runtime::client_server::location_runtime_worker
 inline constexpr std::string_view default_security_identity = "default";
 
 std::uintptr_t next_transport_poller_slot () noexcept;
-std::string stable_key (const client_server_server_descriptor_t &descriptor);
 const location_options_t &location_options_of (const location_runtime_t *locations);
 
 } // namespace zlink::framework::runtime::client_server::location_runtime_worker
@@ -29,47 +33,27 @@ struct client_server_location_runtime_t::server_entry_t
     std::shared_ptr<pump_task_state_t> pump_task;
 };
 
-struct client_server_location_runtime_t::client_connection_t
-{
-    client_server_server_descriptor_t descriptor;
-    std::shared_ptr<raw_client_server_client_t> owner;
-    raw_client_server_client_t::route_t route;
-    std::shared_ptr<pump_task_state_t> pump_task;
-};
-
-struct client_server_location_runtime_t::snapshot_connection_t
-{
-    client_server_server_descriptor_t descriptor;
-    std::shared_ptr<raw_client_server_client_t> owner;
-    bool manual;
-    raw_client_server_client_t::snapshot_status_t transport{};
-};
-
 struct client_server_location_runtime_t::snapshot_source_t
 {
     std::string channel_name;
     client_server_role_t role = client_server_role_t::client;
     framework_runtime_state_t host_state = framework_runtime_state_t::preparing;
-    std::vector<snapshot_connection_t> connections;
+    std::shared_ptr<raw_client_server_client_t> client;
+    std::map<std::string, client_server_server_descriptor_t> descriptors_by_endpoint;
+    std::vector<raw_client_server_client_t::target_observation_t> transport_targets;
     listener_status_registry_t::client_server_descriptor_ptr_t local_admission;
     std::uint64_t sequence = 0;
 };
 
 struct client_server_location_runtime_t::worker_lane_snapshot_t
 {
-    std::vector<client_connection_t *> connections;
-    std::vector<std::shared_ptr<raw_client_server_client_t>> owners;
-    std::vector<std::shared_ptr<raw_client_server_server_t>> servers;
-    std::optional<std::chrono::steady_clock::time_point> ready_deadline;
-    std::optional<mesh::service_liveness_registry_t::clock_t::time_point> next_activity;
+    std::vector<client_channel_t *> client_channels;
+    std::vector<std::pair<std::string, std::shared_ptr<raw_client_server_server_t>>> servers;
+    std::optional<std::chrono::steady_clock::time_point> fencing_deadline;
 
     std::optional<std::chrono::steady_clock::time_point> next_deadline () const
     {
-        if (!ready_deadline)
-            return next_activity;
-        if (!next_activity)
-            return ready_deadline;
-        return std::min (*ready_deadline, *next_activity);
+        return fencing_deadline;
     }
 };
 
@@ -93,35 +77,13 @@ struct client_server_location_runtime_t::worker_request_t
     task_completion_source_t<bool> completion;
 };
 
-struct client_server_location_runtime_t::ready_waiter_t
-{
-    std::string channel_name;
-    std::optional<std::chrono::steady_clock::time_point> deadline;
-    std::shared_ptr<task_completion_source_t<selected_target_t>> completion;
-};
-
-struct client_server_location_runtime_t::target_t
-{
-    std::shared_ptr<raw_client_server_client_t> owner;
-    raw_client_server_client_t::route_t route;
-};
-
 struct client_server_location_runtime_t::client_channel_t
 {
-    struct selection_t
-    {
-        explicit selection_t (const smooth_weighted_selector_t &previous) : selector (previous) {}
-        smooth_weighted_selector_t selector;
-        std::vector<target_t> targets;
-    };
-
-    void publish_selection ();
-
     channel_snapshot_t snapshot;
-    std::vector<std::uint8_t> routing_id;
-    std::map<std::string, client_connection_t> connections;
-    // A selected target retains its plan through submission or readiness delivery.
-    std::atomic<std::shared_ptr<selection_t>> published;
+    std::shared_ptr<raw_client_server_client_t> client;
+    std::shared_ptr<pump_task_state_t> pump_task;
+    std::set<std::string> manual_endpoints;
+    std::map<std::string, client_server_server_descriptor_t> descriptors_by_endpoint;
 };
 
 } // namespace zlink::framework::runtime::client_server

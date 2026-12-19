@@ -87,12 +87,17 @@ bool exceeds_configured_max_message_size (std::size_t size,
 }
 
 bool can_wait_for_client_endpoint (const channel_runtime_state_t::channel_transport_index_t &index,
+                                   const std::string &channel_name,
                                    const channel_capability_snapshot_t *capability)
 {
     if (capability == nullptr || !capability->enabled) {
         return false;
     }
     if (!capability->bind_endpoints.empty () || !capability->connect_endpoints.empty ()) {
+        return true;
+    }
+    if (index.client_server_senders.contains (channel_name)
+        || index.client_server_requesters.contains (channel_name)) {
         return true;
     }
     if (!capability->discovery) {
@@ -363,6 +368,7 @@ class channel_native_client_t
             context (std::move (context)),
             socket (std::make_shared<zlink::dealer_socket_t> (*this->context))
         {
+            apply_client_server_tcp_liveness_options (*socket);
             apply_weighted_channel_socket_options (*socket, client);
             if (client.routing_id) {
                 socket->set_routing_id (*client.routing_id);
@@ -801,7 +807,7 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
         terminal_trace.failed_as (error);
         co_return detail::result_access_t::failure<zlink::message_t> (error);
     }
-    if (!can_wait_for_client_endpoint (index, client)) {
+    if (!can_wait_for_client_endpoint (index, channel_name, client)) {
         const auto error = detail::make_boundary_exception (detail::boundary_error_t::disconnected,
                                                             "channel client is not connected");
         terminal_trace.failed_as (error);
@@ -813,13 +819,6 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
             try {
                 auto serialized = encode_payload (*state->serializers);
                 auto payload = detail::encoded_payload_to_raw (std::move (serialized.payload));
-                if (client->max_message_size && client->max_message_size->bytes () > 0
-                    && static_cast<std::int64_t> (payload.size ())
-                         > client->max_message_size->bytes ()) {
-                    co_return result_t<zlink::message_t>::failure (
-                      framework_error_kind_t::internal_failure,
-                      "channel message exceeds configured max message size");
-                }
                 auto selected = detail::request_task_access_t::receive_internal<zlink::message_t> (
                   [&] (auto receiver) {
                       requester->second (
@@ -904,11 +903,6 @@ channel_outbound_exchange_t::submit_request (std::string channel_name,
                                                        *state->serializers);
             auto wire = runtime::protocol::encode_record_parts (
               runtime::protocol::record_kind_t::channel, parts.items ());
-            if (exceeds_configured_max_message_size (wire.size (), *client)) {
-                co_return result_t<zlink::message_t>::failure (
-                  framework_error_kind_t::internal_failure,
-                  "channel message exceeds configured max message size");
-            }
             auto native_selection = state->lane.run_sync ([&] {
                 state->transport_index ().ensure_transport_open ();
                 auto &slot = state->native_clients[channel_name];
@@ -1001,7 +995,7 @@ channel_outbound_exchange_t::submit_send (std::string channel_name,
         throw framework_exception_t (framework_error_kind_t::not_configured,
                                      "ClientServer Client role is not registered for this channel");
     }
-    if (!can_wait_for_client_endpoint (index, client)) {
+    if (!can_wait_for_client_endpoint (index, channel_name, client)) {
         throw detail::make_boundary_exception (detail::boundary_error_t::disconnected,
                                                "channel client is not connected");
     }
@@ -1011,13 +1005,6 @@ channel_outbound_exchange_t::submit_send (std::string channel_name,
             try {
                 auto serialized = encode_payload (*state->serializers);
                 auto payload = detail::encoded_payload_to_raw (std::move (serialized.payload));
-                if (client->max_message_size && client->max_message_size->bytes () > 0
-                    && static_cast<std::int64_t> (payload.size ())
-                         > client->max_message_size->bytes ()) {
-                    throw framework_exception_t (
-                      framework_error_kind_t::internal_failure,
-                      "channel message exceeds configured max message size");
-                }
                 co_await sender->second (call_packet_name, serialized.content_type,
                                          std::move (payload), metadata);
                 if (detail::message_flow_tracer_t (state->dispatch)
@@ -1057,10 +1044,6 @@ channel_outbound_exchange_t::submit_send (std::string channel_name,
                                                        *state->serializers);
             auto wire = runtime::protocol::encode_record_parts (
               runtime::protocol::record_kind_t::channel, parts.items ());
-            if (exceeds_configured_max_message_size (wire.size (), *client)) {
-                throw framework_exception_t (framework_error_kind_t::internal_failure,
-                                             "channel message exceeds configured max message size");
-            }
             auto native_client = state->lane.run_sync ([&] {
                 state->transport_index ().ensure_transport_open ();
                 auto &slot = state->native_clients[channel_name];

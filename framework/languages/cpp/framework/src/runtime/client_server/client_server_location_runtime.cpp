@@ -13,10 +13,10 @@
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include <runtime/locations/location_repository.hpp>
-#include "runtime/client_server/weighted_selector.hpp"
 #include "runtime/configuration/service_scope.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
+#include "runtime/transport/endpoint_notation.hpp"
 
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/Contracts/Eventing/poller.hpp>
@@ -27,7 +27,6 @@
 #include <cassert>
 #include <chrono>
 #include <cstdlib>
-#include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <string_view>
@@ -40,15 +39,6 @@ namespace zlink::framework::runtime::client_server
 using location_runtime_worker::default_security_identity;
 using location_runtime_worker::location_options_of;
 using location_runtime_worker::next_transport_poller_slot;
-using location_runtime_worker::stable_key;
-
-namespace
-{
-
-constexpr std::uint32_t default_effective_max_message_bytes =
-  static_cast<std::uint32_t> (std::numeric_limits<std::int32_t>::max ());
-
-} // namespace
 
 mesh::service_node_state_t client_server_service_state (framework_runtime_state_t state)
 {
@@ -90,10 +80,8 @@ framework_runtime_state_t client_server_framework_state (mesh::service_node_stat
     }
 }
 
-
 namespace
 {
-
 
 class client_server_observation_t final : public mesh_runtime_observation_t
 {
@@ -184,8 +172,8 @@ client_server_location_runtime_t::~client_server_location_runtime_t () noexcept
             runtime_failure_collector_t failures;
             failures.capture ([&] { runtime_failure_collector_t::close_resources (supply); });
             for (auto &[_, channel] : clients)
-                for (auto &[__, connection] : channel->connections)
-                    failures.capture ([&] { connection.owner->close (); });
+                if (channel->client)
+                    failures.capture ([&] { channel->client->close (); });
             for (const auto &[name, _] : servers)
                 failures.capture ([&] { server_owners->finish_stop (name); });
             failures.rethrow_if_failed ();
@@ -197,7 +185,8 @@ client_server_location_runtime_t::~client_server_location_runtime_t () noexcept
 bool client_server_location_runtime_t::connects (const channel_snapshot_t &channel) noexcept
 {
     return channel.client.enabled
-           && (channel.client.discovery || !channel.client.connect_endpoints.empty ());
+           && (channel.client.discovery || !channel.client.connect_endpoints.empty ()
+               || (channel.server.enabled && !channel.server.bind_endpoints.empty ()));
 }
 
 bool client_server_location_runtime_t::empty () const noexcept
@@ -227,10 +216,8 @@ client_server_location_runtime_t::snapshot_source_locked (const std::string &cha
                           : _framework_state ();
     const auto client = _clients.find (channel_name);
     if (client != _clients.end ()) {
-        source.connections.reserve (client->second->connections.size ());
-        for (const auto &[key, connection] : client->second->connections)
-            source.connections.push_back (
-              {connection.descriptor, connection.owner, key.starts_with ("manual|")});
+        source.client = client->second->client;
+        source.descriptors_by_endpoint = client->second->descriptors_by_endpoint;
     }
     source.local_admission = _server_owners->published (channel_name);
     const auto sequence = _snapshot_sequences.find (channel_name);
@@ -270,8 +257,8 @@ task_t<client_server_channel_snapshot_t> client_server_location_runtime_t::compl
 task_t<client_server_channel_snapshot_t>
 client_server_location_runtime_t::build_snapshot_task (snapshot_source_t source) const
 {
-    for (auto &connection : source.connections)
-        connection.transport = co_await connection.owner->snapshot_status_task ();
+    if (source.client)
+        source.transport_targets = co_await source.client->snapshot_targets_task ();
     co_return build_snapshot (std::move (source));
 }
 
@@ -285,18 +272,36 @@ client_server_location_runtime_t::build_snapshot (snapshot_source_t source) cons
     result.channel_name = std::move (source.channel_name);
     result.observed_at = std::chrono::system_clock::now ();
     result.local_role = source.role;
-    result.targets.reserve (source.connections.size ()
+    result.targets.reserve (source.transport_targets.size ()
                             + static_cast<bool> (source.local_admission));
-    for (const auto &connection : source.connections) {
-        const auto state = connection.manual && connection.transport.server_rid
-                             ? client_server_framework_state (connection.transport.server_state)
-                             : connection.descriptor.state;
+    for (const auto &target : source.transport_targets) {
+        const client_server_server_descriptor_t *descriptor = nullptr;
+        if (const auto by_ep = source.descriptors_by_endpoint.find (target.endpoint);
+            by_ep != source.descriptors_by_endpoint.end ()) {
+            descriptor = &by_ep->second;
+        } else if (target.server_rid) {
+            for (const auto &[_, candidate] : source.descriptors_by_endpoint) {
+                if (candidate.server_rid == *target.server_rid) {
+                    descriptor = &candidate;
+                    break;
+                }
+            }
+        }
+        const auto node_rid = target.server_rid.value_or (
+          descriptor ? descriptor->server_rid
+                     : zlink::routing_id_t::from (
+                         target.endpoint.empty () ? std::string ("unknown") : target.endpoint));
+        const auto state =
+          descriptor ? descriptor->state : framework_runtime_state_t::serving;
+        // Once connected, reflect Core DEALER's actual peer weight (default 100 until
+        // ZLINK_EVENT_PEER_WEIGHT_CHANGED arrives) so monitoring matches Core routing.
+        const int weight = target.weight.has_value ()
+                             ? *target.weight
+                             : (target.ready ? 100 : (descriptor ? descriptor->weight : 100));
         const auto peer = detail::project_topology_peer (
-          connection.transport.server_rid.value_or (connection.descriptor.server_rid), state,
-          connection.transport.ready, connection.transport.connecting,
-          topology_reason_t::no_ready_target);
+          node_rid, state, target.ready, target.connecting, topology_reason_t::no_ready_target);
         result.targets.push_back (
-          {peer.node_rid, connection.descriptor.weight, peer.state, peer.unavailable_reason});
+          {peer.node_rid, weight, peer.state, peer.unavailable_reason});
     }
     const auto host_state = source.host_state;
     if (source.local_admission) {
@@ -390,10 +395,6 @@ bool client_server_location_runtime_t::is_ready (std::string channel_name) const
     return snapshot (std::move (channel_name)).is_ready;
 }
 
-// Runtime monitoring §4·§6: a projection is published only from the status it was taken from.
-// When another publication won the turn first, either projection may describe the later
-// channel state, so this returns nothing and the caller projects again from the winner. A new
-// observer registered with the projection's source has already received that publication.
 std::optional<client_server_channel_snapshot_t>
 client_server_location_runtime_t::publish_snapshot_locked (
   client_server_channel_snapshot_t current,
@@ -455,7 +456,8 @@ void client_server_location_runtime_t::start ()
     if (empty ())
         return;
     if (!_locations && std::any_of (_channels.begin (), _channels.end (), [] (const auto &channel) {
-            return channel.client.enabled && channel.client.discovery;
+            return channel.client.enabled && channel.client.discovery
+                   && !(channel.server.enabled && !channel.server.bind_endpoints.empty ());
         }))
         throw framework_exception_t (framework_error_kind_t::not_configured,
                                      "ClientServer automatic discovery requires a Location Store");
@@ -477,6 +479,17 @@ void client_server_location_runtime_t::start ()
                 start_server (channel, owner);
             if (connects (channel))
                 start_client (channel);
+        }
+        _channel_runtime.bind_store_server_options_changed (
+          [wake = _wake_timer] { wake->signal (); });
+        _server_owners->bind_started_listener (
+          [wake = _wake_timer] (const std::string &) { wake->signal (); });
+        if (_locations && !_servers.empty ()) {
+            (void) _locations
+              ->on_execution_discard (
+                [wake = _wake_timer] (auto) { wake->signal (); }, {}, {},
+                [wake = _wake_timer] { wake->signal (); })
+              .result ();
         }
         reconcile ();
         _channel_runtime.mark_auto_connect_active ();
@@ -561,7 +574,26 @@ void client_server_location_runtime_t::start_client (const channel_snapshot_t &c
         _locations->register_metric_scope ("channel", channel.name);
     auto entry = std::make_shared<client_channel_t> ();
     entry->snapshot = channel;
-    entry->routing_id = client_routing_id (channel);
+    for (const auto &endpoint : channel.client.connect_endpoints) {
+        const auto normalized = transport::normalize_endpoint (endpoint);
+        if (!normalized.empty ())
+            entry->manual_endpoints.insert (normalized);
+    }
+    raw_client_server_client_options_t options;
+    options.channel_name = channel.name;
+    if (channel.client.routing_id)
+        options.client_routing_id = channel.client.routing_id->to_bytes ();
+    if (channel.client.max_message_size && channel.client.max_message_size->bytes () > 0)
+        options.max_message_bytes =
+          static_cast<std::uint64_t> (channel.client.max_message_size->bytes ());
+    options.transport_poller = _transport_poller.get ();
+    options.transport_poller_slot = next_transport_poller_slot ();
+    options.transport_monitor_slot = next_transport_poller_slot ();
+    options.runtime_failures = _channel_runtime.runtime_failures ();
+    options.outbound_pending = _channel_runtime.outbound_pending_counter ();
+    entry->client = std::make_shared<raw_client_server_client_t> (std::move (options),
+                                                                  _channel_runtime.core_context ());
+    entry->client->start ();
     _lane.run_sync ([&] { _clients.emplace (channel.name, entry); });
     _channel_runtime.bind_client_server_receiver_transport (
       channel.name,
@@ -582,7 +614,28 @@ void client_server_location_runtime_t::start_client (const channel_snapshot_t &c
 bool client_server_location_runtime_t::publish_descriptor_state (
   framework_runtime_state_t state) noexcept
 {
-    return state != framework_runtime_state_t::draining || request_publication ();
+    if (state != framework_runtime_state_t::draining)
+        return true;
+    // Spec 03-client-server-channel.ko.md §6 step 1:
+    // Set ZLINK_ROUTER_OPT_WEIGHT = 0 immediately when drain begins so both manual
+    // and automatic clients stop selecting this server before Store write completes.
+    try {
+        std::vector<std::shared_ptr<raw_client_server_server_t>> servers;
+        _lane
+          .run_checked ([this, &servers] {
+              servers.reserve (_servers.size ());
+              for (const auto &[_, server] : _servers)
+                  if (auto owner = server->owner.lock ())
+                      servers.push_back (std::move (owner));
+          })
+          .get ();
+        for (auto &server : servers)
+            server->publish_draining ();
+    }
+    catch (...) {
+        _channel_runtime.runtime_failures ()->report (std::current_exception ());
+    }
+    return request_publication ();
 }
 
 task_t<bool>
@@ -680,46 +733,11 @@ client_server_location_runtime_t::send (client_channel_t &channel,
                                         detail::wire_body_t message,
                                         const std::map<std::string, std::string> &metadata)
 {
-    try {
-        if (const auto selected = try_select_ready (channel)) {
-            return selected->owner->send_mapped (selected->route, packet_name, content_type,
-                                                 std::move (message), metadata);
-        }
-    }
-    catch (...) {
-        return task_t<void> (detail::current_exception_result<void> ());
-    }
-    message.own ();
-    return send_slow (channel, std::string (packet_name), std::string (content_type),
-                      std::move (message), metadata);
+    if (_stopping.load (std::memory_order_acquire))
+        return task_t<void> (result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                                      "ClientServer runtime is stopping"));
+    return channel.client->send_mapped (packet_name, content_type, std::move (message), metadata);
 }
-
-task_t<void>
-client_server_location_runtime_t::send_slow (client_channel_t &channel,
-                                             std::string packet_name,
-                                             std::string content_type,
-                                             detail::wire_body_t message,
-                                             std::map<std::string, std::string> metadata)
-{
-    const auto selected = co_await select_ready (channel);
-    co_await selected->owner->send_mapped (selected->route, packet_name, content_type,
-                                           std::move (message), metadata);
-}
-
-namespace
-{
-struct detached_client_server_request_t
-{
-    struct promise_type
-    {
-        detached_client_server_request_t get_return_object () noexcept { return {}; }
-        std::suspend_never initial_suspend () noexcept { return {}; }
-        std::suspend_never final_suspend () noexcept { return {}; }
-        void return_void () noexcept {}
-        void unhandled_exception () noexcept { std::terminate (); }
-    };
-};
-} // namespace
 
 void client_server_location_runtime_t::request (
   const std::shared_ptr<client_channel_t> &channel,
@@ -730,196 +748,15 @@ void client_server_location_runtime_t::request (
   const std::map<std::string, std::string> &metadata,
   detail::request_receiver_t<encoded_payload_t> receiver)
 {
-    selected_target_t selected;
-    try {
-        selected = try_select_ready (*channel, deadline);
-    }
-    catch (...) {
-        const auto failure = detail::current_exception_result<encoded_payload_t> ();
+    if (_stopping.load (std::memory_order_acquire)) {
+        const auto failure = result_t<encoded_payload_t>::failure (
+          framework_error_kind_t::shutting_down, "ClientServer runtime is stopping");
         receiver.admitted->complete (detail::result_access_t::failure<void> (failure.exception ()));
         receiver.complete (failure);
         return;
     }
-    if (selected) {
-        selected->owner->request_with_receiver (selected->route, packet_name, content_type,
-                                                std::move (message), deadline, metadata,
-                                                std::move (receiver));
-        return;
-    }
-    message.own ();
-    [] (client_server_location_runtime_t *self, std::shared_ptr<client_channel_t> owned_channel,
-        std::string owned_packet, std::string owned_content_type, detail::wire_body_t owned_message,
-        std::chrono::steady_clock::time_point req_deadline,
-        std::map<std::string, std::string> owned_metadata,
-        detail::request_receiver_t<encoded_payload_t> req_receiver)
-      -> detached_client_server_request_t {
-        try {
-            const auto target = co_await self->select_ready (*owned_channel, req_deadline);
-            target->owner->request_with_receiver (target->route, owned_packet, owned_content_type,
-                                                  std::move (owned_message), req_deadline,
-                                                  owned_metadata, std::move (req_receiver));
-        }
-        catch (...) {
-            const auto failure = detail::current_exception_result<encoded_payload_t> ();
-            req_receiver.admitted->complete (
-              detail::result_access_t::failure<void> (failure.exception ()));
-            req_receiver.complete (failure);
-        }
-    }(this, channel, std::string (packet_name), std::string (content_type), std::move (message),
-      deadline, metadata, std::move (receiver));
-}
-
-client_server_location_runtime_t::selected_target_t
-client_server_location_runtime_t::try_select_ready (
-  client_channel_t &channel, std::optional<std::chrono::steady_clock::time_point> deadline)
-{
-    if (_stopping.load (std::memory_order_acquire))
-        throw framework_exception_t (framework_error_kind_t::shutting_down,
-                                     "ClientServer runtime is stopping");
-    if (deadline && std::chrono::steady_clock::now () >= *deadline)
-        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
-                                     "ClientServer admission deadline expired");
-    if (const auto plan = channel.published.load (std::memory_order_acquire)) {
-        if (const auto index = plan->selector.next_precomputed ())
-            return selected_target_t (plan, &plan->targets[*index]);
-    }
-    return {};
-}
-
-void client_server_location_runtime_t::client_channel_t::publish_selection ()
-{
-    const auto previous = published.load (std::memory_order_relaxed);
-    smooth_weighted_selector_t initial;
-    auto next = std::make_shared<selection_t> (previous ? previous->selector : initial);
-    std::vector<weighted_candidate_t> candidates;
-    // connections and the selector both order candidates by connection key.
-    for (const auto &[key, connection] : connections) {
-        if (!connection.route.port
-            || connection.descriptor.state != framework_runtime_state_t::serving
-            || connection.descriptor.weight == 0)
-            continue;
-        candidates.push_back ({key, static_cast<std::uint32_t> (connection.descriptor.weight),
-                               stable_key (connection.descriptor)});
-        next->targets.push_back ({connection.owner, connection.route});
-    }
-    next->selector.set_candidates (candidates);
-    published.store (std::move (next), std::memory_order_release);
-}
-
-task_t<client_server_location_runtime_t::selected_target_t>
-client_server_location_runtime_t::select_ready (
-  client_channel_t &channel, std::optional<std::chrono::steady_clock::time_point> deadline)
-{
-    if (_stopping.load (std::memory_order_acquire))
-        throw framework_exception_t (framework_error_kind_t::shutting_down,
-                                     "ClientServer runtime is stopping");
-    if (deadline && std::chrono::steady_clock::now () >= *deadline)
-        throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
-                                     "ClientServer admission deadline expired");
-    if (const auto plan = channel.published.load (std::memory_order_acquire)) {
-        if (const auto index = plan->selector.next_precomputed ())
-            co_return selected_target_t (plan, &plan->targets[*index]);
-    }
-
-    // Readiness waits and schedules beyond the precomputation budget still
-    // require the owner's turn. Recheck under that turn before parking.
-    using client_t = selected_target_t;
-    using completion_t = task_completion_source_t<client_t>;
-    using selection_t = std::variant<result_t<client_t>, std::shared_ptr<completion_t>>;
-    auto selected = co_await _lane.run_task (
-      [this, channel_name = channel.snapshot.name, deadline] () mutable -> selection_t {
-          const auto channel = select_channel_locked (channel_name);
-          if (!channel)
-              return selection_t (
-                std::in_place_index<0>,
-                result_t<client_t>::failure (channel.error_kind (), channel.error ()->what ()));
-          auto result = select_ready_locked (channel_name, deadline);
-          if (result || result.error_kind () != framework_error_kind_t::not_found)
-              return selection_t (std::in_place_index<0>, std::move (result));
-          auto completion = std::make_shared<completion_t> ();
-          auto waiter = std::make_unique<ready_waiter_t> ();
-          waiter->channel_name = std::move (channel_name);
-          waiter->deadline = deadline;
-          waiter->completion = completion;
-          _ready_waiters.push_back (std::move (waiter));
-          return selection_t (std::in_place_index<1>, std::move (completion));
-      });
-    if (std::holds_alternative<result_t<client_t>> (selected)) {
-        auto result = std::get<result_t<client_t>> (std::move (selected));
-        if (!result)
-            throw framework_exception_t (result.error_kind (), result.error ()->what ());
-        co_return std::move (result.value ());
-    }
-    _wake_timer->signal ();
-    co_return co_await std::get<std::shared_ptr<completion_t>> (selected)->task ();
-}
-
-result_t<client_server_location_runtime_t::client_channel_t *>
-client_server_location_runtime_t::select_channel_locked (const std::string &channel_name)
-{
-    if (_stopping.load (std::memory_order_acquire)) {
-        return result_t<client_channel_t *>::failure (framework_error_kind_t::shutting_down,
-                                                      "ClientServer runtime is stopping");
-    }
-    const auto channel_it = _clients.find (channel_name);
-    if (channel_it == _clients.end ()) {
-        return result_t<client_channel_t *>::failure (
-          framework_error_kind_t::not_configured,
-          "ClientServer Client role is not registered for this channel");
-    }
-    return result_t<client_channel_t *>::success (channel_it->second.get ());
-}
-
-result_t<client_server_location_runtime_t::selected_target_t>
-client_server_location_runtime_t::select_ready_locked (
-  const std::string &channel_name, std::optional<std::chrono::steady_clock::time_point> deadline)
-{
-    const auto found = select_channel_locked (channel_name);
-    if (!found)
-        return result_t<selected_target_t>::failure (found.error_kind (), found.error ()->what ());
-    if (deadline && std::chrono::steady_clock::now () >= *deadline)
-        return result_t<selected_target_t>::failure (framework_error_kind_t::deadline_exceeded,
-                                                     "ClientServer admission deadline expired");
-    auto &channel = *found.value ();
-    if (const auto plan = channel.published.load (std::memory_order_relaxed)) {
-        if (const auto index = plan->selector.select_owned ())
-            return result_t<selected_target_t>::success (
-              selected_target_t (plan, &plan->targets[*index]));
-    }
-    const bool has_admitted_target = std::any_of (
-      channel.connections.begin (), channel.connections.end (),
-      [] (const auto &entry) { return entry.second.route.admitted_state.has_value (); });
-    const auto kind =
-      has_admitted_target ? framework_error_kind_t::unavailable : framework_error_kind_t::not_found;
-    return result_t<selected_target_t>::failure (kind,
-                                                 "ClientServer has no selectable target snapshot");
-}
-
-task_t<void> client_server_location_runtime_t::complete_ready_waiters ()
-{
-    using client_t = selected_target_t;
-    using completion_t = task_completion_source_t<client_t>;
-    std::vector<std::pair<std::shared_ptr<completion_t>, result_t<client_t>>> completed;
-    completed = co_await _lane.run_task ([this] {
-        std::vector<std::pair<std::shared_ptr<completion_t>, result_t<client_t>>> result;
-        auto write = _ready_waiters.begin ();
-        for (auto read = _ready_waiters.begin (); read != _ready_waiters.end (); ++read) {
-            auto selected = select_ready_locked ((*read)->channel_name, (*read)->deadline);
-            const bool terminal =
-              selected || selected.error_kind () != framework_error_kind_t::not_found;
-            if (!terminal) {
-                if (write != read)
-                    *write = std::move (*read);
-                ++write;
-                continue;
-            }
-            result.emplace_back ((*read)->completion, std::move (selected));
-        }
-        _ready_waiters.erase (write, _ready_waiters.end ());
-        return result;
-    });
-    for (auto &entry : completed)
-        entry.first->complete (std::move (entry.second));
+    channel->client->request_with_receiver (packet_name, content_type, std::move (message),
+                                            deadline, metadata, std::move (receiver));
 }
 
 void client_server_location_runtime_t::seal_application_dispatch () noexcept
@@ -1034,6 +871,8 @@ void client_server_location_runtime_t::stop (
                                    + location_options_of (_locations).owner_lease_renew_timeout);
     runtime_failure_collector_t failures;
     request_stop ();
+    failures.capture ([&] { _channel_runtime.bind_store_server_options_changed ({}); });
+    failures.capture ([&] { _server_owners->bind_started_listener ({}); });
     {
         std::lock_guard lock (_server_progress_mutex);
         std::erase_if (_worker_requests, [] (const auto &request) {
@@ -1044,7 +883,6 @@ void client_server_location_runtime_t::stop (
         });
     }
     _server_progress_changed.notify_all ();
-    failures.capture ([&] { complete_ready_waiters ().result ().value (); });
     if (_transport_stopped.valid ())
         failures.capture ([&] { _transport_stopped.get (); });
     _transport_workers.reset ();
@@ -1083,9 +921,10 @@ void client_server_location_runtime_t::stop_clients ()
     std::vector<std::shared_ptr<raw_client_server_client_t>> clients;
     _lane
       .run_checked ([this, &clients] {
+          clients.reserve (_clients.size ());
           for (auto &[_, channel] : _clients) {
-              for (auto &[__, connection] : channel->connections)
-                  clients.push_back (connection.owner);
+              if (channel->client)
+                  clients.push_back (channel->client);
           }
       })
       .get ();
@@ -1127,7 +966,7 @@ void client_server_location_runtime_t::stop_servers (std::chrono::steady_clock::
                 }).value ();
             });
         }
-        failures.capture ([&] { _server_owners->finish_stop (channel_name); });
+        failures.capture ([&] { _server_owners->finish_stop (channel_name, deadline); });
     }
     failures.rethrow_if_failed ();
     _lane
@@ -1136,42 +975,6 @@ void client_server_location_runtime_t::stop_servers (std::chrono::steady_clock::
           _server_pump_snapshot.clear ();
       })
       .get ();
-}
-
-std::uint32_t client_server_location_runtime_t::effective_max_message_bytes (
-  const channel_capability_snapshot_t &capability)
-{
-    if (!capability.max_message_size || capability.max_message_size->bytes () <= 0)
-        return default_effective_max_message_bytes;
-    return static_cast<std::uint32_t> (std::min<std::int64_t> (
-      capability.max_message_size->bytes (), std::numeric_limits<std::uint32_t>::max ()));
-}
-
-std::vector<std::uint8_t>
-client_server_location_runtime_t::client_routing_id (const channel_snapshot_t &channel)
-{
-    if (channel.client.routing_id)
-        return channel.client.routing_id->to_bytes ();
-    return zlink::routing_id_t::from (channel.name
-                                      + ":client:" + std::to_string (make_lifecycle_generation ()))
-      .to_bytes ();
-}
-
-protocol::client_server_server_admission_t
-client_server_location_runtime_t::to_admission (const client_server_server_descriptor_t &descriptor,
-                                                std::uint32_t effective_max_message_bytes)
-{
-    protocol::client_server_server_admission_t admission;
-    admission.channel_name = descriptor.channel_name;
-    admission.server_routing_id = descriptor.server_rid.to_bytes ();
-    admission.lifecycle_generation = descriptor.lifecycle_generation;
-    admission.descriptor_revision = descriptor.descriptor_revision;
-    admission.weight = static_cast<std::uint32_t> (descriptor.weight);
-    admission.state = client_server_service_state (descriptor.state);
-    admission.security_identity = descriptor.security_identity;
-    admission.effective_max_message_bytes = effective_max_message_bytes;
-    admission.advertised_endpoint = descriptor.endpoint;
-    return admission;
 }
 
 client_server_server_descriptor_t client_server_location_runtime_t::to_descriptor (

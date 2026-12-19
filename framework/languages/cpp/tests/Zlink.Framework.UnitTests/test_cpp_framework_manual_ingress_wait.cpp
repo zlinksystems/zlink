@@ -247,96 +247,22 @@ TEST (ManualIngressWait, IdleSourceWaitsForNotificationAndAppliesWeightWithoutIn
     EXPECT_LT (std::chrono::steady_clock::now () - stopping, 2s);
 }
 
-TEST (ManualIngressWait, AdmittedPeerArmsExistingLivenessDeadline)
+// Deleted AdmittedPeerArmsExistingLivenessDeadline per 05-transport-liveness.ko.md §3.1:
+// ClientServer no longer runs Framework 5s/15s liveness probes or timers; idle ingress
+// waits indefinitely (-1) and relies on Core TCP keepalive + maxrt.
+// Updated OnlyAdmittedPeerReceivesDescriptorUpdates per 03-client-server-channel.ko.md §4.2
+// and 06-wire-protocol.ko.md ("ClientServer 방향"): weight updates propagate via
+// ZLINK_ROUTER_OPT_WEIGHT with zero kind=0x01 control frames on the wire.
+TEST (ManualIngressWait, ServerWeightUpdatesPropagateViaCoreOptionWithoutControlFrames)
 {
     manual_source_t source;
     ASSERT_TRUE (observe_until ([] { return waits.size () >= 2; }));
-    zlink::router_socket_t client (*source.context);
-    client.set_routing_id (zlink::routing_id_t::from ("manual-wait-client"));
-    {
-        fw::test::completion_poller_driver_t completions (client);
-        auto monitor = client.monitor_open (zlink::monitor_event::connection_ready);
-        zlink::poller_t monitor_poller;
-        monitor_poller.add (monitor, zlink::poll_event_flag_t::pollin, 1);
-        client.connect (source.endpoint);
-        zlink::poll_event_t connected;
-        ASSERT_EQ (1u, monitor_poller.wait (&connected, 1, 2s));
-        const auto event = monitor.recv (zlink::recv_flags_t::dontwait);
-        ASSERT_TRUE (event);
-        ASSERT_EQ (zlink::monitor_event::connection_ready, event->event);
-        // Establish the idle precondition after the server has drained its
-        // connection-ready monitor event, as in the descriptor-update fixture.
-        ASSERT_TRUE (
-          observe_until ([] { return server_ready && waits.size () > server_ready_wait_count; }));
-        const auto hello = fw::runtime::protocol::encode_client_server_client_admission (
-          fw::runtime::protocol::service_command_t::kHello,
-          {"manual-wait", "default", 1024 * 1024});
-        auto message =
-          zlink::message_t::from (fw::runtime::protocol::encode_control_record (hello));
-        auto pending = client.request (zlink::routing_id_t::from ("manual-wait-server"))
-                         .message (message)
-                         .timeout (2s)
-                         .async ()
-                         .reply;
-        const auto reply = await_reply (std::move (pending)).result ();
-        ASSERT_TRUE (reply);
-        ASSERT_FALSE (reply.value ().empty ());
-        EXPECT_TRUE (observe_until ([] {
-            return std::any_of (waits.begin (), waits.end (),
-                                [] (long timeout) { return timeout > 50 && timeout <= 5000; });
-        }))
-          << "admission did not arm the existing liveness owner's next deadline";
-        {
-            std::unique_lock lock (observed_mutex);
-            ASSERT_FALSE (observations.empty ());
-            const auto first_deadline =
-              std::find_if (observations.begin (), observations.end (), [] (const auto &wait) {
-                  return wait.timeout > 50 && wait.timeout <= 5000;
-              });
-            ASSERT_NE (observations.end (), first_deadline);
-            const auto first = static_cast<std::size_t> (first_deadline - observations.begin ());
-            const auto until = std::chrono::steady_clock::now () + 200ms;
-            // Admission immediately submits the first probe. Its send completion
-            // may arrive after the deadline wait starts; the same public poller
-            // must drain it. Observe one interval and classify every return.
-            observed_changed.wait_until (lock, until, [] { return false; });
-            for (const auto &[at, kind] : monitor_events)
-                if (at >= observations[first].started)
-                    std::cout << "[ admission monitor ] event=" << kind << std::endl;
-            for (std::size_t index = first; index < observations.size (); ++index) {
-                const auto &wait = observations[index];
-                std::cout << "[ admission wait " << index - first << " ] " << describe_wait (wait)
-                          << std::endl;
-                SCOPED_TRACE (describe_wait (wait));
-                EXPECT_GT (wait.timeout, 50) << "ingress resumed a fixed periodic poll";
-                EXPECT_LE (wait.timeout, 5000);
-                if (!wait.finished)
-                    continue;
-                if (wait.result == 0
-                    && *wait.finished >= wait.started + std::chrono::milliseconds (wait.timeout))
-                    continue;
-                ASSERT_GT (wait.result, 0)
-                  << "the source woke without an event before its existing liveness deadline";
-                ASSERT_FALSE (wait.events.empty ());
-                for (const auto &event : wait.events)
-                    EXPECT_TRUE (is_send_progress (event, source_router))
-                      << "unexpected input, monitor, notification or error during idle admission";
-            }
-        }
-    }
-    source.host->stop ();
-    client.close ();
-}
-
-TEST (ManualIngressWait, OnlyAdmittedPeerReceivesDescriptorUpdates)
-{
-    manual_source_t source;
-    ASSERT_TRUE (observe_until ([] { return waits.size () >= 2; }));
-    zlink::router_socket_t client (*source.context);
+    zlink::dealer_socket_t client (*source.context);
     client.set_routing_id (zlink::routing_id_t::from ("manual-update-client"));
     {
         fw::test::completion_poller_driver_t completions (client);
-        auto monitor = client.monitor_open (zlink::monitor_event::connection_ready);
+        auto monitor = client.monitor_open (zlink::monitor_event::connection_ready
+                                            | zlink::monitor_event::peer_weight_changed);
         zlink::poller_t monitor_poller;
         monitor_poller.add (monitor, zlink::poll_event_flag_t::pollin, 1);
         client.connect (source.endpoint);
@@ -353,59 +279,30 @@ TEST (ManualIngressWait, OnlyAdmittedPeerReceivesDescriptorUpdates)
             return std::find (weights.begin (), weights.end (), 37u) != weights.end ()
                    && waits.size () > weight_wait_count;
         }));
+        runtime.set_server_weight ("manual-wait", 38);
+        ASSERT_TRUE (observe_until ([] {
+            return std::find (weights.begin (), weights.end (), 38u) != weights.end ()
+                   && waits.size () > weight_wait_count;
+        }));
+        // Verify Core delivers peer_weight_changed(38) to the DEALER monitor.
+        bool saw_weight_38 = false;
+        const auto deadline = std::chrono::steady_clock::now () + 2s;
+        while (!saw_weight_38 && std::chrono::steady_clock::now () < deadline) {
+            zlink::poll_event_t pe;
+            if (monitor_poller.wait (&pe, 1, 50ms) != 1)
+                continue;
+            while (const auto ev = monitor.recv (zlink::recv_flags_t::dontwait)) {
+                if (ev->event == zlink::monitor_event::peer_weight_changed && ev->value == 38u)
+                    saw_weight_38 = true;
+            }
+        }
+        EXPECT_TRUE (saw_weight_38) << "DEALER did not receive Core peer_weight_changed(38)";
+        // Zero Framework control frames (kind=0x01) are sent on the wire.
         client.options ().recv_timeout (200ms);
         zlink::received_t received;
         EXPECT_EQ (static_cast<int> (zlink::recv_result_t::no_data), client.recv (received))
-          << "plain connected peer received an admitted descriptor update";
+          << "ClientServer server must not send Framework control frames on weight updates";
         received.close ();
-
-        const auto hello = fw::runtime::protocol::encode_client_server_client_admission (
-          fw::runtime::protocol::service_command_t::kHello,
-          {"manual-wait", "default", 1024 * 1024});
-        auto message =
-          zlink::message_t::from (fw::runtime::protocol::encode_control_record (hello));
-        auto pending = client.request (zlink::routing_id_t::from ("manual-wait-server"))
-                         .message (message)
-                         .timeout (2s)
-                         .async ()
-                         .reply;
-        const auto admission = await_reply (std::move (pending)).result ();
-        ASSERT_TRUE (admission);
-        ASSERT_EQ (1u, admission.value ().size ());
-        const auto descriptor = fw::runtime::protocol::decode_client_server_server_admission (
-          fw::runtime::protocol::record_octets (
-            fw::runtime::protocol::decode_record (admission.value (),
-                                                  fw::runtime::protocol::record_kind_t::service)
-              .head),
-          fw::runtime::protocol::service_command_t::kAdmit);
-        EXPECT_EQ (37u, descriptor.weight);
-        runtime.set_server_weight ("manual-wait", 38);
-        bool updated = false;
-        const auto deadline = std::chrono::steady_clock::now () + 2s;
-        while (std::chrono::steady_clock::now () < deadline) {
-            const auto result = client.recv (received);
-            if (result == static_cast<int> (zlink::recv_result_t::no_data))
-                continue;
-            ASSERT_EQ (static_cast<int> (zlink::recv_result_t::ok), result);
-            ASSERT_EQ (1u, received.parts ().size ());
-            const auto bytes = fw::runtime::protocol::record_octets (
-              fw::runtime::protocol::decode_record (received.parts (),
-                                                    fw::runtime::protocol::record_kind_t::service)
-                .head);
-            const auto control = fw::test::decode_service_control (bytes);
-            if (control.has_update ()) {
-                const auto update = fw::runtime::protocol::client_server_descriptor (control);
-                EXPECT_EQ (38u, update.weight);
-                EXPECT_GT (update.descriptor_revision, descriptor.descriptor_revision);
-                received.close ();
-                updated = true;
-                break;
-            }
-            const auto liveness = fw::runtime::protocol::service_liveness (control);
-            EXPECT_EQ (fw::runtime::protocol::service_command_t::kLivenessProbe, liveness.kind);
-            received.close ();
-        }
-        EXPECT_TRUE (updated) << "admitted peer did not receive its descriptor update";
     }
     source.host->stop ();
     client.close ();

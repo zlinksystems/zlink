@@ -661,57 +661,17 @@ TEST (ManualDispatchOwner, NativeFailureMatrixSettlesPermitsScopesAndOriginalRep
                                      true);
     auto &state = *fixture.handler;
     state.fault_matrix = true;
-    // Transport liveness §3 requires the admitted raw peer to receive and ACK
-    // the initial probe, as in the existing ClientServer native-wire fixture.
-    namespace protocol = fw::runtime::protocol;
+    // Updated per 03-client-server-channel.ko.md §3.2 and 05-transport-liveness.ko.md §3.1:
+    // ClientServer no longer exchanges hello/admit or livenessProbe frames; application
+    // records flow directly once connected.
     fixture.start ();
-    auto hello = zlink::message_t::from (
-      protocol::encode_control_record (protocol::encode_client_server_client_admission (
-        protocol::service_command_t::kHello,
-        {"manual", "default",
-         static_cast<std::uint32_t> (fw::runtime::dispatch_limits::receive_batch_bytes)})));
-    auto admission =
-      native_result (fixture.client->request ().message (hello).timeout (2s).async ().reply);
-    auto admitted = admission.result ();
-    ASSERT_TRUE (admitted);
-    ASSERT_EQ (1u, admitted.value ().size ());
-    EXPECT_EQ (
-      "manual",
-      protocol::decode_client_server_server_admission (
-        protocol::record_octets (
-          protocol::decode_record (admitted.value (), protocol::record_kind_t::service).head),
-        protocol::service_command_t::kAdmit)
-        .channel_name);
-    fixture.client->options ().recv_timeout (2s);
-    zlink::received_t initial_probe;
-    ASSERT_EQ (0, fixture.client->recv (initial_probe));
-    ASSERT_EQ (1u, initial_probe.parts ().size ());
-    const auto incoming =
-      protocol::service_liveness (fw::test::decode_service_control (protocol::record_octets (
-        protocol::decode_record (initial_probe.parts (), protocol::record_kind_t::service).head)));
-    ASSERT_EQ (protocol::service_command_t::kLivenessProbe, incoming.kind);
-    ASSERT_NE (0u, incoming.probe_id);
-    auto initial_ack = zlink::message_t::from (protocol::encode_control_record (
-      protocol::encode_liveness (protocol::service_command_t::kLivenessAck, incoming.probe_id)));
-    fixture.client->send ().message (initial_ack).submit ();
     for (int value = 1; value <= 6; ++value)
         fixture.request (value, value == 2 ? "missing" : "request",
                          value == 3 ? std::optional<std::string> ("invalid-number") : std::nullopt);
-    // A liveness request follows DATA on the same native route. Its reply
-    // proves receive progress while application scheduling is held.
-    constexpr std::uint64_t marker_probe_id = 1;
-    auto marker = zlink::message_t::from (protocol::encode_control_record (
-      protocol::encode_liveness (protocol::service_command_t::kLivenessProbe, marker_probe_id)));
-    auto acknowledged =
-      native_result (fixture.client->request ().message (marker).timeout (2s).async ().reply);
-    auto marker_reply = acknowledged.result ();
-    ASSERT_TRUE (marker_reply);
-    ASSERT_EQ (1u, marker_reply.value ().size ());
-    const auto marker_ack =
-      protocol::service_liveness (fw::test::decode_service_control (protocol::record_octets (
-        protocol::decode_record (marker_reply.value (), protocol::record_kind_t::service).head)));
-    ASSERT_EQ (protocol::service_command_t::kLivenessAck, marker_ack.kind);
-    ASSERT_EQ (marker_probe_id, marker_ack.probe_id);
+    const auto watchdog = std::chrono::steady_clock::now () + 2s;
+    while ((fixture.server->pending_messages () != 6 || fixture.held->pending_work () != 1)
+           && std::chrono::steady_clock::now () < watchdog)
+        std::this_thread::yield ();
     ASSERT_EQ (6u, fixture.jobs->snapshot ().queued_application_jobs);
     ASSERT_EQ (6u, fixture.server->pending_messages ());
     ASSERT_TRUE (fixture.held->wait_for_pending_work (1, 2s))

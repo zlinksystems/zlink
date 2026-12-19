@@ -70,6 +70,8 @@ server_owner_registry_t::start (const channel_snapshot_t &channel,
         if (advertise != _advertise_hosts.end ())
             options.advertise_host = advertise->second;
         options.runtime_failures = runtime.runtime_failures ();
+        if (!options.diagnostics_logger)
+            options.diagnostics_logger = runtime.diagnostics_logger ();
         options.publish_descriptor = [listeners = _listeners] (const auto &value) {
             listeners->update_client_server_descriptor (
               value.channel_name,
@@ -100,9 +102,24 @@ void server_owner_registry_t::publish_started (const raw_client_server_server_t 
       std::make_shared<const protocol::client_server_server_admission_t> (owner.descriptor ());
     _listeners->update (listener_kind_t::client_server, value->channel_name,
                         value->advertised_endpoint, value);
+    std::function<void (const std::string &)> listener;
+    {
+        std::lock_guard lock (_owners_mutex);
+        listener = _started_listener;
+    }
+    if (listener)
+        listener (value->channel_name);
 }
 
-void server_owner_registry_t::finish_stop (const std::string &channel_name)
+void server_owner_registry_t::bind_started_listener (
+  std::function<void (const std::string &)> notify)
+{
+    std::lock_guard lock (_owners_mutex);
+    _started_listener = std::move (notify);
+}
+
+void server_owner_registry_t::finish_stop (
+  const std::string &channel_name, std::optional<std::chrono::steady_clock::time_point> deadline)
 {
     std::lock_guard lock (_owners_mutex);
     const auto found = _owners.find (channel_name);
@@ -110,7 +127,7 @@ void server_owner_registry_t::finish_stop (const std::string &channel_name)
         return;
     auto &entry = found->second;
     if (entry.owner)
-        entry.owner->close ();
+        entry.owner->close (deadline);
     runtime_failure_collector_t::close_resources (entry.manual_poller);
     _listeners->remove (listener_kind_t::client_server, channel_name);
     _owners.erase (found);
