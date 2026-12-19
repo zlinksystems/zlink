@@ -481,7 +481,9 @@ export class ZLinkChannelReceiveLoop {
     payload?: Buffer;
     routingId: unknown;
     replyToken: unknown | null;
-  }): { readonly kind: 'consumed'; readonly closeReceived: boolean } | { readonly kind: 'application' } {
+  }):
+    | { readonly kind: 'consumed'; readonly closeReceived: boolean }
+    | { readonly kind: 'application' } {
     const kind = decodeRecordKind(received.parts, received.payload);
     if (kind === RecordKind.Channel) {
       return { kind: 'application' };

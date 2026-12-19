@@ -62,8 +62,7 @@ class NodeBackendReceivedRecord {
   }
 
   get parts(): readonly Message[] {
-    this._parts ??=
-      this.payload === undefined ? [] : [ZLinkBufferMessage.fromOwned(this.payload)];
+    this._parts ??= this.payload === undefined ? [] : [ZLinkBufferMessage.fromOwned(this.payload)];
     return this._parts;
   }
 

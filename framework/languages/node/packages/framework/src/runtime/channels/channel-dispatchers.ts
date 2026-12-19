@@ -163,7 +163,9 @@ export class ZLinkChannelRequestDispatcher {
           'Routed SPOT packet is missing a local SPOT delivery context.'
         );
       }
-      return appendParts(received.send(), received.parts).submit().admitted.then(() => true);
+      return appendParts(received.send(), received.parts)
+        .submit()
+        .admitted.then(() => true);
     }
     let envelope: ReturnType<typeof decodeChannelEnvelope>;
     try {
@@ -436,12 +438,7 @@ class ZLinkChannelRequestDispatch implements ZLinkRequestDispatch<ZLinkMessageCo
   }
 
   writeReply(reply: unknown): void {
-    const parts = encodeChannelReplyParts(
-      this.envelope.header,
-      reply,
-      this.codecs,
-      'record'
-    );
+    const parts = encodeChannelReplyParts(this.envelope.header, reply, this.codecs, 'record');
     this.dispatcher.submitReplyParts(
       this.router,
       this.routingId,
@@ -452,12 +449,7 @@ class ZLinkChannelRequestDispatch implements ZLinkRequestDispatch<ZLinkMessageCo
   }
 
   writeError(error: unknown): void {
-    const parts = encodeChannelErrorReplyParts(
-      this.envelope.header,
-      error,
-      undefined,
-      'record'
-    );
+    const parts = encodeChannelErrorReplyParts(this.envelope.header, error, undefined, 'record');
     this.dispatcher.submitReplyParts(
       this.router,
       this.routingId,
