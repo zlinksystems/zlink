@@ -1930,6 +1930,7 @@ public sealed class SingleDealerServerTests
         clientServices.AddZLinkFramework(options =>
         {
             options.DisableImplicitHandlerAutoRegistration();
+            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
             options.AddClientServerChannel("work").Client();
         });
         await using var clientProvider = clientServices.BuildServiceProvider();
