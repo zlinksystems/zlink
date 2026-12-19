@@ -46,10 +46,19 @@ class pair_t ZLINK_FINAL : public socket_base_t
     void xread_activated (zlink::pipe_t *pipe_);
     void xwrite_activated (zlink::pipe_t *pipe_);
     void xpipe_terminated (zlink::pipe_t *pipe_);
+#ifdef ZLINK_BUILD_TESTS
+    uint64_t test_selected_pipe_send_count () const
+    {
+        return _test_selected_pipe_send_count.load (std::memory_order_acquire);
+    }
+#endif
 
   private:
     zlink::pipe_t *_pipe;
     size_t _recv_part_index;
+#ifdef ZLINK_BUILD_TESTS
+    std::atomic<uint64_t> _test_selected_pipe_send_count;
+#endif
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (pair_t)
 };

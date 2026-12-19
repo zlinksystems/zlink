@@ -50,6 +50,9 @@ zlink::mailbox_t::mailbox_t () :
     _signaler_count.store (0, std::memory_order_release);
     _primary_signaler_required.store (false, std::memory_order_release);
     _poller_notifications.store (0, std::memory_order_release);
+#ifdef ZLINK_BUILD_TESTS
+    _test_wait_for_command_signal_count.store (0, std::memory_order_release);
+#endif
 }
 
 zlink::mailbox_t::~mailbox_t ()
@@ -267,6 +270,9 @@ int zlink::mailbox_t::wait_for_command_signal (
   const std::atomic<uint64_t> *receive_epoch_,
   uint64_t observed_receive_epoch_)
 {
+#ifdef ZLINK_BUILD_TESTS
+    _test_wait_for_command_signal_count.fetch_add (1, std::memory_order_release);
+#endif
     clock_t clock;
     const uint64_t deadline =
       timeout_ > 0 ? clock.now_ms () + static_cast<uint64_t> (timeout_) : 0;

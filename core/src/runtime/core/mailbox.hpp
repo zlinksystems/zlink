@@ -95,6 +95,13 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
 #ifdef ZLINK_BUILD_TESTS
     uint32_t test_command_waiter_count ();
     static void test_fail_next_asio_post ();
+    void test_lock_sync () { _sync.lock (); }
+    void test_unlock_sync () { _sync.unlock (); }
+    uint64_t test_wait_for_command_signal_count () const
+    {
+        return _test_wait_for_command_signal_count.load (
+          std::memory_order_acquire);
+    }
 #endif
 
 #ifdef HAVE_FORK
@@ -157,6 +164,9 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
     //  its primary poller; the remaining bits hold all descriptor-poller refs.
     //  Keeping both in one CAS state prevents primary release/re-acquire races.
     std::atomic<uint32_t> _poller_notifications;
+#ifdef ZLINK_BUILD_TESTS
+    std::atomic<uint64_t> _test_wait_for_command_signal_count;
+#endif
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (mailbox_t)
 };

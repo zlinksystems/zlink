@@ -1285,6 +1285,10 @@ int zlink::socket_base_t::begin_public_part_receive_delivery_hold ()
 {
     scoped_lock_t lock (_transport_pairs_sync);
     zlink_assert (!_public_part_receive_delivery_hold_active);
+#ifdef ZLINK_BUILD_TESTS
+    _test_public_part_delivery_hold_begin_count.fetch_add (
+      1, std::memory_order_release);
+#endif
     _public_part_receive_delivery_hold_active = true;
     _public_part_receive_delivery_hold_pipe = NULL;
     _public_part_receive_delivery_hold_key = transport_pair_key_t (0, 0);

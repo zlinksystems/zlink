@@ -1419,6 +1419,11 @@ class socket_base_t : public own_t,
     void test_set_receive_command_sync_probe_hook (
       receive_runtime_t::command_sync_probe_hook_fn hook_, void *userdata_);
     bool test_resume_deferred_transport_pair_owner_request ();
+    uint64_t test_public_part_delivery_hold_begin_count () const
+    {
+        return _test_public_part_delivery_hold_begin_count.load (
+          std::memory_order_acquire);
+    }
   private:
 #endif
     void fail_all_blocking_send_waits (int terminal_errno_);
@@ -1586,6 +1591,9 @@ class socket_base_t : public own_t,
     std::atomic<pipe_t *> _ready_count1_completion_pipes;
     std::atomic<bool> _public_part_receive_delivery_hold_active;
     std::atomic<bool> _private_inbound_possible;
+#ifdef ZLINK_BUILD_TESTS
+    std::atomic<uint64_t> _test_public_part_delivery_hold_begin_count;
+#endif
     pipe_t *_public_part_receive_delivery_hold_pipe;
     transport_pair_key_t _public_part_receive_delivery_hold_key;
     //  Socket-wide local receive-flow state, guarded by _transport_pairs_sync

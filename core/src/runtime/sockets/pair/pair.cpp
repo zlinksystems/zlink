@@ -29,6 +29,10 @@ zlink::pair_t::pair_t (class ctx_t *parent_, uint32_t tid_, int sid_) :
     socket_base_t (parent_, tid_, sid_),
     _pipe (NULL),
     _recv_part_index (0)
+#ifdef ZLINK_BUILD_TESTS
+    ,
+    _test_selected_pipe_send_count (0)
+#endif
 {
     options.type = ZLINK_CORE_SOCKET_PAIR;
 }
@@ -109,6 +113,9 @@ int zlink::pair_t::xsend_selected_pipe (
     //  One complete message: uses the same single-message write as DEALER
     //  (lb_t::sendpipe_to), admitting against the same byte HWM and flushing
     //  to wake a sleeping reader. A refusal leaves msg_ untouched for fallback.
+#ifdef ZLINK_BUILD_TESTS
+    _test_selected_pipe_send_count.fetch_add (1, std::memory_order_release);
+#endif
     pipe_message_admission_t admission = pipe_message_admission_invalid;
     if (!_pipe->write_single_message_and_flush_no_recursive_hwm_check (
           msg_, &admission)) {
