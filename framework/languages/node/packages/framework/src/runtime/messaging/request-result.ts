@@ -107,10 +107,10 @@ export function createZLinkRequest<TReply>(
   deliverReply?: (reply: Promise<TReply>) => Promise<TReply>
 ): ZLinkRequest<TReply> {
   let admission: RequestAdmission | undefined;
-  let admittedEarly = false;
+  const early = { admitted: false };
   const confirm = (): void => {
     if (admission !== undefined) admission.confirm();
-    else admittedEarly = true;
+    else early.admitted = true;
   };
   let pending: Promise<TReply>;
   try {
@@ -124,7 +124,7 @@ export function createZLinkRequest<TReply>(
       return Object.defineProperty(reply, 'admitted', COMPLETED_ADMISSION_PROPERTY) as ZLinkRequest<TReply>;
     }
     admission = new RequestAdmission();
-    if (admittedEarly) admission.confirm();
+    if (early.admitted) admission.confirm();
     const resolvedAdmission = admission;
     const onValue = (value: unknown): TReply => {
       try {

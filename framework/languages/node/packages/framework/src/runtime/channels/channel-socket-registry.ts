@@ -329,7 +329,7 @@ export class ZLinkChannelSocketRegistry {
 
       dealer.setEventLoopHandler?.((receiveReady, connectReady) => {
         if (connectReady) {
-          clientChannel.monitor?.drain?.();
+          drainMonitor(clientChannel.monitor);
           this.notifyClientServerTopology(channelName);
         }
         if (receiveReady) {
@@ -862,7 +862,7 @@ export class ZLinkChannelSocketRegistry {
         });
       },
       drain: () => {
-        this.clientServerClients.get(channelName)?.monitor?.drain?.();
+        drainMonitor(this.clientServerClients.get(channelName)?.monitor);
         return 0;
       },
       dispose: async () => {
@@ -881,7 +881,7 @@ export class ZLinkChannelSocketRegistry {
     const clientChannel = this.clientServerClients.get(channelName);
     if (channel?.client !== undefined) {
       if (clientChannel === undefined) return [];
-      clientChannel.monitor?.drain?.();
+      drainMonitor(clientChannel.monitor);
       const attemptStates = new Map<string, number>();
       for (const attempt of clientChannel.dealer.connectionAttemptsSnapshot?.() ?? []) {
         attemptStates.set(normalizeEndpoint(attempt.endpoint), attempt.state);
@@ -1295,7 +1295,7 @@ export class ZLinkChannelSocketRegistry {
   }
 
   drainClientServerRouterMonitor(channelName: string): void {
-    this.channelRouterMonitors.get(channelName)?.drain?.();
+    drainMonitor(this.channelRouterMonitors.get(channelName));
   }
 
   clientServerPeerAddress(channelName: string, routingId: unknown): string | undefined {
@@ -1618,6 +1618,10 @@ function computeRemainingLingerMs(
   if (deadline === undefined || deadline.signal.aborted) return 0;
   const remaining = Math.ceil(deadline.wallTime.getTime() - Date.now());
   return remaining > 0 ? Math.min(remaining, 2_147_483_647) : 0;
+}
+
+function drainMonitor(monitor: ZLinkBackendSocketMonitor | undefined): void {
+  (monitor as { readonly drain?: () => number } | undefined)?.drain?.();
 }
 
 const CLIENT_SERVER_TCP_KEEPALIVE = 1;

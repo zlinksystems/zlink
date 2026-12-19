@@ -63,9 +63,9 @@ export class ZLinkClientServerLocationRuntime {
     if (!started) return;
     this.unsubscribeOwnerAdmission?.();
     this.unsubscribeOwnerAdmission = this.locationRuntime.onOwnerAdmissionChanged((open) => {
-      this.sockets.setClientServerServersFenced?.(!open);
+      this.sockets.setClientServerServersFenced(!open);
     });
-    this.sockets.setClientServerServersFenced?.(!this.locationRuntime.ownerAdmissionOpen);
+    this.sockets.setClientServerServersFenced(!this.locationRuntime.ownerAdmissionOpen);
     this.schedule();
   }
 
@@ -127,14 +127,14 @@ export class ZLinkClientServerLocationRuntime {
     if (timer !== undefined) timer.cancel();
     for (const [channelName, channel] of this.registration.channels) {
       if (channel.client !== undefined) {
-        this.sockets.clearAutomaticClientServerDescriptors?.(channelName);
+        this.sockets.clearAutomaticClientServerDescriptors(channelName);
       }
     }
     await this.drainAndRemoveServers(signal);
   }
 
   activeTargets(channelName: string): readonly ZLinkClientServerServerDescriptor[] {
-    return this.sockets.clientServerAutomaticDescriptors?.(channelName) ?? [];
+    return this.sockets.clientServerAutomaticDescriptors(channelName);
   }
 
   async reclaimOwnerRows(signal?: AbortSignal): Promise<void> {
@@ -234,7 +234,7 @@ export class ZLinkClientServerLocationRuntime {
       // Spec 03-client-server-channel.ko.md §3.1: Manual connections never skip
       // automatic Location Store discovery; both feed the same single DEALER.
       const rows = await this.listLiveServers(channelName, signal);
-      this.sockets.replaceAutomaticClientServerDescriptors?.(channelName, rows, (error) =>
+      this.sockets.replaceAutomaticClientServerDescriptors(channelName, rows, (error) =>
         this.locationRuntime.reportDiscoveryFailure(error)
       );
     }

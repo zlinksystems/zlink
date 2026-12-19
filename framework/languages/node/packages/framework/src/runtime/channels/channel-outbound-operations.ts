@@ -96,8 +96,9 @@ export class ZLinkChannelOutboundOperations {
   ): ZLinkSubmitResult | Promise<ZLinkSubmitResult> {
     const dealer = this.sockets.clientDealerForOutbound(channelName);
     const flowEnabled = this.dispatchServices.flowCreationEnabled();
+    const allocator = dealerRecordAllocator(dealer);
     const payload =
-      dealer.allocateRecord !== undefined
+      allocator !== undefined
         ? (encodeChannelRecordMessageAtDeadline(
             ZLinkChannelMessageKind.Command,
             channelName,
@@ -109,7 +110,7 @@ export class ZLinkChannelOutboundOperations {
             undefined,
             flowEnabled,
             metadata,
-            dealer.allocateRecord
+            allocator
           ) as Message)
         : (encodeChannelEnvelopeParts(
             ZLinkChannelMessageKind.Command,
@@ -284,8 +285,9 @@ export class ZLinkChannelOutboundOperations {
         const deadlineMs = timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
         const deadlineUnixMs = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
         correlationId = newChannelCorrelationId();
+        const allocator = dealerRecordAllocator(dealer);
         const payload =
-          dealer.allocateRecord !== undefined
+          allocator !== undefined
             ? (encodeChannelRecordMessageAtDeadline(
                 ZLinkChannelMessageKind.Request,
                 channelName,
@@ -297,7 +299,7 @@ export class ZLinkChannelOutboundOperations {
                 correlationId,
                 flowEnabled,
                 metadata ?? EMPTY_OUTBOUND_METADATA,
-                dealer.allocateRecord
+                allocator
               ) as Message)
             : (encodeChannelEnvelopePartsAtDeadline(
                 ZLinkChannelMessageKind.Request,
@@ -928,6 +930,12 @@ export function isRemoteChannelErrorReply(error: unknown): boolean {
     'origin' in error &&
     (error as { readonly origin?: unknown }).origin !== undefined
   );
+}
+
+function dealerRecordAllocator(
+  dealer: ReturnType<ZLinkChannelSocketRegistry['clientDealerForOutbound']>
+): ((byteLength: number) => Message) | undefined {
+  return (dealer as { readonly allocateRecord?: (byteLength: number) => Message }).allocateRecord;
 }
 
 function closeOutboundPayload(payload: Message | readonly Message[]): void {
