@@ -1693,14 +1693,16 @@ public sealed class SingleDealerClientTests
     internal sealed class InterceptingDealerAdapterFactory(
         IZLinkBackendAdapterFactory inner,
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
-        Action<IDealerSocket, string>? onConnect = null
+        Action<IDealerSocket, string>? onConnect = null,
+        Action? onCreateDealer = null
     ) : IZLinkBackendAdapterFactory
     {
         public IZLinkBackendRuntimeContext CreateRuntimeContext() =>
             new InterceptingDealerRuntimeContext(
                 inner.CreateRuntimeContext(),
                 snapshotAttempts,
-                onConnect
+                onConnect,
+                onCreateDealer
             );
 
         public IZLinkMonitoringBackendAdapter CreateMonitoringAdapter() =>
@@ -1710,7 +1712,8 @@ public sealed class SingleDealerClientTests
     internal sealed class InterceptingDealerRuntimeContext(
         IZLinkBackendRuntimeContext inner,
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
-        Action<IDealerSocket, string>? onConnect = null
+        Action<IDealerSocket, string>? onConnect = null,
+        Action? onCreateDealer = null
     ) : IZLinkBackendRuntimeContext
     {
         public void ConfigureCoreHwm(
@@ -1727,8 +1730,15 @@ public sealed class SingleDealerClientTests
         public void ConfigureApplicationJobQueue(ZLinkApplicationJobQueue applicationJobQueue) =>
             inner.ConfigureApplicationJobQueue(applicationJobQueue);
 
-        public IDealerSocket CreateDealerSocket() =>
-            new InterceptingDealerSocket(inner.CreateDealerSocket(), snapshotAttempts, onConnect);
+        public IDealerSocket CreateDealerSocket()
+        {
+            onCreateDealer?.Invoke();
+            return new InterceptingDealerSocket(
+                inner.CreateDealerSocket(),
+                snapshotAttempts,
+                onConnect
+            );
+        }
 
         public IRouterSocket CreateRouterSocket() => inner.CreateRouterSocket();
 
@@ -1935,47 +1945,6 @@ public sealed class SingleDealerClientTests
         }
     }
 
-    private sealed class CountingDealerAdapterFactory(IZLinkBackendAdapterFactory inner)
-        : IZLinkBackendAdapterFactory
-    {
-        private int _dealerCreateCount;
-        public int DealerCreateCount => Volatile.Read(ref _dealerCreateCount);
-
-        public IZLinkBackendRuntimeContext CreateRuntimeContext(
-            ZLinkCoreHwmContextOptions? coreHwm = null
-        ) => new CountingDealerRuntimeContext(inner.CreateRuntimeContext(coreHwm), this);
-
-        private sealed class CountingDealerRuntimeContext(
-            IZLinkBackendRuntimeContext inner,
-            CountingDealerAdapterFactory owner
-        ) : IZLinkBackendRuntimeContext
-        {
-            public IDealerSocket CreateDealerSocket()
-            {
-                Interlocked.Increment(ref owner._dealerCreateCount);
-                return inner.CreateDealerSocket();
-            }
-
-            public IRouterSocket CreateRouterSocket() => inner.CreateRouterSocket();
-
-            public IPubSocket CreatePubSocket() => inner.CreatePubSocket();
-
-            public ISubSocket CreateSubSocket() => inner.CreateSubSocket();
-
-            public IStreamSocket CreateStreamSocket() => inner.CreateStreamSocket();
-
-            public ValueTask<ZLinkBackendCoreHwmSnapshot> HwmSnapshotAsync(
-                CancellationToken cancellationToken = default
-            ) => inner.HwmSnapshotAsync(cancellationToken);
-
-            public ZLinkBackendCoreHwmSnapshot HwmSnapshot() => inner.HwmSnapshot();
-
-            public void ResetHwmPeaks() => inner.ResetHwmPeaks();
-
-            public ValueTask DisposeAsync() => inner.DisposeAsync();
-        }
-    }
-
     public sealed class ShutdownBlockGate
     {
         public TaskCompletionSource Entered { get; } =
@@ -2002,7 +1971,7 @@ public sealed class SingleDealerClientTests
         }
     }
 
-    public sealed class ShutdownNoticeHandler : IZLinkCommandHandler<NoticeMsg>
+    public sealed class ShutdownNoticeHandler : IZLinkSendHandler<NoticeMsg>
     {
         public ValueTask HandleAsync(
             NoticeMsg message,
@@ -2014,8 +1983,11 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task SendAndRequestAfterShutdownStarts_FailWithShuttingDownWithoutCreatingNewSocket()
     {
-        var adapterFactory = new CountingDealerAdapterFactory(
-            new ZLinkDotNetBackendAdapterFactory()
+        var dealerCreateCount = 0;
+        var adapterFactory = new InterceptingDealerAdapterFactory(
+            new ZLinkDotNetBackendAdapterFactory(),
+            static dealer => dealer.ConnectionAttemptsSnapshot(),
+            onCreateDealer: () => Interlocked.Increment(ref dealerCreateCount)
         );
         var gate = new ShutdownBlockGate();
         var services = new ServiceCollection();
@@ -2048,7 +2020,7 @@ public sealed class SingleDealerClientTests
         ).ClientServerServer!;
         var transport = runtime.GetClientServerClientRuntime("work");
         await WaitUntilAsync(() => transport.ReadyCount == 1, TimeSpan.FromSeconds(5));
-        Assert.Equal(1, adapterFactory.DealerCreateCount);
+        Assert.Equal(1, Volatile.Read(ref dealerCreateCount));
 
         var route = provider.GetRequiredService<IZLinkRouteClient>();
         Task? stopTask = null;
@@ -2078,7 +2050,7 @@ public sealed class SingleDealerClientTests
                     .Async<EchoRep>()
             );
             Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, reqDuringDrain.Kind);
-            Assert.Equal(1, adapterFactory.DealerCreateCount);
+            Assert.Equal(1, Volatile.Read(ref dealerCreateCount));
 
             gate.Release.TrySetResult();
             Assert.Equal("hold-drain", (await inflight.WaitAsync(TimeSpan.FromSeconds(10))).Value);
@@ -2097,7 +2069,7 @@ public sealed class SingleDealerClientTests
                     .Async<EchoRep>()
             );
             Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, reqAfterStop.Kind);
-            Assert.Equal(1, adapterFactory.DealerCreateCount);
+            Assert.Equal(1, Volatile.Read(ref dealerCreateCount));
         }
         finally
         {
