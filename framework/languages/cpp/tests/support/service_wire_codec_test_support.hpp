@@ -216,8 +216,9 @@ inline std::vector<std::uint8_t> canonical_head (std::string_view file, std::str
 {
     const auto fixture = load_service_golden (file);
     const auto &rows = fixture.at ("canonical");
-    const auto row =
-      std::ranges::find_if (rows, [name] (const auto &value) { return value.at ("name") == name; });
+    const auto row = std::ranges::find_if (rows, [name] (const auto &value) {
+        return value.at ("name").template get_ref<const std::string &> () == name;
+    });
     assert (row != rows.end ());
     return golden_frames (*row).front ();
 }
