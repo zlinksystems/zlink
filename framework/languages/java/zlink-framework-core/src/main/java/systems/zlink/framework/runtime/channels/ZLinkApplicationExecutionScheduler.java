@@ -8,6 +8,7 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueu
 import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
@@ -193,6 +194,11 @@ final class ZLinkApplicationExecutionScheduler {
         void finish(Throwable failure);
     }
 
+    @FunctionalInterface
+    interface FailureHandler {
+        void onFailure(ChannelRecord record, Received received, Throwable failure);
+    }
+
     /** Direct ClientServer record owning Received, Permit, and lock-free drain release. */
     static final class ChannelRecord
             implements ScheduledRecord,
@@ -201,6 +207,7 @@ final class ZLinkApplicationExecutionScheduler {
         private static final VarHandle RECEIVED;
         private static final VarHandle PERMIT;
         private static final VarHandle DRAINS;
+        private static final VarHandle REPLY_ATTEMPTED;
 
         static {
             try {
@@ -214,17 +221,23 @@ final class ZLinkApplicationExecutionScheduler {
                 DRAINS =
                         lookup.findVarHandle(
                                 ChannelRecord.class, "drains", ZLinkMeshDrainCoordinator.class);
+                REPLY_ATTEMPTED =
+                        lookup.findVarHandle(ChannelRecord.class, "replyAttempted", boolean.class);
             } catch (ReflectiveOperationException failure) {
                 throw new ExceptionInInitializerError(failure);
             }
         }
 
         private final Function<ChannelRecord, CompletionStage<Void>> operation;
+        private final FailureHandler onFailure;
         private final Executor executor;
         private final String drainMesh;
         private volatile Received received;
         private volatile ZLinkApplicationJobQueue.Permit permit;
         private volatile ZLinkMeshDrainCoordinator drains;
+        private volatile boolean replyAttempted;
+        private volatile ZLinkChannelEnvelope.Header replyHeader;
+        private volatile String packetName;
         private ZLinkFlowContext.State flow;
 
         ChannelRecord(
@@ -233,13 +246,15 @@ final class ZLinkApplicationExecutionScheduler {
                 ZLinkMeshDrainCoordinator drains,
                 String drainMesh,
                 Executor executor,
-                Function<ChannelRecord, CompletionStage<Void>> operation) {
+                Function<ChannelRecord, CompletionStage<Void>> operation,
+                FailureHandler onFailure) {
             this.received = received;
             this.permit = permit;
             this.drains = drains;
             this.drainMesh = drainMesh;
             this.executor = executor;
             this.operation = operation;
+            this.onFailure = onFailure;
         }
 
         Received received() {
@@ -248,6 +263,23 @@ final class ZLinkApplicationExecutionScheduler {
 
         void installFlow(ZLinkFlowContext.State flow) {
             this.flow = flow;
+        }
+
+        void installReplyMetadata(ZLinkChannelEnvelope.Header replyHeader, String packetName) {
+            this.replyHeader = replyHeader;
+            this.packetName = packetName;
+        }
+
+        ZLinkChannelEnvelope.Header replyHeader() {
+            return replyHeader;
+        }
+
+        String packetName() {
+            return packetName;
+        }
+
+        boolean tryBeginReply() {
+            return REPLY_ATTEMPTED.compareAndSet(this, false, true);
         }
 
         @Override
@@ -285,16 +317,22 @@ final class ZLinkApplicationExecutionScheduler {
             try {
                 releasePermit();
             } finally {
+                Received current = (Received) RECEIVED.getAndSet(this, null);
                 try {
-                    Received current = (Received) RECEIVED.getAndSet(this, null);
-                    if (current != null) {
-                        current.close();
+                    if (failure != null && onFailure != null) {
+                        onFailure.onFailure(this, current, failure);
                     }
                 } finally {
-                    ZLinkMeshDrainCoordinator currentDrains =
-                            (ZLinkMeshDrainCoordinator) DRAINS.getAndSet(this, null);
-                    if (currentDrains != null) {
-                        currentDrains.release(drainMesh);
+                    try {
+                        if (current != null) {
+                            current.close();
+                        }
+                    } finally {
+                        ZLinkMeshDrainCoordinator currentDrains =
+                                (ZLinkMeshDrainCoordinator) DRAINS.getAndSet(this, null);
+                        if (currentDrains != null) {
+                            currentDrains.release(drainMesh);
+                        }
                     }
                 }
             }

@@ -138,7 +138,8 @@ final class ZLinkChannelDispatchRegistry {
             ZLinkApplicationJobQueue.Permit permit,
             java.util.function.Function<
                             ZLinkApplicationExecutionScheduler.ChannelRecord, CompletionStage<Void>>
-                    operation) {
+                    operation,
+            ZLinkApplicationExecutionScheduler.FailureHandler onFailure) {
         if (!handlerDrains.tryAcquire("channels")) {
             return false;
         }
@@ -151,7 +152,8 @@ final class ZLinkChannelDispatchRegistry {
                             handlerDrains,
                             "channels",
                             scheduler.executor(),
-                            operation);
+                            operation,
+                            onFailure);
             accepted = owner.offerClientServer(record);
             return accepted;
         } finally {
