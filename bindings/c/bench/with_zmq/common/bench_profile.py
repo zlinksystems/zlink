@@ -66,7 +66,8 @@ def print_completion(total, failures, result_lines):
     print(f"- success: {total - len(counts)}")
     for name in ("unsupported", "skip", "fail"):
         print(f"- {name}: {counts.count(name)}")
-    print(f"- status: {'complete' if result_lines == expected else 'partial'}")
+    failed = "fail" in counts or result_lines != expected
+    print(f"- status: {'partial' if failed else 'complete'}")
     print(f"- expected_result_lines: {expected}")
     print(f"- actual_result_lines: {result_lines}")
-    return "fail" in counts
+    return failed

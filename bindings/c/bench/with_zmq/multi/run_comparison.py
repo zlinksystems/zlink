@@ -653,8 +653,8 @@ def run_split_server_client_test(
                 if special_status(line):
                     outcome["error"] = special_status(line)
                     return outcome
-                if line.startswith("LIBZMQ_RUNTIME,"):
-                    print(f"{line},server,{pattern_name},{transport},{fallback_size}")
+                if line.startswith(("LIBZMQ_RUNTIME,", "LIBZMQ_HWM,", "LIBZMQ_BACKLOG,")):
+                    print(f"{line.strip()},server,{pattern_name},{transport},{fallback_size}")
                 capture_limits(line, "server", limits)
                 endpoint = parse_ready_endpoint_line(line)
                 if endpoint:
@@ -725,8 +725,8 @@ def run_split_server_client_test(
                 if special_status(line):
                     outcome["error"] = special_status(line)
                     return outcome
-                if line.startswith("LIBZMQ_RUNTIME,"):
-                    print(f"{line},{source},{pattern_name},{transport},{fallback_size}")
+                if line.startswith(("LIBZMQ_RUNTIME,", "LIBZMQ_HWM,", "LIBZMQ_BACKLOG,")):
+                    print(f"{line.strip()},{source},{pattern_name},{transport},{fallback_size}")
                 capture_limits(line, source, limits)
                 if probe_limits and have_limits(limits, is_stream):
                     return outcome
@@ -837,6 +837,9 @@ def run_split_server_client_test(
             if proc.stdout is not None:
                 proc.stdout.close()
         _stop_server_process(server_proc, server_shutdown_timeout_ms)
+        if (not probe_limits and server_proc is not None
+                and server_proc.returncode != 0 and not outcome["error"]):
+            outcome["error"] = f"server_shutdown_rc_{server_proc.returncode}"
         if server_proc is not None and server_proc.stdin is not None:
             with suppress(OSError):
                 server_proc.stdin.close()
@@ -1007,7 +1010,8 @@ def collect_data(
                 rc = run_outcome.get("returncode", 0)
                 timed_out = bool(run_outcome.get("timed_out", False))
                 run_error = run_outcome.get("error", "")
-                if lib_name == "zlink" and limits is not None and not timed_out and not run_error:
+                if (lib_name == "zlink" and limits is not None and rc in (None, 0)
+                        and not timed_out and not run_error):
                     if observed != limits:
                         print(f"HWM_MISMATCH,{pattern_name},{tr},{sz},expected={limits},observed={observed}")
                         failures.append((pattern_name, lib_name, tr, sz, "applied_hwm_changed"))
@@ -1068,6 +1072,14 @@ def collect_data(
                     if FAIL_FAST:
                         if show_progress:
                             print("aborting")
+                        return final_stats, failures
+
+                invalid = next((value for value in results.values()
+                                if isinstance(value, str) and value.startswith("invalid:")), None)
+                if invalid:
+                    failed_runs += 1
+                    failures.append((pattern_name, lib_name, tr, sz, invalid))
+                    if FAIL_FAST:
                         return final_stats, failures
 
                 for key, value in results.items():
@@ -1135,6 +1147,7 @@ def sanitize_failures(raw):
 
 def comparison_conditions():
     return {
+        "runner": "native-libzmq",
         "clients": os.environ.get("PERF_MULTI_CLIENTS", "100"),
         "io_threads": os.environ.get("PERF_IO_THREADS", "4"),
         "duration": os.environ.get("PERF_MULTI_DURATION_SECONDS", "5"),
@@ -1452,6 +1465,26 @@ def main():
             print(f"  - {name}{EXE_SUFFIX}", file=sys.stderr)
         return 2
 
+    # Capture the zlink settings for the whole matrix before either library
+    # enters a measured window. Changing the order does not change this pass.
+    probes = {}
+    for _, _, pattern_name in selected_comparisons:
+        for transport in TRANSPORTS:
+            if not transport_supported_for_pattern(pattern_name, transport):
+                continue
+            for size in MSG_SIZES:
+                limits = {}
+                probe = run_single_test("zlink", transport, pattern_name, sizes=[size],
+                                        limits=limits, probe_limits=True)
+                if probe["timed_out"] or probe["error"] or probe["returncode"] != 0:
+                    reason = probe["error"] or "hwm_probe_failed"
+                elif not have_limits(limits, pattern_name == "MULTI_STREAM"):
+                    reason = "missing_applied_hwm"
+                else:
+                    reason = ""
+                print(f"HWM_PROBE,{pattern_name},{transport},{size},{limits},{reason}")
+                probes[pattern_name, transport, size] = (limits, reason)
+
     all_failures = []
     result_lines = 0
     total = 0
@@ -1529,17 +1562,8 @@ def main():
             print_transport_header(tr)
             total += 2 * len(MSG_SIZES)
             for sz in MSG_SIZES:
-                limits = {}
-                probe = run_single_test("zlink", tr, p_name, sizes=[sz],
-                                        limits=limits, probe_limits=True)
+                limits, reason = probes[p_name, tr, sz]
                 cell = f"{tr}|{sz}"
-                if probe["timed_out"] or probe["error"] or probe["returncode"] != 0:
-                    reason = probe["error"] or "hwm_probe_failed"
-                elif not have_limits(limits, p_name == "MULTI_STREAM"):
-                    reason = "missing_applied_hwm"
-                else:
-                    reason = ""
-                print(f"HWM_PROBE,{p_name},{tr},{sz},{limits},{reason}")
                 if not reason:
                     applied[cell] = limits
                 use_cached = std_from_cache and cached_limits.get(cell) == limits and not reason

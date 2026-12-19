@@ -1,12 +1,12 @@
-#include "perf_common.hpp"
-#include "perf_common_multi.hpp"
+#include "bench_zmq_setup.hpp"
 #include "bench_multi_resource.hpp"
 #include "../../../../perf/multi/common/perf_multi_handshake.hpp"
-#include "perf_stream_frame_reassembly.hpp"
+#include "bench_zmq_message.hpp"
+#include "perf_stream_common.hpp"
 
 #include <chrono>
 #include <csignal>
-#include <set>
+#include <array>
 #include <cstring>
 #include <iomanip>
 #include <iostream>
@@ -15,23 +15,12 @@
 #include <unordered_map>
 #include <vector>
 
+using namespace bench_zmq;
+
 namespace
 {
 
 static const char *k_pattern = "MULTI_STREAM";
-
-inline void on_signal (int)
-{
-    perf_stop_requested ().store (true, std::memory_order_release);
-}
-
-inline void install_signal_handlers ()
-{
-    std::signal (SIGINT, on_signal);
-#if defined(SIGTERM)
-    std::signal (SIGTERM, on_signal);
-#endif
-}
 
 inline void start_control_stdin_watcher ()
 {
@@ -48,106 +37,167 @@ inline void start_control_stdin_watcher ()
     stdin_watcher.detach ();
 }
 
-bool wait_for_connections (void *server, const bench_settings_t &settings)
+using bench_zmq::message_t;
+using clock_t = std::chrono::steady_clock;
+
+// STREAM assigns a five-byte routing ID to each inbound connection.
+using route_t = uint64_t;
+constexpr size_t route_size = 5;
+constexpr size_t prefix_size = perf_stream_common::k_stream_packet_prefix_size;
+
+struct packet_t
 {
-    using clock = std::chrono::steady_clock;
-    const auto deadline = clock::now () + std::chrono::milliseconds (settings.connect_ready_timeout_ms);
-    std::set<std::string> connected;
-    while (connected.size () < settings.clients) {
-        const auto left = std::chrono::duration_cast<std::chrono::milliseconds> (
-          deadline - clock::now ());
-        if (left.count () <= 0)
+    std::array<unsigned char, prefix_size> prefix;
+    message_t frame;
+    size_t filled = 0;
+    size_t expected = 0;
+};
+
+using stream_connections_t = std::unordered_map<route_t, packet_t>;
+
+int receive_chunk (void *server, message_t &route, message_t &chunk, route_t &id)
+{
+    if (route.receive (server) < 0)
+        return -1;
+    if (route.size () != route_size || !route.more () || chunk.receive (server) < 0
+        || chunk.more ()) {
+        errno = EPROTO;
+        return -1;
+    }
+    id = 0;
+    std::memcpy (&id, route.data (), route_size);
+    return 0;
+}
+
+bool wait_for_connections (void *server,
+                           const bench_settings_t &settings,
+                           stream_connections_t &connections)
+{
+    const auto deadline =
+      clock_t::now () + std::chrono::milliseconds (settings.connect_ready_timeout_ms);
+    connections.reserve (settings.clients);
+    message_t route, chunk;
+    while (connections.size () < settings.clients) {
+        const auto left =
+          std::chrono::duration_cast<std::chrono::milliseconds> (deadline - clock_t::now ());
+        if (left.count () <= 0
+            || !bench_zmq::wait_for_event (server, ZMQ_POLLIN, static_cast<long> (left.count ())))
             return false;
-        zmq_pollitem_t poll = {server, 0, ZMQ_POLLIN, 0};
-        if (zmq_poll (&poll, 1, static_cast<long> (left.count ())) <= 0) {
-            if (zmq_errno () == EINTR)
+        route_t id;
+        if (receive_chunk (server, route, chunk, id) != 0) {
+            if (zmq_errno () == EAGAIN || zmq_errno () == EINTR)
                 continue;
             return false;
         }
-        zlink_routing_id_t id = {};
-        zlink_msg_t *parts = nullptr;
-        size_t count = 0;
-        if (zlink_std_compat_recv (server, &id, &parts, &count, ZMQ_DONTWAIT) != 0)
+        if (chunk.size () != 0)
             return false;
-        const bool notification = id.size && count == 1 && zmq_msg_size (parts) == 0;
-        zlink_multipart_close (parts, count);
-        if (!notification)
-            return false;
-        const std::string route (reinterpret_cast<const char *> (id.data), id.size);
-        if (!connected.insert (route).second)
-            connected.erase (route);
+        if (!connections.try_emplace (id).second)
+            connections.erase (id);
     }
     return true;
 }
 
-bool send_frame (void *server, const void *data, size_t size, int flags)
+size_t packet_size (const unsigned char *prefix)
 {
-    while (!perf_stop_requested ().load (std::memory_order_acquire)) {
-        if (zmq_send (server, data, size, flags | ZMQ_DONTWAIT) >= 0)
+    const size_t header = perf_stream_common::perf_stream_load_u16_be (prefix);
+    const size_t payload = perf_stream_common::perf_stream_load_u32_be (prefix + 2);
+    const size_t limit = perf_stream_common::k_stream_max_chunk_size;
+    return header <= limit && payload <= limit - header ? prefix_size + header + payload : 0;
+}
+
+bool echo_packet (void *server, route_t route, message_t &frame, clock_t::time_point &stop_deadline)
+{
+    // A rejected routing frame leaves the packet in hand for the next POLLOUT.
+    while (zmq_send (server, &route, route_size, ZMQ_SNDMORE | ZMQ_DONTWAIT) < 0) {
+        const int error = zmq_errno ();
+        if (error == EHOSTUNREACH)
             return true;
-        if (zmq_errno () != EAGAIN)
+        if (error != EAGAIN && error != EINTR)
             return false;
-        zmq_pollitem_t poll = {server, 0, ZMQ_POLLOUT, 0};
-        if (zmq_poll (&poll, 1, perf_aux_poll_wait_ms ()) < 0 && zmq_errno () != EINTR)
-            return false;
-    }
-    return false;
-}
-
-bool echo_packets (void *server,
-                   const zlink_routing_id_t &source,
-                   perf_stream_frame::buffer_t &buffer)
-{
-    perf_stream_frame::frame_view_t frame;
-    while (perf_stream_frame::try_peek (&buffer, &frame)) {
-        // Keep one packet in the reassembly buffer until both frames are accepted.
-        if (!send_frame (server, source.data, source.size, ZMQ_SNDMORE)
-            || !send_frame (server, frame.data, frame.size, 0))
-            return perf_stop_requested ().load () || zmq_errno () == EHOSTUNREACH;
-        perf_stream_frame::consume (&buffer, frame);
-    }
-    perf_stream_frame::compact (&buffer);
-    return !perf_stream_frame::has_invalid_declared_size (&buffer);
-}
-
-int run_server_event_loop (void *server)
-{
-    // libzmq exposes TCP chunks. The benchmark echoes whole packets on both servers.
-    std::unordered_map<std::string, perf_stream_frame::buffer_t> buffers;
-    zmq_pollitem_t item = {server, 0, ZMQ_POLLIN, 0};
-    while (!perf_stop_requested ().load (std::memory_order_acquire)) {
-        const int ready = zmq_poll (&item, 1, perf_aux_poll_wait_ms ());
-        if (ready < 0 && zmq_errno () != EINTR)
-            return 1;
-        if (ready <= 0)
-            continue;
-
-        zlink_routing_id_t source = {};
-        zlink_msg_t *parts = NULL;
-        size_t count = 0;
-        if (zlink_std_compat_recv (server, &source, &parts, &count, ZMQ_DONTWAIT) != 0) {
-            if (zmq_errno () == EAGAIN || zmq_errno () == EINTR)
-                continue;
-            return 1;
-        }
-
-        bool ok = source.size != 0 && count == 1;
-        if (ok) {
-            const std::string route (reinterpret_cast<const char *> (source.data), source.size);
-            const size_t size = zmq_msg_size (&parts[0]);
-            if (size == 0) {
-                // Connect and disconnect notifications contain no wire data.
-                buffers.erase (route);
-            } else {
-                perf_stream_frame::buffer_t &buffer = buffers[route];
-                perf_stream_frame::append (
-                  &buffer, static_cast<const unsigned char *> (zmq_msg_data (&parts[0])), size);
-                ok = echo_packets (server, source, buffer);
+        if (perf_stop_requested ().load (std::memory_order_acquire)) {
+            if (stop_deadline == clock_t::time_point::max ())
+                stop_deadline = clock_t::now () + std::chrono::seconds (10);
+            if (clock_t::now () >= stop_deadline) {
+                errno = ETIMEDOUT;
+                return false;
             }
         }
-        zlink_multipart_close (parts, count);
-        if (!ok)
-            return 1;
+        if (!bench_zmq::wait_for_event (server, ZMQ_POLLOUT, perf_aux_poll_wait_ms ()))
+            return false;
+    }
+    return frame.send (server, ZMQ_DONTWAIT) >= 0;
+}
+
+bool echo_chunk (void *server,
+                 route_t route,
+                 message_t &chunk,
+                 packet_t &packet,
+                 clock_t::time_point &stop_deadline)
+{
+    const size_t size = chunk.size ();
+    const unsigned char *data = chunk.data ();
+    if (packet.filled == 0 && size >= prefix_size && packet_size (data) == size)
+        return echo_packet (server, route, chunk, stop_deadline);
+
+    // Copy fragments straight into the final message. Keep a scratch prefix
+    // only when the length field spans chunks.
+    size_t offset = 0;
+    while (offset < size) {
+        if (packet.expected == 0) {
+            if (packet.filled == 0 && size - offset >= prefix_size) {
+                packet.expected = packet_size (data + offset);
+                if (!packet.expected || !packet.frame.resize (packet.expected))
+                    return false;
+            } else {
+                const size_t take = std::min (prefix_size - packet.filled, size - offset);
+                std::memcpy (packet.prefix.data () + packet.filled, data + offset, take);
+                packet.filled += take;
+                offset += take;
+                if (packet.filled < prefix_size)
+                    return true;
+                packet.expected = packet_size (packet.prefix.data ());
+                if (!packet.expected || !packet.frame.resize (packet.expected))
+                    return false;
+                std::memcpy (packet.frame.data (), packet.prefix.data (), prefix_size);
+            }
+        }
+        const size_t take = std::min (packet.expected - packet.filled, size - offset);
+        if (take != 0)
+            std::memcpy (packet.frame.data () + packet.filled, data + offset, take);
+        packet.filled += take;
+        offset += take;
+        if (packet.filled == packet.expected) {
+            if (!echo_packet (server, route, packet.frame, stop_deadline))
+                return false;
+            packet.filled = 0;
+            packet.expected = 0;
+        }
+    }
+    return true;
+}
+
+int run_server_event_loop (void *server, stream_connections_t &connections)
+{
+    auto stop_deadline = clock_t::time_point::max ();
+    message_t route, chunk;
+    while (!perf_stop_requested ().load (std::memory_order_acquire)) {
+        route_t id;
+        if (receive_chunk (server, route, chunk, id) != 0) {
+            if (zmq_errno () != EAGAIN && zmq_errno () != EINTR)
+                return 1;
+            if (!bench_zmq::wait_for_event (server, ZMQ_POLLIN, perf_aux_poll_wait_ms ()))
+                return 1;
+            continue;
+        }
+        if (chunk.size () == 0) {
+            if (!connections.try_emplace (id).second)
+                connections.erase (id);
+        } else {
+            auto connection = connections.find (id);
+            if (connection == connections.end ()
+                || !echo_chunk (server, id, chunk, connection->second, stop_deadline))
+                return 1;
+        }
     }
     return 0;
 }
@@ -184,93 +234,52 @@ int main (int argc, char **argv)
     const std::string transport = argv[2];
     set_perf_multi_pattern_env (k_pattern);
 
-    if (!is_supported_transport (transport)) {
+    if (transport != "tcp") {
         std::cout << "UNSUPPORTED," << lib_name << "," << k_pattern << "," << transport
                   << std::endl;
         return 0;
     }
 
-    if (!transport_available (transport)) {
-        std::cerr << "transport unavailable: " << transport << std::endl;
-        return 1;
-    }
-
     ctx_guard_t ctx;
-    if (!ctx.valid ()) {
-        if (bench_debug_enabled ())
-            std::cerr << "[multi-stream-server] ctx invalid" << std::endl;
+    if (!ctx.valid ())
         return 1;
-    }
-
-    void *server = zlink_socket (ctx.get (), ZLINK_SOCKET_STREAM);
-    if (!server) {
-        if (bench_debug_enabled ()) {
-            std::cerr << "[multi-stream-server] socket create failed errno=" << zlink_errno ()
-                      << std::endl;
-        }
+    socket_guard_t socket (ctx.get (), ZMQ_STREAM);
+    if (!socket.valid ())
         return 1;
-    }
-
+    void *server = socket.get ();
     const bench_multi_cpu_sample_t cpu_start = bench_multi_capture_cpu_sample ();
-    const bench_settings_t settings = resolve_bench_settings ();
-    const std::vector<size_t> sizes = resolve_bench_msg_sizes (64);
+    const auto settings = resolve_bench_settings ();
+    const auto sizes = resolve_bench_msg_sizes (64);
 
     // Match the zlink STREAM listener's backlog for the same connection bursts.
-    if (argc < 6) {
-        zlink_close (server);
+    const int backlog = argc >= 6 ? std::atoi (argv[5]) : 0;
+    if (backlog <= 0 || !set_option (server, ZMQ_BACKLOG, backlog)
+        || !set_option (server, ZMQ_STREAM_NOTIFY, 1)
+        || !configure_socket (server, settings, false, true))
         return 1;
-    }
-    const int backlog = std::atoi (argv[5]);
-    if (backlog <= 0 || zmq_setsockopt (server, ZMQ_BACKLOG, &backlog, sizeof (backlog)) != 0) {
-        std::cerr << "ZMQ_BACKLOG: " << zmq_strerror (zmq_errno ()) << std::endl;
-        zlink_close (server);
+    int applied_backlog = 0;
+    if (!get_option (server, ZMQ_BACKLOG, applied_backlog) || applied_backlog != backlog)
         return 1;
-    }
-    set_sockopt_int (server, ZLINK_OPT_LINGER, 0, "ZLINK_OPT_LINGER");
-    apply_benchmark_hwm (server, settings.hwm);
+    std::cout << "LIBZMQ_BACKLOG," << applied_backlog << std::endl;
 
-    const int notify = 1;
-    if (zmq_setsockopt (server, ZMQ_STREAM_NOTIFY, &notify, sizeof (notify)) != 0) {
-        zlink_close (server);
+    const auto endpoint = bind_server_endpoint (server, transport, lib_name + "_stream_server");
+    if (endpoint.empty ())
         return 1;
-    }
-
-    if (!setup_tls_server (server, transport)) {
-        if (bench_debug_enabled ()) {
-            std::cerr << "[multi-stream-server] tls setup failed transport=" << transport
-                      << " errno=" << zlink_errno () << std::endl;
-        }
-        zlink_close (server);
-        return 1;
-    }
-
-    const std::string endpoint =
-      bind_server_endpoint (server, transport, lib_name + "_stream_server");
-    if (endpoint.empty ()) {
-        if (bench_debug_enabled ()) {
-            std::cerr << "[multi-stream-server] bind endpoint failed errno=" << zlink_errno ()
-                      << std::endl;
-        }
-        zlink_close (server);
-        return 1;
-    }
 
     perf_stop_requested ().store (false, std::memory_order_release);
-    install_signal_handlers ();
+    install_perf_signal_handlers ();
     std::cout << "READY," << endpoint << std::endl;
     const size_t msg_size = sizes.front ();
+    stream_connections_t connections;
     if (!perf_multi_handshake::wait_for_start_from_stdin (msg_size)
-        || !wait_for_connections (server, settings)) {
-        zlink_close (server);
+        || !wait_for_connections (server, settings, connections))
         return 1;
-    }
     start_control_stdin_watcher ();
     std::cout << "SERVER_START_READY," << msg_size << std::endl;
 
-    const int rc = run_server_event_loop (server);
+    const int rc = run_server_event_loop (server, connections);
 
     const bench_multi_resource_metrics_t metrics = bench_multi_finish_resource_probe (cpu_start);
     print_server_metrics (lib_name, transport, sizes, metrics);
-    zlink_close (server);
     return rc;
 }
