@@ -55,7 +55,7 @@ const EMPTY_OUTBOUND_METADATA: ReadonlyMap<string, string> = new Map();
 const ignoreLateReplyError = (): void => {};
 
 export class ZLinkChannelOutboundOperations {
-  private readonly pendingRequests = new Map<string, number>();
+  private readonly pendingCounters = new Map<string, { count: number }>();
   constructor(
     private readonly sockets: ZLinkChannelSocketRegistry,
     private readonly codecs: ZLinkChannelEnvelopeCodecRegistry,
@@ -63,8 +63,17 @@ export class ZLinkChannelOutboundOperations {
     private readonly requests = new RequestRuntime()
   ) {}
 
+  private pendingCounter(channelName: string): { count: number } {
+    let counter = this.pendingCounters.get(channelName);
+    if (counter === undefined) {
+      counter = { count: 0 };
+      this.pendingCounters.set(channelName, counter);
+    }
+    return counter;
+  }
+
   pendingRequestCount(channelName: string): number {
-    return this.pendingRequests.get(channelName) ?? 0;
+    return this.pendingCounters.get(channelName)?.count ?? 0;
   }
 
   send(
@@ -289,8 +298,17 @@ export class ZLinkChannelOutboundOperations {
         if (submission.result !== SubmitResult.Backpressured) {
           // Immediate Ok: zero OperationRegistry registration, zero timer, zero AbortController.
           onAdmitted?.();
+          const counter = this.pendingCounter(channelName);
+          counter.count += 1;
+          let pendingFinished = false;
+          const finishPending = (): void => {
+            if (pendingFinished) return;
+            pendingFinished = true;
+            counter.count -= 1;
+          };
           const decodedReply = submission.reply.then(
             (replyParts) => {
+              finishPending();
               try {
                 const value = decodeChannelReply<TReply>(
                   replyParts,
@@ -310,6 +328,7 @@ export class ZLinkChannelOutboundOperations {
               }
             },
             (error: unknown) => {
+              finishPending();
               const mapped = mapClientServerRequestError(channelName, error, signal);
               if (!isRemoteChannelErrorReply(mapped))
                 traceTerminal(requestTerminalResult(mapped, signal));
@@ -834,11 +853,13 @@ export class ZLinkChannelOutboundOperations {
   }
 
   private measureRequest(channel: string, operation: PendingOperation<unknown>): void {
-    this.pendingRequests.set(channel, this.pendingRequestCount(channel) + 1);
+    const counter = this.pendingCounter(channel);
+    counter.count += 1;
+    let completed = false;
     const complete = (): void => {
-      const remaining = this.pendingRequestCount(channel) - 1;
-      if (remaining === 0) this.pendingRequests.delete(channel);
-      else this.pendingRequests.set(channel, remaining);
+      if (completed) return;
+      completed = true;
+      counter.count -= 1;
     };
     operation.mapCaller(
       (value) => {
