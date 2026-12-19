@@ -689,6 +689,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     internal int ReadyCount =>
         RunState(() => SnapshotConnectionsOnLane().Count(static value => value.Ready));
 
+    internal IAsyncDisposable GetMonitoringSocket() => _dealer;
+
     internal int ConnectedEndpointCount => RunState(() => _connectedEndpoints.Count);
 
     internal int ConnectionIntentCount => RunState(() => _connectedEndpoints.Count);
@@ -716,7 +718,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         failures.Capture(() => attachment?.Dispose());
         await failures.CaptureAsync(CloseSubmitGateAsync).ConfigureAwait(false);
         await failures
-            .CaptureAsync(() => _lane.RunAsync(() => _disposing = true))
+            .CaptureAsync(() => _lane.RunAsync(() => { _disposing = true; }))
             .ConfigureAwait(false);
         await failures
             .CaptureAsync(async () => await _receiveStop.CancelAsync().ConfigureAwait(false))
@@ -881,7 +883,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                     )
                 );
             }
-            storage.Clear();
+            storage.Dispose();
         }
     }
 
