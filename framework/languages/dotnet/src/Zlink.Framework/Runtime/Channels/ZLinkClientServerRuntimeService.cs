@@ -99,7 +99,7 @@ internal sealed class ZLinkClientServerRuntimeService(
                 && _runtime.IsStarted
                 && hasPositiveReadyTarget,
             readyCount,
-            state.Client?.ConnectionIntentCount ?? 0,
+            state.Client?.ConnectedEndpointCount ?? 0,
             sequence,
             DateTimeOffset.UtcNow,
             servers,

@@ -24,8 +24,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private readonly CancellationToken _stopToken;
     private readonly CancellationTokenSource _receiveStop;
     private readonly ZLinkReceiveSocketOwner _receiveOwner;
-    internal readonly ZLinkStateLane _lane = new();
-    internal readonly ZLinkRequestDeadlineIndex _requestDeadlines;
+    private readonly ZLinkStateLane _lane = new();
+    private readonly ZLinkRequestDeadlineIndex _requestDeadlines;
     private readonly List<string> _manualEndpoints = [];
     private readonly Dictionary<string, ZLinkClientServerServerDescriptor> _automaticByEndpoint =
         new(StringComparer.Ordinal);
@@ -287,25 +287,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             NotifyStateChanged();
     }
 
-    internal ValueTask<ZLinkOneWaySubmitResult> SendAsync(
-        IReadOnlyList<Message> parts,
-        CancellationToken cancellationToken
-    )
-    {
-        if (parts.Count == 0)
-            return SendRecordAsync(new Message(0), cancellationToken);
-        Message record;
-        try
-        {
-            record = ZLinkRecordCodec.Encode(ZLinkRecordKind.Channel, parts);
-        }
-        finally
-        {
-            ZLinkMessageParts.DisposeAll(parts);
-        }
-        return SendRecordAsync(record, cancellationToken);
-    }
-
     internal ValueTask<ZLinkOneWaySubmitResult> SendRecordAsync(
         Message record,
         CancellationToken cancellationToken
@@ -428,47 +409,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             );
     }
 
-    internal ValueTask<IReadOnlyList<Message>> RequestAsync(
-        IReadOnlyList<Message> parts,
-        TimeSpan timeout,
-        CancellationToken cancellationToken,
-        ZLinkRequestAdmission? requestAdmission = null
-    )
-    {
-        if (parts.Count == 0)
-            return RequestRecordAsync(new Message(0), timeout, cancellationToken, requestAdmission);
-        Message record;
-        try
-        {
-            record = ZLinkRecordCodec.Encode(ZLinkRecordKind.Channel, parts);
-        }
-        finally
-        {
-            ZLinkMessageParts.DisposeAll(parts);
-        }
-        return RequestRecordAsync(record, timeout, cancellationToken, requestAdmission);
-    }
-
-    internal ValueTask<IReadOnlyList<Message>> RequestRecordAsync(
-        IReadOnlyList<Message> record,
-        TimeSpan timeout,
-        CancellationToken cancellationToken,
-        ZLinkRequestAdmission? requestAdmission
-    )
-    {
-        if (record.Count == 1)
-            return RequestRecordAsync(record[0], timeout, cancellationToken, requestAdmission);
-        ZLinkMessageParts.DisposeAll(record);
-        return ValueTask.FromException<IReadOnlyList<Message>>(
-            new ArgumentException("ClientServer request record must contain one part.")
-        );
-    }
-
     internal ValueTask<IReadOnlyList<Message>> RequestRecordAsync(
         Message record,
         TimeSpan timeout,
         CancellationToken cancellationToken,
-        ZLinkRequestAdmission? requestAdmission
+        ZLinkRequestAdmission? requestAdmission = null
     )
     {
         if (_stopToken.IsCancellationRequested)
@@ -752,7 +697,9 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     internal int ConnectedEndpointCount => RunState(() => _connectedEndpoints.Count);
 
-    internal int ConnectionIntentCount => RunState(() => _connectedEndpoints.Count);
+    internal int DeadlineRegistrationCount => _requestDeadlines.RegistrationCount;
+
+    internal int ActiveDeadlineCount => _requestDeadlines.PendingCount;
 
     public ValueTask DisposeAsync() =>
         new(ZLinkRuntimeTaskRunner.RunDisposal(ref _disposeTask, DisposeCoreAsync));

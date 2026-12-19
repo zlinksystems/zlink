@@ -731,7 +731,7 @@ public sealed class SingleDealerClientTests
         {
             var transport = clientRuntime.GetClientServerClientRuntime("work");
             await WaitUntilAsync(() => transport.ReadyCount == 1, TimeSpan.FromSeconds(5));
-            Assert.Equal(0, transport._requestDeadlines.RegistrationCount);
+            Assert.Equal(0, transport.DeadlineRegistrationCount);
 
             var route = client.GetRequiredService<IZLinkRouteClient>();
             for (var i = 0; i < 100; i++)
@@ -743,8 +743,8 @@ public sealed class SingleDealerClientTests
                 Assert.Equal($"fast:req-{i}", rep.Value);
             }
 
-            Assert.Equal(0, transport._requestDeadlines.RegistrationCount);
-            Assert.Equal(0, transport._requestDeadlines.PendingCount);
+            Assert.Equal(0, transport.DeadlineRegistrationCount);
+            Assert.Equal(0, transport.ActiveDeadlineCount);
         }
         finally
         {
@@ -802,7 +802,7 @@ public sealed class SingleDealerClientTests
                 .Async<EchoRep>()
                 .AsTask();
             await WaitUntilAsync(
-                () => transport._requestDeadlines.RegistrationCount == 1,
+                () => transport.DeadlineRegistrationCount == 1,
                 TimeSpan.FromSeconds(2)
             );
 
@@ -825,7 +825,7 @@ public sealed class SingleDealerClientTests
             // Release late reply and verify no crash or leak.
             gate.Release();
             await Task.Delay(100);
-            Assert.Equal(0, transport._requestDeadlines.PendingCount);
+            Assert.Equal(0, transport.ActiveDeadlineCount);
         }
         finally
         {
@@ -1655,7 +1655,24 @@ public sealed class SingleDealerClientTests
         }
     }
 
-    private sealed class InterceptingDealerRuntimeContext(
+    internal sealed class InterceptingDealerAdapterFactory(
+        IZLinkBackendAdapterFactory inner,
+        Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
+        Action<IDealerSocket, string>? onConnect = null
+    ) : IZLinkBackendAdapterFactory
+    {
+        public IZLinkBackendRuntimeContext CreateRuntimeContext() =>
+            new InterceptingDealerRuntimeContext(
+                inner.CreateRuntimeContext(),
+                snapshotAttempts,
+                onConnect
+            );
+
+        public IZLinkMonitoringBackendAdapter CreateMonitoringAdapter() =>
+            inner.CreateMonitoringAdapter();
+    }
+
+    internal sealed class InterceptingDealerRuntimeContext(
         IZLinkBackendRuntimeContext inner,
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
         Action<IDealerSocket, string>? onConnect = null

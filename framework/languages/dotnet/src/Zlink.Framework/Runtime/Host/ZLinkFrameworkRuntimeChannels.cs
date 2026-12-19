@@ -177,8 +177,13 @@ internal sealed partial class ZLinkFrameworkRuntime
                 ZLinkMessageParts.DisposeAll(parts);
                 throw;
             }
+            if (parts.Count != 1)
+            {
+                ZLinkMessageParts.DisposeAll(parts);
+                throw new ArgumentException("ClientServer request record must contain one part.");
+            }
             var reply = await clientRuntime
-                .RequestRecordAsync(parts, timeout, cancellationToken, requestAdmission)
+                .RequestRecordAsync(parts[0], timeout, cancellationToken, requestAdmission)
                 .ConfigureAwait(false);
             try
             {

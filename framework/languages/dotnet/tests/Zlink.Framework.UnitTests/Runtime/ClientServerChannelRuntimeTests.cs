@@ -658,10 +658,12 @@ public sealed partial class ClientServerChannelRuntimeTests(
         var calls = Enumerable
             .Range(0, 1000)
             .Select(_ =>
-                client.RequestAsync([], TimeSpan.FromSeconds(1), CancellationToken.None).AsTask()
+                client
+                    .RequestRecordAsync(new Message(0), TimeSpan.FromSeconds(1), CancellationToken.None)
+                    .AsTask()
             )
             .ToArray();
-        Assert.Equal(1000, client._requestDeadlines.PendingCount);
+        Assert.Equal(1000, client.ActiveDeadlineCount);
         Assert.Equal(1, time.TimerCreations);
         time.AdvanceMonotonic(TimeSpan.FromSeconds(1));
         foreach (var call in calls)
@@ -671,7 +673,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             );
             Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
         }
-        Assert.Equal(0, client._requestDeadlines.PendingCount);
+        Assert.Equal(0, client.ActiveDeadlineCount);
         Assert.Equal(1, time.TimerCreations);
     }
 
@@ -735,7 +737,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         await client.DisposeAsync();
         var part = Message.From("rejected-registration");
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-            client.RequestAsync([part], TimeSpan.FromSeconds(1), CancellationToken.None).AsTask()
+            client.RequestRecordAsync(part, TimeSpan.FromSeconds(1), CancellationToken.None).AsTask()
         );
         Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
         Assert.True(MessageTestAssertions.IsDisposed(part));
@@ -749,27 +751,46 @@ public sealed partial class ClientServerChannelRuntimeTests(
     )
     {
         using var errors = new ZLinkRuntimeErrorSink();
-        await using var backendContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var baseContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        var holdLane = 0;
+        var laneEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var laneRelease = new ManualResetEventSlim(false);
+        var spyContext = new SingleDealerClientTests.InterceptingDealerRuntimeContext(
+            baseContext,
+            inner =>
+            {
+                if (Volatile.Read(ref holdLane) != 0)
+                {
+                    laneEntered.TrySetResult();
+                    laneRelease.Wait(TimeSpan.FromSeconds(5));
+                }
+                return inner.ConnectionAttemptsSnapshot();
+            }
+        );
         await using var client = new ZLinkClientServerClientRuntime(
             "work",
-            backendContext,
+            spyContext,
             new ZLinkSocketConfig(),
             CancellationToken.None,
             errors,
             new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
         );
         using var cancellation = new CancellationTokenSource();
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var ownerTurn = client._lane.RunAsync(async () => await release.Task);
+        Volatile.Write(ref holdLane, 1);
+        var ownerTurn = Task.Run(() => _ = client.SnapshotConnections());
+        await laneEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         if (!cancelDuringCall)
             cancellation.Cancel();
         var part = Message.From("canceled-production");
         var request = client
-            .RequestAsync([part], TimeSpan.FromSeconds(1), cancellation.Token)
+            .RequestRecordAsync(part, TimeSpan.FromSeconds(1), cancellation.Token)
             .AsTask();
         if (cancelDuringCall)
             cancellation.Cancel();
-        release.SetResult();
+        Volatile.Write(ref holdLane, 0);
+        laneRelease.Set();
         await ownerTurn;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
         Assert.True(
@@ -778,7 +799,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 TimeSpan.FromSeconds(5)
             )
         );
-        Assert.Equal(0, client._requestDeadlines.PendingCount);
+        Assert.Equal(0, client.ActiveDeadlineCount);
     }
 
     [Theory]
@@ -1609,15 +1630,33 @@ public sealed partial class ClientServerChannelRuntimeTests(
             await WaitUntilAsync(transport, () => transport.ReadyCount == 1, timeout);
             var probe = server.GetRequiredService<EchoProbe>();
 
+            static Message EncodeRecord(IReadOnlyList<Message> parts)
+            {
+                try
+                {
+                    return ZLinkRecordCodec.Encode(ZLinkRecordKind.Channel, parts);
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(parts);
+                }
+            }
+
             if (path == "send")
             {
                 var sendDenied = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                    await transport.SendAsync(Parts(sendHead, bound + 1), CancellationToken.None)
+                    await transport.SendRecordAsync(
+                        EncodeRecord(Parts(sendHead, bound + 1)),
+                        CancellationToken.None
+                    )
                 );
                 Assert.Equal(ZLinkFrameworkErrorKind.Rejected, sendDenied.Kind);
                 Assert.False(probe.Received.Task.IsCompleted);
 
-                await transport.SendAsync(Parts(sendHead, bound), CancellationToken.None);
+                await transport.SendRecordAsync(
+                    EncodeRecord(Parts(sendHead, bound)),
+                    CancellationToken.None
+                );
                 Assert.Equal(
                     new string('x', bound - sendHead.Length - 12 - ZLinkRecordCodec.PrefixSize),
                     await probe.Received.Task.WaitAsync(timeout)
@@ -1629,8 +1668,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
             {
                 var requestDenied = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 {
-                    var unexpected = await transport.RequestAsync(
-                        Parts(requestHead, bound + 1),
+                    var unexpected = await transport.RequestRecordAsync(
+                        EncodeRecord(Parts(requestHead, bound + 1)),
                         timeout,
                         CancellationToken.None
                     );
@@ -1639,8 +1678,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 Assert.Equal(ZLinkFrameworkErrorKind.Rejected, requestDenied.Kind);
                 Assert.Equal(0, probe.Requests);
 
-                var accepted = await transport.RequestAsync(
-                    Parts(requestHead, bound),
+                var accepted = await transport.RequestRecordAsync(
+                    EncodeRecord(Parts(requestHead, bound)),
                     timeout,
                     CancellationToken.None
                 );
