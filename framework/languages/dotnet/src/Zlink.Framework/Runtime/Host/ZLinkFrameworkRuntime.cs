@@ -488,6 +488,15 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 .ConfigureAwait(false);
         }
 
+        var clientServerServers = AwaitStateLane(
+            state.RunStateAsync(() => state.ClientServerServerBundles.Values.ToArray())
+        );
+        foreach (var bundle in clientServerServers)
+        {
+            if (bundle.ClientServerServer is { } identity)
+                await identity.MarkDrainingAsync().ConfigureAwait(false);
+        }
+
         return published;
     }
 
@@ -579,6 +588,19 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         await operationsDrained.ConfigureAwait(false);
         if (_drainAdmission.IsSealedForShutdown)
         {
+            if (_state is { } currentState)
+            {
+                var clientServerServers = AwaitStateLane(
+                    currentState.RunStateAsync(() =>
+                        currentState.ClientServerServerBundles.Values.ToArray()
+                    )
+                );
+                foreach (var bundle in clientServerServers)
+                {
+                    if (bundle.ClientServerServer is { } identity)
+                        await identity.WaitForAcceptedWorkAsync().ConfigureAwait(false);
+                }
+            }
             await DrainAcceptedTargetAttemptsAsync(CancellationToken.None).ConfigureAwait(false);
             if (_state is { } state)
                 await state.WaitForDeferredActorJoinsAsync().ConfigureAwait(false);

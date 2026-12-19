@@ -39,6 +39,7 @@ internal sealed class ZLinkChannelReceiveLoop(
             clientServerDispatcher,
             channelName,
             router,
+            identity,
             receiveStoragePool,
             applicationDispatch.ReplyGate
         );
@@ -346,6 +347,7 @@ internal sealed class ZLinkChannelReceiveLoop(
         ZLinkClientServerDispatcher dispatcher,
         string channelName,
         IRouterSocket router,
+        ZLinkClientServerServerIdentity identity,
         ZLinkReceivedStoragePool receiveStoragePool,
         ZLinkChannelReplyGate replyGate
     )
@@ -379,7 +381,8 @@ internal sealed class ZLinkChannelReceiveLoop(
                         work.MaximumMessageBytes,
                         cancellationToken,
                         work.Envelope,
-                        work.ReceivedAt
+                        work.ReceivedAt,
+                        identity
                     )
                     .ConfigureAwait(false);
             }

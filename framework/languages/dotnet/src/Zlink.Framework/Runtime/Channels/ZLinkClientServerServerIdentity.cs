@@ -17,6 +17,9 @@ internal sealed class ZLinkClientServerServerIdentity(
     IZLinkRuntimeFailureReporter errorSink
 )
 {
+    private const int DrainingBit = int.MinValue;
+    private const int FencedBit = 1 << 30;
+    private const int ActiveCountMask = (1 << 30) - 1;
     private readonly TimeProvider _time = time;
     private readonly ZLinkStateLane _lane = new();
     private readonly Dictionary<RoutingId, Peer> _peers = [];
@@ -25,6 +28,8 @@ internal sealed class ZLinkClientServerServerIdentity(
     private int _servingWeight = weight;
     private ZLinkFrameworkRuntimeState _state = ZLinkFrameworkRuntimeState.Serving;
     private IRouterSocket? _router;
+    private int _workState;
+    private TaskCompletionSource? _workDrained;
     private long _livenessAckCount;
     private long _livenessProbeCount;
     private long _receivedLivenessProbeCount;
@@ -44,15 +49,59 @@ internal sealed class ZLinkClientServerServerIdentity(
     internal long LivenessProbeCount => Interlocked.Read(ref _livenessProbeCount);
     internal long ReceivedLivenessProbeCount => Interlocked.Read(ref _receivedLivenessProbeCount);
 
+    internal bool IsFenced => (Volatile.Read(ref _workState) & FencedBit) != 0;
+    internal bool IsDraining => (Volatile.Read(ref _workState) & DrainingBit) != 0;
+
+    internal bool TryBeginAcceptedWork()
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref _workState);
+            if ((current & (DrainingBit | FencedBit)) != 0)
+                return false;
+            if (Interlocked.CompareExchange(ref _workState, current + 1, current) == current)
+                return true;
+        }
+    }
+
+    internal void EndAcceptedWork()
+    {
+        var next = Interlocked.Decrement(ref _workState);
+        if ((next & ActiveCountMask) == 0 && (next & DrainingBit) != 0)
+            Volatile.Read(ref _workDrained)?.TrySetResult();
+    }
+
+    internal Task WaitForAcceptedWorkAsync()
+    {
+        if ((Volatile.Read(ref _workState) & ActiveCountMask) == 0)
+            return Task.CompletedTask;
+        var drained = EnsureWorkDrainedSource();
+        if ((Volatile.Read(ref _workState) & ActiveCountMask) == 0)
+            drained.TrySetResult();
+        return drained.Task;
+    }
+
+    private TaskCompletionSource EnsureWorkDrainedSource()
+    {
+        var existing = Volatile.Read(ref _workDrained);
+        if (existing is not null)
+            return existing;
+        var created = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return Interlocked.CompareExchange(ref _workDrained, created, null) ?? created;
+    }
+
     internal ValueTask<int> GetAdmittedPeerCountAsync() => _lane.RunAsync(() => _peers.Count);
 
     internal ValueTask<Snapshot> ReadAsync() => _lane.RunAsync(ReadOnLane);
 
     internal async ValueTask<Snapshot> MarkDrainingAsync()
     {
-        var snapshot = await _lane.RunAsync(MarkDrainingOnLane).ConfigureAwait(false);
-        PushUpdate(snapshot);
-        SnapshotChanged?.Invoke(snapshot);
+        var (snapshot, changed) = await _lane.RunAsync(MarkDrainingOnLane).ConfigureAwait(false);
+        if (changed)
+        {
+            PushUpdate(snapshot);
+            SnapshotChanged?.Invoke(snapshot);
+        }
         return snapshot;
     }
 
@@ -231,17 +280,38 @@ internal sealed class ZLinkClientServerServerIdentity(
 
     private Snapshot ReadOnLane() => new(_revision, _weight, _state, AdvertisedEndpoint);
 
-    private Snapshot MarkDrainingOnLane()
+    private (Snapshot Snapshot, bool Changed) MarkDrainingOnLane()
     {
+        var drained = EnsureWorkDrainedSource();
+        var previous = Interlocked.Or(ref _workState, DrainingBit);
+        if ((previous & ActiveCountMask) == 0)
+            drained.TrySetResult();
+        if (_state == ZLinkFrameworkRuntimeState.Draining)
+        {
+            ApplyRouterWeightOnLane();
+            return (ReadOnLane(), false);
+        }
         _revision++;
         _weight = 0;
         _state = ZLinkFrameworkRuntimeState.Draining;
         ApplyRouterWeightOnLane();
-        return ReadOnLane();
+        return (ReadOnLane(), true);
     }
 
     private Snapshot SetLifecycleStateOnLane(ZLinkFrameworkRuntimeState state)
     {
+        if (state == ZLinkFrameworkRuntimeState.Serving)
+        {
+            Volatile.Write(ref _workDrained, null);
+            Interlocked.And(ref _workState, ~DrainingBit);
+        }
+        else
+        {
+            var drained = EnsureWorkDrainedSource();
+            var previous = Interlocked.Or(ref _workState, DrainingBit);
+            if ((previous & ActiveCountMask) == 0)
+                drained.TrySetResult();
+        }
         _revision++;
         _state = state;
         _weight = state == ZLinkFrameworkRuntimeState.Serving ? _servingWeight : 0;
