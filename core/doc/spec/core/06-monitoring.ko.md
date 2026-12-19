@@ -335,6 +335,9 @@ typedef enum zlink_monitor_transport_lane_e {
 typedef zlink_monitor_event_t zlink_socket_monitor_event_t;
 ```
 
+연결을 시작한 쪽의 event에서 `remote_addr`는 `zlink_connect`에 준 endpoint다. 재연결 뒤에도 같고, 이름을 푼 주소로
+바뀌지 않는다. 따라서 application은 이 값으로 자기가 연결한 endpoint를 찾을 수 있다.
+
 ### 7.3 `value`가 사용하는 enum
 
 `ZLINK_DISCONNECT_*` macro는 같은 이름의 `ZLINK_DISCONNECT_REASON_*` enum 값에 대한 ABI

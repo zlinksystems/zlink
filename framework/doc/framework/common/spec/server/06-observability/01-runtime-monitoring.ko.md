@@ -272,6 +272,12 @@ ClientServer target과 automatic fanout publisher의 peer state와 unavailable r
 `no_ready_target`, fanout publisher면 `no_ready_peer`다. ClientServer target의 weight는 별도 field로 제공하며 peer
 state와 unavailable reason을 바꾸지 않는다.
 
+ClientServer의 ready target 수는 state가 `ready`인 target의 수이며 weight `0`인 target도 센다. Topology의 `IsReady`는 host가
+`Serving`이고 weight가 `0`보다 큰 ready target이 하나 이상 있을 때 `true`다. Server 역할만 등록했으면 자기 Server가 그
+target이다. Weight `0`인 target만 남으면 새 호출은 기다리므로 `false`다. 한 번도 연결되지 않아 RID를 모르는 manual target은 target 목록에 넣지 않는다.
+Endpoint를 RID 자리에 적지 않는다. Store 없이 두 역할을 함께 등록한 process가 종료를 준비하면 자기 Server도 다른 manual
+Server처럼 weight `0`으로 보인다.
+
 ## 6. 상태 변화를 관찰한다 — Sequence와 완전한 status
 
 각 언어는 현재 status 조회와 비동기 변화 관찰을 제공한다. 이름과 type은 언어별 interface가 정한다.
@@ -414,6 +420,7 @@ version을 정하는 caller intent인
 | `zlink.runtime.relocation.changed` | Actor 또는 Spot relocation phase·recovery 상태가 바뀌거나 한 unit의 admission 중단 시간이 1초를 넘었다. |
 | `zlink.runtime.client_server.state_changed` | ClientServer local role, lifecycle 또는 ready 상태가 바뀌었다. |
 | `zlink.runtime.client_server.server_changed` | ClientServer target의 weight, ready 또는 service 상태가 바뀌었다. |
+| `zlink.runtime.client_server.wrong_channel` | Server가 다른 ChannelName의 message를 받았다. Message마다 오류 수준으로 기록한다([다른 채널의 message](../02-channel-transport/03-client-server-channel.ko.md#wrong-channel)). |
 | `zlink.runtime.fanout.publisher_changed` | Automatic publisher의 연결 대상 또는 ready 상태가 바뀌었다. |
 | `zlink.runtime.location.store_changed` | Location Store가 ready와 degraded 사이에서 바뀌었다. |
 | `zlink.runtime.host.local_job_backlog_exceeded` | 같은 host에서 만든 job 중 host permit을 기다리는 수가 Application job queue의 effective maximum을 넘었다. |

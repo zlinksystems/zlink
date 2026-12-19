@@ -169,6 +169,11 @@ endpoint에 대한 두 번째 연결을 별도 연결로 다루므로, 중복 RI
 바꾸고 경로 끝의 `/`를 없애는 것까지다. IPv6 zone ID는 그대로 두고, `ipc`는 scheme과 공백만 바꾼다. 이름을 주소로
 풀지 않으므로 `localhost`와 `127.0.0.1`은 서로 다른 endpoint다.
 
+예외는 같은 process에 등록한 Server 하나뿐이다. 그 Server가 wildcard나 loopback 주소에서 받고, manual endpoint의
+port가 그 listener의 port와 같으며 host가 loopback 표기(`localhost`, `127.0.0.0/8`, `::1`)이면 그 Server의 endpoint로
+본다. 숫자 주소는 listener와 같은 주소 계열(IPv4나 IPv6)일 때만 그렇게 본다. 이렇게 합친 연결에는 manual endpoint에
+적은 주소를 쓴다. 게시한 주소는 이 host 안에서 닿지 않을 수 있기 때문이다. 합치지 않으면 한 Server에 연결이 둘 생기고, 두 연결의 RID가 같아 하나가 거절된 뒤 재연결을 되풀이한다.
+
 - **Descriptor가 사라지면 그 endpoint의 연결을 끊는다.** 그 연결로 나간 request는 [§7](#7-server-재시작)대로 끝난다.
 - **Draining으로 표시된 descriptor의 연결은 끊지 않는다.** 이미 보낸 request의 reply를 받아야 하기 때문이다.
 
@@ -275,7 +280,8 @@ Endpoint를 잘못 설정하면 다른 ChannelName의 Server에 연결될 수 �
 - One-way send는 버린다. 보낸 쪽의 호출은 이미 정상으로 끝났을 수 있다.
 - **Message마다 오류 로그를 남긴다.** 이 Server의 ChannelName, message에 적힌 ChannelName, 보낸 쪽의
   RID와 주소를 포함한다. 주소는 Core monitoring으로 알게 되므로 아직 모르면 모른다고 적는다. 같은 상대가 계속
-  보내도 줄이거나 묶지 않는다.
+  보내도 줄이거나 묶지 않는다. 기록의 field 이름은 모든 언어에서 `server_channel`, `message_channel`, `sender_rid`,
+  `sender_address`다.
 - 이 이유로 연결을 끊지 않는다. 끊어도 Client의 Core가 다시 연결하기 때문이다.
 
 ## 4. Weight와 target 선택
@@ -479,7 +485,7 @@ Server drain은 새 요청을 막고 이미 받은 요청을 끝내는 절차이
 - **Weight `0`이 Client에 닿기 직전에 request가 제출될 수 있다.** Server가 이
   request를 거부하면 무한히 기다리지 않고 유한한 rejected 결과로 완료한다. 제출
   시점과 확인 시점 사이의 경합에서도 caller가 결과를 무한정 기다리지 않게 하기
-  위해서다.
+  위해서다. 이 결과는 drain 중이면 `Rejected`이고, host가 종료에 들어가 새 작업을 받는 큐를 닫은 뒤면 `ShuttingDown`이다.
 
 ## 7. Server 재시작
 
@@ -512,7 +518,8 @@ Location Store를 사용할 수 없게 되면 Client는 마지막으로 성공�
 Server가 owner lease를 갱신하지 못한 상태에서 허용된 시간이 지나면 새로운 업무
 message를 받지 않는다. 이 마지막 시점을
 [`fencing deadline`](../00-foundation/02-glossary.ko.md#fencing-deadline)이라 한다. Server는 이때 `ROUTER` socket의 weight를
-`0`으로 바꾸고, 새 valid lease를 확인하면 설정한 weight로 되돌린다. Store가 복구되면
+`0`으로 바꾸고, 새 valid lease를 확인하면 설정한 weight로 되돌린다. 그 사이에 이미 떠난 request가 도착하면 drain과
+같이 `Rejected`로 끝내고, one-way send는 버리고 한 번 기록한다. Store가 복구되면
 최신 descriptor revision과 lifecycle generation을 기준으로 target 목록을 다시
 맞춘다.
 
