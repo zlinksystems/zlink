@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { ZLinkMeshCompletionTable } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
-const { createChannelApplicationDispatchQueue, ZLinkChannelReceiveLoop, ZLinkReceiveRoundRobinCoordinator } = require('../../packages/framework/dist/runtime/channels/channel-receive-loops');
+const { ChannelDispatchQueue, ZLinkChannelReceiveLoop, ZLinkReceiveRoundRobinCoordinator } = require('../../packages/framework/dist/runtime/channels/channel-receive-loops');
 const { ApplicationJobQueue, resolveApplicationJobQueueConfiguration } = require('../../packages/framework/dist/runtime/host/application-job-queue');
 const { currentApplicationJobPermit, releaseApplicationJobPermitBeforeHandler } = require('../../packages/framework/dist/runtime/application-jobs/application-job-queue-scope');
 
@@ -13,12 +13,13 @@ function queueWithLimit(limit) {
 test('channel dispatch queue carries the existing permit context into its shared worker', async () => {
   let beforeHandler = 0;
   let afterDispatch = 0;
+  let storageReleased = 0;
   const permit = {
     releaseBeforeHandler() { beforeHandler++; },
     releaseAfterInternalProcessing() { afterDispatch++; },
-    releaseStorage() {}
+    releaseStorage() { storageReleased++; }
   };
-  const queue = createChannelApplicationDispatchQueue();
+  const queue = new ChannelDispatchQueue();
   const scheduleWorker = global.queueMicrotask;
   let workerWakes = 0;
   global.queueMicrotask = (callback) => {
@@ -26,14 +27,20 @@ test('channel dispatch queue carries the existing permit context into its shared
     scheduleWorker(callback);
   };
   try {
-    await queue.submitPreAdmitted(() => {
-      assert.equal(currentApplicationJobPermit(), permit);
-      releaseApplicationJobPermitBeforeHandler();
-      return Promise.resolve();
-    }, undefined, permit);
+    queue.enqueue({
+      permit,
+      run() {
+        assert.equal(currentApplicationJobPermit(), permit);
+        releaseApplicationJobPermitBeforeHandler();
+        return Promise.resolve();
+      },
+      finish() {}
+    });
+    await queue.waitForIdle();
 
     assert.equal(beforeHandler, 1);
     assert.equal(afterDispatch, 1);
+    assert.equal(storageReleased, 1);
     assert.equal(workerWakes, 1);
   } finally {
     global.queueMicrotask = scheduleWorker;
@@ -180,7 +187,7 @@ test('denied receive turn returns its reserved count before yielding', async t =
   const f = fixture(queue, [], { roundRobin });
   const running = f.loop.run();
   try {
-    await new Promise(resolve => setImmediate(resolve));
+    await Promise.resolve();
     assert.deepEqual(counts, [64]);
     assert.equal(queue.snapshot().reservedSupplyPermits, 0n);
     assert.equal(f.claims.length, 0);
@@ -283,9 +290,9 @@ test('close after reservation returns all unused count without a claim', async t
   const queue = queueWithLimit(64);
   const counts = unusedReturns(t, queue);
   const stop = new AbortController();
-  const acquire = queue.acquireCountOrResume.bind(queue);
-  t.mock.method(queue, 'acquireCountOrResume', (...args) => {
-    const count = acquire(...args);
+  const reserve = queue.tryReserveCount.bind(queue);
+  t.mock.method(queue, 'tryReserveCount', (...args) => {
+    const count = reserve(...args);
     stop.abort();
     return count;
   });

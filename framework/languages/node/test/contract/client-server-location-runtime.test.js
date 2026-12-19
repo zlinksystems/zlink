@@ -2764,16 +2764,26 @@ function fakeDealer(id) {
 }
 
 function readyPoller() {
+  let ready = true;
   return {
     wait() {
-      return true;
+      return ready;
     },
     waitForReadable() {
-      return new Promise((resolve) => setImmediate(() => resolve(true)));
+      return new Promise((resolve) =>
+        setImmediate(() => {
+          ready = true;
+          resolve(true);
+        })
+      );
     },
     wake() {},
-    markDrained() {},
-    dispose() {}
+    markDrained() {
+      ready = false;
+    },
+    dispose() {
+      ready = false;
+    }
   };
 }
 
