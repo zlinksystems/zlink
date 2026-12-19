@@ -652,21 +652,22 @@ test('Never-connected manual target is omitted from monitoring targets and local
   const cliHost = new framework.ZLinkFrameworkRuntimeHost({ registration: cliReg });
   await cliHost.start();
   const observedMonitorEvents = [];
-  const monitorSource = cliHost.channelRuntime.openMonitoringSource('orders:client');
-  monitorSource.onEvent((evt) => {
-    observedMonitorEvents.push({
-      event: evt.nativeEvent,
-      readyEdge: evt.readyEdge,
-      remoteAddr: evt.remoteAddr,
-      rid: evt.routingId === undefined ? undefined : String(evt.routingId),
-      value: evt.value.toString(),
-      connId: evt.connectionId === undefined ? undefined : evt.connectionId.toString()
-    });
-  });
-  const describeState = () =>
-    `snap=${JSON.stringify(cliHost.clientServerRuntime.snapshot('orders'))} events=${JSON.stringify(observedMonitorEvents)}`;
+  let monitorSource;
   let srvHost2;
   try {
+    monitorSource = cliHost.channelRuntime.openMonitoringSource('orders.client');
+    monitorSource.onEvent((evt) => {
+      observedMonitorEvents.push({
+        event: evt.nativeEvent,
+        readyEdge: evt.readyEdge,
+        remoteAddr: evt.remoteAddr,
+        rid: evt.routingId === undefined ? undefined : String(evt.routingId),
+        value: evt.value.toString(),
+        connId: evt.connectionId === undefined ? undefined : evt.connectionId.toString()
+      });
+    });
+    const describeState = () =>
+      `snap=${JSON.stringify(cliHost.clientServerRuntime.snapshot('orders'))} events=${JSON.stringify(observedMonitorEvents)}`;
     await waitUntil(
       () => {
         const snap = cliHost.clientServerRuntime.snapshot('orders');
@@ -714,7 +715,7 @@ test('Never-connected manual target is omitted from monitoring targets and local
       describeState
     );
   } finally {
-    await monitorSource.dispose();
+    if (monitorSource !== undefined) await monitorSource.dispose();
     await cliHost.stop();
     await srvHost1.stop();
     if (srvHost2 !== undefined) await srvHost2.stop();
