@@ -2208,7 +2208,7 @@ public sealed class SingleDealerClientTests
             var clientFlowLines = clientLogs
                 .Lines.Where(static l => l.Contains("zlink flow:", StringComparison.Ordinal))
                 .ToArray();
-            Assert.Contains(clientFlowLines, static l => l.Contains("outcome=sent", StringComparison.Ordinal));
+            Assert.Contains(clientFlowLines, static l => l.Contains("phase=sent", StringComparison.Ordinal));
             Assert.All(
                 clientFlowLines,
                 static line => Assert.DoesNotContain("server_rid=", line, StringComparison.Ordinal)
@@ -2218,10 +2218,10 @@ public sealed class SingleDealerClientTests
                 .Lines.Where(static l => l.Contains("zlink flow:", StringComparison.Ordinal))
                 .ToArray();
             var expectedServerRid = $"server_rid={serverRidHex}";
-            Assert.Contains(serverFlowLines, static l => l.Contains("outcome=received", StringComparison.Ordinal));
-            Assert.Contains(serverFlowLines, static l => l.Contains("outcome=admitted", StringComparison.Ordinal));
-            Assert.Contains(serverFlowLines, static l => l.Contains("outcome=completed", StringComparison.Ordinal));
-            Assert.Contains(serverFlowLines, static l => l.Contains("outcome=replied", StringComparison.Ordinal));
+            Assert.Contains(serverFlowLines, static l => l.Contains("phase=received", StringComparison.Ordinal));
+            Assert.Contains(serverFlowLines, static l => l.Contains("phase=admitted", StringComparison.Ordinal));
+            Assert.Contains(serverFlowLines, static l => l.Contains("phase=completed", StringComparison.Ordinal));
+            Assert.Contains(serverFlowLines, static l => l.Contains("phase=replied", StringComparison.Ordinal));
             Assert.All(
                 serverFlowLines,
                 line => Assert.Contains(expectedServerRid, line, StringComparison.Ordinal)
