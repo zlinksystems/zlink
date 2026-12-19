@@ -433,44 +433,30 @@ void raw_client_server_server_t::observe_monitor_event (const zlink::monitor_eve
             return;
         if (!event.remote_addr.empty ()) {
             std::lock_guard lock (_peer_addrs_mutex);
-            _peer_remote_addrs.insert_or_assign (client, event.remote_addr);
+            _peer_remote_addrs.insert_or_assign (
+              client, peer_addr_entry_t{event.connection_id, event.remote_addr});
         }
     } else if (event.event == zlink::monitor_event::disconnected) {
         std::lock_guard lock (_peer_addrs_mutex);
-        _peer_remote_addrs.erase (client);
+        if (const auto found = _peer_remote_addrs.find (client);
+            found != _peer_remote_addrs.end ()) {
+            if (found->second.connection_id == 0 || event.connection_id == 0
+                || found->second.connection_id == event.connection_id) {
+                _peer_remote_addrs.erase (found);
+            }
+        }
     }
 }
 
 std::string raw_client_server_server_t::lookup_peer_remote_addr (
-  const std::optional<zlink::routing_id_t> &sender_rid)
+  const std::optional<zlink::routing_id_t> &sender_rid) const
 {
     if (!sender_rid)
         return "(unknown)";
     const auto key = sender_rid->to_bytes ();
-    {
-        std::lock_guard lock (_peer_addrs_mutex);
-        if (const auto found = _peer_remote_addrs.find (key); found != _peer_remote_addrs.end ())
-            return found->second;
-    }
-    // Slow path (wrong-channel message only): drain any queued monitor events so a
-    // peer that just connected before the worker drained monitor still has its address.
-    try {
-        if (_monitor && _monitor->valid ()) {
-            for (;;) {
-                const auto event = _monitor->recv (zlink::recv_flags_t::dontwait);
-                if (!event)
-                    break;
-                observe_monitor_event (*event);
-            }
-        }
-    }
-    catch (...) {
-    }
-    {
-        std::lock_guard lock (_peer_addrs_mutex);
-        if (const auto found = _peer_remote_addrs.find (key); found != _peer_remote_addrs.end ())
-            return found->second;
-    }
+    std::lock_guard lock (_peer_addrs_mutex);
+    if (const auto found = _peer_remote_addrs.find (key); found != _peer_remote_addrs.end ())
+        return found->second.remote_addr;
     return "(unknown)";
 }
 
@@ -478,8 +464,9 @@ void raw_client_server_server_t::log_wrong_channel_message (
   std::string_view message_channel,
   const std::optional<zlink::routing_id_t> &sender_rid) noexcept
 {
-    // Spec 03-client-server-channel.ko.md §3.4: emit an error log for EVERY
-    // wrong-channel message with both ChannelNames, sender RID, and sender address.
+    // Spec 03-client-server-channel.ko.md §3.4 & 01-runtime-monitoring.ko.md:423:
+    // Emit a log_level_t::error event "zlink.runtime.client_server.wrong_channel" for EVERY
+    // wrong-channel message with server_channel, message_channel, sender_rid, sender_address.
     // Never throttle, suppress, or batch.
     try {
         const auto sender_address = lookup_peer_remote_addr (sender_rid);
@@ -494,7 +481,7 @@ void raw_client_server_server_t::log_wrong_channel_message (
         detail::diagnostic_event_sink_t::append_field (fields, "sender_address", sender_address);
         detail::diagnostic_event_sink_t::log_if_configured (
           _options.diagnostics_logger, log_level_t::error,
-          "ClientServer server received message for another channel", std::move (fields));
+          "zlink.runtime.client_server.wrong_channel", std::move (fields));
     }
     catch (...) {
     }

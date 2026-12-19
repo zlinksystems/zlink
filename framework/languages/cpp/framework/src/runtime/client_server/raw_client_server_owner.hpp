@@ -153,7 +153,7 @@ class raw_client_server_server_t
                              std::optional<std::uint32_t> weight);
     void apply_effective_router_weight_owned ();
     std::size_t drain_monitor_events_owned ();
-    std::string lookup_peer_remote_addr (const std::optional<zlink::routing_id_t> &sender_rid);
+    std::string lookup_peer_remote_addr (const std::optional<zlink::routing_id_t> &sender_rid) const;
     void log_wrong_channel_message (std::string_view message_channel,
                                     const std::optional<zlink::routing_id_t> &sender_rid) noexcept;
     void report_protocol_error (const dispatch_options_t *dispatch_options,
@@ -189,10 +189,16 @@ class raw_client_server_server_t
     // lane because its record passed through the mailbox mutex after start().
     std::shared_ptr<detail::backend::raw_route_port_t> _port;
     mesh::service_mailbox_t _mailbox;
+    struct peer_addr_entry_t
+    {
+        std::uint64_t connection_id = 0;
+        std::string remote_addr;
+    };
+
     // Diagnostic-only peer remote address cache for wrong-channel error logs.
     // Protected by a dedicated short mutex so monitor observation never blocks on _lane.
     mutable std::mutex _peer_addrs_mutex;
-    std::map<std::vector<std::uint8_t>, std::string, byte_vector_less_t> _peer_remote_addrs;
+    std::map<std::vector<std::uint8_t>, peer_addr_entry_t, byte_vector_less_t> _peer_remote_addrs;
     std::atomic_bool _fenced{false};
     bool _closed = false;
 };
