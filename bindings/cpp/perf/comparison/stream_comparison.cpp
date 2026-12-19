@@ -33,8 +33,8 @@ struct source_t
         try {
             std::rethrow_exception (failure);
         }
-        catch (const std::system_error &e) {
-            if (e.code ().value () == ETIMEDOUT)
+        catch (const zlink::request_error_t &e) {
+            if (e.result () == zlink::request_result_t::timed_out)
                 ++timeouts;
         }
         catch (...) {
