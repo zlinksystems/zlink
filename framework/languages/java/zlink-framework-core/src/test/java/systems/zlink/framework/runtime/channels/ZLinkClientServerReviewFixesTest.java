@@ -1,12 +1,14 @@
 package systems.zlink.framework.runtime.channels;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.messaging.RequestSubmission;
 import systems.zlink.contracts.sockets.ConnectionAttempt;
 import systems.zlink.contracts.sockets.ConnectionAttemptState;
@@ -15,6 +17,7 @@ import systems.zlink.contracts.sockets.ConnectionFailureKind;
 import systems.zlink.contracts.sockets.ConnectionFailureStage;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.channels.ZLinkRequestStage;
+import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.monitoring.ZLinkPeerState;
@@ -25,10 +28,12 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendPublisherSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRecvMode;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscriberSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapter;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetricProbe;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetrics;
@@ -44,13 +49,16 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -673,7 +681,408 @@ final class ZLinkClientServerReviewFixesTest {
         }
     }
 
-    private static final class PollerControlledDealer extends StubDealerSocket {
+    @Test
+    void pollerSurvivesMonitorAndCallbackExceptionsWithoutClosingDealerAndBacksOffRepeatedWaitErrors()
+            throws Exception {
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events = new ConcurrentLinkedQueue<>();
+        AtomicReference<List<ConnectionAttempt>> attemptsRef = new AtomicReference<>(List.of());
+        AtomicBoolean dealerClosed = new AtomicBoolean(false);
+        AtomicBoolean throwInMonitorOnce = new AtomicBoolean(true);
+        AtomicBoolean throwInWaitContinuously = new AtomicBoolean(false);
+        AtomicInteger waitErrorCalls = new AtomicInteger(0);
+        AtomicBoolean throwInTopology = new AtomicBoolean(false);
+        AtomicBoolean throwInReporter = new AtomicBoolean(true);
+        AtomicInteger topologyCalls = new AtomicInteger(0);
+
+        PollerControlledDealer dealer =
+                new PollerControlledDealer(events, attemptsRef) {
+                    @Override
+                    public int waitForClientServerEvents(Duration timeout) {
+                        if (throwInWaitContinuously.get()) {
+                            waitErrorCalls.incrementAndGet();
+                            throw new IllegalStateException("simulated wait failure");
+                        }
+                        return super.waitForClientServerEvents(timeout);
+                    }
+
+                    @Override
+                    public ZLinkBackendSocketMonitorEvent recvMonitorDontWait() {
+                        if (throwInMonitorOnce.compareAndSet(true, false)) {
+                            throw new IllegalStateException("simulated monitor failure");
+                        }
+                        return super.recvMonitorDontWait();
+                    }
+
+                    @Override
+                    public void close() {
+                        dealerClosed.set(true);
+                    }
+                };
+
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "poller-resilience",
+                        dealer,
+                        () -> {
+                            topologyCalls.incrementAndGet();
+                            if (throwInTopology.compareAndSet(true, false)) {
+                                throw new IllegalStateException("simulated topology callback failure");
+                            }
+                        },
+                        (ch, err) -> {
+                            if (throwInReporter.compareAndSet(true, false)) {
+                                throw new IllegalStateException("simulated reporter failure");
+                            }
+                        },
+                        System::nanoTime)) {
+            client.addManualEndpoint("tcp://127.0.0.1:45600");
+            throwInTopology.set(true);
+
+            // 1) Monitor exception + reporter exception must NOT kill poller or close DEALER.
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            // Wait briefly for the exception turn to run, then send a real CONNECTION_READY whose
+            // onTopologyChanged callback ALSO throws.
+            long waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (throwInMonitorOnce.get() && System.nanoTime() < waitDeadline) {
+                Thread.sleep(5);
+            }
+            assertFalse(throwInMonitorOnce.get(), "monitor throw was not reached");
+            Thread.sleep(30);
+            assertFalse(
+                    dealerClosed.get(),
+                    "DEALER must not be closed after monitor/reporter exception");
+
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            "CONNECTION_READY",
+                            Optional.of(RoutingId.from("resilient-srv")),
+                            "",
+                            "tcp://127.0.0.1:45600",
+                            0,
+                            0L,
+                            55L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitProcessedTurns(1);
+            assertFalse(
+                    dealerClosed.get(),
+                    "DEALER must not be closed after onTopologyChanged exception");
+
+            // 2) Subsequent monitor update is still processed by the same live poller thread.
+            events.add(
+                    new ZLinkBackendSocketMonitorEvent(
+                            "PEER_WEIGHT_CHANGED",
+                            Optional.of(RoutingId.from("resilient-srv")),
+                            "",
+                            "tcp://127.0.0.1:45600",
+                            0,
+                            250L,
+                            55L));
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
+            dealer.awaitProcessedTurns(2);
+            assertEquals(1, client.targetSnapshots().size());
+            assertEquals(250, client.targetSnapshots().getFirst().weight());
+            assertFalse(dealerClosed.get());
+
+            // 3) Continuous waitForClientServerEvents failures must back off (no CPU spin).
+            throwInWaitContinuously.set(true);
+            dealer.triggerTurn(0);
+            Thread.sleep(120);
+            throwInWaitContinuously.set(false);
+            int burstCalls = waitErrorCalls.get();
+            assertTrue(
+                    burstCalls >= 1 && burstCalls <= 15,
+                    "expected backoff during 120ms wait error burst, got " + burstCalls + " calls");
+            assertFalse(dealerClosed.get());
+        }
+        assertTrue(dealerClosed.get(), "DEALER must be closed once runtime closes");
+    }
+
+    @Test
+    void unsolicitedDataFloodIsCappedPerTurnSoMonitorEventsAreNotStarvedAndAllMessagesAreReported()
+            throws Exception {
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events = new ConcurrentLinkedQueue<>();
+        AtomicReference<List<ConnectionAttempt>> attemptsRef = new AtomicReference<>(List.of());
+        int totalUnsolicited = 150;
+        AtomicInteger remainingUnsolicited = new AtomicInteger(totalUnsolicited);
+        AtomicInteger drainedUnsolicited = new AtomicInteger(0);
+        AtomicInteger unsolicitedWhenMonitorDrained = new AtomicInteger(-1);
+        AtomicInteger protocolErrorsReported = new AtomicInteger(0);
+        CountDownLatch allReported = new CountDownLatch(totalUnsolicited);
+
+        PollerControlledDealer dealer =
+                new PollerControlledDealer(events, attemptsRef) {
+                    @Override
+                    public int waitForClientServerEvents(Duration timeout) {
+                        if (timeout.isZero()) {
+                            return 0;
+                        }
+                        return super.waitForClientServerEvents(timeout);
+                    }
+
+                    @Override
+                    public ZLinkBackendSocketMonitorEvent recvMonitorDontWait() {
+                        ZLinkBackendSocketMonitorEvent ev = super.recvMonitorDontWait();
+                        if (ev != null) {
+                            unsolicitedWhenMonitorDrained.compareAndSet(
+                                    -1, drainedUnsolicited.get());
+                        }
+                        return ev;
+                    }
+
+                    @Override
+                    public boolean recvDontWait(Received target) {
+                        if (remainingUnsolicited.getAndDecrement() <= 0) {
+                            remainingUnsolicited.set(0);
+                            return false;
+                        }
+                        int count = drainedUnsolicited.incrementAndGet();
+                        if (count == 10) {
+                            // Enqueue a monitor event mid-flood to verify it is NOT starved until
+                            // all 150 unsolicited messages are drained.
+                            attemptsRef.set(
+                                    List.of(
+                                            new ConnectionAttempt(
+                                                    "tcp://127.0.0.1:45700",
+                                                    1L,
+                                                    0L,
+                                                    0L,
+                                                    ConnectionAttemptState.CONNECTED,
+                                                    new ConnectionFailure(
+                                                            ConnectionFailureKind.NONE,
+                                                            ConnectionFailureStage.NONE,
+                                                            0,
+                                                            0L))));
+                            events.add(
+                                    new ZLinkBackendSocketMonitorEvent(
+                                            "CONNECTION_READY",
+                                            Optional.of(RoutingId.from("mid-flood-srv")),
+                                            "",
+                                            "tcp://127.0.0.1:45700",
+                                            0,
+                                            0L,
+                                            88L));
+                        }
+                        return true;
+                    }
+                };
+
+        try (ZLinkClientServerClientRuntime client =
+                new ZLinkClientServerClientRuntime(
+                        "flood-cap",
+                        dealer,
+                        null,
+                        (ch, err) -> {
+                            if (err instanceof ZLinkFrameworkException fex
+                                    && fex.kind() == ZLinkFrameworkErrorKind.PROTOCOL_ERROR) {
+                                protocolErrorsReported.incrementAndGet();
+                                allReported.countDown();
+                            }
+                        },
+                        System::nanoTime)) {
+            client.addManualEndpoint("tcp://127.0.0.1:45700");
+            dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_READABLE);
+
+            assertTrue(
+                    allReported.await(5, TimeUnit.SECONDS),
+                    "all unsolicited messages must still be reported; got "
+                            + protocolErrorsReported.get());
+            assertEquals(totalUnsolicited, protocolErrorsReported.get());
+            int atMonitor = unsolicitedWhenMonitorDrained.get();
+            assertTrue(
+                    atMonitor >= 10 && atMonitor < totalUnsolicited,
+                    "monitor event must be drained between capped unsolicited turns, not after all "
+                            + totalUnsolicited
+                            + " (observed at "
+                            + atMonitor
+                            + ")");
+            assertEquals(1, client.targetSnapshots().size());
+            assertTrue(client.targetSnapshots().getFirst().ready());
+        }
+    }
+
+    @Test
+    void serverReceiveLoopDrainsMonitorAtBatchBoundariesNotPerMessageAndBacksOffRepeatedErrors()
+            throws Exception {
+        ZLinkApplicationJobQueue jobs =
+                new ZLinkApplicationJobQueue(
+                        ZLinkApplicationJobQueueProfile.BALANCED,
+                        OptionalLong.of(16),
+                        new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
+        AtomicInteger monitorDrainCalls = new AtomicInteger(0);
+        AtomicInteger dispatchedCount = new AtomicInteger(0);
+        CountDownLatch batchDispatched = new CountDownLatch(5);
+        AtomicBoolean throwWaitContinuously = new AtomicBoolean(false);
+        AtomicInteger waitErrorCalls = new AtomicInteger(0);
+        AtomicBoolean throwInReportOnce = new AtomicBoolean(true);
+        AtomicBoolean waitAfterBatchReleased = new AtomicBoolean(false);
+        ConcurrentLinkedQueue<ZLinkBackendReceived> inbound = new ConcurrentLinkedQueue<>();
+        for (int i = 0; i < 5; i++) {
+            inbound.add(
+                    new ZLinkBackendReceived(
+                            ZLinkBackendRequestResult.OK,
+                            Optional.of(RoutingId.from("peer-" + i)),
+                            Optional.empty(),
+                            Optional.of((long) (i + 1)),
+                            List.of(Message.from("msg-" + i))));
+        }
+
+        ZLinkBackendRouterSocket router =
+                new StubRouterSocket() {
+                    @Override
+                    public boolean waitForReadable(Duration timeout) {
+                        if (throwWaitContinuously.get()) {
+                            waitErrorCalls.incrementAndGet();
+                            throw new IllegalStateException("router wait failed");
+                        }
+                        if (!inbound.isEmpty()) {
+                            return true;
+                        }
+                        if (!waitAfterBatchReleased.get()) {
+                            try {
+                                Thread.sleep(10);
+                            } catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }
+                        return false;
+                    }
+
+                    @Override
+                    public ZLinkBackendSocketMonitorEvent recvMonitorDontWait() {
+                        monitorDrainCalls.incrementAndGet();
+                        return null;
+                    }
+
+                    @Override
+                    public boolean recv(Received target, ZLinkBackendRecvMode mode) {
+                        ZLinkBackendReceived next = inbound.poll();
+                        if (next == null) {
+                            return false;
+                        }
+                        return ZLinkTestReceived.populate(target, next);
+                    }
+                };
+
+        ZLinkChannelReceiveLoops loops = new ZLinkChannelReceiveLoops(jobs);
+        try {
+            loops.startRequest(
+                    router,
+                    event -> {},
+                    (received, permit) -> {
+                        dispatchedCount.incrementAndGet();
+                        batchDispatched.countDown();
+                        return false;
+                    },
+                    error -> {
+                        if (throwInReportOnce.compareAndSet(true, false)) {
+                            throw new IllegalStateException("reportFailure callback threw");
+                        }
+                    });
+            assertTrue(batchDispatched.await(5, TimeUnit.SECONDS), "batch was not dispatched");
+            // Wait a tiny bit for post-batch boundary, before wait loop cycles again.
+            int drainCallsAfterBatch = monitorDrainCalls.get();
+            assertEquals(5, dispatchedCount.get());
+            assertTrue(
+                    drainCallsAfterBatch <= 4,
+                    "monitor must be drained at wait/batch boundaries, not per message (got "
+                            + drainCallsAfterBatch
+                            + " calls for 5 messages)");
+
+            // Now trigger repeated waitForReadable failures + throwing reportFailure callback.
+            waitAfterBatchReleased.set(true);
+            throwWaitContinuously.set(true);
+            Thread.sleep(120);
+            throwWaitContinuously.set(false);
+            int errorCalls = waitErrorCalls.get();
+            assertFalse(throwInReportOnce.get(), "throwing reportFailure was not exercised");
+            assertTrue(
+                    errorCalls >= 2 && errorCalls <= 15,
+                    "receive loop must survive throwing reportFailure and back off repeated errors "
+                            + "(got "
+                            + errorCalls
+                            + " calls in 120ms)");
+        } finally {
+            loops.close();
+            loops.awaitTermination();
+            jobs.close();
+        }
+    }
+
+    private static class StubRouterSocket implements ZLinkBackendRouterSocket {
+        @Override
+        public String name() {
+            return "stub-router";
+        }
+
+        @Override
+        public void setChannelName(String channelName) {}
+
+        @Override
+        public void setRoutingId(RoutingId routingId) {}
+
+        @Override
+        public void setConnectRoutingId(RoutingId routingId) {}
+
+        @Override
+        public void setProbe(boolean enabled) {}
+
+        @Override
+        public long maxMessageSize() {
+            return 0;
+        }
+
+        @Override
+        public void setMaxMessageSize(long value) {}
+
+        @Override
+        public int peerWeight() {
+            return 100;
+        }
+
+        @Override
+        public void setPeerWeight(int weight) {}
+
+        @Override
+        public void bind(String endpoint) {}
+
+        @Override
+        public void connect(String endpoint) {}
+
+        @Override
+        public void disconnect(String endpoint) {}
+
+        @Override
+        public boolean waitForReadable(Duration timeout) {
+            return false;
+        }
+
+        @Override
+        public boolean recv(Received target, ZLinkBackendRecvMode mode) {
+            return false;
+        }
+
+        @Override
+        public CompletionStage<Void> send(RoutingId routingId, List<Message> parts) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public void reply(RoutingId routingId, long requestSeq, List<Message> parts) {}
+
+        @Override
+        public CompletionStage<ZLinkBackendReceived> request(
+                RoutingId routingId,
+                List<Message> parts,
+                Duration timeout,
+                CompletableFuture<Void> requestAdmission) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void close() {}
+    }
+
+    private static class PollerControlledDealer extends StubDealerSocket {
         private final ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events;
         private final AtomicReference<List<ConnectionAttempt>> attempts;
         private final ConcurrentLinkedQueue<Integer> wakeMasks = new ConcurrentLinkedQueue<>();

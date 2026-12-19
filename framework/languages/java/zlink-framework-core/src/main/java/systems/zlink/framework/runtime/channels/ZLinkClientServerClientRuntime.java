@@ -74,6 +74,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     private static final Logger LOGGER =
             Logger.getLogger(ZLinkClientServerClientRuntime.class.getName());
     private static final Duration POLL_WAIT = Duration.ofMillis(100);
+    private static final int MAX_UNSOLICITED_DRAIN_PER_TURN = 64;
+    private static final long[] LOOP_FAILURE_BACKOFF_MILLIS = {10L, 20L, 50L, 100L};
     private static final int CLOSED_BIT = Integer.MIN_VALUE;
     private static final int COUNT_MASK = Integer.MAX_VALUE;
     private static final int DEFAULT_CORE_WEIGHT = 100;
@@ -127,6 +129,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     private boolean closing;
     private volatile boolean receiveStopped;
     private volatile Thread receiveOwner;
+    private final Object backoffMonitor = new Object();
     private final ZLinkBackendSocketMonitor externalMonitor;
     private final AtomicBoolean dealerClosed = new AtomicBoolean(false);
 
@@ -1096,38 +1099,85 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
 
     private void runPollerLoop() {
         Received spare = new Received();
+        int consecutiveFailures = 0;
+        boolean drainMoreUnsolicited = false;
         try {
             while (!receiveStopped) {
-                int ready;
                 try {
-                    ready = dealer.waitForClientServerEvents(POLL_WAIT);
+                    boolean hadPendingUnsolicited = drainMoreUnsolicited;
+                    Duration wait = hadPendingUnsolicited ? Duration.ZERO : POLL_WAIT;
+                    drainMoreUnsolicited = false;
+                    int ready = dealer.waitForClientServerEvents(wait);
+                    if (receiveStopped) {
+                        break;
+                    }
+                    boolean topologyDirty = drainMonitorEvents();
+                    if ((ready & ZLinkBackendDealerSocket.EVENT_CONNECTION_CHANGED) != 0
+                            || topologyDirty) {
+                        if (refreshAttemptsSnapshot()) {
+                            topologyDirty = true;
+                        }
+                    }
+                    if (hadPendingUnsolicited
+                            || (ready & ZLinkBackendDealerSocket.EVENT_READABLE) != 0) {
+                        drainMoreUnsolicited = drainUnsolicitedData(spare);
+                    }
+                    if (topologyDirty) {
+                        notifyTopologyChangedSafely();
+                    }
+                    consecutiveFailures = 0;
                 } catch (RuntimeException failure) {
                     if (receiveStopped) {
                         break;
                     }
-                    onReceiveFailure.accept(channelName, failure);
-                    continue;
-                }
-                if (receiveStopped) {
-                    break;
-                }
-                boolean topologyDirty = drainMonitorEvents();
-                if ((ready & ZLinkBackendDealerSocket.EVENT_CONNECTION_CHANGED) != 0
-                        || topologyDirty) {
-                    if (refreshAttemptsSnapshot()) {
-                        topologyDirty = true;
-                    }
-                }
-                if ((ready & ZLinkBackendDealerSocket.EVENT_READABLE) != 0) {
-                    drainUnsolicitedData(spare);
-                }
-                if (topologyDirty) {
-                    onTopologyChanged.run();
+                    reportReceiveFailureSafely(failure);
+                    consecutiveFailures =
+                            Math.min(consecutiveFailures + 1, LOOP_FAILURE_BACKOFF_MILLIS.length);
+                    backoffAfterLoopFailure(consecutiveFailures);
                 }
             }
         } finally {
             spare.close();
             closeDealerOnce();
+        }
+    }
+
+    private void notifyTopologyChangedSafely() {
+        try {
+            onTopologyChanged.run();
+        } catch (RuntimeException failure) {
+            LOGGER.log(
+                    Level.WARNING,
+                    "ClientServer topology listener failed on channel '" + channelName + "'",
+                    failure);
+            reportReceiveFailureSafely(failure);
+        }
+    }
+
+    private void reportReceiveFailureSafely(Throwable failure) {
+        try {
+            onReceiveFailure.accept(channelName, failure);
+        } catch (RuntimeException secondary) {
+            LOGGER.log(
+                    Level.WARNING,
+                    "ClientServer failure reporter threw on channel '" + channelName + "'",
+                    secondary);
+        }
+    }
+
+    private void backoffAfterLoopFailure(int consecutiveFailures) {
+        long delayMs =
+                LOOP_FAILURE_BACKOFF_MILLIS[
+                        Math.min(consecutiveFailures - 1, LOOP_FAILURE_BACKOFF_MILLIS.length - 1)];
+        synchronized (backoffMonitor) {
+            if (receiveStopped) {
+                return;
+            }
+            try {
+                backoffMonitor.wait(delayMs);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -1262,21 +1312,21 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         return true;
     }
 
-    private void drainUnsolicitedData(Received spare) {
-        while (!receiveStopped) {
-            boolean received;
-            try {
-                received = dealer.recvDontWait(spare);
-            } catch (RuntimeException failure) {
-                if (!receiveStopped) {
-                    onReceiveFailure.accept(channelName, failure);
-                }
-                return;
-            }
-            if (!received) {
-                return;
+    /**
+     * Drains up to {@link #MAX_UNSOLICITED_DRAIN_PER_TURN} unsolicited non-reply DATA frames in
+     * one poller turn so a flood from a misbehaving peer cannot starve monitor events or
+     * connection-attempt updates. Every unsolicited message is still logged and reported.
+     *
+     * @return {@code true} when the per-turn cap was hit and more unsolicited data may remain
+     */
+    private boolean drainUnsolicitedData(Received spare) {
+        int drained = 0;
+        while (!receiveStopped && drained < MAX_UNSOLICITED_DRAIN_PER_TURN) {
+            if (!dealer.recvDontWait(spare)) {
+                return false;
             }
             spare.close();
+            drained++;
             // S4: Client DEALER must drop unsolicited non-reply DATA and report ProtocolError while
             // keeping the connection open.
             ZLinkFrameworkException protocolError =
@@ -1287,8 +1337,9 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                                     + channelName
                                     + "'");
             LOGGER.log(Level.WARNING, protocolError.getMessage());
-            onReceiveFailure.accept(channelName, protocolError);
+            reportReceiveFailureSafely(protocolError);
         }
+        return !receiveStopped && drained == MAX_UNSOLICITED_DRAIN_PER_TURN;
     }
 
     private boolean tryEnterSubmit() {
@@ -1349,6 +1400,9 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                     return null;
                 });
         receiveStopped = true;
+        synchronized (backoffMonitor) {
+            backoffMonitor.notifyAll();
+        }
         Thread owner = receiveOwner;
         if (externalMonitor != null) {
             try {
@@ -1390,19 +1444,6 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             }
         }
         backpressuredDeadlines.close();
-    }
-
-    private static CompletionStage<Void> adaptClientServerOneWay(CompletionStage<Void> submission) {
-        CompletableFuture<Void> result = new CompletableFuture<>();
-        submission.whenComplete(
-                (ignored, error) -> {
-                    if (error == null) {
-                        result.complete(null);
-                        return;
-                    }
-                    result.completeExceptionally(mapClientServerFailure(error));
-                });
-        return result;
     }
 
     static Throwable mapClientServerFailure(Throwable failure) {

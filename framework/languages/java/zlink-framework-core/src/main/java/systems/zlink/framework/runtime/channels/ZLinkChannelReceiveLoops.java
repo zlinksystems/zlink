@@ -19,11 +19,17 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 final class ZLinkChannelReceiveLoops implements AutoCloseable {
+    private static final Logger LOGGER =
+            Logger.getLogger(ZLinkChannelReceiveLoops.class.getName());
     private static final Duration RECEIVE_POLL_TIMEOUT = Duration.ofMillis(250);
+    private static final long[] LOOP_FAILURE_BACKOFF_MILLIS = {10L, 20L, 50L, 100L};
     private static final long NO_RECORD = -1L;
     private final ZLinkApplicationJobQueue applicationJobQueue;
+    private final Object backoffMonitor = new Object();
     private volatile boolean closed;
     private final ConcurrentLinkedQueue<ReceiveLoop> receiveLoops = new ConcurrentLinkedQueue<>();
     private final ExecutorService executor =
@@ -73,7 +79,11 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                         }
                         ZLinkBackendSocketMonitorEvent event;
                         while ((event = router.recvMonitorDontWait()) != null) {
-                            onMonitorEvent.accept(event);
+                            try {
+                                onMonitorEvent.accept(event);
+                            } catch (RuntimeException failure) {
+                                reportFailureSafely(failure);
+                            }
                         }
                     }
 
@@ -97,7 +107,6 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                     @Override
                     long receiveOne(ZLinkApplicationJobQueue.Permit permit) {
                         assertReceiveOwner();
-                        drainMonitor();
                         if (!router.recv(spare, ZLinkBackendRecvMode.DONT_WAIT)) {
                             permit.abandonReservation();
                             return NO_RECORD;
@@ -215,6 +224,9 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
     @Override
     public void close() {
         closed = true;
+        synchronized (backoffMonitor) {
+            backoffMonitor.notifyAll();
+        }
         receiveLoops.forEach(
                 loop -> ZLinkApplicationJobQueue.cancelPendingAcquire(loop.pendingAcquire));
         executor.shutdownNow();
@@ -269,10 +281,12 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
             // and it touches nothing after it returned the permit wait to the queue.
             ownerThread = Thread.currentThread();
             ZLinkApplicationJobQueue.Permit first = granted;
+            int consecutiveFailures = 0;
             try {
                 while (!closed) {
                     try {
                         if (first == null && !waitForReadable()) {
+                            consecutiveFailures = 0;
                             if (Thread.currentThread().isInterrupted()) {
                                 return;
                             }
@@ -283,11 +297,21 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                         if (!receiveBatch(batchFirst)) {
                             return;
                         }
+                        consecutiveFailures = 0;
                     } catch (RuntimeException error) {
                         if (ZLinkChannelRuntime.isNoDataReceive(error)) {
+                            consecutiveFailures = 0;
                             continue;
                         }
-                        reportFailure.accept(error);
+                        if (closed) {
+                            return;
+                        }
+                        reportFailureSafely(error);
+                        consecutiveFailures =
+                                Math.min(
+                                        consecutiveFailures + 1,
+                                        LOOP_FAILURE_BACKOFF_MILLIS.length);
+                        backoffAfterFailure(consecutiveFailures);
                     }
                 }
             } finally {
@@ -296,6 +320,32 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                 }
                 if (closed) {
                     onTurnClosed();
+                }
+            }
+        }
+
+        final void reportFailureSafely(Throwable error) {
+            try {
+                reportFailure.accept(error);
+            } catch (RuntimeException secondary) {
+                LOGGER.log(Level.WARNING, "receive loop failure reporter threw", secondary);
+            }
+        }
+
+        private void backoffAfterFailure(int consecutiveFailures) {
+            long delayMs =
+                    LOOP_FAILURE_BACKOFF_MILLIS[
+                            Math.min(
+                                    consecutiveFailures - 1,
+                                    LOOP_FAILURE_BACKOFF_MILLIS.length - 1)];
+            synchronized (backoffMonitor) {
+                if (closed) {
+                    return;
+                }
+                try {
+                    backoffMonitor.wait(delayMs);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
                 }
             }
         }
