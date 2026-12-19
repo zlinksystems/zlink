@@ -1579,6 +1579,82 @@ public sealed class SingleDealerClientTests
         }
     }
 
+    [Fact]
+    public async Task InFlightImmediateRequest_InterruptedByClientShutdown_FailsWithShuttingDown()
+    {
+        var serverEndpoint = NextLoopbackEndpoint();
+        var serverEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseServer = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        var serverServices = new ServiceCollection();
+        serverServices.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Server().Bind(serverEndpoint)
+        );
+        serverServices.AddSingleton<IZLinkRequestHandler<EchoReq, EchoRep>>(
+            new GateEchoHandler(serverEntered, releaseServer)
+        );
+        await using var server = serverServices.BuildServiceProvider();
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+
+        var clientServices = new ServiceCollection();
+        clientServices.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Client().Connect(serverEndpoint)
+        );
+        await using var client = clientServices.BuildServiceProvider();
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+
+        await serverRuntime.StartAsync(CancellationToken.None);
+        await clientRuntime.StartAsync(CancellationToken.None);
+        try
+        {
+            var transport = clientRuntime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(() => transport.ReadyCount == 1, TimeSpan.FromSeconds(5));
+
+            var inflight = client
+                .GetRequiredService<IZLinkRouteClient>()
+                .RequestToChannel("work", new EchoReq("shutdown-midflight"))
+                .Timeout(TimeSpan.FromSeconds(10))
+                .Async<EchoRep>()
+                .AsTask();
+
+            await serverEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Stop the client runtime while the immediate request is waiting for its reply.
+            await clientRuntime.StopAsync(CancellationToken.None);
+
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                inflight.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, error.Kind);
+        }
+        finally
+        {
+            releaseServer.TrySetResult();
+            await serverRuntime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class GateEchoHandler(
+        TaskCompletionSource entered,
+        TaskCompletionSource release
+    ) : IZLinkRequestHandler<EchoReq, EchoRep>
+    {
+        public async ValueTask<EchoRep> HandleAsync(
+            EchoReq request,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            return new EchoRep(request.Value);
+        }
+    }
+
     private sealed class InterceptingDealerRuntimeContext(
         IZLinkBackendRuntimeContext inner,
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,

@@ -575,6 +575,12 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 $"ClientServer channel '{_channelName}' request"
             );
         }
+        catch (ObjectDisposedException)
+        {
+            throw ZLinkRequestFailureMapper.CreateShutdownRequestException(
+                $"ClientServer channel '{_channelName}' request was interrupted by runtime shutdown."
+            );
+        }
         catch (OperationCanceledException)
             when (_stopToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -693,6 +699,14 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 ZLinkRequestFailureMapper.CreateChannelSubmitException(
                     error,
                     $"ClientServer channel '{_channelName}' request"
+                )
+            );
+        }
+        catch (ObjectDisposedException)
+        {
+            entry.Fail(
+                ZLinkRequestFailureMapper.CreateShutdownRequestException(
+                    $"ClientServer channel '{_channelName}' request was interrupted by runtime shutdown."
                 )
             );
         }
