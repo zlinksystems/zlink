@@ -26,6 +26,7 @@ final class ZLinkFrameworkErrorReplyTest {
                     ZLinkChannelEnvelope.decodeHeader(parts.get(0), false);
             assertEquals(ZLinkChannelEnvelope.KIND_ERROR, header.kind());
             assertEquals("internal_failure", header.errorCode());
+            assertEquals("null", parts.get(1).toUtf8String());
         } finally {
             parts.forEach(Message::close);
         }
