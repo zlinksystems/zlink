@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include <zlink/Contracts/Sockets/socket_options.hpp>
 #include <zlink/framework/contracts/channels/channel.hpp>
 
 namespace zlink::framework::detail
