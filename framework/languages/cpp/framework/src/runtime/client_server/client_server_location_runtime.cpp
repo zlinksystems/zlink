@@ -154,7 +154,8 @@ client_server_location_runtime_t::client_server_location_runtime_t (
                       : std::make_shared<server_owner_registry_t> (_bus,
                                                                    _locations != nullptr,
                                                                    std::move (advertise_hosts),
-                                                                   std::move (listener_statuses)))
+                                                                   std::move (listener_statuses))),
+    _manual_updates (std::make_shared<manual_endpoint_queue_t> ())
 {
     std::erase_if (_channels, [] (const auto &channel) {
         return !channel.server.enabled && !channel.client.enabled;
@@ -488,19 +489,25 @@ void client_server_location_runtime_t::start ()
             if (connects (channel))
                 start_client (channel);
         }
+        _manual_updates->reset_for_start ();
         _channel_runtime.bind_store_server_options_changed (
           [wake = _wake_timer] { wake->signal (); });
         _channel_runtime.bind_client_server_manual_connection_hooks (
-          [this] (const std::string &channel_name, const std::string &endpoint) {
-              add_manual_endpoint (channel_name, endpoint);
+          [queue = _manual_updates, wake = _wake_timer] (const std::string &channel_name,
+                                                         const std::string &endpoint) {
+              if (queue->enqueue (true, channel_name, endpoint))
+                  wake->signal ();
           },
-          [this] (const std::string &channel_name, const std::string &endpoint) {
-              remove_manual_endpoint (channel_name, endpoint);
+          [queue = _manual_updates, wake = _wake_timer] (const std::string &channel_name,
+                                                         const std::string &endpoint) {
+              if (queue->enqueue (false, channel_name, endpoint))
+                  wake->signal ();
           });
-        _server_owners->bind_started_listener ([this, wake = _wake_timer] (const std::string &) {
-            _manual_reconcile_needed.store (true, std::memory_order_release);
-            wake->signal ();
-        });
+        _server_owners->bind_started_listener (
+          [queue = _manual_updates, wake = _wake_timer] (const std::string &) {
+              if (queue->request_reconcile ())
+                  wake->signal ();
+          });
         if (_locations && !_servers.empty ()) {
             (void) _locations
               ->on_execution_discard (
@@ -894,6 +901,7 @@ std::stop_token client_server_location_runtime_t::stop_token ()
 
 void client_server_location_runtime_t::request_stop () noexcept
 {
+    _manual_updates->stop ();
     seal_application_dispatch ();
     std::stop_source stop (std::nostopstate);
     {

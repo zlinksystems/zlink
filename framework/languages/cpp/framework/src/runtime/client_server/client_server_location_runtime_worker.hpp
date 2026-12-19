@@ -5,8 +5,10 @@
 #include "runtime/client_server/client_server_location_runtime.hpp"
 #include "runtime/client_server/raw_client_server_owner.hpp"
 #include "runtime/execution/task_result.hpp"
+#include "runtime/transport/endpoint_notation.hpp"
 
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -47,13 +49,92 @@ struct client_server_location_runtime_t::snapshot_source_t
 
 struct client_server_location_runtime_t::worker_lane_snapshot_t
 {
+    struct client_desired_t
+    {
+        std::shared_ptr<raw_client_server_client_t> client;
+        std::set<std::string> desired_endpoints;
+    };
+
     std::vector<client_channel_t *> client_channels;
+    std::vector<client_desired_t> client_desired;
     std::vector<std::pair<std::string, std::shared_ptr<raw_client_server_server_t>>> servers;
     std::optional<std::chrono::steady_clock::time_point> fencing_deadline;
 
     std::optional<std::chrono::steady_clock::time_point> next_deadline () const
     {
         return fencing_deadline;
+    }
+};
+
+// Shared between channel_runtime_t manual-endpoint hooks and the runtime so a hook copied
+// before stop() remains memory-safe even after client_server_location_runtime_t is destroyed,
+// while preserving FIFO ordering of concurrent add/remove calls for lane-owned application.
+struct client_server_location_runtime_t::manual_endpoint_queue_t
+{
+    struct op_t
+    {
+        bool add = true;
+        std::string channel_name;
+        std::string endpoint;
+    };
+
+    std::mutex mutex;
+    std::vector<op_t> pending;
+    bool reconcile_needed = false;
+    bool stopped = false;
+
+    bool enqueue (bool add, const std::string &channel_name, const std::string &endpoint)
+    {
+        auto normalized = transport::normalize_endpoint (endpoint);
+        if (normalized.empty ())
+            return false;
+        std::lock_guard lock (mutex);
+        if (stopped)
+            return false;
+        pending.push_back (op_t{add, channel_name, std::move (normalized)});
+        reconcile_needed = true;
+        return true;
+    }
+
+    bool request_reconcile ()
+    {
+        std::lock_guard lock (mutex);
+        if (stopped)
+            return false;
+        reconcile_needed = true;
+        return true;
+    }
+
+    bool consume_reconcile_needed ()
+    {
+        std::lock_guard lock (mutex);
+        const bool needed = reconcile_needed;
+        reconcile_needed = false;
+        return needed;
+    }
+
+    std::vector<op_t> take_pending ()
+    {
+        std::vector<op_t> out;
+        std::lock_guard lock (mutex);
+        out.swap (pending);
+        return out;
+    }
+
+    void reset_for_start ()
+    {
+        std::lock_guard lock (mutex);
+        stopped = false;
+        reconcile_needed = false;
+        pending.clear ();
+    }
+
+    void stop ()
+    {
+        std::lock_guard lock (mutex);
+        stopped = true;
+        reconcile_needed = false;
+        pending.clear ();
     }
 };
 
