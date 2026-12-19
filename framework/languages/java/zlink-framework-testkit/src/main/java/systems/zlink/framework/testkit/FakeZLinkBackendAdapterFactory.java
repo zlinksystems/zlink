@@ -1,11 +1,24 @@
 package systems.zlink.framework.testkit;
 
+import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.errors.ConfigResult;
 import systems.zlink.contracts.errors.ZlinkConfigException;
+import systems.zlink.contracts.errors.ZlinkRecvException;
 import systems.zlink.contracts.eventing.MonitorEventType;
+import systems.zlink.contracts.eventing.PollEventFlags;
+import systems.zlink.contracts.eventing.PollEvents;
+import systems.zlink.contracts.eventing.Poller;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.messaging.RequestSubmission;
+import systems.zlink.contracts.sockets.DealerSocket;
+import systems.zlink.contracts.sockets.RecvFlags;
+import systems.zlink.contracts.sockets.RecvResult;
+import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.SendFlags;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinRequest;
@@ -75,10 +88,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -795,17 +810,11 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
 
     private static final class FakeDealerSocket extends FakeConnectableSocket
             implements ZLinkBackendDealerSocket {
-        private volatile Runnable receiveAdmission;
-
-        @Override
-        public Runnable receiveAdmission() {
-            return receiveAdmission;
-        }
-
-        @Override
-        public void setReceiveAdmission(Runnable admission) {
-            receiveAdmission = admission;
-        }
+        private final java.util.concurrent.CountDownLatch pollerStopped =
+                new java.util.concurrent.CountDownLatch(1);
+        private final java.util.concurrent.atomic.AtomicBoolean monitorClosed =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        private volatile ZLinkBackendSocketMonitor monitor;
 
         FakeDealerSocket(List<String> calls, String name) {
             super(calls, name);
@@ -814,6 +823,42 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         @Override
         public void setChannelName(String channelName) {
             record("setChannelName." + channelName);
+        }
+
+        @Override
+        public void enableClientServerPoller(ZLinkMonitoringBackendAdapter monitoringBackend) {
+            if (monitoringBackend != null && monitor == null) {
+                monitor = monitoringBackend.openSocketMonitor(this);
+            }
+        }
+
+        @Override
+        public int waitForClientServerEvents(Duration timeout) {
+            ZLinkBackendSocketMonitor current = monitor;
+            if (current != null) {
+                boolean readable = current.waitForReadable(Duration.ofMillis(-1));
+                return readable ? EVENT_MONITOR_READY : EVENT_OWNER_WAKE;
+            }
+            try {
+                if (pollerStopped.await(Math.max(1L, timeout.toMillis()), TimeUnit.MILLISECONDS)) {
+                    return EVENT_OWNER_WAKE;
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return 0;
+        }
+
+        @Override
+        public void signalClientServerPoller() {
+            closeMonitorOnce();
+            pollerStopped.countDown();
+        }
+
+        @Override
+        public ZLinkBackendSocketMonitorEvent recvMonitorDontWait() {
+            ZLinkBackendSocketMonitor current = monitor;
+            return current == null ? null : current.recvDontWait();
         }
 
         @Override
@@ -828,26 +873,43 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         }
 
         @Override
+        public RequestSubmission submitRequestDirect(Message record, Duration timeout) {
+            record("request." + firstPart(List.of(record)));
+            Message reply = jsonStringMessage("reply");
+            CompletionStage<Void> admitted = CompletableFuture.completedFuture(null);
+            CompletionStage<List<Message>> replyStage =
+                    CompletableFuture.completedFuture(List.of(reply));
+            return new RequestSubmission() {
+                @Override
+                public SubmitResult result() {
+                    return SubmitResult.OK;
+                }
+
+                @Override
+                public CompletionStage<Void> admitted() {
+                    return admitted;
+                }
+
+                @Override
+                public CompletionStage<List<Message>> reply() {
+                    return replyStage;
+                }
+            };
+        }
+
+        @Override
         public CompletionStage<ZLinkBackendReceived> request(
-                List<Message> parts,
-                Duration timeout,
-                Runnable receiveAdmission,
-                CompletableFuture<Void> requestAdmission) {
+                List<Message> parts, Duration timeout, CompletableFuture<Void> requestAdmission) {
             record("request." + firstPart(parts));
             Message reply = jsonStringMessage("reply");
             try {
                 return requestReply(
                         CompletableFuture.completedFuture(
-                                        new ZLinkBackendReceived(
-                                                Optional.empty(),
-                                                Optional.empty(),
-                                                Optional.empty(),
-                                                List.of(Message.from(reply))))
-                                .whenComplete(
-                                        (received, failure) -> {
-                                            if (failure == null && receiveAdmission != null)
-                                                receiveAdmission.run();
-                                        }),
+                                new ZLinkBackendReceived(
+                                        Optional.empty(),
+                                        Optional.empty(),
+                                        Optional.empty(),
+                                        List.of(Message.from(reply)))),
                         requestAdmission);
             } finally {
                 reply.close();
@@ -858,12 +920,35 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         public ZLinkBackendReceived recv(ZLinkBackendRecvMode mode) {
             return null;
         }
+
+        @Override
+        public void close() {
+            closeMonitorOnce();
+            pollerStopped.countDown();
+            super.close();
+        }
+
+        private void closeMonitorOnce() {
+            ZLinkBackendSocketMonitor current = monitor;
+            if (current != null && monitorClosed.compareAndSet(false, true)) {
+                current.close();
+            }
+        }
     }
 
     private static final class FakeRouterSocket extends FakeConnectableSocket
             implements ZLinkBackendRouterSocket {
-        private final Deque<ZLinkBackendReceived> received = new ArrayDeque<>();
         private final Semaphore readable = new Semaphore(0);
+        private final Object pollerLock = new Object();
+        private final Map<RoutingId, DealerSocket> dealers = new HashMap<>();
+        private long nextDealerSlot = 1L;
+        private Context nativeContext;
+        private RouterSocket nativeRouter;
+        private Poller dealerPoller;
+        private PollEvents dealerEvents;
+        private Thread dealerPump;
+        private volatile boolean closed;
+        private String inprocEndpoint;
         private long maxMessageSize;
         private int peerWeight = 100;
 
@@ -874,22 +959,104 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         @Override
         public void setReceiveFlowState(systems.zlink.contracts.sockets.ReceiveFlowState state) {}
 
-        void enqueueReceived(RoutingId sourceRid, Optional<Long> requestSeq, List<Message> parts) {
-            received.add(
-                    new ZLinkBackendReceived(
-                            Optional.of(sourceRid),
-                            Optional.empty(),
-                            requestSeq,
-                            parts,
-                            replyParts ->
-                                    record(
-                                            "reply."
-                                                    + sourceRid
-                                                    + "."
-                                                    + (replyParts.isEmpty()
-                                                            ? ""
-                                                            : firstPart(replyParts)))));
-            readable.release();
+        synchronized void enqueueReceived(
+                RoutingId sourceRid, Optional<Long> requestSeq, List<Message> parts) {
+            try {
+                DealerSocket dealer = ensureDealer(sourceRid);
+                if (parts.isEmpty()) {
+                    return;
+                }
+                if (requestSeq.isPresent()) {
+                    var req = dealer.request().message(parts.getFirst());
+                    for (int i = 1; i < parts.size(); i++) {
+                        req.message(parts.get(i));
+                    }
+                    var submission = req.timeout(Duration.ofSeconds(5)).submit();
+                    submission
+                            .reply()
+                            .whenComplete(
+                                    (replyParts, error) -> {
+                                        if (replyParts == null) {
+                                            return;
+                                        }
+                                        try {
+                                            String summary =
+                                                    "reply."
+                                                            + sourceRid
+                                                            + "."
+                                                            + (replyParts.isEmpty()
+                                                                    ? ""
+                                                                    : firstPart(replyParts));
+                                            synchronized (calls()) {
+                                                record(summary);
+                                            }
+                                        } finally {
+                                            Message.closeAll(replyParts);
+                                        }
+                                    });
+                } else {
+                    var send = dealer.send().message(parts.getFirst());
+                    for (int i = 1; i < parts.size(); i++) {
+                        send.message(parts.get(i));
+                    }
+                    send.submit();
+                }
+                readable.release();
+            } finally {
+                Message.closeAll(parts);
+            }
+        }
+
+        private DealerSocket ensureDealer(RoutingId sourceRid) {
+            if (nativeContext == null) {
+                nativeContext = Zlink.createContext();
+                nativeRouter = nativeContext.createRouterSocket();
+                nativeRouter.options().recvTimeout(Duration.ofSeconds(1));
+                inprocEndpoint =
+                        "inproc://fake-router-" + System.nanoTime() + "-" + UUID.randomUUID();
+                nativeRouter.bind(inprocEndpoint);
+                dealerPoller = Zlink.createPoller();
+                dealerEvents = new PollEvents(8);
+                closed = false;
+                Thread pump =
+                        new Thread(this::pumpDealerCompletions, "fake-router-dealer-pump");
+                pump.setDaemon(true);
+                dealerPump = pump;
+                pump.start();
+            }
+            return dealers.computeIfAbsent(
+                    sourceRid,
+                    rid -> {
+                        DealerSocket dealer = nativeContext.createDealerSocket();
+                        dealer.setRoutingId(rid);
+                        dealer.connect(inprocEndpoint);
+                        synchronized (pollerLock) {
+                            dealerPoller.add(
+                                    dealer,
+                                    nextDealerSlot++,
+                                    PollEventFlags.POLLIN,
+                                    PollEventFlags.POLLOUT,
+                                    PollEventFlags.POLLCOMPLETION);
+                        }
+                        return dealer;
+                    });
+        }
+
+        private void pumpDealerCompletions() {
+            while (!closed) {
+                try {
+                    synchronized (pollerLock) {
+                        if (closed || dealerPoller == null) {
+                            return;
+                        }
+                        dealerPoller.wait(dealerEvents, Duration.ofMillis(10));
+                    }
+                } catch (RuntimeException ignored) {
+                    if (closed) {
+                        return;
+                    }
+                }
+            }
         }
 
         @Override
@@ -945,8 +1112,66 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         }
 
         @Override
-        public ZLinkBackendReceived recv(ZLinkBackendRecvMode mode) {
-            return received.pollFirst();
+        public boolean recv(Received target, ZLinkBackendRecvMode mode) {
+            RouterSocket router;
+            synchronized (this) {
+                router = nativeRouter;
+            }
+            if (router == null) {
+                return false;
+            }
+            try {
+                return router.recv(
+                        target,
+                        mode == ZLinkBackendRecvMode.DONT_WAIT
+                                ? RecvFlags.DONT_WAIT
+                                : RecvFlags.NONE);
+            } catch (ZlinkRecvException ex) {
+                if (ex.getResult() == RecvResult.NO_DATA) {
+                    return false;
+                }
+                throw ex;
+            }
+        }
+
+        @Override
+        public void close() {
+            Thread pump;
+            synchronized (this) {
+                closed = true;
+                pump = dealerPump;
+                dealerPump = null;
+            }
+            if (pump != null) {
+                pump.interrupt();
+                try {
+                    pump.join(TimeUnit.SECONDS.toMillis(2));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            synchronized (this) {
+                synchronized (pollerLock) {
+                    if (dealerPoller != null) {
+                        dealerPoller.close();
+                        dealerPoller = null;
+                        dealerEvents = null;
+                    }
+                }
+                for (DealerSocket dealer : dealers.values()) {
+                    dealer.close();
+                }
+                dealers.clear();
+                if (nativeRouter != null) {
+                    nativeRouter.close();
+                    nativeRouter = null;
+                }
+                if (nativeContext != null) {
+                    nativeContext.close();
+                    nativeContext = null;
+                }
+                super.close();
+            }
         }
 
         @Override

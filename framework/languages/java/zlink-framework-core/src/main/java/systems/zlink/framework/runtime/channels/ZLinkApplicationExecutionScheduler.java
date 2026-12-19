@@ -1,15 +1,19 @@
 package systems.zlink.framework.runtime.channels;
 
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
@@ -17,6 +21,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** Process-shared application drains for gate-free owners using the same execution resource. */
@@ -39,6 +44,10 @@ final class ZLinkApplicationExecutionScheduler {
     }
 
     private final Executor executor;
+    Executor executor() {
+        return executor;
+    }
+
     final ArrayDeque<Owner> ready = new ArrayDeque<>();
     final ArrayDeque<Slot> idle = new ArrayDeque<>();
 
@@ -53,7 +62,7 @@ final class ZLinkApplicationExecutionScheduler {
     }
 
     final class Owner {
-        private final ArrayDeque<Record> pending = new ArrayDeque<>();
+        private final ArrayDeque<ScheduledRecord> pending = new ArrayDeque<>();
         private boolean closingAdmissionSealed;
 
         CompletionStage<Void> enqueue(
@@ -70,20 +79,34 @@ final class ZLinkApplicationExecutionScheduler {
             return record == null ? null : record.result;
         }
 
+        boolean offerClientServer(ChannelRecord record) {
+            Slot wake;
+            synchronized (ZLinkApplicationExecutionScheduler.this) {
+                if (closingAdmissionSealed) return false;
+                if (pending.isEmpty()) ready.addLast(this);
+                pending.addLast(record);
+                wake = reserveOneLocked();
+            }
+            ZLinkApplicationJobQueue.Permit permit = record.currentPermit();
+            if (permit != null) permit.queued();
+            if (wake != null) wake.submit();
+            return true;
+        }
+
         private Record offer(
                 Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
             Record record;
-            List<Slot> wake;
+            Slot wake;
             synchronized (ZLinkApplicationExecutionScheduler.this) {
                 if (closingAdmissionSealed) return null;
                 record = new Record(operation, executor);
                 if (pending.isEmpty()) ready.addLast(this);
                 pending.addLast(record);
-                wake = reserveLocked();
+                wake = reserveOneLocked();
             }
             if (record.ownership != null) record.ownership.settleAdmission();
             if (admission != null) admission.complete(null);
-            submit(wake);
+            if (wake != null) wake.submit();
             return record;
         }
 
@@ -95,31 +118,23 @@ final class ZLinkApplicationExecutionScheduler {
     }
 
     // The head moves to exactly one slot. Other workers may claim the next head immediately.
-    Record takeLocked() {
+    ScheduledRecord takeLocked() {
         if (ready.isEmpty()) return null;
         Owner owner = ready.removeFirst();
-        Record record = owner.pending.removeFirst();
+        ScheduledRecord record = owner.pending.removeFirst();
         if (!owner.pending.isEmpty()) ready.addLast(owner);
         return record;
     }
 
-    private List<Slot> reserveLocked() {
-        if (ready.isEmpty() || idle.isEmpty()) return List.of();
-        var wake = new ArrayList<Slot>();
-        do {
-            Slot slot = idle.removeFirst();
-            slot.record = takeLocked();
-            wake.add(slot);
-        } while (!ready.isEmpty() && !idle.isEmpty());
-        return wake;
-    }
-
-    private void submit(List<Slot> wake) {
-        for (Slot slot : wake) slot.submit();
+    private Slot reserveOneLocked() {
+        if (ready.isEmpty() || idle.isEmpty()) return null;
+        Slot slot = idle.removeFirst();
+        slot.record = takeLocked();
+        return slot;
     }
 
     private final class Slot implements Runnable {
-        private Record record;
+        private ScheduledRecord record;
         private final java.util.function.Consumer<RuntimeException> rejection = this::reject;
 
         void submit() {
@@ -173,7 +188,228 @@ final class ZLinkApplicationExecutionScheduler {
     private static final java.util.logging.Logger CALLBACK_LOG =
             java.util.logging.Logger.getLogger(ZLinkSerialExecutionQueue.class.getName());
 
-    static final class Record implements ZLinkSuspendInvocationContext.ApplicationTurn {
+    interface ScheduledRecord {
+        void run();
+
+        void finish(Throwable failure);
+    }
+
+    @FunctionalInterface
+    interface FailureHandler {
+        void onFailure(ChannelRecord record, Received received, Throwable failure);
+    }
+
+    /** Direct ClientServer record owning Received, Permit, and lock-free drain release. */
+    static final class ChannelRecord
+            implements ScheduledRecord,
+                    ZLinkSuspendInvocationContext.ApplicationTurn,
+                    ZLinkApplicationJobContext.DirectPermit {
+        private static final VarHandle RECEIVED;
+        private static final VarHandle PERMIT;
+        private static final VarHandle DRAINS;
+        private static final VarHandle REPLY_ATTEMPTED;
+
+        static {
+            try {
+                MethodHandles.Lookup lookup = MethodHandles.lookup();
+                RECEIVED = lookup.findVarHandle(ChannelRecord.class, "received", Received.class);
+                PERMIT =
+                        lookup.findVarHandle(
+                                ChannelRecord.class,
+                                "permit",
+                                ZLinkApplicationJobQueue.Permit.class);
+                DRAINS =
+                        lookup.findVarHandle(
+                                ChannelRecord.class, "drains", ZLinkMeshDrainCoordinator.class);
+                REPLY_ATTEMPTED =
+                        lookup.findVarHandle(ChannelRecord.class, "replyAttempted", boolean.class);
+            } catch (ReflectiveOperationException failure) {
+                throw new ExceptionInInitializerError(failure);
+            }
+        }
+
+        private final Function<ChannelRecord, CompletionStage<Void>> operation;
+        private final FailureHandler onFailure;
+        private final Executor executor;
+        private final String drainMesh;
+        private volatile Received received;
+        private volatile ZLinkApplicationJobQueue.Permit permit;
+        private volatile ZLinkMeshDrainCoordinator drains;
+        private volatile boolean replyAttempted;
+        private volatile ZLinkChannelEnvelope.Header replyHeader;
+        private volatile String packetName;
+        private ZLinkFlowContext.State flow;
+
+        ChannelRecord(
+                Received received,
+                ZLinkApplicationJobQueue.Permit permit,
+                ZLinkMeshDrainCoordinator drains,
+                String drainMesh,
+                Executor executor,
+                Function<ChannelRecord, CompletionStage<Void>> operation,
+                FailureHandler onFailure) {
+            this.received = received;
+            this.permit = permit;
+            this.drains = drains;
+            this.drainMesh = drainMesh;
+            this.executor = executor;
+            this.operation = operation;
+            this.onFailure = onFailure;
+        }
+
+        Received received() {
+            return received;
+        }
+
+        void installFlow(ZLinkFlowContext.State flow) {
+            this.flow = flow;
+        }
+
+        void installReplyMetadata(ZLinkChannelEnvelope.Header replyHeader, String packetName) {
+            this.replyHeader = replyHeader;
+            this.packetName = packetName;
+        }
+
+        ZLinkChannelEnvelope.Header replyHeader() {
+            return replyHeader;
+        }
+
+        String packetName() {
+            return packetName;
+        }
+
+        boolean tryBeginReply() {
+            return REPLY_ATTEMPTED.compareAndSet(this, false, true);
+        }
+
+        @Override
+        public ZLinkApplicationJobQueue.Permit currentPermit() {
+            return permit;
+        }
+
+        @Override
+        public void releasePermit() {
+            ZLinkApplicationJobQueue.Permit current =
+                    (ZLinkApplicationJobQueue.Permit) PERMIT.getAndSet(this, null);
+            if (current != null) {
+                current.close();
+            }
+        }
+
+        @Override
+        public void run() {
+            try (var context = ZLinkSuspendInvocationContext.enterSerialExecutionTurn(this);
+                    var job = enterApplicationJob()) {
+                CompletionStage<Void> completion = operation.apply(this);
+                if (completion instanceof CompletableFuture<Void> completed
+                        && completed.state() == java.util.concurrent.Future.State.SUCCESS) {
+                    finish(null);
+                } else {
+                    completion.whenComplete((value, failure) -> finish(failure));
+                }
+            } catch (RuntimeException | Error failure) {
+                finish(failure);
+            }
+        }
+
+        @Override
+        public void finish(Throwable failure) {
+            try {
+                releasePermit();
+            } finally {
+                Received current = (Received) RECEIVED.getAndSet(this, null);
+                try {
+                    if (failure != null && onFailure != null) {
+                        onFailure.onFailure(this, current, failure);
+                    }
+                } finally {
+                    try {
+                        if (current != null) {
+                            current.close();
+                        }
+                    } finally {
+                        ZLinkMeshDrainCoordinator currentDrains =
+                                (ZLinkMeshDrainCoordinator) DRAINS.getAndSet(this, null);
+                        if (currentDrains != null) {
+                            currentDrains.release(drainMesh);
+                        }
+                    }
+                }
+            }
+        }
+
+        @Override
+        public ZLinkApplicationJobContext.Scope enterApplicationJob() {
+            return ZLinkApplicationJobContext.enterDirectPermit(this);
+        }
+
+        @Override
+        public <T> T call(Supplier<T> operation) {
+            ZLinkFlowContext.State currentFlow = flow;
+            try (var context = ZLinkSuspendInvocationContext.enterSerialExecutionTurn(this);
+                    ZLinkFlowContext.Scope ignored =
+                            currentFlow == null ? () -> {} : ZLinkFlowContext.enter(currentFlow);
+                    var job = enterApplicationJob()) {
+                return operation.get();
+            }
+        }
+
+        @Override
+        public void execute(Runnable command) {
+            java.util.Objects.requireNonNull(command, "command");
+            ZLinkExecutionSubmission.submit(
+                    executor,
+                    () -> {
+                        try {
+                            call(
+                                    () -> {
+                                        command.run();
+                                        return null;
+                                    });
+                        } catch (RuntimeException | Error failure) {
+                            CALLBACK_LOG.log(
+                                    java.util.logging.Level.SEVERE,
+                                    "Framework callback completion failed",
+                                    failure);
+                        }
+                    },
+                    rejected ->
+                            CALLBACK_LOG.log(
+                                    java.util.logging.Level.SEVERE,
+                                    "Framework callback completion failed",
+                                    rejected));
+        }
+
+        @Override
+        public <T> CompletionStage<T> manage(CompletionStage<T> stage) {
+            if (stage.toCompletableFuture().isDone()) return stage;
+            var managed = new CompletableFuture<T>();
+            systems.zlink.framework.runtime.internal.ZLinkCompletionBridge.forwardCancellation(
+                    managed, stage);
+            stage.whenComplete(
+                    (value, failure) ->
+                            ZLinkExecutionSubmission.submit(
+                                    executor,
+                                    () -> {
+                                        try {
+                                            call(
+                                                    () -> {
+                                                        if (failure == null)
+                                                            managed.complete(value);
+                                                        else managed.completeExceptionally(failure);
+                                                        return null;
+                                                    });
+                                        } catch (RuntimeException | Error resumeFailure) {
+                                            managed.completeExceptionally(resumeFailure);
+                                        }
+                                    },
+                                    managed::completeExceptionally));
+            return managed;
+        }
+    }
+
+    static final class Record
+            implements ScheduledRecord, ZLinkSuspendInvocationContext.ApplicationTurn {
         final Supplier<CompletionStage<Void>> operation;
         private final CompletableFuture<Void> result = new CompletableFuture<>();
         private final ZLinkApplicationJobContext.QueuedOwnership ownership =
@@ -187,7 +423,8 @@ final class ZLinkApplicationExecutionScheduler {
             this.executor = executor;
         }
 
-        void run() {
+        @Override
+        public void run() {
             try (var context = ZLinkSuspendInvocationContext.enterSerialExecutionTurn(this);
                     ZLinkFlowContext.Scope ignored =
                             flow == null ? () -> {} : ZLinkFlowContext.enter(flow);
@@ -205,7 +442,8 @@ final class ZLinkApplicationExecutionScheduler {
             }
         }
 
-        private void finish(Throwable failure) {
+        @Override
+        public void finish(Throwable failure) {
             if (ownership != null) ownership.close();
             if (failure == null) result.complete(null);
             else result.completeExceptionally(failure);

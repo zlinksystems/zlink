@@ -1,30 +1,34 @@
 package systems.zlink.framework.runtime.channels;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
-import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.RequestSubmission;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
-import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
-import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 
+import java.lang.reflect.Proxy;
 import java.time.Duration;
-import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 final class ZLinkChannelAdmissionTimeoutTest {
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(5);
-    private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(10);
 
     @Test
     void fanoutBuilderRejectsInvalidSendTimeouts() {
@@ -48,326 +52,200 @@ final class ZLinkChannelAdmissionTimeoutTest {
 
     @RepeatedTest(5)
     void requestsAdmitWhenServerBecomesReadyWithinRequestTimeout() throws Exception {
-        for (String operation : new String[] {"request"}) {
-            AtomicReference<Duration> submittedTimeout = new AtomicReference<>();
-            ZLinkChannelSocketRegistry sockets = new ZLinkChannelSocketRegistry();
-            setupClient(sockets);
-            try {
-                CompletionStage<String> accepted = submit(sockets, submittedTimeout, operation);
-                org.junit.jupiter.api.Assertions.assertFalse(
-                        accepted.toCompletableFuture().isDone());
-                assertTrue(sockets.admitClientServerConnection("server", descriptor()));
-                assertEquals(operation, accepted.toCompletableFuture().get(2, TimeUnit.SECONDS));
-                assertTrue(submittedTimeout.get().compareTo(REQUEST_TIMEOUT) <= 0);
-                sockets.signalTopologyChanged();
-                assertEquals(operation, accepted.toCompletableFuture().join());
-            } finally {
-                sockets.closeAll();
-            }
+        CompletableFuture<Void> bindingAdmitted = new CompletableFuture<>();
+        CompletableFuture<List<Message>> bindingReply = new CompletableFuture<>();
+        ZLinkClientServerClientRuntime client =
+                backpressuredClient(bindingAdmitted, bindingReply, System::nanoTime);
+        try {
+            var stage =
+                    client.requestRecord(
+                            Message.from("request"),
+                            REQUEST_TIMEOUT,
+                            parts -> parts.getFirst().toUtf8String(),
+                            null,
+                            0L);
+            assertFalse(stage.toCompletableFuture().isDone());
+            assertFalse(stage.admitted().toCompletableFuture().isDone());
+            bindingAdmitted.complete(null);
+            stage.admitted().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            bindingReply.complete(List.of(Message.from("request")));
+            assertEquals("request", stage.toCompletableFuture().get(2, TimeUnit.SECONDS));
+        } finally {
+            client.close();
         }
     }
 
     @Test
     void cancelledReadinessDoesNotSubmitAndAdmittedCancellationReachesBinding() {
-        ZLinkChannelSocketRegistry sockets = new ZLinkChannelSocketRegistry();
-        setupClient(sockets);
+        CompletableFuture<Void> bindingAdmitted = new CompletableFuture<>();
+        CompletableFuture<List<Message>> bindingReply = new CompletableFuture<>();
+        ZLinkClientServerClientRuntime client =
+                backpressuredClient(bindingAdmitted, bindingReply, System::nanoTime);
         try {
-            var submittedTimeout = new AtomicReference<Duration>();
-            var pending = submit(sockets, submittedTimeout).toCompletableFuture();
-            assertTrue(pending.cancel(false));
-            assertTrue(sockets.admitClientServerConnection("server", descriptor()));
-            assertNull(submittedTimeout.get());
-            var binding = new CompletableFuture<String>();
-            var accepted =
-                    sockets.submitToChannel(
-                                    "work",
-                                    REQUEST_TIMEOUT,
-                                    DEFAULT_TIMEOUT,
-                                    (client, timeout) -> binding,
-                                    (node, timeout) -> {
-                                        throw new AssertionError("ClientServer must use DEALER");
-                                    },
-                                    failure -> {})
-                            .toCompletableFuture();
-            assertTrue(accepted.cancel(false));
-            assertTrue(binding.isCancelled());
-        } finally {
-            sockets.closeAll();
-        }
-    }
-
-    @Test
-    void descriptorRefreshCannotRestoreInvalidatedAdmissionOrRetireAheadOfReplacement()
-            throws Exception {
-        var sockets = new ZLinkChannelSocketRegistry();
-        var physical = dealer();
-        var replacement = dealer();
-        var registration = new ChannelRegistration("work", ChannelKind.CLIENT_SERVER);
-        registration.enableClient();
-        sockets.registerChannel(registration);
-        sockets.addClientServerConnection("server", descriptor(), physical);
-        try {
-            assertTrue(sockets.admitClientServerConnection("server", descriptor()));
-            sockets.clientServerTransportReady("server", physical);
-            var fence =
-                    sockets.updateClientServerConnection("server", descriptor(), physical)
-                            .toCompletableFuture()
-                            .get(1, TimeUnit.SECONDS);
-            org.junit.jupiter.api.Assertions.assertNotNull(
-                    fence, "Registry invalidation must survive a Location descriptor refresh");
-            var submitted = new AtomicReference<Duration>();
-            var pending = submit(sockets, submitted).toCompletableFuture();
-            org.junit.jupiter.api.Assertions.assertFalse(pending.isDone());
-            assertNull(submitted.get());
-            sockets.addClientServerConnection("replacement", descriptor(), replacement);
-            org.junit.jupiter.api.Assertions.assertFalse(
-                    sockets.retireClientServerConnection(
-                                    "server", physical, java.util.Set.of("replacement"))
-                            .toCompletableFuture()
-                            .get(1, TimeUnit.SECONDS));
-            assertEquals(2, sockets.clientServerPhysicalConnectionCount());
-            pending.cancel(false);
-        } finally {
-            sockets.closeAll();
-        }
-    }
-
-    @Test
-    void cancelledReadinessDuringBindingStartDoesNotReleaseTransferredPayload() throws Exception {
-        var sockets = new ZLinkChannelSocketRegistry();
-        setupClient(sockets);
-        var entered = new java.util.concurrent.CountDownLatch(1);
-        var resume = new java.util.concurrent.CountDownLatch(1);
-        var rejected = new java.util.concurrent.atomic.AtomicInteger();
-        var released = new java.util.concurrent.atomic.AtomicInteger();
-        var binding = new CompletableFuture<String>();
-        var bindingReleased = new CompletableFuture<Void>();
-        try (var payload = systems.zlink.contracts.messaging.Message.from("binding-owned");
-                var worker = java.util.concurrent.Executors.newSingleThreadExecutor()) {
             var pending =
-                    sockets.submitToChannel(
-                                    "work",
+                    client.requestRecord(
+                                    Message.from("pending"),
                                     REQUEST_TIMEOUT,
-                                    DEFAULT_TIMEOUT,
-                                    (client, timeout) -> {
-                                        entered.countDown();
-                                        try {
-                                            assertTrue(resume.await(1, TimeUnit.SECONDS));
-                                        } catch (InterruptedException failure) {
-                                            Thread.currentThread().interrupt();
-                                            throw new AssertionError(failure);
-                                        }
-                                        assertEquals("binding-owned", payload.toUtf8String());
-                                        binding.whenComplete(
-                                                (value, failure) -> {
-                                                    released.incrementAndGet();
-                                                    payload.close();
-                                                    bindingReleased.complete(null);
-                                                });
-                                        return binding;
-                                    },
-                                    (node, timeout) -> {
-                                        throw new AssertionError();
-                                    },
-                                    failure -> {
-                                        rejected.incrementAndGet();
-                                        payload.close();
-                                    })
+                                    parts -> "ok",
+                                    null,
+                                    0L)
                             .toCompletableFuture();
-            var ready =
-                    worker.submit(
-                            () -> sockets.admitClientServerConnection("server", descriptor()));
-            assertTrue(entered.await(1, TimeUnit.SECONDS));
             assertTrue(pending.cancel(false));
-            try {
-                assertEquals(
-                        0,
-                        rejected.get(),
-                        "readiness ownership was already transferred to binding start");
-                assertEquals("binding-owned", payload.toUtf8String());
-            } finally {
-                resume.countDown();
-            }
-            ready.get(1, TimeUnit.SECONDS);
-            // Registry admission can return before its queued binding-start turn finishes.
-            // Observe binding-owned cleanup before checking cancellation and payload release.
-            bindingReleased.get(1, TimeUnit.SECONDS);
-            assertTrue(binding.isCancelled());
-            assertTrue(payload.empty());
-            assertEquals(1, released.get());
+            assertThrows(
+                    java.util.concurrent.CancellationException.class,
+                    () -> pending.get(2, TimeUnit.SECONDS));
+            assertTrue(bindingAdmitted.isCancelled());
+            assertTrue(bindingReply.isCancelled());
         } finally {
-            resume.countDown();
-            sockets.closeAll();
+            client.close();
         }
     }
 
     @Test
-    void cancelledOrExpiredReadinessReleasesUntransferredPayloadOnce() {
+    void cancelledOrExpiredReadinessReleasesUntransferredPayloadOnce() throws Exception {
         for (boolean cancel : new boolean[] {true, false}) {
-            var sockets = new ZLinkChannelSocketRegistry();
-            setupClient(sockets);
-            var rejected = new java.util.concurrent.atomic.AtomicInteger();
-            try (var payload = systems.zlink.contracts.messaging.Message.from("untransferred")) {
-                // 02-channel-transport/02-channel-messaging.ko.md:172: readiness precedes binding
-                // admission.
+            CompletableFuture<Void> bindingAdmitted = new CompletableFuture<>();
+            CompletableFuture<List<Message>> bindingReply = new CompletableFuture<>();
+            ZLinkClientServerClientRuntime client =
+                    backpressuredClient(bindingAdmitted, bindingReply, System::nanoTime);
+            try (Message payload = Message.from("untransferred")) {
                 var pending =
-                        sockets.submitToChannel(
-                                        "work",
-                                        REQUEST_TIMEOUT,
-                                        DEFAULT_TIMEOUT,
-                                        (client, timeout) -> {
-                                            throw new AssertionError(
-                                                    "rejected admission must not submit");
-                                        },
-                                        (node, timeout) -> {
-                                            throw new AssertionError();
-                                        },
-                                        failure -> {
-                                            rejected.incrementAndGet();
-                                            payload.close();
-                                        })
+                        client.requestRecord(
+                                        payload,
+                                        cancel ? REQUEST_TIMEOUT : Duration.ofMillis(40),
+                                        parts -> "ok",
+                                        null,
+                                        0L)
                                 .toCompletableFuture();
-                org.junit.jupiter.api.Assertions.assertFalse(pending.isDone());
-                if (cancel) assertTrue(pending.cancel(false));
-                else assertThrows(java.util.concurrent.CompletionException.class, pending::join);
+                assertFalse(pending.isDone());
+                if (cancel) {
+                    assertTrue(pending.cancel(false));
+                    assertThrows(
+                            java.util.concurrent.CancellationException.class,
+                            () -> pending.get(2, TimeUnit.SECONDS));
+                } else {
+                    assertThrows(CompletionException.class, pending::join);
+                }
                 assertTrue(payload.empty());
-                assertEquals(1, rejected.get());
-                assertTrue(sockets.admitClientServerConnection("server", descriptor()));
-                assertEquals(1, rejected.get());
+                assertTrue(bindingAdmitted.isCancelled());
+                assertTrue(bindingReply.isCancelled());
             } finally {
-                sockets.closeAll();
+                client.close();
             }
         }
     }
 
     @Test
-    void readinessRejectionRestoresCapturedFlowAndSuppressesUncapturedAmbientFlow() {
+    void readinessRejectionRestoresCapturedFlowAndSuppressesUncapturedAmbientFlow()
+            throws Exception {
         for (boolean captured : new boolean[] {true, false}) {
-            var sockets = new ZLinkChannelSocketRegistry();
-            setupClient(sockets);
-            var original =
-                    captured
-                            ? systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext
-                                    .create(
-                                            systems.zlink.framework.monitoring.ZLinkFlowOrigin
-                                                    .APPLICATION)
-                            : null;
-            var ambient =
-                    systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext.create(
-                            systems.zlink.framework.monitoring.ZLinkFlowOrigin.APPLICATION);
-            var observed =
-                    new AtomicReference<
-                            systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext
-                                    .State>();
-            var observedCalls = new java.util.concurrent.atomic.AtomicInteger();
+            CompletableFuture<Void> bindingAdmitted = new CompletableFuture<>();
+            CompletableFuture<List<Message>> bindingReply = new CompletableFuture<>();
+            ZLinkClientServerClientRuntime client =
+                    backpressuredClient(bindingAdmitted, bindingReply, System::nanoTime);
+            ZLinkFlowContext.State original =
+                    captured ? ZLinkFlowContext.create(ZLinkFlowOrigin.APPLICATION) : null;
+            ZLinkFlowContext.State ambient = ZLinkFlowContext.create(ZLinkFlowOrigin.APPLICATION);
+            AtomicReference<ZLinkFlowContext.State> observed = new AtomicReference<>();
+            AtomicInteger observedCalls = new AtomicInteger();
             CompletableFuture<String> pending;
             try {
-                try (var operation =
-                        systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext.enter(
-                                original)) {
+                try (var operation = ZLinkFlowContext.enter(original)) {
                     pending =
-                            sockets.<String>submitToChannel(
-                                            "work",
-                                            REQUEST_TIMEOUT,
-                                            DEFAULT_TIMEOUT,
-                                            (client, timeout) -> {
-                                                throw new AssertionError();
-                                            },
-                                            (node, timeout) -> {
-                                                throw new AssertionError();
-                                            },
-                                            failure -> {
+                            client.requestRecord(
+                                            Message.from("flow"),
+                                            Duration.ofMillis(40),
+                                            parts -> "ok",
+                                            null,
+                                            0L,
+                                            ZLinkFlowContext.current(),
+                                            (value, error) -> {
                                                 observedCalls.incrementAndGet();
-                                                observed.set(
-                                                        systems.zlink.framework.runtime.internal
-                                                                .diagnostics.ZLinkFlowContext
-                                                                .current());
+                                                observed.set(ZLinkFlowContext.current());
                                             })
                                     .toCompletableFuture();
                 }
-                // 06-observability/04-flow-correlation.ko.md:101: cancellation terminal uses the
-                // captured operation flow.
-                try (var caller =
-                        systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext.enter(
-                                ambient)) {
-                    assertTrue(pending.cancel(false));
+                try (var caller = ZLinkFlowContext.enter(ambient)) {
+                    assertThrows(CompletionException.class, pending::join);
                     assertEquals(1, observedCalls.get());
-                    org.junit.jupiter.api.Assertions.assertSame(original, observed.get());
-                    org.junit.jupiter.api.Assertions.assertSame(
-                            ambient,
-                            systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext
-                                    .current());
+                    assertSame(original, observed.get());
+                    assertSame(ambient, ZLinkFlowContext.current());
                 }
             } finally {
-                sockets.closeAll();
+                client.close();
             }
         }
     }
 
-    private static CompletionStage<String> submit(
-            ZLinkChannelSocketRegistry sockets, AtomicReference<Duration> timeoutResult) {
-        return submit(sockets, timeoutResult, "accepted");
-    }
+    private static ZLinkClientServerClientRuntime backpressuredClient(
+            CompletableFuture<Void> bindingAdmitted,
+            CompletableFuture<List<Message>> bindingReply,
+            java.util.function.LongSupplier nanoTime) {
+        RequestSubmission submission =
+                new RequestSubmission() {
+                    @Override
+                    public SubmitResult result() {
+                        return SubmitResult.BACKPRESSURED;
+                    }
 
-    private static CompletionStage<String> submit(
-            ZLinkChannelSocketRegistry sockets,
-            AtomicReference<Duration> timeoutResult,
-            String operation) {
-        return sockets.submitToChannel(
+                    @Override
+                    public java.util.concurrent.CompletionStage<Void> admitted() {
+                        return bindingAdmitted;
+                    }
+
+                    @Override
+                    public java.util.concurrent.CompletionStage<List<Message>> reply() {
+                        return bindingReply;
+                    }
+                };
+        var pollerStopped = new java.util.concurrent.CountDownLatch(1);
+        ZLinkBackendDealerSocket dealer =
+                (ZLinkBackendDealerSocket)
+                        Proxy.newProxyInstance(
+                                ZLinkChannelAdmissionTimeoutTest.class.getClassLoader(),
+                                new Class<?>[] {ZLinkBackendDealerSocket.class},
+                                (proxy, method, args) ->
+                                        switch (method.getName()) {
+                                            case "submitRequestDirect" -> submission;
+                                            case "name" -> "backpressured-dealer";
+                                            case "waitForClientServerEvents" -> {
+                                                Duration timeout = (Duration) args[0];
+                                                try {
+                                                    yield pollerStopped.await(
+                                                                    Math.max(
+                                                                            1L, timeout.toMillis()),
+                                                                    java.util.concurrent.TimeUnit
+                                                                            .MILLISECONDS)
+                                                            ? ZLinkBackendDealerSocket
+                                                                    .EVENT_OWNER_WAKE
+                                                            : 0;
+                                                } catch (InterruptedException interrupted) {
+                                                    Thread.currentThread().interrupt();
+                                                    yield 0;
+                                                }
+                                            }
+                                            case "signalClientServerPoller" -> {
+                                                pollerStopped.countDown();
+                                                yield null;
+                                            }
+                                            case "recvMonitorDontWait" -> null;
+                                            case "connectionAttemptsSnapshot" -> List.of();
+                                            case "setChannelName",
+                                                    "configureClientServerOptions",
+                                                    "enableClientServerPoller",
+                                                    "connect",
+                                                    "disconnect",
+                                                    "close" ->
+                                                    null;
+                                            default ->
+                                                    throw new UnsupportedOperationException(
+                                                            method.getName());
+                                        });
+        return new ZLinkClientServerClientRuntime(
                 "work",
-                REQUEST_TIMEOUT,
-                DEFAULT_TIMEOUT,
-                (client, timeout) -> {
-                    assertTrue(
-                            timeoutResult.compareAndSet(null, timeout),
-                            "one logical call must start only one binding operation");
-                    return CompletableFuture.completedFuture(operation);
-                },
-                (node, timeout) -> {
-                    throw new AssertionError("ClientServer must use its DEALER");
-                },
-                failure -> {});
-    }
-
-    private static void setupClient(ZLinkChannelSocketRegistry sockets) {
-        ChannelRegistration registration =
-                new ChannelRegistration("work", ChannelKind.CLIENT_SERVER);
-        registration.enableClient();
-        sockets.registerChannel(registration);
-        sockets.addClientServerConnection("server", descriptor(), dealer());
-    }
-
-    private static ZLinkBackendDealerSocket dealer() {
-        return (ZLinkBackendDealerSocket)
-                java.lang.reflect.Proxy.newProxyInstance(
-                        ZLinkBackendDealerSocket.class.getClassLoader(),
-                        new Class<?>[] {ZLinkBackendDealerSocket.class},
-                        (proxy, method, arguments) -> {
-                            if (method.isDefault() && method.getName().equals("requestTo"))
-                                return java.lang.reflect.InvocationHandler.invokeDefault(
-                                        proxy, method, arguments);
-                            if (method.getName().equals("toString")) return "test-dealer";
-                            if (method.getName().equals("hashCode")) {
-                                return System.identityHashCode(proxy);
-                            }
-                            if (method.getName().equals("equals")) return proxy == arguments[0];
-                            if (method.getName().equals("close")) return null;
-                            return null;
-                        });
-    }
-
-    private static ZLinkClientServerServerDescriptor descriptor() {
-        return new ZLinkClientServerServerDescriptor(
-                "work",
-                RoutingId.from("server"),
-                1,
-                1,
-                "tcp://127.0.0.1:10001",
-                100,
-                ZLinkFrameworkRuntimeState.SERVING,
-                "default",
-                "local",
-                1,
-                Instant.EPOCH);
+                dealer,
+                () -> {},
+                (ignoredChannel, ignoredFailure) -> {},
+                nanoTime);
     }
 }

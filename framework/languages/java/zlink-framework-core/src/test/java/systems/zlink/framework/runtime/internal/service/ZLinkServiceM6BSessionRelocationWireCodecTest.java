@@ -54,21 +54,23 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
         }
         JsonNode fixture = new ObjectMapper().readTree(Files.readString(sharedFixture()));
         for (JsonNode entry : fixture.path("reject")) {
-            byte[] input = HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
+            byte[] input =
+                    ZLinkWireFiles.serviceRecord(
+                            HexFormat.of().parseHex(entry.path("framesHex").get(0).asText()));
             assertThrows(
                     ZLinkServiceWireException.class,
                     () -> ZLinkControlWireTestDecoder.decodeSessionRelocationSealed(codec, input));
         }
         var sealed =
-                zlink.framework.service.v1.ServiceWireV1.ServiceRecord.parseFrom(
-                        golden("sessionRelocationSealed"))
+                ZLinkServiceM6AWireCodec.parseRecord(
+                        java.nio.ByteBuffer.wrap(golden("sessionRelocationSealed")))
                         .toBuilder();
         sealed.getSessionRelocationSealedBuilder().setSealResultValue(0);
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->
                         ZLinkControlWireTestDecoder.decodeSessionRelocationSealed(
-                                codec, sealed.build().toByteArray()));
+                                codec, ZLinkWireFiles.serviceRecord(sealed.build().toByteArray())));
         byte[] bytes = golden("sessionRelocationBindingAbsent");
         var absent = ZLinkControlWireTestDecoder.decodeSessionRelocationSealed(codec, bytes);
         assertEquals(
@@ -151,7 +153,7 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
                 ZLinkServiceWireException.class,
                 () ->
                         ZLinkControlWireTestDecoder.decodeSessionRelocationRoute(
-                                codec, retiredCommand45));
+                                codec, ZLinkWireFiles.serviceRecord(retiredCommand45)));
     }
 
     @Test
@@ -265,7 +267,8 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
         JsonNode fixture = new ObjectMapper().readTree(Files.readString(sharedFixture()));
         for (JsonNode canonical : fixture.path("canonical")) {
             if (name.equals(canonical.path("name").asText())) {
-                return HexFormat.of().parseHex(canonical.path("framesHex").get(0).asText());
+                return ZLinkWireFiles.serviceRecord(
+                        HexFormat.of().parseHex(canonical.path("framesHex").get(0).asText()));
             }
         }
         throw new AssertionError("missing shared canonical frame: " + name);

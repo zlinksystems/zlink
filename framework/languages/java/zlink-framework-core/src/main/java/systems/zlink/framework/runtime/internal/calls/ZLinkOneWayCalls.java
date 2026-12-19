@@ -189,7 +189,7 @@ public final class ZLinkOneWayCalls {
                         RequestResult terminal =
                                 !initialSubmission && submit.getResult() == SubmitResult.NOT_FOUND
                                         ? RequestResult.NOT_CONNECTED
-                                        : toRequestResult(submit.getResult());
+                                        : toRequestResult(submit);
                         cause =
                                 unreliableBoundSession && terminal == RequestResult.NOT_SUPPORTED
                                         ? noUnreliableBoundSessionRoute(submit)
@@ -207,6 +207,14 @@ public final class ZLinkOneWayCalls {
                     }
                 });
         return result;
+    }
+
+    /** Owns the typed submit projection, mapping EMSGSIZE rejections to REJECTED. */
+    public static RequestResult toRequestResult(ZlinkSubmitException submit) {
+        if (submit.isMessageTooLarge()) {
+            return RequestResult.REJECTED;
+        }
+        return toRequestResult(submit.getResult());
     }
 
     /** Owns the typed submit projection; a failed terminal has no admission wait token. */

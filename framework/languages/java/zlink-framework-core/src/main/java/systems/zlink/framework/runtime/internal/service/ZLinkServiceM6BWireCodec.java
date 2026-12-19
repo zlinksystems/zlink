@@ -128,12 +128,26 @@ public final class ZLinkServiceM6BWireCodec {
                 reply.failureCode(),
                 tail,
                 null,
-                -1,
+                ByteBuffer.allocate(0),
                 bindingOperation(active));
     }
 
     public BoundSessionBindReply decodeBoundSessionBindReply(byte[] frame, boolean active) {
-        var reply = readControlReply(List.of(frame), bindingOperation(active));
+        return projectBoundSessionBindReply(
+                requireNoControlPayload(
+                        readControlReply(List.of(frame), bindingOperation(active))));
+    }
+
+    public BoundSessionBindReply decodeBoundSessionBindReply(
+            List<systems.zlink.contracts.messaging.Message> parts, boolean active) {
+        return projectBoundSessionBindReply(
+                requireNoControlPayload(
+                        ZLinkServiceM6AWireCodec.readReply(
+                                ZLinkServiceM6AWireCodec.serviceMessages(parts),
+                                bindingOperation(active))));
+    }
+
+    private static BoundSessionBindReply projectBoundSessionBindReply(ServiceWireV1.Reply reply) {
         var status = ZLinkServiceM6AWireCodec.replyStatus(reply);
         return new BoundSessionBindReply(
                 status.correlation(),
@@ -170,10 +184,16 @@ public final class ZLinkServiceM6BWireCodec {
             RetiredSessionRouteFence session) {}
 
     public ZLinkServiceM6AWireCodec.Reply decodeBoundSessionCloseReply(byte[] frame) {
+        return decodeBoundSessionCloseReply(List.of(frame));
+    }
+
+    public ZLinkServiceM6AWireCodec.Reply decodeBoundSessionCloseReply(List<byte[]> parts) {
         return ZLinkServiceM6AWireCodec.replyStatus(
-                readControlReply(
-                        List.of(frame),
-                        ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_STREAM_CLOSE_VALUE));
+                requireNoControlPayload(
+                        readControlReply(
+                                parts,
+                                ServiceWireV1.MeshOperationKind
+                                        .MESH_OPERATION_KIND_STREAM_CLOSE_VALUE)));
     }
 
     public byte[] encodeBoundSessionClose(BoundSessionClose close) {
@@ -495,9 +515,15 @@ public final class ZLinkServiceM6BWireCodec {
         if (payload == null) {
             return List.of(
                     ZLinkServiceM6AWireCodec.encodeReplyRecord(
-                            correlation, terminal, failure, tail, null, -1, operationKind));
+                            correlation,
+                            terminal,
+                            failure,
+                            tail,
+                            null,
+                            ByteBuffer.allocate(0),
+                            operationKind));
         }
-        int size = payload.payloadForCodec().remaining();
+
         return List.of(
                 ZLinkServiceM6AWireCodec.encodeReplyRecord(
                         correlation,
@@ -505,18 +531,19 @@ public final class ZLinkServiceM6BWireCodec {
                         failure,
                         tail,
                         payload.descriptor(),
-                        size,
-                        operationKind),
-                payload.payload());
+                        payload.payloadForCodec(),
+                        operationKind));
+    }
+
+    private static ServiceWireV1.Reply requireNoControlPayload(ServiceWireV1.Reply reply) {
+        if (reply.hasPayloadDescriptor())
+            throw protocol("control reply cannot carry application payload");
+        return reply;
     }
 
     private static ServiceWireV1.Reply readControlReply(List<byte[]> frames, int operationKind) {
-        if (frames.isEmpty()) throw protocol("missing service reply head");
         return ZLinkServiceM6AWireCodec.readReply(
-                ByteBuffer.wrap(frames.getFirst()),
-                frames.size(),
-                frames.size() == 2 ? frames.get(1).length : -1,
-                operationKind);
+                ZLinkServiceM6AWireCodec.serviceBytes(frames), operationKind);
     }
 
     private static ZLinkServiceM6AWireCodec.ApplicationPayload projectControlReplyApplication(
@@ -526,7 +553,7 @@ public final class ZLinkServiceM6BWireCodec {
         return new ZLinkServiceM6AWireCodec.ApplicationPayload(
                 descriptor.getPacketName(),
                 descriptor.getContentType(),
-                ByteBuffer.wrap(frames.get(1)));
+                ZLinkServiceM6AWireCodec.serviceBytes(frames).payload());
     }
 
     public byte[] encodeCreationOperationTerminal(ActorCreationTerminal terminal) {
@@ -650,15 +677,21 @@ public final class ZLinkServiceM6BWireCodec {
                 failureCode,
                 tail,
                 null,
-                -1,
+                ByteBuffer.allocate(0),
                 ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CLOSE_VALUE);
     }
 
     public UserSpotCloseReply decodeUserSpotCloseReply(byte[] frame) {
+        return decodeUserSpotCloseReply(List.of(frame));
+    }
+
+    public UserSpotCloseReply decodeUserSpotCloseReply(List<byte[]> parts) {
         var reply =
-                readControlReply(
-                        List.of(frame),
-                        ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CLOSE_VALUE);
+                requireNoControlPayload(
+                        readControlReply(
+                                parts,
+                                ServiceWireV1.MeshOperationKind
+                                        .MESH_OPERATION_KIND_USER_SPOT_CLOSE_VALUE));
         var status = ZLinkServiceM6AWireCodec.replyStatus(reply);
         return new UserSpotCloseReply(
                 status.correlation(),

@@ -86,13 +86,90 @@ final class ZLinkChannelSubmitTurnTest {
 
     @Test
     void clientServerMetadataIncludingAnEmptyMapUsesNormalReadinessAdmission() throws Exception {
-        try (Fixture f = new Fixture()) {
-            ChannelRegistration channel =
-                    new ChannelRegistration("orders", ChannelKind.CLIENT_SERVER);
-            channel.enableClient();
-            f.sockets.registerChannel(channel);
-            for (Map<String, String> values :
-                    java.util.List.of(Map.<String, String>of(), Map.of("key", "value"))) {
+        for (Map<String, String> values :
+                java.util.List.of(Map.<String, String>of(), Map.of("key", "value"))) {
+            try (Fixture f = new Fixture()) {
+                ChannelRegistration channel =
+                        new ChannelRegistration("orders", ChannelKind.CLIENT_SERVER);
+                channel.enableClient();
+                f.sockets.registerChannel(channel);
+                CompletableFuture<Void> pendingSend = new CompletableFuture<>();
+                CountDownLatch pollerStopped = new CountDownLatch(1);
+                ZLinkBackendDealerSocket dealer =
+                        (ZLinkBackendDealerSocket)
+                                Proxy.newProxyInstance(
+                                        getClass().getClassLoader(),
+                                        new Class<?>[] {ZLinkBackendDealerSocket.class},
+                                        (proxy, method, args) -> {
+                                            if (method.getName().equals("waitForClientServerEvents")) {
+                                                Duration wait = (Duration) args[0];
+                                                try {
+                                                    return pollerStopped.await(
+                                                                    Math.max(1L, wait.toMillis()),
+                                                                    TimeUnit.MILLISECONDS)
+                                                            ? ZLinkBackendDealerSocket
+                                                                    .EVENT_OWNER_WAKE
+                                                            : 0;
+                                                } catch (InterruptedException interrupted) {
+                                                    Thread.currentThread().interrupt();
+                                                    return 0;
+                                                }
+                                            }
+                                            if (method.getName().equals("signalClientServerPoller")) {
+                                                pollerStopped.countDown();
+                                                return null;
+                                            }
+                                            if (method.isDefault()
+                                                    && method.getName().equals("sendDirect"))
+                                                return java.lang.reflect.InvocationHandler
+                                                        .invokeDefault(proxy, method, args);
+                                            if (method.getName().equals("send")) return pendingSend;
+                                            if (method.getName().equals("submitRequestDirect")) {
+                                                CompletableFuture<Void> admitted =
+                                                        new CompletableFuture<>();
+                                                CompletableFuture<java.util.List<Message>> reply =
+                                                        new CompletableFuture<>();
+                                                return new systems.zlink.contracts.messaging
+                                                        .RequestSubmission() {
+                                                    @Override
+                                                    public systems.zlink.contracts.sockets
+                                                                    .SubmitResult
+                                                            result() {
+                                                        return systems.zlink.contracts.sockets
+                                                                .SubmitResult.BACKPRESSURED;
+                                                    }
+
+                                                    @Override
+                                                    public CompletionStage<Void> admitted() {
+                                                        return admitted;
+                                                    }
+
+                                                    @Override
+                                                    public CompletionStage<java.util.List<Message>>
+                                                            reply() {
+                                                        return reply;
+                                                    }
+                                                };
+                                            }
+                                            if (method.getName().equals("close")) {
+                                                pollerStopped.countDown();
+                                                pendingSend.completeExceptionally(
+                                                        new systems.zlink.contracts.errors
+                                                                .ZlinkSubmitException(
+                                                                systems.zlink.contracts.sockets
+                                                                        .SubmitResult.TERMINATED));
+                                                return null;
+                                            }
+                                            return null;
+                                        });
+                f.sockets.registerClientServerClient(
+                        "orders",
+                        new ZLinkClientServerClientRuntime(
+                                "orders",
+                                dealer,
+                                f.sockets::signalTopologyChanged,
+                                (ignoredChannel, ignoredFailure) -> {},
+                                System::nanoTime));
                 ZLinkSendCall send = f.send().metadata(values);
                 ZLinkRequestCall request = f.request().metadata(values);
                 var pending = send.submit().toCompletableFuture();
@@ -224,6 +301,7 @@ final class ZLinkChannelSubmitTurnTest {
             f.sockets.registerChannel(channel);
             CountDownLatch bindingEntered = new CountDownLatch(1);
             CountDownLatch releaseBinding = new CountDownLatch(1);
+            CountDownLatch pollerStopped = new CountDownLatch(1);
             AtomicInteger closes = new AtomicInteger();
             ZLinkBackendDealerSocket dealer =
                     (ZLinkBackendDealerSocket)
@@ -231,60 +309,59 @@ final class ZLinkChannelSubmitTurnTest {
                                     getClass().getClassLoader(),
                                     new Class<?>[] {ZLinkBackendDealerSocket.class},
                                     (proxy, method, args) -> {
-                                        if (method.isDefault()
-                                                && method.getName().equals("requestTo"))
-                                            return java.lang.reflect.InvocationHandler
-                                                    .invokeDefault(proxy, method, args);
-                                        if (method.getName().equals("close"))
+                                        if (method.getName().equals("waitForClientServerEvents")) {
+                                            Duration wait = (Duration) args[0];
+                                            try {
+                                                return pollerStopped.await(
+                                                                Math.max(1L, wait.toMillis()),
+                                                                TimeUnit.MILLISECONDS)
+                                                        ? ZLinkBackendDealerSocket.EVENT_OWNER_WAKE
+                                                        : 0;
+                                            } catch (InterruptedException interrupted) {
+                                                Thread.currentThread().interrupt();
+                                                return 0;
+                                            }
+                                        }
+                                        if (method.getName().equals("signalClientServerPoller")) {
+                                            pollerStopped.countDown();
+                                            return null;
+                                        }
+                                        if (method.getName().equals("sendDirect")) {
+                                            bindingEntered.countDown();
+                                            await(releaseBinding);
+                                            assertEquals(0, closes.get());
+                                            return systems.zlink.framework.runtime.internal.calls
+                                                    .ZLinkOneWayCalls.immediateAdmission();
+                                        }
+                                        if (method.getName().equals("close")) {
+                                            pollerStopped.countDown();
                                             closes.incrementAndGet();
+                                        }
                                         return null;
                                     });
-            var descriptor =
-                    new ZLinkClientServerServerDescriptor(
+            var clientRuntime =
+                    new ZLinkClientServerClientRuntime(
                             "orders",
-                            RoutingId.from("server"),
-                            1,
-                            1,
-                            "tcp://127.0.0.1:7001",
-                            100,
-                            ZLinkFrameworkRuntimeState.SERVING,
-                            "test",
-                            "owner",
-                            1,
-                            Instant.EPOCH);
-            f.sockets.addClientServerConnection("connection", descriptor, dealer);
-            assertTrue(f.sockets.admitClientServerConnection("connection", descriptor));
-            var submission =
-                    workers.submit(
-                            () ->
-                                    f.sockets.submitToChannel(
-                                            "orders",
-                                            null,
-                                            DEFAULT_TIMEOUT,
-                                            (target, remaining) -> {
-                                                assertSame(dealer, target);
-                                                assertSame(f.lane, ZLinkStateLane.current());
-                                                bindingEntered.countDown();
-                                                await(releaseBinding);
-                                                assertEquals(0, closes.get());
-                                                return CompletableFuture.completedFuture(null);
-                                            },
-                                            (node, timeout) -> {
-                                                throw new AssertionError("expected ClientServer");
-                                            },
-                                            failure -> {}));
+                            dealer,
+                            f.sockets::signalTopologyChanged,
+                            (ignoredChannel, ignoredFailure) -> {},
+                            System::nanoTime);
+            f.sockets.registerClientServerClient("orders", clientRuntime);
+            var submission = workers.submit(() -> f.send().submit());
             try {
                 await(bindingEntered);
-                var removal =
-                        workers.submit(() -> f.sockets.removeClientServerConnection("connection"));
-                awaitQueued(f.lane);
-                assertFalse(removal.isDone());
+                var closing = workers.submit(() -> f.sockets.closeAll());
+                long waitUntil = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(50);
+                while (System.nanoTime() < waitUntil && !closing.isDone()) {
+                    Thread.onSpinWait();
+                }
+                assertFalse(closing.isDone());
                 assertEquals(0, closes.get());
                 releaseBinding.countDown();
                 submission.get(5, TimeUnit.SECONDS).toCompletableFuture().join();
-                removal.get(5, TimeUnit.SECONDS);
+                closing.get(5, TimeUnit.SECONDS);
                 assertEquals(1, closes.get());
-                assertNull(f.sockets.clientForOutbound("orders"));
+                assertNull(f.sockets.clientServerClient("orders"));
             } finally {
                 releaseBinding.countDown();
             }

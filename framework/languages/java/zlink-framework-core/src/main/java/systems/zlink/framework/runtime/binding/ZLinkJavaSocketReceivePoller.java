@@ -5,6 +5,7 @@ import systems.zlink.contracts.eventing.PollEventFlags;
 import systems.zlink.contracts.eventing.PollEvents;
 import systems.zlink.contracts.eventing.PollSourceKind;
 import systems.zlink.contracts.eventing.Poller;
+import systems.zlink.contracts.eventing.SocketMonitor;
 import systems.zlink.contracts.eventing.ZlinkTimer;
 import systems.zlink.contracts.sockets.Socket;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegistry;
@@ -23,19 +24,24 @@ import java.util.function.Supplier;
 final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
     private static final long SOCKET_SLOT = 1L;
     private static final long WAKE_SLOT = 2L;
+    private static final long MONITOR_SLOT = 3L;
     private static final Duration WAKE_INTERVAL = Duration.ofNanos(1);
     private static final long WAKE_FIRE_COUNT = 1;
     static final int READABLE = 1;
     static final int ROUTE_CHANGED = 2;
     static final int OWNER_WAKE = 4;
     static final int CONNECTION_CHANGED = 8;
+    static final int MONITOR_READY = 16;
 
     private final Socket socket;
     private final Poller poller;
     private final ZlinkTimer wakeTimer;
     private final boolean ownsCompletionQueue;
     private final boolean observesRoutes;
+    private final boolean observesConnections;
     private final PollEvents events;
+    private SocketMonitor attachedMonitor;
+    private boolean monitorRegistered;
     private volatile boolean registered;
     private volatile boolean closed;
     // Last physical timer registration; null means an explicit owner notification is pending.
@@ -52,7 +58,12 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
 
     static ZLinkJavaSocketReceivePoller wakeable(Socket socket) {
         return new ZLinkJavaSocketReceivePoller(
-                socket, true, false, Zlink::createPoller, Zlink::createTimer);
+                socket, true, false, false, Zlink::createPoller, Zlink::createTimer);
+    }
+
+    static ZLinkJavaSocketReceivePoller wakeableWithConnections(Socket socket) {
+        return new ZLinkJavaSocketReceivePoller(
+                socket, true, false, true, Zlink::createPoller, Zlink::createTimer);
     }
 
     /**
@@ -66,6 +77,7 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
                 socket,
                 ownsCompletionQueue,
                 observesRoutes,
+                observesRoutes,
                 Zlink::createPoller,
                 observesRoutes ? Zlink::createTimer : () -> null);
     }
@@ -76,16 +88,33 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
             boolean observesRoutes,
             Supplier<Poller> pollerFactory,
             Supplier<ZlinkTimer> wakeTimerFactory) {
+        this(
+                socket,
+                ownsCompletionQueue,
+                observesRoutes,
+                observesRoutes,
+                pollerFactory,
+                wakeTimerFactory);
+    }
+
+    ZLinkJavaSocketReceivePoller(
+            Socket socket,
+            boolean ownsCompletionQueue,
+            boolean observesRoutes,
+            boolean observesConnections,
+            Supplier<Poller> pollerFactory,
+            Supplier<ZlinkTimer> wakeTimerFactory) {
         Objects.requireNonNull(socket, "socket");
         this.socket = socket;
         this.ownsCompletionQueue = ownsCompletionQueue;
         this.observesRoutes = observesRoutes;
+        this.observesConnections = observesConnections;
         this.poller = Objects.requireNonNull(pollerFactory.get(), "poller");
         ZlinkTimer timer = null;
         boolean accepted = false;
         try {
             timer = wakeTimerFactory.get();
-            events = new PollEvents(timer == null ? 1 : 2);
+            events = new PollEvents(timer == null ? 2 : 3);
             this.wakeTimer = timer;
             accepted = true;
         } finally {
@@ -96,6 +125,18 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
                     this.poller.close();
                 }
             }
+        }
+    }
+
+    synchronized void attachMonitor(SocketMonitor monitor) {
+        Objects.requireNonNull(monitor, "monitor");
+        if (closed || attachedMonitor != null) {
+            return;
+        }
+        attachedMonitor = monitor;
+        if (registered && !monitorRegistered) {
+            poller.add(monitor, MONITOR_SLOT, PollEventFlags.POLLIN);
+            monitorRegistered = true;
         }
     }
 
@@ -121,6 +162,14 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
                         PollEventFlags.POLLCOMPLETION,
                         PollEventFlags.POLLROUTE,
                         PollEventFlags.POLLCONNECT);
+            } else if (observesConnections && ownsCompletionQueue) {
+                poller.add(
+                        socket,
+                        SOCKET_SLOT,
+                        PollEventFlags.POLLIN,
+                        PollEventFlags.POLLOUT,
+                        PollEventFlags.POLLCOMPLETION,
+                        PollEventFlags.POLLCONNECT);
             } else if (ownsCompletionQueue) {
                 poller.add(
                         socket,
@@ -132,12 +181,16 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
                 poller.add(socket, SOCKET_SLOT, PollEventFlags.POLLIN);
             }
             if (wakeTimer != null) poller.add(wakeTimer, WAKE_SLOT);
+            if (attachedMonitor != null && !monitorRegistered) {
+                poller.add(attachedMonitor, MONITOR_SLOT, PollEventFlags.POLLIN);
+                monitorRegistered = true;
+            }
             registered = true;
         }
     }
 
     synchronized boolean waitForReadable(Duration timeout) {
-        return (waitForReady(timeout) & READABLE) != 0;
+        return (waitForReady(timeout) & (READABLE | MONITOR_READY)) != 0;
     }
 
     /** Waits once and returns the {@link #READABLE} and {@link #ROUTE_CHANGED} bits it reported. */
@@ -160,6 +213,11 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
                 ready |= OWNER_WAKE;
                 continue;
             }
+            if (events.sourceKind(index) == PollSourceKind.SOCKET
+                    && events.slot(index) == MONITOR_SLOT) {
+                ready |= MONITOR_READY;
+                continue;
+            }
             if (events.sourceKind(index) != PollSourceKind.SOCKET
                     || events.slot(index) != SOCKET_SLOT) {
                 continue;
@@ -170,7 +228,7 @@ final class ZLinkJavaSocketReceivePoller implements AutoCloseable {
             if (observesRoutes && events.hasEvent(index, PollEventFlags.POLLROUTE)) {
                 ready |= ROUTE_CHANGED;
             }
-            if (observesRoutes && events.hasEvent(index, PollEventFlags.POLLCONNECT)) {
+            if (observesConnections && events.hasEvent(index, PollEventFlags.POLLCONNECT)) {
                 ready |= CONNECTION_CHANGED;
             }
         }

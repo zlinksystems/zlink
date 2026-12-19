@@ -46,6 +46,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -55,6 +56,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -101,6 +103,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private volatile StoreOutage outage;
     // Lane-published fast path; deadlines remain owned by the lease/outage policy below.
     private volatile boolean executionOpen;
+    private boolean lastNotifiedOwnerAdmissionOpen;
+    private final ZLinkStateLane ownerAdmissionNotificationLane = new ZLinkStateLane();
+    private final CopyOnWriteArrayList<Consumer<Boolean>> ownerAdmissionListeners =
+            new CopyOnWriteArrayList<>();
     private final Map<Object, Execution> executions = new HashMap<>();
     private Set<String> isolatedAuthorities = Set.of();
     private volatile CompletableFuture<Void> isolationCleanup =
@@ -705,7 +711,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     private void observeStoreCommunicationFailureCore(Throwable failure) {
         if (unwrap(failure) instanceof CancellationException) return;
-        executionOpen = false;
+        setExecutionOpenCore(false);
         if (!started
                 || (outage != null && !outage.discarded)
                 || lastSuccessfulLeaseRequestStartedNanos == null) return;
@@ -766,7 +772,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         StoreOutage episode = outage;
         if (episode != null) latchOutageCore(episode);
         // The deadline only closes admission; reopening belongs to a successful lease.
-        if (!ownerLeaseWithinDeadlineCore()) executionOpen = false;
+        if (!ownerLeaseWithinDeadlineCore()) setExecutionOpenCore(false);
         scheduleOwnerDeadlinesCore();
     }
 
@@ -779,7 +785,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             discardOutageCore(episode);
         }
         if (episode.discarded) {
-            executionOpen = ownerLeaseWithinDeadlineCore();
+            setExecutionOpenCore(ownerLeaseWithinDeadlineCore());
             scheduleOwnerDeadlinesCore();
         }
         return episode.discarded;
@@ -796,7 +802,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         cancel(ownerDeadlineTask);
         ownerDeadlineTask = null;
         if (episode == null) return;
-        executionOpen = false;
+        setExecutionOpenCore(false);
         outage = null;
         episode.discarded = true;
         for (Preservation record : episode.records.values()) record.resumed.cancel(false);
@@ -809,8 +815,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             ZLinkOwnerLeaseReadResult exact) {
         if (!(exact instanceof ZLinkOwnerLeaseFound found) || expected.equals(found.token()))
             return false;
-        executionOpen = false;
         ownerAdmissionRevoked = true;
+        setExecutionOpenCore(false);
         discardOutageCore(episode);
         return true;
     }
@@ -826,7 +832,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             if (!outage.records.isEmpty()) return;
             outage = null;
         }
-        executionOpen = ownerLeaseWithinDeadlineCore();
+        setExecutionOpenCore(ownerLeaseWithinDeadlineCore());
         scheduleOwnerDeadlinesCore();
     }
 
@@ -952,6 +958,77 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     public boolean isOwnerAdmissionOpen() {
         return inStateLane(this::isOwnerAdmissionOpenCore);
+    }
+
+    /**
+     * Subscribes to owner admission open/fenced transitions ({@code true} when open, {@code false}
+     * when fenced/closed). Notifications run outside {@link #stateLane} in strict FIFO order and
+     * do not wait for in-flight Store calls.
+     */
+    public AutoCloseable addOwnerAdmissionListener(Consumer<Boolean> listener) {
+        Objects.requireNonNull(listener, "listener");
+        java.util.concurrent.atomic.AtomicBoolean active =
+                new java.util.concurrent.atomic.AtomicBoolean(true);
+        Consumer<Boolean> guarded =
+                open -> {
+                    if (active.get()) {
+                        listener.accept(open);
+                    }
+                };
+        inStateLane(
+                () -> {
+                    ownerAdmissionListeners.add(guarded);
+                    boolean currentOpen = executionOpen && !ownerAdmissionRevoked;
+                    ownerAdmissionNotificationLane.runAsync(
+                            () -> {
+                                try {
+                                    guarded.accept(currentOpen);
+                                } catch (RuntimeException | Error failure) {
+                                    LOGGER.log(
+                                            Level.WARNING,
+                                            "Owner admission listener failed for initial open="
+                                                    + currentOpen,
+                                            failure);
+                                }
+                                return null;
+                            });
+                    return null;
+                });
+        return () -> {
+            active.set(false);
+            ownerAdmissionListeners.remove(guarded);
+        };
+    }
+
+    private void setExecutionOpenCore(boolean open) {
+        this.executionOpen = open;
+        publishOwnerAdmissionStateCore();
+    }
+
+    private void publishOwnerAdmissionStateCore() {
+        boolean open = executionOpen && !ownerAdmissionRevoked;
+        if (lastNotifiedOwnerAdmissionOpen == open) {
+            return;
+        }
+        lastNotifiedOwnerAdmissionOpen = open;
+        if (ownerAdmissionListeners.isEmpty()) {
+            return;
+        }
+        List<Consumer<Boolean>> snapshot = List.copyOf(ownerAdmissionListeners);
+        ownerAdmissionNotificationLane.runAsync(
+                () -> {
+                    for (Consumer<Boolean> listener : snapshot) {
+                        try {
+                            listener.accept(open);
+                        } catch (RuntimeException | Error failure) {
+                            LOGGER.log(
+                                    Level.WARNING,
+                                    "Owner admission listener failed for open=" + open,
+                                    failure);
+                        }
+                    }
+                    return null;
+                });
     }
 
     public void ensureOwnerAdmissionOpen() {
@@ -1116,11 +1193,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                                             if (ownsStartupCore(
                                                                                     state.lifecycle()
                                                                                             .completion())) {
-                                                                                executionOpen =
-                                                                                        false;
                                                                                 ownerToken = null;
                                                                                 ownerAdmissionRevoked =
                                                                                         true;
+                                                                                setExecutionOpenCore(
+                                                                                        false);
                                                                             }
                                                                             return null;
                                                                         }))
@@ -1275,7 +1352,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                     }
                                                     recordRenewalFailureCore(
                                                             "owner lease renewal was stale");
-                                                    executionOpen = false;
+                                                    setExecutionOpenCore(false);
                                                     if (outage != null) {
                                                         StoreOutage episode = outage;
                                                         long reclaimAfter =
@@ -1782,7 +1859,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                     record.execution.confirmed = snapshot;
                                                 episode.records.remove(record.execution, record);
                                                 if (!executionOpen && ownerAdmissionRevoked) {
-                                                    executionOpen = ownerLeaseWithinDeadlineCore();
+                                                    setExecutionOpenCore(
+                                                            ownerLeaseWithinDeadlineCore());
                                                     if (executionOpen
                                                             && ownerAdmissionDeadlineNanos
                                                                     < episode.cutoffNanos)
@@ -1805,7 +1883,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 || !episode.records.isEmpty()
                 || cutoffReached(episode)) return;
         outage = null;
-        executionOpen = ownerLeaseWithinDeadlineCore();
+        setExecutionOpenCore(ownerLeaseWithinDeadlineCore());
         scheduleOwnerDeadlinesCore();
     }
 
@@ -2477,21 +2555,23 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                                                         if (outage
                                                                                                         == null
                                                                                                 || outage.discarded) {
-                                                                                            executionOpen =
-                                                                                                    isOwnerAdmissionOpenCore();
+                                                                                            setExecutionOpenCore(
+                                                                                                    isOwnerAdmissionOpenCore());
                                                                                             scheduleOwnerDeadlinesCore();
+                                                                                        } else {
+                                                                                            publishOwnerAdmissionStateCore();
                                                                                         }
                                                                                     }
                                                                                 } else if (recoveryEpisode
                                                                                         == null) {
-                                                                                    executionOpen =
-                                                                                            false;
                                                                                     ownerAdmissionRevoked =
                                                                                             true;
+                                                                                    setExecutionOpenCore(
+                                                                                            false);
                                                                                 } else {
-                                                                                    executionOpen =
+                                                                                    setExecutionOpenCore(
                                                                                             executionOpen
-                                                                                                    && ownerLeaseWithinDeadlineCore();
+                                                                                                    && ownerLeaseWithinDeadlineCore());
                                                                                     scheduleOwnerDeadlinesCore();
                                                                                 }
                                                                             }
@@ -2647,9 +2727,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         boolean ownsStartup = ownsStartupCore(completion);
         if (!ownsStartup || !started || completion.isCancelled()) {
             if (ownsStartup) {
-                executionOpen = false;
                 ownerToken = null;
                 ownerAdmissionRevoked = true;
+                setExecutionOpenCore(false);
             }
             return () -> CompletableFuture.completedFuture(null);
         }
@@ -2712,9 +2792,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                             }
                             started = false;
                             cancelOutageCore();
-                            executionOpen = false;
                             ownerToken = null;
                             ownerAdmissionRevoked = true;
+                            setExecutionOpenCore(false);
                             ScheduledFuture<?> current = heartbeatTask;
                             heartbeatTask = null;
                             return current;
@@ -2837,7 +2917,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     private void recordFailureCore(String message) {
-        executionOpen = false;
+        setExecutionOpenCore(false);
         lastError = message == null || message.isBlank() ? "owner lease operation failed" : message;
     }
 

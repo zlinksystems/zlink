@@ -409,6 +409,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
             channels.setCallFactories(channelCalls);
             topologyRuntime.attach(channels);
             channels.setHostStateSupplier(runtimeState::get);
+            if (this.locationRuntime != null) {
+                channels.bindOwnerAdmission(this.locationRuntime);
+            }
             if (!this.registration.meshNodes().isEmpty()) {
                 ZLinkMeshBackendAdapter meshAdapter =
                         backendFactory.createMeshAdapter(adapterOptions);
@@ -2575,6 +2578,20 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         if (locationAutoConnectHost != null) {
             shutdown.deferCloseStage("auto_connect_stop", locationAutoConnectHost::stop);
         }
+        if (channels() != null) {
+            // LIFO order: runs before auto_connect_stop so direct close() also sets Core
+            // peerWeight(0) and settles accepted ClientServer handlers before removing descriptors.
+            shutdown.deferCloseStage(
+                    "client_server_quiescence",
+                    () -> {
+                        channels().markClientServerDraining();
+                        if (forcedDrain.isDone()) {
+                            return CompletableFuture.completedFuture(null);
+                        }
+                        channels().beginClose();
+                        return channels().awaitClientServerQuiescence();
+                    });
+        }
         if (actors() != null) {
             shutdown.deferCloseStage("instance_close", actors()::closeAsync);
         }
@@ -2663,6 +2680,9 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                         spotRetire == null
                                 ? CompletableFuture.completedFuture(null)
                                 : spotRetire.drainAcceptedTargetRelocations(meshBarrier);
+                if (channels() != null) {
+                    channels().markClientServerDraining();
+                }
                 if (streams != null) {
                     streams.beginDrain();
                 }
@@ -2755,7 +2775,16 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                                             actors() == null
                                                                     ? CompletableFuture
                                                                             .completedFuture(null)
-                                                                    : actors().awaitDrainBarrier()));
+                                                                    : actors().awaitDrainBarrier()))
+                                    .thenCompose(
+                                            barrierStep ->
+                                                    traceDrainStage(
+                                                            "client_server",
+                                                            channels() == null
+                                                                    ? CompletableFuture
+                                                                            .completedFuture(null)
+                                                                    : channels()
+                                                                            .awaitClientServerQuiescence()));
                     applicationBarrier.whenComplete(
                             (barrierIgnored, barrierFailure) -> {
                                 if (barrierFailure != null) {

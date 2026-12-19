@@ -190,29 +190,36 @@ final class ZLinkChannelRuntimeTest {
                                 List.of()),
                         new ZLinkChannelDispatchReporter(errors, null),
                         errors.flow());
-        dispatcher.dispatchRequest(
+        dispatcher.dispatchClientServerRaw(
                 "orders",
-                null,
-                new ZLinkBackendReceived(
-                        ZLinkBackendRequestResult.OK,
-                        Optional.of(RoutingId.from("client")),
-                        Optional.empty(),
-                        Optional.of(7L),
-                        ZLinkChannelEnvelope.encode(
-                                ZLinkChannelEnvelope.create(
-                                        ZLinkChannelEnvelope.KIND_REQUEST,
-                                        "orders",
-                                        "Request",
-                                        ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
-                                        null,
-                                        Map.of(),
-                                        null),
-                                Message.from("first")),
-                        parts -> {
-                            replies.incrementAndGet();
-                            reply.complete(parts.getLast().toUtf8String());
-                        },
-                        () -> {}));
+                ZLinkTestReceived.fromBackend(
+                        new ZLinkBackendReceived(
+                                ZLinkBackendRequestResult.OK,
+                                Optional.of(RoutingId.from("client")),
+                                Optional.empty(),
+                                Optional.of(7L),
+                                ZLinkChannelEnvelope.encodeRecord(
+                                        ZLinkChannelEnvelope.create(
+                                                ZLinkChannelEnvelope.KIND_REQUEST,
+                                                "orders",
+                                                "Request",
+                                                ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                                                null,
+                                                Map.of(),
+                                                null),
+                                        Message.from("first")),
+                                parts -> {
+                                    replies.incrementAndGet();
+                                    reply.complete(
+                                            java.nio.charset.StandardCharsets.UTF_8
+                                                    .decode(
+                                                            ZLinkChannelEnvelope.decodeRecord(
+                                                                            parts, false)
+                                                                    .payload())
+                                                    .toString());
+                                },
+                                () -> {})),
+                null);
         closeHandlerEntered.get(2, TimeUnit.SECONDS);
 
         CompletableFuture<Void> closing = CompletableFuture.runAsync(runtime::close);
@@ -393,12 +400,13 @@ final class ZLinkChannelRuntimeTest {
                     .toCompletableFuture()
                     .join();
 
-            assertEquals(2, backend.dealer.lastSendParts.size());
-            var header =
-                    ZLinkChannelEnvelope.decodeHeader(
-                            backend.dealer.lastSendParts.getFirst(), false);
+            assertEquals(1, backend.dealer.lastSendParts.size());
+            var record = ZLinkChannelEnvelope.decodeRecord(backend.dealer.lastSendParts, false);
+            var header = record.header();
             assertEquals("BaseOutbound", header.messageName());
-            assertEquals("BASE", backend.dealer.lastSendParts.get(1).toUtf8String());
+            assertEquals(
+                    "BASE",
+                    java.nio.charset.StandardCharsets.UTF_8.decode(record.payload()).toString());
             assertEquals("application/x-base", header.contentType());
         }
     }
@@ -2306,7 +2314,7 @@ final class ZLinkChannelRuntimeTest {
     }
 
     @Test
-    void clientServerRuntimeOptionsKeepPublicWeightOutOfCoreAvailability() {
+    void clientServerRuntimeOptionsApplyWeightToCorePeerWeight() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         var server = options.addClientServerChannel("api").server().listen();
         server.setWeight(0);
@@ -2320,80 +2328,10 @@ final class ZLinkChannelRuntimeTest {
             var socket = runtime.clientServerChannel("api").configureServerSocket();
 
             assertEquals(0, socket.weight());
-            assertEquals(100, backend.router.peerWeight());
+            assertEquals(0, backend.router.peerWeight());
             socket.weight(10_000);
             assertEquals(10_000, socket.weight());
-            assertEquals(100, backend.router.peerWeight());
-        }
-    }
-
-    @Test
-    void processLocalClientServerUsesManagedAdmissionAndDescriptorUpdates() throws Exception {
-        String endpoint = "tcp://127.0.0.1:40501";
-        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-        options.addClientServerChannel("orders").client();
-        options.addClientServerChannel("orders").server().setBindHost("127.0.0.1").listen(40501);
-        ManagedLocalBackend backend = new ManagedLocalBackend(endpoint, 100);
-        ManagedLocalProvider provider = new ManagedLocalProvider(backend);
-
-        try (ZLinkChannelRuntime runtime =
-                new ZLinkChannelRuntime(
-                        backend,
-                        provider,
-                        new ZLinkBackendAdapterOptions(Duration.ofSeconds(1)),
-                        options.registration(),
-                        new ZLinkJsonMessageSerializer(),
-                        handlers())) {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
-            ManagedAdmissionDealer local = null;
-            while (local == null && System.nanoTime() < deadline) {
-                local =
-                        backend.dealers.stream()
-                                .filter(dealer -> dealer.admissionRequests == 1)
-                                .findFirst()
-                                .orElse(null);
-                if (local == null) {
-                    Thread.sleep(1);
-                }
-            }
-            if (local == null) {
-                throw new AssertionError("managed admission did not start");
-            }
-
-            assertEquals(List.of(endpoint), local.connected);
-            assertEquals(1, local.admissionRequests);
-            assertTrue(canSelect(runtime, "orders"));
-
-            local.enqueueUpdate(local.descriptorWith(2, 0, ZLinkFrameworkRuntimeState.SERVING))
-                    .get(1, TimeUnit.SECONDS);
-            assertFalse(canSelect(runtime, "orders"));
-
-            local.enqueueUpdate(local.descriptorWith(3, 100, ZLinkFrameworkRuntimeState.SERVING))
-                    .get(1, TimeUnit.SECONDS);
-            assertTrue(canSelect(runtime, "orders"));
-
-            local.enqueueUpdate(local.descriptorWith(4, 100, ZLinkFrameworkRuntimeState.DRAINING))
-                    .get(1, TimeUnit.SECONDS);
-            assertFalse(canSelect(runtime, "orders"));
-        }
-    }
-
-    private static boolean canSelect(ZLinkChannelRuntime runtime, String channelName) {
-        try {
-            assertEquals(
-                    "probe",
-                    runtime.requestToChannel(channelName, "probe")
-                            .timeout(Duration.ofMillis(100))
-                            .submit(String.class)
-                            .toCompletableFuture()
-                            .join());
-            return true;
-        } catch (CompletionException failure) {
-            // Framework API #channel-selection-result: ready but ineligible is Unavailable.
-            assertEquals(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
-                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
-            return false;
+            assertEquals(10_000, backend.router.peerWeight());
         }
     }
 
@@ -2493,272 +2431,6 @@ final class ZLinkChannelRuntimeTest {
         }
     }
 
-    private static final class ManagedLocalProvider implements ZLinkBackendAdapterProvider {
-        private final ManagedLocalBackend backend;
-
-        private ManagedLocalProvider(ManagedLocalBackend backend) {
-            this.backend = backend;
-        }
-
-        @Override
-        public ZLinkChannelBackendAdapter createChannelAdapter(ZLinkBackendAdapterOptions options) {
-            return backend;
-        }
-
-        @Override
-        public ZLinkMonitoringBackendAdapter createMonitoringAdapter(
-                ZLinkBackendAdapterOptions options) {
-            return socket ->
-                    new ZLinkBackendSocketMonitor() {
-                        private final Semaphore readable = new Semaphore(1);
-                        private boolean emitted;
-                        private volatile boolean closed;
-
-                        @Override
-                        public boolean waitForReadable(Duration timeout) {
-                            try {
-                                readable.acquire();
-                                return !closed;
-                            } catch (InterruptedException interrupted) {
-                                Thread.currentThread().interrupt();
-                                return false;
-                            }
-                        }
-
-                        @Override
-                        public synchronized ZLinkBackendSocketMonitorEvent recvDontWait() {
-                            if (emitted) {
-                                return null;
-                            }
-                            emitted = true;
-                            return new ZLinkBackendSocketMonitorEvent(
-                                    "CONNECTION_READY", Optional.empty(), "", "");
-                        }
-
-                        @Override
-                        public boolean isClosed() {
-                            return closed;
-                        }
-
-                        @Override
-                        public String name() {
-                            return "managed-local-monitor";
-                        }
-
-                        @Override
-                        public void close() {
-                            closed = true;
-                            readable.release();
-                        }
-                    };
-        }
-
-        @Override
-        public ZLinkSpotBackendAdapter createSpotAdapter(ZLinkBackendAdapterOptions options) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public ZLinkStreamBackendAdapter createStreamAdapter(ZLinkBackendAdapterOptions options) {
-            throw new UnsupportedOperationException();
-        }
-    }
-
-    private static final class ManagedLocalBackend implements ZLinkChannelBackendAdapter {
-        private final FakeContext context = new FakeContext();
-        private final FakeRouterSocket router = new FakeRouterSocket();
-        private final String endpoint;
-        private final List<ManagedAdmissionDealer> dealers = new ArrayList<>();
-
-        private ManagedLocalBackend(String endpoint, int weight) {
-            this.endpoint = endpoint;
-            router.peerWeight = weight;
-        }
-
-        @Override
-        public ZLinkBackendContext createContext() {
-            return context;
-        }
-
-        @Override
-        public ZLinkBackendDealerSocket createDealerSocket(ZLinkBackendContext context) {
-            ManagedAdmissionDealer dealer = new ManagedAdmissionDealer(endpoint, router.peerWeight);
-            dealers.add(dealer);
-            return dealer;
-        }
-
-        @Override
-        public ZLinkBackendRouterSocket createRouterSocket(ZLinkBackendContext context) {
-            return router;
-        }
-
-        @Override
-        public ZLinkBackendPublisherSocket createPublisherSocket(
-                ZLinkBackendContext context, Duration sendTimeout) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public ZLinkBackendSubscriberSocket createSubscriberSocket(ZLinkBackendContext context) {
-            throw new UnsupportedOperationException();
-        }
-
-        private ManagedAdmissionDealer admissionDealer() {
-            return dealers.stream()
-                    .filter(dealer -> dealer.admissionRequests == 1)
-                    .findFirst()
-                    .orElseThrow();
-        }
-    }
-
-    private static final class ManagedAdmissionDealer implements ZLinkBackendDealerSocket {
-        private volatile Runnable receiveAdmission;
-
-        @Override
-        public Runnable receiveAdmission() {
-            return receiveAdmission;
-        }
-
-        @Override
-        public void setReceiveAdmission(Runnable admission) {
-            receiveAdmission = admission;
-        }
-
-        private final java.util.Queue<ZLinkBackendReceived> inbound =
-                new java.util.concurrent.ConcurrentLinkedQueue<>();
-        private final String endpoint;
-        private final RoutingId serverRid = RoutingId.from("local-server");
-        private final int initialWeight;
-        private final List<String> connected = new ArrayList<>();
-        private int admissionRequests;
-
-        private ManagedAdmissionDealer(String endpoint, int initialWeight) {
-            this.endpoint = endpoint;
-            this.initialWeight = initialWeight;
-        }
-
-        @Override
-        public void setChannelName(String channelName) {}
-
-        @Override
-        public void bind(String endpoint) {}
-
-        @Override
-        public void connect(String endpoint) {
-            connected.add(endpoint);
-        }
-
-        @Override
-        public void disconnect(String endpoint) {}
-
-        @Override
-        public CompletionStage<Void> send(List<Message> parts) {
-            return CompletableFuture.completedFuture(null);
-        }
-
-        public CompletionStage<ZLinkBackendReceived> request(
-                List<Message> parts,
-                Duration timeout,
-                Runnable receiveAdmission,
-                CompletableFuture<Void> requestAdmission) {
-            if (parts.size() != 1) {
-                return ZLinkTestAdmissionFactory.acceptedRequest(
-                        CompletableFuture.completedFuture(
-                                        new ZLinkBackendReceived(
-                                                Optional.empty(),
-                                                Optional.empty(),
-                                                Optional.empty(),
-                                                List.of(Message.from(parts.get(1)))))
-                                .whenComplete(
-                                        (received, failure) -> {
-                                            if (failure == null && receiveAdmission != null)
-                                                receiveAdmission.run();
-                                        }),
-                        requestAdmission);
-            }
-            assertInstanceOf(
-                    ZLinkClientServerServiceWire.Hello.class,
-                    ZLinkClientServerServiceWire.decode(parts));
-            admissionRequests++;
-            Message response =
-                    Message.from(
-                            ZLinkClientServerServiceWire.encodeAdmit(
-                                    descriptorWith(
-                                            1, initialWeight, ZLinkFrameworkRuntimeState.SERVING),
-                                    Integer.MAX_VALUE));
-            return ZLinkTestAdmissionFactory.acceptedRequest(
-                    CompletableFuture.completedFuture(
-                                    new ZLinkBackendReceived(
-                                            ZLinkBackendRequestResult.OK,
-                                            Optional.empty(),
-                                            Optional.empty(),
-                                            Optional.empty(),
-                                            List.of(response)))
-                            .whenComplete(
-                                    (received, failure) -> {
-                                        if (failure == null && receiveAdmission != null)
-                                            receiveAdmission.run();
-                                    }),
-                    requestAdmission);
-        }
-
-        @Override
-        public ZLinkBackendReceived recv(ZLinkBackendRecvMode mode) {
-            return inbound.poll();
-        }
-
-        @Override
-        public boolean waitForReadable(Duration timeout) {
-            return !inbound.isEmpty();
-        }
-
-        private ZLinkClientServerServerDescriptor descriptorWith(
-                long revision, int weight, ZLinkFrameworkRuntimeState state) {
-            return new ZLinkClientServerServerDescriptor(
-                    "orders",
-                    serverRid,
-                    1,
-                    revision,
-                    endpoint,
-                    weight,
-                    state,
-                    "default",
-                    "local",
-                    1,
-                    Instant.EPOCH);
-        }
-
-        private CompletableFuture<Void> enqueueUpdate(
-                ZLinkClientServerServerDescriptor descriptor) {
-            CompletableFuture<Void> consumed = new CompletableFuture<>();
-            inbound.add(
-                    new ZLinkBackendReceived(
-                            ZLinkBackendRequestResult.OK,
-                            Optional.empty(),
-                            Optional.empty(),
-                            Optional.empty(),
-                            List.of(
-                                    Message.from(
-                                            ZLinkClientServerServiceWire.encodeUpdate(
-                                                    descriptor, Integer.MAX_VALUE))),
-                            null,
-                            () -> consumed.complete(null)));
-            return consumed;
-        }
-
-        @Override
-        public String name() {
-            return "managed-local-dealer";
-        }
-
-        @Override
-        public void close() {
-            while (!inbound.isEmpty()) {
-                inbound.remove().close();
-            }
-        }
-    }
-
     private static final class FakeChannelBackendAdapter implements ZLinkChannelBackendAdapter {
         final FakeContext context = new FakeContext();
         final FakeDealerSocket dealer = new FakeDealerSocket();
@@ -2836,18 +2508,7 @@ final class ZLinkChannelRuntimeTest {
 
     private static final class FakeDealerSocket
             implements ZLinkBackendDealerSocket, ZLinkTestAdmissionFactory.Backend {
-        private volatile Runnable receiveAdmission;
-
-        @Override
-        public Runnable receiveAdmission() {
-            return receiveAdmission;
-        }
-
-        @Override
-        public void setReceiveAdmission(Runnable admission) {
-            receiveAdmission = admission;
-        }
-
+        private final CountDownLatch pollerStopped = new CountDownLatch(1);
         final List<String> connected = new ArrayList<>();
         final List<String> disconnected = new ArrayList<>();
         List<Message> lastSendParts = List.of();
@@ -2874,44 +2535,111 @@ final class ZLinkChannelRuntimeTest {
         }
 
         @Override
+        public int waitForClientServerEvents(Duration timeout) {
+            try {
+                if (pollerStopped.await(Math.max(1L, timeout.toMillis()), TimeUnit.MILLISECONDS)) {
+                    return EVENT_OWNER_WAKE;
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return 0;
+        }
+
+        @Override
+        public void signalClientServerPoller() {
+            pollerStopped.countDown();
+        }
+
+        @Override
         public CompletionStage<Void> send(List<Message> parts) {
             lastSendParts.forEach(Message::close);
             lastSendParts = parts.stream().map(Message::from).toList();
             return CompletableFuture.completedFuture(null);
         }
 
+        @Override
+        public systems.zlink.contracts.messaging.RequestSubmission submitRequestDirect(
+                Message record, Duration timeout) {
+            requestAttempts++;
+            requestThreads.add(Thread.currentThread().getName());
+            if (requestFailuresRemaining > 0) {
+                requestFailuresRemaining--;
+                return new systems.zlink.contracts.messaging.RequestSubmission() {
+                    @Override
+                    public SubmitResult result() {
+                        return SubmitResult.NOT_CONNECTED;
+                    }
+
+                    @Override
+                    public CompletionStage<Void> admitted() {
+                        return CompletableFuture.failedFuture(
+                                new ZlinkSubmitException(SubmitResult.NOT_CONNECTED, 107));
+                    }
+
+                    @Override
+                    public CompletionStage<List<Message>> reply() {
+                        return CompletableFuture.failedFuture(
+                                new ZlinkSubmitException(SubmitResult.NOT_CONNECTED, 107));
+                    }
+                };
+            }
+            CompletionStage<List<Message>> replyStage;
+            if (requestResult != ZLinkBackendRequestResult.OK) {
+                systems.zlink.contracts.sockets.RequestResult mapped =
+                        switch (requestResult) {
+                            case TIMED_OUT -> systems.zlink.contracts.sockets.RequestResult.TIMED_OUT;
+                            case NOT_FOUND -> systems.zlink.contracts.sockets.RequestResult.NOT_FOUND;
+                            case TERMINATED ->
+                                    systems.zlink.contracts.sockets.RequestResult.TERMINATED;
+                            default -> systems.zlink.contracts.sockets.RequestResult.PROTOCOL_ERROR;
+                        };
+                replyStage =
+                        CompletableFuture.failedFuture(
+                                new systems.zlink.contracts.errors.ZlinkRequestException(mapped));
+            } else {
+                replyStage =
+                        CompletableFuture.completedFuture(
+                                requestReplyParts.stream().map(Message::from).toList());
+            }
+            return new systems.zlink.contracts.messaging.RequestSubmission() {
+                @Override
+                public SubmitResult result() {
+                    return SubmitResult.OK;
+                }
+
+                @Override
+                public CompletionStage<Void> admitted() {
+                    return CompletableFuture.completedFuture(null);
+                }
+
+                @Override
+                public CompletionStage<List<Message>> reply() {
+                    return replyStage;
+                }
+            };
+        }
+
+        @Override
         public CompletionStage<ZLinkBackendReceived> request(
-                List<Message> parts,
-                Duration timeout,
-                Runnable receiveAdmission,
-                CompletableFuture<Void> requestAdmission) {
+                List<Message> parts, Duration timeout, CompletableFuture<Void> requestAdmission) {
             requestAttempts++;
             requestThreads.add(Thread.currentThread().getName());
             if (requestFailuresRemaining > 0) {
                 requestFailuresRemaining--;
                 return ZLinkTestAdmissionFactory.acceptedRequest(
                         CompletableFuture.<ZLinkBackendReceived>failedFuture(
-                                        new ZlinkSubmitException(SubmitResult.NOT_CONNECTED, 107))
-                                .whenComplete(
-                                        (received, failure) -> {
-                                            if (failure == null && receiveAdmission != null)
-                                                receiveAdmission.run();
-                                        }),
+                                new ZlinkSubmitException(SubmitResult.NOT_CONNECTED, 107)),
                         requestAdmission);
             }
             return ZLinkTestAdmissionFactory.acceptedRequest(
                     CompletableFuture.completedFuture(
-                                    new ZLinkBackendReceived(
-                                            requestResult,
-                                            Optional.empty(),
-                                            Optional.empty(),
-                                            Optional.empty(),
-                                            requestReplyParts.stream().map(Message::from).toList()))
-                            .whenComplete(
-                                    (received, failure) -> {
-                                        if (failure == null && receiveAdmission != null)
-                                            receiveAdmission.run();
-                                    }),
+                            new ZLinkBackendReceived(
+                                    requestResult,
+                                    Optional.empty(),
+                                    Optional.empty(),
+                                    Optional.empty(),
+                                    requestReplyParts.stream().map(Message::from).toList())),
                     requestAdmission);
         }
 
@@ -2932,6 +2660,7 @@ final class ZLinkChannelRuntimeTest {
 
         @Override
         public void close() {
+            pollerStopped.countDown();
             lastSendParts.forEach(Message::close);
         }
     }
@@ -3024,8 +2753,8 @@ final class ZLinkChannelRuntimeTest {
         public void disconnect(String endpoint) {}
 
         @Override
-        public ZLinkBackendReceived recv(ZLinkBackendRecvMode mode) {
-            return inbound.poll();
+        public boolean recv(systems.zlink.contracts.messaging.Received target, ZLinkBackendRecvMode mode) {
+            return ZLinkTestReceived.populate(target, inbound.poll(), this);
         }
 
         @Override

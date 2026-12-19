@@ -92,25 +92,46 @@ final class ZLinkClientServerMetadataTest {
             var sockets = runtime.channelSocketRegistry();
             systems.zlink.framework.channels.ZLinkRouteClient client = runtime;
             sockets.registerChannel(options.registration().channels().getFirst());
+            var pollerStopped = new java.util.concurrent.CountDownLatch(1);
             var dealer =
                     (ZLinkBackendDealerSocket)
                             Proxy.newProxyInstance(
                                     getClass().getClassLoader(),
                                     new Class<?>[] {ZLinkBackendDealerSocket.class},
                                     (proxy, method, args) -> {
+                                        if (method.getName().equals("waitForClientServerEvents")) {
+                                            java.time.Duration wait = (java.time.Duration) args[0];
+                                            try {
+                                                return pollerStopped.await(
+                                                                Math.max(1L, wait.toMillis()),
+                                                                TimeUnit.MILLISECONDS)
+                                                        ? ZLinkBackendDealerSocket.EVENT_OWNER_WAKE
+                                                        : 0;
+                                            } catch (InterruptedException interrupted) {
+                                                Thread.currentThread().interrupt();
+                                                return 0;
+                                            }
+                                        }
+                                        if (method.getName().equals("signalClientServerPoller")
+                                                || method.getName().equals("close")) {
+                                            pollerStopped.countDown();
+                                            return null;
+                                        }
                                         if (method.isDefault()
-                                                && method.getName().equals("requestTo"))
+                                                && method.getName().equals("sendDirect"))
                                             return java.lang.reflect.InvocationHandler
                                                     .invokeDefault(proxy, method, args);
                                         if (method.getName().equals("send")
-                                                || method.getName().equals("request")) {
-                                            @SuppressWarnings("unchecked")
-                                            var original = (List<Message>) args[0];
+                                                || method.getName().equals("submitRequestDirect")) {
+                                            boolean request =
+                                                    method.getName().equals("submitRequestDirect");
+                                            List<Message> original =
+                                                    request
+                                                            ? List.of((Message) args[0])
+                                                            : (List<Message>) args[0];
                                             var parts = ZLinkChannelRuntime.copyMessages(original);
-                                            assertEquals(2, parts.size());
-                                            var reply =
-                                                    new CompletableFuture<ZLinkBackendReceived>();
-                                            boolean request = method.getName().equals("request");
+                                            assertEquals(1, parts.size());
+                                            var reply = new CompletableFuture<List<Message>>();
                                             var received =
                                                     new ZLinkBackendReceived(
                                                             ZLinkBackendRequestResult.OK,
@@ -124,52 +145,59 @@ final class ZLinkClientServerMetadataTest {
                                                                     ? response -> {
                                                                         assertTrue(
                                                                                 ZLinkChannelEnvelope
-                                                                                        .decodeHeader(
-                                                                                                response
-                                                                                                        .getFirst(),
+                                                                                        .decodeRecord(
+                                                                                                response,
                                                                                                 false)
+                                                                                        .header()
                                                                                         .metadata()
                                                                                         .isEmpty());
                                                                         reply.complete(
-                                                                                new ZLinkBackendReceived(
-                                                                                        ZLinkBackendRequestResult
-                                                                                                .OK,
-                                                                                        Optional
-                                                                                                .empty(),
-                                                                                        Optional
-                                                                                                .empty(),
-                                                                                        Optional
-                                                                                                .empty(),
-                                                                                        ZLinkChannelRuntime
-                                                                                                .copyMessages(
-                                                                                                        response),
-                                                                                        null,
-                                                                                        () -> {}));
+                                                                                ZLinkChannelRuntime
+                                                                                        .copyMessages(
+                                                                                                response));
                                                                     }
                                                                     : null,
                                                             () -> {});
-                                            dispatcher.dispatchRequest("work", null, received);
-                                            return request
-                                                    ? reply
-                                                    : CompletableFuture.completedFuture(null);
+                                            dispatcher.dispatchClientServerRaw(
+                                                    "work",
+                                                    ZLinkTestReceived.fromBackend(received),
+                                                    null);
+                                            if (!request) {
+                                                return CompletableFuture.completedFuture(null);
+                                            }
+                                            return new systems.zlink.contracts.messaging
+                                                    .RequestSubmission() {
+                                                @Override
+                                                public systems.zlink.contracts.sockets.SubmitResult
+                                                        result() {
+                                                    return systems.zlink.contracts.sockets
+                                                            .SubmitResult.OK;
+                                                }
+
+                                                @Override
+                                                public java.util.concurrent.CompletionStage<Void>
+                                                        admitted() {
+                                                    return CompletableFuture.completedFuture(null);
+                                                }
+
+                                                @Override
+                                                public java.util.concurrent.CompletionStage<
+                                                                List<Message>>
+                                                        reply() {
+                                                    return reply;
+                                                }
+                                            };
                                         }
                                         return null;
                                     });
-            var descriptor =
-                    new ZLinkClientServerServerDescriptor(
+            sockets.registerClientServerClient(
+                    "work",
+                    new ZLinkClientServerClientRuntime(
                             "work",
-                            RoutingId.from("server"),
-                            1,
-                            1,
-                            "tcp://127.0.0.1:10001",
-                            100,
-                            ZLinkFrameworkRuntimeState.SERVING,
-                            "default",
-                            "local",
-                            1,
-                            Instant.EPOCH);
-            sockets.addClientServerConnection("server", descriptor, dealer);
-            assertTrue(sockets.admitClientServerConnection("server", descriptor));
+                            dealer,
+                            sockets::signalTopologyChanged,
+                            (ignoredChannel, ignoredFailure) -> {},
+                            System::nanoTime));
             try {
                 var duplicateEntry =
                         zlink.framework.channel.v1.ChannelHeaderV1.MetadataEntry.newBuilder()
@@ -181,6 +209,7 @@ final class ZLinkClientServerMetadataTest {
                                 .setKindValue(1)
                                 .setChannelName("work")
                                 .setMessageName("Request")
+                                .setCorrelationId("test-2")
                                 .setContentType("application/json")
                                 .addMetadata(duplicateEntry)
                                 .addMetadata(duplicateEntry.toBuilder().setValue("green"))
@@ -191,6 +220,7 @@ final class ZLinkClientServerMetadataTest {
                                 .setKindValue(1)
                                 .setChannelName("work")
                                 .setMessageName("Request")
+                                .setCorrelationId("test-2")
                                 .setContentType("application/json")
                                 .addMetadata(
                                         zlink.framework.channel.v1.ChannelHeaderV1.MetadataEntry
@@ -209,14 +239,27 @@ final class ZLinkClientServerMetadataTest {
                                     Optional.of(RoutingId.from("client")),
                                     Optional.empty(),
                                     Optional.of(2L),
-                                    List.of(Message.from(invalidHeader), Message.from("{}")),
+                                    List.of(
+                                            Message.from(
+                                                    systems.zlink.framework.testfixtures
+                                                            .ZLinkWireFiles.record(
+                                                            2,
+                                                            invalidHeader,
+                                                            "{}"
+                                                                    .getBytes(
+                                                                            java.nio.charset
+                                                                                    .StandardCharsets
+                                                                                    .UTF_8)))),
                                     response ->
                                             rejected.complete(
-                                                    systems.zlink.framework.runtime.messaging
-                                                            .ZLinkFrameworkErrorReply.kind(
-                                                            response)),
+                                                    ZLinkChannelEnvelope.errorKindFromCode(
+                                                            ZLinkChannelEnvelope.decodeRecord(
+                                                                            response, false)
+                                                                    .header()
+                                                                    .errorCode())),
                                     () -> {});
-                    dispatcher.dispatchRequest("work", null, invalid);
+                    dispatcher.dispatchClientServerRaw(
+                            "work", ZLinkTestReceived.fromBackend(invalid), null);
                     assertEquals(
                             systems.zlink.framework.errors.ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                             rejected.get(2, TimeUnit.SECONDS));

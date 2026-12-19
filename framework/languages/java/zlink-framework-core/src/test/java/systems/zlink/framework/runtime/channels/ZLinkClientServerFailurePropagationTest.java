@@ -1,0 +1,443 @@
+/* SPDX-License-Identifier: Elastic-2.0 */
+package systems.zlink.framework.runtime.channels;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
+
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.messaging.ReceivedTesting;
+import systems.zlink.framework.ZLinkMessageContext;
+import systems.zlink.framework.channels.ZLinkRequestHandler;
+import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
+import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
+import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
+import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
+import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
+import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
+import systems.zlink.internal.ContractAccess;
+
+import zlink.framework.channel.v1.ChannelHeaderV1;
+
+import java.nio.charset.StandardCharsets;
+import java.util.AbstractMap;
+import java.util.List;
+import java.util.Map;
+import java.util.OptionalLong;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+
+/**
+ * Verifies exact-once failure reporting and reply-once semantics across {@link
+ * ZLinkApplicationExecutionScheduler.ChannelRecord#finish(Throwable)}: executor rejection ({@code
+ * Slot.reject}), synchronous throw inside {@code executeClientServerRaw}, and reply-write failure
+ * (both {@link RuntimeException} and {@link Error}).
+ */
+public final class ZLinkClientServerFailurePropagationTest {
+
+    @Test
+    void slotRejectReportsOnceAndRepliesErrorToParseableRequest() throws Exception {
+        var logs = new CopyOnWriteArrayList<String>();
+        var logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
+        Level prev = logger.getLevel();
+        Handler collector = logCollector(logs);
+        logger.setLevel(Level.ALL);
+        ZLinkTelemetryTestFence.awaitIdle();
+        logger.addHandler(collector);
+        try (var queue = newQueue(4)) {
+            Executor rejecting =
+                    command -> {
+                        throw new RejectedExecutionException("executor saturated");
+                    };
+            var options = new ZLinkDispatchOptionsRegistration();
+            options.messageFlow(ZLinkMessageFlowLogMode.NORMAL);
+            var errors =
+                    new ZLinkDispatchErrorReporter(
+                            options, ZLinkHandlerActivator.reflection(), Runnable::run);
+            var reporter = new ZLinkChannelDispatchReporter(errors, new ZLinkCodecRegistration());
+            var registry = new ZLinkChannelDispatchRegistry(rejecting, rejecting, 1);
+            registry.registerClientServer("orders", Map.of(), Map.of());
+            var invoker =
+                    new ZLinkChannelHandlerInvoker(
+                            new ZLinkJsonMessageSerializer(),
+                            new ZLinkCodecRegistration(),
+                            ZLinkHandlerActivator.reflection(),
+                            rejecting,
+                            List.of());
+            var dispatcher =
+                    new ZLinkChannelMessageDispatcher(registry, invoker, reporter, errors.flow());
+
+            // Valid request rejected by executor -> 1 error reply + 1 log event.
+            var replyCount = new AtomicInteger();
+            var replied = new CountDownLatch(1);
+            var replyCode = new AtomicReference<String>();
+            var replyCorr = new AtomicReference<String>();
+            var replyBody = new AtomicReference<String>();
+            Received valid =
+                    singlePartRequest(
+                            encodedRequest("orders", "Echo", "hi", "corr-reject"),
+                            parts -> {
+                                replyCount.incrementAndGet();
+                                var decoded =
+                                        ZLinkChannelEnvelope.decodeRecord(
+                                                ZLinkRecordCodec.messages(parts), false);
+                                replyCode.set(decoded.header().errorCode());
+                                replyCorr.set(decoded.header().correlationId());
+                                replyBody.set(
+                                        StandardCharsets.UTF_8.decode(decoded.payload()).toString());
+                                replied.countDown();
+                            });
+            var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+            assertTrue(dispatcher.dispatchClientServerRaw("orders", valid, permit));
+            assertTrue(replied.await(5, TimeUnit.SECONDS), "Slot.reject must reply to valid request");
+            ZLinkTelemetryTestFence.awaitIdle();
+
+            assertEquals(1, replyCount.get(), "Slot.reject must reply once to parseable request");
+            assertEquals("internal_failure", replyCode.get());
+            assertEquals("corr-reject", replyCorr.get());
+            assertEquals("null", replyBody.get());
+            awaitClosedAndZeroPermits(valid, queue);
+            assertEquals(
+                    1,
+                    logs.stream()
+                            .filter(
+                                    m ->
+                                            m.contains("event_id=zlink.dispatch_error")
+                                                    && m.contains("action=reply_error"))
+                            .count(),
+                    "must report Slot.reject once: " + logs);
+
+            // Corrupt request rejected by executor -> 0 replies + 1 drop log event.
+            logs.clear();
+            var badReplies = new AtomicInteger();
+            Received corrupt =
+                    singlePartRequest(
+                            ZLinkRecordCodec.message(
+                                    ZLinkRecordCodec.CHANNEL,
+                                    2,
+                                    t -> t.put(new byte[] {(byte) 0xFF, (byte) 0xFF}),
+                                    0,
+                                    t -> {}),
+                            parts -> badReplies.incrementAndGet());
+            var p2 = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+            assertTrue(dispatcher.dispatchClientServerRaw("orders", corrupt, p2));
+            awaitClosedAndZeroPermits(corrupt, queue);
+            ZLinkTelemetryTestFence.awaitIdle();
+
+            assertEquals(0, badReplies.get(), "unparseable request must not receive reply");
+            assertEquals(
+                    1,
+                    logs.stream()
+                            .filter(
+                                    m ->
+                                            m.contains("event_id=zlink.dispatch_error")
+                                                    && m.contains("action=drop"))
+                            .count(),
+                    "must report corrupt Slot.reject once as drop: " + logs);
+
+            registry.sealClosingAdmission();
+            registry.awaitQuiescence().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        } finally {
+            ZLinkTelemetryTestFence.awaitIdle();
+            logger.removeHandler(collector);
+            logger.setLevel(prev);
+        }
+    }
+
+    @Test
+    void syncExceptionInExecuteClientServerRawReportsOnceAndRepliesError() throws Exception {
+        var logs = new CopyOnWriteArrayList<String>();
+        var logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
+        Level prev = logger.getLevel();
+        Handler collector = logCollector(logs);
+        logger.setLevel(Level.ALL);
+        ZLinkTelemetryTestFence.awaitIdle();
+        logger.addHandler(collector);
+        try (var queue = newQueue(4)) {
+            var workers = new ZLinkManualDispatchExecutor();
+            var options = new ZLinkDispatchOptionsRegistration();
+            options.messageFlow(ZLinkMessageFlowLogMode.NORMAL);
+            var errors =
+                    new ZLinkDispatchErrorReporter(
+                            options, ZLinkHandlerActivator.reflection(), Runnable::run);
+            var reporter = new ZLinkChannelDispatchReporter(errors, new ZLinkCodecRegistration());
+            var registry = new ZLinkChannelDispatchRegistry(workers, workers, 1);
+            Map<String, ChannelRequestHandlerRegistration> throwingRequests = throwingMap();
+            registry.registerClientServer("orders", Map.of(), throwingRequests);
+            var invoker =
+                    new ZLinkChannelHandlerInvoker(
+                            new ZLinkJsonMessageSerializer(),
+                            new ZLinkCodecRegistration(),
+                            ZLinkHandlerActivator.reflection(),
+                            workers,
+                            List.of());
+            var dispatcher =
+                    new ZLinkChannelMessageDispatcher(registry, invoker, reporter, errors.flow());
+
+            var replyCount = new AtomicInteger();
+            var replyCode = new AtomicReference<String>();
+            var replyCorr = new AtomicReference<String>();
+            var replyBody = new AtomicReference<String>();
+            Received req =
+                    singlePartRequest(
+                            encodedRequest("orders", "Echo", "hi", "corr-sync"),
+                            parts -> {
+                                replyCount.incrementAndGet();
+                                var decoded =
+                                        ZLinkChannelEnvelope.decodeRecord(
+                                                ZLinkRecordCodec.messages(parts), false);
+                                replyCode.set(decoded.header().errorCode());
+                                replyCorr.set(decoded.header().correlationId());
+                                replyBody.set(
+                                        StandardCharsets.UTF_8.decode(decoded.payload()).toString());
+                            });
+            var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+            assertTrue(dispatcher.dispatchClientServerRaw("orders", req, permit));
+            workers.drain();
+            ZLinkTelemetryTestFence.awaitIdle();
+
+            assertEquals(1, replyCount.get(), "sync throw must reply once to parseable request");
+            assertEquals("internal_failure", replyCode.get());
+            assertEquals("corr-sync", replyCorr.get());
+            assertEquals("null", replyBody.get());
+            assertTrue(ReceivedTesting.isClosed(req));
+            assertEquals(0, queue.snapshot().permitsInUse());
+            assertEquals(
+                    1,
+                    logs.stream()
+                            .filter(
+                                    m ->
+                                            m.contains("event_id=zlink.dispatch_error")
+                                                    && m.contains("action=reply_error"))
+                            .count(),
+                    "must report sync exception once: " + logs);
+
+            registry.sealClosingAdmission();
+            registry.awaitQuiescence().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        } finally {
+            ZLinkTelemetryTestFence.awaitIdle();
+            logger.removeHandler(collector);
+            logger.setLevel(prev);
+        }
+    }
+
+    @Test
+    void replyWriteFailureReportsOnceWithoutSecondReply() throws Exception {
+        var logs = new CopyOnWriteArrayList<String>();
+        var logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
+        Level prev = logger.getLevel();
+        Handler collector = logCollector(logs);
+        logger.setLevel(Level.ALL);
+        ZLinkTelemetryTestFence.awaitIdle();
+        logger.addHandler(collector);
+        try (var queue = newQueue(4)) {
+            var workers = new ZLinkManualDispatchExecutor();
+            var options = new ZLinkDispatchOptionsRegistration();
+            options.messageFlow(ZLinkMessageFlowLogMode.NORMAL);
+            var errors =
+                    new ZLinkDispatchErrorReporter(
+                            options, ZLinkHandlerActivator.reflection(), Runnable::run);
+            var reporter = new ZLinkChannelDispatchReporter(errors, new ZLinkCodecRegistration());
+            var registry = new ZLinkChannelDispatchRegistry(workers, workers, 1);
+            registry.registerClientServer(
+                    "orders",
+                    Map.of(),
+                    Map.of(
+                            "Echo",
+                            new ChannelRequestHandlerRegistration(
+                                    EchoHandler.class,
+                                    SamplePayload.class,
+                                    SamplePayload.class,
+                                    "Echo",
+                                    List.of())));
+            var invoker =
+                    new ZLinkChannelHandlerInvoker(
+                            new ZLinkJsonMessageSerializer(),
+                            new ZLinkCodecRegistration(),
+                            ZLinkHandlerActivator.reflection(),
+                            workers,
+                            List.of());
+            var dispatcher =
+                    new ZLinkChannelMessageDispatcher(registry, invoker, reporter, errors.flow());
+
+            // Case A: reply throws RuntimeException -> 1 attempt, 1 drop log, no 2nd reply.
+            var runtimeAttempts = new AtomicInteger();
+            Received rtReq =
+                    singlePartRequest(
+                            encodedRequest("orders", "Echo", "rt", "corr-rt"),
+                            parts -> {
+                                runtimeAttempts.incrementAndGet();
+                                throw new RuntimeException("broken reply path");
+                            });
+            var p1 = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+            assertTrue(dispatcher.dispatchClientServerRaw("orders", rtReq, p1));
+            workers.drain();
+            ZLinkTelemetryTestFence.awaitIdle();
+
+            assertEquals(1, runtimeAttempts.get(), "must not retry reply after RuntimeException");
+            assertTrue(ReceivedTesting.isClosed(rtReq));
+            assertEquals(0, queue.snapshot().permitsInUse());
+            assertEquals(
+                    1,
+                    logs.stream()
+                            .filter(
+                                    m ->
+                                            m.contains("event_id=zlink.dispatch_error")
+                                                    && m.contains("reason=reply_path_missing")
+                                                    && m.contains("action=drop"))
+                            .count(),
+                    "must report RuntimeException reply failure once: " + logs);
+
+            // Case B: reply throws Error -> escapes .handle() into finish(failure); 1 attempt, 1 log.
+            logs.clear();
+            var errorAttempts = new AtomicInteger();
+            Received errReq =
+                    singlePartRequest(
+                            encodedRequest("orders", "Echo", "err", "corr-err"),
+                            parts -> {
+                                errorAttempts.incrementAndGet();
+                                throw new Error("fatal reply write");
+                            });
+            var p2 = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
+            assertTrue(dispatcher.dispatchClientServerRaw("orders", errReq, p2));
+            workers.drain();
+            ZLinkTelemetryTestFence.awaitIdle();
+
+            assertEquals(1, errorAttempts.get(), "must not send a second reply after Error");
+            assertTrue(ReceivedTesting.isClosed(errReq));
+            assertEquals(0, queue.snapshot().permitsInUse());
+            assertEquals(
+                    1,
+                    logs.stream()
+                            .filter(
+                                    m ->
+                                            m.contains("event_id=zlink.dispatch_error")
+                                                    && m.contains("action=drop"))
+                            .count(),
+                    "must report Error reply failure once: " + logs);
+
+            registry.sealClosingAdmission();
+            registry.awaitQuiescence().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        } finally {
+            ZLinkTelemetryTestFence.awaitIdle();
+            logger.removeHandler(collector);
+            logger.setLevel(prev);
+        }
+    }
+
+    private static void awaitClosedAndZeroPermits(Received received, ZLinkApplicationJobQueue queue)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while ((!ReceivedTesting.isClosed(received) || queue.snapshot().permitsInUse() != 0)
+                && System.nanoTime() < deadline) {
+            Thread.sleep(5);
+        }
+        assertTrue(ReceivedTesting.isClosed(received), "received must be closed");
+        assertEquals(0, queue.snapshot().permitsInUse(), "permitsInUse must be 0");
+    }
+
+    private static ZLinkApplicationJobQueue newQueue(long max) {
+        return new ZLinkApplicationJobQueue(
+                ZLinkApplicationJobQueueProfile.BALANCED,
+                OptionalLong.of(max),
+                new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, 1));
+    }
+
+    private static Message encodedRequest(
+            String channel, String packetName, String text, String correlationId) {
+        byte[] head =
+                ChannelHeaderV1.ChannelHeader.newBuilder()
+                        .setKindValue(ZLinkChannelEnvelope.KIND_REQUEST)
+                        .setChannelName(channel)
+                        .setMessageName(packetName)
+                        .setContentType(ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE)
+                        .setCorrelationId(correlationId)
+                        .build()
+                        .toByteArray();
+        byte[] body = ("{\"text\":\"" + text + "\"}").getBytes(StandardCharsets.UTF_8);
+        return ZLinkRecordCodec.message(
+                ZLinkRecordCodec.CHANNEL,
+                head.length,
+                t -> t.put(head),
+                body.length,
+                t -> t.put(body));
+    }
+
+    private static Received singlePartRequest(
+            Message part, java.util.function.Consumer<List<Message>> reply) {
+        Received rec = new Received();
+        ContractAccess.receivedPopulateRoutedSinglePart(
+                rec,
+                RoutingId.from("client").toBytes(),
+                part,
+                1L,
+                true,
+                (parts, flags) -> reply.accept(parts),
+                null);
+        ContractAccess.receivedSetReplyTokenOwner(rec, rec);
+        return rec;
+    }
+
+    private static <T> Map<String, T> throwingMap() {
+        return new AbstractMap<>() {
+            @Override
+            public T get(Object key) {
+                throw new IllegalStateException("handler lookup boom");
+            }
+
+            @Override
+            public Set<Entry<String, T>> entrySet() {
+                return Set.of();
+            }
+        };
+    }
+
+    private static Handler logCollector(CopyOnWriteArrayList<String> logs) {
+        return new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                if (record != null && record.getMessage() != null) {
+                    logs.add(record.getMessage());
+                }
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+    }
+
+    public record SamplePayload(String text) {}
+
+    public static final class EchoHandler
+            implements ZLinkRequestHandler<SamplePayload, SamplePayload> {
+        @Override
+        public CompletionStage<SamplePayload> handle(
+                SamplePayload request, ZLinkMessageContext context) {
+            return CompletableFuture.completedFuture(request);
+        }
+    }
+}

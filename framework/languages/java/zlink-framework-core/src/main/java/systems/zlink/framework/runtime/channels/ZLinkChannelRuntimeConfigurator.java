@@ -8,41 +8,49 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendPublisherSoc
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscriberSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapter;
+import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.transport.ZLinkListenerIdentity;
 
 import java.util.UUID;
 import java.util.function.BiConsumer;
+import java.util.function.LongSupplier;
 
 final class ZLinkChannelRuntimeConfigurator {
     private final ZLinkChannelBackendAdapter backend;
     private final ZLinkBackendContext context;
+    private final ZLinkMonitoringBackendAdapter monitoringBackend;
     private final ZLinkChannelSocketRegistry sockets;
     private final ZLinkChannelDispatchRegistry dispatchRegistry;
     private final ZLinkChannelHandlerCatalog handlers;
     private final BiConsumer<String, ZLinkBackendRouterSocket> startRequestLoop;
     private final BiConsumer<String, ZLinkBackendRouterSocket> startRouteLoop;
     private final BiConsumer<String, ZLinkBackendSubscriberSocket> startSubscribeLoop;
-    private final boolean dedicatedClientServerRuntime;
+    private final BiConsumer<String, Throwable> onClientServerReceiveFailure;
+    private final LongSupplier nanoTime;
 
     ZLinkChannelRuntimeConfigurator(
             ZLinkChannelBackendAdapter backend,
             ZLinkBackendContext context,
+            ZLinkMonitoringBackendAdapter monitoringBackend,
             ZLinkChannelSocketRegistry sockets,
             ZLinkChannelDispatchRegistry dispatchRegistry,
             ZLinkChannelHandlerCatalog handlers,
             BiConsumer<String, ZLinkBackendRouterSocket> startRequestLoop,
             BiConsumer<String, ZLinkBackendRouterSocket> startRouteLoop,
             BiConsumer<String, ZLinkBackendSubscriberSocket> startSubscribeLoop,
-            boolean dedicatedClientServerRuntime) {
+            BiConsumer<String, Throwable> onClientServerReceiveFailure,
+            LongSupplier nanoTime) {
         this.backend = backend;
         this.context = context;
+        this.monitoringBackend = monitoringBackend;
         this.sockets = sockets;
         this.dispatchRegistry = dispatchRegistry;
         this.handlers = handlers;
         this.startRequestLoop = startRequestLoop;
         this.startRouteLoop = startRouteLoop;
         this.startSubscribeLoop = startSubscribeLoop;
-        this.dedicatedClientServerRuntime = dedicatedClientServerRuntime;
+        this.onClientServerReceiveFailure = onClientServerReceiveFailure;
+        this.nanoTime = nanoTime;
     }
 
     void configure(ChannelRegistration channel) {
@@ -56,10 +64,19 @@ final class ZLinkChannelRuntimeConfigurator {
     }
 
     private void configureClientServer(ChannelRegistration channel) {
-        if (channel.clientEnabled() && !dedicatedClientServerRuntime) {
+        ZLinkClientServerClientRuntime client = null;
+        if (channel.clientEnabled()) {
             ZLinkBackendDealerSocket dealer = backend.createDealerSocket(context);
-            dealer.setChannelName(channel.name());
-            sockets.registerClient(channel.name(), dealer);
+            client =
+                    new ZLinkClientServerClientRuntime(
+                            channel.name(),
+                            dealer,
+                            sockets::signalTopologyChanged,
+                            onClientServerReceiveFailure,
+                            nanoTime,
+                            monitoringBackend);
+            sockets.registerClientServerClient(channel.name(), client);
+            channel.clientConnections().attach(client.manualEndpointAdapter());
         }
         if (channel.serverBinds().isEmpty()) {
             return;
@@ -74,18 +91,23 @@ final class ZLinkChannelRuntimeConfigurator {
         applyServerSocketOptions(channel, router);
         // Apply the host's current absolute flow state before this ROUTER is
         // bound and therefore visible to ClientServer peers.
-        sockets.registerServer(channel.name(), serverRoutingId, router);
+        router.enableClientServerMonitor();
+        sockets.registerServer(
+                channel.name(), serverRoutingId, router, channel.serverSocketOptions().weight());
         for (String endpoint : channel.serverBinds()) {
             backend.bindListener(channel.name(), endpoint, router::bind);
         }
-        sockets.recordListener(
-                ZLinkListenerKind.CLIENT_SERVER,
-                channel.name(),
+        String boundEndpoint = router.lastEndpoint();
+        String advertisedEndpoint =
                 ZLinkListenerIdentity.advertisedEndpoint(
-                        router.lastEndpoint(), channel.clientServerAdvertiseHost()));
+                        boundEndpoint, channel.clientServerAdvertiseHost());
+        sockets.recordListener(ZLinkListenerKind.CLIENT_SERVER, channel.name(), advertisedEndpoint);
         dispatchRegistry.registerClientServer(
                 channel.name(), handlers.sendHandlers(channel), handlers.requestHandlers(channel));
         startRequestLoop.accept(channel.name(), router);
+        if (client != null) {
+            client.setLocalServer(boundEndpoint, advertisedEndpoint);
+        }
     }
 
     private void configureFanout(ChannelRegistration channel) {
@@ -156,11 +178,10 @@ final class ZLinkChannelRuntimeConfigurator {
     private static void applyServerSocketOptions(
             ChannelRegistration channel, ZLinkBackendRouterSocket router) {
         var options = channel.serverSocketOptions();
+        router.configureClientServerTcpLiveness();
         if (options.maxMessageSize() > 0) {
             router.setMaxMessageSize(options.maxMessageSize());
         }
-        // Framework descriptors own ClientServer target weight. Core peer
-        // weight remains an availability signal so a weight-zero member can
-        // still complete admission and liveness without becoming selectable.
+        router.setPeerWeight(options.weight());
     }
 }

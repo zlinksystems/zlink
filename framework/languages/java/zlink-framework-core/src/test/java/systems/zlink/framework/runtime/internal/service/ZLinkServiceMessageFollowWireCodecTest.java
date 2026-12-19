@@ -33,7 +33,7 @@ final class ZLinkServiceMessageFollowWireCodecTest {
         var head = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded));
         assertEquals(ServiceRecord.CommandCase.MESSAGE_FOLLOW, head.getCommandCase());
         assertEquals(1, head.getMessageFollow().getRoute().getHopCount());
-        assertEquals(encoded.length, head.getSerializedSize());
+        assertEquals(encoded.length, ZLinkRecordCodec.PREFIX_BYTES + head.getSerializedSize());
         assertEquals(notice, codec.decode(encoded));
         assertArrayEquals(encoded, codec.encode(codec.decode(encoded)));
     }
@@ -81,7 +81,10 @@ final class ZLinkServiceMessageFollowWireCodecTest {
         missingRoute.getMessageFollowBuilder().clearRoute();
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decode(missingRoute.build().toByteArray()));
+                () ->
+                        codec.decode(
+                                systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(
+                                        missingRoute.build().toByteArray())));
 
         byte[] trailing = Arrays.copyOf(encoded, encoded.length + 1);
         assertThrows(ZLinkServiceWireException.class, () -> codec.decode(trailing));

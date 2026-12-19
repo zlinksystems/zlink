@@ -15,6 +15,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.ZLinkHandlerDispatchKind;
 import systems.zlink.framework.ZLinkHandlerFilter;
 import systems.zlink.framework.ZLinkHandlerFilterContext;
@@ -55,7 +56,6 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorRe
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
-import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import systems.zlink.framework.spots.SpotHandle;
 import systems.zlink.framework.spots.SpotHandleResolver;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -287,22 +287,36 @@ final class ChannelMessagingTest {
 
         try (ZLinkFrameworkRuntime runtime =
                 RuntimeTestSupport.startFramework(options, new ZLinkJavaBackendAdapterFactory())) {
+            // 03-client-server-channel §4: weight 0 waits until positive weight or deadline
+            // instead of failing immediately with Unavailable.
             CompletionException failure =
                     assertThrows(
                             CompletionException.class,
                             () ->
                                     runtime.client()
                                             .requestToChannel("profile", new EchoRequest("hello"))
+                                            .timeout(Duration.ofMillis(250))
                                             .submit(String.class)
                                             .toCompletableFuture()
                                             .join());
 
-            // 00-foundation/06-framework-api.ko.md#no-eligible-select-one-member: weight 0
-            // removes the only member, so the call ends with Unavailable, not NotFound.
             assertTrue(failure.getCause() instanceof ZLinkFrameworkException);
             assertEquals(
-                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                     ((ZLinkFrameworkException) failure.getCause()).kind());
+
+            runtime.channelRuntimeOptions()
+                    .clientServerChannel("profile")
+                    .configureServerSocket()
+                    .weight(100);
+            String reply =
+                    runtime.client()
+                            .requestToChannel("profile", new EchoRequest("hello"))
+                            .timeout(Duration.ofSeconds(3))
+                            .submit(String.class)
+                            .toCompletableFuture()
+                            .join();
+            assertEquals("hello", reply);
         }
     }
 
@@ -622,15 +636,19 @@ final class ChannelMessagingTest {
                     admitRawClient(rawDealer);
                     List<Message> malformedParts = malformedDecodeRequest();
                     var requestHeader =
-                            ZLinkChannelEnvelope.decodeHeader(malformedParts.get(0), false);
+                            ZLinkChannelEnvelope.decodeRecord(malformedParts, false).header();
                     try {
                         try (ZLinkBackendReceived reply =
                                 awaitRawReply(rawDealer, malformedParts)) {
-                            assertTrue(ZLinkFrameworkErrorReply.isReply(reply.parts()));
-                            String errorMessage = ZLinkFrameworkErrorReply.message(reply.parts());
-                            assertTrue(errorMessage.contains("PayloadDecodeFailed"), errorMessage);
                             var replyHeader =
-                                    ZLinkChannelEnvelope.decodeHeader(reply.parts().get(0), false);
+                                    ZLinkChannelEnvelope.decodeRecord(reply.parts(), false)
+                                            .header();
+                            assertTrue(replyHeader.isError());
+                            String errorMessage = replyHeader.errorMessage();
+                            assertTrue(
+                                    errorMessage != null
+                                            && errorMessage.contains("PayloadDecodeFailed"),
+                                    errorMessage);
                             assertEquals(
                                     requestHeader.correlationId(), replyHeader.correlationId());
                             assertEquals(requestHeader.channelName(), replyHeader.channelName());
@@ -828,15 +846,19 @@ final class ChannelMessagingTest {
                     admitRawClient(rawDealer);
                     List<Message> malformedParts = malformedDecodeRequest();
                     var requestHeader =
-                            ZLinkChannelEnvelope.decodeHeader(malformedParts.get(0), false);
+                            ZLinkChannelEnvelope.decodeRecord(malformedParts, false).header();
                     try {
                         try (ZLinkBackendReceived reply =
                                 awaitRawReply(rawDealer, malformedParts)) {
-                            assertTrue(ZLinkFrameworkErrorReply.isReply(reply.parts()));
-                            String errorMessage = ZLinkFrameworkErrorReply.message(reply.parts());
-                            assertTrue(errorMessage.contains("PayloadDecodeFailed"), errorMessage);
                             var replyHeader =
-                                    ZLinkChannelEnvelope.decodeHeader(reply.parts().get(0), false);
+                                    ZLinkChannelEnvelope.decodeRecord(reply.parts(), false)
+                                            .header();
+                            assertTrue(replyHeader.isError());
+                            String errorMessage = replyHeader.errorMessage();
+                            assertTrue(
+                                    errorMessage != null
+                                            && errorMessage.contains("PayloadDecodeFailed"),
+                                    errorMessage);
                             assertEquals(
                                     requestHeader.correlationId(), replyHeader.correlationId());
                             assertEquals(requestHeader.channelName(), replyHeader.channelName());
@@ -897,24 +919,23 @@ final class ChannelMessagingTest {
             CompletableFuture<Void> server =
                     CompletableFuture.runAsync(
                             () -> {
-                                ZLinkBackendReceived incoming;
-                                do {
-                                    router.waitForReadable(RAW_REPLY_TIMEOUT);
-                                    incoming = router.recv(ZLinkBackendRecvMode.DONT_WAIT);
-                                } while (incoming == null);
-                                try (var received = incoming;
+                                try (var received = new Received();
                                         Message control = Message.from("control");
                                         Message reply = Message.from("reply")) {
+                                    do {
+                                        router.waitForReadable(RAW_REPLY_TIMEOUT);
+                                    } while (!router.recv(
+                                            received, ZLinkBackendRecvMode.DONT_WAIT));
                                     var admitted =
                                             router.send(
-                                                            received.routingId().orElseThrow(),
+                                                            received.getRoutingId().orElseThrow(),
                                                             List.of(control))
                                                     .toCompletableFuture();
                                     while (!admitted.isDone()) {
                                         router.waitForReadable(RAW_REPLY_TIMEOUT);
                                     }
                                     admitted.join();
-                                    received.reply(List.of(reply));
+                                    received.reply().message(reply).submit();
                                 }
                             },
                             worker);
@@ -2128,27 +2149,16 @@ final class ChannelMessagingTest {
         }
     }
 
-    private static void admitRawClient(ZLinkBackendDealerSocket dealer) throws Exception {
-        byte[] hello =
-                ZLinkChannelRuntimeTestAccess.encodeClientServerHello(
-                        "profile", "default", Integer.MAX_VALUE);
-        try (Message request = Message.from(hello);
-                ZLinkBackendReceived reply = awaitRawReply(dealer, List.of(request))) {
-            String channel =
-                    ZLinkChannelRuntimeTestAccess.requireClientServerAdmitChannel(
-                            reply.parts().get(0).data());
-            assertEquals("profile", channel);
-        }
+    private static void admitRawClient(ZLinkBackendDealerSocket dealer) {
+        // Spec 03-client-server-channel §3.2: no Framework control handshake on ClientServer.
     }
 
     private static ZLinkBackendReceived awaitRawReply(
             ZLinkBackendDealerSocket dealer, List<Message> parts) throws Exception {
         CompletableFuture<ZLinkBackendReceived> pending =
-                dealer.request(parts, RAW_REPLY_TIMEOUT, dealer.receiveAdmission(), null)
-                        .toCompletableFuture();
+                dealer.request(parts, RAW_REPLY_TIMEOUT, null).toCompletableFuture();
         while (!pending.isDone()) {
             if (dealer.waitForReadable(RAW_REPLY_TIMEOUT)) {
-                // Core's DEALER FIFO keeps replies behind unread control DATA.
                 try (var control = dealer.recv(ZLinkBackendRecvMode.DONT_WAIT)) {
                     // This raw fixture has no application DATA consumer.
                 }
@@ -2173,7 +2183,7 @@ final class ChannelMessagingTest {
                         null,
                         null,
                         null);
-        return ZLinkChannelEnvelope.encode(header, Message.from("{"));
+        return ZLinkChannelEnvelope.encodeRecord(header, Message.from("{"));
     }
 
     private static <T> T awaitChannelReply(
