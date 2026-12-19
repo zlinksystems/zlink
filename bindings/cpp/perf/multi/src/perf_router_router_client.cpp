@@ -299,11 +299,12 @@ class router_router_client_bench_t
             return -1;
         }
 
-        zlink::received_t received;
+        auto &received = _receive_record;
         const int rc = state.sock->recv (received, zlink::recv_flags_t::dontwait);
         if (rc != 0) {
             return -1;
         }
+        const perf::multi::close_receive_record_t close_record{received};
         if (!received.routing_id ().has_value () || received.routing_id ()->size () == 0
             || received.reply_token ().has_value ()
             || !perf::multi::measurement_parts_valid (received.parts ())) {
@@ -461,6 +462,7 @@ class router_router_client_bench_t
 
     phase_config_t _phase_cfg;
     bench_result_t _result;
+    zlink::received_t _receive_record;
 };
 
 } // namespace
