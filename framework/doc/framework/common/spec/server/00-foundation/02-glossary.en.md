@@ -795,6 +795,9 @@ request and reply. In the public contract this is a single value called
 | Lifetime | Valid until the request terminally completes with a reply, error, timeout, cancellation, or shutdown. |
 | Application constraint | Doesn't interpret the value or assemble a new one. Not placed into application metadata as a key. |
 
+On ClientServer, Core links a request to its reply, so this value is only used to find the two together in logs and
+observation ([ClientServer §5](../02-channel-transport/03-client-server-channel.en.md#5-send-request-and-reply)).
+
 `flow_id`, target RID, endpoint, user ID, and payload aren't components of
 `correlation_id`. `flow_id` is a separate value for observing a business flow that
 chains several messages, and isn't used as the basis for linking a request and reply.
@@ -1672,7 +1675,7 @@ kind.
 | Lifetime | Kept for the Server's lifecycle. `0` only excludes it from new selection — it doesn't remove the role, connection, or already-submitted work. |
 
 Node placement, RouteMesh Channel Server, and ClientServer Server use the same range
-and default. ChannelName weighted selection follows [Channel Messaging §3](../02-channel-transport/02-channel-messaging.en.md#3-how-to-select-a-target--channelname-select-one-selection-order-weighted-round-robin). Logical Multicast includes an eligible remote member exactly once,
+and default. RouteMesh ChannelName weighted selection follows [Channel Messaging §3](../02-channel-transport/02-channel-messaging.en.md#3-how-to-select-a-target--channelname-select-one-selection-order-weighted-round-robin), and ClientServer follows [ClientServer §4](../02-channel-transport/03-client-server-channel.en.md#4-weight-and-target-selection). Logical Multicast includes an eligible remote member exactly once,
 regardless of the magnitude of its positive weight.
 
 <a id="full-mesh"></a>
@@ -1984,14 +1987,15 @@ configuration condition are re-verified.
 <a id="ready-target"></a>
 ### Ready Target
 
-A target where the listener, transport connection, identity check, and required
-handler registration are all finished, so it can receive new messages.
+A target that can receive new messages. On RouteMesh it is a node whose listener, transport
+connection, identity check, and required handler registration are all finished. On ClientServer it is
+a Server whose connection Core has completed and whose weight is above 0.
 
 | Item | Content |
 |---|---|
 | Shape | Selectable runtime target state |
 | .NET notation | `ZLinkMeshPeerSnapshot.Ready`, `ZLinkClientServerServerSnapshot.Ready`, and per-feature state enums |
-| Public composition | Transport is ready, identity/lifecycle checks passed, and required handler/role conditions are met. Select-one candidate conditions follow [Channel Messaging §3](../02-channel-transport/02-channel-messaging.en.md#3-how-to-select-a-target--channelname-select-one-selection-order-weighted-round-robin). |
+| Public composition | [Transport liveness §5](../02-channel-transport/05-transport-liveness.en.md#5-ready-and-failure-determination) defines the conditions. RouteMesh select-one candidate conditions follow [Channel Messaging §3](../02-channel-transport/02-channel-messaging.en.md#3-how-to-select-a-target--channelname-select-one-selection-order-weighted-round-robin). |
 | Lifetime | Immediately excluded from new target selection once any condition closes. |
 
 <a id="max-message-size"></a>
@@ -2048,6 +2052,7 @@ it isn't a Node direct target.
 A way of choosing one Server, among several ready Servers participating in a
 ChannelName, to receive the current call. Reflects weight, ready, and drain state
 together, and submits the message to the selected target within the same operation.
+The framework picks on RouteMesh, and Core's `DEALER` picks on ClientServer.
 
 | Item | Content |
 |---|---|
@@ -2142,16 +2147,16 @@ meaning both registrations exist together — it isn't a separate builder role.
 <a id="server-identity"></a>
 ### Server Identity
 
-A value identifying a specific Server run in a ClientServer connection. Checked
-together with lifecycle generation so a stale connection from before a restart isn't
-used as a new target.
+A value identifying a specific Server run. Together with lifecycle generation it tells
+descriptors apart, so a stale descriptor from before a restart isn't used, and monitoring uses
+it to tell Servers apart. It isn't used to decide which Server a Client's message goes to.
 
 | Item | Content |
 |---|---|
 | Shape | Composite identity of Server RID and lifecycle |
 | .NET notation | `ZLinkClientServerServerDescriptorKey(ChannelName, ServerRid)` and `ulong LifecycleGeneration` |
 | Public composition | Used together: ChannelName, `RoutingId` Server RID, and lifecycle generation. Endpoint isn't part of identity. |
-| Creation/management | Fixed by the Server runtime at the start of the listener lifecycle, and provided identically to the descriptor and transport admission. |
+| Creation/management | Fixed by the Server runtime at the start of the listener lifecycle and published in the descriptor. |
 | Lifetime | Valid for that Server's lifecycle. A restart uses a new lifecycle generation, even at the same endpoint. |
 
 <a id="reply-token"></a>
