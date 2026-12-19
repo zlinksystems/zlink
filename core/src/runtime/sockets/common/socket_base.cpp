@@ -293,7 +293,6 @@ void zlink::socket_base_t::apply_physical_auto_hwm_plan (
             if (!pipe
                 || pipe->get_transport_lane () == transport_lane_completion)
                 continue;
-            pipe->apply_physical_queue_hwm_plan ();
             const uint64_t send = pipe->planned_out_hwm ();
             const uint64_t receive = pipe->planned_in_hwm ();
             planned_send = std::max (planned_send, send);
@@ -354,9 +353,6 @@ void zlink::socket_base_t::apply_extended_auto_hwm_plan (
 {
     if (!pipe_)
         return;
-    //  Only the attaching pipe can have a new target: the extension leaves
-    //  every other direction's published target untouched.
-    pipe_->apply_physical_queue_hwm_plan ();
 
     scoped_lock_t auto_hwm_lock (_auto_hwm_sync);
     _auto_hwm_context_plan = context_;
