@@ -828,9 +828,9 @@ class socket_base_t : public own_t,
     void apply_physical_auto_hwm_plan (const auto_hwm_context_plan_t &context_,
                                        uint32_t recalc_reason_);
     //  The one planning decision an attach makes. An Application pipe gets
-    //  its target here, whichever lane of its pair arrives first. Extending
-    //  the recorded context plan with this pipe's two directions costs
-    //  O(log n); a plan that cannot be extended is replanned in full. A
+    //  its target here, whichever lane of its pair arrives first: the
+    //  recorded context plan is extended with this pipe's two directions, or
+    //  replanned in full when it cannot be extended. A
     //  Completion pipe holds no planned direction and asks for nothing.
     //  Neither does a pipe that was attached before: its first attach planned
     //  it, and validation changes no planning input. Only a request that is

@@ -922,11 +922,10 @@ bool zlink::ctx_physical_queue_registry_t::extend_application_plan (
   auto_hwm_context_plan_t *context_,
   const physical_queue_endpoint_policy_t *policies_, size_t policy_count_)
 {
-    //  `*context_` is the plan record itself and the only description of the
-    //  last planning pass this function reads or writes. No copy of it lives
-    //  in the registry, so there is nothing to keep in step and no
-    //  invalidation rule: everything below is derived here and published
-    //  back into the same record.
+    //  `*context_` is the plan record itself. The registry adds only which
+    //  directions that record counts (`planned`), and one planning pass writes
+    //  both, here and in the full pass. Everything else below is derived here
+    //  and published back into the same record.
     if (!context_ || !policies_ || policy_count_ == 0
         || policy_count_ > extension_capacity)
         return false;
@@ -1009,7 +1008,9 @@ bool zlink::ctx_physical_queue_registry_t::extend_application_plan (
         std::swap (extensions[0], extensions[1]);
     //  The remainder goes out in queue ID order, and connections attach only
     //  roughly in that order. Planned directions with a higher ID rank after
-    //  the new ones, whose own two IDs are adjacent.
+    //  the new ones, whose own two IDs are adjacent. A direction that detached
+    //  or changed its role since the plan shifts a rank, and so one leftover
+    //  byte, until the next full pass.
     if (distribution.remainder != 0) {
         for (std::map<uint64_t, physical_queue_handle_t>::const_reverse_iterator it =
                _directions.rbegin ();

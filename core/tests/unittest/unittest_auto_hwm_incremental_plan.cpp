@@ -458,28 +458,38 @@ void test_mixed_remainder_reaches_first_new_id_in_reverse_policy_order ()
 }
 
 //  Connections complete out of ID order. The remainder still goes out in that
-//  order, so the attaching pair ranks after the two directions below it and
-//  before the two above it. Saturated directions take no remainder and no rank.
+//  order, so the attaching pair ranks after the directions below it and before
+//  those above it. Saturated directions take no remainder and no rank.
 void test_unplanned_older_id_extends_at_its_own_rank ()
 {
-    const auto_hwm_role_t newer_roles[] = {auto_hwm_role_routed, auto_hwm_role_stream};
-    for (size_t i = 0; i != 2; ++i) {
-        const uint64_t unsaturated = i == 0 ? 6 : 4;
+    struct layout_t
+    {
+        auto_hwm_role_t below;
+        auto_hwm_role_t above;
+    };
+    const layout_t layouts[] = {{auto_hwm_role_routed, auto_hwm_role_routed},
+                                {auto_hwm_role_routed, auto_hwm_role_stream},
+                                {auto_hwm_role_stream, auto_hwm_role_routed}};
+    for (size_t i = 0; i != sizeof (layouts) / sizeof (layouts[0]); ++i) {
+        //  A stream direction saturates at 32 KiB; a routed one does not.
+        const uint64_t below = layouts[i].below == auto_hwm_role_routed ? 2 : 0;
+        const uint64_t above = layouts[i].above == auto_hwm_role_routed ? 2 : 0;
+        const uint64_t unsaturated = below + 2 + above;
         for (uint64_t remainder = 0; remainder != unsaturated; ++remainder) {
-            const uint64_t saturated_bytes = i == 0 ? 0 : 2 * 32 * kib;
+            const uint64_t saturated_bytes = (6 - unsaturated) * 32 * kib;
             const uint64_t budget = saturated_bytes + unsaturated * 56 * kib + remainder;
             registry_plan_fixture_t fixture (ZLINK_AUTO_HWM_PROFILE_COMPACT, budget);
             physical_queue_endpoint_policy_t oldest[2];
-            fixture.create_pair (oldest, auto_hwm_role_routed, auto_hwm_role_routed);
+            fixture.create_pair (oldest, layouts[i].below, layouts[i].below);
             physical_queue_endpoint_policy_t older[2];
             fixture.create_pair (older, auto_hwm_role_routed, auto_hwm_role_routed);
             physical_queue_endpoint_policy_t newer[2];
-            fixture.create_pair (newer, newer_roles[i], newer_roles[i]);
+            fixture.create_pair (newer, layouts[i].above, layouts[i].above);
             fixture.full_recalculation (oldest);
             fixture.full_recalculation (newer);
             TEST_ASSERT_EQUAL_UINT64 (4, fixture.plan.active_directional_queue_count);
-            fixture.compare_extension (older, 56 * kib + (remainder > 2 ? 1 : 0),
-                                       56 * kib + (remainder > 3 ? 1 : 0), budget);
+            fixture.compare_extension (older, 56 * kib + (remainder > below ? 1 : 0),
+                                       56 * kib + (remainder > below + 1 ? 1 : 0), budget);
             TEST_ASSERT_FALSE (fixture.registry.extend_application_plan (&fixture.plan, older, 2));
         }
     }
@@ -529,8 +539,7 @@ void test_mixed_attach_with_zero_debounce_converges_immediately ()
 }
 
 //  A completed inproc pair attaches its second endpoint to directions the plan
-//  already covers. That endpoint cannot be told apart from an unplanned one in
-//  O(1), so it falls back — and the plan it records must be exact.
+//  already counts, so it falls back — and the plan it records must be exact.
 void test_completed_inproc_pair_falls_back_to_full_recalculation ()
 {
     void *ctx = get_test_context ();
