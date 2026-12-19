@@ -321,8 +321,8 @@ that isn't `draining` is `no_ready_target` for a ClientServer target and `no_rea
 ClientServer target's weight is a separate field and doesn't change its peer state or unavailable reason.
 
 The ClientServer ready target count is the number of targets whose state is `ready`, including targets with weight `0`. The
-topology's `IsReady` is `true` when the host is `Serving` and, if the Client role is registered, at least one ready target has
-a weight above `0`. When only weight `0` targets remain, new calls wait, so it is `false`. A manual target that has never
+topology's `IsReady` is `true` when the host is `Serving` and at least one ready target has a weight above `0`. When only the
+Server role is registered, its own Server is that target. When only weight `0` targets remain, new calls wait, so it is `false`. A manual target that has never
 connected has no known RID and isn't listed. An endpoint is never written in place of the RID. When a process that registered
 both roles without a Store prepares to stop, its own Server appears with weight `0`, like any other manual Server.
 
@@ -497,6 +497,7 @@ objects move to.
 | `zlink.runtime.relocation.changed` | An Actor or Spot relocation phase/recovery state changed, or one unit's admission interruption time exceeded 1 second. |
 | `zlink.runtime.client_server.state_changed` | ClientServer local role, lifecycle, or ready state changed. |
 | `zlink.runtime.client_server.server_changed` | A ClientServer target's weight, ready, or service state changed. |
+| `zlink.runtime.client_server.wrong_channel` | A Server received a message for another ChannelName. Written at error level for every message ([messages for another channel](../02-channel-transport/03-client-server-channel.en.md#wrong-channel)). |
 | `zlink.runtime.fanout.publisher_changed` | An automatic publisher's connection target or ready state changed. |
 | `zlink.runtime.location.store_changed` | The Location Store changed between ready and degraded. |
 | `zlink.runtime.host.local_job_backlog_exceeded` | The number of same-host jobs waiting for a host permit exceeded the Application job queue's effective maximum. |

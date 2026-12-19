@@ -551,7 +551,8 @@ received ones, processed in the following order.
 - **A request can be submitted right before weight `0` reaches the Client.** If the Server rejects this request, it doesn't wait indefinitely —
   it completes with a finite rejected result. This is so that, even in the
   race between the submit point and the confirmation point, the caller
-  doesn't wait indefinitely for a result.
+  doesn't wait indefinitely for a result. The result is `Rejected` while the Server is draining, and
+  `ShuttingDown` once the host has started to stop and closed the queue that accepts new work.
 
 ## 7. Server Restart
 

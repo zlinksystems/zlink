@@ -485,7 +485,7 @@ Server drain은 새 요청을 막고 이미 받은 요청을 끝내는 절차이
 - **Weight `0`이 Client에 닿기 직전에 request가 제출될 수 있다.** Server가 이
   request를 거부하면 무한히 기다리지 않고 유한한 rejected 결과로 완료한다. 제출
   시점과 확인 시점 사이의 경합에서도 caller가 결과를 무한정 기다리지 않게 하기
-  위해서다.
+  위해서다. 이 결과는 drain 중이면 `Rejected`이고, host가 종료에 들어가 새 작업을 받는 큐를 닫은 뒤면 `ShuttingDown`이다.
 
 ## 7. Server 재시작
 
