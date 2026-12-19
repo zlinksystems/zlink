@@ -1993,7 +1993,7 @@ public sealed class SingleDealerServerTests
                 {
                     Assert.Equal(1, store.DescriptorUpdateCount);
                     var conn = Assert.Single(clientTransport.SnapshotConnections());
-                    Assert.Equal(ZLinkClientServerConnectionState.Ready, conn.State);
+                    Assert.Equal(ZLinkClientServerServerState.Ready, conn.State);
                     var payload = $"lease-period-{step / 5}";
                     var reply = await route
                         .RequestToChannel("work", new PingRequest(payload))
@@ -2020,6 +2020,17 @@ public sealed class SingleDealerServerTests
             await serverDiscovery.DisposeAsync();
             await clientRuntime.StopAsync(CancellationToken.None);
             await serverRuntime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (!predicate())
+        {
+            if (DateTime.UtcNow >= deadline)
+                throw new TimeoutException("Timed out waiting for condition.");
+            await Task.Delay(5);
         }
     }
 }
