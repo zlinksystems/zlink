@@ -83,12 +83,18 @@ if (!isMainThread && (mode === 'failures' || mode === 'role-counter-width' || mo
 
 if (!isMainThread && (mode === 'diagnostic-progress' || mode === 'diagnostic-overflow')) {
   const write = fs.writeSync;
+  let refusals = mode === 'diagnostic-overflow' ? 3 : 0;
   fs.writeSync = function (fd, chunk, offset, length, ...rest) {
     if (fd !== 2 || !Buffer.isBuffer(chunk)) return write.apply(this, arguments);
     const text = chunk.toString('utf8', offset, offset + length);
     if (text.startsWith('[diagnostic.blocked]')) {
       record('diagnostic-entered');
       barrier(process.env.ZLINK_TEST_TELEMETRY_GATE);
+    }
+    // A full non-blocking stderr pipe refuses a write; the worker must retry, not drop the record.
+    if (text.startsWith('[diagnostic.survivor]') && refusals > 0) {
+      refusals -= 1;
+      throw Object.assign(new Error('EAGAIN: resource temporarily unavailable, write'), { code: 'EAGAIN' });
     }
     const started = performance.now();
     if (mode === 'diagnostic-progress') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
