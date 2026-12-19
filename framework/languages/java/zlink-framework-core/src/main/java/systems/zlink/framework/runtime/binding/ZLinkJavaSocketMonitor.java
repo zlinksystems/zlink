@@ -125,6 +125,7 @@ final class ZLinkJavaSocketMonitor implements ZLinkBackendSocketMonitor {
                 event.localAddr(),
                 event.remoteAddr(),
                 event.flags(),
-                event.value());
+                event.value(),
+                event.connectionId());
     }
 }

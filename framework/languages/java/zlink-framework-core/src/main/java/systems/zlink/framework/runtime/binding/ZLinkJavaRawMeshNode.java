@@ -5091,13 +5091,13 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         }
         if (current instanceof ZLinkFrameworkException framework
                 && framework.getCause() instanceof ZlinkSubmitException submit) {
-            return ZLinkOneWayCalls.toRequestResult(submit.getResult());
+            return ZLinkOneWayCalls.toRequestResult(submit);
         }
         if (current instanceof ZlinkRequestException requestFailure) {
             return requestFailure.getResult();
         }
         if (current instanceof ZlinkSubmitException submitFailure) {
-            return ZLinkOneWayCalls.toRequestResult(submitFailure.getResult());
+            return ZLinkOneWayCalls.toRequestResult(submitFailure);
         }
         if (current instanceof TimeoutException) {
             return RequestResult.TIMED_OUT;
