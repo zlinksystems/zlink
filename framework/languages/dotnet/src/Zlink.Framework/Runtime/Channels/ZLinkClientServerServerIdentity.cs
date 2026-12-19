@@ -182,8 +182,12 @@ internal sealed class ZLinkClientServerServerIdentity(
     {
         if (state == ZLinkFrameworkRuntimeState.Serving)
         {
-            Volatile.Write(ref _workDrained, null);
+            // PM review S10: complete any prior WaitForAcceptedWorkAsync waiter before
+            // clearing _workDrained so rolling back from Draining/Relocating to Serving
+            // never strands an awaiting caller.
+            var previousDrained = Interlocked.Exchange(ref _workDrained, null);
             Interlocked.And(ref _workState, ~DrainingBit);
+            previousDrained?.TrySetResult();
         }
         else
         {

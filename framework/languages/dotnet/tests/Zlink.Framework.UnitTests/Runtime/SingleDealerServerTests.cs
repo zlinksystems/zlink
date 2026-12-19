@@ -1323,4 +1323,28 @@ public sealed class SingleDealerServerTests
             return dealer.Request().Message(msg).Timeout(TimeSpan.FromSeconds(5)).Async().Reply;
         }
     }
+
+    [Fact]
+    public async Task MarkServingDuringPendingWaitForAcceptedWork_CompletesStaleWaiterInsteadOfHanging()
+    {
+        var identity = new ZLinkClientServerServerIdentity(
+            "work",
+            RoutingId.From("rtr-s10"),
+            1,
+            "plaintext",
+            100,
+            "tcp://127.0.0.1:41000"
+        );
+        Assert.True(identity.TryBeginAcceptedWork());
+        await identity.MarkDrainingAsync();
+
+        var waitTask = identity.WaitForAcceptedWorkAsync();
+        Assert.False(waitTask.IsCompleted);
+
+        // Transitioning back to Serving must unblock the old waiter rather than stranding it.
+        await identity.MarkServingAsync();
+        await waitTask.WaitAsync(TimeSpan.FromSeconds(2));
+
+        identity.EndAcceptedWork();
+    }
 }
