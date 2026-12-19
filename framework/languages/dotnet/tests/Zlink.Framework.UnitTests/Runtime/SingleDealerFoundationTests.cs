@@ -24,7 +24,7 @@ public sealed class SingleDealerFoundationTests
         dealer.SetRoutingId(RoutingId.From("dealer-emsgsize"));
         dealer.Options.Immediate = true;
         dealer.Options.Linger = TimeSpan.Zero;
-        using var monitor = dealer.OpenMonitor(SocketEvent.ConnectionReady);
+        using var monitor = dealer.MonitorOpen(SocketEvent.ConnectionReady);
         dealer.Connect(endpoint);
 
         // Wait until the peer handshake advertises router's MaxMessageSize=64 to dealer.
@@ -32,7 +32,7 @@ public sealed class SingleDealerFoundationTests
         var ready = false;
         while (DateTime.UtcNow < deadline)
         {
-            if (monitor.TryRecv(out var evt) && evt.Event == MonitorEventType.ConnectionReady)
+            if (monitor.Recv(RecvFlags.DontWait) is { Event: MonitorEventType.ConnectionReady })
             {
                 ready = true;
                 break;
@@ -69,7 +69,7 @@ public sealed class SingleDealerFoundationTests
         await using var dealer = context.CreateDealerSocket();
 
         router.SetRoutingId(RoutingId.From("router-connid"));
-        using var routerMonitor = router.OpenMonitor(SocketEvent.ConnectionReady);
+        using var routerMonitor = router.MonitorOpen(SocketEvent.ConnectionReady);
         router.Bind("tcp://127.0.0.1:*");
         var endpoint = router.Options.LastEndpoint;
 
@@ -81,7 +81,10 @@ public sealed class SingleDealerFoundationTests
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
         while (DateTime.UtcNow < deadline)
         {
-            if (routerMonitor.TryRecv(out var evt) && evt.Event == MonitorEventType.ConnectionReady)
+            if (
+                routerMonitor.Recv(RecvFlags.DontWait)
+                is { Event: MonitorEventType.ConnectionReady } evt
+            )
             {
                 observed = evt;
                 break;
@@ -90,12 +93,12 @@ public sealed class SingleDealerFoundationTests
         }
 
         Assert.NotNull(observed);
-        Assert.True(observed!.Value.ConnectionId > 0);
+        Assert.True(observed!.ConnectionId > 0);
 
-        var mapped = observed.Value.ToFramework();
-        Assert.Equal(observed.Value.ConnectionId, mapped.ConnectionId);
-        Assert.Equal(observed.Value.Flags, mapped.Flags);
-        Assert.Equal(observed.Value.RemoteAddr, mapped.RemoteAddr);
+        var mapped = observed.ToFramework();
+        Assert.Equal(observed.ConnectionId, mapped.ConnectionId);
+        Assert.Equal(observed.Flags, mapped.Flags);
+        Assert.Equal(observed.RemoteAddr, mapped.RemoteAddr);
     }
 
     [Fact]
