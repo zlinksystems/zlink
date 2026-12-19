@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
-#include "../testutil_unity.hpp"
+#include "contract_socket_pair_fixture.hpp"
 #include "core/ctx_physical_queue_registry.hpp"
 
 #include <atomic>
@@ -745,6 +745,163 @@ void test_concurrent_attach_records_one_plan_per_attach ()
         test_context_socket_close_zero_linger (sockets[i]);
 }
 
+//  06-auto-hwm.ko.md §2: an attaching direction records its target at once.
+//  Every test below sets a debounce far beyond its own duration, so only the
+//  attach itself can replace the socket default the pipes start with.
+namespace
+{
+const int long_debounce_ms = 60000;
+const uint64_t ample_budget = 8 * 1024 * kib;
+
+uint64_t routed_maximum ()
+{
+    return auto_hwm_profile_maximum_bytes (ZLINK_AUTO_HWM_PROFILE_BALANCED, auto_hwm_role_routed);
+}
+
+void assert_application_target_applied (const contract_socket_pair_t &pair_)
+{
+    TEST_ASSERT_TRUE (routed_maximum () < ZLINK_HWM_BYTES_DFLT);
+    for (size_t i = 0; i != 2; ++i) {
+        TEST_ASSERT_EQUAL_UINT64 (routed_maximum (), pair_.application[i]->applied_out_hwm ());
+        TEST_ASSERT_EQUAL_UINT64 (routed_maximum (), pair_.application[i]->applied_in_hwm ());
+        if (pair_.completion[i])
+            TEST_ASSERT_EQUAL_UINT64 (0, pair_.completion[i]->applied_out_hwm ());
+    }
+}
+
+//  One pair is two Application directions in the plan, whatever its lane count.
+void assert_planned_directions (void *ctx_, uint64_t directions_)
+{
+    const zlink_auto_hwm_budget_snapshot_t attached = read_auto_hwm_budget_snapshot (ctx_);
+    TEST_ASSERT_EQUAL_UINT64 (directions_, attached.active_directional_queue_count);
+    TEST_ASSERT_EQUAL_UINT64 (directions_ * routed_maximum (), attached.total_planned_hwm_bytes);
+    settle (ctx_);
+    assert_plan_equal (attached, read_auto_hwm_budget_snapshot (ctx_), false, "attached pair");
+}
+
+void check_pair_target (int second_type_, bool completion_first_)
+{
+    void *ctx = get_test_context ();
+    configure (ctx, ample_budget, long_debounce_ms);
+    void *first = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *second = test_context_socket (second_type_);
+    contract_socket_pair_t pair (first, second, 1, 1, false, ZLINK_HWM_BYTES_DFLT);
+    pair.attach (completion_first_);
+    assert_application_target_applied (pair);
+    assert_planned_directions (ctx, 2);
+    test_context_socket_close_zero_linger (second);
+    test_context_socket_close_zero_linger (first);
+}
+}
+
+void test_router_pair_target_applied_when_completion_attaches_last ()
+{
+    check_pair_target (ZLINK_SOCKET_ROUTER, false);
+}
+
+void test_router_pair_target_applied_when_application_attaches_last ()
+{
+    check_pair_target (ZLINK_SOCKET_ROUTER, true);
+}
+
+void test_dealer_router_target_applied_at_attach ()
+{
+    check_pair_target (ZLINK_SOCKET_DEALER, false);
+}
+
+//  The same pair id comes back with a new generation after a reconnect. The
+//  retired pipe's directions leave the plan and the new pipe's enter it.
+void test_replacement_router_pair_is_planned_once ()
+{
+    void *ctx = get_test_context ();
+    configure (ctx, ample_budget, long_debounce_ms);
+    void *first = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *second = test_context_socket (ZLINK_SOCKET_ROUTER);
+    contract_socket_pair_t pair (first, second, 1, 1, true, ZLINK_HWM_BYTES_DFLT);
+    pair.application[0]->terminate (false);
+    pair.pump ();
+    contract_socket_pair_t replacement (first, second, 1, 2, true, ZLINK_HWM_BYTES_DFLT);
+    assert_application_target_applied (replacement);
+    assert_planned_directions (ctx, 2);
+    test_context_socket_close_zero_linger (second);
+    test_context_socket_close_zero_linger (first);
+}
+
+//  Bind-first inproc attaches Application then Completion; connect-first
+//  stages the Application pipe and creates its Completion lane at bind.
+void test_inproc_router_pair_is_planned_by_connect_and_bind ()
+{
+    void *ctx = get_test_context ();
+    configure (ctx, ample_budget, long_debounce_ms);
+    std::vector<void *> sockets;
+    for (size_t i = 0; i != 2; ++i) {
+        void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
+        void *client = test_context_socket (ZLINK_SOCKET_ROUTER);
+        sockets.push_back (client);
+        sockets.push_back (server);
+        const std::string endpoint = endpoint_for ("auto-hwm-router-pair", i);
+        const bool bind_first = i == 0;
+        if (bind_first)
+            TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server, endpoint.c_str ()));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (client, endpoint.c_str ()));
+        if (!bind_first)
+            TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server, endpoint.c_str ()));
+        //  Each socket admits the lanes its peer sent when it runs its mailbox.
+        contract_socket_pair_t::pump_owner (as_socket_handle (server).socket);
+        contract_socket_pair_t::pump_owner (as_socket_handle (client).socket);
+        assert_planned_directions (ctx, 2 * (i + 1));
+    }
+    for (size_t i = 0; i != sockets.size (); ++i)
+        test_context_socket_close_zero_linger (sockets[i]);
+}
+
+//  Only the Application lane records a plan, exactly one, at its own attach.
+//  The gap between applied and planned totals is the proof that the plan was
+//  extended: a Completion attach that made a planning request of its own would
+//  push the Application attach after it onto the full pass, which closes it.
+void test_router_pair_extends_the_plan_once_in_either_lane_order ()
+{
+    void *ctx = get_test_context ();
+    configure (ctx, 1024 * kib + 3, long_debounce_ms);
+    void *anchor = test_context_socket (ZLINK_SOCKET_ROUTER);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                           zlink_connect (anchor, "inproc://auto-hwm-router-pair-anchor"));
+    std::vector<void *> sockets (1, anchor);
+    for (size_t order = 0; order != 2; ++order) {
+        void *first = test_context_socket (ZLINK_SOCKET_ROUTER);
+        void *second = test_context_socket (ZLINK_SOCKET_ROUTER);
+        sockets.push_back (first);
+        sockets.push_back (second);
+        settle (ctx);
+        contract_socket_pair_t pair (first, second, 1 + order, 1, false, ZLINK_HWM_BYTES_DFLT);
+        const size_t application_step = order;
+        for (size_t side = 0; side != 2; ++side) {
+            const uint64_t before = read_auto_hwm_budget_snapshot (ctx).budget_generation;
+            for (size_t step = 0; step != 2; ++step) {
+                contract_socket_pair_t::bind_pipe (pair.cores[side], step == application_step
+                                                                       ? pair.application[side]
+                                                                       : pair.completion[side]);
+                TEST_ASSERT_EQUAL_UINT64 (before + (step >= application_step ? 1 : 0),
+                                          read_auto_hwm_budget_snapshot (ctx).budget_generation);
+            }
+            //  Both pipes of this local pair share their directions, so the
+            //  second side finds them planned already and replans in full.
+            const bool extended = side == 0;
+            const zlink_auto_hwm_budget_snapshot_t attached = read_auto_hwm_budget_snapshot (ctx);
+            if (extended)
+                TEST_ASSERT_GREATER_THAN_UINT64 (attached.total_planned_hwm_bytes,
+                                                 attached.total_applied_hwm_bytes);
+            TEST_ASSERT_EQUAL_UINT64 (4 + 2 * order, attached.active_directional_queue_count);
+            settle (ctx);
+            assert_plan_equal (attached, read_auto_hwm_budget_snapshot (ctx), extended,
+                               "router pair lane order");
+        }
+        pair.pump ();
+    }
+    for (size_t i = 0; i != sockets.size (); ++i)
+        test_context_socket_close_zero_linger (sockets[i]);
+}
+
 int main ()
 {
     setup_test_environment ();
@@ -767,5 +924,11 @@ int main ()
     RUN_TEST (test_deferred_shrink_does_not_keep_replanning);
     RUN_TEST (test_planning_request_between_attaches_forces_full_recalculation);
     RUN_TEST (test_concurrent_attach_records_one_plan_per_attach);
+    RUN_TEST (test_router_pair_target_applied_when_completion_attaches_last);
+    RUN_TEST (test_router_pair_target_applied_when_application_attaches_last);
+    RUN_TEST (test_dealer_router_target_applied_at_attach);
+    RUN_TEST (test_replacement_router_pair_is_planned_once);
+    RUN_TEST (test_inproc_router_pair_is_planned_by_connect_and_bind);
+    RUN_TEST (test_router_pair_extends_the_plan_once_in_either_lane_order);
     return UNITY_END ();
 }

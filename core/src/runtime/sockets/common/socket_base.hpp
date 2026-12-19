@@ -827,12 +827,12 @@ class socket_base_t : public own_t,
       bool writer_) const;
     void apply_physical_auto_hwm_plan (const auto_hwm_context_plan_t &context_,
                                        uint32_t recalc_reason_);
-    //  Attach-path plan publication. Extends the recorded context plan with
-    //  this pipe's two directions and applies it to that pipe alone, so
-    //  accepting a connection costs O(log n) instead of a context-wide
-    //  replan. Returns false when the plan cannot be extended and the caller
-    //  must fall back to auto_hwm_recalculate_now().
-    bool auto_hwm_extend_plan_for_attached_pipe (pipe_t *pipe_);
+    //  The one planning decision an attach makes. An Application pipe gets
+    //  its target here, whichever lane of its pair arrives first. Extending
+    //  the recorded context plan with this pipe's two directions costs
+    //  O(log n); a plan that cannot be extended is replanned in full. A
+    //  Completion pipe holds no planned direction and asks for nothing.
+    void plan_auto_hwm_for_attached_pipe (pipe_t *pipe_);
     //  Publishes an extended plan to one pipe. Called by the context while it
     //  holds the recalculation mutex, before the plan is recorded.
     void apply_extended_auto_hwm_plan (const auto_hwm_context_plan_t &context_,
