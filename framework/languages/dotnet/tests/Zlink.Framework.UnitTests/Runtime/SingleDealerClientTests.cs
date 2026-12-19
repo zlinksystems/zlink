@@ -1119,6 +1119,109 @@ public sealed class SingleDealerClientTests
         }
     }
 
+    [Fact]
+    public async Task BlockedUserContinuation_DoesNotBlockOtherRepliesOnSameChannel()
+    {
+        // Spec 01-submit-and-completion §11: a blocked user continuation attached to one
+        // ClientServer reply must not block another reply on the same channel.
+        var serverServices = new ServiceCollection();
+        serverServices.AddSingleton(new NamedTag("srv"));
+        serverServices.AddZLinkFramework(options =>
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>()
+        );
+        await using var server = serverServices.BuildServiceProvider();
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        await serverRuntime.StartAsync(CancellationToken.None);
+        var endpoint = serverRuntime
+            .GetListenerStatus(ZLinkListenerKind.ClientServer, "work")
+            .Endpoint!;
+
+        var clientServices = new ServiceCollection();
+        clientServices.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Client().Connect(endpoint)
+        );
+        await using var client = clientServices.BuildServiceProvider();
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+        await clientRuntime.StartAsync(CancellationToken.None);
+        try
+        {
+            var transport = clientRuntime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(() => transport.ReadyCount == 1, TimeSpan.FromSeconds(5));
+            var route = client.GetRequiredService<IZLinkRouteClient>();
+
+            // Case 1: synchronous blocking inside an awaited continuation.
+            var cont1Entered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            using var cont1Release = new ManualResetEventSlim(false);
+            var req1Task = Task.Run(async () =>
+            {
+                var rep = await route
+                    .RequestToChannel("work", new EchoReq("first"))
+                    .Timeout(TimeSpan.FromSeconds(5))
+                    .Async<EchoRep>();
+                Assert.Equal("srv:first", rep.Value);
+                cont1Entered.TrySetResult();
+                Assert.True(cont1Release.Wait(TimeSpan.FromSeconds(10)));
+            });
+
+            // Case 2: synchronous blocking inside ContinueWith(..., ExecuteSynchronously).
+            var cont2Entered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            using var cont2Release = new ManualResetEventSlim(false);
+            var req2Task = route
+                .RequestToChannel("work", new EchoReq("second-sync"))
+                .Timeout(TimeSpan.FromSeconds(5))
+                .Async<EchoRep>()
+                .AsTask()
+                .ContinueWith(
+                    t =>
+                    {
+                        Assert.Equal("srv:second-sync", t.Result.Value);
+                        cont2Entered.TrySetResult();
+                        Assert.True(cont2Release.Wait(TimeSpan.FromSeconds(10)));
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+
+            try
+            {
+                await cont1Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await cont2Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+                // While BOTH user continuations are synchronously blocked, another
+                // request on the exact same ClientServer channel must complete promptly.
+                for (var i = 0; i < 8; i++)
+                {
+                    var rep = await route
+                        .RequestToChannel("work", new EchoReq($"unblocked-{i}"))
+                        .Timeout(TimeSpan.FromSeconds(3))
+                        .Async<EchoRep>();
+                    Assert.Equal($"srv:unblocked-{i}", rep.Value);
+                }
+            }
+            finally
+            {
+                cont1Release.Set();
+                cont2Release.Set();
+                await Task.WhenAll(req1Task, req2Task).WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+        finally
+        {
+            await clientRuntime.StopAsync(CancellationToken.None);
+            await serverRuntime.StopAsync(CancellationToken.None);
+        }
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
     {
         var deadline = Stopwatch.GetTimestamp();

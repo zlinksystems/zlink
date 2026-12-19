@@ -549,6 +549,7 @@ public sealed class SingleDealerServerTests
     {
         public ConcurrentQueue<(
             LogLevel Level,
+            EventId EventId,
             string Message,
             IReadOnlyList<KeyValuePair<string, object?>> Properties
         )> Entries { get; } = new();
@@ -570,7 +571,7 @@ public sealed class SingleDealerServerTests
                 state is IEnumerable<KeyValuePair<string, object?>> pairs
                     ? pairs.ToArray()
                     : Array.Empty<KeyValuePair<string, object?>>();
-            Entries.Enqueue((logLevel, formatter(state, exception), props));
+            Entries.Enqueue((logLevel, eventId, formatter(state, exception), props));
         }
     }
 
@@ -906,6 +907,8 @@ public sealed class SingleDealerServerTests
             foreach (var entry in logs)
             {
                 Assert.Equal(LogLevel.Error, entry.Level);
+                Assert.Equal("zlink.runtime.client_server.wrong_channel", entry.EventId.Name);
+                Assert.StartsWith("zlink.runtime.client_server.wrong_channel", entry.Message);
                 var map = entry.Properties.ToDictionary(
                     static kv => kv.Key,
                     static kv => kv.Value?.ToString()
@@ -1095,6 +1098,216 @@ public sealed class SingleDealerServerTests
         {
             await pollCts.CancelAsync();
             await dealerPump;
+        }
+    }
+
+    [Fact]
+    public async Task ServerOnly_IsReady_RequiresPositiveWeightReadyTarget()
+    {
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options =>
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .SetWeight(100)
+                .AddRequestHandler<PingHandler, PingRequest, PingReply>()
+        );
+        await using var provider = services.BuildServiceProvider();
+        var host = provider.GetRequiredService<IHostedService>();
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        var monitoring = provider.GetRequiredService<IZLinkClientServerRuntime>();
+        await host.StartAsync(CancellationToken.None);
+        try
+        {
+            var initial = monitoring.GetStatus("work");
+            Assert.Equal(ZLinkClientServerRole.Server, initial.LocalRole);
+            Assert.True(initial.IsReady);
+            Assert.Equal(1, initial.ReadyTargetCount);
+            Assert.Equal(100, Assert.Single(initial.Targets).Weight);
+
+            var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
+            var identity = await state.RunStateAsync(
+                () => state.ClientServerServerBundles["work"].ClientServerServer!
+            );
+
+            await identity.SetWeightAsync(0);
+            var zeroWeight = monitoring.GetStatus("work");
+            Assert.Equal(1, zeroWeight.ReadyTargetCount);
+            Assert.False(zeroWeight.IsReady);
+            Assert.Equal(0, Assert.Single(zeroWeight.Targets).Weight);
+
+            await identity.SetWeightAsync(250);
+            var restored = monitoring.GetStatus("work");
+            Assert.Equal(1, restored.ReadyTargetCount);
+            Assert.True(restored.IsReady);
+            Assert.Equal(250, Assert.Single(restored.Targets).Weight);
+        }
+        finally
+        {
+            await host.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task QueueClosedRejection_RepliesShuttingDown_WhileDrainRepliesRejected()
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        var groups = new HashSet<string>(StringComparer.Ordinal);
+        var dispatcher = new ZLinkClientServerDispatcher(
+            new ZLinkChannelCommandDispatchPipeline(
+                null,
+                new ZLinkHandlerRegistry([]),
+                null!,
+                _ => groups,
+                null,
+                registration.Codecs
+            ),
+            new ZLinkChannelRequestDispatchPipeline(
+                null,
+                new ZLinkHandlerRegistry([]),
+                null!,
+                _ => groups,
+                registration.Codecs,
+                null
+            ),
+            registration.Codecs,
+            static () => false
+        );
+
+        await using var ctx = Zlink.CreateContext();
+        await using var router = ctx.CreateRouterSocket();
+        await using var dealer = ctx.CreateDealerSocket();
+        router.SetRoutingId(RoutingId.From("rtr-qclosed"));
+        router.Bind("tcp://127.0.0.1:*");
+        dealer.SetRoutingId(RoutingId.From("dlr-qclosed"));
+        dealer.Options.Linger = TimeSpan.Zero;
+        dealer.Connect(router.Options.LastEndpoint);
+
+        await using var dealerPoller = ZLinkBackendSocketPoller.Create(dealer);
+        using var pollCts = new CancellationTokenSource();
+        var dealerPump = Task.Run(async () =>
+        {
+            while (!pollCts.IsCancellationRequested)
+            {
+                try
+                {
+                    await dealerPoller
+                        .WaitAsync(TimeSpan.FromMilliseconds(50), pollCts.Token)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        });
+
+        try
+        {
+            var gate = new ZLinkChannelReplyGate();
+            var identity = new ZLinkClientServerServerIdentity(
+                "work",
+                router.Options.LastEndpoint!,
+                100
+            );
+            await identity.AttachRouterAsync(router);
+            await identity.MarkDrainingAsync();
+
+            // 1) Arriving during drain (queue still open) -> Rejected.
+            var drainReplyTask = SendRawRequestAsync(dealer, registration.Codecs, "corr-drain");
+            using (var rec = Received.Create())
+            {
+                var d = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+                while (!router.Recv(rec, RecvFlags.DontWait) && DateTime.UtcNow < d)
+                    await Task.Delay(5);
+                await dispatcher.DispatchAsync(
+                    "work",
+                    router,
+                    rec,
+                    gate,
+                    CancellationToken.None,
+                    identity: identity
+                );
+            }
+            var drainReply = await drainReplyTask.WaitAsync(TimeSpan.FromSeconds(5));
+            try
+            {
+                var err = Assert.Throws<ZLinkFrameworkException>(() =>
+                    ZLinkClientCallCodec.DecodeChannelRecordReplyAndDispose<PingReply>(
+                        drainReply,
+                        "empty",
+                        "failed",
+                        registration.Codecs
+                    )
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.Rejected, err.Kind);
+            }
+            catch
+            {
+                ZLinkMessageParts.DisposeAll(drainReply);
+                throw;
+            }
+
+            // 2) Rejected after the dispatch queue has closed -> ShuttingDown.
+            var closedReplyTask = SendRawRequestAsync(dealer, registration.Codecs, "corr-closed");
+            using (var rec = Received.Create())
+            {
+                var d = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+                while (!router.Recv(rec, RecvFlags.DontWait) && DateTime.UtcNow < d)
+                    await Task.Delay(5);
+                dispatcher.RejectQueueClosed("work", router, rec, gate);
+            }
+            var closedReply = await closedReplyTask.WaitAsync(TimeSpan.FromSeconds(5));
+            try
+            {
+                var err = Assert.Throws<ZLinkFrameworkException>(() =>
+                    ZLinkClientCallCodec.DecodeChannelRecordReplyAndDispose<PingReply>(
+                        closedReply,
+                        "empty",
+                        "failed",
+                        registration.Codecs
+                    )
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, err.Kind);
+            }
+            catch
+            {
+                ZLinkMessageParts.DisposeAll(closedReply);
+                throw;
+            }
+        }
+        finally
+        {
+            await pollCts.CancelAsync();
+            await dealerPump;
+        }
+
+        static Task<IReadOnlyList<Message>> SendRawRequestAsync(
+            IDealerSocket dealer,
+            ZLinkCodecRegistryBuilder codecs,
+            string correlationId
+        )
+        {
+            var header = new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Request,
+                "work",
+                ZLinkMessage.GetName(typeof(PingRequest)),
+                ZLinkEnvelopeCodec.DefaultContentType,
+                correlationId,
+                null,
+                null,
+                null,
+                null
+            );
+            using var msg = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
+                header,
+                new PingRequest("x"),
+                typeof(PingRequest),
+                codecs
+            );
+            return dealer.Request().Message(msg).Timeout(TimeSpan.FromSeconds(5)).Async().Reply;
         }
     }
 }

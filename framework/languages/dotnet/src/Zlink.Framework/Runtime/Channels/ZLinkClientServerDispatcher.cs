@@ -12,6 +12,10 @@ internal sealed class ZLinkClientServerDispatcher(
 )
 {
     private const string UnknownPeerValue = "(unknown)";
+    private static readonly EventId WrongChannelEventId = new(
+        28002,
+        "zlink.runtime.client_server.wrong_channel"
+    );
 
     internal bool FlowCaptureEnabled => flowCaptureEnabled();
 
@@ -289,7 +293,8 @@ internal sealed class ZLinkClientServerDispatcher(
             ? address
             : UnknownPeerValue;
         logger.LogError(
-            "ClientServer channel mismatch: server_channel={server_channel} message_channel={message_channel} sender_rid={sender_rid} sender_address={sender_address}",
+            WrongChannelEventId,
+            "zlink.runtime.client_server.wrong_channel server_channel={server_channel} message_channel={message_channel} sender_rid={sender_rid} sender_address={sender_address}",
             serverChannel,
             messageChannel,
             senderRid,
@@ -348,6 +353,67 @@ internal sealed class ZLinkClientServerDispatcher(
             null,
             null
         );
+    }
+
+    internal void RejectQueueClosed(
+        string channelName,
+        IRouterSocket router,
+        Received received,
+        ZLinkChannelReplyGate replyGate,
+        (
+            ZLinkEnvelopeHeader? Header,
+            ZLinkEnvelopeProtocolException? Error,
+            ZLinkMultipartPayloadView Payload
+        )? decodedEnvelope = null
+    )
+    {
+        var envelope = decodedEnvelope ?? ReadHeader(received);
+        var request = envelope.Header;
+        if (request is null)
+            return;
+
+        // Spec 03-client-server-channel §6: once the host has started to stop and
+        // closed the queue accepting new work, arriving requests complete with ShuttingDown.
+        var canReply =
+            received.ReplyToken is not null && ZLinkEnvelopeCodec.CanCorrelateReply(request);
+        if (request.Kind == ZLinkMessageKind.Request && canReply)
+        {
+            Reply(
+                replyGate,
+                router,
+                received,
+                request,
+                ZLinkChannelReplyWriter.CreateErrorHeader(
+                    channelName,
+                    request,
+                    new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.ShuttingDown,
+                        $"ClientServer server '{channelName}' is shutting down.",
+                        ZLinkRetryAdvice.RetryAfterBackoff
+                    )
+                ),
+                null,
+                null
+            );
+            return;
+        }
+
+        if (dispatchErrors is { Enabled: true })
+        {
+            dispatchErrors.Report(
+                new ZLinkDispatchFailure(
+                    ZLinkDispatchErrorSurface.Channel,
+                    received.ReplyToken is not null
+                        ? ZLinkDispatchMessageKind.Request
+                        : ZLinkDispatchMessageKind.Send,
+                    ZLinkDispatchErrorReason.Shutdown,
+                    ZLinkDispatchErrorAction.Drop,
+                    request.MessageName,
+                    channelName,
+                    CorrelationId: request.CorrelationId
+                )
+            );
+        }
     }
 
     private void RejectNotAccepting(

@@ -20,6 +20,8 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
 
     internal ZLinkChannelReplyGate ReplyGate { get; } = new();
 
+    internal bool IsStopped => Volatile.Read(ref _stopped) != 0;
+
     internal ZLinkChannelApplicationDispatchQueue(
         string name,
         IZLinkRuntimeFailureReporter errorSink,

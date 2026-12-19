@@ -46,7 +46,8 @@ internal sealed class ZLinkChannelReceiveLoop(
             identity,
             peerAddresses,
             receiveStoragePool,
-            applicationDispatch.ReplyGate
+            applicationDispatch.ReplyGate,
+            () => applicationDispatch.IsStopped || cancellationToken.IsCancellationRequested
         );
         try
         {
@@ -397,7 +398,8 @@ internal sealed class ZLinkChannelReceiveLoop(
         ZLinkClientServerServerIdentity identity,
         ConcurrentDictionary<RoutingId, PeerAddressEntry> peerAddresses,
         ZLinkReceivedStoragePool receiveStoragePool,
-        ZLinkChannelReplyGate replyGate
+        ZLinkChannelReplyGate replyGate,
+        Func<bool> isQueueClosed
     )
     {
         private readonly Func<RoutingId, string?> _resolvePeerAddress =
@@ -407,6 +409,23 @@ internal sealed class ZLinkChannelReceiveLoop(
         {
             try
             {
+                if (isQueueClosed())
+                {
+                    try
+                    {
+                        dispatcher.RejectQueueClosed(
+                            channelName,
+                            router,
+                            work.Received,
+                            replyGate,
+                            work.Envelope
+                        );
+                    }
+                    catch
+                    {
+                        // Router or reply gate may already be closing during shutdown.
+                    }
+                }
                 receiveStoragePool.Return(work.Received);
             }
             finally

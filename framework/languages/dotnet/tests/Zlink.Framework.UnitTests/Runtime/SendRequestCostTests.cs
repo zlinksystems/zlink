@@ -509,26 +509,21 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         Assert.True(singleAlloc < arrayAlloc);
 
         var serverServices = new ServiceCollection();
-        serverServices.AddSingleton<CostNoticeHandler>();
-        serverServices.AddSingleton<CostReqHandler>();
         serverServices.AddZLinkFramework(options =>
             options
                 .AddClientServerChannel("cost")
                 .Server()
-                .Bind("tcp://127.0.0.1:0")
-                .MapSend<CostNotice, CostNoticeHandler>()
-                .MapRequest<CostReq, CostRep, CostReqHandler>()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .AddSendHandler<CostNoticeHandler, CostNotice>()
+                .AddRequestHandler<CostReqHandler, CostReq, CostRep>()
         );
         await using var serverProvider = serverServices.BuildServiceProvider();
         var serverRuntime = serverProvider.GetRequiredService<ZLinkFrameworkRuntime>();
         await serverRuntime.StartAsync(CancellationToken.None);
-        var endpoint = (
-            await serverRuntime.GetBoundEndpointAsync(
-                ZLinkListenerKind.ClientServer,
-                "cost",
-                CancellationToken.None
-            )
-        )!;
+        var endpoint = serverRuntime
+            .GetListenerStatus(ZLinkListenerKind.ClientServer, "cost")
+            .Endpoint!;
 
         var clientServices = new ServiceCollection();
         clientServices.AddZLinkFramework(options =>
