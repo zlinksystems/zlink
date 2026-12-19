@@ -4011,8 +4011,7 @@ TEST (ClientServerSingleDealer, DrainRejectsNewRequestAndSendWhileCompletingInfl
         } else {
             EXPECT_EQ (1u, server.mailbox ().pending_messages (
                              fw::runtime::mesh::service_mailbox_domain_t::application));
-            const auto owner = fw::runtime::mesh::service_mailbox_t::application_owner (
-              fw::runtime::host::owner_kind_t::channel, "f5-drain");
+            const std::string owner = "f5-drain";
             ASSERT_TRUE (server.mailbox ().begin_application_drain (owner));
             auto claim = server.mailbox ().try_claim_owner (
               fw::runtime::mesh::service_mailbox_domain_t::application, owner, 8, 1024 * 1024);
