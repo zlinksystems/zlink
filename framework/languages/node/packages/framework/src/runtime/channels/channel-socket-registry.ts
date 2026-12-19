@@ -227,11 +227,21 @@ export class ZLinkChannelSocketRegistry {
     this.listenerRecords = listenerRecords ?? new ZLinkListenerRecords();
   }
 
-  dispose(): Promise<void> {
-    return this.disposal.run(() => this.disposeCore());
+  dispose(listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }): Promise<void> {
+    return this.disposal.run(() => this.disposeCore(listenerLingerDeadline));
   }
 
-  private async disposeCore(): Promise<void> {
+  private async disposeCore(
+    listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+  ): Promise<void> {
+    const listenerLingerMs = computeRemainingLingerMs(listenerLingerDeadline);
+    for (const router of this.channelRouters.values()) {
+      try {
+        router.lingerMs = listenerLingerMs;
+      } catch {
+        // Ignore sockets that do not expose lingerMs or are already closed.
+      }
+    }
     this.clientServerDiscovery.dispose(
       createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
@@ -2100,6 +2110,14 @@ function requirePublicWeight(weight: number): void {
       `Weight must be an integer in 0..${ZLINK_MAX_PUBLIC_WEIGHT}.`
     );
   }
+}
+
+function computeRemainingLingerMs(
+  deadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+): number {
+  if (deadline === undefined || deadline.signal.aborted) return 0;
+  const remaining = Math.ceil(deadline.wallTime.getTime() - Date.now());
+  return remaining > 0 ? Math.min(remaining, 2_147_483_647) : 0;
 }
 
 const CLIENT_SERVER_TCP_KEEPALIVE = 1;

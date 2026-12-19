@@ -1913,6 +1913,13 @@ export class ZLinkFrameworkRuntimeHost
         wallTime: this.runtimeDeadline!,
         signal: this.shutdownDeadline!.controller.signal
       },
+      listenerLingerDeadline:
+        this.shutdownOperation === undefined
+          ? undefined
+          : {
+              wallTime: this.runtimeDeadline!,
+              signal: this.shutdownDeadline!.controller.signal
+            },
       shutdownSignal: this.shutdownDeadline!.controller.signal,
       streamRuntime,
       spotNodeRuntime,

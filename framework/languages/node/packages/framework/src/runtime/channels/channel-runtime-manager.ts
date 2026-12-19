@@ -496,9 +496,12 @@ export class ZLinkChannelRuntimeManager {
     this.lifecycle.markClientServerStopped();
   }
 
-  async dispose(signal?: AbortSignal): Promise<void> {
+  async dispose(
+    signal?: AbortSignal,
+    listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+  ): Promise<void> {
     this.requests.close();
-    await this.lifecycle.dispose(signal);
+    await this.lifecycle.dispose(signal, listenerLingerDeadline);
   }
 }
 

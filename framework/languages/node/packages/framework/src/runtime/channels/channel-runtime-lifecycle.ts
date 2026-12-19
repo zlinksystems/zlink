@@ -437,11 +437,17 @@ export class ZLinkChannelRuntimeLifecycle {
     this.options.sockets.markClientServerServersStopped();
   }
 
-  dispose(signal?: AbortSignal): Promise<void> {
-    return this.disposal.run(() => this.disposeCore(signal));
+  dispose(
+    signal?: AbortSignal,
+    listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+  ): Promise<void> {
+    return this.disposal.run(() => this.disposeCore(signal, listenerLingerDeadline));
   }
 
-  private async disposeCore(signal?: AbortSignal): Promise<void> {
+  private async disposeCore(
+    signal?: AbortSignal,
+    listenerLingerDeadline?: { readonly wallTime: Date; readonly signal: AbortSignal }
+  ): Promise<void> {
     const work = await this.lane.run(() => this.beginDisposeCore());
     const transportStopped = await startOutsideStateLane(() =>
       Promise.allSettled([
@@ -466,7 +472,7 @@ export class ZLinkChannelRuntimeLifecycle {
     const cleanup = await startOutsideStateLane(() =>
       Promise.allSettled([
         ...work.spotRouteBridges.map((bridge) => bridge.dispose()),
-        this.options.sockets.dispose()
+        this.options.sockets.dispose(listenerLingerDeadline)
       ])
     );
     const errors = [
