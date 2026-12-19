@@ -86,6 +86,7 @@ function fixture(kind, source = 'source') {
     routes = new Map(),
     submissions = [];
   const router = {
+    allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
     setRoutingId() {},
     setReceiveFlowState() {},
     bind() {},

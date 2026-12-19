@@ -26,6 +26,7 @@ const {
 function fixture(objectRole) {
   const calls = [];
   const router = {
+    allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
     setRoutingId() {},
     setReceiveFlowState() {},
     setReadableHandler() {},
@@ -197,6 +198,7 @@ test('route manual configuration uses one connect per normalized endpoint', asyn
   const calls = [];
   const router = {
     setChannelName() {},
+    allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
     setRoutingId() {},
     dispose() {},
     connect(endpoint) {

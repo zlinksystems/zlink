@@ -192,6 +192,7 @@ function createPair({ endpointOnly, hostAttached }) {
       setRoutingId(value) { assert.equal(value, rid); },
       bind(endpoint) { assert.equal(endpoint, descriptors[rid].advertisedEndpoint); },
       localEndpoint() { return descriptors[rid].advertisedEndpoint; },
+      allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
       setReceiveFlowState() {},
       connect,
       connectToRoutingId(target, endpoint) { assert.equal(target, remote); connect(endpoint); },
@@ -213,7 +214,7 @@ function createPair({ endpointOnly, hostAttached }) {
         const record = {
           sourceRid: rid,
           routeGeneration,
-          parts: parts.map((part) => Buffer.from(part))
+          parts: parts.map((part) => Buffer.from(require('./helpers/framework-record').recordBytes(part)))
         };
         const deliver = () => {
           sent.push(record);

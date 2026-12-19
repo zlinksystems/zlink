@@ -1,7 +1,10 @@
 import {
   decodeRecord,
   encodeRecord,
+  encodeRecordMessage,
   RecordKind,
+  type RecordMessage,
+  type RecordMessageAllocator,
   type RecordPayloadWriter
 } from './record-envelope';
 import type { ServiceWireCommand } from './service-wire-constants';
@@ -265,8 +268,8 @@ export function decodeServiceWireFields(
   return decodeServiceWireContent(head, parts.at(1), context);
 }
 
-export function decodeServiceWireRecord(
-  parts: readonly Uint8Array[],
+export function decodeServiceWireRecord<T extends Uint8Array | { data(): Uint8Array }>(
+  parts: readonly T[],
   context: Omit<ValidatorContext, 'payloadBytes'> = {}
 ): {
   value: ServiceWireValue;
@@ -303,7 +306,9 @@ function decodeServiceWireContent<T extends Uint8Array>(
   return { value, payload };
 }
 
-export function decodeServiceWireEnvelope(parts: readonly Uint8Array[]): {
+export function decodeServiceWireEnvelope<T extends Uint8Array | { data(): Uint8Array }>(
+  parts: readonly T[]
+): {
   head: Buffer;
   payload: Buffer;
 } {
@@ -312,6 +317,16 @@ export function decodeServiceWireEnvelope(parts: readonly Uint8Array[]): {
   } catch (error) {
     throw new ServiceWireParseError('ServiceRecord', error);
   }
+}
+
+export function encodeServiceWireRecord<T extends RecordMessage>(
+  allocate: RecordMessageAllocator<T>,
+  parts: readonly (Uint8Array | string | RecordPayloadWriter)[]
+): readonly [T] {
+  const head = parts.at(0);
+  if (!(head instanceof Uint8Array))
+    throw new TypeError('ServiceRecord requires protobuf head bytes.');
+  return [encodeRecordMessage(allocate, RecordKind.Service, head, parts.at(1))];
 }
 
 export function encodeServiceWireFields(

@@ -54,6 +54,7 @@ function harness(options = {}) {
     pendingCapacityUsed: 0
   };
   const router = {
+    allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
     setRoutingId() {},
     setReceiveFlowState() {},
     setReadableHandler() {},

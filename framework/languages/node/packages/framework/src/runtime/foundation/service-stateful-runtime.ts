@@ -5158,7 +5158,24 @@ export class ServiceStatefulRuntime {
   ): Promise<readonly Buffer[]> {
     return new Promise((resolve, reject) => {
       const finish: NonNullable<ServiceMailboxRecord['reply']> = (parts) => {
-        resolve(parts.map((part) => Buffer.from(part)));
+        try {
+          resolve(
+            parts.map((part) => {
+              if (part instanceof Uint8Array || typeof part === 'string') {
+                return Buffer.from(part);
+              }
+              return Buffer.from(part.data());
+            })
+          );
+        } catch (error) {
+          reject(error);
+        } finally {
+          for (const part of parts) {
+            if (!(part instanceof Uint8Array) && typeof part !== 'string') {
+              part.close();
+            }
+          }
+        }
       };
       void (async () => {
         const applicationJobOwner = await this.raw.reserveLocalIngress();

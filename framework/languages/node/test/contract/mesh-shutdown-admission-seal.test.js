@@ -1,4 +1,4 @@
-const { serviceRecord, serviceHead } = require('./helpers/framework-record');
+const { recordBytes, serviceRecord, serviceHead } = require('./helpers/framework-record');
 const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { createRelayHost } = require('./fixtures/relay-host');
 const assert = require('node:assert/strict');
@@ -92,12 +92,15 @@ for (const withChannel of [true, false]) {
         { routingId: 'new-peer', routeGeneration: 1n }
       ]);
       t.mock.method(raw.router, 'send', async (target, parts) => {
-        sent.push({ target, parts: parts.map((part) => Buffer.from(part)) });
-        if (wire.decodeHeader(serviceHead(parts)).command === generatedServiceCommand.update)
+        const copied = parts.map((part) => Buffer.from(recordBytes(part)));
+        sent.push({ target, parts: copied });
+        for (const part of parts) part.close?.();
+        if (wire.decodeHeader(serviceHead(copied)).command === generatedServiceCommand.update)
           resolvePublished();
       });
       t.mock.method(raw.router, 'submitSend', (target, parts) => {
-        sent.push({ target, parts: parts.map((part) => Buffer.from(part)) });
+        sent.push({ target, parts: parts.map((part) => Buffer.from(recordBytes(part))) });
+        for (const part of parts) part.close?.();
         return { result: SubmitResult.Ok, admitted: Promise.resolve() };
       });
       const local = raw.topology.localDescriptor();

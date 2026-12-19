@@ -1,4 +1,4 @@
-const { serviceRecord, serviceHead } = require('./helpers/framework-record');
+const { recordBytes, serviceRecord, serviceHead } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const zlink = require('@zlink-systems/zlink');
@@ -167,6 +167,7 @@ test('generic channel send writes one valid multipart application frame before s
   const replyDescriptor = { packetName: 'reply', contentType: 'application/octet-stream' };
   let sentParts;
   const router = {
+    allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
     setRoutingId() {},
     setReceiveFlowState() {},
     bind() {},
@@ -228,8 +229,8 @@ test('generic channel send writes one valid multipart application frame before s
     const { record: application } = decodeRouteMeshRecord(sentParts, false);
     assert.equal(application.wire.channelSend.payloadDescriptor.packetName, 'ZLinkFrameworkMultipart');
     assert.equal(application.wire.channelSend.payloadDescriptor.contentType, 'application/x-zlink-multipart');
-    assert.strictEqual(application.payload.buffer, sentParts[0].buffer);
-    assert.strictEqual(application.payload.byteOffset, sentParts[0].byteOffset + 5 + sentParts[0].readUInt32BE(1));
+    assert.strictEqual(application.payload.buffer, recordBytes(sentParts[0]).buffer);
+    assert.strictEqual(application.payload.byteOffset, recordBytes(sentParts[0]).byteOffset + 5 + recordBytes(sentParts[0]).readUInt32BE(1));
     assert.deepEqual(
       multipartParts(application.payload).map((part) => part.toString()),
       ['first', 'second']

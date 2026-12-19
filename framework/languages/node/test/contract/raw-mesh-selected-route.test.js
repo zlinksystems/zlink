@@ -1,4 +1,4 @@
-const { serviceRecord } = require('./helpers/framework-record');
+const { recordBytes, serviceRecord } = require('./helpers/framework-record');
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const assert = require('node:assert/strict');
@@ -66,6 +66,7 @@ function selectedRouteRuntime(routes, submit, options = {}) {
   const admissionsEnded = [];
   let monitorOpened = false;
   const router = {
+    allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
     setRoutingId() {},
     setReceiveFlowState() {},
     setReadableHandler() {},
@@ -85,12 +86,12 @@ function selectedRouteRuntime(routes, submit, options = {}) {
     routesSnapshot: () =>
       [...routes].map(([routingId, routeGeneration]) => ({ routingId, routeGeneration })),
     submitSend(target, parts) {
-      sent.push([target, serviceRecordCommand(decodeServiceWireRecord(parts).value), Buffer.from(parts[0])]);
+      sent.push([target, serviceRecordCommand(decodeServiceWireRecord(parts).value), Buffer.from(recordBytes(parts[0]))]);
       if (submit) return submit(target, parts);
       return { result: SubmitResult.Ok, admitted: Promise.resolve() };
     },
     async send(target, parts) {
-      sent.push([target, serviceRecordCommand(decodeServiceWireRecord(parts).value), Buffer.from(parts[0])]);
+      sent.push([target, serviceRecordCommand(decodeServiceWireRecord(parts).value), Buffer.from(recordBytes(parts[0]))]);
     },
     request(target) {
       //  Core decides whether the selected route carries the request.

@@ -1,9 +1,12 @@
 import {
-  encodeRecord,
+  encodeRecordMessage,
   materializeRecordPayload,
   RecordKind,
+  type RecordMessage,
+  type RecordMessageAllocator,
   type RecordPayloadWriter
 } from './record-envelope';
+import type { Message } from '../../contracts/Common/Message';
 import { COMMANDS } from '../protocol/generated/service_wire_validator.generated';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import { logDiagnostic } from '../diagnostics/diagnostic-log';
@@ -59,7 +62,7 @@ import { ServiceWireProtocolError, type ServiceApplicationPayload } from './serv
 import { decodeStatefulReply, encodeStatefulReply } from './service-stateful-wire-codec';
 import {
   encodeServiceRecord,
-  encodeServiceWireFields,
+  encodeServiceWireRecord,
   decodeServiceWireEnvelope,
   ServiceWireParseError,
   ServiceWireValidationError,
@@ -925,10 +928,15 @@ export class RawServiceMeshRuntime {
   }
 
   async sendService(targetNodeRoutingId: string, parts: readonly Uint8Array[]): Promise<boolean> {
+    let wire: readonly [Message] | undefined;
     try {
-      await this.requireStarted().send(targetNodeRoutingId, encodeServiceWireFields(parts));
+      const router = this.requireStarted();
+      wire = encodeServiceWireRecord(router.allocateRecord, parts);
+      await router.send(targetNodeRoutingId, wire);
       return true;
     } catch (error) {
+      if (wire !== undefined && !(isZLinkBackendResultError(error) && error.phase === 'completion'))
+        closeWire(wire);
       return this.sendFailure(error);
     }
   }
@@ -960,10 +968,13 @@ export class RawServiceMeshRuntime {
     onSubmitted?: () => void
   ): Promise<readonly Buffer[]> | void {
     if (receiver !== undefined) {
+      let wire: readonly [Message] | undefined;
       try {
-        this.requireStarted().request(
+        const router = this.requireStarted();
+        wire = encodeServiceWireRecord(router.allocateRecord, parts);
+        router.request(
           targetNodeRoutingId,
-          encodeServiceWireFields(parts),
+          wire,
           timeoutMs,
           (reply) => {
             let fields: readonly Buffer[];
@@ -975,35 +986,54 @@ export class RawServiceMeshRuntime {
             }
             receiver.operationCompleted(existing?.id ?? 0n, fields, undefined);
           },
-          (error) => receiver.operationFailed(existing?.id ?? 0n, error, undefined),
+          (error) => {
+            if (
+              existing === undefined &&
+              wire !== undefined &&
+              isZLinkBackendResultError(error) &&
+              error.phase === 'submit'
+            ) {
+              closeWire(wire);
+            }
+            receiver.operationFailed(existing?.id ?? 0n, error, undefined);
+          },
           this.topology.admittedPeer(targetNodeRoutingId)?.liveness?.recordReceived,
           onAdmitted,
           existing
         );
       } catch (error) {
+        if (wire !== undefined) closeWire(wire);
         receiver.operationFailed(existing?.id ?? 0n, error, undefined);
       }
       return;
     }
     const admission = this.topology.admittedPeer(targetNodeRoutingId)?.liveness;
+    let wire: readonly [Message] | undefined;
+    let reply: Promise<readonly Buffer[]>;
     try {
-      const reply = this.requireStarted().request(
+      const router = this.requireStarted();
+      wire = encodeServiceWireRecord(router.allocateRecord, parts);
+      reply = router.request(
         targetNodeRoutingId,
-        encodeServiceWireFields(parts),
+        wire,
         timeoutMs,
         replyFields,
         (error) => {
+          if (wire !== undefined && isZLinkBackendResultError(error) && error.phase === 'submit') {
+            closeWire(wire);
+          }
           throw error;
         },
         admission?.recordReceived,
         onAdmitted,
         existing
       );
-      onSubmitted?.();
-      return reply;
     } catch (error) {
+      if (wire !== undefined) closeWire(wire);
       return Promise.reject(error);
     }
+    onSubmitted?.();
+    return reply;
   }
 
   replyService(
@@ -1048,9 +1078,20 @@ export class RawServiceMeshRuntime {
       undefined,
       terminalResult === 0 ? payload : undefined
     );
-    request.reply([
-      encodeRecord(RecordKind.Service, header, terminalResult === 0 ? payload.payload : undefined)
-    ]);
+    const wire = [
+      encodeRecordMessage(
+        this.requireStarted().allocateRecord,
+        RecordKind.Service,
+        header,
+        terminalResult === 0 ? payload.payload : undefined
+      )
+    ];
+    try {
+      request.reply(wire);
+    } catch (error) {
+      closeWire(wire);
+      throw error;
+    }
   }
 
   async pumpOne(
@@ -1300,15 +1341,19 @@ export class RawServiceMeshRuntime {
     const replied =
       peerAdmitted && request && correlation !== undefined && received.reply !== undefined;
     if (replied) {
-      received.reply!(
-        encodeServiceWireFields([
-          encodeStatefulReply(
-            correlation,
-            RequestResult.ProtocolError,
-            ServiceWireFrameworkErrorCode.requestProtocolError
-          )
-        ])
-      );
+      const wire = encodeServiceWireRecord(this.requireStarted().allocateRecord, [
+        encodeStatefulReply(
+          correlation,
+          RequestResult.ProtocolError,
+          ServiceWireFrameworkErrorCode.requestProtocolError
+        )
+      ]);
+      try {
+        received.reply!(wire);
+      } catch (error) {
+        closeWire(wire);
+        throw error;
+      }
     }
     this.onProtocolError?.({ sourceRoutingId: received.sourceRid, request, replied, command });
     return peerAdmitted ? 'protocolError' : 'dropped';
@@ -1395,7 +1440,9 @@ export class RawServiceMeshRuntime {
               sourceRoutingId: received.sourceRid,
               sourceNodeGeneration,
               sourceRoute: received.sourceRoute,
-              ...(received.reply === undefined ? {} : { reply: logicalReply(received.reply) }),
+              ...(received.reply === undefined
+                ? {}
+                : { reply: logicalReply(received.reply, this.requireStarted().allocateRecord) }),
               ...(received.requestSeq === undefined
                 ? {}
                 : { requestSequence: received.requestSeq }),
@@ -1592,7 +1639,10 @@ export class RawServiceMeshRuntime {
         sourceRoutingId: received.sourceRid,
         sourceNodeGeneration,
         sourceRoute: received.sourceRoute,
-        reply: received.reply === undefined ? undefined : logicalReply(received.reply),
+        reply:
+          received.reply === undefined
+            ? undefined
+            : logicalReply(received.reply, this.requireStarted().allocateRecord),
         requestSequence: received.requestSeq
       };
       const accepted = this.enqueueInfrastructureIngress(ingress);
@@ -1708,7 +1758,9 @@ export class RawServiceMeshRuntime {
           sourceRoutingId: received.sourceRid,
           sourceRoute: received.sourceRoute,
           requestSequence: received.requestSeq,
-          ...(received.reply === undefined ? {} : { reply: logicalReply(received.reply) })
+          ...(received.reply === undefined
+            ? {}
+            : { reply: logicalReply(received.reply, this.requireStarted().allocateRecord) })
         },
         [encodeStatefulReply(correlation, RequestResult.NotConnected, 0)]
       );
@@ -2037,9 +2089,16 @@ export class RawServiceMeshRuntime {
         requestOperation === undefined ? undefined : observer,
         operationKind
       );
-    let parts: readonly Buffer[];
+    let parts: readonly [Message];
     try {
-      parts = [encodeRecord(RecordKind.Service, header, payload.payload)];
+      parts = [
+        encodeRecordMessage(
+          this.requireStarted().allocateRecord,
+          RecordKind.Service,
+          header,
+          payload.payload
+        )
+      ];
     } catch (error) {
       failed(error);
       return pending;
@@ -2063,34 +2122,46 @@ export class RawServiceMeshRuntime {
           pending
         );
       } catch (error) {
+        closeWire(parts);
         failed(error);
       }
       return pending;
     }
+    let submitted = false;
     admitServiceRequest(
       this,
       selectedTargetNodeRoutingId,
       pending,
       (remaining, finished) => {
         if (pending.nodeRequestStartedMs !== undefined) pending.peerAdmittedMs = performance.now();
-        this.requireStarted().request(
-          selectedTargetNodeRoutingId,
-          parts,
-          remaining,
-          (reply) => {
-            finished();
-            completed(reply);
-          },
-          (error) => {
-            finished();
-            failed(error);
-          },
-          this.topology.admittedPeer(selectedTargetNodeRoutingId)?.liveness?.recordReceived,
-          onAdmitted,
-          pending
-        );
+        try {
+          this.requireStarted().request(
+            selectedTargetNodeRoutingId,
+            parts,
+            remaining,
+            (reply) => {
+              finished();
+              completed(reply);
+            },
+            (error) => {
+              finished();
+              failed(error);
+            },
+            this.topology.admittedPeer(selectedTargetNodeRoutingId)?.liveness?.recordReceived,
+            onAdmitted,
+            pending
+          );
+          submitted = true;
+        } catch (error) {
+          closeWire(parts);
+          finished();
+          failed(error);
+        }
       },
-      failed
+      (error) => {
+        if (!submitted) closeWire(parts);
+        failed(error);
+      }
     );
     return pending;
   }
@@ -2229,9 +2300,13 @@ export class RawServiceMeshRuntime {
 
   private submitControl(target: string, parts: readonly Uint8Array[]): boolean | Promise<boolean> {
     let submission;
+    let wire: readonly [Message] | undefined;
     try {
-      submission = this.requireStarted().submitSend(target, encodeServiceWireFields(parts));
+      const router = this.requireStarted();
+      wire = encodeServiceWireRecord(router.allocateRecord, parts);
+      submission = router.submitSend(target, wire);
     } catch (error) {
+      if (wire !== undefined) closeWire(wire);
       return this.sendFailure(error);
     }
     if (submission.result === SubmitResult.Ok) return true;
@@ -2323,17 +2398,18 @@ export class RawServiceMeshRuntime {
     lifecycleGeneration?: bigint
   ): boolean | Promise<boolean> {
     if (!this.isPeerRouteReady(targetNodeRoutingId, lifecycleGeneration)) return false;
+    let wire: readonly [Message] | undefined;
     try {
-      const submission = this.requireStarted().submitSend(
-        targetNodeRoutingId,
-        encodeServiceWireFields(parts)
-      );
+      const router = this.requireStarted();
+      wire = encodeServiceWireRecord(router.allocateRecord, parts);
+      const submission = router.submitSend(targetNodeRoutingId, wire);
       if (submission.result === SubmitResult.Ok) return true;
       return submission.admitted.then(
         () => true,
         (error) => this.sendFailure(error)
       );
     } catch (error) {
+      if (wire !== undefined) closeWire(wire);
       return this.sendFailure(error);
     }
   }
@@ -2478,8 +2554,26 @@ function admissionReason(result: Exclude<PeerAdmissionResult, 'admitted' | 'notR
   }
 }
 
-function logicalReply(reply: NonNullable<ZLinkRawReceivedRecord['reply']>): typeof reply {
-  return (fields) => reply(encodeServiceWireFields(fields));
+function closeWire(parts: readonly RecordMessage[]): void {
+  for (const part of parts) part.close();
+}
+
+function logicalReply(
+  reply: NonNullable<ZLinkRawReceivedRecord['reply']>,
+  allocate: RecordMessageAllocator<Message>
+): typeof reply {
+  return (fields) => {
+    const wire = encodeServiceWireRecord(
+      allocate,
+      fields as readonly (Uint8Array | string | RecordPayloadWriter)[]
+    );
+    try {
+      reply(wire);
+    } catch (error) {
+      closeWire(wire);
+      throw error;
+    }
+  };
 }
 
 function replyFields(parts: readonly Buffer[]): readonly Buffer[] {

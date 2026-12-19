@@ -17,6 +17,7 @@ test('one request receive round evaluates permit pressure no more than the pre-r
   );
   let received = false;
   const router = {
+    allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
     setRoutingId() {},
     setReceiveFlowState() {},
     bind() {},

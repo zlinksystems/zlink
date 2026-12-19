@@ -23,6 +23,8 @@ import {
   type Socket
 } from '@zlink-systems/zlink';
 import {
+  allocateNativeRecordMessage,
+  toNativeMessageLike,
   translateBindingResultError,
   submitBindingAsyncSend,
   submitBindingSend
@@ -39,6 +41,7 @@ import type {
   ZLinkRawMonitorPort,
   ZLinkRawMonitorRecord,
   ZLinkRawReceivedRecord,
+  ZLinkRawRecordPart,
   ZLinkRawRouterPort,
   ZLinkRawRouterRoute,
   ZLinkRawSocketPort
@@ -57,6 +60,7 @@ export type {
   ZLinkRawMonitorPort,
   ZLinkRawMonitorRecord,
   ZLinkRawReceivedRecord,
+  ZLinkRawRecordPart,
   ZLinkRawRouterPort,
   ZLinkRawRouterRoute,
   ZLinkRawSocketPort
@@ -254,7 +258,7 @@ class NodeRawRouterPort extends NodeRawSocketPort<RouterSocket> implements ZLink
   private readonly replyParts = (
     targetRid: BindingRoutingId,
     replyToken: ReplyToken,
-    parts: readonly (Uint8Array | string)[]
+    parts: readonly (ZLinkRawRecordPart | string)[]
   ) => {
     // The receive record keeps the binding RoutingId it was delivered with,
     // so the reply addresses that route without rebuilding the identity.
@@ -305,6 +309,10 @@ class NodeRawRouterPort extends NodeRawSocketPort<RouterSocket> implements ZLink
     }
   }
 
+  allocateRecord(byteLength: number): Message {
+    return allocateNativeRecordMessage(byteLength);
+  }
+
   localEndpoint(): string {
     this.requireOpen();
     return this.socket.options.lastEndpoint;
@@ -321,13 +329,13 @@ class NodeRawRouterPort extends NodeRawSocketPort<RouterSocket> implements ZLink
     this.connect(endpoint);
   }
 
-  send(targetRid: string, parts: readonly Uint8Array[]): Promise<void> {
+  send(targetRid: string, parts: readonly ZLinkRawRecordPart[]): Promise<void> {
     this.requireOpen();
     requireParts(parts);
     return submitBindingAsyncSend(this.socket.send(this.preparedRoutingId(targetRid)), parts);
   }
 
-  submitSend(targetRid: string, parts: readonly Uint8Array[]) {
+  submitSend(targetRid: string, parts: readonly ZLinkRawRecordPart[]) {
     this.requireOpen();
     requireParts(parts);
     return submitBindingSend(this.socket.send(this.preparedRoutingId(targetRid)), parts);
@@ -335,7 +343,7 @@ class NodeRawRouterPort extends NodeRawSocketPort<RouterSocket> implements ZLink
 
   request<T>(
     targetRid: string,
-    parts: readonly Uint8Array[],
+    parts: readonly ZLinkRawRecordPart[],
     timeoutMs: number,
     onReply: (parts: readonly Buffer[]) => T,
     onFailed: (error: unknown) => T,
@@ -411,19 +419,23 @@ class NodeRawDealerPort extends NodeRawSocketPort<DealerSocket> implements ZLink
     super(socket);
   }
 
+  allocateRecord(byteLength: number): Message {
+    return allocateNativeRecordMessage(byteLength);
+  }
+
   setRoutingId(routingId: string): void {
     this.requireOpen();
     this.socket.setRoutingId(bindingRoutingId(routingId));
   }
 
-  send(parts: readonly Uint8Array[]): Promise<void> {
+  send(parts: readonly ZLinkRawRecordPart[]): Promise<void> {
     this.requireOpen();
     requireParts(parts);
     return submitBindingAsyncSend(this.socket.send(), parts);
   }
 
   request(
-    parts: readonly Uint8Array[],
+    parts: readonly ZLinkRawRecordPart[],
     timeoutMs: number,
     onAdmitted?: () => void
   ): Promise<readonly Buffer[]> {
@@ -494,29 +506,29 @@ class NodeRawMonitorPort implements ZLinkRawMonitorPort {
 
 function appendRequestParts(
   operation: RequestOperation,
-  parts: readonly Uint8Array[]
+  parts: readonly ZLinkRawRecordPart[]
 ): RequestSubmitOperation {
   requireParts(parts);
-  let next = operation.message(parts[0]);
+  let next = operation.message(toNativeMessageLike(parts[0]) as never);
   for (let index = 1; index < parts.length; index += 1) {
-    next = next.message(parts[index]);
+    next = next.message(toNativeMessageLike(parts[index]) as never);
   }
   return next;
 }
 
 function appendReplyParts(
   operation: ReplyOperation,
-  parts: readonly (Uint8Array | string)[]
+  parts: readonly (ZLinkRawRecordPart | string)[]
 ): ReplySubmitOperation {
   requireParts(parts);
-  let next = operation.message(parts[0]);
+  let next = operation.message(toNativeMessageLike(parts[0]) as never);
   for (let index = 1; index < parts.length; index += 1) {
-    next = next.message(parts[index]);
+    next = next.message(toNativeMessageLike(parts[index]) as never);
   }
   return next;
 }
 
-function requireParts<T extends Uint8Array | string>(parts: readonly T[]): [T, ...T[]] {
+function requireParts<T>(parts: readonly T[]): [T, ...T[]] {
   if (parts.length === 0)
     throw new TypeError('Raw multipart operation requires at least one part.');
   return parts as [T, ...T[]];
@@ -525,7 +537,7 @@ function requireParts<T extends Uint8Array | string>(parts: readonly T[]): [T, .
 type RawReceivedReply = (
   targetRid: BindingRoutingId,
   replyToken: ReplyToken,
-  parts: readonly (Uint8Array | string)[]
+  parts: readonly (ZLinkRawRecordPart | string)[]
 ) => void;
 
 const EMPTY_SOURCE_ROUTE = Buffer.alloc(0);
@@ -540,7 +552,7 @@ class NodeRawReceivedRecord implements ZLinkRawReceivedRecord {
   readonly sourceRoute: Uint8Array;
   readonly routeGeneration: bigint;
   readonly requestSeq?: bigint;
-  readonly reply?: (parts: readonly (Uint8Array | string)[]) => void;
+  readonly reply?: (parts: readonly (ZLinkRawRecordPart | string)[]) => void;
   readonly parts: readonly Buffer[];
 
   constructor(

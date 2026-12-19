@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { ApplicationIngressRecordOwner } from '../../packages/framework/src/runtime/application-jobs/application-ingress-record-owner';
+import { ZLinkBufferMessage } from '../../packages/framework/src/runtime/backend/runtime-message';
 import {
   ApplicationJobQueue,
   resolveApplicationJobQueueConfiguration
@@ -51,6 +52,8 @@ test('raw receive waits for the host permit before touching the binding', async 
   const occupied = await applicationJobs.acquire(undefined, 'remote');
   let receives = 0;
   const router = {
+    allocateRecord: (byteLength: number) =>
+      ZLinkBufferMessage.fromOwned(Buffer.allocUnsafe(byteLength)),
     setRoutingId() {},
     setReceiveFlowState(_state: Parameters<ZLinkRawRouterPort['setReceiveFlowState']>[0]) {},
     bind() {},
@@ -95,6 +98,8 @@ test('raw shutdown cancels a pre-receive capacity wait without touching the bind
   const occupied = await applicationJobs.acquire(undefined, 'remote');
   let receives = 0;
   const router = {
+    allocateRecord: (byteLength: number) =>
+      ZLinkBufferMessage.fromOwned(Buffer.allocUnsafe(byteLength)),
     setRoutingId() {},
     setReceiveFlowState(_state: Parameters<ZLinkRawRouterPort['setReceiveFlowState']>[0]) {},
     bind() {},
@@ -147,6 +152,8 @@ test('raw protocol drop closes its retained Core record and permit exactly once'
   };
   let next = true;
   const router = {
+    allocateRecord: (byteLength: number) =>
+      ZLinkBufferMessage.fromOwned(Buffer.allocUnsafe(byteLength)),
     setRoutingId() {},
     setReceiveFlowState(_state: Parameters<ZLinkRawRouterPort['setReceiveFlowState']>[0]) {},
     bind() {},

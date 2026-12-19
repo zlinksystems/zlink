@@ -1,3 +1,4 @@
+const { allocateRecordBuffer } = require('../helpers/framework-record');
 const {
   ZLinkNodeRawMeshBackend
 } = require('../../../packages/framework/dist/internal');
@@ -25,6 +26,7 @@ function fixture(taskRunner) {
     if (closed) throw new Error(`router.${method} after close`);
   };
   const router = {
+    allocateRecord: allocateRecordBuffer,
     setRoutingId() {},
     setReceiveFlowState() {},
     setReadableHandler(handler) {

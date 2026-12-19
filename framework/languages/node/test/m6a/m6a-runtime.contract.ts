@@ -23,6 +23,7 @@ import type {
   ZLinkRawRouterPort
 } from '../../packages/framework/src/runtime/backend/raw-binding-port';
 import { ZLinkNodeRawMeshBackend } from '../../packages/framework/src/internal';
+import { ZLinkBufferMessage } from '../../packages/framework/src/runtime/backend/runtime-message';
 import {
   RequestResult,
   SubmitResult,
@@ -261,14 +262,20 @@ test('RouteMesh admission preserves an optional maintenance wave across updates'
 });
 
 test('RouteMesh hello advertises the configured host instead of the bind host', async () => {
-  const sent: Array<{ readonly target: string; readonly parts: readonly Uint8Array[] }> = [];
+  const sent: Array<{ readonly target: string; readonly parts: readonly Buffer[] }> = [];
   let routes: Array<{ readonly routingId: string; readonly routeGeneration: bigint }> = [];
   let readableHandler: ((receiveReady: boolean, routeReady: boolean) => void) | undefined;
   let completeHello!: () => void;
   const helloSent = new Promise<void>((resolve) => {
     completeHello = resolve;
   });
+  const toBytes = (parts: readonly (Uint8Array | { data(): Buffer })[]) =>
+    parts.map((part) =>
+      part instanceof Uint8Array ? Buffer.from(part) : Buffer.from(part.data())
+    );
   const router = {
+    allocateRecord: (byteLength: number) =>
+      ZLinkBufferMessage.fromOwned(Buffer.allocUnsafe(byteLength)),
     setReadableHandler(handler: (receiveReady: boolean, routeReady: boolean) => void) {
       readableHandler = handler;
     },
@@ -283,13 +290,13 @@ test('RouteMesh hello advertises the configured host instead of the bind host', 
       assert.equal(routingId, 'peer-node');
       assert.equal(endpoint, 'tcp://127.0.0.1:28731');
     },
-    submitSend(target: string, parts: readonly Uint8Array[]) {
-      sent.push({ target, parts });
+    submitSend(target: string, parts: readonly (Uint8Array | { data(): Buffer })[]) {
+      sent.push({ target, parts: toBytes(parts) });
       completeHello();
       return { result: SubmitResult.Ok, admitted: Promise.resolve() };
     },
-    async send(target: string, parts: readonly Uint8Array[]) {
-      sent.push({ target, parts });
+    async send(target: string, parts: readonly (Uint8Array | { data(): Buffer })[]) {
+      sent.push({ target, parts: toBytes(parts) });
       completeHello();
     },
     receive: () => undefined,
@@ -1260,9 +1267,21 @@ test('raw protocol errors reply when correlation is recoverable and always repor
           routeGeneration: 1n,
           requestSeq: 41n,
           parts: encodeServiceWireFields([encodeServiceRecord('nodeRequest', { correlation: 9n })]),
-          reply(parts) {
-            assert.ok(parts.every((part) => part instanceof Uint8Array));
-            reply = parts;
+          reply(parts: readonly (Uint8Array | string | { data(): Buffer; close(): void })[]) {
+            assert.ok(
+              parts.every(
+                (part) =>
+                  part instanceof Uint8Array ||
+                  (typeof part === 'object' && part !== null && typeof part.data === 'function')
+              )
+            );
+            reply = parts.map((part) =>
+              part instanceof Uint8Array
+                ? part
+                : typeof part === 'string'
+                  ? Buffer.from(part)
+                  : part.data()
+            );
           },
           close() {}
         },
@@ -1374,12 +1393,32 @@ test('#2512 malformed requests recover only schema correlations and original rep
             ...(mode === 'no-token'
               ? {}
               : {
-                  reply(parts: readonly (Uint8Array | string)[]) {
+                  reply(
+                    parts: readonly (Uint8Array | string | { data(): Buffer; close(): void })[]
+                  ) {
                     ++replies;
-                    assert.ok(parts.every((part) => part instanceof Uint8Array));
+                    assert.ok(
+                      parts.every(
+                        (part) =>
+                          part instanceof Uint8Array ||
+                          (typeof part === 'object' &&
+                            part !== null &&
+                            typeof part.data === 'function')
+                      )
+                    );
                     assert.deepEqual(
                       decodeStatefulReply(
-                        [decodeServiceWireEnvelope(parts).head],
+                        [
+                          decodeServiceWireEnvelope(
+                            parts.map((part) =>
+                              part instanceof Uint8Array
+                                ? part
+                                : typeof part === 'string'
+                                  ? Buffer.from(part)
+                                  : part.data()
+                            )
+                          ).head
+                        ],
                         correlation,
                         operation
                       ),
@@ -2421,7 +2460,11 @@ test('channel send projects absent routes and propagates other admission failure
         undefined,
         ServiceWireCommand.admit
       );
-      (runtime as unknown as { router: Pick<ZLinkRawRouterPort, 'submitSend'> }).router = {
+      (
+        runtime as unknown as { router: Pick<ZLinkRawRouterPort, 'allocateRecord' | 'submitSend'> }
+      ).router = {
+        allocateRecord: (byteLength: number) =>
+          ZLinkBufferMessage.fromOwned(Buffer.allocUnsafe(byteLength)),
         submitSend() {
           return { result: SubmitResult.Backpressured, admitted: Promise.reject(cause) };
         }
