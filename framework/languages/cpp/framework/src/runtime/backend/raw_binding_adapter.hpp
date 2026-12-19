@@ -73,8 +73,8 @@ inline result_t<raw_request_completion_t> raw_request_failure_result (
           raw_request_failure_t{phase, std::nullopt, request->internal_errno ()}});
     if (const auto *submit = dynamic_cast<const zlink::submit_error_t *> (&error))
         return result_t<raw_request_completion_t>::success (raw_request_completion_t{
-          runtime::messaging::map_submit_request_result (
-            submit->result (), phase == raw_request_failure_phase_t::completion_terminal),
+          runtime::messaging::map_submit_error_request_result (
+            *submit, phase == raw_request_failure_phase_t::completion_terminal),
           {},
           raw_request_failure_t{phase, submit->result (), submit->internal_errno ()}});
     if (detail::is_cancellation_exception (error))

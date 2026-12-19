@@ -166,8 +166,8 @@ std::exception_ptr map_native_exception (bool classic_publish = false)
                 return std::make_exception_ptr (detail::make_boundary_exception (
                   detail::boundary_error_t::timed_out, submit_error->what ()));
             return std::make_exception_ptr (
-              runtime::messaging::map_channel_submit_result_exception (submit_error->result (),
-                                                                       submit_error->what ()));
+              runtime::messaging::map_channel_submit_error_exception (*submit_error,
+                                                                      submit_error->what ()));
         }
         message = error.what ();
     }

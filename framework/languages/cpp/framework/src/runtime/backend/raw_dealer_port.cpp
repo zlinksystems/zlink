@@ -165,6 +165,8 @@ task_t<void> await_dealer_send_mapped (zlink::async_result_t<void> pending,
         co_return;
     }
     catch (const zlink::submit_error_t &error) {
+        if (runtime::messaging::is_submit_message_too_large (error))
+            throw framework_exception_t (framework_error_kind_t::rejected, failure_context);
         throw runtime::messaging::map_submit_result_exception (
           runtime::messaging::map_submit_completion_result (error.result ()), failure_context);
     }
@@ -183,7 +185,7 @@ task_t<void> finish_send_mapped (zlink::send_submit_operation_t operation,
     }
     catch (const zlink::submit_error_t &error) {
         return task_t<void> (detail::result_access_t::failure<void> (
-          runtime::messaging::map_submit_result_exception (error.result (), failure_context)));
+          runtime::messaging::map_submit_error_exception (error, failure_context)));
     }
 }
 
@@ -233,7 +235,7 @@ task_t<void> raw_dealer_port_t::send_message_mapped (zlink::message_t message,
     }
     catch (const zlink::submit_error_t &error) {
         return task_t<void> (detail::result_access_t::failure<void> (
-          runtime::messaging::map_submit_result_exception (error.result (), failure_context)));
+          runtime::messaging::map_submit_error_exception (error, failure_context)));
     }
 }
 
