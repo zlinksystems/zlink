@@ -23,7 +23,6 @@ import {
   type Socket
 } from '@zlink-systems/zlink';
 import {
-  allocateNativeRecordMessage,
   toNativeMessageLike,
   translateBindingResultError,
   submitBindingAsyncSend,
@@ -309,10 +308,6 @@ class NodeRawRouterPort extends NodeRawSocketPort<RouterSocket> implements ZLink
     }
   }
 
-  allocateRecord(byteLength: number): Message {
-    return allocateNativeRecordMessage(byteLength);
-  }
-
   localEndpoint(): string {
     this.requireOpen();
     return this.socket.options.lastEndpoint;
@@ -417,10 +412,6 @@ class NodeRawRouterPort extends NodeRawSocketPort<RouterSocket> implements ZLink
 class NodeRawDealerPort extends NodeRawSocketPort<DealerSocket> implements ZLinkRawDealerPort {
   constructor(socket: DealerSocket) {
     super(socket);
-  }
-
-  allocateRecord(byteLength: number): Message {
-    return allocateNativeRecordMessage(byteLength);
   }
 
   setRoutingId(routingId: string): void {

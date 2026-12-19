@@ -65,7 +65,6 @@ export type ZLinkRawRequestOperation = Pick<OperationHandle<unknown>, 'id' | 'de
   NodeRequestProgress;
 
 export interface ZLinkRawRouterPort extends ZLinkRawSocketPort {
-  allocateRecord(byteLength: number): Message;
   setReceiveFlowState(state: 'running' | 'paused'): void;
   /** Reports Core submit synchronously; admitted observes only pending admission. */
   submitSend(targetRid: string, parts: readonly ZLinkRawRecordPart[]): ZLinkRawSendSubmission;
@@ -91,7 +90,6 @@ export interface ZLinkRawRouterPort extends ZLinkRawSocketPort {
 }
 
 export interface ZLinkRawDealerPort extends ZLinkRawSocketPort {
-  allocateRecord(byteLength: number): Message;
   setRoutingId(routingId: string): void;
   send(parts: readonly ZLinkRawRecordPart[]): Promise<void>;
   request(

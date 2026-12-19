@@ -3,7 +3,9 @@
 const assert = require('node:assert/strict');
 const asyncHooks = require('node:async_hooks');
 const test = require('node:test');
-const { allocateRecordBuffer } = require('./helpers/framework-record');
+const {
+  ZLinkBufferMessage
+} = require('../../packages/framework/dist/runtime/backend/runtime-message');
 const {
   ChannelDispatchQueue,
   ZLinkChannelReceiveLoop
@@ -54,10 +56,10 @@ function makeRequestRecord(seq, payload, routingId = 'client-1') {
     seq.toString(16).padStart(32, '0'),
     false,
     undefined,
-    allocateRecordBuffer
+    'record'
   );
   return {
-    parts,
+    parts: [ZLinkBufferMessage.fromOwned(parts[0])],
     routingId,
     replyToken: `tok-${seq}`,
     close() {}
@@ -76,10 +78,10 @@ function makeSendRecord(seq, payload, routingId = 'client-1') {
     undefined,
     false,
     undefined,
-    allocateRecordBuffer
+    'record'
   );
   return {
-    parts,
+    parts: [ZLinkBufferMessage.fromOwned(parts[0])],
     routingId,
     replyToken: null,
     close() {}
@@ -130,7 +132,6 @@ test('64 sync request+send messages in one batch create 0 Framework Promises in 
   });
 
   const router = {
-    allocateRecord: allocateRecordBuffer,
     recv() {
       return records.shift();
     },
@@ -162,11 +163,11 @@ test('64 sync request+send messages in one batch create 0 Framework Promises in 
   const dispatchQueue = new ChannelDispatchQueue();
   let inDispatch = false;
   let promisesInDispatch = 0;
-  const origExecute = dispatchQueue.executeItem.bind(dispatchQueue);
-  dispatchQueue.executeItem = (item) => {
+  const origDispatch = dispatcher.dispatch.bind(dispatcher);
+  dispatcher.dispatch = (...args) => {
     inDispatch = true;
     try {
-      return origExecute(item);
+      return origDispatch(...args);
     } finally {
       inDispatch = false;
     }
@@ -252,7 +253,6 @@ test('async handler 1 waiting does not block handler 2 and keeps payload/reply i
   });
 
   const router = {
-    allocateRecord: allocateRecordBuffer,
     recv() {
       return records.shift();
     },
@@ -344,7 +344,6 @@ test('stop() waits until all received and queued records finish and returns all 
   });
 
   const router = {
-    allocateRecord: allocateRecordBuffer,
     recv() {
       return records.shift();
     },
@@ -424,7 +423,6 @@ test('130 records drain across 3 rotations without any new waitForReadable event
   });
 
   const router = {
-    allocateRecord: allocateRecordBuffer,
     recv() {
       return records.shift();
     },
@@ -525,7 +523,6 @@ test('permits return once on normal, sync throw, async rejection, and stop paths
   });
 
   const router = {
-    allocateRecord: allocateRecordBuffer,
     recv() {
       return records.shift();
     },
@@ -593,7 +590,6 @@ test('10ms dispatch time budget yields via setImmediate before finishing all 10x
   });
 
   const router = {
-    allocateRecord: allocateRecordBuffer,
     recv() {
       return records.shift();
     },

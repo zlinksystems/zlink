@@ -1,9 +1,8 @@
 import {
   decodeRecord,
   decodeRecordBuffer,
-  encodeRecordMessage,
-  RecordKind,
-  type RecordMessageAllocator
+  encodeRecord,
+  RecordKind
 } from '../foundation/record-envelope';
 import { JSON_CONTENT_TYPE } from '../foundation/service-wire-constants';
 export { JSON_CONTENT_TYPE } from '../foundation/service-wire-constants';
@@ -61,7 +60,7 @@ import {
   type ZLinkHandlerMessageType
 } from '../../contracts/Common/HandlerMessageType';
 
-type ChannelRecordTarget = boolean | RecordMessageAllocator;
+type ChannelRecordTarget = boolean | 'record';
 
 interface ChannelHeaderWriter {
   readonly buf: Uint8Array;
@@ -684,10 +683,9 @@ function writeChannelParts(
     if (payloadView !== undefined) {
       return encodeChannelMultipartApplicationPayload(writer.buf, writer.pos, payloadView);
     }
-    if (typeof forService === 'function') {
+    if (forService === 'record') {
       return [
-        encodeRecordMessage(
-          forService,
+        encodeRecord(
           RecordKind.Channel,
           writer.buf.subarray(0, writer.pos),
           isMessage(payload) ? payload.data() : payload

@@ -7,7 +7,6 @@ import type { Message } from '../../../contracts/Common/Message';
 import type { ZLinkBackendObject } from '../contracts';
 import { ZLinkBufferMessage } from '../runtime-message';
 import {
-  allocateNativeRecordMessage,
   closeBindingHandle,
   isContextTerminatedError,
   isRouteRecvRetryable,
@@ -146,7 +145,6 @@ export function wrapSocket<T extends { close(): void }>(
   };
   const adapter = {
     nativeInstance,
-    ...(hasRequest ? { allocateRecord: allocateNativeRecordMessage } : {}),
     receiveAdmission: undefined as
       import('../../foundation/service-liveness-registry').ServiceLivenessConnection | undefined,
     async dispose(): Promise<void> {

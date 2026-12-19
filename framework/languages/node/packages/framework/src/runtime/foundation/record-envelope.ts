@@ -23,15 +23,6 @@ export function materializeRecordPayload(payload: Uint8Array | RecordPayloadWrit
 
 export type RecordPayload = Uint8Array | string | RecordPayloadWriter;
 
-export interface RecordMessage {
-  data(): Buffer;
-  close(): void;
-}
-
-export type RecordMessageAllocator<T extends RecordMessage = RecordMessage> = (
-  byteLength: number
-) => T;
-
 export function recordByteLength(head: Uint8Array, payload?: RecordPayload): number {
   const payloadLength =
     typeof payload === 'string' ? Buffer.byteLength(payload) : (payload?.byteLength ?? 0);
@@ -57,22 +48,6 @@ export function writeRecord(
 
 export function encodeRecord(kind: RecordKind, head: Uint8Array, payload?: RecordPayload): Buffer {
   return writeRecord(Buffer.allocUnsafe(recordByteLength(head, payload)), kind, head, payload);
-}
-
-export function encodeRecordMessage<T extends RecordMessage>(
-  allocate: RecordMessageAllocator<T>,
-  kind: RecordKind,
-  head: Uint8Array,
-  payload?: RecordPayload
-): T {
-  const message = allocate(recordByteLength(head, payload));
-  try {
-    writeRecord(message.data(), kind, head, payload);
-    return message;
-  } catch (error) {
-    message.close();
-    throw error;
-  }
 }
 
 export function decodeRecordKind<T extends Uint8Array | { data(): Uint8Array }>(

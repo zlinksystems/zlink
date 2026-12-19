@@ -24,7 +24,6 @@ import { ZLinkConfigurationException, type ZLinkRouteChannelOptions } from '../c
 import type { ZLinkBackendSpotRouteBridge } from '../backend/contracts';
 import type { ZLinkRuntimeMetrics } from '../diagnostics';
 import {
-  closeMessages,
   decodeChannelEnvelope,
   encodeChannelErrorReplyParts,
   encodeChannelReplyParts,
@@ -152,7 +151,6 @@ export class ZLinkChannelRequestDispatcher {
       send?: () => ZLinkMultipartOperation<ZLinkMultipartAsyncSubmitOperation>;
     },
     router: {
-      allocateRecord(byteLength: number): Message;
       reply(routingId: unknown, replyToken: unknown): ZLinkMultipartReplyOperation;
     },
     signal?: AbortSignal,
@@ -196,7 +194,7 @@ export class ZLinkChannelRequestDispatcher {
                   malformedProtocolErrorRequestHeader(this.options.channelName, info),
                   protocolError,
                   undefined,
-                  router.allocateRecord
+                  'record'
                 );
                 this.submitReplyParts(router, received.routingId, replyToken, parts, signal);
               }
@@ -363,16 +361,11 @@ export class ZLinkChannelRequestDispatcher {
     parts: readonly MessageLike[],
     signal?: AbortSignal
   ): void {
-    try {
-      const op =
-        parts.length === 1
-          ? router.reply(routingId, replyToken).message(parts[0]!)
-          : appendParts(router.reply(routingId, replyToken), parts);
-      this.submitReply(op, signal);
-    } catch (error) {
-      closeMessages(parts);
-      throw error;
-    }
+    const op =
+      parts.length === 1
+        ? router.reply(routingId, replyToken).message(parts[0]!)
+        : appendParts(router.reply(routingId, replyToken), parts);
+    this.submitReply(op, signal);
   }
 
   private submitReply(operation: ZLinkMultipartReplyOperation, signal?: AbortSignal): void {
@@ -423,7 +416,6 @@ class ZLinkChannelRequestDispatch implements ZLinkRequestDispatch<ZLinkMessageCo
     readonly signal: AbortSignal | undefined,
     private readonly dispatcher: ZLinkChannelRequestDispatcher,
     private readonly router: {
-      allocateRecord(byteLength: number): Message;
       reply(routingId: unknown, replyToken: unknown): ZLinkMultipartReplyOperation;
     },
     private readonly routingId: unknown,
@@ -448,7 +440,7 @@ class ZLinkChannelRequestDispatch implements ZLinkRequestDispatch<ZLinkMessageCo
       this.envelope.header,
       reply,
       this.codecs,
-      this.router.allocateRecord
+      'record'
     );
     this.dispatcher.submitReplyParts(
       this.router,
@@ -464,7 +456,7 @@ class ZLinkChannelRequestDispatch implements ZLinkRequestDispatch<ZLinkMessageCo
       this.envelope.header,
       error,
       undefined,
-      this.router.allocateRecord
+      'record'
     );
     this.dispatcher.submitReplyParts(
       this.router,

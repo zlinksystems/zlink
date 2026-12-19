@@ -1759,8 +1759,8 @@ test('ClientServer admits HELLO and dispatches the separate ChannelHeader record
   let reply;
   const pushedFrames = [];
   const application = channelEnvelope
-    .encodeChannelEnvelopeParts(3, 'orders', 'notice', { value: 'application' }, undefined, undefined, undefined, undefined, false, undefined, allocateRecordBuffer)
-    .map((part) => zlink.Message.from(part.data()));
+    .encodeChannelEnvelopeParts(3, 'orders', 'notice', { value: 'application' }, undefined, undefined, undefined, undefined, false, undefined, 'record')
+    .map((part) => zlink.Message.from(part));
   const received = [[hello], application].map((parts) => ({
     parts,
     replyToken: parts === application ? null : {},
@@ -2471,13 +2471,13 @@ test('ClientServer readiness reduces the outbound request budget without moving 
   let submittedTimeoutMs;
   dealer.request = physicalRequest(async (parts, timeoutMs) => {
     submittedTimeoutMs = timeoutMs;
-    const messages = parts.map((part) => zlink.Message.from(part.data()));
+    const messages = parts.map((part) => zlink.Message.from(part));
     try {
       const header = channelEnvelope.decodeChannelHeader(messages, true, true);
       assert.equal(header.deadline, new Date(1050).toISOString());
       return channelEnvelope
-        .encodeChannelReplyParts(header, { found: true }, undefined, allocateRecordBuffer)
-        .map((part) => zlink.Message.from(part.data()));
+        .encodeChannelReplyParts(header, { found: true }, undefined, 'record')
+        .map((part) => zlink.Message.from(part));
     } finally {
       channelEnvelope.closeMessages(messages);
     }
@@ -2979,13 +2979,13 @@ test('ClientServer readiness and HWM admission retain one logical request entry'
   assert.equal(register.mock.callCount(), 1);
   assert.equal(entry.isPending(), true);
   releaseAdmission();
-  const messages = parts.map((part) => zlink.Message.from(part.data()));
+  const messages = parts.map((part) => zlink.Message.from(part));
   try {
     const header = channelEnvelope.decodeChannelHeader(messages, true, true);
     releaseReply(
       channelEnvelope
-        .encodeChannelReplyParts(header, { found: true }, undefined, allocateRecordBuffer)
-        .map((part) => zlink.Message.from(part.data()))
+        .encodeChannelReplyParts(header, { found: true }, undefined, 'record')
+        .map((part) => zlink.Message.from(part))
     );
   } finally {
     channelEnvelope.closeMessages(messages);

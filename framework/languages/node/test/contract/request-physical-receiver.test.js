@@ -1490,7 +1490,7 @@ for (const publicResult of ['submit', 'yield']) {
             correlationId: '0123456789abcdef0123456789abcdef'
           },
           { answer: 42 }
-        , undefined, allocateRecordBuffer).map((value) => zlink.Message.from(value.data()));
+        , undefined, 'record').map((value) => zlink.Message.from(value));
         const closes = parts.map(() => 0);
         const originalClose = parts.map((part) => part.close);
         const originalData = parts[0].data;
@@ -1665,7 +1665,7 @@ for (const publicResult of ['create', 'map']) {
           correlationId: '0123456789abcdef0123456789abcdef'
         },
         { answer: 42 }
-      , undefined, allocateRecordBuffer).map((value) => zlink.Message.from(value.data()));
+      , undefined, 'record').map((value) => zlink.Message.from(value));
       const data = parts[0].data;
       const close = parts.map((part) => part.close);
       const closes = parts.map(() => 0);
@@ -2040,7 +2040,7 @@ for (const boundary of ['source', 'codec']) {
           correlationId: '0123456789abcdef0123456789abcdef'
         },
         { answer: 42 }
-      , undefined, allocateRecordBuffer).map((value) => zlink.Message.from(value.data()));
+      , undefined, 'record').map((value) => zlink.Message.from(value));
       const data = parts[0].data;
       const close = parts.map((part) => part.close),
         closes = [0];
@@ -2196,7 +2196,7 @@ for (const throwing of [false, true]) {
         correlationId: '0123456789abcdef0123456789abcdef'
       },
       { answer: 42 }
-    , undefined, allocateRecordBuffer).map((value) => zlink.Message.from(value.data()));
+    , undefined, 'record').map((value) => zlink.Message.from(value));
     const close = parts.map((part) => part.close),
       closes = [0];
     parts.forEach((part, index) => {

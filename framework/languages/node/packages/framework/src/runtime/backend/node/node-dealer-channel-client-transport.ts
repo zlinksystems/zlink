@@ -7,12 +7,11 @@ import {
   rejectZLinkRequestReply,
   type ZLinkRequestResult
 } from '../../messaging/request-result';
-import { allocateNativeRecordMessage, bindingRequestReply } from './node-backend-adapter-support';
+import { bindingRequestReply } from './node-backend-adapter-support';
 import type { DealerSocket, Message, PubSocket } from '@zlink-systems/zlink';
 import { ZLinkConfigurationException } from '../../configuration';
 import { ZLinkSubmitStatus, type ZLinkSubmitResult } from '../../messaging/submission-result';
 import {
-  closeMessages,
   decodeChannelReply,
   encodeChannelEnvelopeParts,
   ZLinkChannelMessageKind
@@ -52,16 +51,10 @@ export class ZLinkDealerChannelClientTransport implements ZLinkChannelClientTran
         undefined,
         true,
         metadata,
-        allocateNativeRecordMessage
+        'record'
       )
     );
-    let submission;
-    try {
-      submission = appendParts(this.dealer.send(), parts).submit();
-    } catch (error) {
-      closeMessages(parts);
-      throw error;
-    }
+    const submission = appendParts(this.dealer.send(), parts).submit();
     await submission.admitted;
     return { status: ZLinkSubmitStatus.Submitted };
   }
@@ -103,58 +96,52 @@ export class ZLinkDealerChannelClientTransport implements ZLinkChannelClientTran
           undefined,
           true,
           metadata,
-          allocateNativeRecordMessage
+          'record'
         )
       );
-      let submitted = false;
-      try {
-        const operation = appendParts(this.dealer.request(), parts);
-        if (timeoutMs !== undefined) operation.timeout(timeoutMs);
-        const decode = (raw: unknown): TReply => {
-          const reply = raw as readonly Message[];
-          try {
-            return decodeChannelReply<TReply>(
-              reply,
-              undefined,
-              requestOperation.replyType,
-              undefined,
-              true
-            );
-          } finally {
-            closeReply(reply);
+      const operation = appendParts(this.dealer.request(), parts);
+      if (timeoutMs !== undefined) operation.timeout(timeoutMs);
+      const decode = (raw: unknown): TReply => {
+        const reply = raw as readonly Message[];
+        try {
+          return decodeChannelReply<TReply>(
+            reply,
+            undefined,
+            requestOperation.replyType,
+            undefined,
+            true
+          );
+        } finally {
+          closeReply(reply);
+        }
+      };
+      requestOperation.mapCaller(decode, identityRequestReply);
+      if (requestOperation.isPending()) {
+        const receiver = {
+          operationCompleted: (_id: bigint, raw: unknown) => {
+            if (requestOperation.complete(raw)) return;
+            try {
+              requestOperation.resolveCaller(decode(raw));
+            } catch (error) {
+              requestOperation.rejectCaller(error);
+            }
+          },
+          operationFailed: (_id: bigint, error: unknown) => {
+            let failure = error;
+            try {
+              failure = mapRequestFailure(error, 'channel request');
+            } catch (mapped) {
+              failure = mapped;
+            }
+            requestOperation.fail(failure);
           }
         };
-        requestOperation.mapCaller(decode, identityRequestReply);
-        if (requestOperation.isPending()) {
-          const receiver = {
-            operationCompleted: (_id: bigint, raw: unknown) => {
-              if (requestOperation.complete(raw)) return;
-              try {
-                requestOperation.resolveCaller(decode(raw));
-              } catch (error) {
-                requestOperation.rejectCaller(error);
-              }
-            },
-            operationFailed: (_id: bigint, error: unknown) => {
-              let failure = error;
-              try {
-                failure = mapRequestFailure(error, 'channel request');
-              } catch (mapped) {
-                failure = mapped;
-              }
-              requestOperation.fail(failure);
-            }
-          };
-          try {
-            const submission = operation.submit();
-            submitted = true;
-            bindingRequestReply(submission, receiver, requestOperation, undefined, onAdmitted);
-          } catch (error) {
-            receiver.operationFailed(requestOperation.id, error);
-          }
+        try {
+          const submission = operation.submit();
+          bindingRequestReply(submission, receiver, requestOperation, undefined, onAdmitted);
+        } catch (error) {
+          receiver.operationFailed(requestOperation.id, error);
         }
-      } finally {
-        if (!submitted) closeMessages(parts);
       }
       return {
         pending: requestOperation.promise,

@@ -87,14 +87,11 @@ export class ZLinkChannelOutboundOperations {
       undefined,
       this.dispatchServices.flowCreationEnabled(),
       metadata,
-      dealer.allocateRecord
+      'record'
     ) as readonly Message[];
     try {
       await dealer.send(parts);
     } catch (error) {
-      if (!(isZLinkBackendResultError(error) && error.phase === 'completion')) {
-        closeMessages(parts);
-      }
       if (isZLinkBackendResultError(error) && error.operation === 'submit') {
         return classifySubmitResult(error.result, 'One-way send', error.phase);
       }
@@ -224,7 +221,7 @@ export class ZLinkChannelOutboundOperations {
               correlationId,
               this.dispatchServices.flowCreationEnabled(),
               metadata,
-              dealer.allocateRecord
+              'record'
             ) as readonly Message[];
             this.dispatchServices.beginOutbound(ZLinkMessageFlowOutcome.Sent)?.trace({
               surface: ZLinkDispatchErrorSurface.Channel,
@@ -235,18 +232,13 @@ export class ZLinkChannelOutboundOperations {
               packetName,
               correlationId
             });
-            try {
-              dealer.request(
-                parts,
-                remainingRequestTimeout(`Channel request '${channelName}'`, deadlineMs),
-                onAdmitted,
-                requestOperation,
-                receiver
-              );
-            } catch (error) {
-              closeMessages(parts);
-              throw error;
-            }
+            dealer.request(
+              parts,
+              remainingRequestTimeout(`Channel request '${channelName}'`, deadlineMs),
+              onAdmitted,
+              requestOperation,
+              receiver
+            );
           })().catch((error) => receiver.operationFailed(operation.id, error, undefined));
         },
         (raw) => {

@@ -2,7 +2,6 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { allocateRecordBuffer } = require('./helpers/framework-record');
 const { encodeChannelHeader } = require('./helpers/protobuf-channel-header');
 const {
   ZLinkChannelReceiveLoop
@@ -79,9 +78,9 @@ test('server receive loop decodes each application record once and reuses permit
       undefined,
       false,
       undefined,
-      allocateRecordBuffer
+      'record'
     );
-    records.push(makeFakeRecord(parts, `peer-${i % 4}`, null));
+    records.push(makeFakeRecord([ZLinkBufferMessage.fromOwned(parts[0])], `peer-${i % 4}`, null));
   }
 
   let handled = 0;
@@ -110,7 +109,6 @@ test('server receive loop decodes each application record once and reuses permit
   });
 
   const router = {
-    allocateRecord: allocateRecordBuffer,
     recv() {
       return records.shift();
     },
@@ -213,7 +211,6 @@ test('0x01 control record goes to infrastructure handler while malformed 0x02 re
   });
 
   const router = {
-    allocateRecord: allocateRecordBuffer,
     recv() {
       return records.shift();
     },

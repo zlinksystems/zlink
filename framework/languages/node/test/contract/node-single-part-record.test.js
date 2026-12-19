@@ -98,10 +98,10 @@ test('ChannelHeader carries payload bytes, including zero bytes, in the same par
     [{ body: '한글' }, Buffer.from('{"body":"한글"}')]
   ]) {
     const parts = encodeChannelEnvelopePartsAtDeadline(
-      1, 'echo', 'Echo', payload, undefined, undefined, undefined, undefined, false, undefined, allocateRecordBuffer
+      1, 'echo', 'Echo', payload, undefined, undefined, undefined, undefined, false, undefined, 'record'
     );
     assert.equal(parts.length, 1);
-    const wire = parts[0].data();
+    const wire = parts[0];
     assert.equal(wire[0], 2);
     assert.deepEqual(wire.subarray(5 + wire.readUInt32BE(1)), expected);
     const decoded = decodeChannelEnvelope([ZLinkBufferMessage.fromOwned(wire)], undefined, true, true);
