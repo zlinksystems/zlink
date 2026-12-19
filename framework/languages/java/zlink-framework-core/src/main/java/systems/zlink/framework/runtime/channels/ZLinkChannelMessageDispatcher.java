@@ -16,6 +16,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
@@ -31,13 +32,14 @@ final class ZLinkChannelMessageDispatcher {
     private final ZLinkChannelDispatchReporter errors;
     private final ZLinkMessageFlowTracer flow;
     private final Function<String, ZLinkClientServerServerState> serverStates;
+    private final ZLinkRuntimeEventDispatcher runtimeEvents;
 
     ZLinkChannelMessageDispatcher(
             ZLinkChannelDispatchRegistry registry,
             ZLinkChannelHandlerInvoker invoker,
             ZLinkChannelDispatchReporter errors,
             ZLinkMessageFlowTracer flow) {
-        this(registry, invoker, errors, flow, ignored -> null);
+        this(registry, invoker, errors, flow, ignored -> null, null);
     }
 
     ZLinkChannelMessageDispatcher(
@@ -46,11 +48,23 @@ final class ZLinkChannelMessageDispatcher {
             ZLinkChannelDispatchReporter errors,
             ZLinkMessageFlowTracer flow,
             Function<String, ZLinkClientServerServerState> serverStates) {
+        this(registry, invoker, errors, flow, serverStates, null);
+    }
+
+    ZLinkChannelMessageDispatcher(
+            ZLinkChannelDispatchRegistry registry,
+            ZLinkChannelHandlerInvoker invoker,
+            ZLinkChannelDispatchReporter errors,
+            ZLinkMessageFlowTracer flow,
+            Function<String, ZLinkClientServerServerState> serverStates,
+            ZLinkRuntimeEventDispatcher runtimeEvents) {
         this.registry = registry;
         this.invoker = invoker;
         this.errors = errors;
         this.flow = flow;
         this.serverStates = serverStates == null ? ignored -> null : serverStates;
+        this.runtimeEvents =
+                runtimeEvents == null ? new ZLinkRuntimeEventDispatcher() : runtimeEvents;
     }
 
     private static final CompletableFuture<Void> COMPLETED = CompletableFuture.completedFuture(null);
@@ -296,8 +310,90 @@ final class ZLinkChannelMessageDispatcher {
                 return COMPLETED;
             }
             ZLinkClientServerServerState serverState = serverStates.apply(channelName);
+            RoutingId senderRidObj = received.getRoutingId().orElseThrow();
+            String sourceRid = senderRidObj.toString();
+            String messageChannel = packet.header().channelName();
+            if (!channelName.equals(messageChannel)) {
+                String senderAddress =
+                        serverState == null
+                                ? ZLinkClientServerServerState.UNKNOWN_ADDRESS
+                                : serverState.senderAddress(senderRidObj);
+                runtimeEvents.publishClientServerWrongChannel(
+                        channelName, messageChannel, sourceRid, senderAddress);
+                ZLinkFrameworkException protocolError =
+                        new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                                "message channel '"
+                                        + messageChannel
+                                        + "' does not match server channel '"
+                                        + channelName
+                                        + "'");
+                if (isRequest && packet.header().canCorrelateReply() && record.tryBeginReply()) {
+                    errors.replyError(
+                            received,
+                            ZLinkDispatchErrorSurface.CHANNEL,
+                            ZLinkDispatchMessageKind.REQUEST,
+                            ZLinkDispatchErrorReason.INVALID_FRAME,
+                            packet.packetName(),
+                            channelName,
+                            sourceRid,
+                            packet.header(),
+                            protocolError);
+                } else {
+                    errors.report(
+                            ZLinkDispatchErrorSurface.CHANNEL,
+                            isRequest
+                                    ? ZLinkDispatchMessageKind.REQUEST
+                                    : ZLinkDispatchMessageKind.SEND,
+                            ZLinkDispatchErrorReason.INVALID_FRAME,
+                            ZLinkDispatchErrorAction.DROP,
+                            packet.packetName(),
+                            channelName,
+                            sourceRid,
+                            protocolError);
+                }
+                return COMPLETED;
+            }
+            int headerKind = packet.header().kind();
+            boolean validKind =
+                    isRequest
+                            ? headerKind == ZLinkChannelEnvelope.KIND_REQUEST
+                            : headerKind == ZLinkChannelEnvelope.KIND_COMMAND;
+            if (!validKind) {
+                ZLinkFrameworkException protocolError =
+                        new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                                "invalid ClientServer header kind "
+                                        + headerKind
+                                        + " for "
+                                        + (isRequest ? "request" : "send"));
+                if (isRequest && packet.header().canCorrelateReply() && record.tryBeginReply()) {
+                    errors.replyError(
+                            received,
+                            ZLinkDispatchErrorSurface.CHANNEL,
+                            ZLinkDispatchMessageKind.REQUEST,
+                            ZLinkDispatchErrorReason.INVALID_FRAME,
+                            packet.packetName(),
+                            channelName,
+                            sourceRid,
+                            packet.header(),
+                            protocolError);
+                } else {
+                    errors.report(
+                            ZLinkDispatchErrorSurface.CHANNEL,
+                            isRequest
+                                    ? ZLinkDispatchMessageKind.REQUEST
+                                    : ZLinkDispatchMessageKind.SEND,
+                            ZLinkDispatchErrorReason.INVALID_FRAME,
+                            ZLinkDispatchErrorAction.DROP,
+                            packet.packetName(),
+                            channelName,
+                            sourceRid,
+                            protocolError);
+                }
+                return COMPLETED;
+            }
             if (serverState != null && !serverState.isAcceptingWork()) {
-                String sourceRid = received.getRoutingId().map(RoutingId::toString).orElse(null);
                 ZLinkFrameworkException rejected =
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.REJECTED,

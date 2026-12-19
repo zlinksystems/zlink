@@ -680,7 +680,8 @@ public final class ZLinkChannelRuntime
                         channelHandlerInvoker,
                         dispatchReporter,
                         dispatchErrors.flow(),
-                        sockets::clientServerServerState);
+                        sockets::clientServerServerState,
+                        eventDispatcher);
         this.routeDispatcher =
                 new ZLinkChannelRouteDispatcher(
                         sockets,
