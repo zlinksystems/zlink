@@ -13,11 +13,17 @@ const ADMITTED_PROPERTY: PropertyDescriptor = {
     return this[REQUEST_ADMISSION].observe();
   }
 };
+const COMPLETED_ADMISSION_PROPERTY: PropertyDescriptor = {
+  get(): Promise<void> {
+    return completedAdmission;
+  }
+};
 
 /** Transport preparation is separate from typed result delivery. */
 export interface ZLinkRequestResult<TReply> {
   readonly operation?: PendingOperation<TReply>;
   readonly pending: Promise<unknown>;
+  readonly immediatelyAdmitted?: boolean;
   decode(value: unknown): TReply;
   readonly mapFailure: (error: unknown) => unknown;
 }
@@ -100,30 +106,46 @@ export function createZLinkRequest<TReply>(
   start: (onAdmitted: () => void) => ZLinkRequestResult<TReply>,
   deliverReply?: (reply: Promise<TReply>) => Promise<TReply>
 ): ZLinkRequest<TReply> {
-  const admission = new RequestAdmission();
-  const confirm = (): void => admission.confirm();
+  let admission: RequestAdmission | undefined;
+  let admittedEarly = false;
+  const confirm = (): void => {
+    if (admission !== undefined) admission.confirm();
+    else admittedEarly = true;
+  };
   let pending: Promise<TReply>;
   try {
     const result = start(confirm);
+    if (
+      result.immediatelyAdmitted === true &&
+      result.decode === identityRequestReply &&
+      result.mapFailure === identityRequestReply
+    ) {
+      const reply = deliverReply?.(result.pending as Promise<TReply>) ?? (result.pending as Promise<TReply>);
+      return Object.defineProperty(reply, 'admitted', COMPLETED_ADMISSION_PROPERTY) as ZLinkRequest<TReply>;
+    }
+    admission = new RequestAdmission();
+    if (admittedEarly) admission.confirm();
+    const resolvedAdmission = admission;
     const onValue = (value: unknown): TReply => {
       try {
         const reply = result.decode(value);
-        admission.confirm();
+        resolvedAdmission.confirm();
         return reply;
       } catch (error) {
-        admission.fail(error);
+        resolvedAdmission.fail(error);
         throw error;
       }
     };
     const onFailure = (error: unknown): never => {
       const failure = requestFailure(result, error);
-      admission.fail(failure);
+      resolvedAdmission.fail(failure);
       throw failure;
     };
     if (result.operation !== undefined && result.operation.mapCaller(onValue, onFailure)) {
       pending = result.operation.promise;
     } else pending = result.pending.then(onValue, onFailure);
   } catch (error) {
+    admission ??= new RequestAdmission();
     admission.fail(error);
     pending = Promise.reject(error);
   }

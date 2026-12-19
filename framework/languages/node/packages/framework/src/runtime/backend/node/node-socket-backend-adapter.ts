@@ -12,6 +12,8 @@ import {
   isContextTerminatedError,
   isRouteRecvRetryable,
   submitBindingRequest,
+  submitBindingRawRequest,
+  submitBindingSend,
   closeBindingReply,
   submitBindingPublish,
   submitBindingReply,
@@ -371,6 +373,28 @@ export function wrapSocket<T extends { close(): void }>(
           toNativeRoutingId(routingId)
         ),
         payload
+      );
+    },
+    submitSend(payload: unknown): import('../raw-binding-port').ZLinkRawSendSubmission {
+      if (!hasRequest || hasRoutedPeer) {
+        throw new TypeError('Direct submitSend requires a DEALER socket.');
+      }
+      return submitBindingSend(
+        (nativeInstance as T & { send(): ZLinkBindingAsyncSendOperation }).send(),
+        payload
+      );
+    },
+    submitRequest(
+      payload: unknown,
+      timeoutMs: number | undefined
+    ): import('@zlink-systems/zlink').RequestSubmission {
+      if (!hasRequest || hasRoutedPeer) {
+        throw new TypeError('Direct submitRequest requires a DEALER socket.');
+      }
+      return submitBindingRawRequest(
+        (nativeInstance as T & { request(): ZLinkBindingRequestOperation }).request(),
+        payload,
+        timeoutMs
       );
     },
     request(...args: unknown[]): unknown {

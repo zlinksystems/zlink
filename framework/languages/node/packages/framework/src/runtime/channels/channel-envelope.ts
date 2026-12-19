@@ -200,6 +200,42 @@ export function encodeChannelEnvelopeParts(
   );
 }
 
+export function encodeChannelRecordMessageAtDeadline(
+  kind: ZLinkChannelMessageKind,
+  channelName: string,
+  packetName: string | undefined,
+  payload: unknown,
+  deadlineUnixMs: number | undefined,
+  topic: string | undefined,
+  codecs: ZLinkChannelEnvelopeCodecRegistry | undefined,
+  correlationId: string | undefined,
+  createFlow: boolean,
+  metadata: ReadonlyMap<string, string>,
+  allocator: RecordMessageAllocator
+): MessageLike {
+  if (
+    deadlineUnixMs !== undefined &&
+    (!Number.isSafeInteger(deadlineUnixMs) || deadlineUnixMs <= 0)
+  ) {
+    throw new RangeError('deadlineUnixMs must be a positive safe integer.');
+  }
+  const messageName = resolveFrameworkPacketName(payload, packetName, 'Channel');
+  return encodePayloadSingleRecord(
+    payload,
+    codecsForFrameworkPacket(messageName, codecs),
+    messageName,
+    'payload',
+    kind,
+    channelName,
+    correlationId,
+    deadlineUnixMs,
+    topic,
+    createFlow,
+    metadata,
+    allocator
+  );
+}
+
 /**
  * Encodes an outbound channel envelope with a deadline that was established
  * before synchronous payload encoding began. This is an internal runtime
@@ -544,6 +580,120 @@ export function closeMessages(parts: readonly MessageLike[]): void {
     if (typeof (part as { close?: unknown }).close === 'function') {
       (part as Message).close();
     }
+  }
+}
+
+function encodePayloadSingleRecord(
+  value: unknown,
+  codecs: ZLinkChannelEnvelopeCodecRegistry | undefined,
+  packetName: string,
+  contractPart: 'payload' | 'reply',
+  kind: ZLinkChannelMessageKind,
+  channelName: string,
+  correlationId: string | undefined,
+  deadlineUnixMs: number | undefined,
+  topic: string | undefined,
+  createFlow: boolean,
+  metadata: ReadonlyMap<string, string>,
+  allocator: RecordMessageAllocator
+): MessageLike {
+  let declaredType;
+  let contentType: string;
+  let message: MessageLike;
+  if (isZLinkMessage(value) && value.isEncoded()) {
+    const payload = value.toEncodedPayload();
+    contentType = BINARY_CONTENT_TYPE;
+    message = borrowEncodedPayload(payload) ?? payload.data();
+  } else {
+    if (isZLinkMessage(value)) {
+      declaredType = readZLinkMessageDeclaredType(value);
+      value = value.decode();
+    }
+    const selected = selectSerializerWithContentType(value, codecs, declaredType);
+    if (
+      selected !== undefined &&
+      !(Buffer.isBuffer(value) || value instanceof Uint8Array || isMessage(value))
+    ) {
+      const payload = selected.serializer.serialize(value);
+      contentType = selected.contentType;
+      message = borrowEncodedPayload(payload) ?? payload.data();
+    } else {
+      contentType = contentTypeOf(value);
+      message = toMessageLike(value, readZLinkPacketJsonContract(packetName)?.[contractPart]);
+    }
+  }
+  const flow = createFlow ? currentOrCreateFlow('Application') : undefined;
+  return writeChannelSingleRecord(
+    kind,
+    channelName,
+    packetName,
+    contentType,
+    correlationIdForOutboundKind(kind, correlationId),
+    deadlineUnixMs === undefined ? null : formatDeadlineText(deadlineUnixMs),
+    topic ?? null,
+    null,
+    null,
+    undefined,
+    applicationMetadataRecord(metadata),
+    flow?.flowId,
+    flow?.flowOrigin,
+    message,
+    allocator
+  );
+}
+
+function writeChannelSingleRecord(
+  kind: ZLinkChannelMessageKind,
+  channelName: string,
+  messageName: string,
+  contentType: string,
+  correlationId: string | null,
+  deadline: string | null,
+  topic: string | null,
+  errorCode: string | null | undefined,
+  errorMessage: string | null | undefined,
+  source: string | null | undefined,
+  metadata: Readonly<Record<string, string>>,
+  flowId: string | undefined,
+  flowOrigin: ZLinkFlowOrigin | undefined,
+  payload: MessageLike,
+  allocator: RecordMessageAllocator
+): MessageLike {
+  const sortedMetadata =
+    metadata === EMPTY_APPLICATION_METADATA
+      ? EMPTY_PROTOBUF_METADATA
+      : Object.keys(metadata)
+          .sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
+          .map((key) => ({ key, value: metadata[key]! }));
+  const prefix = CHANNEL_HEADER_PREFIXES.forFields(kind, channelName, messageName, contentType);
+  const header = OUTBOUND_CHANNEL_HEADER;
+  header.correlationId = correlationId;
+  header.deadline = deadline;
+  header.errorCode = errorCode ?? null;
+  header.errorMessage = errorMessage ?? null;
+  header.flowId = flowId ?? null;
+  header.flowOrigin = flowOrigin === undefined ? null : encodeFlowOrigin(flowOrigin);
+  header.source = source ?? null;
+  header.topic = topic;
+  header.metadata = sortedMetadata;
+  if (sortedMetadata.length !== 0) {
+    if (applicationMetadataInvalid(sortedMetadata)) {
+      throw new ZLinkConfigurationException(
+        `Channel application metadata exceeds the ${BOUNDS.metadataBytes}-byte limit.`
+      );
+    }
+  }
+  try {
+    CHANNEL_HEADER_WRITER.raw(prefix.bytes);
+    const writer = CHANNEL_HEADER_CODEC.encode(header, CHANNEL_HEADER_WRITER);
+    return encodeRecordMessage(
+      allocator,
+      RecordKind.Channel,
+      writer.buf.subarray(0, writer.pos),
+      isMessage(payload) ? payload.data() : payload
+    ) as MessageLike;
+  } finally {
+    CHANNEL_HEADER_WRITER.reset();
   }
 }
 

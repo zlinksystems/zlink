@@ -2,11 +2,7 @@ import type { Type } from '../../contracts/Common/CoreTypes';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
 import type { ZLinkMeshDispatchAdmission } from '../admission';
-import {
-  identityRequestReply,
-  rejectZLinkRequestReply,
-  type ZLinkRequestResult
-} from '../messaging/request-result';
+import type { ZLinkRequestResult } from '../messaging/request-result';
 import type { ZLinkListenerRecords } from '../foundation/listener-records';
 import type { ZLinkLocationOptionOverrides } from '../../contracts/Locations/Options';
 import type { RoutingId } from '../../contracts';
@@ -270,7 +266,7 @@ export class ZLinkChannelRuntimeManager {
     packetName: string | undefined,
     message: unknown,
     metadata?: ReadonlyMap<string, string>
-  ): Promise<ZLinkSubmitResult> {
+  ): ZLinkSubmitResult | Promise<ZLinkSubmitResult> {
     return this.outbound.send(channelName, packetName, message, metadata);
   }
 
@@ -285,33 +281,17 @@ export class ZLinkChannelRuntimeManager {
     requestOperation?: PendingOperation<unknown>,
     replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply> {
-    try {
-      const operation = this.requests.begin(
-        timeoutMs,
-        signal,
-        requestOperation,
-        undefined,
-        replyType
-      );
-      const pending = this.outbound.request<TReply>(
-        channelName,
-        packetName,
-        request,
-        timeoutMs,
-        signal,
-        metadata,
-        onAdmitted,
-        operation
-      );
-      return {
-        pending,
-        decode: identityRequestReply<TReply>,
-        mapFailure: identityRequestReply,
-        operation: operation as PendingOperation<TReply>
-      };
-    } catch (error) {
-      return rejectZLinkRequestReply(error);
-    }
+    return this.outbound.requestResult<TReply>(
+      channelName,
+      packetName,
+      request,
+      timeoutMs,
+      signal,
+      metadata,
+      onAdmitted,
+      requestOperation,
+      replyType
+    );
   }
 
   tryPublish(

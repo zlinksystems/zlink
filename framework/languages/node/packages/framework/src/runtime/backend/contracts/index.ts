@@ -635,6 +635,12 @@ export interface ZLinkBackendConnectableSocket extends ZLinkBackendSocket {
   connectionAttemptsSnapshot?(): readonly ZLinkBackendConnectionAttempt[];
 }
 
+export interface ZLinkBackendRequestSubmission {
+  readonly result: SubmitResult;
+  readonly admitted: Promise<void>;
+  readonly reply: Promise<readonly Message[]>;
+}
+
 export interface ZLinkBackendDealerSocket extends ZLinkBackendConnectableSocket {
   allocateRecord(byteLength: number): Message;
   setRoutingId(routingId: RoutingId): void;
@@ -645,6 +651,13 @@ export interface ZLinkBackendDealerSocket extends ZLinkBackendConnectableSocket 
   receiveTimeoutMs: number;
   maxMessageSize: number;
   send(message: Message | readonly Message[]): Promise<void>;
+  submitSend?(
+    message: Message | readonly Message[]
+  ): import('../raw-binding-port').ZLinkRawSendSubmission;
+  submitRequest?(
+    message: Message | readonly Message[],
+    timeoutMs: number | undefined
+  ): ZLinkBackendRequestSubmission;
   request(
     message: Message | readonly Message[],
     timeoutMs?: number,

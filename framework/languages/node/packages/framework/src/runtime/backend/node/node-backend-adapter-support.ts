@@ -138,10 +138,14 @@ export function submitBindingSend(
   let submission: import('@zlink-systems/zlink').SendSubmission;
   try {
     let current: ZLinkBindingAsyncSendSubmitOperation | undefined;
-    const parts = Array.isArray(payload) ? payload : [payload];
-    for (const part of parts) {
-      const nativePart = toNativeMessageLike(part);
-      current = current === undefined ? operation.message(nativePart) : current.message(nativePart);
+    if (Array.isArray(payload)) {
+      for (let i = 0; i < payload.length; i += 1) {
+        const nativePart = toNativeMessageLike(payload[i]);
+        current =
+          current === undefined ? operation.message(nativePart) : current.message(nativePart);
+      }
+    } else if (payload !== undefined) {
+      current = operation.message(toNativeMessageLike(payload));
     }
     current ??= operation.message(Buffer.alloc(0));
     submission = current.submit();
@@ -158,6 +162,32 @@ export function submitBindingSend(
   }
   // Binding SendSubmission is the closed OK | BACKPRESSURED snapshot.
   return submission as import('../raw-binding-port').ZLinkRawSendSubmission;
+}
+
+export function submitBindingRawRequest(
+  operation: ZLinkBindingRequestOperation,
+  payload: unknown,
+  timeoutMs: number | undefined
+): import('@zlink-systems/zlink').RequestSubmission {
+  try {
+    let current: ZLinkBindingRequestSubmitOperation | undefined;
+    if (Array.isArray(payload)) {
+      for (let i = 0; i < payload.length; i += 1) {
+        const nativePart = toNativeMessageLike(payload[i]);
+        current =
+          current === undefined ? operation.message(nativePart) : current.message(nativePart);
+      }
+    } else if (payload !== undefined) {
+      current = operation.message(toNativeMessageLike(payload));
+    }
+    current ??= operation.message(Buffer.alloc(0));
+    if (timeoutMs !== undefined) {
+      current = current.timeout(timeoutMs);
+    }
+    return current.submit();
+  } catch (error) {
+    throw translateBindingResultError(error, 'submit');
+  }
 }
 
 export function submitBindingSyncSend(
