@@ -388,7 +388,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             ZlinkSubmitException.ErrorCode.Terminated => new ZLinkOneWaySubmitResult(
                 ZLinkOneWaySubmitStatus.Shutdown
             ),
-            _ => throw ZLinkRequestFailureMapper.CreateChannelSubmitException(
+            _ => throw ZLinkRequestFailureMapper.CreateClientServerSubmitException(
                 error,
                 $"ClientServer send failed for '{_channelName}'"
             ),
@@ -475,7 +475,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         catch (ZlinkSubmitException error)
         {
             return ValueTask.FromException<IReadOnlyList<Message>>(
-                ZLinkRequestFailureMapper.CreateChannelSubmitException(
+                ZLinkRequestFailureMapper.CreateClientServerSubmitException(
                     error,
                     $"ClientServer request failed for '{_channelName}': {error.Result}."
                 )
@@ -526,7 +526,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
         catch (ZlinkSubmitException error)
         {
-            throw ZLinkRequestFailureMapper.CreateChannelSubmitException(
+            throw ZLinkRequestFailureMapper.CreateClientServerSubmitException(
                 error,
                 $"ClientServer channel '{_channelName}' request"
             );
@@ -652,7 +652,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         catch (ZlinkSubmitException error)
         {
             entry.Fail(
-                ZLinkRequestFailureMapper.CreateChannelSubmitException(
+                ZLinkRequestFailureMapper.CreateClientServerSubmitException(
                     error,
                     $"ClientServer channel '{_channelName}' request"
                 )
