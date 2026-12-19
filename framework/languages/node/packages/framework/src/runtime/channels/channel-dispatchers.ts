@@ -371,7 +371,11 @@ export class ZLinkChannelRequestDispatcher {
     signal?: AbortSignal
   ): Promise<void> {
     try {
-      return this.submitReply(appendParts(router.reply(routingId, replyToken), parts), signal);
+      const op =
+        parts.length === 1
+          ? router.reply(routingId, replyToken).message(parts[0]!)
+          : appendParts(router.reply(routingId, replyToken), parts);
+      return this.submitReply(op, signal);
     } catch (error) {
       closeMessages(parts);
       throw error;

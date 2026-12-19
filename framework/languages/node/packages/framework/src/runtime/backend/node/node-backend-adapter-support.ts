@@ -295,6 +295,7 @@ export function isContextTerminatedError(error: unknown): boolean {
 }
 
 export function toNativeRoutingId(routingId: unknown): unknown {
+  if (routingId instanceof zlink.RoutingId) return routingId;
   if (typeof routingId === 'string') return zlink.RoutingId.from(routingId);
   const toHex = (routingId as { readonly toHex?: unknown } | null)?.toHex;
   return typeof toHex === 'function' ? zlink.RoutingId.fromHex(toHex.call(routingId)) : routingId;
