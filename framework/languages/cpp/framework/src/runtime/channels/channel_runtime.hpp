@@ -314,6 +314,10 @@ class channel_runtime_state_t
       &server_peer_weight_versions.front ()};
     std::function<void ()> server_options_changed;
     std::function<void ()> store_server_options_changed;
+    std::function<void (const std::string &, const std::string &)>
+      client_server_manual_endpoint_added;
+    std::function<void (const std::string &, const std::string &)>
+      client_server_manual_endpoint_removed;
     std::map<std::string, std::uint64_t> weighted_discovery_cursors;
     std::map<std::string, std::string> last_discovery_request_endpoints;
     dispatch_options_t dispatch;
@@ -543,6 +547,9 @@ class channel_runtime_t
     void set_server_weight (const std::string &channel_name, int value);
     void bind_server_options_changed (std::function<void ()> notify);
     void bind_store_server_options_changed (std::function<void ()> notify);
+    void bind_client_server_manual_connection_hooks (
+      std::function<void (const std::string &, const std::string &)> added,
+      std::function<void (const std::string &, const std::string &)> removed);
     std::optional<int> server_peer_weight_override (const std::string &channel_name) const;
 
     static channel_runtime_t from (const message_bus_t &bus);

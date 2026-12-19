@@ -113,6 +113,9 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     task_t<void>
     reconcile_channel_task (client_channel_t &channel,
                             const raw_client_server_client_t::transport_turn_t &transport_turn);
+    std::set<std::string> compute_desired_endpoints_locked (const client_channel_t &channel) const;
+    void add_manual_endpoint (const std::string &channel_name, const std::string &endpoint);
+    void remove_manual_endpoint (const std::string &channel_name, const std::string &endpoint);
     bool
     request_publication (location_write_intent_t intent = location_write_intent_t::renew) noexcept;
     task_t<bool> request_publication_task (location_write_intent_t intent);
@@ -191,6 +194,7 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     std::shared_ptr<eventing::runtime_wake_timer_t> _wake_timer =
       std::make_shared<eventing::runtime_wake_timer_t> ();
     std::atomic_bool _stopping{false};
+    std::atomic_bool _manual_reconcile_needed{false};
     std::stop_source _stop;
     std::stop_token stop_token ();
     // Guards short updates only and is never held across a wait: queued worker

@@ -82,7 +82,9 @@ struct client_server_location_runtime_t::client_channel_t
     channel_snapshot_t snapshot;
     std::shared_ptr<raw_client_server_client_t> client;
     std::shared_ptr<pump_task_state_t> pump_task;
-    std::set<std::string> manual_endpoints;
+    // Preserve registration order so multiple manual endpoints matching the same-process
+    // local Server pick the first-registered address (spec 03-client-server-channel.ko.md §3.1).
+    std::vector<std::string> manual_endpoints;
     std::map<std::string, client_server_server_descriptor_t> descriptors_by_endpoint;
 };
 

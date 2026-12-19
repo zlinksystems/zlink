@@ -17,6 +17,7 @@
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 #include "runtime/transport/endpoint_notation.hpp"
+#include "runtime/transport/listener_identity.hpp"
 
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/Contracts/Eventing/poller.hpp>
@@ -489,8 +490,17 @@ void client_server_location_runtime_t::start ()
         }
         _channel_runtime.bind_store_server_options_changed (
           [wake = _wake_timer] { wake->signal (); });
-        _server_owners->bind_started_listener (
-          [wake = _wake_timer] (const std::string &) { wake->signal (); });
+        _channel_runtime.bind_client_server_manual_connection_hooks (
+          [this] (const std::string &channel_name, const std::string &endpoint) {
+              add_manual_endpoint (channel_name, endpoint);
+          },
+          [this] (const std::string &channel_name, const std::string &endpoint) {
+              remove_manual_endpoint (channel_name, endpoint);
+          });
+        _server_owners->bind_started_listener ([this, wake = _wake_timer] (const std::string &) {
+            _manual_reconcile_needed.store (true, std::memory_order_release);
+            wake->signal ();
+        });
         if (_locations && !_servers.empty ()) {
             (void) _locations
               ->on_execution_discard (
@@ -583,8 +593,12 @@ void client_server_location_runtime_t::start_client (const channel_snapshot_t &c
     entry->snapshot = channel;
     for (const auto &endpoint : channel.client.connect_endpoints) {
         const auto normalized = transport::normalize_endpoint (endpoint);
-        if (!normalized.empty ())
-            entry->manual_endpoints.insert (normalized);
+        if (!normalized.empty ()
+            && std::find (entry->manual_endpoints.begin (), entry->manual_endpoints.end (),
+                          normalized)
+                 == entry->manual_endpoints.end ()) {
+            entry->manual_endpoints.push_back (normalized);
+        }
     }
     raw_client_server_client_options_t options;
     options.channel_name = channel.name;
@@ -602,9 +616,24 @@ void client_server_location_runtime_t::start_client (const channel_snapshot_t &c
                                                                   _channel_runtime.core_context ());
     entry->client->start ();
     // Connect configured manual endpoints at startup so malformed manual endpoint syntax
-    // fails host startup immediately, while runtime reconcile isolates dynamic Store errors.
-    for (const auto &ep : entry->manual_endpoints)
+    // fails host startup immediately, while deduplicating multiple loopback addresses that
+    // already point to the same-process local Server (keeping the first-registered address).
+    std::optional<std::string> known_local_bound = _server_owners->bound_endpoint (channel.name);
+    if (!known_local_bound && channel.server.enabled && !channel.server.bind_endpoints.empty ()) {
+        const auto configured =
+          transport::normalize_endpoint (channel.server.bind_endpoints.front ());
+        if (!configured.empty () && !configured.ends_with (":*") && !configured.ends_with (":0"))
+            known_local_bound = configured;
+    }
+    bool local_manual_selected = false;
+    for (const auto &ep : entry->manual_endpoints) {
+        if (known_local_bound && transport::manual_matches_local_server (ep, *known_local_bound)) {
+            if (local_manual_selected)
+                continue;
+            local_manual_selected = true;
+        }
         (void) entry->client->connect_endpoint (ep);
+    }
     _lane.run_sync ([&] { _clients.emplace (channel.name, entry); });
     _channel_runtime.bind_client_server_receiver_transport (
       channel.name,
@@ -885,6 +914,8 @@ void client_server_location_runtime_t::stop (
     runtime_failure_collector_t failures;
     request_stop ();
     failures.capture ([&] { _channel_runtime.bind_store_server_options_changed ({}); });
+    failures.capture (
+      [&] { _channel_runtime.bind_client_server_manual_connection_hooks ({}, {}); });
     failures.capture ([&] { _server_owners->bind_started_listener ({}); });
     {
         std::lock_guard lock (_server_progress_mutex);

@@ -274,6 +274,8 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
             }
         }
         const auto now = std::chrono::steady_clock::now ();
+        if (_manual_reconcile_needed.exchange (false, std::memory_order_acq_rel))
+            next_reconcile = now;
         if (!_stopping.load (std::memory_order_acquire) && !pending_maintenance
             && !pending_reconcile && !pending_worker_snapshot) {
             {
@@ -472,6 +474,96 @@ task_t<void> client_server_location_runtime_t::reconcile_task (
     }
 }
 
+std::set<std::string> client_server_location_runtime_t::compute_desired_endpoints_locked (
+  const client_channel_t &channel) const
+{
+    // Spec 03-client-server-channel.ko.md §3.1:
+    // Deduplicate normalized manual endpoints, automatic Store descriptors, and the
+    // same-process local Server. When multiple manual endpoints match the same-process
+    // local Server (e.g. localhost and 127.0.0.1), connect ONLY the first-registered
+    // address; if that address is removed later, reconcile switches to the next one.
+    std::set<std::string> desired;
+    const auto local = _server_owners->published (channel.snapshot.name);
+    const auto local_bound = _server_owners->bound_endpoint (channel.snapshot.name);
+    bool local_matched_by_manual = false;
+    for (const auto &manual_ep : channel.manual_endpoints) {
+        if (local_bound && transport::manual_matches_local_server (manual_ep, *local_bound)) {
+            if (local_matched_by_manual)
+                continue;
+            local_matched_by_manual = true;
+        }
+        desired.insert (manual_ep);
+    }
+    std::optional<zlink::routing_id_t> local_rid;
+    if (local && !local->server_routing_id.empty ())
+        local_rid = zlink::routing_id_t::from (local->server_routing_id);
+    for (const auto &[ep, desc] : channel.descriptors_by_endpoint) {
+        if (local_matched_by_manual && local_rid && desc.server_rid == *local_rid)
+            continue;
+        desired.insert (ep);
+    }
+    if (local && !local_matched_by_manual) {
+        if (local->state != mesh::service_node_state_t::stopped
+            && local->state != mesh::service_node_state_t::error) {
+            const auto ep = transport::normalize_endpoint (local->advertised_endpoint);
+            if (!ep.empty ())
+                desired.insert (ep);
+        }
+    }
+    return desired;
+}
+
+void client_server_location_runtime_t::add_manual_endpoint (const std::string &channel_name,
+                                                            const std::string &endpoint)
+{
+    const auto normalized = transport::normalize_endpoint (endpoint);
+    if (normalized.empty () || _stopping.load (std::memory_order_acquire))
+        return;
+    const bool changed =
+      _lane
+        .run_checked ([this, &channel_name, &normalized] {
+            const auto found = _clients.find (channel_name);
+            if (found == _clients.end ())
+                return false;
+            auto &endpoints = found->second->manual_endpoints;
+            if (std::find (endpoints.begin (), endpoints.end (), normalized) != endpoints.end ())
+                return false;
+            endpoints.push_back (normalized);
+            return true;
+        })
+        .get ();
+    if (changed) {
+        _manual_reconcile_needed.store (true, std::memory_order_release);
+        _wake_timer->signal ();
+    }
+}
+
+void client_server_location_runtime_t::remove_manual_endpoint (const std::string &channel_name,
+                                                               const std::string &endpoint)
+{
+    const auto normalized = transport::normalize_endpoint (endpoint);
+    if (normalized.empty () || _stopping.load (std::memory_order_acquire))
+        return;
+    const bool changed =
+      _lane
+        .run_checked ([this, &channel_name, &normalized] {
+            const auto found = _clients.find (channel_name);
+            if (found == _clients.end ())
+                return false;
+            auto &endpoints = found->second->manual_endpoints;
+            const auto it = std::find (endpoints.begin (), endpoints.end (), normalized);
+            if (it == endpoints.end ())
+                return false;
+            endpoints.erase (it);
+            return true;
+        })
+        .get ();
+    if (changed) {
+        _manual_reconcile_needed.store (true, std::memory_order_release);
+        _wake_timer->signal ();
+    }
+}
+
 task_t<void> client_server_location_runtime_t::reconcile_channel_task (
   client_channel_t &channel, const raw_client_server_client_t::transport_turn_t &)
 {
@@ -531,33 +623,7 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
             }
             channel.descriptors_by_endpoint = std::move (merged);
         }
-        std::set<std::string> desired = channel.manual_endpoints;
-        const auto local = _server_owners->published (channel.snapshot.name);
-        const auto local_bound = _server_owners->bound_endpoint (channel.snapshot.name);
-        const bool local_matched_by_manual =
-          local && local_bound
-          && std::any_of (channel.manual_endpoints.begin (), channel.manual_endpoints.end (),
-                          [&] (const std::string &manual_ep) {
-                              return transport::manual_matches_local_server (manual_ep,
-                                                                             *local_bound);
-                          });
-        std::optional<zlink::routing_id_t> local_rid;
-        if (local && !local->server_routing_id.empty ())
-            local_rid = zlink::routing_id_t::from (local->server_routing_id);
-        for (const auto &[ep, desc] : channel.descriptors_by_endpoint) {
-            if (local_matched_by_manual && local_rid && desc.server_rid == *local_rid)
-                continue;
-            desired.insert (ep);
-        }
-        if (local && !local_matched_by_manual) {
-            if (local->state != mesh::service_node_state_t::stopped
-                && local->state != mesh::service_node_state_t::error) {
-                const auto ep = transport::normalize_endpoint (local->advertised_endpoint);
-                if (!ep.empty ())
-                    desired.insert (ep);
-            }
-        }
-        return desired;
+        return compute_desired_endpoints_locked (channel);
     });
 
     const auto connected = co_await channel.client->connected_endpoints_task ();

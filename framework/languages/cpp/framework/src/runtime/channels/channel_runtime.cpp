@@ -396,6 +396,11 @@ void channel_runtime_t::add_client_manual_connection (const std::string &channel
 {
     detail::channel_runtime_manager_t manager (_state);
     manager.get_or_create_client_bundle (channel_name).try_add_manual_connection (endpoint);
+    auto hook = _state->lane
+                  .run_checked ([this] { return _state->client_server_manual_endpoint_added; })
+                  .get ();
+    if (hook)
+        hook (channel_name, endpoint);
 }
 
 void channel_runtime_t::remove_client_manual_connection (const std::string &channel_name,
@@ -403,6 +408,11 @@ void channel_runtime_t::remove_client_manual_connection (const std::string &chan
 {
     detail::channel_runtime_manager_t manager (_state);
     manager.get_or_create_client_bundle (channel_name).remove_manual_connection (endpoint);
+    auto hook = _state->lane
+                  .run_checked ([this] { return _state->client_server_manual_endpoint_removed; })
+                  .get ();
+    if (hook)
+        hook (channel_name, endpoint);
 }
 
 void channel_runtime_t::add_subscriber_manual_connection (const std::string &channel_name,
@@ -970,6 +980,18 @@ void channel_runtime_t::bind_store_server_options_changed (std::function<void ()
           _state->store_server_options_changed = std::move (notify);
           if (_state->store_server_options_changed)
               _state->store_server_options_changed ();
+      })
+      .get ();
+}
+
+void channel_runtime_t::bind_client_server_manual_connection_hooks (
+  std::function<void (const std::string &, const std::string &)> added,
+  std::function<void (const std::string &, const std::string &)> removed)
+{
+    _state->lane
+      .run_checked ([&] {
+          _state->client_server_manual_endpoint_added = std::move (added);
+          _state->client_server_manual_endpoint_removed = std::move (removed);
       })
       .get ();
 }
