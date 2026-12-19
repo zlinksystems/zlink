@@ -61,6 +61,8 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
         entry_t *next = nullptr;
         std::shared_ptr<entry_t> wheel_ref;
         std::unique_ptr<sink_base_t> sink;
+        std::shared_ptr<std::atomic_size_t> pending;
+        bool pending_active = false;
     };
 
     dealer_deadline_index_t () : _origin (clock_t::now ()) {}
@@ -82,6 +84,11 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
                     cur->prev = nullptr;
                     cur->next = nullptr;
                     cur->slot = slot_count;
+                    if (cur->pending_active) {
+                        cur->pending_active = false;
+                        if (cur->pending)
+                            cur->pending->fetch_sub (1, std::memory_order_release);
+                    }
                     if (cur->sink)
                         dropped_sinks.push_back (std::move (cur->sink));
                     if (cur->wheel_ref)
@@ -98,11 +105,15 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
     }
 
     template <typename TCallback>
-    std::shared_ptr<entry_t> register_pending (time_point_t deadline, TCallback callback)
+    std::shared_ptr<entry_t>
+    register_pending (time_point_t deadline,
+                      TCallback callback,
+                      std::shared_ptr<std::atomic_size_t> deferred_pending = {})
     {
         auto entry = std::make_shared<entry_t> ();
         entry->deadline = deadline;
         entry->sink = std::make_unique<sink_t<TCallback>> (std::move (callback));
+        entry->pending = std::move (deferred_pending);
 
         std::shared_ptr<deadline_state_t> schedule_visit;
         time_point_t schedule_at{};
@@ -146,6 +157,15 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
         return entry;
     }
 
+    void on_admitted (const std::shared_ptr<entry_t> &entry) noexcept
+    {
+        std::lock_guard lock (_mutex);
+        if (entry->sink && entry->pending && !entry->pending_active) {
+            entry->pending_active = true;
+            entry->pending->fetch_add (1, std::memory_order_relaxed);
+        }
+    }
+
     void complete (const std::shared_ptr<entry_t> &entry,
                    result_t<raw_request_completion_t> result)
     {
@@ -153,6 +173,11 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
         std::shared_ptr<entry_t> ref;
         {
             std::lock_guard lock (_mutex);
+            if (entry->pending_active) {
+                entry->pending_active = false;
+                if (entry->pending)
+                    entry->pending->fetch_sub (1, std::memory_order_release);
+            }
             sink = std::move (entry->sink);
             if (entry->slot < slot_count)
                 ref = unlink_locked (*entry);
@@ -184,6 +209,11 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
                 while (cur) {
                     auto *next = cur->next;
                     if (cur->deadline <= now) {
+                        if (cur->pending_active) {
+                            cur->pending_active = false;
+                            if (cur->pending)
+                                cur->pending->fetch_sub (1, std::memory_order_release);
+                        }
                         if (auto sink = std::move (cur->sink))
                             expired.push_back (std::move (sink));
                         dropped_refs.push_back (unlink_locked (*cur));
@@ -310,6 +340,14 @@ class physical_request_credit_t
         }
     }
 
+    std::shared_ptr<std::atomic_size_t> release_and_take () noexcept
+    {
+        if (!_pending)
+            return {};
+        _pending->fetch_sub (1, std::memory_order_release);
+        return std::move (_pending);
+    }
+
   private:
     std::shared_ptr<std::atomic_size_t> _pending;
 };
@@ -317,6 +355,10 @@ class physical_request_credit_t
 // The binding's reply timeout starts at admission. A parked dealer request
 // keeps the original Framework deadline through both admission and reply via
 // the port's single operation-owner deadline index.
+// When count_only_when_admitted is true (ClientServer), outbound_pending was
+// incremented BEFORE submit (S10): immediate OK keeps it with zero extra
+// allocations (P1), while BACKPRESSURED releases it while parked (so shutdown
+// does not wait on unadmitted requests) and re-acquires it on admission.
 template <typename TCompletion>
 void observe_dealer_request_completion (
   std::shared_ptr<dealer_deadline_index_t> deadline_index,
@@ -325,7 +367,8 @@ void observe_dealer_request_completion (
   runtime::mesh::service_liveness_registry_t::connection_t admission,
   std::shared_ptr<task_completion_source_t<void>> admitted,
   std::chrono::steady_clock::time_point deadline,
-  physical_request_credit_t credit)
+  physical_request_credit_t credit,
+  bool count_only_when_admitted)
 {
     if (!stages.admission) {
         observe_request_completion (
@@ -336,6 +379,21 @@ void observe_dealer_request_completion (
               completion (std::move (result));
           },
           std::move (admission), std::move (admitted));
+        return;
+    }
+
+    if (count_only_when_admitted) {
+        auto deferred_pending = credit.release_and_take ();
+        auto entry =
+          deadline_index->register_pending (deadline, std::move (completion),
+                                            std::move (deferred_pending));
+        observe_request_completion (
+          std::move (stages),
+          [deadline_index, entry] (result_t<raw_request_completion_t> result) mutable {
+              deadline_index->complete (entry, std::move (result));
+          },
+          std::move (admission), std::move (admitted), {}, {},
+          [deadline_index, entry] () noexcept { deadline_index->on_admitted (entry); });
         return;
     }
 
@@ -462,7 +520,8 @@ raw_dealer_port_t::request (std::vector<zlink::message_t> messages,
                             runtime::mesh::service_liveness_registry_t::connection_t admission,
                             std::shared_ptr<task_completion_source_t<void>> admitted,
                             std::optional<std::chrono::steady_clock::time_point> deadline,
-                            std::shared_ptr<std::atomic_size_t> pending)
+                            std::shared_ptr<std::atomic_size_t> pending,
+                            bool count_only_when_admitted)
 try {
     physical_request_credit_t credit (std::move (pending));
     if (messages.empty () || timeout <= std::chrono::milliseconds::zero ())
@@ -501,7 +560,8 @@ try {
           [source] (result_t<raw_request_completion_t> completion) {
               source->complete (std::move (completion));
           },
-          std::move (admission), admitted, expires_at, std::move (credit));
+          std::move (admission), admitted, expires_at, std::move (credit),
+          count_only_when_admitted);
     }
     catch (const zlink::submit_error_t &error) {
         source->complete (
@@ -524,7 +584,8 @@ void raw_dealer_port_t::request_message (
   std::shared_ptr<task_completion_source_t<void>> admitted,
   std::optional<std::chrono::steady_clock::time_point> deadline,
   detail::request_callback_t<const result_t<raw_request_completion_t> &> completion,
-  std::shared_ptr<std::atomic_size_t> pending)
+  std::shared_ptr<std::atomic_size_t> pending,
+  bool count_only_when_admitted)
 {
     physical_request_credit_t credit (std::move (pending));
     auto finish = [completion = std::move (completion),
@@ -565,7 +626,8 @@ void raw_dealer_port_t::request_message (
           [finish = std::move (finish)] (result_t<raw_request_completion_t> result) mutable {
               finish (result);
           },
-          std::move (admission), std::move (admitted), expires_at, std::move (credit));
+          std::move (admission), std::move (admitted), expires_at, std::move (credit),
+          count_only_when_admitted);
     }
     catch (const zlink::submit_error_t &error) {
         finish (raw_request_failure_result (error, raw_request_failure_phase_t::initial_admission));

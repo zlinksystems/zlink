@@ -1365,64 +1365,12 @@ void raw_client_server_client_t::request_with_receiver (
         header.metadata = metadata;
     const auto body_bytes = body.is_borrowed ? body.borrowed : body.message.bytes ();
     auto wire = messaging::envelope_codec_t{}.encode_channel_record (header, body_bytes);
-    struct admitted_credit_t
-    {
-        explicit admitted_credit_t (std::shared_ptr<std::atomic_size_t> counter) :
-            counter (std::move (counter))
-        {
-        }
-        ~admitted_credit_t () { finish (); }
-
-        void on_admitted () noexcept
-        {
-            if (!counter)
-                return;
-            std::lock_guard lock (mutex);
-            if (!finished && !active) {
-                active = true;
-                counter->fetch_add (1, std::memory_order_relaxed);
-            }
-        }
-
-        void finish () noexcept
-        {
-            if (!counter)
-                return;
-            std::lock_guard lock (mutex);
-            finished = true;
-            if (active) {
-                active = false;
-                counter->fetch_sub (1, std::memory_order_release);
-            }
-        }
-
-        std::shared_ptr<std::atomic_size_t> counter;
-        std::mutex mutex;
-        bool active = false;
-        bool finished = false;
-    };
-    auto credit = std::make_shared<admitted_credit_t> (_options.outbound_pending);
-    auto admitted_bridge = std::make_shared<task_completion_source_t<void>> ();
-    auto admitted_task = admitted_bridge->task ();
-    detail::observe_task_terminal (
-      admitted_task, [credit, downstream = std::move (receiver.admitted)] (
-                       const result_t<void> &result) mutable {
-          if (result)
-              credit->on_admitted ();
-          else
-              credit->finish ();
-          if (downstream)
-              downstream->complete (result);
-      });
     struct reply_decoder_t
     {
         detail::request_callback_t<const result_t<encoded_payload_t> &> deliver;
-        std::shared_ptr<admitted_credit_t> credit;
 
         void operator() (const result_t<detail::backend::raw_request_completion_t> &raw)
         {
-            if (credit)
-                credit->finish ();
             if (!raw) {
                 deliver (detail::result_access_t::failure<encoded_payload_t> (raw.exception ()));
                 return;
@@ -1484,11 +1432,11 @@ void raw_client_server_client_t::request_with_receiver (
     auto on_complete =
       receiver.complete
         .template capture<const result_t<detail::backend::raw_request_completion_t> &> (
-          reply_decoder_t{receiver.complete.borrow (), std::move (credit)});
-    // Hold shutdown drain credit only for admitted requests; parked unadmitted waits
-    // with no ready server must not deadlock app shutdown for the full drain timeout.
-    port->request_message (std::move (wire), timeout, {}, std::move (admitted_bridge), deadline,
-                           std::move (on_complete), {});
+          reply_decoder_t{receiver.complete.borrow ()});
+    // P1 + S10: Increment outbound_pending inside raw_dealer_port before Core submit,
+    // keep zero extra allocations on immediate OK, and release while parked unadmitted.
+    port->request_message (std::move (wire), timeout, {}, std::move (receiver.admitted), deadline,
+                           std::move (on_complete), _options.outbound_pending, true);
 }
 
 request_task_t<client_server_request_completion_t>
@@ -1514,7 +1462,7 @@ raw_client_server_client_t::request (const protocol::application_payload_t &payl
     wire.push_back (messaging::envelope_codec_t{}.encode_channel_record (header, body.bytes ()));
     auto admitted = co_await detail::request_admission_source_t{};
     auto completion = co_await port->request (std::move (wire), timeout, {}, admitted, deadline,
-                                              _options.outbound_pending);
+                                              _options.outbound_pending, true);
     if (completion.terminal != zlink::request_result_t::ok) {
         if (const auto terminal = client_server_transport_terminal (completion.terminal)) {
             co_return client_server_request_completion_t{*terminal};

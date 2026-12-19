@@ -50,7 +50,8 @@ class raw_dealer_port_t
              runtime::mesh::service_liveness_registry_t::connection_t admission = {},
              std::shared_ptr<task_completion_source_t<void>> admitted = {},
              std::optional<std::chrono::steady_clock::time_point> deadline = {},
-             std::shared_ptr<std::atomic_size_t> pending = {});
+             std::shared_ptr<std::atomic_size_t> pending = {},
+             bool count_only_when_admitted = false);
     void request_message (
       zlink::message_t message,
       std::chrono::milliseconds timeout,
@@ -58,7 +59,8 @@ class raw_dealer_port_t
       std::shared_ptr<task_completion_source_t<void>> admitted,
       std::optional<std::chrono::steady_clock::time_point> deadline,
       detail::request_callback_t<const result_t<raw_request_completion_t> &> completion,
-      std::shared_ptr<std::atomic_size_t> pending = {});
+      std::shared_ptr<std::atomic_size_t> pending = {},
+      bool count_only_when_admitted = false);
     std::optional<raw_message_t> try_receive ();
     void close ();
 
