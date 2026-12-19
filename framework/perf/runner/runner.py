@@ -535,6 +535,11 @@ def check_binding_identity(binding: dict, config: dict) -> None:
             raise ValueError(f"binding result {key} must equal {config[key]!r}")
 
 
+def is_core_library(path: str) -> bool:
+    name = Path(path).name
+    return name == "libzlink.so" or name.startswith("libzlink.so.")
+
+
 def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunStore) -> dict:
     scenario, language = cell_spec.scenario, launcher(args.language)
     config = cell_configuration(args, cell_spec, env)
@@ -553,6 +558,7 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
     server_files = []
     roles = []
     issues = []
+    loaded_core_hashes: dict[str, list[str]] | None = None
     interrupted = False
     try:
         common = {"runId": args.run_id, "cellId": cell_id, "configHash": config_hash, "language": args.language,
@@ -710,6 +716,14 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
                             if "/" in line and any(token in line for token in language.loaded_artifact_markers)})
             loaded.append({"process": name, "pid": process.pid, "artifacts": [{"actualLoadPath": path,
                            "sha256": digest(Path(path))} for path in paths if Path(path).is_file()]})
+        loaded_core_hashes = {
+            entry["process"]: [
+                artifact["sha256"]
+                for artifact in entry["artifacts"]
+                if is_core_library(artifact["actualLoadPath"])
+            ]
+            for entry in loaded
+        }
         # The role processes report the version of the libzlink they actually loaded; every role must agree.
         role_versions = {name: json.loads((cell / name).read_text())["provenance"].get("coreVersion") for name in server_files}
         for entry in loaded:
@@ -748,7 +762,8 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
                 issues.append({"code": "CollectionFailure", "message": "Client shutdown: " + str(cleanup_error), "sourceFile": "cleanup.json"})
         issues.extend(owned.cleanup())
     result = aggregate(cell, config, client_files, server_files, issues, owners, scenario.aggregation,
-                       args.binding_input if scenario.comparison else None)
+                       args.binding_input if scenario.comparison else None,
+                       loaded_core_hashes=loaded_core_hashes if scenario.comparison else None)
     print(f"cell={cell_id} status={result['status']} result={cell / 'result.json'}", flush=True)
     if interrupted:
         raise KeyboardInterrupt("run interrupted after the cell result was written")
