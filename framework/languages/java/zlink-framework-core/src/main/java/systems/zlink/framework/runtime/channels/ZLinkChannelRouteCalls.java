@@ -1002,6 +1002,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
         ZLinkApplicationMetadata selectedMetadata = metadata;
         Duration effectiveTimeout =
                 sockets.requestTimeoutFast(channelName, timeout, defaultTimeout);
+        long deadlineStart = runtime.nanoTime();
         try (var flowScope = runtime.enterApplicationFlow()) {
             if (sockets.isClosing()) {
                 payload.close();
@@ -1053,6 +1054,20 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                 return ZLinkRequestStages.observeImmediatelyAdmitted(
                         CompletableFuture.failedFuture(failure));
             }
+            long remainingNanos =
+                    effectiveTimeout.toNanos() - Math.max(0L, runtime.nanoTime() - deadlineStart);
+            if (remainingNanos <= 0L) {
+                record.close();
+                ZLinkFrameworkException expired =
+                        new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                "channel request deadline expired during serialization",
+                                new TimeoutException("channel request deadline expired"));
+                completeMetric(metric, started, expired);
+                return ZLinkRequestStages.observeImmediatelyAdmitted(
+                        CompletableFuture.failedFuture(expired));
+            }
+            Duration remainingTimeout = Duration.ofNanos(remainingNanos);
             ZLinkMessageFlowTracer.TracePoint sent =
                     runtime.flow().begin(ZLinkMessageFlowOutcome.SENT);
             if (sent != null) {
@@ -1095,7 +1110,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                             : null;
             return client.requestRecord(
                     record,
-                    effectiveTimeout,
+                    remainingTimeout,
                     parts -> runtime.decodeClientServerReply(parts, replyType),
                     metric,
                     started,
