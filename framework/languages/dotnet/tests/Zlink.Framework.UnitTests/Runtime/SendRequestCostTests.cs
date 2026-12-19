@@ -473,6 +473,15 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
     [Fact]
     public async Task ClientServer_ImmediateSendAndRequest_UseZeroLaneEntriesZeroDeadlineRegistrationsAndMinimalAllocation()
     {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(SendRequestCostTests),
+                nameof(ClientServer_ImmediateSendAndRequest_UseZeroLaneEntriesZeroDeadlineRegistrationsAndMinimalAllocation)
+            )
+        )
+            return;
+
+        await using var pollerLease = TestUnderlyingSocketPoller.CreateLease();
         var codecs = new ZLinkCodecRegistryBuilder();
         codecs.AddSerializer(
             "application/x-cost",

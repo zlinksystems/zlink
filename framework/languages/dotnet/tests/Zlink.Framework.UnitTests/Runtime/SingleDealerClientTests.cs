@@ -1363,6 +1363,15 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task SnapshotConnections_DoesNotSwallowPendingStateChangedNotification()
     {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(SingleDealerClientTests),
+                nameof(SnapshotConnections_DoesNotSwallowPendingStateChangedNotification)
+            )
+        )
+            return;
+
+        await using var pollerLease = TestUnderlyingSocketPoller.CreateLease();
         await using var baseContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         var unusedEndpoint = NextLoopbackEndpoint();
         var loopBlocked = new TaskCompletionSource(
@@ -1459,6 +1468,15 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task AddManual_WhenConnectFails_RollsBackMergedLocalEndpointAndRestoresPreviousConnection()
     {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(SingleDealerClientTests),
+                nameof(AddManual_WhenConnectFails_RollsBackMergedLocalEndpointAndRestoresPreviousConnection)
+            )
+        )
+            return;
+
+        await using var pollerLease = TestUnderlyingSocketPoller.CreateLease();
         var port = NextFreePort();
         var boundEndpoint = $"tcp://127.0.0.1:{port}";
         var failingManual = $"tcp://localhost:{port}";
@@ -1695,7 +1713,8 @@ public sealed class SingleDealerClientTests
         IZLinkBackendAdapterFactory inner,
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
         Action<IDealerSocket, string>? onConnect = null,
-        Action? onCreateDealer = null
+        Action? onCreateDealer = null,
+        bool wrapDealer = true
     ) : IZLinkBackendAdapterFactory
     {
         public IZLinkBackendRuntimeContext CreateRuntimeContext() =>
@@ -1703,7 +1722,8 @@ public sealed class SingleDealerClientTests
                 inner.CreateRuntimeContext(),
                 snapshotAttempts,
                 onConnect,
-                onCreateDealer
+                onCreateDealer,
+                wrapDealer
             );
 
         public IZLinkMonitoringBackendAdapter CreateMonitoringAdapter() =>
@@ -1714,7 +1734,8 @@ public sealed class SingleDealerClientTests
         IZLinkBackendRuntimeContext inner,
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
         Action<IDealerSocket, string>? onConnect = null,
-        Action? onCreateDealer = null
+        Action? onCreateDealer = null,
+        bool wrapDealer = true
     ) : IZLinkBackendRuntimeContext
     {
         public void ConfigureCoreHwm(
@@ -1734,11 +1755,10 @@ public sealed class SingleDealerClientTests
         public IDealerSocket CreateDealerSocket()
         {
             onCreateDealer?.Invoke();
-            return new InterceptingDealerSocket(
-                inner.CreateDealerSocket(),
-                snapshotAttempts,
-                onConnect
-            );
+            var socket = inner.CreateDealerSocket();
+            return wrapDealer
+                ? new InterceptingDealerSocket(socket, snapshotAttempts, onConnect)
+                : socket;
         }
 
         public IRouterSocket CreateRouterSocket() => inner.CreateRouterSocket();
@@ -1762,10 +1782,9 @@ public sealed class SingleDealerClientTests
         IDealerSocket inner,
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
         Action<IDealerSocket, string>? onConnect = null
-    ) : IDealerSocket, Zlink.Framework.Runtime.Execution.IZLinkUnderlyingSocket
+    ) : IDealerSocket, ITestUnderlyingSocket
     {
-        IZlinkSocket Zlink.Framework.Runtime.Execution.IZLinkUnderlyingSocket.UnderlyingSocket =>
-            inner;
+        IZlinkSocket ITestUnderlyingSocket.UnderlyingSocket => inner;
         public DealerSocketOptions Options => inner.Options;
         CommonSocketOptions ISocket.Options => inner.Options;
 
@@ -1988,7 +2007,8 @@ public sealed class SingleDealerClientTests
         var adapterFactory = new InterceptingDealerAdapterFactory(
             new ZLinkDotNetBackendAdapterFactory(),
             static dealer => dealer.ConnectionAttemptsSnapshot(),
-            onCreateDealer: () => Interlocked.Increment(ref dealerCreateCount)
+            onCreateDealer: () => Interlocked.Increment(ref dealerCreateCount),
+            wrapDealer: false
         );
         var gate = new ShutdownBlockGate();
         var services = new ServiceCollection();

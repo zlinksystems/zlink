@@ -35,6 +35,15 @@ public sealed class RouteMeshReceiveFlowTests
     [Fact]
     public async Task ClientDealerNeverReceivesHostPressureButServerRouterDoes()
     {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(RouteMeshReceiveFlowTests),
+                nameof(ClientDealerNeverReceivesHostPressureButServerRouterDoes)
+            )
+        )
+            return;
+
+        await using var pollerLease = TestUnderlyingSocketPoller.CreateLease();
         var services = new ServiceCollection();
         services.AddZLinkFramework(options =>
         {
@@ -212,11 +221,11 @@ internal sealed class PressureContext(IZLinkBackendRuntimeContext inner)
 internal abstract class PressureSocket<T>(T inner)
     : IReceivingMessageSocket,
         IConnectableSocket,
-        Zlink.Framework.Runtime.Execution.IZLinkUnderlyingSocket
+        ITestUnderlyingSocket
     where T : IReceivingMessageSocket, IConnectableSocket
 {
     protected T InnerSocket => inner;
-    IZlinkSocket Zlink.Framework.Runtime.Execution.IZLinkUnderlyingSocket.UnderlyingSocket => inner;
+    IZlinkSocket ITestUnderlyingSocket.UnderlyingSocket => inner;
     internal int FlowCalls { get; private set; }
     public CommonSocketOptions Options => inner.Options;
 
