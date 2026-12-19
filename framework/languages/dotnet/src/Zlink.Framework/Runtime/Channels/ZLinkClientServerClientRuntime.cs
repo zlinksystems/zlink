@@ -168,6 +168,17 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             catch
             {
                 _manualEndpoints.Remove(normalized);
+                try
+                {
+                    _ = ReconcileEndpointsOnLane(manualEndpointToPropagate: null);
+                }
+                catch (Exception rollbackError)
+                {
+                    _errorSink.ReportRuntimeTaskException(
+                        $"client-server-client-rollback:{_channelName}",
+                        rollbackError
+                    );
+                }
                 throw;
             }
         });

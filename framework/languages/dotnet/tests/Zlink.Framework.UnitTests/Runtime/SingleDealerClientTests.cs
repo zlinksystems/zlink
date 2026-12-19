@@ -1416,9 +1416,90 @@ public sealed class SingleDealerClientTests
         await stop.CancelAsync();
     }
 
+    [Fact]
+    public async Task AddManual_WhenConnectFails_RollsBackMergedLocalEndpointAndRestoresPreviousConnection()
+    {
+        var port = NextFreePort();
+        var boundEndpoint = $"tcp://127.0.0.1:{port}";
+        var failingManual = $"tcp://localhost:{port}";
+
+        var serverServices = new ServiceCollection();
+        serverServices.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Server().Bind(boundEndpoint)
+        );
+        serverServices.AddSingleton<IZLinkRequestHandler<EchoReq, EchoRep>>(
+            new EchoHandler("srv")
+        );
+        await using var server = serverServices.BuildServiceProvider();
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        await serverRuntime.StartAsync(CancellationToken.None);
+
+        await using var baseContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        var spyContext = new InterceptingDealerRuntimeContext(
+            baseContext,
+            static inner => inner.ConnectionAttemptsSnapshot(),
+            onConnect: (inner, address) =>
+            {
+                if (StringComparer.Ordinal.Equals(address, failingManual))
+                    throw new InvalidOperationException("manual-connect-failed");
+                inner.Connect(address);
+            }
+        );
+
+        var errors = new ZLinkRuntimeErrorSink();
+        using var stop = new CancellationTokenSource();
+        var taskRunner = new ZLinkRuntimeTaskRunner(errors, stop.Token);
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            spyContext,
+            new ZLinkSocketConfig(),
+            stop.Token,
+            errors,
+            taskRunner
+        );
+        try
+        {
+            var identity = new ZLinkClientServerServerIdentity(
+                "work",
+                RoutingId.From(Guid.NewGuid()),
+                1,
+                "plaintext",
+                100,
+                boundEndpoint,
+                boundEndpoint
+            );
+            await client.SetLocalServerAsync(identity, connectByDefault: true);
+            await WaitUntilAsync(() => client.ReadyCount == 1, TimeSpan.FromSeconds(5));
+
+            var ex = Assert.Throws<InvalidOperationException>(() =>
+                client.AddManual(failingManual)
+            );
+            Assert.Equal("manual-connect-failed", ex.Message);
+
+            // Rollback must restore the local endpoint connection.
+            await WaitUntilAsync(
+                () =>
+                {
+                    var targets = client.SnapshotConnections();
+                    return targets.Count == 1
+                        && targets[0].Endpoint == boundEndpoint
+                        && targets[0].Ready;
+                },
+                TimeSpan.FromSeconds(5)
+            );
+            Assert.Equal(1, client.ConnectedEndpointCount);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await serverRuntime.StopAsync(CancellationToken.None);
+        }
+    }
+
     private sealed class InterceptingDealerRuntimeContext(
         IZLinkBackendRuntimeContext inner,
-        Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts
+        Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
+        Action<IDealerSocket, string>? onConnect = null
     ) : IZLinkBackendRuntimeContext
     {
         public void ConfigureCoreHwm(
@@ -1436,7 +1517,7 @@ public sealed class SingleDealerClientTests
             inner.ConfigureApplicationJobQueue(applicationJobQueue);
 
         public IDealerSocket CreateDealerSocket() =>
-            new InterceptingDealerSocket(inner.CreateDealerSocket(), snapshotAttempts);
+            new InterceptingDealerSocket(inner.CreateDealerSocket(), snapshotAttempts, onConnect);
 
         public IRouterSocket CreateRouterSocket() => inner.CreateRouterSocket();
 
@@ -1457,7 +1538,8 @@ public sealed class SingleDealerClientTests
 
     private sealed class InterceptingDealerSocket(
         IDealerSocket inner,
-        Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts
+        Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
+        Action<IDealerSocket, string>? onConnect = null
     ) : IDealerSocket, Zlink.Framework.Runtime.Execution.IZLinkUnderlyingSocket
     {
         IZlinkSocket Zlink.Framework.Runtime.Execution.IZLinkUnderlyingSocket.UnderlyingSocket =>
@@ -1469,7 +1551,13 @@ public sealed class SingleDealerClientTests
 
         public void Unbind(string address) => inner.Unbind(address);
 
-        public void Connect(string address) => inner.Connect(address);
+        public void Connect(string address)
+        {
+            if (onConnect is not null)
+                onConnect(inner, address);
+            else
+                inner.Connect(address);
+        }
 
         public void Disconnect(string address) => inner.Disconnect(address);
 
