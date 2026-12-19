@@ -284,6 +284,7 @@ class HarnessTests(unittest.TestCase):
         binding = {"transport": "DEALER-ROUTER", "language": "node", "mode": "request", "payloadSize": 1024,
                    "concurrency": 8, "warmupSeconds": 2.0, "durationSeconds": 5.0,
                    "completionBoundary": "typed-echo", "unit": "operations/s", "operationsPerSecond": 1000.0,
+                   "metrics": {"load.inflight.mean": 8.0},
                    "sourceSendHwmBytes": 65536, "targetSendHwmBytes": 65536,
                    "sourceAppliedHwmBytes": 1048576, "targetAppliedHwmBytes": 1048576,
                    "provenance": {"command": "binding benchmark", **{
@@ -296,12 +297,19 @@ class HarnessTests(unittest.TestCase):
             path = cell / "binding.json"
             path.write_text(json.dumps(binding))
             imported = read_binding_result(path, "node", "request", workload)
+            processes = [{"sourceFile": "server-channel-0.json", "provenance": {"loadedCoreSha256": "b" * 64}}]
             result = attach_binding_comparison({"status": "valid", "baselineEligible": True,
-                                                "metrics": {"throughput.kops": 0.96}}, imported)
+                                                "servers": ["server-channel-0.json"],
+                                                "processes": processes,
+                                                "metrics": {"throughput.kops": 0.96, "load.inflight.mean": 8.0}},
+                                               imported)
             self.assertAlmostEqual(result["bindingComparison"]["ratio"], 0.96)
             self.assertTrue(result["bindingComparison"]["meets95Percent"])
             diagnostic = attach_binding_comparison({"status": "valid", "baselineEligible": False,
-                                                    "metrics": {"throughput.kops": 0.96}}, imported)
+                                                    "servers": ["server-channel-0.json"],
+                                                    "processes": processes,
+                                                    "metrics": {"throughput.kops": 0.96, "load.inflight.mean": 8.0}},
+                                                   imported)
             self.assertIsNone(diagnostic["bindingComparison"]["meets95Percent"])
             for key, bad in (("language", "cpp"), ("mode", "send"), ("payloadSize", 4096),
                              ("concurrency", 7), ("warmupSeconds", 1.0), ("durationSeconds", 4.0),
@@ -321,17 +329,21 @@ class HarnessTests(unittest.TestCase):
                                    "payloadSize": 1024, "concurrency": 8, "warmupSeconds": 2,
                                    "durationSeconds": 5, "completionBoundary": "send-admission",
                                    "unit": "operations/s", "operationsPerSecond": 1000,
+                                   "metrics": {"load.inflight.mean": 8.0},
                                    "sourceSendHwmBytes": 65536, "targetSendHwmBytes": 65536,
                                    "sourceAppliedHwmBytes": 1048576, "targetAppliedHwmBytes": 1048576,
                                    "provenance": {"command": "binding benchmark", "sourceFile": "binding.log",
-                                                  "artifactSha256": "a" * 64}}, "inputSha256": "b" * 64}
+                                                  "artifactSha256": "a" * 64, **{
+                                                      role: {"sourceFile": f"{role}.json", "artifactSha256": "a" * 64,
+                                                             "loadedCoreSha256": "c" * 64, "loadedBindingSha256": "d" * 64}
+                                                      for role in ("source", "target")}}}, "inputSha256": "b" * 64}
 
         def run(root, imported):
             metrics = {"messages.sent": "1", "messages.completed": "1", "messages.failed": "0",
                        "messages.timeout": "0", "messages.cancelled": "0", "messages.inflightAtEnd": "0",
                        "errors.byKind": {}, "errors.harness": {}, "errors.language": {},
                        "throughput.messagesPerSec": 0.2, "throughput.megabytesPerSec": 0.2 * 1024 / 1048576}
-            inflight = {"load.inflight.max": "8", "load.inflight.mean": 7.5}
+            inflight = {"load.inflight.max": "8", "load.inflight.mean": 7.6}
             metrics.update(inflight)
             for direction in ("request", "send", "reply", "event"):
                 metrics["applicationMessages." + direction] = "1" if direction == "send" else "0"
@@ -344,7 +356,8 @@ class HarnessTests(unittest.TestCase):
             write_json(root / "server-channel-0.json", original)
             with patch("results.write_json", wraps=write_json) as writes:
                 result = aggregate(root, config, [], ["server-channel-0.json"], [],
-                                   ["server-channel-0.json"], binding=imported)
+                                   ["server-channel-0.json"], binding=imported,
+                                   loaded_core_hashes={"server-channel-0": ["c" * 64]})
             self.assertEqual([call.args[0].name for call in writes.call_args_list],
                              ["result.json", "summary.json"])
             written = json.loads((root / "result.json").read_text())
