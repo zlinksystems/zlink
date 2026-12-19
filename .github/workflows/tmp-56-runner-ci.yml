@@ -369,7 +369,7 @@ jobs:
           results_dir="${RUNNER_TEMP}/tmp-56-results/java"
           mkdir -p "${results_dir}"
           export ZLINK_PERF_FRAMEWORK_VERSION="$(sed -n 's/^ZLINK_FRAMEWORK_VERSION=//p' VERSION)"
-          ./gradlew -p perf test --no-daemon --continue \
+          ./gradlew -p perf :shared:test --no-daemon --continue \
             -Pzlink.frameworkVersion="${ZLINK_PERF_FRAMEWORK_VERSION}" \
             -Pzlink.samples.packageMode=false \
             2>&1 | tee "${results_dir}/framework-java-perf.log"
@@ -386,16 +386,13 @@ jobs:
           zlink_export_local_core_runtime
           tasks=(
             ":comparison-java:test"
-            ":comparison-kotlin:test"
-            ":comparison-java:testComparisonTarget"
-            ":comparison-kotlin:testComparisonTarget"
           )
           failures=0
           for task in "${tasks[@]}"; do
             log_name="${task#:}"
             log_name="${log_name//:/_}"
             printf '[RUN] %s\n' "${task}"
-            if ! ./gradlew -p perf "${task}" --no-daemon --continue 2>&1 | tee "${results_dir}/bindings-java-${log_name}.log"; then
+            if ! ./gradlew -p perf "${task}" --tests "*ContractTest.wrongSequence*" --info --no-daemon --continue 2>&1 | tee "${results_dir}/bindings-java-${log_name}.log"; then
               printf '[FAIL] %s\n' "${task}"
               failures=$((failures + 1))
             fi

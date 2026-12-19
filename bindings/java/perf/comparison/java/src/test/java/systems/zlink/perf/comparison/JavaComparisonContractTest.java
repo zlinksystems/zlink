@@ -11,7 +11,7 @@ final class JavaComparisonContractTest {
         ComparisonContractPeer.assertOutOfOrderRepliesValidate(MAIN_CLASS);
     }
 
-    @Test
+    @org.junit.jupiter.api.RepeatedTest(40)
     void wrongSequenceReplyFailsSource() throws Exception {
         ComparisonContractPeer.assertWrongSequenceReplyFails(MAIN_CLASS);
     }
