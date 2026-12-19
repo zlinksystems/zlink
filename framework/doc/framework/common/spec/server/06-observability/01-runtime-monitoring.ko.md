@@ -251,7 +251,10 @@ public status에 별도 field로 노출하지 않는다.
 `0..10000`이다. 값이 `0`이면 새 placement 대상으로 선택하지 않는다.
 
 같은 process의 ClientServer Server도 remote Server와 같은 후보다. Status는 target
-수와 각 target의 상태·weight를 제공한다. `client_and_server`는 같은 `ChannelName`에
+수와 각 target의 상태·weight를 제공한다. 값은 채널의 `DEALER`에서 Core가 알리는 연결 상태와 Server weight,
+그리고 automatic discovery의 descriptor를 endpoint로 맞춰 만든다.
+Weight는 Core가 바뀐 값을 알리기 전까지 기본값 `100`으로 보인다. Manual endpoint에는 host 상태를 알리는 descriptor가
+없으므로 종료를 준비하는 Server는 `draining`이 아니라 weight `0`으로 보인다. `client_and_server`는 같은 `ChannelName`에
 두 역할이 등록되었다는 뜻이며 별도 registration role이 아니다.
 
 **Automatic fanout publisher의 ready 판정은 [transport liveness §4](../02-channel-transport/05-transport-liveness.ko.md#4-classic-fanout)가
@@ -263,11 +266,17 @@ ready가 되지 않는다.
 ClientServer target과 automatic fanout publisher의 peer state와 unavailable reason은 다음 순서에서 처음 해당하는
 규칙 하나로 정한다. Target의 host가 `relocating`·`relocated`·`draining`을 알렸으면 state와 reason은 `draining`이다.
 그 밖에 target이 ready이면 state는 `ready`이고 reason은 없다. Ready 판정은 ClientServer는
-[transport liveness §3](../02-channel-transport/05-transport-liveness.ko.md#3-routemesh와-clientserver), fanout publisher는 위 문단이 정한 소유자를 따른다.
+[transport liveness §5](../02-channel-transport/05-transport-liveness.ko.md#5-ready와-장애-판정), fanout publisher는 위 문단이 정한 소유자를 따른다.
 연결을 시작했거나 다시 연결하는 중이면, 또는 연결은 되었지만 ready 판정이 아직 시작되지 않았으면 state는
 `connecting`이다. 그 밖은 `not_connected`다. `draining`이 아닌 미준비 target의 reason은 ClientServer target이면
 `no_ready_target`, fanout publisher면 `no_ready_peer`다. ClientServer target의 weight는 별도 field로 제공하며 peer
 state와 unavailable reason을 바꾸지 않는다.
+
+ClientServer의 ready target 수는 state가 `ready`인 target의 수이며 weight `0`인 target도 센다. Topology의 `IsReady`는 host가
+`Serving`이고, Client 역할이 있으면 weight가 `0`보다 큰 ready target이 하나 이상 있을 때 `true`다. Weight `0`인 target만
+남으면 새 호출은 기다리므로 `false`다. 한 번도 연결되지 않아 RID를 모르는 manual target은 target 목록에 넣지 않는다.
+Endpoint를 RID 자리에 적지 않는다. Store 없이 두 역할을 함께 등록한 process가 종료를 준비하면 자기 Server도 다른 manual
+Server처럼 weight `0`으로 보인다.
 
 ## 6. 상태 변화를 관찰한다 — Sequence와 완전한 status
 
