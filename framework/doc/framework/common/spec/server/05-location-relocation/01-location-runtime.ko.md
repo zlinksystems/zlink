@@ -600,8 +600,8 @@ Host는 startup 중 descriptor 전체를 먼저 만든다. 크기 제한을 넘�
 게시하지 않고 startup 전체를 실패시킨다. Application state의 format과 version은 descriptor에
 넣지 않는다.
 
-Descriptor가 있다는 사실만으로 message를 보낼 수 있는 것은 아니다. RouteMesh와 ClientServer는
-실제 connection의 handshake와 사용 승인까지 끝나야 한다. 이 상태를
+Descriptor가 있다는 사실만으로 message를 보낼 수 있는 것은 아니다. RouteMesh는
+실제 connection의 handshake와 사용 승인까지, ClientServer는 Core의 연결 완료까지 끝나야 한다. 이 상태를
 [ready](../00-foundation/02-glossary.ko.md#ready)라고 한다. Fanout subscriber는 publisher별 connection에서
 첫 정상 application record 또는 형식이 올바른
 [liveness beacon](../00-foundation/02-glossary.ko.md#liveness와-liveness-beacon)을 받은 뒤 ready다.
