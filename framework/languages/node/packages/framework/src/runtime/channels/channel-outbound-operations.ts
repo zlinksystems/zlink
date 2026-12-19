@@ -28,7 +28,7 @@ import {
   ZLinkDispatchErrorSurface,
   ZLinkDispatchMessageKind
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
-import { throwIfAborted } from '../abort';
+import { createAbortError, throwIfAborted } from '../abort';
 import {
   closeMessages,
   decodeChannelReply,
@@ -262,7 +262,9 @@ export class ZLinkChannelOutboundOperations {
       else emit();
     };
     try {
-      signal?.throwIfAborted();
+      if (signal?.aborted === true) {
+        throw signal.reason ?? createAbortError();
+      }
       const dealer = this.sockets.clientDealerForOutbound(channelName);
       if (dealer.submitRequest !== undefined && existing === undefined) {
         const deadlineMs = timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
@@ -307,17 +309,25 @@ export class ZLinkChannelOutboundOperations {
             consumeAbandonedSubmission(submission);
             throw error;
           }
+          if (signal?.aborted === true) {
+            consumeAbandonedSubmission(submission);
+            throw signal.reason ?? createAbortError();
+          }
           const counter = this.pendingCounter(channelName);
           counter.count += 1;
-          let pendingFinished = false;
-          const finishPending = (): void => {
-            if (pendingFinished) return;
-            pendingFinished = true;
+          let callerSettled = false;
+          const finishPending = (): boolean => {
+            if (callerSettled) return false;
+            callerSettled = true;
             counter.count -= 1;
+            return true;
           };
           const decodedReply = submission.reply.then(
             (replyParts) => {
-              finishPending();
+              if (!finishPending()) {
+                closeMessages(replyParts);
+                return undefined as unknown as TReply;
+              }
               try {
                 const value = decodeChannelReply<TReply>(
                   replyParts,
@@ -337,7 +347,9 @@ export class ZLinkChannelOutboundOperations {
               }
             },
             (error: unknown) => {
-              finishPending();
+              if (!finishPending()) {
+                return undefined as unknown as TReply;
+              }
               const mapped = mapClientServerRequestError(channelName, error, signal);
               if (!isRemoteChannelErrorReply(mapped))
                 traceTerminal(requestTerminalResult(mapped, signal));
@@ -345,7 +357,13 @@ export class ZLinkChannelOutboundOperations {
             }
           );
           const pending =
-            signal === undefined ? decodedReply : raceWithAbortSignal(decodedReply, signal);
+            signal === undefined
+              ? decodedReply
+              : raceWithAbortSignal(decodedReply, signal, () => {
+                  if (finishPending()) {
+                    traceTerminal('cancelled');
+                  }
+                });
           return {
             immediatelyAdmitted: true,
             pending,
@@ -486,7 +504,9 @@ export class ZLinkChannelOutboundOperations {
       });
     };
     try {
-      signal?.throwIfAborted();
+      if (signal?.aborted === true) {
+        throw signal.reason ?? createAbortError();
+      }
       const operation = this.requests.begin(timeoutMs, signal, existing);
       return this.requestScopedWithOperation<TReply>(
         channelName,
@@ -788,7 +808,9 @@ export class ZLinkChannelOutboundOperations {
       });
     };
     try {
-      signal?.throwIfAborted();
+      if (signal?.aborted === true) {
+        throw signal.reason ?? createAbortError();
+      }
       const operation = this.requests.begin(timeoutMs, signal, existing);
       const reply = this.requests.run<TReply>(
         operation,
@@ -957,16 +979,19 @@ function consumeAbandonedSubmission(
 
 function raceWithAbortSignal<TReply>(
   decodedReply: Promise<TReply>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  onCancelled: () => void
 ): Promise<TReply> {
   if (signal.aborted) {
+    onCancelled();
     void decodedReply.catch(ignoreLateReplyError);
-    return Promise.reject(signal.reason);
+    return Promise.reject(signal.reason ?? createAbortError());
   }
   return new Promise<TReply>((resolve, reject) => {
     const onAbort = (): void => {
+      onCancelled();
       void decodedReply.catch(ignoreLateReplyError);
-      reject(signal.reason);
+      reject(signal.reason ?? createAbortError());
     };
     signal.addEventListener('abort', onAbort, { once: true });
     decodedReply.then(
