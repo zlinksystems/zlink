@@ -155,6 +155,46 @@ public partial class CommonSocketOptions
     }
 
     /// <summary>
+    ///     Gets or sets the idle time in seconds before sending TCP keep-alive
+    ///     probes (-1 uses the OS default).
+    /// </summary>
+    public int TcpKeepAliveIdleSeconds
+    {
+        get => Socket.GetOption(SocketOptions.TcpKeepaliveIdle);
+        set => Socket.SetOption(SocketOptions.TcpKeepaliveIdle, value);
+    }
+
+    /// <summary>
+    ///     Gets or sets the interval in seconds between TCP keep-alive probes
+    ///     (-1 uses the OS default).
+    /// </summary>
+    public int TcpKeepAliveIntervalSeconds
+    {
+        get => Socket.GetOption(SocketOptions.TcpKeepaliveIntvl);
+        set => Socket.SetOption(SocketOptions.TcpKeepaliveIntvl, value);
+    }
+
+    /// <summary>
+    ///     Gets or sets the number of unacknowledged TCP keep-alive probes before
+    ///     dropping the connection (-1 uses the OS default).
+    /// </summary>
+    public int TcpKeepAliveCount
+    {
+        get => Socket.GetOption(SocketOptions.TcpKeepaliveCnt);
+        set => Socket.SetOption(SocketOptions.TcpKeepaliveCnt, value);
+    }
+
+    /// <summary>
+    ///     Gets or sets the TCP maximum retransmit timeout in milliseconds
+    ///     (0 uses the OS default).
+    /// </summary>
+    public int TcpMaxRetransmitTimeout
+    {
+        get => Socket.GetOption(SocketOptions.TcpMaxRt);
+        set => Socket.SetOption(SocketOptions.TcpMaxRt, value);
+    }
+
+    /// <summary>
     ///     Gets or sets whether IPv6 connections are enabled.
     /// </summary>
     public bool IPv6
