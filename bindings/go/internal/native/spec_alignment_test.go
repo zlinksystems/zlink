@@ -7,6 +7,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"unsafe"
 	"zlink.systems/zlink/contracts"
 )
 
@@ -53,6 +54,29 @@ func TestRoutingIDCanonicalHelpers(t *testing.T) {
 	bytes[0] = 0xFF
 	if got := rid.Bytes()[0]; got != 0x00 {
 		t.Fatalf("Bytes() should return a defensive copy, got %#x", got)
+	}
+}
+
+func TestReceivedRoutingIDIsComparable(t *testing.T) {
+	// Core writes only the first size bytes, so older bytes can follow them.
+	var stale RoutingID
+	raw := (*[unsafe.Sizeof(stale)]byte)(unsafe.Pointer(&stale))
+	for i := range raw {
+		raw[i] = 0xA5
+	}
+	raw[0] = byte(copy(raw[1:], "peer"))
+
+	want := NewRoutingIDString("peer")
+	got := routingIDFromC(routingIDToC(stale))
+	if got != want {
+		t.Error("a received routing id must == the same id built by the caller")
+	}
+	if !map[RoutingID]bool{want: true}[got] {
+		t.Error("a received routing id must be found as a map key")
+	}
+	source := routingIDToC(stale)
+	if allocs := testing.AllocsPerRun(100, func() { got = routingIDFromCPtr(&source) }); allocs != 0 {
+		t.Errorf("converting a received routing id: got %g allocations, want 0", allocs)
 	}
 }
 

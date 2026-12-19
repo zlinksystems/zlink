@@ -16,6 +16,7 @@
 #include <memory>
 #include <type_traits>
 #include <thread>
+#include <utility>
 
 namespace perf
 {
@@ -642,6 +643,7 @@ inline bool run_server (const config_t &config_,
     zlink::poller_t poller;
     using flags = zlink::poll_event_flag_t;
     std::deque<zlink::received_t> pending;
+    zlink::received_t received;
     std::unordered_map<zlink::routing_id_t, size_t> pending_by_route;
     auto events = flags::pollin;
     poller.add (server, events, 0);
@@ -664,7 +666,6 @@ inline bool run_server (const config_t &config_,
         if (server_stop_flag ().load ())
             break;
         while (perf::poll_event_has (event.revents, flags::pollin)) {
-            zlink::received_t received;
             const int rc = server.recv (received, zlink::recv_flags_t::dontwait);
             if (rc != 0) {
                 if (rc == static_cast<int> (zlink::recv_result_t::no_data) || errno == EAGAIN
@@ -672,13 +673,14 @@ inline bool run_server (const config_t &config_,
                     break;
                 return false;
             }
+            const close_receive_record_t close_record{received};
             if (!measurement_parts_valid (received.parts ()) || !received.reply_token ()
                 || !received.routing_id () || received.routing_id ()->size () == 0)
                 return false;
             const auto &rid = *received.routing_id ();
             if (pending_by_route.contains (rid) || !submit_router_reply (received)) {
                 ++pending_by_route[rid];
-                pending.push_back (std::move (received));
+                pending.push_back (std::exchange (received, zlink::received_t ()));
             }
         }
         if (!pending.empty () && perf::poll_event_has (event.revents, flags::pollout)) {
