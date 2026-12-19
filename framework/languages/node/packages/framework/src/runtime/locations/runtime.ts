@@ -232,6 +232,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   >();
   private ownerDeadlineTimer: unknown;
   private ownerAdmissionClosed = true;
+  private lastNotifiedOwnerAdmissionOpen = false;
+  private readonly ownerAdmissionChangedHandlers = new Set<(open: boolean) => void>();
   private readonly executionWakes = new Set<() => void>();
 
   trackExecution(
@@ -412,11 +414,32 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     return !this.ownerAdmissionClosed && this.ownerLeaseUsable;
   }
 
+  onOwnerAdmissionChanged(listener: (open: boolean) => void): () => void {
+    this.ownerAdmissionChangedHandlers.add(listener);
+    return () => {
+      this.ownerAdmissionChangedHandlers.delete(listener);
+    };
+  }
+
+  private notifyOwnerAdmissionState(): void {
+    const open = this.ownerAdmissionOpen;
+    if (open === this.lastNotifiedOwnerAdmissionOpen) return;
+    this.lastNotifiedOwnerAdmissionOpen = open;
+    for (const listener of [...this.ownerAdmissionChangedHandlers]) {
+      try {
+        listener(open);
+      } catch {
+        // Isolate listener failures so fencing transitions never block timers or peers.
+      }
+    }
+  }
+
   confirmOwnerPublication(owner: ZLinkLocationOwnerToken): void {
     if (owner !== this.ownerToken || this.lastOwnerToken === undefined) return;
     this.lastOwnerToken = undefined;
     this.ownerAdmissionClosed = !this.ownerLeaseUsable;
     this.scheduleOwnerDeadlines();
+    this.notifyOwnerAdmissionState();
     this.wakeExecution();
   }
 
@@ -482,6 +505,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
   closeOwnerLeaseAdmission(error: unknown): void {
     this.ownerLeaseDeadlineMs = undefined;
     this.ownerAdmissionClosed = true;
+    this.notifyOwnerAdmissionState();
     this.recordFailure(errorMessage(error));
   }
 
@@ -821,6 +845,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     }
     this.leaseOperationStartedAtMs = 0;
     this.ownerLeaseDeadlineMs = undefined;
+    this.ownerAdmissionClosed = true;
+    this.notifyOwnerAdmissionState();
   }
 
   cleanupOwner(signal?: AbortSignal): Promise<void> {
@@ -963,6 +989,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
             !(current.leaseExpiresAt.getTime() <= current.storeNow.getTime()))
         ) {
           this.ownerLeaseDeadlineMs = undefined;
+          this.ownerAdmissionClosed = true;
+          this.notifyOwnerAdmissionState();
           this.recordOwnerLeaseRenewFailure();
           this.recordFailure('Owner lease token cannot be renewed.');
           for (const handler of this.ownerLeaseRenewalFailedHandlers) handler();
@@ -972,6 +1000,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
       if (result.kind !== 'renewed') {
         this.ownerAdmissionClosed = true;
         this.ownerLeaseDeadlineMs = undefined;
+        this.notifyOwnerAdmissionState();
         if (outage === undefined) {
           for (const execution of this.executions.keys()) this.discardExecution(execution);
         }
@@ -1245,6 +1274,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     const now = this.monotonicNowMs();
     if (this.ownerLeaseDeadlineMs === undefined || now >= this.ownerLeaseDeadlineMs)
       this.ownerAdmissionClosed = true;
+    this.notifyOwnerAdmissionState();
     this.latchStoreOutage();
     let next = this.ownerAdmissionClosed ? undefined : this.ownerLeaseDeadlineMs;
     const outage = this.storeOutage;
@@ -1325,6 +1355,7 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     this.ownerAdmissionClosed =
       this.lastOwnerToken !== undefined || requestCompletedAtMs >= this.ownerLeaseDeadlineMs;
     this.scheduleOwnerDeadlines();
+    this.notifyOwnerAdmissionState();
     this.wakeExecution();
   }
 

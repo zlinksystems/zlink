@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
@@ -94,7 +95,7 @@ const validatorFields = {
   relocationStateZeroTargetAttemptGeneration: 'relocationState.targetAttemptGeneration',
   relocationDataDescriptorWithoutFrame: 'relocationData.record.body',
   relocationDataFrameWithoutDescriptor: 'relocationData.record.body',
-  relocationPrepareWithFrame: 'relocationPrepare.frameCount',
+  relocationPrepareWithFrame: 'relocationPrepare.payloadBytes',
   maintenanceReplyRelayMissingFailureCode: 'replyRelay.failureCode',
   unknownCommand: 'command',
   zeroProbeId: 'livenessProbe.probeId',
@@ -120,7 +121,7 @@ function checkV2Protobuf(entry) {
     };
   }
   const decode = () => {
-    if (entry.message === 'ServiceRecord') return decodeServiceWireRecord(frames, validation).value;
+    if (entry.message === 'ServiceRecord') return decodeServiceWireRecord(serviceRecord(frames), validation).value;
     const value = parseServiceWireMessage(entry.message, head);
     if (entry.message === 'RelocationRecordHeader' && payload !== undefined) {
       const result = validateRelocationRecordPayload(value, payload, relocationAttachmentParsers, {
@@ -331,15 +332,15 @@ async function checkAggregateInventory({ input, expected }) {
 const generatedFixtures = {
   'actor-create-v2.json': [1, 3],
   'actor-join-reply-v2.json': [4, 6],
-  'actor-join-request-v2.json': [3, 3],
+  'actor-join-request-v2.json': [4, 2],
   'bound-session-close-v2.json': [1, 4],
   'bound-session-replaced-v2.json': [1, 4],
   'bound-session-send-v2.json': [3, 3],
   'canonical-wire-regressions-v2.json': [5, 2],
   'creation-operation-terminal-v2.json': [2, 1],
   'instance-activation-recovery-v2.json': [1, 6],
-  'protobuf-operation-boundaries-v2.json': [12, 19],
-  'relocation-control-v2.json': [10, 6],
+  'protobuf-operation-boundaries-v2.json': [13, 19],
+  'relocation-control-v2.json': [11, 5],
   'relocation-data-chunk-v2.json': [1, 6],
   'relocation-envelope-v2.json': [1, 6],
   'relocation-manifest-v2.json': [1, 6],
@@ -460,31 +461,34 @@ test('v2 reply requires a nonempty Stream bind rejection message', () => {
   const accepted = Buffer.from('a2011d0801106b1810221522130a11616c7265616479207369676e656420696e', 'hex');
   const rejected = Buffer.from('a2010a0801106b181022022200', 'hex');
 
-  assert.doesNotThrow(() => validateServiceWireMessage('ServiceRecord', value, { ...context, frameCount: 1 }));
+  assert.doesNotThrow(() => validateServiceWireMessage('ServiceRecord', value, { ...context, payloadBytes: 0 }));
   assert.deepEqual(encodeServiceWireMessage('ServiceRecord', value), accepted);
   assert.equal(
-    decodeServiceWireRecord([accepted], context).value.reply.tail.case_4.rejectionMessage,
+    decodeServiceWireRecord(serviceRecord([accepted]), context).value.reply.tail.case_4.rejectionMessage,
     value.reply.tail.case_4.rejectionMessage
   );
 
   const expected = { name: ServiceWireValidationError.name, rule: 'nonempty-text16' };
-  assert.throws(() => decodeServiceWireRecord([rejected], context), expected);
+  assert.throws(() => decodeServiceWireRecord(serviceRecord([rejected]), context), expected);
   value.reply.tail.case_4.rejectionMessage = '';
   assert.throws(
-    () => validateServiceWireMessage('ServiceRecord', value, { ...context, frameCount: 1 }),
+    () => validateServiceWireMessage('ServiceRecord', value, { ...context, payloadBytes: 0 }),
     expected
   );
 });
 
-test('v2 carries a 16 MiB application payload in the original frame', () => {
+test('v2 carries a 16 MiB application payload as a view of the original record', () => {
   const { canonical } = JSON.parse(
     fs.readFileSync(goldenPath('protobuf-operation-boundaries-v2.json'), 'utf8')
   );
   const vector = canonical.find(({ name }) => name === 'boundary-negotiated-bound-accept');
   const head = Buffer.from(vector.framesHex[0], 'hex');
   const payload = Buffer.alloc(16 * 1024 * 1024);
-  const frames = [head, payload];
-  assert.equal(decodeServiceWireRecord(frames, { maxPayloadBytes: payload.length }).payload, payload);
+  const frames = serviceRecord([head, payload]);
+  const decoded = decodeServiceWireRecord(frames, { maxPayloadBytes: payload.length }).payload;
+  assert.equal(decoded.byteLength, payload.length);
+  assert.equal(decoded.buffer, frames[0].buffer);
+  assert.equal(decoded.byteOffset, frames[0].byteOffset + 5 + head.length);
   assert.throws(
     () => decodeServiceWireRecord(frames, { maxPayloadBytes: payload.length - 1 }),
     { name: ServiceWireValidationError.name, rule: 'payload-frame-size' }

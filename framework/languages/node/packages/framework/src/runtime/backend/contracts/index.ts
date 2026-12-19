@@ -593,6 +593,8 @@ export interface ZLinkBackendSocketMonitorEvent {
   readonly remoteAddr: string;
   /** Lossless native monitor value (Core exposes the full unsigned 64-bit field). */
   readonly value: bigint;
+  /** Monotonic Core connection identity used to fence stale disconnect events. */
+  readonly connectionId?: bigint;
 }
 
 export interface ZLinkBackendObject {
@@ -609,33 +611,61 @@ export interface ZLinkBackendContext extends ZLinkBackendObject {
 
 export interface ZLinkBackendSocket extends ZLinkBackendObject {
   readonly lastEndpoint?: string;
+  immediate?: boolean;
+  lingerMs?: number;
+  tcpKeepalive?: number;
+  tcpKeepaliveIdle?: number;
+  tcpKeepaliveInterval?: number;
+  tcpKeepaliveCount?: number;
+  tcpMaxrt?: number;
   bind(endpoint: string): void;
   setChannelName(channelName: string): void;
   dispose(): Promise<void>;
 }
 
+export interface ZLinkBackendConnectionAttempt {
+  readonly endpoint: string;
+  readonly state: number;
+  readonly intentId?: bigint;
+}
+
 export interface ZLinkBackendConnectableSocket extends ZLinkBackendSocket {
   connect(endpoint: string): void;
   disconnect(endpoint: string): void;
+  connectionAttemptsSnapshot?(): readonly ZLinkBackendConnectionAttempt[];
+}
+
+export interface ZLinkBackendRequestSubmission {
+  readonly result: SubmitResult;
+  readonly admitted: Promise<void>;
+  readonly reply: Promise<readonly Message[]>;
 }
 
 export interface ZLinkBackendDealerSocket extends ZLinkBackendConnectableSocket {
-  receiveAdmission?: import('../../foundation/service-liveness-registry').ServiceLivenessConnection;
   setRoutingId(routingId: RoutingId): void;
+  setEventLoopHandler?(handler: (receiveReady: boolean, connectReady: boolean) => void): void;
   peerWeight: number;
   sendHighWaterMark: number;
   receiveHighWaterMark: number;
   receiveTimeoutMs: number;
   maxMessageSize: number;
-  send(message: Message | readonly Message[]): Promise<void>;
+  send(message: MessageLike | readonly MessageLike[]): Promise<void>;
+  submitSend(
+    message: MessageLike | readonly MessageLike[]
+  ): import('../raw-binding-port').ZLinkRawSendSubmission;
+  submitRequest(
+    message: MessageLike | readonly MessageLike[],
+    timeoutMs: number | undefined,
+    deadlineMs?: number
+  ): ZLinkBackendRequestSubmission;
   request(
-    message: Message | readonly Message[],
+    message: MessageLike | readonly MessageLike[],
     timeoutMs?: number,
     onAdmitted?: () => void,
     requestOperation?: undefined
   ): Promise<readonly Message[]>;
   request(
-    message: Message | readonly Message[],
+    message: MessageLike | readonly MessageLike[],
     timeoutMs: number | undefined,
     onAdmitted: (() => void) | undefined,
     requestOperation: PendingOperation<unknown>,

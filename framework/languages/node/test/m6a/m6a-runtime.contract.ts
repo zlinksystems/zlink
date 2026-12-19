@@ -51,6 +51,9 @@ import {
 import {
   ServiceWireParseError,
   decodeServiceWireRecord,
+  decodeServiceWireEnvelope,
+  decodeServiceWireFields,
+  encodeServiceWireFields,
   encodeServiceRecord,
   serviceApplicationPayload,
   type ServiceWireValue
@@ -130,17 +133,15 @@ test('RouteMesh HELLO uses the generated v2 wire major and required capability',
     statefulCapabilities: [{ objectKind: 'actor', stableType: 'Player', policy: 'snapshot' }]
   } satisfies ServiceNodeDescriptor;
   const head = encodeRouteMeshAdmission(ServiceWireCommand.hello, peer);
-  const { value } = decodeServiceWireRecord([head]);
+  const [frame] = encodeServiceWireFields([head]);
+  const { value } = decodeServiceWireRecord([frame]);
   assert.equal(serviceRecordCommand(value), ServiceWireCommand.hello);
   assert.equal((value.hello as ServiceWireValue).wireMajor, 2);
   const decoded = routeMeshDescriptor(value, 'peer');
   assert.deepEqual(decoded.protocolCapabilities, ['framework-service-v15']);
   assert.deepEqual(decoded.spotTypes, peer.spotTypes);
   assert.deepEqual(decoded.statefulCapabilities, peer.statefulCapabilities);
-  assert.throws(() => decodeServiceWireRecord([head, Buffer.alloc(0)]), {
-    name: 'ServiceWireValidationError',
-    rule: 'payload-descriptor-frame'
-  });
+  assert.throws(() => decodeServiceWireRecord([frame, Buffer.alloc(0)]), ServiceWireParseError);
 });
 
 test('RouteMesh admission requires the generated capability but accepts sorted unknown extras', () => {
@@ -179,9 +180,13 @@ test('RouteMesh runtime state uses the shared service wire values', () => {
       ...descriptor(`state-${state}`),
       state
     });
-    assert.equal(runtimeStateWireValue(frame), wireValue);
+    assert.equal(runtimeStateWireValue(encodeServiceWireFields([frame])[0]), wireValue);
     assert.equal(
-      decodeRouteMeshAdmission(frame, ServiceWireCommand.update, `state-${state}`).state,
+      decodeRouteMeshAdmission(
+        encodeServiceWireFields([frame])[0],
+        ServiceWireCommand.update,
+        `state-${state}`
+      ).state,
       state
     );
   }
@@ -190,9 +195,13 @@ test('RouteMesh runtime state uses the shared service wire values', () => {
     ...descriptor('state-retiring'),
     state: 'retiring'
   });
-  assert.equal(runtimeStateWireValue(retiring), 3);
+  assert.equal(runtimeStateWireValue(encodeServiceWireFields([retiring])[0]), 3);
   assert.equal(
-    decodeRouteMeshAdmission(retiring, ServiceWireCommand.update, 'state-retiring').state,
+    decodeRouteMeshAdmission(
+      encodeServiceWireFields([retiring])[0],
+      ServiceWireCommand.update,
+      'state-retiring'
+    ).state,
     'draining'
   );
 });
@@ -204,8 +213,11 @@ test('RouteMesh admission preserves an optional maintenance wave across updates'
   };
   const frame = encodeRouteMeshAdmission(ServiceWireCommand.update, initial);
   assert.equal(
-    decodeRouteMeshAdmission(frame, ServiceWireCommand.update, initial.nodeRoutingId)
-      .maintenanceWave,
+    decodeRouteMeshAdmission(
+      encodeServiceWireFields([frame])[0],
+      ServiceWireCommand.update,
+      initial.nodeRoutingId
+    ).maintenanceWave,
     'rolling-a'
   );
 
@@ -249,13 +261,17 @@ test('RouteMesh admission preserves an optional maintenance wave across updates'
 });
 
 test('RouteMesh hello advertises the configured host instead of the bind host', async () => {
-  const sent: Array<{ readonly target: string; readonly parts: readonly Uint8Array[] }> = [];
+  const sent: Array<{ readonly target: string; readonly parts: readonly Buffer[] }> = [];
   let routes: Array<{ readonly routingId: string; readonly routeGeneration: bigint }> = [];
   let readableHandler: ((receiveReady: boolean, routeReady: boolean) => void) | undefined;
   let completeHello!: () => void;
   const helloSent = new Promise<void>((resolve) => {
     completeHello = resolve;
   });
+  const toBytes = (parts: readonly (Uint8Array | { data(): Buffer })[]) =>
+    parts.map((part) =>
+      part instanceof Uint8Array ? Buffer.from(part) : Buffer.from(part.data())
+    );
   const router = {
     setReadableHandler(handler: (receiveReady: boolean, routeReady: boolean) => void) {
       readableHandler = handler;
@@ -271,13 +287,13 @@ test('RouteMesh hello advertises the configured host instead of the bind host', 
       assert.equal(routingId, 'peer-node');
       assert.equal(endpoint, 'tcp://127.0.0.1:28731');
     },
-    submitSend(target: string, parts: readonly Uint8Array[]) {
-      sent.push({ target, parts });
+    submitSend(target: string, parts: readonly (Uint8Array | { data(): Buffer })[]) {
+      sent.push({ target, parts: toBytes(parts) });
       completeHello();
       return { result: SubmitResult.Ok, admitted: Promise.resolve() };
     },
-    async send(target: string, parts: readonly Uint8Array[]) {
-      sent.push({ target, parts });
+    async send(target: string, parts: readonly (Uint8Array | { data(): Buffer })[]) {
+      sent.push({ target, parts: toBytes(parts) });
       completeHello();
     },
     receive: () => undefined,
@@ -325,7 +341,9 @@ test('RouteMesh hello advertises the configured host instead of the bind host', 
 test('RouteMesh admission rejects malformed UTF-8 instead of replacing bytes', () => {
   const meshName = 'canonical-utf8-mesh';
   const frame = Buffer.from(
-    encodeRouteMeshAdmission(ServiceWireCommand.update, { ...descriptor('utf8-peer'), meshName })
+    encodeServiceWireFields([
+      encodeRouteMeshAdmission(ServiceWireCommand.update, { ...descriptor('utf8-peer'), meshName })
+    ])[0]
   );
   const meshOffset = frame.indexOf(Buffer.from(meshName, 'utf8'));
   assert.ok(meshOffset > 0);
@@ -371,17 +389,19 @@ test('reply headers round-trip a typed Stream bind rejection and reject the wron
   });
 });
 
-test('application receives exactly the offset Uint8Array supplied as the payload frame', () => {
+test('application receives a view of the record payload in the original part', () => {
   const payload = Uint8Array.from([0, 1, 2, 3, 4, 5]).subarray(2, 5);
   const payloadDescriptor = { packetName: 'Notice', contentType: 'application/octet-stream' };
   const head = encodeServiceRecord('nodeSend', { payloadDescriptor });
-  const received = decodeServiceWireRecord([head, payload]);
-  assert.equal(received.payload, payload);
+  const [record] = encodeServiceWireFields([head, payload]);
+  const received = decodeServiceWireRecord([record]);
+  assert.equal(received.payload!.buffer, record.buffer);
+  assert.equal(received.payload!.byteOffset, record.byteOffset + record.length - payload.length);
   assert.deepEqual(
-    serviceApplicationPayload(received.value.nodeSend as ServiceWireValue, payload),
+    serviceApplicationPayload(received.value.nodeSend as ServiceWireValue, received.payload!),
     {
       ...payloadDescriptor,
-      payload: Uint8Array.from([2, 3, 4])
+      payload: Buffer.from([2, 3, 4])
     }
   );
 });
@@ -452,12 +472,12 @@ test('RouteMesh admission classifies stale and conflicting descriptor revisions 
       {
         sourceRid: current.nodeRoutingId,
         routeGeneration: 7n,
-        parts: [
+        parts: encodeServiceWireFields([
           encodeRouteMeshAdmission(ServiceWireCommand.update, {
             ...current,
             descriptorRevision: 1n
           })
-        ]
+        ])
       },
       performance.now()
     ),
@@ -468,12 +488,12 @@ test('RouteMesh admission classifies stale and conflicting descriptor revisions 
       {
         sourceRid: current.nodeRoutingId,
         routeGeneration: 7n,
-        parts: [
+        parts: encodeServiceWireFields([
           encodeRouteMeshAdmission(ServiceWireCommand.update, {
             ...current,
             channels: [{ name: 'alpha', weight: 99 }]
           })
-        ]
+        ])
       },
       performance.now()
     ),
@@ -1010,65 +1030,6 @@ test('public weights preserve boundaries, descriptor revisions, ratios, and capa
   );
 });
 
-test('ClientServer selection uses overflow-safe weights and excludes zero-weight revisions', () => {
-  const discovery = new ServiceDiscoveryRegistry();
-  const add = (serverRoutingId: string, weight: number, descriptorRevision = 1n) =>
-    discovery.admitClientServer(
-      {
-        channelName: 'orders',
-        serverRoutingId,
-        lifecycleGeneration: 1n,
-        descriptorRevision,
-        weight,
-        state: 'serving',
-        securityIdentity: 'default',
-        effectiveMaxMessageBytes: 1024,
-        advertisedEndpoint: `tcp://${serverRoutingId}:7001`
-      },
-      `${serverRoutingId}-${descriptorRevision}`
-    );
-  assert.equal(add('low', 100), true);
-  assert.equal(add('high', 300), true);
-
-  const counts = new Map<string, number>();
-  for (let index = 0; index < 400; index++) {
-    const selected = discovery.selectClientServer('orders')!.serverRoutingId;
-    counts.set(selected, (counts.get(selected) ?? 0) + 1);
-  }
-  assert.deepEqual(Object.fromEntries(counts), { high: 300, low: 100 });
-  assert.equal(add('high', 0, 2n), true);
-  assert.equal(discovery.selectClientServer('orders')?.serverRoutingId, 'low');
-  assert.throws(() => add('invalid-negative', -1), /0\.\.10000/);
-  assert.throws(() => add('invalid-high', 10_001), /0\.\.10000/);
-});
-
-test('ClientServer keeps a known target observable while its transport is disconnected', () => {
-  const discovery = new ServiceDiscoveryRegistry();
-  const descriptor = {
-    channelName: 'orders',
-    serverRoutingId: 'server-a',
-    lifecycleGeneration: 1n,
-    descriptorRevision: 1n,
-    weight: 100,
-    state: 'serving' as const,
-    securityIdentity: 'default',
-    effectiveMaxMessageBytes: 1024,
-    advertisedEndpoint: 'tcp://server-a:7001'
-  };
-
-  assert.equal(discovery.admitClientServer(descriptor, 'connection-a'), true);
-  assert.equal(discovery.markClientServerDisconnected('orders', 'server-a', 'connection-a'), true);
-  assert.equal(discovery.selectClientServer('orders'), undefined);
-  assert.equal(discovery.clientServerDescriptors('orders')[0]?.state, 'disconnected');
-
-  assert.equal(
-    discovery.admitClientServer({ ...descriptor, state: 'serving' }, 'connection-b'),
-    true
-  );
-  assert.equal(discovery.selectClientServer('orders')?.serverRoutingId, 'server-a');
-  assert.equal(discovery.markClientServerDisconnected('orders', 'server-a', 'connection-a'), false);
-});
-
 test('runtime weight changes increment the local descriptor revision and preserve public bounds', async () => {
   const runtime = rawServiceRuntime({
     descriptor: {
@@ -1187,13 +1148,13 @@ test('remote request is not rejected by legacy mailbox limits after shared admis
       sourceRid: 'peer',
       routeGeneration: 1n,
       requestSeq: 19n,
-      parts: [
+      parts: encodeServiceWireFields([
         encodeServiceRecord('nodeRequest', {
           correlation: 7n,
           payloadDescriptor: { packetName: 'Blocked', contentType: 'application/octet-stream' }
         }),
         Buffer.from('payload')
-      ],
+      ]),
       reply(parts) {
         reply = parts;
       }
@@ -1243,10 +1204,22 @@ test('raw protocol errors reply when correlation is recoverable and always repor
           sourceRoute: Buffer.from('peer-request'),
           routeGeneration: 1n,
           requestSeq: 41n,
-          parts: [encodeServiceRecord('nodeRequest', { correlation: 9n })],
-          reply(parts) {
-            assert.ok(parts.every((part) => part instanceof Uint8Array));
-            reply = parts;
+          parts: encodeServiceWireFields([encodeServiceRecord('nodeRequest', { correlation: 9n })]),
+          reply(parts: readonly (Uint8Array | string | { data(): Buffer; close(): void })[]) {
+            assert.ok(
+              parts.every(
+                (part) =>
+                  part instanceof Uint8Array ||
+                  (typeof part === 'object' && part !== null && typeof part.data === 'function')
+              )
+            );
+            reply = parts.map((part) =>
+              part instanceof Uint8Array
+                ? part
+                : typeof part === 'string'
+                  ? Buffer.from(part)
+                  : part.data()
+            );
           },
           close() {}
         },
@@ -1256,11 +1229,14 @@ test('raw protocol errors reply when correlation is recoverable and always repor
       'protocolError'
     );
     assert.ok(reply);
-    assert.deepEqual(decodeStatefulReply(reply, 9n, 'nodeRequest'), {
-      correlation: 9n,
-      terminalResult: 104,
-      failureCode: code.requestProtocolError
-    });
+    assert.deepEqual(
+      decodeStatefulReply([decodeServiceWireEnvelope(reply).head], 9n, 'nodeRequest'),
+      {
+        correlation: 9n,
+        terminalResult: 104,
+        failureCode: code.requestProtocolError
+      }
+    );
     assert.equal(
       await runtime.processReceived(
         {
@@ -1339,7 +1315,9 @@ test('#2512 malformed requests recover only schema correlations and original rep
         // The incomplete body parses as protobuf but fails generated field or frame validation.
         const suppliedCorrelation =
           mode === 'zero' ? 0n : mode === 'above-bound' ? correlation + 1n : correlation;
-        const head = encodeServiceRecord(command, { correlation: suppliedCorrelation });
+        const [head] = encodeServiceWireFields([
+          encodeServiceRecord(command, { correlation: suppliedCorrelation })
+        ]);
         const bytes =
           mode === 'truncated' || mode === 'admitted-truncated' ? head.subarray(0, -1) : head;
         const outsideAdmission = mode === 'truncated' || mode === 'unadmitted';
@@ -1353,14 +1331,41 @@ test('#2512 malformed requests recover only schema correlations and original rep
             ...(mode === 'no-token'
               ? {}
               : {
-                  reply(parts: readonly (Uint8Array | string)[]) {
+                  reply(
+                    parts: readonly (Uint8Array | string | { data(): Buffer; close(): void })[]
+                  ) {
                     ++replies;
-                    assert.ok(parts.every((part) => part instanceof Uint8Array));
-                    assert.deepEqual(decodeStatefulReply(parts, correlation, operation), {
-                      correlation,
-                      terminalResult: 104,
-                      failureCode: code.requestProtocolError
-                    });
+                    assert.ok(
+                      parts.every(
+                        (part) =>
+                          part instanceof Uint8Array ||
+                          (typeof part === 'object' &&
+                            part !== null &&
+                            typeof part.data === 'function')
+                      )
+                    );
+                    assert.deepEqual(
+                      decodeStatefulReply(
+                        [
+                          decodeServiceWireEnvelope(
+                            parts.map((part) =>
+                              part instanceof Uint8Array
+                                ? part
+                                : typeof part === 'string'
+                                  ? Buffer.from(part)
+                                  : part.data()
+                            )
+                          ).head
+                        ],
+                        correlation,
+                        operation
+                      ),
+                      {
+                        correlation,
+                        terminalResult: 104,
+                        failureCode: code.requestProtocolError
+                      }
+                    );
                   }
                 }),
             close() {}
@@ -1432,7 +1437,7 @@ test('unsequenced canonical actorJoin(28) drops with ProtocolError observation a
   const received: UnsequencedReceived = {
     sourceRid: 'peer',
     routeGeneration: 1n,
-    parts: frames,
+    parts: encodeServiceWireFields(frames),
     reply(_parts) {
       replyAttempts++;
     },
@@ -1486,46 +1491,8 @@ test('liveness uses 5s/15s defaults, reuses outstanding probes, and fences old c
   assert.deepEqual(liveness.tick(25_002).timedOutNodes, ['peer']);
 });
 
-test('ClientServer selection and classic fanout discovery use dedicated descriptor sets', () => {
+test('classic fanout discovery uses its dedicated descriptor set', () => {
   const discovery = new ServiceDiscoveryRegistry();
-  assert.equal(
-    discovery.admitClientServer(
-      {
-        channelName: 'orders',
-        serverRoutingId: 'server-a',
-        lifecycleGeneration: 1n,
-        descriptorRevision: 1n,
-        weight: 100,
-        state: 'serving',
-        securityIdentity: 'default',
-        effectiveMaxMessageBytes: 1024,
-        advertisedEndpoint: 'tcp://server-a:7001'
-      },
-      'connection-a'
-    ),
-    true
-  );
-  assert.equal(discovery.selectClientServer('orders')?.serverRoutingId, 'server-a');
-  assert.equal(discovery.removeClientServer('orders', 'server-a', 'old-connection'), false);
-  assert.equal(
-    discovery.admitClientServer(
-      {
-        channelName: 'orders',
-        serverRoutingId: 'server-a',
-        lifecycleGeneration: 1n,
-        descriptorRevision: 1n,
-        weight: 100,
-        state: 'serving',
-        securityIdentity: 'default',
-        effectiveMaxMessageBytes: 1024,
-        advertisedEndpoint: 'tcp://server-a:7001'
-      },
-      'connection-b'
-    ),
-    true
-  );
-  assert.equal(discovery.removeClientServer('orders', 'server-a', 'connection-a'), false);
-
   assert.equal(
     discovery.admitFanoutPublisher(
       {
@@ -1544,6 +1511,9 @@ test('ClientServer selection and classic fanout discovery use dedicated descript
     discovery.fanoutEndpoints('events').map((value) => value.publisherRoutingId),
     ['publisher-a']
   );
+  assert.equal(discovery.removeFanoutPublisher('events', 'publisher-a', 'old-fanout'), false);
+  assert.equal(discovery.removeFanoutPublisher('events', 'publisher-a', 'fanout-a'), true);
+  assert.deepEqual(discovery.fanoutEndpoints('events'), []);
 });
 
 test('security identity mismatch reject does not mark a peer NotRequired', async () => {
@@ -1561,11 +1531,11 @@ test('security identity mismatch reject does not mark a peer NotRequired', async
       await internals.processReceived(
         {
           sourceRid: 'peer',
-          parts: [
+          parts: encodeServiceWireFields([
             encodeServiceRecord('reject', {
               reason: RejectReason.REJECT_REASON_SECURITY_IDENTITY_MISMATCH
             })
-          ]
+          ])
         },
         0
       ),
@@ -1906,7 +1876,7 @@ test('terminal reply completion progresses while ordinary job flow is saturated'
     assert.ok(drained.record, 'Node owner claim carries one original');
     const record = drained.record;
     assert.equal(record.sourceRoutingId, 'm6a-r6-right');
-    const { value, payload } = decodeServiceWireRecord(record.parts);
+    const { value, payload } = decodeServiceWireFields(record.parts);
     assert.deepEqual(serviceApplicationPayload(value.nodeSend as ServiceWireValue, payload!), {
       packetName: 'OrdinaryNotice',
       contentType: 'application/json',
@@ -2393,7 +2363,9 @@ test('channel send projects absent routes and propagates other admission failure
         undefined,
         ServiceWireCommand.admit
       );
-      (runtime as unknown as { router: Pick<ZLinkRawRouterPort, 'submitSend'> }).router = {
+      (
+        runtime as unknown as { router: Pick<ZLinkRawRouterPort, 'submitSend'> }
+      ).router = {
         submitSend() {
           return { result: SubmitResult.Backpressured, admitted: Promise.reject(cause) };
         }

@@ -58,11 +58,11 @@ import {
   encodeRoutingIdStorageHex
 } from '../../packages/framework/src/runtime/routing-id';
 
-import { decodeServiceWireRecord } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
+import { decodeServiceWireFields } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 const readSessionSeal = (bytes: Uint8Array) =>
-  projectSessionRelocationSeal(decodeServiceWireRecord([bytes]).value);
+  projectSessionRelocationSeal(decodeServiceWireFields([bytes]).value);
 const readMaintenanceAck = (bytes: Uint8Array) =>
-  projectMaintenanceReplyRelayAck(decodeServiceWireRecord([bytes]).value);
+  projectMaintenanceReplyRelayAck(decodeServiceWireFields([bytes]).value);
 
 test('stateful service wire separates opaque routing IDs from canonical UTF-8 text', () => {
   const fixture = JSON.parse(

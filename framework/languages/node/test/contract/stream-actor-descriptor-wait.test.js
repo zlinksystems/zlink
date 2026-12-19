@@ -1,3 +1,4 @@
+const { serviceRecord, serviceHead } = require('./helpers/framework-record');
 const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
@@ -118,7 +119,7 @@ function descriptorFixture(t) {
     routesSnapshot: () =>
       [...routes].map(([routingId, routeGeneration]) => ({ routingId, routeGeneration })),
     request: (_target, parts, _timeoutMs, onReply, onFailed, _recordReceived, onAdmitted) => {
-      const record = decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0]));
+      const record = decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', serviceHead(parts)));
       attempts.push(record);
       const actorGenerationMismatch =
         record.kind === 'boundSessionBind' && record.actor.actor.generation !== actor.generation;
@@ -129,10 +130,10 @@ function descriptorFixture(t) {
       onAdmitted?.();
       return (
         actorGenerationMismatch
-          ? targetDecision(parts)
+          ? targetDecision([serviceHead(parts)])
           : Promise.resolve(encodeStatefulReply(record.correlation, RequestResult.Ok, 0, tail))
       )
-        .then((reply) => [reply])
+        .then((reply) => serviceRecord([reply]))
         .then(onReply, onFailed);
     }
   };
@@ -196,10 +197,10 @@ function descriptorFixture(t) {
       incoming.push({
         sourceRid: target.nodeRoutingId,
         routeGeneration: 2n,
-        parts: [
+        parts: serviceRecord([
           meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit,
             { ...target, lifecycleGeneration: 4n })
-        ],
+        ]),
         close() {}
       });
       assert.equal(await raw.pumpOne(), 'infrastructure');
@@ -222,7 +223,7 @@ function descriptorFixture(t) {
       incoming.push({
         sourceRid: target.nodeRoutingId,
         routeGeneration: 1n,
-        parts: [meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit, target)],
+        parts: serviceRecord([meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit, target)]),
         close() {}
       });
       assert.equal(await raw.pumpOne(), 'infrastructure');
@@ -234,7 +235,7 @@ function descriptorFixture(t) {
       incoming.push({
         sourceRid: old.nodeRoutingId,
         routeGeneration: 1n,
-        parts: [meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit, old)],
+        parts: serviceRecord([meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit, old)]),
         close() {}
       });
       assert.equal(await raw.pumpOne(), 'infrastructure');

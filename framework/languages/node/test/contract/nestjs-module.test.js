@@ -3017,6 +3017,12 @@ test('framework runtime host applies formal MeshNode router and peer options', a
               connect(endpoint) { calls.push(`dealer:connect:${endpoint}`); },
               disconnect() {},
               attachDiscovery() {},
+              submitSend() {
+                return { result: 0, admitted: Promise.resolve() };
+              },
+              submitRequest() {
+                return { result: 0, admitted: Promise.resolve(), reply: Promise.resolve([]) };
+              },
               send() { return true; },
               request() { return true; },
               recv() {},

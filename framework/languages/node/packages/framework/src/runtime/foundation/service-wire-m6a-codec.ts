@@ -1,3 +1,4 @@
+import type { RecordPayloadWriter } from './record-envelope';
 import { UINT32_MAX } from '@zlink-systems/stream-wire';
 import { allocatePayloadBytes } from '../../contracts/Common/payload-slab';
 import {
@@ -51,33 +52,57 @@ function encodeApplicationPayloadWith(
 
 type MultipartBytes = Uint8Array | string;
 const PACKED_APPLICATION_FRAME = Symbol('packed service multipart');
-type PackedParts = [Buffer] & { [PACKED_APPLICATION_FRAME]?: true };
+type PackedParts = [Buffer] & { [PACKED_APPLICATION_FRAME]?: RecordPayloadWriter };
 
 export function borrowPackedMultipartApplicationFrame(
   parts: readonly unknown[]
 ): Buffer | undefined {
-  return (parts as PackedParts)[PACKED_APPLICATION_FRAME] === true
-    ? (parts[0] as Buffer)
-    : undefined;
+  return packedMultipartWriter(parts) === undefined ? undefined : (parts[0] as Buffer);
 }
 
-/** Writes the channel header from reusable encoder storage and then the body. */
+export function packedMultipartWriter(parts: readonly unknown[]): RecordPayloadWriter | undefined {
+  return (parts as PackedParts)[PACKED_APPLICATION_FRAME];
+}
+
+/** Owns the protobuf head before the reusable channel writer resets. */
 export function encodeChannelMultipartApplicationPayload(
   header: Uint8Array,
   headerLength: number,
   payload: MultipartBytes
 ): readonly [Buffer] {
-  const payloadLength = multipartPartLength(payload);
-  const multipartLength = checkedMultipartLength(2, headerLength + payloadLength);
-  const frame = allocatePayloadBytes(multipartLength);
-  const offset = frame.writeUInt32BE(2, 0);
-  const headerOffset = frame.writeUInt32BE(headerLength, offset);
-  if (Buffer.isBuffer(header)) header.copy(frame, headerOffset, 0, headerLength);
-  else frame.set(header.subarray(0, headerLength), headerOffset);
-  writeMultipartPart(frame, headerOffset + headerLength, payload, payloadLength);
-  const parts: PackedParts = [frame];
-  parts[PACKED_APPLICATION_FRAME] = true;
+  const writer = prepareMultipartPayload([Buffer.from(header.subarray(0, headerLength)), payload]);
+  let frame: Buffer | undefined;
+  const parts = [] as unknown as PackedParts;
+  Object.defineProperty(parts, 0, {
+    enumerable: true,
+    get() {
+      if (frame === undefined) {
+        frame = allocatePayloadBytes(writer.byteLength);
+        writer.writeTo(frame, 0);
+      }
+      return frame;
+    }
+  });
+  parts[PACKED_APPLICATION_FRAME] = {
+    byteLength: writer.byteLength,
+    writeTo(destination, offset) {
+      if (frame !== undefined) destination.set(frame, offset);
+      else {
+        writer.writeTo(destination, offset);
+        frame = destination.subarray(offset, offset + writer.byteLength);
+      }
+    }
+  };
   return parts;
+}
+
+export function prepareMultipartPayload(parts: readonly MultipartBytes[]): RecordPayloadWriter {
+  return {
+    byteLength: multipartPayloadLength(parts),
+    writeTo(destination, offset) {
+      writeMultipartPayload(destination, offset, parts);
+    }
+  };
 }
 
 /** Copies borrowed parts once into the M6A application frame. */

@@ -3,12 +3,16 @@ import { RequestRuntime } from '../../foundation/request-runtime';
 import type { PendingOperation } from '../../foundation/operation-registry';
 import { ZLINK_DEFAULT_PUBLIC_WEIGHT } from '../../../contracts/Configuration/RegistrationBuilderPolicy';
 import type { Socket } from '@zlink-systems/zlink';
+import type { Message } from '../../../contracts/Common/Message';
 import type { ZLinkBackendObject } from '../contracts';
+import { ZLinkBufferMessage } from '../runtime-message';
 import {
   closeBindingHandle,
   isContextTerminatedError,
   isRouteRecvRetryable,
   submitBindingRequest,
+  submitBindingRawRequest,
+  submitBindingSend,
   closeBindingReply,
   submitBindingPublish,
   submitBindingReply,
@@ -17,6 +21,7 @@ import {
   toNativeRoutingId,
   translateBindingResultError,
   zlink,
+  type ZLinkBindingModule,
   type ZLinkBindingRequestOperation,
   type ZLinkBindingPublishOperation,
   type ZLinkBindingReplyOperation,
@@ -28,9 +33,50 @@ export { disconnectSocketPeer } from '../socket-peer-disconnect';
 
 const eventLoopPollers = new WeakMap<object, ZLinkNodeEventLoopPoller>();
 
+/**
+ * Per-message snapshot copied out of a socket's reusable native `Received`.
+ * Never reused across receives so asynchronous handlers keep their own payload
+ * and replyToken untouched when later messages arrive on the same socket.
+ */
+class NodeBackendReceivedRecord {
+  readonly routingId: unknown;
+  readonly replyToken: unknown | null;
+  readonly payload: Buffer | undefined;
+  private _parts: readonly Message[] | undefined;
+
+  constructor(received: InstanceType<ZLinkBindingModule['Received']>) {
+    this.routingId = received.routingId;
+    this.replyToken = received.replyToken;
+    const rawParts = received.parts;
+    if (rawParts.length === 1) {
+      this.payload = ZLinkBufferMessage.retainPayload(rawParts[0]!);
+      this._parts = undefined;
+    } else {
+      this.payload = undefined;
+      const retained = new Array<Message>(rawParts.length);
+      for (let index = 0; index < rawParts.length; index += 1) {
+        retained[index] = ZLinkBufferMessage.fromOwned(
+          ZLinkBufferMessage.retainPayload(rawParts[index]!)
+        );
+      }
+      this._parts = retained;
+    }
+  }
+
+  get parts(): readonly Message[] {
+    this._parts ??= this.payload === undefined ? [] : [ZLinkBufferMessage.fromOwned(this.payload)];
+    return this._parts;
+  }
+
+  close(): void {
+    // Payload Buffers retain JS-owned storage; the socket owns its reusable Received.
+  }
+}
+
 export function wrapSocket<T extends { close(): void }>(
   nativeInstance: T,
-  pollCompletion?: boolean
+  pollCompletion?: boolean,
+  pollConnect = false
 ): T & ZLinkBackendObject {
   const socket = nativeInstance as T & {
     options?: {
@@ -42,6 +88,12 @@ export function wrapSocket<T extends { close(): void }>(
       sendTimeout?: number;
       noDrop?: boolean;
       linger?: number;
+      immediate?: boolean;
+      tcpKeepalive?: number;
+      tcpKeepaliveIdle?: number;
+      tcpKeepaliveInterval?: number;
+      tcpKeepaliveCount?: number;
+      tcpMaxrt?: number;
       maxMsgSize?: bigint;
       lastEndpoint?: string;
     };
@@ -54,8 +106,22 @@ export function wrapSocket<T extends { close(): void }>(
   const eventLoopPoller =
     pollCompletion === undefined
       ? undefined
-      : new ZLinkNodeEventLoopPoller(nativeInstance as unknown as Socket, pollCompletion, () => {});
+      : new ZLinkNodeEventLoopPoller(
+          nativeInstance as unknown as Socket,
+          pollCompletion,
+          () => {},
+          false,
+          pollConnect
+        );
   const requests = new RequestRuntime();
+  let reusableReceived: InstanceType<ZLinkBindingModule['Received']> | undefined;
+  const closeReusableReceived = (): void => {
+    if (reusableReceived !== undefined) {
+      const current = reusableReceived;
+      reusableReceived = undefined;
+      current.close();
+    }
+  };
   const submitSocketRequest = (
     operation: ZLinkBindingRequestOperation,
     payload: unknown,
@@ -66,34 +132,63 @@ export function wrapSocket<T extends { close(): void }>(
     receiver: OperationObserver<unknown, unknown> | undefined
   ): Promise<readonly unknown[]> => {
     const pending = requests.begin(timeoutMs, undefined, requestOperation);
-    submitBindingRequest(
-      operation,
-      payload,
-      timeoutMs,
-      recordReceived,
-      onAdmitted,
-      pending,
-      receiver ?? {
+    if (receiver !== undefined) {
+      submitBindingRequest(
+        operation,
+        payload,
+        timeoutMs,
+        recordReceived,
+        onAdmitted,
+        pending,
+        receiver
+      );
+      return pending.promise as Promise<readonly unknown[]>;
+    }
+    try {
+      submitBindingRequest(operation, payload, timeoutMs, recordReceived, onAdmitted, pending, {
         operationCompleted: (_id, parts) => {
           if (!pending.reply(parts))
             closeBindingReply(parts as readonly import('@zlink-systems/zlink').Message[]);
         },
         operationFailed: (_id, error) => pending.replyFailure(error)
-      }
-    );
+      });
+    } catch (error) {
+      pending.replyFailure(error);
+    }
     return pending.promise as Promise<readonly unknown[]>;
   };
   const adapter = {
     nativeInstance,
-    receiveAdmission: undefined as
-      import('../../foundation/service-liveness-registry').ServiceLivenessConnection | undefined,
+    setEventLoopHandler(handler: (receiveReady: boolean, connectReady: boolean) => void): void {
+      eventLoopPoller?.setReadableHandler((receiveReady, _routeReady, connectReady) => {
+        handler(receiveReady, connectReady);
+      });
+    },
+    connectionAttemptsSnapshot(): readonly {
+      readonly endpoint: string;
+      readonly state: number;
+      readonly intentId?: bigint;
+    }[] {
+      const snapshotFn = (
+        nativeInstance as T & {
+          connectionAttemptsSnapshot?: () => readonly {
+            readonly endpoint: string;
+            readonly state: number;
+            readonly intentId?: bigint;
+          }[];
+        }
+      ).connectionAttemptsSnapshot;
+      return typeof snapshotFn === 'function' ? snapshotFn.call(nativeInstance) : [];
+    },
     async dispose(): Promise<void> {
       requests.close();
       eventLoopPoller?.dispose();
+      closeReusableReceived();
       closeBindingHandle(nativeInstance);
     },
     close(): void {
       eventLoopPoller?.dispose();
+      closeReusableReceived();
       nativeInstance.close();
     },
     bind(endpoint: string): void {
@@ -151,6 +246,42 @@ export function wrapSocket<T extends { close(): void }>(
     },
     set lingerMs(value: number) {
       requireSocketOptions(socket).linger = value;
+    },
+    get immediate(): boolean {
+      return requireSocketOptions(socket).immediate ?? false;
+    },
+    set immediate(value: boolean) {
+      requireSocketOptions(socket).immediate = value;
+    },
+    get tcpKeepalive(): number {
+      return requireSocketOptions(socket).tcpKeepalive ?? -1;
+    },
+    set tcpKeepalive(value: number) {
+      requireSocketOptions(socket).tcpKeepalive = value;
+    },
+    get tcpKeepaliveIdle(): number {
+      return requireSocketOptions(socket).tcpKeepaliveIdle ?? -1;
+    },
+    set tcpKeepaliveIdle(value: number) {
+      requireSocketOptions(socket).tcpKeepaliveIdle = value;
+    },
+    get tcpKeepaliveInterval(): number {
+      return requireSocketOptions(socket).tcpKeepaliveInterval ?? -1;
+    },
+    set tcpKeepaliveInterval(value: number) {
+      requireSocketOptions(socket).tcpKeepaliveInterval = value;
+    },
+    get tcpKeepaliveCount(): number {
+      return requireSocketOptions(socket).tcpKeepaliveCount ?? -1;
+    },
+    set tcpKeepaliveCount(value: number) {
+      requireSocketOptions(socket).tcpKeepaliveCount = value;
+    },
+    get tcpMaxrt(): number {
+      return requireSocketOptions(socket).tcpMaxrt ?? 0;
+    },
+    set tcpMaxrt(value: number) {
+      requireSocketOptions(socket).tcpMaxrt = value;
     },
     get peerWeight(): number {
       return socket.options?.peerWeight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
@@ -241,6 +372,30 @@ export function wrapSocket<T extends { close(): void }>(
         payload
       );
     },
+    submitSend(payload: unknown): import('../raw-binding-port').ZLinkRawSendSubmission {
+      if (!hasRequest || hasRoutedPeer) {
+        throw new TypeError('Direct submitSend requires a DEALER socket.');
+      }
+      return submitBindingSend(
+        (nativeInstance as T & { send(): ZLinkBindingAsyncSendOperation }).send(),
+        payload
+      );
+    },
+    submitRequest(
+      payload: unknown,
+      timeoutMs: number | undefined,
+      deadlineMs?: number
+    ): import('@zlink-systems/zlink').RequestSubmission {
+      if (!hasRequest || hasRoutedPeer) {
+        throw new TypeError('Direct submitRequest requires a DEALER socket.');
+      }
+      return submitBindingRawRequest(
+        (nativeInstance as T & { request(): ZLinkBindingRequestOperation }).request(),
+        payload,
+        timeoutMs,
+        deadlineMs
+      );
+    },
     request(...args: unknown[]): unknown {
       if (hasRoutedPeer) {
         const [routingId, payload, timeoutMs, onAdmitted, requestOperation, receiver] = args as [
@@ -275,7 +430,7 @@ export function wrapSocket<T extends { close(): void }>(
           (nativeInstance as T & { request(): ZLinkBindingRequestOperation }).request(),
           payload,
           timeoutMs,
-          adapter.receiveAdmission?.recordReceived,
+          undefined,
           onAdmitted,
           requestOperation,
           receiver
@@ -293,26 +448,24 @@ export function wrapSocket<T extends { close(): void }>(
       return args.length < 3 ? operation : submitBindingReply(operation, payload);
     },
     recv(flags?: number): unknown {
-      const received = new zlink.Received();
+      reusableReceived ??= new zlink.Received();
       let ok = false;
       try {
         ok = (
           nativeInstance as T & {
             recv(result: unknown, flags?: number): boolean;
           }
-        ).recv(received, flags);
+        ).recv(reusableReceived, flags);
       } catch (error) {
-        received.close();
         if (isRouteRecvRetryable(error)) {
           return undefined;
         }
         throw error;
       }
       if (!ok) {
-        received.close();
         return undefined;
       }
-      return received;
+      return new NodeBackendReceivedRecord(reusableReceived);
     },
     configureUdp(
       key: Uint8Array,
