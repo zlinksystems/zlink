@@ -1896,6 +1896,7 @@ export class ZLinkFrameworkRuntimeHost
       return;
     }
     this.shutdownRequested.abort(new Error('Shutdown requested.'));
+    this.channelRuntime?.markClientServerStopped();
     state.abortController.abort();
 
     const channelRuntime = this.channelRuntime;
@@ -2387,6 +2388,7 @@ export class ZLinkFrameworkRuntimeHost
 
   private async publishHostDraining(signal: AbortSignal): Promise<void> {
     try {
+      await this.channelRuntime?.beginClientServerDrain(signal);
       const runtime = this.locationOwner.currentRuntime;
       if (runtime !== undefined && !(await runtime.publishDraining(signal))) {
         throw new Error('Draining descriptor publication returned false.');
@@ -2398,6 +2400,8 @@ export class ZLinkFrameworkRuntimeHost
   }
 
   private async cleanupOwnerForDrain(signal: AbortSignal): Promise<void> {
+    await this.channelRuntime?.waitForClientServerDrain(signal);
+    await this.channelRuntime?.removeClientServerDescriptors(signal);
     await this.spotNodeRuntime?.quiesceLocationAutoConnect();
     this.serviceRelocation.discardUnclaimedTargetAdmissions();
     const runtime = this.locationOwner.currentRuntime;

@@ -410,6 +410,33 @@ export class ZLinkChannelRuntimeLifecycle {
     return this.meshRouteDispatchers.has(meshName);
   }
 
+  async beginClientServerDrain(signal?: AbortSignal): Promise<void> {
+    this.options.sockets.beginClientServerServersDrain();
+    const clientServerLocation = await this.lane.run(() => this.clientServerLocation);
+    if (clientServerLocation !== undefined) {
+      await startOutsideStateLane(() => clientServerLocation.publishDrainingServers(signal));
+    }
+  }
+
+  async waitForClientServerDrain(signal?: AbortSignal): Promise<void> {
+    const loops = await this.lane.run(() => [...this.channelReceiveLoops]);
+    if (loops.length === 0) return;
+    await startOutsideStateLane(() =>
+      Promise.all(loops.map((loop) => loop.waitForInFlightHandlers(signal)))
+    );
+  }
+
+  async removeClientServerDescriptors(signal?: AbortSignal): Promise<void> {
+    const clientServerLocation = await this.lane.run(() => this.clientServerLocation);
+    if (clientServerLocation !== undefined) {
+      await startOutsideStateLane(() => clientServerLocation.removeDrainedServers(signal));
+    }
+  }
+
+  markClientServerStopped(): void {
+    this.options.sockets.markClientServerServersStopped();
+  }
+
   dispose(signal?: AbortSignal): Promise<void> {
     return this.disposal.run(() => this.disposeCore(signal));
   }
@@ -558,7 +585,8 @@ export class ZLinkChannelRuntimeLifecycle {
         ),
         filters: this.options.dispatchServices.handlerFilters(),
         unhandled: this.options.registration.dispatch?.unhandled,
-        isAcceptingWork: () => this.options.sockets.isClientServerServerAcceptingWork(channelName)
+        isAcceptingWork: () => this.options.sockets.isClientServerServerAcceptingWork(channelName),
+        rejectionErrorKind: () => this.options.sockets.clientServerServerRejectionKind()
       });
       const spotRouteBridge = this.createSpotRouteBridgeForRouter(channelName, router);
       const serverPeers = this.options.sockets.clientServerServerPeersForChannel(channelName);

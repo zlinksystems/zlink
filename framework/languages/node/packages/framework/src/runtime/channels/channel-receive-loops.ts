@@ -24,6 +24,7 @@ import {
   type ChannelDispatchErrorReporter,
   type ChannelDispatchItem
 } from './channel-dispatch-queue';
+import { awaitWithAbort } from '../abort';
 import { ApplicationJobQueue, type ApplicationJobQueuePermit } from '../host/application-job-queue';
 
 export { ChannelDispatchQueue, type ChannelDispatchErrorReporter, type ChannelDispatchItem };
@@ -460,6 +461,10 @@ export class ZLinkChannelReceiveLoop {
     }
   }
 
+  waitForInFlightHandlers(signal?: AbortSignal): Promise<void> {
+    return awaitWithAbort(this.pending.waitForZero(), signal);
+  }
+
   async stop(): Promise<void> {
     this.stoppedFlag = true;
     this.capacityStop.abort();
@@ -631,6 +636,10 @@ export class ZLinkSubscriberReceiveLoop {
         await batch.yieldAndReset();
       }
     }
+  }
+
+  waitForInFlightHandlers(signal?: AbortSignal): Promise<void> {
+    return awaitWithAbort(this.pending.waitForZero(), signal);
   }
 
   async stop(): Promise<void> {
@@ -843,6 +852,10 @@ export class ZLinkRouteReceiveLoop {
         await batch.yieldAndReset();
       }
     }
+  }
+
+  waitForInFlightHandlers(signal?: AbortSignal): Promise<void> {
+    return awaitWithAbort(this.pending.waitForZero(), signal);
   }
 
   async stop(): Promise<void> {

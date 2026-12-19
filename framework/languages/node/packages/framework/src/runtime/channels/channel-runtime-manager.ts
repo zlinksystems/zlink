@@ -480,6 +480,22 @@ export class ZLinkChannelRuntimeManager {
     return this.spotRoutes.canRoutePacketChannel(routerChannelId);
   }
 
+  beginClientServerDrain(signal?: AbortSignal): Promise<void> {
+    return this.lifecycle.beginClientServerDrain(signal);
+  }
+
+  waitForClientServerDrain(signal?: AbortSignal): Promise<void> {
+    return this.lifecycle.waitForClientServerDrain(signal);
+  }
+
+  removeClientServerDescriptors(signal?: AbortSignal): Promise<void> {
+    return this.lifecycle.removeClientServerDescriptors(signal);
+  }
+
+  markClientServerStopped(): void {
+    this.lifecycle.markClientServerStopped();
+  }
+
   async dispose(signal?: AbortSignal): Promise<void> {
     this.requests.close();
     await this.lifecycle.dispose(signal);

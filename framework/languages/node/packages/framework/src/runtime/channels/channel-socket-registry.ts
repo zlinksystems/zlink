@@ -4,6 +4,7 @@ import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { ReceiveFlowState } from '@zlink-systems/zlink';
 import {
+  ZLinkFrameworkErrorKind,
   ZLinkFrameworkException,
   ZLinkFrameworkRuntimeState,
   type RoutingId,
@@ -178,6 +179,8 @@ export class ZLinkChannelSocketRegistry {
   >();
   private readonly clientServerPublicWeights = new Map<string, number>();
   private clientServerServersFenced = false;
+  private clientServerServersDraining = false;
+  private clientServerServersStopped = false;
   private readonly routeMeshPublicWeights = new Map<string, number>();
   private readonly clientServerServerPeers = new Map<
     string,
@@ -256,6 +259,8 @@ export class ZLinkChannelSocketRegistry {
     this.clientServerServerDescriptors.clear();
     this.clientServerPublicWeights.clear();
     this.clientServerServersFenced = false;
+    this.clientServerServersDraining = false;
+    this.clientServerServersStopped = false;
     this.routeMeshPublicWeights.clear();
     for (const peers of this.clientServerServerPeers.values()) peers.clear();
     this.clientServerServerPeers.clear();
@@ -356,7 +361,7 @@ export class ZLinkChannelSocketRegistry {
     router.setRoutingId(identity.serverRid);
     const publicWeight = channel.server.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
     this.clientServerPublicWeights.set(channelName, publicWeight);
-    router.peerWeight = this.clientServerServersFenced ? 0 : publicWeight;
+    router.peerWeight = this.isClientServerServerAcceptingWork(channelName) ? publicWeight : 0;
     applyClientServerTcpLiveness(router);
     applySocketConfig(router, channel.server);
     router.bind(channel.server.bind);
@@ -461,7 +466,7 @@ export class ZLinkChannelSocketRegistry {
     requirePublicWeight(weight);
     const router = this.channelRouter(channelName);
     this.clientServerPublicWeights.set(channelName, weight);
-    router.peerWeight = this.clientServerServersFenced ? 0 : weight;
+    router.peerWeight = this.isClientServerServerAcceptingWork(channelName) ? weight : 0;
   }
 
   setClientServerServersFenced(fenced: boolean): void {
@@ -471,15 +476,51 @@ export class ZLinkChannelSocketRegistry {
       const publicWeight =
         this.clientServerPublicWeights.get(channelName) ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
       try {
-        router.peerWeight = fenced ? 0 : publicWeight;
+        router.peerWeight = this.isClientServerServerAcceptingWork(channelName) ? publicWeight : 0;
       } catch {
         // Ignore already-closed router sockets during concurrent teardown.
       }
     }
   }
 
+  beginClientServerServersDrain(): void {
+    if (this.clientServerServersDraining) return;
+    this.clientServerServersDraining = true;
+    for (const [channelName, router] of this.channelRouters) {
+      try {
+        router.peerWeight = 0;
+      } catch {
+        // Ignore already-closed router sockets during concurrent teardown.
+      }
+      this.notifyClientServerTopology(channelName);
+    }
+  }
+
+  markClientServerServersStopped(): void {
+    this.clientServerServersDraining = true;
+    this.clientServerServersStopped = true;
+    for (const [channelName, router] of this.channelRouters) {
+      try {
+        router.peerWeight = 0;
+      } catch {
+        // Ignore already-closed router sockets during concurrent teardown.
+      }
+      this.notifyClientServerTopology(channelName);
+    }
+  }
+
   isClientServerServerAcceptingWork(_channelName: string): boolean {
-    return !this.clientServerServersFenced;
+    return (
+      !this.clientServerServersFenced &&
+      !this.clientServerServersDraining &&
+      !this.clientServerServersStopped
+    );
+  }
+
+  clientServerServerRejectionKind(): ZLinkFrameworkErrorKind {
+    return this.clientServerServersStopped
+      ? ZLinkFrameworkErrorKind.ShuttingDown
+      : ZLinkFrameworkErrorKind.Rejected;
   }
 
   openClientServerConnection(

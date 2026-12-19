@@ -51,6 +51,7 @@ export class ZLinkClientServerLocationRuntime {
   private controller?: AbortController;
   private timer?: ReturnType<typeof scheduleDeadline>;
   private unsubscribeOwnerAdmission?: () => void;
+  private draining = false;
 
   constructor(
     private readonly registration: ZLinkFrameworkRegistration,
@@ -93,6 +94,42 @@ export class ZLinkClientServerLocationRuntime {
   private async tickCore(signal?: AbortSignal): Promise<void> {
     await this.publishServers(signal);
     await this.reconcileClients(signal);
+  }
+
+  async publishDrainingServers(signal?: AbortSignal): Promise<void> {
+    const timer = await this.lane.run(() => {
+      this.draining = true;
+      const current = this.timer;
+      this.timer = undefined;
+      return current;
+    });
+    if (timer !== undefined) timer.cancel();
+    const owner = this.locationRuntime.currentOwnerToken;
+    if (owner === undefined) return;
+    const descriptors = await this.lane.run(() => [...this.localDescriptors]);
+    for (const [channelName, descriptor] of descriptors) {
+      if (descriptor.state === ZLinkFrameworkRuntimeState.Draining) continue;
+      const draining: ZLinkClientServerServerDescriptor = {
+        ...descriptor,
+        descriptorRevision: descriptor.descriptorRevision + 1n,
+        weight: 0,
+        state: ZLinkFrameworkRuntimeState.Draining
+      };
+      const result = await this.store.updateClientServer(
+        draining,
+        ZLinkLocationWriteIntent.Renew,
+        signal
+      );
+      if (result.status === ZLinkLocationWriteStatus.Stored) {
+        const published = { ...draining, updatedAt: result.updatedAt };
+        await this.lane.run(() => this.localDescriptors.set(channelName, published));
+        this.sockets.setClientServerServerDescriptor(published, channelName);
+      }
+    }
+  }
+
+  async removeDrainedServers(signal?: AbortSignal): Promise<void> {
+    await this.drainAndRemoveServers(signal);
   }
 
   async stop(signal?: AbortSignal): Promise<void> {
@@ -146,6 +183,7 @@ export class ZLinkClientServerLocationRuntime {
   }
 
   private async publishServers(signal?: AbortSignal): Promise<void> {
+    if (await this.lane.run(() => this.draining)) return;
     const owner = this.requireOwnerToken();
     for (const [channelName, channel] of this.registration.channels) {
       if (channel.server === undefined) continue;
@@ -457,18 +495,25 @@ export class ZLinkClientServerLocationRuntime {
     if (owner === undefined) return;
     const descriptors = await this.lane.run(() => [...this.localDescriptors]);
     for (const [channelName, descriptor] of descriptors) {
-      const draining = {
-        ...descriptor,
-        descriptorRevision: descriptor.descriptorRevision + 1n,
-        state: ZLinkFrameworkRuntimeState.Draining
-      };
-      const result = await this.store.updateClientServer(
-        draining,
-        ZLinkLocationWriteIntent.Renew,
-        signal
-      );
-      if (result.status === ZLinkLocationWriteStatus.Stored) {
-        this.sockets.setClientServerServerDescriptor(draining, channelName);
+      let removeAllowed = descriptor.state === ZLinkFrameworkRuntimeState.Draining;
+      if (!removeAllowed) {
+        const draining: ZLinkClientServerServerDescriptor = {
+          ...descriptor,
+          descriptorRevision: descriptor.descriptorRevision + 1n,
+          weight: 0,
+          state: ZLinkFrameworkRuntimeState.Draining
+        };
+        const result = await this.store.updateClientServer(
+          draining,
+          ZLinkLocationWriteIntent.Renew,
+          signal
+        );
+        if (result.status === ZLinkLocationWriteStatus.Stored) {
+          this.sockets.setClientServerServerDescriptor(draining, channelName);
+          removeAllowed = true;
+        }
+      }
+      if (removeAllowed) {
         await this.store.removeClientServer(
           {
             channelName,
