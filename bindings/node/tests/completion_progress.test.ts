@@ -8,6 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { CompletionPollerDriver } from './completion_poller';
 
 const zlink = require('@zlink-systems/zlink');
+const { allocateReceiveBuffers } = require('../../dist/zlink/runtime/buffers/message_conversion');
 const { createNativeCompletion } = require('../../dist/zlink/runtime/messaging/native_completion');
 
 test('public poller resolves consecutive requests without another event-loop source', () => {
@@ -168,7 +169,7 @@ test('native completion callbacks retain async context and run Promise continuat
           assert.equal(scope.getStore(), 'request-owner');
           assert.equal(status, 0);
           const processed = native.socketCompletionDrain(
-            dealer._native, Buffer.allocUnsafe,
+            dealer._native, allocateReceiveBuffers,
             (...args: Parameters<typeof createNativeCompletion>) => {
               assert.equal(createNativeCompletion(...args).requestResult, zlink.RequestResult.Ok);
               return dealer._native;
