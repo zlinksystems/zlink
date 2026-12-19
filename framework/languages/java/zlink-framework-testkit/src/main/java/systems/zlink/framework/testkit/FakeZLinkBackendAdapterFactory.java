@@ -1,11 +1,21 @@
 package systems.zlink.framework.testkit;
 
+import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.errors.ConfigResult;
 import systems.zlink.contracts.errors.ZlinkConfigException;
+import systems.zlink.contracts.errors.ZlinkRecvException;
 import systems.zlink.contracts.eventing.MonitorEventType;
+import systems.zlink.contracts.eventing.PollEventFlags;
+import systems.zlink.contracts.eventing.PollEvents;
+import systems.zlink.contracts.eventing.Poller;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.sockets.DealerSocket;
+import systems.zlink.contracts.sockets.RecvFlags;
+import systems.zlink.contracts.sockets.RecvResult;
+import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
@@ -76,10 +86,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -863,8 +875,17 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
 
     private static final class FakeRouterSocket extends FakeConnectableSocket
             implements ZLinkBackendRouterSocket {
-        private final Deque<ZLinkBackendReceived> received = new ArrayDeque<>();
         private final Semaphore readable = new Semaphore(0);
+        private final Object pollerLock = new Object();
+        private final Map<RoutingId, DealerSocket> dealers = new HashMap<>();
+        private long nextDealerSlot = 1L;
+        private Context nativeContext;
+        private RouterSocket nativeRouter;
+        private Poller dealerPoller;
+        private PollEvents dealerEvents;
+        private Thread dealerPump;
+        private volatile boolean closed;
+        private String inprocEndpoint;
         private long maxMessageSize;
         private int peerWeight = 100;
 
@@ -875,22 +896,104 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         @Override
         public void setReceiveFlowState(systems.zlink.contracts.sockets.ReceiveFlowState state) {}
 
-        void enqueueReceived(RoutingId sourceRid, Optional<Long> requestSeq, List<Message> parts) {
-            received.add(
-                    new ZLinkBackendReceived(
-                            Optional.of(sourceRid),
-                            Optional.empty(),
-                            requestSeq,
-                            parts,
-                            replyParts ->
-                                    record(
-                                            "reply."
-                                                    + sourceRid
-                                                    + "."
-                                                    + (replyParts.isEmpty()
-                                                            ? ""
-                                                            : firstPart(replyParts)))));
-            readable.release();
+        synchronized void enqueueReceived(
+                RoutingId sourceRid, Optional<Long> requestSeq, List<Message> parts) {
+            try {
+                DealerSocket dealer = ensureDealer(sourceRid);
+                if (parts.isEmpty()) {
+                    return;
+                }
+                if (requestSeq.isPresent()) {
+                    var req = dealer.request().message(parts.getFirst());
+                    for (int i = 1; i < parts.size(); i++) {
+                        req.message(parts.get(i));
+                    }
+                    var submission = req.timeout(Duration.ofSeconds(5)).submit();
+                    submission
+                            .reply()
+                            .whenComplete(
+                                    (replyParts, error) -> {
+                                        if (replyParts == null) {
+                                            return;
+                                        }
+                                        try {
+                                            String summary =
+                                                    "reply."
+                                                            + sourceRid
+                                                            + "."
+                                                            + (replyParts.isEmpty()
+                                                                    ? ""
+                                                                    : firstPart(replyParts));
+                                            synchronized (calls()) {
+                                                record(summary);
+                                            }
+                                        } finally {
+                                            Message.closeAll(replyParts);
+                                        }
+                                    });
+                } else {
+                    var send = dealer.send().message(parts.getFirst());
+                    for (int i = 1; i < parts.size(); i++) {
+                        send.message(parts.get(i));
+                    }
+                    send.submit();
+                }
+                readable.release();
+            } finally {
+                Message.closeAll(parts);
+            }
+        }
+
+        private DealerSocket ensureDealer(RoutingId sourceRid) {
+            if (nativeContext == null) {
+                nativeContext = Zlink.createContext();
+                nativeRouter = nativeContext.createRouterSocket();
+                nativeRouter.options().recvTimeout(Duration.ofSeconds(1));
+                inprocEndpoint =
+                        "inproc://fake-router-" + System.nanoTime() + "-" + UUID.randomUUID();
+                nativeRouter.bind(inprocEndpoint);
+                dealerPoller = Zlink.createPoller();
+                dealerEvents = new PollEvents(8);
+                closed = false;
+                Thread pump =
+                        new Thread(this::pumpDealerCompletions, "fake-router-dealer-pump");
+                pump.setDaemon(true);
+                dealerPump = pump;
+                pump.start();
+            }
+            return dealers.computeIfAbsent(
+                    sourceRid,
+                    rid -> {
+                        DealerSocket dealer = nativeContext.createDealerSocket();
+                        dealer.setRoutingId(rid);
+                        dealer.connect(inprocEndpoint);
+                        synchronized (pollerLock) {
+                            dealerPoller.add(
+                                    dealer,
+                                    nextDealerSlot++,
+                                    PollEventFlags.POLLIN,
+                                    PollEventFlags.POLLOUT,
+                                    PollEventFlags.POLLCOMPLETION);
+                        }
+                        return dealer;
+                    });
+        }
+
+        private void pumpDealerCompletions() {
+            while (!closed) {
+                try {
+                    synchronized (pollerLock) {
+                        if (closed || dealerPoller == null) {
+                            return;
+                        }
+                        dealerPoller.wait(dealerEvents, Duration.ofMillis(10));
+                    }
+                } catch (RuntimeException ignored) {
+                    if (closed) {
+                        return;
+                    }
+                }
+            }
         }
 
         @Override
@@ -947,13 +1050,65 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
 
         @Override
         public boolean recv(Received target, ZLinkBackendRecvMode mode) {
-            ZLinkBackendReceived next = received.pollFirst();
-            if (next == null) {
+            RouterSocket router;
+            synchronized (this) {
+                router = nativeRouter;
+            }
+            if (router == null) {
                 return false;
             }
-            next.close();
-            throw new UnsupportedOperationException(
-                    "FakeRouterSocket cannot populate a binding Received without a real socket");
+            try {
+                return router.recv(
+                        target,
+                        mode == ZLinkBackendRecvMode.DONT_WAIT
+                                ? RecvFlags.DONT_WAIT
+                                : RecvFlags.NONE);
+            } catch (ZlinkRecvException ex) {
+                if (ex.getResult() == RecvResult.NO_DATA) {
+                    return false;
+                }
+                throw ex;
+            }
+        }
+
+        @Override
+        public void close() {
+            Thread pump;
+            synchronized (this) {
+                closed = true;
+                pump = dealerPump;
+                dealerPump = null;
+            }
+            if (pump != null) {
+                pump.interrupt();
+                try {
+                    pump.join(TimeUnit.SECONDS.toMillis(2));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            synchronized (this) {
+                synchronized (pollerLock) {
+                    if (dealerPoller != null) {
+                        dealerPoller.close();
+                        dealerPoller = null;
+                        dealerEvents = null;
+                    }
+                }
+                for (DealerSocket dealer : dealers.values()) {
+                    dealer.close();
+                }
+                dealers.clear();
+                if (nativeRouter != null) {
+                    nativeRouter.close();
+                    nativeRouter = null;
+                }
+                if (nativeContext != null) {
+                    nativeContext.close();
+                    nativeContext = null;
+                }
+                super.close();
+            }
         }
 
         @Override
