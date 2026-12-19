@@ -1046,7 +1046,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         foreach (var evt in batch)
         {
             var endpoint = ZLinkEndpointNotation.Normalize(evt.RemoteAddr);
-            if (endpoint.Length == 0)
+            if (endpoint.Length == 0 || !_connectedEndpoints.Contains(endpoint))
                 continue;
 
             if (
