@@ -199,13 +199,13 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
                 measured
             );
             output.WriteLine(
-                $"ClientServer RID size={clientRid!.Size}B, server recv min: baseline(16B)={baselineMin}B, client={clientMin}B, excess={clientMin - baselineMin}B"
+                $"ClientServer RID size={clientRid.Value.Size}B, server recv min: baseline(16B)={baselineMin}B, client={clientMin}B, excess={clientMin - baselineMin}B"
             );
             Assert.True(
                 clientMin == baselineMin,
-                $"ClientServer RID size={clientRid.Size}B allocated {clientMin}B vs baseline 16B RID {baselineMin}B (excess={clientMin - baselineMin}B)."
+                $"ClientServer RID size={clientRid.Value.Size}B allocated {clientMin}B vs baseline 16B RID {baselineMin}B (excess={clientMin - baselineMin}B)."
             );
-            Assert.InRange(clientRid.Size, 1, 16);
+            Assert.InRange(clientRid.Value.Size, 1, 16);
         }
         finally
         {
@@ -284,7 +284,8 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
         );
         await dealer.Send().Message(helloMsg).Async().EnsureAcceptedAsync();
         using var hello = await WaitForHelloAsync(router, TimeSpan.FromSeconds(5));
-        var dealerRid = hello.RoutingId!;
+        Assert.NotNull(hello.RoutingId);
+        var dealerRid = hello.RoutingId.Value;
         var dealerGeneration = hello.RouteGeneration;
 
         var identity = new ZLinkClientServerServerIdentity(

@@ -143,31 +143,24 @@ internal sealed class ZLinkChannelReceiveLoop(
                                                     admittedMaximumMessageBytes
                                                 )
                                         );
-                                    if (isSinglePart)
+                                    if (isSinglePart && IsServiceRecord(firstPart!))
                                     {
-                                        var span = firstPart!.AsReadOnlySpan();
-                                        if (
-                                            span.Length >= ZLinkRecordCodec.PrefixSize
-                                            && span[0] == (byte)ZLinkRecordKind.Service
-                                        )
+                                        var validControl =
+                                            ZLinkClientServerControlProtocol.TryDecodeRecord(
+                                                received.Parts,
+                                                out var control
+                                            );
+                                        if (validControl || control?.Hello is not null)
                                         {
-                                            var validControl =
-                                                ZLinkClientServerControlProtocol.TryDecodeRecord(
-                                                    received.Parts,
-                                                    out var control
-                                                );
-                                            if (validControl || control?.Hello is not null)
-                                            {
-                                                ReplyClientServerControl(
-                                                    router,
-                                                    received,
-                                                    validControl ? control : null,
-                                                    identity,
-                                                    errorSink,
-                                                    cancellationToken
-                                                );
-                                                continue;
-                                            }
+                                            ReplyClientServerControl(
+                                                router,
+                                                received,
+                                                validControl ? control : null,
+                                                identity,
+                                                errorSink,
+                                                cancellationToken
+                                            );
+                                            continue;
                                         }
                                     }
                                     if (!admitted.Found)
@@ -700,6 +693,13 @@ internal sealed class ZLinkChannelReceiveLoop(
         {
             work.TopicMessagePool.Return(work.TopicMessage);
         }
+    }
+
+    private static bool IsServiceRecord(Message part)
+    {
+        var span = part.AsReadOnlySpan();
+        return span.Length >= ZLinkRecordCodec.PrefixSize
+            && span[0] == (byte)ZLinkRecordKind.Service;
     }
 
     private static bool IsReadable(ZLinkBackendSocketReadiness readiness) =>
