@@ -356,6 +356,8 @@ test('M5 & S2: sending before start fails InvalidOperation, after dispose fails 
   });
   let hostDealerCreations = 0;
   let hostRouterCreations = 0;
+  class Note {}
+  class Ping {}
   const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
   const client = new framework.DefaultZLinkRouteClient(
     registration,
@@ -365,13 +367,13 @@ test('M5 & S2: sending before start fails InvalidOperation, after dispose fails 
   );
   // Before start -> InvalidOperation.
   await assert.rejects(
-    () => client.sendToChannel('orders', { x: 1 }).packet('Note').submit(),
+    () => client.sendToChannel('orders', new Note()).submit(),
     (err) =>
       err instanceof framework.ZLinkFrameworkException &&
       err.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
   );
   await assert.rejects(
-    () => client.requestToChannel('orders', { x: 1 }).packet('Ping').submit(),
+    () => client.requestToChannel('orders', new Ping()).submit(),
     (err) =>
       err instanceof framework.ZLinkFrameworkException &&
       err.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
@@ -379,13 +381,13 @@ test('M5 & S2: sending before start fails InvalidOperation, after dispose fails 
   await host.start();
   await host.stop();
   await assert.rejects(
-    () => client.sendToChannel('orders', { x: 1 }).packet('Note').submit(),
+    () => client.sendToChannel('orders', new Note()).submit(),
     (err) =>
       err instanceof framework.ZLinkFrameworkException &&
       err.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown
   );
   await assert.rejects(
-    () => client.requestToChannel('orders', { x: 1 }).packet('Ping').submit(),
+    () => client.requestToChannel('orders', new Ping()).submit(),
     (err) =>
       err instanceof framework.ZLinkFrameworkException &&
       err.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown
@@ -587,7 +589,8 @@ test('M7: failed manual connect rolls back manualEndpoints so later reconciles d
       orders: {
         client: { manualConnections: [] }
       }
-    }
+    },
+    locations: { useInMemoryStores: true }
   });
   const fakeDealer = {
     nativeInstance: {},
@@ -735,23 +738,28 @@ test('M8: switching same-process Server local endpoint to manual disconnects old
     host.admission,
     host.channelTransport
   );
+  class Echo {
+    constructor(n) {
+      this.n = n;
+    }
+  }
   try {
     const endpoint = host.channelRuntime.clientServerServerSocket('orders').lastEndpoint;
     const port = endpoint.split(':').pop();
     const manualAlias = `tcp://localhost:${port}`;
 
     // Before adding manual address: local endpoint works.
-    const r1 = await liveClient.requestToChannel('orders', { n: 1 }).packet('Echo').timeout(3_000).submit();
+    const r1 = await liveClient.requestToChannel('orders', new Echo(1)).timeout(3_000).submit();
     assert.deepEqual(r1, { n: 1 });
 
     // Dynamically add manual address pointing to same-process Server.
     connections.connect(manualAlias);
-    const r2 = await liveClient.requestToChannel('orders', { n: 2 }).packet('Echo').timeout(3_000).submit();
+    const r2 = await liveClient.requestToChannel('orders', new Echo(2)).timeout(3_000).submit();
     assert.deepEqual(r2, { n: 2 });
 
     // Dynamically remove manual address -> falls back to local endpoint, requests keep succeeding.
     connections.disconnect(manualAlias);
-    const r3 = await liveClient.requestToChannel('orders', { n: 3 }).packet('Echo').timeout(3_000).submit();
+    const r3 = await liveClient.requestToChannel('orders', new Echo(3)).timeout(3_000).submit();
     assert.deepEqual(r3, { n: 3 });
 
     const status = host.clientServerRuntime.snapshot('orders');
@@ -763,7 +771,20 @@ test('M8: switching same-process Server local endpoint to manual disconnects old
 });
 
 test('M9: publishDrainingServers waits for in-flight publishServers and publishes Draining at latest revision+1', async () => {
-  const providerStore = new framework.ZLinkInMemoryProviderLocationStore();
+  const store = new framework.ZLinkInMemoryLocationStore();
+  const stores = {
+    ownerLeaseStore: store,
+    meshNodeStore: store,
+    spotLocationStore: store,
+    actorLocationStore: store,
+    clientServerStore: store,
+    fanoutStore: store
+  };
+  const locationRuntime = new framework.ZLinkLocationRuntime({
+    stores,
+    ownerId: 'm9-owner'
+  });
+  await locationRuntime.start('host-m9');
   const registration = framework.createFrameworkRegistration({
     channels: {
       orders: {
@@ -771,11 +792,8 @@ test('M9: publishDrainingServers waits for in-flight publishServers and publishe
         sendHandlers: [{ packetName: 'Note', handler: { handle() {} } }]
       }
     },
-    locations: { storeInstance: providerStore }
+    locations: { useInMemoryStores: true }
   });
-  const locationOwner = new framework.ZLinkLocationRuntimeOwner(registration);
-  const locationRuntime = await locationOwner.start();
-  const stores = locationOwner.currentStores;
   const sockets = new ZLinkChannelSocketRegistry(
     registration,
     {
@@ -819,7 +837,7 @@ test('M9: publishDrainingServers waits for in-flight publishServers and publishe
     sockets,
     locationRuntime,
     stores,
-    {}
+    { pollingIntervalMs: 60_000 }
   );
   try {
     await csLocation.start();
@@ -849,7 +867,7 @@ test('M9: publishDrainingServers waits for in-flight publishServers and publishe
     writeGate.resolve();
     await csLocation.stop();
     await sockets.dispose();
-    await locationOwner.stop();
+    await locationRuntime.stop();
   }
 });
 
