@@ -2,7 +2,10 @@
 // and after the measurement. The client reads one monitor status just before its
 // first window and closes its first socket after its last window.
 
+#include "bench_multi_start_delay.hpp"
 #include "bench_zlink_limits.hpp"
+
+#include <thread>
 
 namespace bench_zlink
 {
@@ -36,6 +39,8 @@ void *create_context ()
 
 zlink_config_result_t read_status_and_report (void *monitor, zlink_monitor_status_t *status)
 {
+    if (BENCH_SENDSEND)
+        std::this_thread::sleep_for (sendsend_start_delay);
     // The first window opens only after this read, so this time is a lower bound.
     print_time ("ZLINK_WINDOW_AFTER");
     measured_clients = resolve_multi_bench_settings ().clients;

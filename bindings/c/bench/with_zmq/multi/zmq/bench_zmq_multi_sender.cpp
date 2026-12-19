@@ -3,9 +3,11 @@
 #include "perf_multi_measurement.hpp"
 #include "bench_zmq_parts.hpp"
 #include "bench_zmq_poller.hpp"
+#include "bench_multi_start_delay.hpp"
 
 #include <chrono>
 #include <memory>
+#include <thread>
 #include <vector>
 
 using namespace bench_zmq;
@@ -339,6 +341,7 @@ int main (int argc, char **argv)
         if constexpr (echo) {
             if (!fresh.connect (ctx, endpoint, settings, router ? ZMQ_ROUTER : ZMQ_DEALER))
                 return 1;
+            std::this_thread::sleep_for (sendsend_start_delay);
             ++run_id;
         } else {
             ++run_id;

@@ -48,7 +48,7 @@ void report_when_connected (void *monitor)
             ready = static_cast<uint64_t> (event.value);
     }
     if (ready >= clients) {
-        if (BENCH_RECALCULATE && zlink_ctx_auto_hwm_recalculate (context) != ZLINK_CONFIG_OK)
+        if (BENCH_SENDSEND && zlink_ctx_auto_hwm_recalculate (context) != ZLINK_CONFIG_OK)
             std::fprintf (stderr, "ZLINK_HWM_ERROR,%s\n", zlink_strerror (zlink_errno ()));
         bench_zlink::report_start_limit (monitor, context, clients);
         bench_zlink::print_time ("ZLINK_LIMIT_READY");

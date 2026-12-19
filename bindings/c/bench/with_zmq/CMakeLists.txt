@@ -178,7 +178,6 @@ function(add_zlink_bench_multi name source)
         ${CMAKE_CURRENT_SOURCE_DIR}/multi/zlink
         ${CMAKE_CURRENT_SOURCE_DIR}/multi/common)
     target_compile_options(${name} PRIVATE ${BENCH_CXX_FLAGS})
-    target_compile_definitions(${name} PRIVATE ZLINK_PERF_STD_COMPAT=1)
     target_compile_features(${name} PRIVATE cxx_std_17)
     
     if(WIN32)
@@ -205,7 +204,7 @@ if(EXISTS "${ZLINK_INCLUDE_DIR}/zlink.h")
                     multi/zlink/bench_zlink_${role}.cpp)
                 target_compile_definitions(comp_zlink_multi_${pattern}_${role} PRIVATE
                     BENCH_ZLINK_SOURCE="${ZLINK_C_BINDINGS_DIR}/perf/multi/src/perf_multi_${pattern}_${role}.cpp"
-                    BENCH_RECALCULATE=$<OR:$<STREQUAL:${pattern},dealer_router>,$<STREQUAL:${pattern},router_router>>)
+                    BENCH_SENDSEND=$<OR:$<STREQUAL:${pattern},dealer_router>,$<STREQUAL:${pattern},router_router>>)
             endforeach()
         endforeach()
 

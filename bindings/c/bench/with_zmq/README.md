@@ -200,7 +200,8 @@ STREAM이 아닌 패턴의 B는 모든 연결이 준비된 뒤에 읽은 `ZLINK_
 
 두 SENDSEND의 zlink 서버는 모든 연결이 준비된 뒤 context auto-HWM을 한 번 다시 계산한다
 (`doc/perf/PERF_MULTI_TEST_POLICY.md:377–379`). 이 계산과 읽기가 active 구간보다 먼저 끝난 시간을
-`HWM_LEAD_MS` 줄에 남긴다. 먼저 끝나지 않은 칸은 실패다.
+`HWM_LEAD_MS` 줄에 남긴다. 먼저 끝나지 않은 칸은 실패다. 두 라이브러리의 SENDSEND 클라이언트는 모든
+연결이 준비된 뒤 첫 구간을 열기 전에 똑같이 100 ms를 기다린다(`multi/common/bench_multi_start_delay.hpp`).
 libzmq의 방향별 메시지 한도는 `max(1, min(INT_MAX, floor(B / R)))`다.
 0은 무제한이므로 최소 1개를 허용한다. 보고서의 HWM 줄에 B, R, 메시지 수를 기록한다.
 
