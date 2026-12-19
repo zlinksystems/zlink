@@ -27,7 +27,7 @@ title: "Service wire protocol"
 | [1. Schema와 생성 경계](#1-schema와-생성-경계) | 규범 `.proto` 기준, 생성 코드의 소유 범위, 계층별 형식 소유, `.proto` 작성 규칙, validator, Location Store authority key 형식(저장 형식 문서로 이동) |
 | [2. Record framing과 decode](#2-record-framing과-decode) | record 구성(kind·head length·head·payload 한 part), parse 뒤 검증, payload 크기 상한 |
 | [3. Command space](#3-command-space) | 53개 command 목록과 역할, Message Follow와 session 교체 notification |
-| [4. Admission과 connection fence](#4-admission과-connection-fence) | hello/admit/reject 절차, DescriptorRevision ordering, ClientServer 방향 |
+| [4. Admission과 connection fence](#4-admission과-connection-fence) | RouteMesh의 hello/admit/reject 절차, DescriptorRevision ordering, ClientServer 방향 |
 | [5. Service liveness](#5-service-liveness) | livenessProbe/Ack 주기, Classic fanout beacon, subscriber ready 판정 |
 | [6. Typed application message JSON](#6-typed-application-message-json) | `framework-json-v1` profile 규칙 |
 | [7. Durable authority와 explicit creation](#7-durable-authority와-explicit-creation) | generation 분리, creation record, factory 실패 처리 |
@@ -149,7 +149,7 @@ application record([ClientServer Channel §5.3](03-client-server-channel.ko.md#5
 
 | kind | head | 쓰는 곳 |
 |---|---|---|
-| `0x01` | `ServiceRecord` | service wire record(RouteMesh 전부, ClientServer infrastructure command) |
+| `0x01` | `ServiceRecord` | RouteMesh의 service wire record. ClientServer connection에서는 쓰지 않는다 |
 | `0x02` | `ChannelHeader`([§1](#1-schema와-생성-경계)의 `channel-header-v1.proto`) | ClientServer application record |
 
 - **Record는 한 part다.** 두 part 이상인 Core message, 5 byte보다 짧은 message, 위 표에 없는 kind, message
@@ -200,15 +200,20 @@ correlation을 확보할 수 없는 record는 폐기하고 protocol error를 관
 - 여러 runtime node가 이름으로 서로를 찾아 message를 주고받는 연결 그룹인
   [RouteMesh](../00-foundation/02-glossary.ko.md#routemesh)의 ServerServer에서는 `.proto`·wire 표현
   절대 상한만 적용하고 Framework-level message-size 상한은 두지 않는다.
-- ClientServer에서 실제로 허용하는 payload 크기는 `.proto` 절대 상한과 `normalizedEffectiveMaxMessageBytes`에서 실제 envelope overhead를 뺀 값 중 작은 값이다.
+- ClientServer에서 실제로 허용하는 payload 크기는 `.proto` 절대 상한과 받는 쪽 socket의 message 크기 상한에서 실제 envelope overhead를 뺀 값 중 작은 값이다.
 - Application payload에는 별도의 숨은 16 MiB 고정 상한을 적용하지 않는다.
 
-ClientServer complete-message 상한은 startup admission에서 정한다.
+ClientServer complete-message 상한은 **받는 쪽 socket의 Core option `ZLINK_OPT_MAXMSGSIZE` 하나**가 정한다.
 
-- Sender는 local과 remote의 `normalizedEffectiveMaxMessageBytes` 중 작은 값을 사용하고 receiver는 자신의 admitted 상한을 사용한다.
-- 이 값은 admitted connection lifetime 동안 바꿀 수 없으며, allocation 전에 적용한다.
-- 양쪽 상한이 32 MiB이면 complete message가 32 MiB 이내인 17 MiB payload를 허용한다.
-- RouteMesh admission에는 이 field를 싣지 않으며 SS sender·receiver는 이 값으로 message를 거절하지 않는다. HWM과 protocol 표현 한계는 별도 자원·wire guard로 유지한다.
+- Core가 연결할 때 이 값을 상대에게 알리고, 보내는 쪽 Core가 넘는 message를 제출 때 거절한다([ZMP](../../../../../../../core/doc/spec/core/protocol/01-zmp.ko.md)).
+  Framework는 상한을 따로 협상하거나 message마다 다시 검사하지 않는다. 이 거절을 받은 호출은
+  [`Rejected`](../00-foundation/07-framework-error-model.ko.md)로 끝난다.
+- Server가 보내는 reply가 Client의 상한을 넘으면 Server의 제출이 거절된다. Server는 그 request에 `Rejected`인 error reply를
+  보내 Client가 timeout까지 기다리지 않게 한다.
+- 보내는 쪽에 설정한 상한은 자기가 받는 message에만 적용된다.
+- 받는 쪽 상한이 32 MiB이면 complete message가 32 MiB 이내인 17 MiB payload를 허용한다.
+- 같은 ChannelName의 Server들은 상한을 같게 설정한다. 다르면 상한이 큰 Server가 있어도 고른 Server의 상한으로 거절될 수 있다.
+- RouteMesh SS에는 이 상한을 적용하지 않는다. HWM과 protocol 표현 한계는 별도 자원·wire guard로 유지한다.
 
 ### Typed payload envelope
 
@@ -365,7 +370,7 @@ callback·연결 종료는 새 bind terminal을 지연시키거나 되돌리지 
 
 ### Admission 절차
 
-- RouteMesh와 ClientServer는 `hello → admit|reject`로 current physical connection을 service route로 승인한다.
+- RouteMesh는 `hello → admit|reject`로 current physical connection을 service route로 승인한다. ClientServer에는 이 절차가 없다.
   REJECT 뒤의 route·peer 상태는 [MeshNode §7.1](../03-spot-actor/03-mesh-node.ko.md)이 정한다.
 - `Hello`의 `wire_major`가 이 구현의 값과 다르면 reject한다. 다른 command에서는 `wire_major`를 확인하지 않는다. 같은 버전으로 배포한 node끼리만 한 mesh를 만들며 협상은 없다. 0.37.x 이하 node의 `hello`는 parse되지 않거나 reject되어 연결되지 않는다.
 - Manual 구성의 lifecycle token은 예측하기 어려운 난수를 만드는 [CSPRNG](../00-foundation/02-glossary.ko.md#csprng)로 만든 non-zero opaque equality token이다.
@@ -376,7 +381,7 @@ callback·연결 종료는 새 bind terminal을 지연시키거나 되돌리지 
 - `DescriptorRevision`만 같은 lifecycle에서 strictly increasing ordering을 가진다.
 - 같은 revision의 같은 descriptor 값은 멱등하고, 같은 revision의 다른 값이나 낮은 revision은 protocol error다. 같은 값인지는 parse한 값으로 비교한다.
 - `update`가 바꿀 수 있는 값은 기존 channel weight, runtime state, placement capacity와 maintenance wave뿐이다.
-- RID, topology, security identity, capability, application version과 normalized message 상한은 connection을 다시 admit해야 바뀐다.
+- RID, topology, security identity, capability와 application version은 connection을 다시 admit해야 바뀐다.
 
 ### Physical connection replacement
 
@@ -389,7 +394,7 @@ physical pipe 선택·교체는 [Core ROUTER §10.1](../../../../../../../core/d
 ### ClientServer 방향
 
 - ClientServer connection은 application이 붙인 채널 이름인 [ChannelName](../00-foundation/02-glossary.ko.md#channelname) 하나와 client-to-server 방향을 고정한다.
-- ClientServer connection에서 service wire record는 infrastructure command에만 사용한다. client는 `hello`를 Core request로 시작하고 liveness 쌍을 주고받으며, server는 그 hello request의 reply leg로만 `admit`/`reject`를 돌려주고 `update`와 liveness를 push한다.
+- **ClientServer connection에는 application record(kind `0x02`)만 오간다.** `hello`·`admit`·`reject`·`update`·`livenessProbe`·`livenessAck`를 쓰지 않으며, kind `0x01`이 오면 protocol error다. 연결과 weight는 Core가 전달하고([ClientServer §4](03-client-server-channel.ko.md#4-weight와-target-선택)), 다른 ChannelName의 record는 받은 server가 거른다([ClientServer §3.4](03-client-server-channel.ko.md#wrong-channel)).
 - ClientServer connection의 application record는 service wire command를 사용하지 않는다. 네 runtime이 channel messaging에 공유하는 channel envelope — kind `0x02`, head `ChannelHeader`, 뒤에 payload인 한 part record([§2](#record-구성)) — 를 탄다. request는 Core request envelope을 타고 response/error는 그 reply leg로 돌아오며, one-way command는 plain send다. `channelSend`(18)/`channelRequest`(19)와 command 20 reply는 RouteMesh connection에서만 오간다. RouteMesh의 `channelSend`(18)/`channelRequest`(19)와 `spotSend`(21)/`spotRequest`(22)가 싣는 application payload의 첫 part도 같은 `ChannelHeader`다.
 - ClientServer application metadata의 내부 wire 표현은 [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)이 정한다.
 - RouteMesh의 `channelSend`(18)·`channelRequest`(19)·`spotSend`(21)·`spotRequest`(22)는 application metadata를 application payload 첫 part인 `ChannelHeader`의 metadata(field 13)에만 싣고, 값 검증·정렬·1,024 byte 계산은 [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)을 따른다. 이 네 command message에는 `metadata` 필드가 없으며, 별도 metadata나 header와 metadata 중 하나를 고르는 처리는 없다. `.proto`가 이 금지를 표현한다. 다른 application command의 metadata 표현은 이 규칙으로 바뀌지 않는다.

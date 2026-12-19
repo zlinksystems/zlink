@@ -270,7 +270,7 @@ the same
 [descriptor revision](../00-foundation/02-glossary.en.md#descriptor-revision).
 
 - **Changing only the endpoint doesn't keep the previous
-  [lifecycle generation](../00-foundation/02-glossary.en.md#lifecycle-generation).** A
+  [lifecycle generation](../00-foundation/02-glossary.en.md#lifecycle-generation).** On RouteMesh, a
   remote runtime confirms that the identity and generation read from the
   descriptor match the actual transport connection's values before treating
   the connection as ready.
