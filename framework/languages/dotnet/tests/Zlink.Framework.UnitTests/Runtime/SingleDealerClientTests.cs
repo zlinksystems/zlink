@@ -1288,6 +1288,62 @@ public sealed class SingleDealerClientTests
         }
     }
 
+    [Fact]
+    public async Task TwoManualEndpointsForSameProcessServer_DeduplicateToFirstRegistered_AndMigrateOnRemoval()
+    {
+        var port = NextFreePort();
+        var boundEndpoint = $"tcp://127.0.0.1:{port}";
+        var firstManual = $"tcp://127.0.0.1:{port}";
+        var secondManual = $"tcp://localhost:{port}";
+
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options =>
+        {
+            var channel = options.AddClientServerChannel("work");
+            channel.Server().Bind(boundEndpoint);
+            channel.Client().Connect(firstManual).Connect(secondManual);
+        });
+        services.AddSingleton<IZLinkRequestHandler<EchoReq, EchoRep>>(new EchoHandler("local"));
+        await using var provider = services.BuildServiceProvider();
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        await runtime.StartAsync(CancellationToken.None);
+        try
+        {
+            var transport = runtime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(() => transport.ReadyCount == 1, TimeSpan.FromSeconds(5));
+
+            Assert.Equal(1, transport.ConnectedEndpointCount);
+            var initialTarget = Assert.Single(transport.SnapshotConnections());
+            Assert.Equal(firstManual, initialTarget.Endpoint);
+            Assert.True(initialTarget.Ready);
+
+            // Remove the first-registered manual endpoint: connection must migrate to the second.
+            transport.RemoveManual(firstManual);
+            await WaitUntilAsync(
+                () =>
+                {
+                    var targets = transport.SnapshotConnections();
+                    return targets.Count == 1
+                        && targets[0].Endpoint == secondManual
+                        && targets[0].Ready;
+                },
+                TimeSpan.FromSeconds(5)
+            );
+            Assert.Equal(1, transport.ConnectedEndpointCount);
+
+            var reply = await provider
+                .GetRequiredService<IZLinkRouteClient>()
+                .RequestToChannel("work", new EchoReq("migrated"))
+                .Timeout(TimeSpan.FromSeconds(5))
+                .Async<EchoRep>();
+            Assert.Equal("local:migrated", reply.Value);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
     {
         var deadline = Stopwatch.GetTimestamp();

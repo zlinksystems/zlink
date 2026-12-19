@@ -25,7 +25,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private readonly ZLinkReceiveSocketOwner _receiveOwner;
     internal readonly ZLinkStateLane _lane = new();
     internal readonly ZLinkRequestDeadlineIndex _requestDeadlines;
-    private readonly HashSet<string> _manualEndpoints = new(StringComparer.Ordinal);
+    private readonly List<string> _manualEndpoints = [];
     private readonly Dictionary<string, ZLinkClientServerServerDescriptor> _automaticByEndpoint =
         new(StringComparer.Ordinal);
     private readonly HashSet<string> _connectedEndpoints = new(StringComparer.Ordinal);
@@ -158,8 +158,9 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         {
             if (_disposing)
                 throw new ObjectDisposedException(nameof(ZLinkClientServerClientRuntime));
-            if (!_manualEndpoints.Add(normalized))
+            if (_manualEndpoints.Contains(normalized, StringComparer.Ordinal))
                 return false;
+            _manualEndpoints.Add(normalized);
             try
             {
                 return ReconcileEndpointsOnLane(manualEndpointToPropagate: normalized);
@@ -179,8 +180,14 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         var normalized = ZLinkEndpointNotation.Normalize(endpoint);
         var changed = RunState(() =>
         {
-            if (_disposing || !_manualEndpoints.Remove(normalized))
+            if (_disposing)
                 return false;
+            var index = _manualEndpoints.FindIndex(ep =>
+                StringComparer.Ordinal.Equals(ep, normalized)
+            );
+            if (index < 0)
+                return false;
+            _manualEndpoints.RemoveAt(index);
             return ReconcileEndpointsOnLane(manualEndpointToPropagate: null);
         });
         if (changed)
@@ -922,24 +929,27 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private bool ReconcileEndpointsOnLane(string? manualEndpointToPropagate)
     {
         var desired = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var manual in _manualEndpoints)
-            desired.Add(manual);
-
         string? mergedManual = null;
-        if (_localServer is { } local)
+        var local = _localServer;
+        foreach (var manual in _manualEndpoints)
         {
-            foreach (var manual in _manualEndpoints)
+            if (local is not null && IsSameProcessLoopbackMatch(manual, local.BoundEndpoint))
             {
-                if (IsSameProcessLoopbackMatch(manual, local.BoundEndpoint))
+                // Spec 03-client-server-channel §3.1: multiple manual endpoints for the
+                // same-process Server share one connection using the first-registered
+                // manual endpoint until that endpoint is removed.
+                if (mergedManual is null)
                 {
                     mergedManual = manual;
-                    break;
+                    desired.Add(manual);
                 }
+                continue;
             }
-
-            if (mergedManual is null && local.ConnectByDefault)
-                desired.Add(local.AdvertisedEndpoint);
+            desired.Add(manual);
         }
+
+        if (local is not null && mergedManual is null && local.ConnectByDefault)
+            desired.Add(local.AdvertisedEndpoint);
         _mergedLocalManualEndpoint = mergedManual;
 
         foreach (var (endpoint, descriptor) in _automaticByEndpoint)
