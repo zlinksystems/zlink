@@ -1935,6 +1935,178 @@ public sealed class SingleDealerClientTests
         }
     }
 
+    private sealed class CountingDealerAdapterFactory(IZLinkBackendAdapterFactory inner)
+        : IZLinkBackendAdapterFactory
+    {
+        private int _dealerCreateCount;
+        public int DealerCreateCount => Volatile.Read(ref _dealerCreateCount);
+
+        public IZLinkBackendRuntimeContext CreateRuntimeContext(
+            ZLinkCoreHwmContextOptions? coreHwm = null
+        ) => new CountingDealerRuntimeContext(inner.CreateRuntimeContext(coreHwm), this);
+
+        private sealed class CountingDealerRuntimeContext(
+            IZLinkBackendRuntimeContext inner,
+            CountingDealerAdapterFactory owner
+        ) : IZLinkBackendRuntimeContext
+        {
+            public IDealerSocket CreateDealerSocket()
+            {
+                Interlocked.Increment(ref owner._dealerCreateCount);
+                return inner.CreateDealerSocket();
+            }
+
+            public IRouterSocket CreateRouterSocket() => inner.CreateRouterSocket();
+
+            public IPubSocket CreatePubSocket() => inner.CreatePubSocket();
+
+            public ISubSocket CreateSubSocket() => inner.CreateSubSocket();
+
+            public IStreamSocket CreateStreamSocket() => inner.CreateStreamSocket();
+
+            public ValueTask<ZLinkBackendCoreHwmSnapshot> HwmSnapshotAsync(
+                CancellationToken cancellationToken = default
+            ) => inner.HwmSnapshotAsync(cancellationToken);
+
+            public ZLinkBackendCoreHwmSnapshot HwmSnapshot() => inner.HwmSnapshot();
+
+            public void ResetHwmPeaks() => inner.ResetHwmPeaks();
+
+            public ValueTask DisposeAsync() => inner.DisposeAsync();
+        }
+    }
+
+    public sealed class ShutdownBlockGate
+    {
+        public TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    public sealed class ShutdownBlockHandler(ShutdownBlockGate gate)
+        : IZLinkRequestHandler<EchoReq, EchoRep>
+    {
+        public async ValueTask<EchoRep> HandleAsync(
+            EchoReq request,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            if (request.Value == "hold-drain")
+            {
+                gate.Entered.TrySetResult();
+                await gate.Release.Task.ConfigureAwait(false);
+            }
+            return new EchoRep(request.Value);
+        }
+    }
+
+    public sealed class ShutdownNoticeHandler : IZLinkCommandHandler<NoticeMsg>
+    {
+        public ValueTask HandleAsync(
+            NoticeMsg message,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+    }
+
+    [Fact]
+    public async Task SendAndRequestAfterShutdownStarts_FailWithShuttingDownWithoutCreatingNewSocket()
+    {
+        var adapterFactory = new CountingDealerAdapterFactory(
+            new ZLinkDotNetBackendAdapterFactory()
+        );
+        var gate = new ShutdownBlockGate();
+        var services = new ServiceCollection();
+        services.AddSingleton<IZLinkBackendAdapterFactory>(adapterFactory);
+        services.AddSingleton(gate);
+        services.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .AddSendHandler<ShutdownNoticeHandler, NoticeMsg>()
+                .AddRequestHandler<ShutdownBlockHandler, EchoReq, EchoRep>();
+            options.AddClientServerChannel("work").Client();
+        });
+        await using var provider = services.BuildServiceProvider();
+        var hosted = provider
+            .GetServices<IHostedService>()
+            .Single(static s => s is ZLinkFrameworkHostedService);
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        await hosted.StartAsync(CancellationToken.None);
+
+        var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
+        var serverIdentity = (
+            await state.RunStateAsync(() =>
+                state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]
+            )
+        ).ClientServerServer!;
+        var transport = runtime.GetClientServerClientRuntime("work");
+        await WaitUntilAsync(() => transport.ReadyCount == 1, TimeSpan.FromSeconds(5));
+        Assert.Equal(1, adapterFactory.DealerCreateCount);
+
+        var route = provider.GetRequiredService<IZLinkRouteClient>();
+        Task? stopTask = null;
+        try
+        {
+            var inflight = route
+                .RequestToChannel("work", new EchoReq("hold-drain"))
+                .Timeout(TimeSpan.FromSeconds(15))
+                .Async<EchoRep>()
+                .AsTask();
+            await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Start host shutdown; drain seals application admission while the in-flight handler holds drain open.
+            stopTask = hosted.StopAsync(CancellationToken.None);
+            await WaitUntilAsync(() => serverIdentity.IsDraining, TimeSpan.FromSeconds(5));
+            Assert.False(stopTask.IsCompleted);
+
+            var sendDuringDrain = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await route.SendToChannel("work", new NoticeMsg("after-shutdown-start")).Async()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, sendDuringDrain.Kind);
+
+            var reqDuringDrain = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await route
+                    .RequestToChannel("work", new EchoReq("after-shutdown-start"))
+                    .Timeout(TimeSpan.FromSeconds(2))
+                    .Async<EchoRep>()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, reqDuringDrain.Kind);
+            Assert.Equal(1, adapterFactory.DealerCreateCount);
+
+            gate.Release.TrySetResult();
+            Assert.Equal("hold-drain", (await inflight.WaitAsync(TimeSpan.FromSeconds(10))).Value);
+            await stopTask.WaitAsync(TimeSpan.FromSeconds(10));
+
+            // After shutdown completes, new calls still fail with ShuttingDown and create zero sockets.
+            var sendAfterStop = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await route.SendToChannel("work", new NoticeMsg("after-stop")).Async()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, sendAfterStop.Kind);
+
+            var reqAfterStop = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await route
+                    .RequestToChannel("work", new EchoReq("after-stop"))
+                    .Timeout(TimeSpan.FromSeconds(2))
+                    .Async<EchoRep>()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, reqAfterStop.Kind);
+            Assert.Equal(1, adapterFactory.DealerCreateCount);
+        }
+        finally
+        {
+            gate.Release.TrySetResult();
+            if (stopTask is null)
+                await hosted.StopAsync(CancellationToken.None);
+        }
+    }
+
     private static int NextFreePort()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);

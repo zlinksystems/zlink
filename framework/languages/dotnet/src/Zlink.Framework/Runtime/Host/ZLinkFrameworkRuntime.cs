@@ -1448,10 +1448,27 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     internal CancellationToken ShutdownToken =>
         _state?.StopTokenSource.Token ?? new CancellationToken(canceled: true);
 
-    internal void RequireStartedForCall() => _ = GetOrStartState();
+    internal bool IsShutdownSealedForExternalCall() =>
+        _drainAdmission.IsSealedForShutdown
+        && AmbientOperation.Value is not { IsActive: true }
+        && !ZLinkApplicationJobQueueInvocation.IsActive;
+
+    internal void RequireStartedForCall()
+    {
+        if (IsShutdownSealedForExternalCall())
+            throw ZLinkRequestFailureMapper.CreateShutdownRequestException(
+                "ZLink framework runtime is shutting down."
+            );
+        _ = GetOrStartState();
+    }
 
     internal CancellationToken GetSendCancellationToken()
     {
+        if (IsShutdownSealedForExternalCall())
+            ZLinkOneWaySubmitOutcome.EnsureAccepted(
+                new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown),
+                "Route send"
+            );
         var token = GetOrStartState().StopTokenSource.Token;
         if (token.IsCancellationRequested)
             ZLinkOneWaySubmitOutcome.EnsureAccepted(

@@ -6,7 +6,7 @@ internal struct ZLinkCallSubmissionGate(string operationName)
 
     public void ClaimRequest(ZLinkFrameworkRuntime runtime)
     {
-        if (!runtime.IsStarted)
+        if (!runtime.IsStarted || runtime.IsShutdownSealedForExternalCall())
         {
             ThrowIfSubmitted();
             runtime.RequireStartedForCall();
