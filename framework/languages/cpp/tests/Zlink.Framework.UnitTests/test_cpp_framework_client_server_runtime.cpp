@@ -1367,10 +1367,16 @@ struct metadata_request_handler_t
     {
         calls.fetch_add (1);
         const auto tenant = std::string (context.metadata.find ("tenant-id").value_or ("missing"));
+        const auto packet = context.packet_name;
+        const auto correlation = context.correlation_id;
         const auto nested =
           co_await client.request_to_channel ("metadata-empty", metadata_empty_request_t{})
             .async<std::string> ();
         assert (nested == "empty");
+        // The context stays valid until the handler ends, including after a suspension.
+        assert (context.packet_name == packet);
+        assert (context.correlation_id == correlation);
+        assert (context.metadata.find ("tenant-id").value_or ("missing") == tenant);
         co_return tenant;
     }
     zlink::framework::channel_client_t &client;
