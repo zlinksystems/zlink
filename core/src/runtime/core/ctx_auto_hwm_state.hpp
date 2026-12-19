@@ -55,7 +55,9 @@ class ctx_auto_hwm_state_t
     //  already passed.
     uint64_t debounce_remaining_ms (uint64_t now_ms_) const;
     uint64_t pending_generation () const;
-    uint64_t last_applied_generation () const;
+    //  True while a planning request has been made that no recorded plan has
+    //  answered yet.
+    bool request_pending () const;
     const auto_hwm_context_plan_t &applied_plan () const;
     void record_applied_plan (const auto_hwm_context_plan_t &plan_,
                               uint64_t applied_generation_);
