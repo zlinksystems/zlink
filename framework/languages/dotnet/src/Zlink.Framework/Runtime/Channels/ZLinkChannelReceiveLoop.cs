@@ -141,7 +141,8 @@ internal sealed class ZLinkChannelReceiveLoop(
                                         if (traced.Header is not null)
                                             clientServerDispatcher.TraceReceived(
                                                 traced.Header,
-                                                channelName
+                                                channelName,
+                                                identity.ServerRidHex
                                             );
                                         envelope = traced;
                                     }
@@ -199,6 +200,7 @@ internal sealed class ZLinkChannelReceiveLoop(
                                     applicationDispatch,
                                     dispatchContext,
                                     channelName,
+                                    identity.ServerRidHex,
                                     flowCaptureEnabled,
                                     pendingBatch,
                                     pendingLeases,
@@ -254,6 +256,7 @@ internal sealed class ZLinkChannelReceiveLoop(
         ZLinkChannelApplicationDispatchQueue<ClientServerDispatchWork> applicationDispatch,
         ClientServerChannelDispatchContext dispatchContext,
         string channelName,
+        string serverRidHex,
         bool flowCaptureEnabled,
         List<ClientServerDispatchWork> pendingBatch,
         List<ZLinkApplicationJobQueueLease> pendingLeases,
@@ -276,7 +279,7 @@ internal sealed class ZLinkChannelReceiveLoop(
                 for (var index = 0; index < pendingBatch.Count; index++)
                 {
                     if (pendingBatch[index].Envelope?.Header is { } header)
-                        clientServerDispatcher.TraceAdmitted(header, channelName);
+                        clientServerDispatcher.TraceAdmitted(header, channelName, serverRidHex);
                 }
             }
             while (nextIndex < pendingBatch.Count)
@@ -428,7 +431,8 @@ internal sealed class ZLinkChannelReceiveLoop(
                             router,
                             work.Received,
                             replyGate,
-                            work.Envelope
+                            work.Envelope,
+                            identity.ServerRidHex
                         );
                     }
                     catch

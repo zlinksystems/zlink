@@ -45,7 +45,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private Task? _disposeTask;
     private int _monitorDisposed;
     private int _receiveStopDisposed;
-    private string? _singleReadyServerRid;
     private readonly ZLinkMessageFlowTracer? _flow;
     private readonly IZLinkRuntimeFailureReporter _errorSink;
     private readonly ILogger? _logger;
@@ -403,8 +402,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                     ZLinkDispatchErrorSurface.Channel,
                     ZLinkDispatchMessageKind.Send,
                     sentPacketName,
-                    _channelName.Value,
-                    ServerRid: Volatile.Read(ref _singleReadyServerRid)
+                    _channelName.Value
                 )
             );
     }
@@ -465,8 +463,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                         ZLinkDispatchMessageKind.Request,
                         sentHeader.MessageName,
                         _channelName.Value,
-                        CorrelationId: sentHeader.CorrelationId,
-                        ServerRid: Volatile.Read(ref _singleReadyServerRid)
+                        CorrelationId: sentHeader.CorrelationId
                     )
                 );
 
@@ -1086,8 +1083,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 }
             }
         }
-        if (changed)
-            UpdateSingleReadyServerRidOnLane();
         return changed;
     }
 
@@ -1122,38 +1117,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             _attemptsByEndpoint.Clear();
             foreach (var (endpoint, state) in next)
                 _attemptsByEndpoint[endpoint] = state;
-            UpdateSingleReadyServerRidOnLane();
         }
         return changed;
-    }
-
-    private void UpdateSingleReadyServerRidOnLane()
-    {
-        string? singleRid = null;
-        foreach (var endpoint in _connectedEndpoints)
-        {
-            if (
-                !_attemptsByEndpoint.TryGetValue(endpoint, out var attemptState)
-                || attemptState != ConnectionAttemptState.Connected
-            )
-                continue;
-            _monitorByEndpoint.TryGetValue(endpoint, out var mon);
-            var weight = mon is not null ? mon.Weight : DefaultPeerWeight;
-            if (weight <= 0)
-                continue;
-            var rid = mon?.ServerRid ?? FindAutomaticDescriptorForEndpointOnLane(endpoint)?.ServerRid;
-            if (rid is not { Size: > 0 })
-                continue;
-            var ridText = rid.Value.ToString();
-            if (singleRid is null)
-                singleRid = ridText;
-            else if (!StringComparer.Ordinal.Equals(singleRid, ridText))
-            {
-                singleRid = null;
-                break;
-            }
-        }
-        Volatile.Write(ref _singleReadyServerRid, singleRid);
     }
 
     private IReadOnlyList<ZLinkClientServerConnectionSnapshot> SnapshotConnectionsOnLane()
