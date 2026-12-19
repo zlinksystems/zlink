@@ -115,7 +115,7 @@ export function submitBindingReply(operation: ZLinkBindingReplyOperation, payloa
     }
     current!.submit();
   } catch (error) {
-    throw translateBindingResultError(error);
+    throw translateBindingResultError(error, 'submit');
   }
 }
 

@@ -9,7 +9,11 @@ import type {
   ZLinkRouteMessageContext,
   ZLinkUnhandledDispatchOptions
 } from '../../contracts';
-import { zlinkMessageMetadata } from '../../contracts';
+import {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException,
+  zlinkMessageMetadata
+} from '../../contracts';
 import {
   ZLinkDispatchErrorSurface,
   ZLinkDispatchMessageKind
@@ -17,13 +21,17 @@ import {
 import type { Message } from '../../contracts/Common/Message';
 import {
   SubmitResult,
+  isZLinkBackendResultError,
   type ZLinkBackendMessageLike as MessageLike
 } from '../backend/runtime-values';
+import { isMessageSizeExceededSubmitFailure } from '../messaging/submission-result';
 import { ReceiveKind, type ReceiveRecord } from '../foundation/service-runtime-contracts';
 import { ZLinkConfigurationException, type ZLinkRouteChannelOptions } from '../configuration';
 import type { ZLinkBackendSpotRouteBridge } from '../backend/contracts';
 import type { ZLinkRuntimeMetrics } from '../diagnostics';
 import {
+  ZLINK_FRAMEWORK_ORIGIN_METADATA_KEY,
+  ZLINK_FRAMEWORK_ORIGIN_METADATA_VALUE,
   closeMessages,
   decodeChannelEnvelope,
   encodeChannelErrorReplyParts,
@@ -34,6 +42,10 @@ import {
   ZLinkChannelMessageKind,
   type ZLinkChannelEnvelopeHeader
 } from './channel-envelope';
+
+const FRAMEWORK_ERROR_REPLY_METADATA: Readonly<Record<string, string>> = Object.freeze({
+  [ZLINK_FRAMEWORK_ORIGIN_METADATA_KEY]: ZLINK_FRAMEWORK_ORIGIN_METADATA_VALUE
+});
 import { ZLinkDispatchErrorReporter } from './dispatch-error-reporter';
 import {
   inspectMalformedChannelHeader,
@@ -450,13 +462,41 @@ class ZLinkChannelRequestDispatch implements ZLinkRequestDispatch<ZLinkMessageCo
       this.codecs,
       this.router.allocateRecord
     );
-    this.dispatcher.submitReplyParts(
-      this.router,
-      this.routingId,
-      this.replyToken,
-      parts,
-      this.signal
-    );
+    try {
+      this.dispatcher.submitReplyParts(
+        this.router,
+        this.routingId,
+        this.replyToken,
+        parts,
+        this.signal
+      );
+    } catch (error) {
+      if (
+        isZLinkBackendResultError(error) &&
+        error.operation === 'submit' &&
+        isMessageSizeExceededSubmitFailure(error.result, error.nativeErrno)
+      ) {
+        const errorParts = encodeChannelErrorReplyParts(
+          this.envelope.header,
+          new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.Rejected,
+            `Channel '${this.channelName}' reply exceeded the client maximum message size.`,
+            error
+          ),
+          FRAMEWORK_ERROR_REPLY_METADATA,
+          this.router.allocateRecord
+        );
+        this.dispatcher.submitReplyParts(
+          this.router,
+          this.routingId,
+          this.replyToken,
+          errorParts,
+          this.signal
+        );
+        return;
+      }
+      throw error;
+    }
   }
 
   writeError(error: unknown): void {

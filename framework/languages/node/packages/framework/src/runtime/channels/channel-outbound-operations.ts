@@ -12,6 +12,7 @@ import type { Message } from '../../contracts/Common/Message';
 import {
   ZLinkSubmitStatus,
   classifySubmitResult,
+  submitToRequestResult,
   type ZLinkSubmitResult
 } from '../messaging/submission-result';
 import {
@@ -96,7 +97,13 @@ export class ZLinkChannelOutboundOperations {
         closeMessages(parts);
       }
       if (isZLinkBackendResultError(error) && error.operation === 'submit') {
-        return classifySubmitResult(error.result, 'One-way send', error.phase);
+        return classifySubmitResult(
+          error.result,
+          'One-way send',
+          error.phase,
+          error,
+          error.nativeErrno
+        );
       }
       throw error;
     }
@@ -264,13 +271,13 @@ export class ZLinkChannelOutboundOperations {
           }
         },
         (error) => {
-          if (
-            signal?.aborted !== true &&
-            isZLinkBackendResultError(error) &&
-            error.operation === 'request'
-          ) {
+          if (signal?.aborted !== true && isZLinkBackendResultError(error)) {
+            const terminal =
+              error.operation === 'request'
+                ? error.result
+                : submitToRequestResult(error.result, error.phase, error.nativeErrno);
             return new ZLinkFrameworkException(
-              requestResultToPublicErrorKind(error.result),
+              requestResultToPublicErrorKind(terminal),
               `Channel '${channelName}' request failed with result ${error.result}.`,
               error
             );
@@ -406,7 +413,13 @@ export class ZLinkChannelOutboundOperations {
       await router.send(targetNodeRid, parts);
     } catch (error) {
       if (isZLinkBackendResultError(error) && error.operation === 'submit') {
-        return classifySubmitResult(error.result, 'One-way send', error.phase);
+        return classifySubmitResult(
+          error.result,
+          'One-way send',
+          error.phase,
+          error,
+          error.nativeErrno
+        );
       }
       throw error;
     }

@@ -3196,7 +3196,7 @@ export function requestFailureResult(error: unknown): RawServiceRequestResult {
       terminalResult:
         failure.operation === 'request'
           ? failure.result
-          : submitToRequestResult(failure.result, failure.phase),
+          : submitToRequestResult(failure.result, failure.phase, failure.nativeErrno),
       failureCode: ServiceWireFrameworkErrorCode.none,
       cause: failure
     };

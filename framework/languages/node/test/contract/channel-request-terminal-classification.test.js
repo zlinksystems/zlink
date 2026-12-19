@@ -424,3 +424,221 @@ for (const [phase, expectedStatus, expectedKind] of [
     );
   });
 }
+
+test('EMSGSIZE submit rejection maps to Rejected while other InvalidArgument stays InvalidOperation', async () => {
+  const {
+    constants: {
+      errno: { EMSGSIZE, EINVAL }
+    }
+  } = require('node:os');
+  const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+  const {
+    classifySubmitResult,
+    submitToRequestResult
+  } = require('../../packages/framework/dist/runtime/messaging/submission-result');
+  const {
+    requestFailureResult
+  } = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
+
+  assert.equal(
+    submitToRequestResult(SubmitResult.InvalidArgument, 'submit', EMSGSIZE),
+    RequestResult.Rejected
+  );
+  assert.equal(
+    submitToRequestResult(SubmitResult.InvalidArgument, 'submit', EINVAL),
+    RequestResult.InvalidArgument
+  );
+
+  const oversizedCause = new ZLinkBackendResultError(
+    'submit',
+    SubmitResult.InvalidArgument,
+    EMSGSIZE,
+    { phase: 'submit' }
+  );
+  assert.equal(requestFailureResult(oversizedCause).terminalResult, RequestResult.Rejected);
+  assert.throws(
+    () => classifySubmitResult(SubmitResult.InvalidArgument, 'One-way send', 'submit', oversizedCause),
+    (error) =>
+      error instanceof framework.ZLinkFrameworkException &&
+      error.kind === framework.ZLinkFrameworkErrorKind.Rejected
+  );
+
+  const invalidCause = new ZLinkBackendResultError(
+    'submit',
+    SubmitResult.InvalidArgument,
+    EINVAL,
+    { phase: 'submit' }
+  );
+  assert.throws(
+    () => classifySubmitResult(SubmitResult.InvalidArgument, 'One-way send', 'submit', invalidCause),
+    (error) =>
+      error instanceof framework.ZLinkFrameworkException &&
+      error.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
+  );
+});
+
+test('ClientServer send and request map EMSGSIZE submit failure to Rejected', async () => {
+  const zlink = require('@zlink-systems/zlink');
+  const {
+    constants: {
+      errno: { EMSGSIZE }
+    }
+  } = require('node:os');
+  const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+  const {
+    ZLinkChannelOutboundOperations
+  } = require('../../packages/framework/dist/runtime/channels/channel-outbound-operations');
+
+  const oversizedError = () =>
+    new ZLinkBackendResultError('submit', SubmitResult.InvalidArgument, EMSGSIZE, {
+      phase: 'submit'
+    });
+  const dealer = {
+    allocateRecord(byteLength) {
+      return zlink.Message.allocate(byteLength);
+    },
+    async send() {
+      throw oversizedError();
+    },
+    request() {
+      throw oversizedError();
+    }
+  };
+  const sockets = {
+    async awaitClientDealerForOutbound() {
+      return dealer;
+    },
+    selectedClientServerRid() {
+      return 'server-1';
+    }
+  };
+  const outbound = new ZLinkChannelOutboundOperations(
+    sockets,
+    undefined,
+    {
+      flowCreationEnabled() {
+        return false;
+      },
+      beginOutbound() {
+        return undefined;
+      }
+    }
+  );
+
+  await assert.rejects(
+    () => outbound.send('orders', 'OversizedCommand', { text: 'too-big' }),
+    (error) =>
+      error instanceof framework.ZLinkFrameworkException &&
+      error.kind === framework.ZLinkFrameworkErrorKind.Rejected
+  );
+  await assert.rejects(
+    () => outbound.request('orders', 'OversizedRequest', { text: 'too-big' }, 1000),
+    (error) =>
+      error instanceof framework.ZLinkFrameworkException &&
+      error.kind === framework.ZLinkFrameworkErrorKind.Rejected
+  );
+});
+
+test('Server reply exceeding client maxMsgSize (EMSGSIZE) sends a Rejected error reply', async () => {
+  const zlink = require('@zlink-systems/zlink');
+  const {
+    constants: {
+      errno: { EMSGSIZE }
+    }
+  } = require('node:os');
+  const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+  const {
+    ZLinkChannelRequestDispatcher
+  } = require('../../packages/framework/dist/runtime/channels/channel-dispatchers');
+  const {
+    decodeChannelReply,
+    encodeChannelEnvelopeParts,
+    closeMessages
+  } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
+  const {
+    ZLinkDispatchErrorReporter
+  } = require('../../packages/framework/dist/runtime/channels/dispatch-error-reporter');
+
+  const dispatcher = new ZLinkChannelRequestDispatcher({
+    channelName: 'orders',
+    dispatchErrors: new ZLinkDispatchErrorReporter(),
+    handlers: new Map([
+      [
+        'LargeReplyRequest',
+        {
+          handler: {
+            handle: () => ({ data: 'x'.repeat(256) })
+          }
+        }
+      ]
+    ])
+  });
+
+  const requestParts = encodeChannelEnvelopeParts(
+    1, // ZLinkChannelMessageKind.Request
+    'orders',
+    'LargeReplyRequest',
+    { ok: true },
+    undefined,
+    undefined,
+    undefined,
+    'corr-emsgsize-1',
+    false,
+    undefined,
+    (byteLength) => zlink.Message.allocate(byteLength)
+  );
+
+  const submittedReplies = [];
+  let replyAttempts = 0;
+  const router = {
+    allocateRecord(byteLength) {
+      return zlink.Message.allocate(byteLength);
+    },
+    reply() {
+      const buffered = [];
+      return {
+        message(part) {
+          buffered.push(part);
+          return this;
+        },
+        submit() {
+          replyAttempts += 1;
+          if (replyAttempts === 1) {
+            throw new ZLinkBackendResultError('submit', SubmitResult.InvalidArgument, EMSGSIZE, {
+              phase: 'submit'
+            });
+          }
+          submittedReplies.push(buffered);
+          return true;
+        }
+      };
+    }
+  };
+
+  try {
+    await dispatcher.dispatch(
+      {
+        parts: requestParts,
+        routingId: 'client-1',
+        replyToken: 'token-1'
+      },
+      router
+    );
+  } finally {
+    closeMessages(requestParts);
+  }
+
+  assert.equal(replyAttempts, 2, 'server must follow an EMSGSIZE reply rejection with an Error reply');
+  assert.equal(submittedReplies.length, 1);
+  try {
+    assert.throws(
+      () => decodeChannelReply(submittedReplies[0], undefined, undefined, undefined, true),
+      (error) =>
+        error instanceof framework.ZLinkFrameworkException &&
+        error.kind === framework.ZLinkFrameworkErrorKind.Rejected &&
+        error.origin === 'framework'
+    );
+  } finally {
+    closeMessages(submittedReplies[0]);
+  }
+});
