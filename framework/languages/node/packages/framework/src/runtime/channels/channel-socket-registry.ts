@@ -158,7 +158,6 @@ export class ZLinkChannelSocketRegistry {
   private clientServerServersStopped = false;
   private readonly routeMeshPublicWeights = new Map<string, number>();
   private readonly channelRouterMonitors = new Map<string, ZLinkBackendSocketMonitor>();
-  private readonly channelRouterMonitorSet = new Set<ZLinkBackendSocketMonitor>();
   private readonly clientServerPeerAddresses = new Map<
     string,
     Map<string, { remoteAddr: string; connectionId?: bigint }>
@@ -241,7 +240,6 @@ export class ZLinkChannelSocketRegistry {
     this.clientServerServersStopped = true;
     this.routeMeshPublicWeights.clear();
     this.channelRouterMonitors.clear();
-    this.channelRouterMonitorSet.clear();
     for (const addresses of this.clientServerPeerAddresses.values()) addresses.clear();
     this.clientServerPeerAddresses.clear();
     this.clientServerMonitorHandlers.clear();
@@ -430,8 +428,8 @@ export class ZLinkChannelSocketRegistry {
     if (this.monitoringAdapter !== undefined) {
       const monitor = this.monitoringAdapter.openSocketMonitor(router);
       this.channelRouterMonitors.set(channelName, monitor);
-      this.channelRouterMonitorSet.add(monitor);
       this.ownedResources.add(monitor);
+      this.ensureMaintenanceTimer();
       monitor.onEvent((event) => {
         if (event.routingId === undefined) return;
         const routingId = String(event.routingId);
@@ -1383,7 +1381,7 @@ export class ZLinkChannelSocketRegistry {
 
   drainSocketMonitors(): void {
     for (const monitor of this.ownedResources) {
-      if ('drain' in monitor && !this.channelRouterMonitorSet.has(monitor)) {
+      if ('drain' in monitor) {
         try {
           monitor.drain();
         } catch (error) {

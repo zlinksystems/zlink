@@ -396,21 +396,20 @@ export class ZLinkChannelReceiveLoop {
         this.roundRobin?.setReady(this.receiveOwner, true);
         if (this.roundRobin?.tryAcquire(this.receiveOwner) !== false) {
           batch.reset();
+          // Drain router monitor once per wakeup batch so peer addresses and
+          // fences are current without paying a native monitor recv per message.
+          if (this.beforeRecv !== undefined) {
+            try {
+              this.beforeRecv();
+            } catch (error) {
+              reportDispatchFailure(this.reportError, error);
+            }
+          }
           while (!this.isStopped() && !signalAborted(capacitySignal)) {
             const applicationJobPermit = rotation.take();
             if (applicationJobPermit === undefined) break;
             let queued = false;
             try {
-              // Monitor-first ordering: drain router monitor before recv so peer
-              // connection addresses and fences are current for this message.
-              // Isolate monitor/callback exceptions so the receive loop never dies.
-              if (this.beforeRecv !== undefined) {
-                try {
-                  this.beforeRecv();
-                } catch (error) {
-                  reportDispatchFailure(this.reportError, error);
-                }
-              }
               // Readiness can become stale during admission; recv owns no_data.
               const received = this.router.recv(1);
               if (received == null) {

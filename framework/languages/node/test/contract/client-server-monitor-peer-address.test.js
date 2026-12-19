@@ -104,11 +104,11 @@ test('Server router monitor tracks peerAddresses with a connectionId fence and s
   registry.channelRouter('orders');
   assert.equal(handlers.length, 1);
 
-  // Generic drainSocketMonitors must NOT compete with the server receive loop's single consumer.
+  // Maintenance drainSocketMonitors drains idle server router monitors too so events do not pile up.
   registry.drainSocketMonitors();
-  assert.equal(drainCount, 0);
-  registry.drainClientServerRouterMonitor('orders');
   assert.equal(drainCount, 1);
+  registry.drainClientServerRouterMonitor('orders');
+  assert.equal(drainCount, 2);
 
   // First connection ready.
   handlers[0]({
