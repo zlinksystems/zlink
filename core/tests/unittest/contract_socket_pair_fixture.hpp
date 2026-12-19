@@ -43,16 +43,32 @@ struct contract_socket_pair_t
             attach ();
     }
 
-    void attach ()
+    //  The two lanes of one pair are separate connections, so either may
+    //  reach its socket first.
+    void attach (bool completion_first_ = false)
     {
         TEST_ASSERT_FALSE (attached);
-        for (size_t i = 0; i != 2; ++i)
-            bind_pipe (cores[i], application[i]);
-        if (lane_count == 2)
+        for (size_t step = 0; step != 2; ++step) {
+            zlink::pipe_t **const lane =
+              (step == 0) == completion_first_ ? completion : application;
             for (size_t i = 0; i != 2; ++i)
-                bind_pipe (cores[i], completion[i]);
+                if (lane[i])
+                    bind_pipe (cores[i], lane[i]);
+        }
         attached = true;
         pump ();
+    }
+
+    static void bind_pipe (zlink::socket_base_t *owner_, zlink::pipe_t *pipe_)
+    {
+        zlink::command_t command;
+        memset (&command, 0, sizeof (command));
+        command.destination = owner_;
+        command.type = zlink::command_t::bind;
+        command.args.bind.pipe = pipe_;
+        TEST_ASSERT_TRUE (pipe_->retain_lifetime_ref ());
+        owner_->inc_seqnum ();
+        owner_->process_command (command);
     }
 
     static size_t pump_owner (zlink::socket_base_t *owner_)
@@ -90,18 +106,6 @@ struct contract_socket_pair_t
     {
         return type_ == ZLINK_CORE_SOCKET_DEALER
                || type_ == ZLINK_CORE_SOCKET_ROUTER;
-    }
-
-    static void bind_pipe (zlink::socket_base_t *owner_, zlink::pipe_t *pipe_)
-    {
-        zlink::command_t command;
-        memset (&command, 0, sizeof (command));
-        command.destination = owner_;
-        command.type = zlink::command_t::bind;
-        command.args.bind.pipe = pipe_;
-        TEST_ASSERT_TRUE (pipe_->retain_lifetime_ref ());
-        owner_->inc_seqnum ();
-        owner_->process_command (command);
     }
 
     void create_lane (zlink::pipe_t **pipes_, zlink::transport_lane_t lane_,

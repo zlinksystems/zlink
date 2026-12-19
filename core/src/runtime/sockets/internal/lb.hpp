@@ -70,12 +70,27 @@ class lb_t
                   void *observer_userdata_ = NULL,
                   pipe_write_mode_t write_mode_ = pipe_write_incremental);
 
+    //  Sends one complete record (single-part or multipart) through the same
+    //  weighted selection, writability/request-limit bypass and commit-on-write
+    //  procedure as sendpipe(), restricted to peers accepted by filter_.
+    int sendpipe_record (msg_t *parts_,
+                         size_t part_count_,
+                         pipe_t **pipe_,
+                         connected_pipe_filter_fn filter_,
+                         void *filter_userdata_,
+                         pipe_message_admission_t *admission_out_ = NULL,
+                         pipe_write_observer_fn observer_ = NULL,
+                         void *observer_userdata_ = NULL,
+                         pipe_write_mode_t write_mode_ = pipe_write_complete_record);
+
     //  Removes an unfinished multipart message and resets send sequencing.
     void rollback ();
 
     bool has_out ();
     // Accounted bytes the active pipes can still admit (0 = has_out() false).
     uint64_t out_room ();
+    typedef void (*active_pipe_visitor_fn) (pipe_t *pipe_, void *userdata_);
+    void visit_active_pipes (active_pipe_visitor_fn visitor_, void *userdata_) const;
 
   private:
     //  List of outbound pipes.
@@ -146,18 +161,46 @@ class lb_t
     void deactivate_at (pipes_t::size_type index_);
     void deactivate (pipe_t *pipe_);
     bool any_hwm_blocked_pipe ();
+    bool has_positive_weight_matching_pipe (connected_pipe_filter_fn filter_,
+                                            void *filter_userdata_) const;
     void mark_selection_dirty ();
     void rebuild_selection_order ();
     void restore_request_limited_pipes ();
+    bool try_write_complete_record (pipe_t *pipe_,
+                                    msg_t *parts_,
+                                    size_t part_count_,
+                                    pipe_message_admission_t *admission_out_,
+                                    pipe_write_observer_fn observer_,
+                                    void *observer_userdata_,
+                                    pipe_write_mode_t write_mode_);
 
     //  Returns the candidate the selection procedure picks next without
     //  mutating any running value, and reports the total candidate weight the
     //  winner has to repay once the write succeeds. The result points into
     //  _ordered and is valid until the order is rebuilt.
-    const candidate_t *select_weighted_pipe (uint32_t *total_weight_out_);
+    template <bool Filtered>
+    const candidate_t *select_weighted_pipe_impl (uint32_t *total_weight_out_,
+                                                  connected_pipe_filter_fn filter_,
+                                                  void *filter_userdata_);
 
     //  Applies one selection step for a write that actually happened.
-    void commit_weighted_selection (pipe_entry_t *selected_, uint32_t total_weight_);
+    template <bool Filtered>
+    void commit_weighted_selection_impl (pipe_entry_t *selected_,
+                                         uint32_t total_weight_,
+                                         connected_pipe_filter_fn filter_,
+                                         void *filter_userdata_);
+
+    template <bool Filtered, bool CompleteRecord>
+    int sendpipe_weighted_impl (msg_t *msg_,
+                                msg_t *parts_,
+                                size_t part_count_,
+                                pipe_t **pipe_,
+                                connected_pipe_filter_fn filter_,
+                                void *filter_userdata_,
+                                pipe_message_admission_t *admission_out_,
+                                pipe_write_observer_fn observer_,
+                                void *observer_userdata_,
+                                pipe_write_mode_t write_mode_);
 
     ZLINK_NON_COPYABLE_NOR_MOVABLE (lb_t)
 };
