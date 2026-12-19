@@ -182,6 +182,12 @@ export class ZLinkChannelSocketRegistry {
     string,
     Map<RoutingId, ClientServerServerPeer>
   >();
+  private readonly channelRouterMonitors = new Map<string, ZLinkBackendSocketMonitor>();
+  private readonly channelRouterMonitorSet = new Set<ZLinkBackendSocketMonitor>();
+  private readonly clientServerPeerAddresses = new Map<
+    string,
+    Map<string, { remoteAddr: string; connectionId?: bigint }>
+  >();
   private readonly disposal = new RuntimeDisposal();
   private readonly ownedResources = new Set<
     | ZLinkBackendSocketMonitor
@@ -251,6 +257,10 @@ export class ZLinkChannelSocketRegistry {
     this.routeMeshPublicWeights.clear();
     for (const peers of this.clientServerServerPeers.values()) peers.clear();
     this.clientServerServerPeers.clear();
+    this.channelRouterMonitors.clear();
+    this.channelRouterMonitorSet.clear();
+    for (const addresses of this.clientServerPeerAddresses.values()) addresses.clear();
+    this.clientServerPeerAddresses.clear();
     this.clientServerMonitorHandlers.clear();
     this.fanoutMonitorHandlers.clear();
     this.fanoutTopologyHandlers.clear();
@@ -349,9 +359,30 @@ export class ZLinkChannelSocketRegistry {
     router.bind(channel.server.bind);
     if (this.monitoringAdapter !== undefined) {
       const monitor = this.monitoringAdapter.openSocketMonitor(router);
+      this.channelRouterMonitors.set(channelName, monitor);
+      this.channelRouterMonitorSet.add(monitor);
       this.ownedResources.add(monitor);
       monitor.onEvent((event) => {
         if (event.routingId === undefined) return;
+        const routingId = String(event.routingId);
+        if (
+          event.nativeEvent === ZLinkSocketNativeEventType.ConnectionReady ||
+          event.nativeEvent === ZLinkSocketNativeEventType.Accepted
+        ) {
+          let addresses = this.clientServerPeerAddresses.get(channelName);
+          if (addresses === undefined) {
+            addresses = new Map();
+            this.clientServerPeerAddresses.set(channelName, addresses);
+          }
+          const previous = addresses.get(routingId);
+          const remoteAddr =
+            event.remoteAddr.length > 0 ? event.remoteAddr : (previous?.remoteAddr ?? '');
+          addresses.set(routingId, {
+            remoteAddr,
+            connectionId: event.connectionId ?? previous?.connectionId
+          });
+          return;
+        }
         if (
           event.nativeEvent !== ZLinkSocketNativeEventType.Disconnected &&
           event.nativeEvent !== ZLinkSocketNativeEventType.Closed &&
@@ -360,8 +391,17 @@ export class ZLinkChannelSocketRegistry {
           event.nativeEvent !== ZLinkSocketNativeEventType.HandshakeFailedAuth
         )
           return;
-        const routingId = String(event.routingId);
         this.clientServerServerPeers.get(channelName)?.delete(routingId);
+        const addresses = this.clientServerPeerAddresses.get(channelName);
+        const current = addresses?.get(routingId);
+        if (
+          current !== undefined &&
+          (event.connectionId === undefined ||
+            current.connectionId === undefined ||
+            current.connectionId === event.connectionId)
+        ) {
+          addresses!.delete(routingId);
+        }
       });
     }
     const endpoint = advertisedEndpoint(
@@ -1557,8 +1597,20 @@ export class ZLinkChannelSocketRegistry {
     this.clientServerLivenessTimer.unref();
   }
 
+  drainClientServerRouterMonitor(channelName: string): void {
+    this.channelRouterMonitors.get(channelName)?.drain();
+  }
+
+  clientServerPeerAddress(channelName: string, routingId: unknown): string | undefined {
+    if (routingId === undefined || routingId === null) return undefined;
+    const address = this.clientServerPeerAddresses.get(channelName)?.get(String(routingId))?.remoteAddr;
+    return address !== undefined && address.length > 0 ? address : undefined;
+  }
+
   drainSocketMonitors(): void {
-    for (const monitor of this.ownedResources) if ('drain' in monitor) monitor.drain();
+    for (const monitor of this.ownedResources) {
+      if ('drain' in monitor && !this.channelRouterMonitorSet.has(monitor)) monitor.drain();
+    }
   }
 
   private removeReadyConnection(connectionId: string): void {

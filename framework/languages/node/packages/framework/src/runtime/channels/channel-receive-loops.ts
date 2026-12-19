@@ -343,7 +343,8 @@ export class ZLinkChannelReceiveLoop {
     private readonly roundRobin?: ZLinkReceiveRoundRobinCoordinator,
     private readonly applicationDispatchQueue = new ChannelDispatchQueue(),
     private readonly receivedAtClock: () => Date = () => new Date(),
-    private readonly recordApplicationActivity?: (routingId: unknown) => void
+    private readonly recordApplicationActivity?: (routingId: unknown) => void,
+    private readonly beforeRecv?: () => void
   ) {
     this.receiveOwner = roundRobin?.register() ?? Symbol('channel-receive-owner');
   }
@@ -392,6 +393,9 @@ export class ZLinkChannelReceiveLoop {
             if (applicationJobPermit === undefined) break;
             let queued = false;
             try {
+              // Monitor-first ordering: drain router monitor before recv so peer
+              // connection addresses and fences are current for this message.
+              this.beforeRecv?.();
               // Readiness can become stale during admission; recv owns no_data.
               const received = this.router.recv(1);
               if (received == null) {

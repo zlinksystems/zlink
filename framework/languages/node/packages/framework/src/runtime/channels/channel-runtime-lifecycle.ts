@@ -581,7 +581,8 @@ export class ZLinkChannelRuntimeLifecycle {
         undefined,
         undefined,
         (routingId) =>
-          this.options.sockets.recordClientServerPeerActivity(channelName, routingId, serverPeers)
+          this.options.sockets.recordClientServerPeerActivity(channelName, routingId, serverPeers),
+        () => this.options.sockets.drainClientServerRouterMonitor(channelName)
       );
       this.channelReceiveLoops.push(loop);
       tasks.push(taskRunner.run(`channel:${channelName}`, (signal) => loop.run(signal)));

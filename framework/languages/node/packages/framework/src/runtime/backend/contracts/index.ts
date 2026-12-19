@@ -593,6 +593,8 @@ export interface ZLinkBackendSocketMonitorEvent {
   readonly remoteAddr: string;
   /** Lossless native monitor value (Core exposes the full unsigned 64-bit field). */
   readonly value: bigint;
+  /** Monotonic Core connection identity used to fence stale disconnect events. */
+  readonly connectionId?: bigint;
 }
 
 export interface ZLinkBackendObject {

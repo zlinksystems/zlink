@@ -36,6 +36,7 @@ function toBackendMonitorEvent(event: MonitorEvent): ZLinkBackendSocketMonitorEv
     routingId: event.routingId ?? undefined,
     localAddr: event.localAddr,
     remoteAddr: event.remoteAddr,
-    value: event.value
+    value: event.value,
+    connectionId: event.connectionId
   };
 }
