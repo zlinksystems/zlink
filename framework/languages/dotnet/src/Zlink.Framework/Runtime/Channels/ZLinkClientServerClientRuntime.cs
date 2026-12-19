@@ -697,7 +697,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     internal int ConnectedEndpointCount => RunState(() => _connectedEndpoints.Count);
 
-    internal int DeadlineRegistrationCount => _requestDeadlines.RegistrationCount;
+    internal long DeadlineRegistrationCount => _requestDeadlines.RegistrationCount;
 
     internal int ActiveDeadlineCount => _requestDeadlines.PendingCount;
 
@@ -908,7 +908,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         var local = _localServer;
         foreach (var manual in _manualEndpoints)
         {
-            if (local is not null && IsSameProcessLoopbackMatch(manual, local.BoundEndpoint))
+            if (local is { } localInfo && IsSameProcessLoopbackMatch(manual, localInfo.BoundEndpoint))
             {
                 // Spec 03-client-server-channel §3.1: multiple manual endpoints for the
                 // same-process Server share one connection using the first-registered
@@ -923,8 +923,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             desired.Add(manual);
         }
 
-        if (local is not null && mergedManual is null && local.ConnectByDefault)
-            desired.Add(local.AdvertisedEndpoint);
+        if (local is { } defaultLocal && mergedManual is null && defaultLocal.ConnectByDefault)
+            desired.Add(defaultLocal.AdvertisedEndpoint);
         _mergedLocalManualEndpoint = mergedManual;
 
         foreach (var (endpoint, descriptor) in _automaticByEndpoint)
