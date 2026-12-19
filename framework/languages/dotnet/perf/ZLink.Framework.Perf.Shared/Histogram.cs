@@ -12,18 +12,18 @@ public sealed class Histogram
     private static readonly long[] BoundsNs = Bounds.Select(value => checked((long)(value * 1_000_000))).ToArray();
     private readonly ulong[] counts = new ulong[Bounds.Length];
     private ulong count, overflow, max;
-    private BigInteger sum;
+    private UInt128 sum;
     public void Record(long elapsedNs)
     {
         if (elapsedNs < 0) throw new ArgumentOutOfRangeException(nameof(elapsedNs));
         checked
         {
             count++;
-            var bucket = 0;
-            while (bucket < BoundsNs.Length && elapsedNs > BoundsNs[bucket]) bucket++;
+            var found = Array.BinarySearch(BoundsNs, elapsedNs);
+            var bucket = found >= 0 ? found : ~found;
             if (bucket == BoundsNs.Length) overflow++; else counts[bucket]++;
         }
-        sum += elapsedNs;
+        sum += (ulong)elapsedNs;
         max = Math.Max(max, (ulong)elapsedNs);
     }
     internal void Merge(Histogram other)

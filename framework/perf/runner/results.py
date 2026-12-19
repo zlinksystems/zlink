@@ -556,7 +556,7 @@ def attach_binding_comparison(result: dict, binding: dict) -> dict:
     gc_check = None
     if baseline["language"] == "dotnet":
         gc_check, gc_issue = _check_matching_provenance(
-            result, {"source": provenance["source"].get("gc")},
+            result, {role: provenance[role].get("gc") for role in ("source", "target")},
             "gc", "GcMode", ".NET GC mode", "result.json",
         )
         if gc_issue is not None:
@@ -585,6 +585,8 @@ def attach_binding_comparison(result: dict, binding: dict) -> dict:
         ratio_null_reason = "FRAMEWORK_NOT_VALID"
     elif not result["baselineEligible"]:
         ratio_null_reason = "NOT_BASELINE_ELIGIBLE"
+    elif framework_ops is None:
+        ratio_null_reason = "FRAMEWORK_RATE_MISSING"
     elif framework_mean is None:
         ratio_null_reason = "FRAMEWORK_INFLIGHT_MEAN_MISSING"
     elif not both_saturated:
@@ -592,8 +594,7 @@ def attach_binding_comparison(result: dict, binding: dict) -> dict:
     else:
         ratio_null_reason = None
 
-    ratio = (framework_ops / baseline["operationsPerSecond"]
-             if ratio_null_reason is None and framework_ops is not None else None)
+    ratio = framework_ops / baseline["operationsPerSecond"] if ratio_null_reason is None else None
     comparison = {"binding": {"transport": baseline["transport"], "operationsPerSecond": baseline["operationsPerSecond"],
                                "unit": baseline["unit"], "provenance": provenance,
                                "inputSha256": binding["inputSha256"]},
