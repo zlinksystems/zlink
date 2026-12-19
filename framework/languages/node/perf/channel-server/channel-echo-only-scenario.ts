@@ -141,13 +141,16 @@ export class ChannelEchoOnlyScenario {
     }
     request.sentTicks = DecimalText.of(started);
     if (config.mode === 'send') return this.send(request, started);
+    // Capture per-call identity before the stream reuses request for the next operation.
+    const expectedSequence = request.sequence;
+    const expectedCorrelationId = request.correlationId;
     const pending = this.client
       .requestToChannel(config.channelName!, request)
       .timeout(measurement.callTimeout())
       .submit<PerfEchoReply>();
     const completed = pending
       .then((reply) => {
-        PayloadPattern.validateIdentity(request, reply);
+        PayloadPattern.validateIdentity(request, reply, expectedSequence, expectedCorrelationId);
         measurement.pattern.validate(reply.payload);
         measurement.completeOperation(started);
       })
