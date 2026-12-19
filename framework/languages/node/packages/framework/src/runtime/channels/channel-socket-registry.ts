@@ -733,17 +733,8 @@ export class ZLinkChannelSocketRegistry {
     }
 
     let changed = false;
-    for (const endpoint of desired) {
-      if (clientChannel.connectedEndpoints.has(endpoint)) continue;
-      try {
-        clientChannel.dealer.connect(endpoint);
-        clientChannel.connectedEndpoints.add(endpoint);
-        changed = true;
-      } catch (error) {
-        if (throwOnConnectError) throw error;
-        (onError ?? this.oneWayFailureSink)?.(error);
-      }
-    }
+    // Disconnect removed endpoints before connecting replacements so a dynamic
+    // manual alias for a same-process Server never creates two concurrent links.
     for (const endpoint of [...clientChannel.connectedEndpoints]) {
       if (desired.has(endpoint)) continue;
       try {
@@ -761,6 +752,17 @@ export class ZLinkChannelSocketRegistry {
       }
       clientChannel.peersByEndpoint.delete(endpoint);
       changed = true;
+    }
+    for (const endpoint of desired) {
+      if (clientChannel.connectedEndpoints.has(endpoint)) continue;
+      try {
+        clientChannel.dealer.connect(endpoint);
+        clientChannel.connectedEndpoints.add(endpoint);
+        changed = true;
+      } catch (error) {
+        if (throwOnConnectError) throw error;
+        (onError ?? this.oneWayFailureSink)?.(error);
+      }
     }
     if (changed) {
       this.notifyClientServerTopology(clientChannel.channelName);
