@@ -56,10 +56,6 @@ int observe_receive (void *server,
         delayed_active = true;
         std::this_thread::sleep_for (std::chrono::milliseconds (300));
     }
-    if (check_timeouts && first_paced.load () != 0 && !delayed_paced) {
-        delayed_paced = true;
-        std::this_thread::sleep_for (std::chrono::milliseconds (300));
-    }
     if (inject_delay && !delayed && start != 0
         && perf_multi_metric::now_ns () >= start + 800000000ULL) {
         delayed = true;
@@ -72,6 +68,11 @@ int observe_receive (void *server,
         perf_multi_metric::header_t header{};
         assert (perf_multi_metric::decode_payload_header (zlink_msg_data (&parts[0]),
                                                           zlink_msg_size (&parts[0]), &header));
+        if (check_timeouts && header.phase == perf_multi_metric::phase_latency
+            && !delayed_paced) {
+            delayed_paced = true;
+            std::this_thread::sleep_for (std::chrono::milliseconds (300));
+        }
         if (header.phase == perf_multi_metric::phase_active && first_paced.load () != 0)
             ++late_active;
     }

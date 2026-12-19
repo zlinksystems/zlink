@@ -92,6 +92,16 @@ def check_phase_boundary(monkeypatch, inject_delay, reqrep, *, check_timeouts=Fa
                 fences[route] += 1
         return request
 
+    # The C runner checks the empty tail by its size. Reading data builds a memoryview.
+    read_data = zlink.Message.data.fget
+    empty_reads = []
+
+    def observe_data(message):
+        if message.is_empty():
+            empty_reads.append(message)
+        return read_data(message)
+
+    monkeypatch.setattr(zlink.Message, "data", property(observe_data))
     monkeypatch.setattr(client, "benchmark_run_id", lambda: run_id)
     monkeypatch.setattr(submit_owner, submit_name, observe_submit)
     monkeypatch.setattr(client.sys, "stdin", io.StringIO("STOP\n"))
@@ -134,6 +144,7 @@ def check_phase_boundary(monkeypatch, inject_delay, reqrep, *, check_timeouts=Fa
     assert paced_routes == {b"CLIENT-0", b"CLIENT-1"}
     assert len(late_active) == 0
     assert fences_at_paced_start == fences == {route: 1 for route in paced_routes}
+    assert len(empty_reads) == 0
 
     if check_timeouts:
         active_timeouts = outcomes[PHASE_ACTIVE, zlink.RequestResult.TIMED_OUT]

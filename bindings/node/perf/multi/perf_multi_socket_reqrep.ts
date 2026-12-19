@@ -22,6 +22,7 @@ const {
   applyContextPolicy,
   applySocketPolicy,
   emitMultiSocketHwmDetail,
+  measurementPayload,
   pollEvents,
   waitPollerOne,
   connectClients
@@ -42,20 +43,6 @@ const {
   summarizePacedMetrics,
   targetRate
 } = require('./perf_multi_measurement');
-
-// Read once per process: the runner fixes PERF_PART_COUNT before launching
-// this process, and this is on the per-message path. A per-message
-// `process.env` lookup puts harness instrumentation inside the measured
-// path and charges it only to the binding runner. C reference:
-// bindings/c/perf/common/perf_zlink_part_helpers.hpp
-// perf_measurement_part_count.
-const MEASUREMENT_PART_COUNT = process.env.PERF_PART_COUNT === '1' ? 1 : 2;
-function measurementPayload(parts) {
-  const count = MEASUREMENT_PART_COUNT;
-  if (!Array.isArray(parts) || parts.length !== count) return null;
-  if (count === 2 && parts[1].data().length !== 0) return null;
-  return parts[0];
-}
 
 function closeParts(parts) {
   for (const part of parts ?? []) part?.close?.();
