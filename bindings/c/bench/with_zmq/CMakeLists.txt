@@ -204,7 +204,8 @@ if(EXISTS "${ZLINK_INCLUDE_DIR}/zlink.h")
                 add_zlink_bench_multi(comp_zlink_multi_${pattern}_${role}
                     multi/zlink/bench_zlink_${role}.cpp)
                 target_compile_definitions(comp_zlink_multi_${pattern}_${role} PRIVATE
-                    BENCH_ZLINK_SOURCE="${ZLINK_C_BINDINGS_DIR}/perf/multi/src/perf_multi_${pattern}_${role}.cpp")
+                    BENCH_ZLINK_SOURCE="${ZLINK_C_BINDINGS_DIR}/perf/multi/src/perf_multi_${pattern}_${role}.cpp"
+                    BENCH_RECALCULATE=$<OR:$<STREQUAL:${pattern},dealer_router>,$<STREQUAL:${pattern},router_router>>)
             endforeach()
         endforeach()
 

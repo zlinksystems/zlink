@@ -36,6 +36,8 @@ void *create_context ()
 
 zlink_config_result_t read_status_and_report (void *monitor, zlink_monitor_status_t *status)
 {
+    // The first window opens only after this read, so this time is a lower bound.
+    print_time ("ZLINK_WINDOW_AFTER");
     measured_clients = resolve_multi_bench_settings ().clients;
     report_start_limit (monitor, context, measured_clients);
     return zlink_monitor_status (monitor, status);

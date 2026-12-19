@@ -3,6 +3,7 @@
 
 #include <zlink.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 
@@ -15,6 +16,15 @@ inline void print_limit (const char *name, bool uniform, uint64_t sndhwm, uint64
     std::fprintf (stderr, "%s,%llu,%llu\n", uniform ? name : "ZLINK_MIXED_HWM",
                   static_cast<unsigned long long> (sndhwm),
                   static_cast<unsigned long long> (rcvhwm));
+}
+
+// Both programs run on one machine and steady_clock is shared between them.
+inline void print_time (const char *name)
+{
+    const auto now = std::chrono::steady_clock::now ().time_since_epoch ();
+    std::fprintf (
+      stderr, "%s,%lld\n", name,
+      static_cast<long long> (std::chrono::duration_cast<std::chrono::nanoseconds> (now).count ()));
 }
 
 inline zlink_auto_hwm_budget_snapshot_t read_plan (void *context)

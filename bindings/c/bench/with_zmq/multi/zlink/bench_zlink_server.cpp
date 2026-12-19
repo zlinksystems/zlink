@@ -2,6 +2,13 @@
 // and after the measurement. The server's own AUTO_HWM_DETAIL line can be read
 // before its clients are attached; Core then returns the unused socket default.
 // This reader waits for every CONNECTION_READY event instead, and then exits.
+//
+// SENDSEND servers recalculate the plan once at that point, as the perf policy
+// requires when the plan depends on the connection count
+// (doc/perf/PERF_MULTI_TEST_POLICY.md:377-379). Without it a ROUTER pipe whose
+// completion lane attaches last keeps the socket default until Core's delayed
+// pass, about 3 seconds into the measurement. Core allows this call on any
+// thread (core/doc/spec/core/systems/06-auto-hwm.en.md:166-181).
 
 #include "bench_zlink_limits.hpp"
 
@@ -40,8 +47,12 @@ void report_when_connected (void *monitor)
                == ZLINK_RECV_OK)
             ready = static_cast<uint64_t> (event.value);
     }
-    if (ready >= clients)
+    if (ready >= clients) {
+        if (BENCH_RECALCULATE && zlink_ctx_auto_hwm_recalculate (context) != ZLINK_CONFIG_OK)
+            std::fprintf (stderr, "ZLINK_HWM_ERROR,%s\n", zlink_strerror (zlink_errno ()));
         bench_zlink::report_start_limit (monitor, context, clients);
+        bench_zlink::print_time ("ZLINK_LIMIT_READY");
+    }
     zlink_monitor_close (&monitor);
 }
 

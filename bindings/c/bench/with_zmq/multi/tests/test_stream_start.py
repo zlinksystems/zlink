@@ -36,10 +36,10 @@ class QueueLimitTests(unittest.TestCase):
     def test_unattached_limit_is_ignored(self):
         unattached = "AUTO_HWM_DETAIL,pattern=PUBSUB,sndhwm=4096000,rcvhwm=4096000"
         starts, ends = {}, {}
-        comparison.capture_limits(unattached, "server", starts, ends, "MULTI_PUBSUB")
+        comparison.capture_limits(unattached, "server", starts, ends, {}, "MULTI_PUBSUB")
         self.assertEqual(starts, {})
-        comparison.capture_limits("ZLINK_START_HWM,1048576,1048576", "server", starts, ends, "MULTI_PUBSUB")
-        comparison.capture_limits("ZLINK_MIXED_HWM,4096000,4096000", "server", starts, ends, "MULTI_PUBSUB")
+        comparison.capture_limits("ZLINK_START_HWM,1048576,1048576", "server", starts, ends, {}, "MULTI_PUBSUB")
+        comparison.capture_limits("ZLINK_MIXED_HWM,4096000,4096000", "server", starts, ends, {}, "MULTI_PUBSUB")
         self.assertEqual(starts, {"server": [1048576, 1048576]})
         self.assertNotEqual(starts, ends)
 

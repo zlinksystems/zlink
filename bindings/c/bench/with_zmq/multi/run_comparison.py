@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import math
 import importlib.util
 import os
 import functools
@@ -549,13 +550,16 @@ def record_bytes(pattern, size, layout):
     return max(size, header) + count * part + (topic + part if pattern == "MULTI_PUBSUB" else 0)
 
 
-def capture_limits(line, source, limits, ends, pattern):
+def capture_limits(line, source, limits, ends, times, pattern):
     if line.startswith("STREAM_BACKLOG,"):
         limits["backlog"] = int(line.split(",")[1])
     elif line.startswith(("ZLINK_START_HWM,", "LIBZMQ_HWM,")):
         limits[source] = [int(value) for value in line.split(",")[1:3]]
     elif line.startswith(("ZLINK_END_HWM,", "LIBZMQ_END_HWM,")):
         ends[source] = [int(value) for value in line.split(",")[1:3]]
+    elif line.startswith(("ZLINK_LIMIT_READY,", "ZLINK_WINDOW_AFTER,")):
+        name, value = line.split(",")
+        times[name] = int(value)
     elif line.startswith("ZLINK_MIXED_HWM,"):
         ends[source] = line.strip()
     elif line.startswith("AUTO_HWM_DETAIL,"):
@@ -606,6 +610,7 @@ def run_split_server_client_test(
     # Limits that this run reports at the start and at the end of its measurement.
     starts = limits if lib_name == "zlink" else {}
     ends = {}
+    times = {}
     expected = {}
     server_env, client_env = env.copy(), env.copy()
     if lib_name == "zlink":
@@ -671,7 +676,7 @@ def run_split_server_client_test(
                     return outcome
                 if line.startswith(("LIBZMQ_RUNTIME,", "LIBZMQ_HWM,", "LIBZMQ_BACKLOG,")):
                     print(f"{line.strip()},server,{pattern_name},{transport},{fallback_size}")
-                capture_limits(line, "server", starts, ends, pattern_name)
+                capture_limits(line, "server", starts, ends, times, pattern_name)
                 endpoint = parse_ready_endpoint_line(line)
                 if endpoint:
                     break
@@ -743,7 +748,7 @@ def run_split_server_client_test(
                     return outcome
                 if line.startswith(("LIBZMQ_RUNTIME,", "LIBZMQ_HWM,", "LIBZMQ_BACKLOG,")):
                     print(f"{line.strip()},{source},{pattern_name},{transport},{fallback_size}")
-                capture_limits(line, source, starts, ends, pattern_name)
+                capture_limits(line, source, starts, ends, times, pattern_name)
                 if probe_limits and have_limits(limits, is_stream):
                     return outcome
                 if perf_runner.forward_multi_phase(line, source, pattern, server_proc, proc, expected_sizes):
@@ -813,7 +818,7 @@ def run_split_server_client_test(
             tail = read_pipe_tail(proc.stdout, pending)
             if tail:
                 for line in tail.splitlines():
-                    capture_limits(line, "client", starts, ends, pattern_name)
+                    capture_limits(line, "client", starts, ends, times, pattern_name)
                     if special_status(line):
                         outcome["error"] = special_status(line)
                         return outcome
@@ -868,7 +873,7 @@ def run_split_server_client_test(
                 for line in tail.splitlines():
                     if line.startswith("LIBZMQ_RELAY_BLOCKED,"):
                         print(f"{line},server,{pattern_name},{transport},{fallback_size}")
-                    capture_limits(line, "server", starts, ends, pattern_name)
+                    capture_limits(line, "server", starts, ends, times, pattern_name)
                     if special_status(line):
                         outcome["error"] = special_status(line)
                         continue
@@ -890,6 +895,12 @@ def run_split_server_client_test(
             print(f"HWM_RUN,{lib_name},{pattern_name},{transport},{fallback_size},start={roles},end={ends}")
             if (not roles or roles != ends or (expected and roles != expected)) and not outcome["error"]:
                 outcome["error"] = "applied_hwm_changed"
+            if lib_name == "zlink" and pattern_name.endswith("_SENDSEND"):
+                # These clients start without a runner gate, so check that the limit came first.
+                lead_ms = (times.get("ZLINK_WINDOW_AFTER", 0) - times.get("ZLINK_LIMIT_READY", math.inf)) / 1e6
+                print(f"HWM_LEAD_MS,{pattern_name},{transport},{fallback_size},{lead_ms:.3f}")
+                if lead_ms <= 0 and not outcome["error"]:
+                    outcome["error"] = "applied_hwm_changed"
 
 
 def run_single_test(

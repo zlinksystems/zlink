@@ -197,6 +197,10 @@ STREAM이 아닌 패턴의 B는 모든 연결이 준비된 뒤에 읽은 `ZLINK_
 읽는다. libzmq도 시작과 끝의 `SNDHWM`·`RCVHWM`을 읽는다. `HWM_RUN` 줄에 두 값을 남기고, 시작과 끝이
 다르거나 libzmq의 값이 환산한 값과 다르거나 연결마다 한도가 다르면 그 칸의 두 결과를 실패로 처리한다.
 읽는 일은 모두 측정 구간 밖에서 한다.
+
+두 SENDSEND의 zlink 서버는 모든 연결이 준비된 뒤 context auto-HWM을 한 번 다시 계산한다
+(`doc/perf/PERF_MULTI_TEST_POLICY.md:377–379`). 이 계산과 읽기가 active 구간보다 먼저 끝난 시간을
+`HWM_LEAD_MS` 줄에 남긴다. 먼저 끝나지 않은 칸은 실패다.
 libzmq의 방향별 메시지 한도는 `max(1, min(INT_MAX, floor(B / R)))`다.
 0은 무제한이므로 최소 1개를 허용한다. 보고서의 HWM 줄에 B, R, 메시지 수를 기록한다.
 
