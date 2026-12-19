@@ -82,9 +82,11 @@ final class ZLinkChannelMessageDispatcher {
             Received received,
             ZLinkApplicationJobQueue.Permit permit) {
         ZLinkApplicationExecutionScheduler.Owner owner = registry.clientServerQueue(channelName);
+        ZLinkClientServerServerState serverState = serverStates.apply(channelName);
         if (owner != null
                 && registry.enqueueClientServer(
                         owner,
+                        serverState,
                         received,
                         permit,
                         record -> executeClientServerRaw(channelName, record),
@@ -92,7 +94,8 @@ final class ZLinkChannelMessageDispatcher {
                                 handleClientServerFailure(channelName, record, current, failure))) {
             return true;
         }
-        // Only on shutdown rejection: decode header to send SHUTTING_DOWN if reply-route remains.
+        // Only on drain/fencing or shutdown rejection: decode header to send REJECTED/SHUTTING_DOWN
+        // if reply-route remains.
         try (received) {
             replyClientServerShutdownIfReplyable(channelName, received);
         }
@@ -137,7 +140,9 @@ final class ZLinkChannelMessageDispatcher {
                                     ? ZLinkFrameworkErrorKind.REJECTED
                                     : ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                             drainingReject
-                                    ? "client/server host is draining"
+                                    ? (serverState.isFencedView()
+                                            ? "client/server host is fenced"
+                                            : "client/server host is draining")
                                     : "channel runtime is closing",
                             decodeFailure));
         } else if (decodeFailure != null) {
@@ -391,42 +396,6 @@ final class ZLinkChannelMessageDispatcher {
                             channelName,
                             sourceRid,
                             protocolError);
-                }
-                return COMPLETED;
-            }
-            if (serverState != null && !serverState.isAcceptingWork()) {
-                ZLinkFrameworkException rejected =
-                        new ZLinkFrameworkException(
-                                ZLinkFrameworkErrorKind.REJECTED,
-                                serverState.isFencedView()
-                                        ? "client/server host is fenced"
-                                        : "client/server host is draining");
-                if (isRequest
-                        && sourceRid != null
-                        && packet.header().canCorrelateReply()
-                        && record.tryBeginReply()) {
-                    errors.replyError(
-                            received,
-                            ZLinkDispatchErrorSurface.CHANNEL,
-                            ZLinkDispatchMessageKind.REQUEST,
-                            ZLinkDispatchErrorReason.ACTIVATION_REJECTED,
-                            packet.packetName(),
-                            channelName,
-                            sourceRid,
-                            packet.header(),
-                            rejected);
-                } else {
-                    errors.report(
-                            ZLinkDispatchErrorSurface.CHANNEL,
-                            isRequest
-                                    ? ZLinkDispatchMessageKind.REQUEST
-                                    : ZLinkDispatchMessageKind.SEND,
-                            ZLinkDispatchErrorReason.ACTIVATION_REJECTED,
-                            ZLinkDispatchErrorAction.DROP,
-                            packet.packetName(),
-                            channelName,
-                            sourceRid,
-                            rejected);
                 }
                 return COMPLETED;
             }

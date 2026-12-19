@@ -135,6 +135,7 @@ final class ZLinkChannelDispatchRegistry {
 
     boolean enqueueClientServer(
             ZLinkApplicationExecutionScheduler.Owner owner,
+            ZLinkClientServerServerState serverState,
             Received received,
             ZLinkApplicationJobQueue.Permit permit,
             java.util.function.Function<
@@ -146,6 +147,9 @@ final class ZLinkChannelDispatchRegistry {
         }
         boolean accepted = false;
         try {
+            if (serverState != null && !serverState.isAcceptingWork()) {
+                return false;
+            }
             var record =
                     new ZLinkApplicationExecutionScheduler.ChannelRecord(
                             received,

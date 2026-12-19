@@ -12,6 +12,8 @@ import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.sockets.ReceiveFlowState;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.channels.ZLinkRequestHandler;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
@@ -41,7 +43,9 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 class ZLinkClientServerDrainOrderTest {
@@ -276,6 +280,169 @@ class ZLinkClientServerDrainOrderTest {
         }
     }
 
+    @Test
+    void queuedRequestsReceivedBeforeDrainCompleteAndOnlyPostDrainRequestsAreRejected()
+            throws Exception {
+        CountDownLatch firstEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        AtomicInteger handledCount = new AtomicInteger();
+        ZLinkRequestHandler<Ping, Pong> gatedHandler =
+                (Ping request, ZLinkMessageContext context) -> {
+                    if ("1".equals(request.value())) {
+                        firstEntered.countDown();
+                        try {
+                            assertTrue(releaseFirst.await(10, TimeUnit.SECONDS));
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(interrupted);
+                        }
+                    }
+                    if (!"post-drain".equals(request.value())
+                            && !"warmup".equals(request.value())) {
+                        handledCount.incrementAndGet();
+                    }
+                    return CompletableFuture.completedFuture(new Pong("reply-" + request.value()));
+                };
+
+        DefaultZLinkFrameworkOptions serverOptions = new DefaultZLinkFrameworkOptions();
+        serverOptions.configureWorkers().maxThreads(1);
+        serverOptions
+                .addClientServerChannel("queued-drain")
+                .server()
+                .setBindHost("127.0.0.1")
+                .setWeight(200)
+                .addRequestHandler(SlowPingHandler.class, Ping.class, Pong.class)
+                .listen();
+        SpyBackendProvider serverSpy = new SpyBackendProvider();
+
+        try (ZLinkFrameworkRuntime serverHost =
+                ZLinkFrameworkRuntime.startHost(
+                        serverOptions,
+                        serverSpy,
+                        type ->
+                                type == SlowPingHandler.class
+                                        ? new SlowPingHandler(gatedHandler)
+                                        : null,
+                        null)) {
+            SpyRouterSocket serverRouter = serverSpy.lastRouter.get();
+            assertNotNull(serverRouter);
+            // Simulate a post-drain request arriving on the wire right before peerWeight(0)
+            // reaches the client DEALER (spec 03 §6:485-488).
+            serverRouter.suppressZeroWeightOnWire = true;
+            String serverEndpoint =
+                    serverHost
+                            .listenerStatus(ZLinkListenerKind.CLIENT_SERVER, "queued-drain")
+                            .endpoint();
+
+            DefaultZLinkFrameworkOptions clientOptions = new DefaultZLinkFrameworkOptions();
+            clientOptions
+                    .addClientServerChannel("queued-drain")
+                    .client()
+                    .connect(serverEndpoint);
+
+            try (ZLinkFrameworkRuntime clientHost =
+                    ZLinkFrameworkRuntime.startHost(
+                            clientOptions,
+                            new ZLinkJavaBackendAdapterFactory(),
+                            type -> null,
+                            null)) {
+                try {
+                    CompletionStage<Pong> req1 =
+                            clientHost
+                                    .client()
+                                    .requestToChannel("queued-drain", new Ping("1"))
+                                    .timeout(Duration.ofSeconds(10))
+                                    .submit(Pong.class);
+                    assertTrue(firstEntered.await(5, TimeUnit.SECONDS));
+
+                    // Queue 3 additional requests while the single worker is blocked on req1.
+                    CompletionStage<Pong> req2 =
+                            clientHost
+                                    .client()
+                                    .requestToChannel("queued-drain", new Ping("2"))
+                                    .timeout(Duration.ofSeconds(10))
+                                    .submit(Pong.class);
+                    CompletionStage<Pong> req3 =
+                            clientHost
+                                    .client()
+                                    .requestToChannel("queued-drain", new Ping("3"))
+                                    .timeout(Duration.ofSeconds(10))
+                                    .submit(Pong.class);
+                    CompletionStage<Pong> req4 =
+                            clientHost
+                                    .client()
+                                    .requestToChannel("queued-drain", new Ping("4"))
+                                    .timeout(Duration.ofSeconds(10))
+                                    .submit(Pong.class);
+
+                    // Wait until the server receive loop has received and enqueued all 4 requests.
+                    long recvDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (serverRouter.receivedCount.get() < 4
+                            && System.nanoTime() < recvDeadline) {
+                        Thread.sleep(5);
+                    }
+                    assertTrue(
+                            serverRouter.receivedCount.get() >= 4,
+                            "expected all 4 pre-drain requests received, got "
+                                    + serverRouter.receivedCount.get());
+                    Thread.sleep(50);
+
+                    // Begin drain while req1 is blocked and req2..req4 are queued.
+                    var drain = serverHost.shutdown(Duration.ofSeconds(10));
+                    long drainDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (!serverRouter.weightEventsBeforeClose.contains(0)
+                            && System.nanoTime() < drainDeadline) {
+                        Thread.sleep(5);
+                    }
+                    assertTrue(serverRouter.weightEventsBeforeClose.contains(0));
+                    assertFalse(
+                            drain.toCompletableFuture().isDone(),
+                            "drain must wait for in-flight and pre-drain queued requests");
+
+                    // Request #5 arrives AFTER drain started and must be REJECTED immediately.
+                    ExecutionException postDrainError =
+                            org.junit.jupiter.api.Assertions.assertThrows(
+                                    ExecutionException.class,
+                                    () ->
+                                            clientHost
+                                                    .client()
+                                                    .requestToChannel(
+                                                            "queued-drain", new Ping("post-drain"))
+                                                    .timeout(Duration.ofSeconds(5))
+                                                    .submit(Pong.class)
+                                                    .toCompletableFuture()
+                                                    .get(5, TimeUnit.SECONDS));
+                    assertTrue(
+                            postDrainError.getCause() instanceof ZLinkFrameworkException,
+                            "expected ZLinkFrameworkException, got " + postDrainError.getCause());
+                    assertEquals(
+                            ZLinkFrameworkErrorKind.REJECTED,
+                            ((ZLinkFrameworkException) postDrainError.getCause()).kind());
+
+                    assertFalse(
+                            drain.toCompletableFuture().isDone(),
+                            "drain must not complete before pre-drain queued requests finish");
+
+                    releaseFirst.countDown();
+
+                    assertEquals(
+                            "reply-1", req1.toCompletableFuture().get(5, TimeUnit.SECONDS).value());
+                    assertEquals(
+                            "reply-2", req2.toCompletableFuture().get(5, TimeUnit.SECONDS).value());
+                    assertEquals(
+                            "reply-3", req3.toCompletableFuture().get(5, TimeUnit.SECONDS).value());
+                    assertEquals(
+                            "reply-4", req4.toCompletableFuture().get(5, TimeUnit.SECONDS).value());
+
+                    drain.toCompletableFuture().get(5, TimeUnit.SECONDS);
+                    assertEquals(4, handledCount.get());
+                } finally {
+                    releaseFirst.countDown();
+                }
+            }
+        }
+    }
+
     public static final class SlowPingHandler implements ZLinkRequestHandler<Ping, Pong> {
         private final ZLinkRequestHandler<Ping, Pong> delegate;
 
@@ -357,6 +524,8 @@ class ZLinkClientServerDrainOrderTest {
                 Collections.synchronizedList(new ArrayList<>());
         final List<Duration> lingerEventsBeforeClose =
                 Collections.synchronizedList(new ArrayList<>());
+        final AtomicInteger receivedCount = new AtomicInteger();
+        volatile boolean suppressZeroWeightOnWire;
         private volatile boolean closed;
 
         SpyRouterSocket(ZLinkBackendRouterSocket inner) {
@@ -428,6 +597,9 @@ class ZLinkClientServerDrainOrderTest {
             if (!closed) {
                 weightEventsBeforeClose.add(weight);
             }
+            if (weight == 0 && suppressZeroWeightOnWire) {
+                return;
+            }
             inner.setPeerWeight(weight);
         }
 
@@ -462,7 +634,11 @@ class ZLinkClientServerDrainOrderTest {
 
         @Override
         public boolean recv(Received target, ZLinkBackendRecvMode mode) {
-            return inner.recv(target, mode);
+            boolean got = inner.recv(target, mode);
+            if (got) {
+                receivedCount.incrementAndGet();
+            }
+            return got;
         }
 
         @Override
