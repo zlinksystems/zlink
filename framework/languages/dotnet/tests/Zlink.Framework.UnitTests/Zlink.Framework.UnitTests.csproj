@@ -209,10 +209,10 @@
         <Compile Include="Runtime/ClientServerLateServerStartTests.cs"/>
         <Compile Include="Runtime/ChannelEnvelopeHandoffTests.cs"/>
         <Compile Include="Runtime/ChannelReceiveMessageFlowTests.cs"/>
-        <Compile Include="Runtime/ClientServerLivenessLaneTests.cs"/>
-        <Compile Include="Runtime/ClientServerClientAckTests.cs"/>
-        <Compile Include="Runtime/SelfClientServerAckFailureRecoveryTests.cs"/>
         <Compile Include="Runtime/ClientServerLoopOwnershipTests.cs"/>
+        <Compile Include="Runtime/SingleDealerFoundationTests.cs"/>
+        <Compile Include="Runtime/SingleDealerServerTests.cs"/>
+        <Compile Include="Runtime/SingleDealerClientTests.cs"/>
         <Compile Include="Runtime/ControllableTimeProvider.cs"/>
         <Compile Include="Runtime/ControllableTimeProviderTests.cs"/>
         <Compile Include="Runtime/CapacityMonitoringProjectionTests.cs"/>

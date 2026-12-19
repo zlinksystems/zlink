@@ -33,8 +33,26 @@ public sealed class ChannelEnvelopeHandoffTests
             static () => false,
             errors
         );
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        using var router = context.CreateRouterSocket();
+        using var dealer = context.CreateDealerSocket();
+        using var poller = Systems.Zlink.Zlink.CreatePoller();
+        poller.Add(dealer, PollEventFlags.PollCompletion, 1);
+        var endpoint = $"inproc://reply-alloc-{Guid.NewGuid():N}";
+        router.Bind(endpoint);
+        dealer.Connect(endpoint);
+        using var probe = Message.From([1]);
+        var pendingReply = dealer.Request().Message(probe).Timeout(TimeSpan.FromSeconds(5)).Async().Reply;
+        _ = pendingReply.ContinueWith(
+            static t => _ = t.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default
+        );
         using var received = Received.Create();
+        Assert.True(router.Recv(received));
         var gate = new ZLinkChannelReplyGate();
+        await gate.CloseAsync();
         var header = new ZLinkEnvelopeHeader(
             ZLinkMessageKind.Request,
             "work",
@@ -66,7 +84,6 @@ public sealed class ChannelEnvelopeHandoffTests
                 null!,
                 received,
                 gate,
-                uint.MaxValue,
                 CancellationToken.None,
                 (header, null, default)
             );
@@ -177,7 +194,6 @@ public sealed class ChannelEnvelopeHandoffTests
             router,
             received,
             new ZLinkChannelReplyGate(),
-            uint.MaxValue,
             CancellationToken.None,
             envelope
         );
@@ -382,7 +398,6 @@ public sealed class ChannelEnvelopeHandoffTests
                 null!,
                 received,
                 new ZLinkChannelReplyGate(),
-                uint.MaxValue,
                 CancellationToken.None
             );
     }

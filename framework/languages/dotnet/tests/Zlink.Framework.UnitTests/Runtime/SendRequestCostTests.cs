@@ -232,11 +232,11 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         using var caller = new CancellationTokenSource();
         using var stop = new CancellationTokenSource();
         var errors = new ZLinkRuntimeErrorSink();
+        await using var backendContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var client = new ZLinkClientServerClientRuntime(
             "work",
-            null!,
-            null!,
-            null!,
+            backendContext,
+            new ZLinkSocketConfig(),
             stop.Token,
             errors,
             new ZLinkRuntimeTaskRunner(errors, stop.Token)
@@ -397,9 +397,8 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         var errors = new ZLinkRuntimeErrorSink();
         await using var client = new ZLinkClientServerClientRuntime(
             "cost",
-            null!,
-            null!,
-            null!,
+            state.Context,
+            new ZLinkSocketConfig(),
             CancellationToken.None,
             errors,
             new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
@@ -468,74 +467,6 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
             })
             .GetAwaiter()
             .GetResult();
-
-    [Fact]
-    public async Task Alternating_nonwaiting_readiness_cancellation_microbench()
-    {
-        var services = new ServiceCollection();
-        services.AddZLinkFramework(options =>
-            options
-                .AddClientServerChannel("cost")
-                .Server()
-                .Listen(0)
-                .SetBindHost("127.0.0.1")
-                .SetWeight(0)
-                .AddSendHandler<ProbeHandler, Probe>()
-        );
-        await using var server = services.BuildServiceProvider();
-        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
-        await serverRuntime.StartAsync(CancellationToken.None);
-        var state = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
-        var endpoint = (
-            await state
-                .ClientServerServerBundles[ZLinkChannelName.FromBoundary("cost", "channel")]
-                .ClientServerServer!.ReadAsync()
-        ).AdvertisedEndpoint;
-        var clientServices = new ServiceCollection();
-        clientServices.AddZLinkFramework(options =>
-            options.AddClientServerChannel("cost").Client().Connect(endpoint)
-        );
-        await using var client = clientServices.BuildServiceProvider();
-        var runtime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
-        try
-        {
-            var transport = runtime.GetClientServerClientRuntime("cost");
-            // The first call waits for admission. A zero-weight admitted server
-            // then completes readiness without waiting or constructing an error.
-            var first = await transport.SendAsync([Message.From(Body)], CancellationToken.None);
-            Assert.Equal(ZLinkOneWaySubmitStatus.RouteNotConnected, first.Status);
-            var stop = runtime.ShutdownToken;
-            Compare(
-                "nonwaiting readiness cancellation",
-                () =>
-                {
-                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-                        CancellationToken.None,
-                        stop
-                    );
-                    Submit();
-                },
-                Submit
-            );
-
-            [MethodImpl(MethodImplOptions.NoInlining)]
-            void Submit()
-            {
-                var pending = transport.SendAsync([Message.From(Body)], CancellationToken.None);
-                Assert.True(pending.IsCompletedSuccessfully);
-                Assert.Equal(
-                    ZLinkOneWaySubmitStatus.RouteNotConnected,
-                    pending.GetAwaiter().GetResult().Status
-                );
-            }
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-            await serverRuntime.StopAsync(CancellationToken.None);
-        }
-    }
 
     private void Compare(string name, Action baseline, Action optimized, Action? binding = null)
     {

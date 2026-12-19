@@ -1,8 +1,6 @@
 using System.Collections.Concurrent;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Execution;
-using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Channels;
 
@@ -66,11 +64,8 @@ internal sealed class ZLinkChannelReceiveLoop(
                 {
                     // Readiness belongs to the source lifetime. Only a received
                     // record enters the recoverable dispatch boundary below.
-                    var nextLiveness = await identity
-                        .TickLivenessAsync(router, receivePoller, cancellationToken)
-                        .ConfigureAwait(false);
                     var (routerReady, monitorReady) = await receivePoller
-                        .WaitPairAsync(nextLiveness, cancellationToken)
+                        .WaitPairAsync(Timeout.InfiniteTimeSpan, cancellationToken)
                         .ConfigureAwait(false);
                     // Drain monitor events before reading application messages so
                     // newly connected peers already have their address recorded.
@@ -88,6 +83,7 @@ internal sealed class ZLinkChannelReceiveLoop(
                                 ZLinkApplicationJobOrigin.Remote
                             )
                             .ConfigureAwait(false);
+                        await receivePoller.ResumeAsync().ConfigureAwait(false);
                         var startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                         var receivedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
                         var flowCaptureEnabled = clientServerDispatcher.FlowCaptureEnabled;
@@ -102,7 +98,6 @@ internal sealed class ZLinkChannelReceiveLoop(
                             {
                                 if (ZLinkReceiveBatchBudget.IsExhausted(records, bytes, startedAt))
                                     break;
-                                await receivePoller.ResumeAsync().ConfigureAwait(false);
                                 Received? received = null;
                                 ZLinkApplicationJobQueueLease? admission = null;
                                 try
@@ -131,61 +126,8 @@ internal sealed class ZLinkChannelReceiveLoop(
                                         && firstPart!.Size == 0
                                     )
                                         continue;
-                                    if (received.RoutingId is not { } applicationSource)
+                                    if (received.RoutingId is null)
                                         continue;
-                                    var admitted = await identity
-                                        .ObserveReceivedRecordAsync(
-                                            applicationSource,
-                                            received.RouteGeneration
-                                        )
-                                        .ConfigureAwait(false);
-                                    var admittedMaximumMessageBytes = admitted.MaximumMessageBytes;
-                                    var withinApplicationBound =
-                                        admitted.Found
-                                        && (
-                                            isSinglePart
-                                                ? ZLinkClientServerMessageBound.Fits(
-                                                    firstPart!,
-                                                    admittedMaximumMessageBytes
-                                                )
-                                                : ZLinkClientServerMessageBound.Fits(
-                                                    received.Parts,
-                                                    admittedMaximumMessageBytes
-                                                )
-                                        );
-                                    if (isSinglePart && IsServiceRecord(firstPart!))
-                                    {
-                                        var validControl =
-                                            ZLinkClientServerControlProtocol.TryDecodeRecord(
-                                                received.Parts,
-                                                out var control
-                                            );
-                                        if (validControl || control?.Hello is not null)
-                                        {
-                                            ReplyClientServerControl(
-                                                router,
-                                                received,
-                                                validControl ? control : null,
-                                                identity,
-                                                errorSink,
-                                                cancellationToken
-                                            );
-                                            continue;
-                                        }
-                                    }
-                                    if (!admitted.Found)
-                                        continue;
-                                    if (!withinApplicationBound)
-                                    {
-                                        clientServerDispatcher.RejectMessageTooLarge(
-                                            channelName,
-                                            router,
-                                            received,
-                                            applicationDispatch.ReplyGate,
-                                            admittedMaximumMessageBytes
-                                        );
-                                        continue;
-                                    }
                                     (
                                         ZLinkEnvelopeHeader? Header,
                                         ZLinkEnvelopeProtocolException? Error,
@@ -204,7 +146,6 @@ internal sealed class ZLinkChannelReceiveLoop(
                                     pendingBatch.Add(
                                         new ClientServerDispatchWork(
                                             received,
-                                            admittedMaximumMessageBytes,
                                             admission,
                                             envelope,
                                             receivedAt
@@ -488,7 +429,6 @@ internal sealed class ZLinkChannelReceiveLoop(
                         router,
                         work.Received,
                         replyGate,
-                        work.MaximumMessageBytes,
                         cancellationToken,
                         work.Envelope,
                         work.ReceivedAt,
@@ -501,119 +441,6 @@ internal sealed class ZLinkChannelReceiveLoop(
             {
                 receiveStoragePool.Return(work.Received);
             }
-        }
-    }
-
-    internal static void ReplyClientServerControl(
-        IRouterSocket router,
-        Received received,
-        Pb.ServiceRecord? control,
-        ZLinkClientServerServerIdentity identity,
-        IZLinkRuntimeFailureReporter errorSink,
-        CancellationToken cancellationToken
-    )
-    {
-        if (received.RoutingId is not { } sourceRid)
-            return;
-        if (control?.LivenessAck is { } livenessAck)
-        {
-            AwaitStateLane(
-                identity.AcceptLivenessAckAsync(
-                    sourceRid,
-                    received.RouteGeneration,
-                    livenessAck.ProbeId
-                )
-            );
-            return;
-        }
-        if (control?.LivenessProbe is { } probe)
-        {
-            identity.RecordLivenessProbe(sourceRid);
-            var ack = ZLinkClientServerControlProtocol.EncodeLivenessAck(probe.ProbeId);
-            if (received.ReplyToken is not null)
-                ReplyOwned(router, sourceRid, received.ReplyToken, ack);
-            else
-                ZLinkUnawaitedSubmit.Observe(
-                    SendOwnedAsync(router, sourceRid, ack, cancellationToken),
-                    nameof(ReplyClientServerControl),
-                    errorSink
-                );
-            return;
-        }
-        var snapshot = AwaitStateLane(identity.ReadAsync());
-        var hello = ZLinkClientServerControlProtocol.ReadHello(control);
-        var accepted =
-            hello is not null
-            && StringComparer.Ordinal.Equals(hello.ChannelName, identity.ChannelName.Value)
-            && ZLinkClientServerControlProtocol.SecurityIdentityMatches(
-                identity.SecurityIdentity,
-                hello.SecurityIdentity
-            );
-        var negotiatedMaximumMessageBytes = accepted
-            ? Math.Min(
-                hello!.NormalizedEffectiveMaxMessageBytes,
-                identity.NormalizedEffectiveMaxMessageBytes
-            )
-            : 0;
-        var reply = accepted
-            ? ZLinkClientServerControlProtocol.EncodeAdmission(
-                identity.ToAdmission(snapshot) with
-                {
-                    NormalizedEffectiveMaxMessageBytes = negotiatedMaximumMessageBytes,
-                }
-            )
-            : ZLinkClientServerControlProtocol.EncodeReject(
-                Pb.RejectReason.ProtocolVersionUnsupported
-            );
-        if (ReplyOwned(router, sourceRid, received.ReplyToken, reply) && accepted)
-            AwaitStateLane(
-                identity.AdmitPeerAsync(
-                    sourceRid,
-                    negotiatedMaximumMessageBytes,
-                    received.RouteGeneration
-                )
-            );
-    }
-
-    private static bool ReplyOwned(
-        IRouterSocket router,
-        RoutingId sourceRid,
-        ReplyToken? replyToken,
-        Message reply
-    )
-    {
-        try
-        {
-            if (replyToken is not { } value)
-                return false;
-            router.Reply(sourceRid, value).Message(reply).Submit();
-            return true;
-        }
-        finally
-        {
-            reply.Dispose();
-        }
-    }
-
-    private static async ValueTask SendOwnedAsync(
-        IRouterSocket router,
-        RoutingId sourceRid,
-        Message message,
-        CancellationToken cancellationToken
-    )
-    {
-        try
-        {
-            await router
-                .Send(sourceRid)
-                .Message(message)
-                .Async(cancellationToken)
-                .EnsureAcceptedAsync()
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            message.Dispose();
         }
     }
 
@@ -827,13 +654,6 @@ internal sealed class ZLinkChannelReceiveLoop(
         }
     }
 
-    private static bool IsServiceRecord(Message part)
-    {
-        var span = part.AsReadOnlySpan();
-        return span.Length >= ZLinkRecordCodec.PrefixSize
-            && span[0] == (byte)ZLinkRecordKind.Service;
-    }
-
     private static bool IsReadable(ZLinkBackendSocketReadiness readiness) =>
         (
             readiness
@@ -846,7 +666,6 @@ internal sealed class ZLinkChannelReceiveLoop(
 
     private readonly record struct ClientServerDispatchWork(
         Received Received,
-        uint MaximumMessageBytes,
         ZLinkApplicationJobQueueLease Admission,
         (
             ZLinkEnvelopeHeader? Header,

@@ -20,7 +20,6 @@ internal sealed class ZLinkClientServerDispatcher(
         IRouterSocket router,
         Received received,
         ZLinkChannelReplyGate replyGate,
-        uint maximumMessageBytes,
         CancellationToken cancellationToken,
         (
             ZLinkEnvelopeHeader? Header,
@@ -57,8 +56,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 received,
                 replyGate,
                 protocolError.Header,
-                protocolError.Message,
-                maximumMessageBytes
+                protocolError.Message
             );
             return;
         }
@@ -71,8 +69,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 received,
                 replyGate,
                 header,
-                "ClientServer command envelope cannot carry a reply token.",
-                maximumMessageBytes
+                "ClientServer command envelope cannot carry a reply token."
             );
             return;
         }
@@ -84,8 +81,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 received,
                 replyGate,
                 header,
-                "ClientServer request envelope requires a reply token.",
-                maximumMessageBytes
+                "ClientServer request envelope requires a reply token."
             );
             return;
         }
@@ -97,8 +93,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 received,
                 replyGate,
                 header,
-                $"ClientServer server cannot accept '{header.Kind}' envelopes.",
-                maximumMessageBytes
+                $"ClientServer server cannot accept '{header.Kind}' envelopes."
             );
             return;
         }
@@ -117,21 +112,10 @@ internal sealed class ZLinkClientServerDispatcher(
         var metadata = header.Metadata is { Count: > 0 } values
             ? new ZLinkMessageMetadata(values)
             : ZLinkMessageMetadata.Empty;
-        if (header.Kind is ZLinkMessageKind.Command or ZLinkMessageKind.Request && identity is not null)
+        if (identity is not null && !identity.TryBeginAcceptedWork())
         {
-            if (!identity.TryBeginAcceptedWork())
-            {
-                RejectNotAccepting(
-                    channelName,
-                    router,
-                    received,
-                    replyGate,
-                    header,
-                    maximumMessageBytes,
-                    identity.IsFenced
-                );
-                return;
-            }
+            RejectNotAccepting(channelName, router, received, replyGate, header, identity.IsFenced);
+            return;
         }
         try
         {
@@ -155,7 +139,7 @@ internal sealed class ZLinkClientServerDispatcher(
                             channelName,
                             payload,
                             header,
-                            (Self: this, replyGate, router, received, header, maximumMessageBytes),
+                            (Self: this, replyGate, router, received, header),
                             static (s, replyHeader, reply, replyType) =>
                             {
                                 s.Self.Reply(
@@ -165,8 +149,7 @@ internal sealed class ZLinkClientServerDispatcher(
                                     s.header,
                                     replyHeader,
                                     reply,
-                                    replyType,
-                                    s.maximumMessageBytes
+                                    replyType
                                 );
                                 return ValueTask.CompletedTask;
                             },
@@ -179,8 +162,7 @@ internal sealed class ZLinkClientServerDispatcher(
                                     s.header,
                                     errorHeader,
                                     null,
-                                    null,
-                                    s.maximumMessageBytes
+                                    null
                                 );
                                 return ValueTask.CompletedTask;
                             },
@@ -190,23 +172,11 @@ internal sealed class ZLinkClientServerDispatcher(
                         )
                         .ConfigureAwait(false);
                     break;
-                default:
-                    ReplyProtocolError(
-                        channelName,
-                        router,
-                        received,
-                        replyGate,
-                        header,
-                        $"ClientServer server cannot accept '{header.Kind}' envelopes.",
-                        maximumMessageBytes
-                    );
-                    break;
             }
         }
         finally
         {
-            if (header.Kind is ZLinkMessageKind.Command or ZLinkMessageKind.Request)
-                identity?.EndAcceptedWork();
+            identity?.EndAcceptedWork();
         }
     }
 
@@ -333,8 +303,7 @@ internal sealed class ZLinkClientServerDispatcher(
         Received received,
         ZLinkChannelReplyGate replyGate,
         ZLinkEnvelopeHeader request,
-        string message,
-        uint maximumMessageBytes
+        string message
     )
     {
         var canReply =
@@ -377,8 +346,7 @@ internal sealed class ZLinkClientServerDispatcher(
             request,
             ZLinkChannelReplyWriter.CreateProtocolErrorHeader(channelName, request, message),
             null,
-            null,
-            maximumMessageBytes
+            null
         );
     }
 
@@ -388,7 +356,6 @@ internal sealed class ZLinkClientServerDispatcher(
         Received received,
         ZLinkChannelReplyGate replyGate,
         ZLinkEnvelopeHeader request,
-        uint maximumMessageBytes,
         bool fenced
     )
     {
@@ -414,8 +381,7 @@ internal sealed class ZLinkClientServerDispatcher(
                     )
                 ),
                 null,
-                null,
-                maximumMessageBytes
+                null
             );
             return;
         }
@@ -440,43 +406,6 @@ internal sealed class ZLinkClientServerDispatcher(
         }
     }
 
-    internal void RejectMessageTooLarge(
-        string channelName,
-        IRouterSocket router,
-        Received received,
-        ZLinkChannelReplyGate replyGate,
-        uint maximumMessageBytes
-    )
-    {
-        try
-        {
-            var request = ZLinkEnvelopeCodec.DecodeHeader(
-                ZLinkEnvelopeCodec.DecodeChannelRecord(received.Parts),
-                flowCaptureEnabled()
-            );
-            if (
-                request.Kind != ZLinkMessageKind.Request
-                || !StringComparer.Ordinal.Equals(request.ChannelName, channelName)
-            )
-                return;
-            Reply(
-                replyGate,
-                router,
-                received,
-                request,
-                ZLinkChannelReplyWriter.CreateErrorHeader(
-                    channelName,
-                    request,
-                    ZLinkClientServerMessageBound.CreateExceededException(maximumMessageBytes)
-                ),
-                null,
-                null,
-                maximumMessageBytes
-            );
-        }
-        catch (ZLinkEnvelopeProtocolException) { }
-    }
-
     private void Reply(
         ZLinkChannelReplyGate replyGate,
         IRouterSocket router,
@@ -484,22 +413,14 @@ internal sealed class ZLinkClientServerDispatcher(
         ZLinkEnvelopeHeader requestHeader,
         ZLinkEnvelopeHeader replyHeader,
         object? body,
-        Type? bodyType,
-        uint maximumMessageBytes
+        Type? bodyType
     )
     {
+        _ = router;
         replyGate.TryInvoke(
             static state =>
             {
-                var (
-                    received,
-                    requestHeader,
-                    replyHeader,
-                    body,
-                    bodyType,
-                    maximumMessageBytes,
-                    codecs
-                ) = state;
+                var (received, requestHeader, replyHeader, body, bodyType, codecs) = state;
                 if (received.ReplyToken is null)
                     return;
 
@@ -509,37 +430,47 @@ internal sealed class ZLinkClientServerDispatcher(
                     bodyType,
                     codecs
                 );
-                if (!ZLinkClientServerMessageBound.Fits(reply, maximumMessageBytes))
+                try
                 {
-                    ZLinkMessageParts.DisposeAll(reply);
-                    reply = ZLinkEnvelopeCodec.EncodeChannelRecord(
+                    received.Reply().Messages(reply).Submit();
+                }
+                catch (ZlinkSubmitException error) when (error.IsMessageTooLarge)
+                {
+                    // Spec 06-wire-protocol §4: when a reply exceeds the Client's
+                    // MaxMessageSize, return a Rejected error reply so the caller does not
+                    // wait until timeout.
+                    var rejected = ZLinkEnvelopeCodec.EncodeChannelRecord(
                         ZLinkChannelReplyWriter.CreateErrorHeader(
                             requestHeader.ChannelName,
                             requestHeader,
-                            ZLinkClientServerMessageBound.CreateExceededException(
-                                maximumMessageBytes
+                            ZLinkSubmitFailureMapper.CreateException(
+                                error,
+                                $"ClientServer reply failed for '{requestHeader.ChannelName}'"
                             )
                         ),
                         null,
                         null,
                         codecs
                     );
-                    if (!ZLinkClientServerMessageBound.Fits(reply, maximumMessageBytes))
+                    try
                     {
-                        ZLinkMessageParts.DisposeAll(reply);
-                        return;
+                        received.Reply().Messages(rejected).Submit();
                     }
-                }
-                try
-                {
-                    received.Reply().Messages(reply).Submit();
+                    catch (ZlinkSubmitException)
+                    {
+                        // Even the small error reply could not be delivered.
+                    }
+                    finally
+                    {
+                        ZLinkMessageParts.DisposeAll(rejected);
+                    }
                 }
                 finally
                 {
                     ZLinkMessageParts.DisposeAll(reply);
                 }
             },
-            (received, requestHeader, replyHeader, body, bodyType, maximumMessageBytes, codecs)
+            (received, requestHeader, replyHeader, body, bodyType, codecs)
         );
     }
 }

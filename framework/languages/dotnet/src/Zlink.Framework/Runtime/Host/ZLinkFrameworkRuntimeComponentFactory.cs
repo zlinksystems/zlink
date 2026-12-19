@@ -75,7 +75,9 @@ internal static class ZLinkFrameworkRuntimeComponentFactory
             ),
             services.GetService<ZLinkFanoutRuntimeService>()
                 ?? new ZLinkFanoutRuntimeService(registration),
-            () => runtime.Flow
+            () => runtime.Flow,
+            loggerFactory,
+            channelDispatchErrors
         );
         var streams = new ZLinkStreamRuntimeManager(services, backendAdapterFactory, registration);
         var spots = new ZLinkSpotRuntimeManager(

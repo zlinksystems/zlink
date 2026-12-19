@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
@@ -8,7 +9,9 @@ internal sealed class ZLinkChannelRuntimeManager(
     ZLinkFrameworkRegistration registration,
     ZLinkChannelReceiveLoop receiveLoop,
     ZLinkFanoutRuntimeService fanoutRuntime,
-    Func<ZLinkMessageFlowTracer>? outboundFlow = null
+    Func<ZLinkMessageFlowTracer>? outboundFlow = null,
+    ILoggerFactory? loggerFactory = null,
+    ZLinkDispatchErrorReporter? dispatchErrors = null
 )
 {
     private readonly ZLinkChannelBundleFactory _bundleFactory = new(registration);
@@ -33,31 +36,6 @@ internal sealed class ZLinkChannelRuntimeManager(
 
                 throw new ZLinkConfigurationException(
                     $"Channel publisher '{channelName}' is not initialized."
-                );
-            })
-            .GetAwaiter()
-            .GetResult();
-    }
-
-    public ZLinkChannelRuntimeBundle GetClientServerClientBundle(
-        ZLinkFrameworkComponentState state,
-        string channelName
-    )
-    {
-        return state
-            .RunStateAsync(() =>
-            {
-                if (state.ClientServerClientBundles.TryGetValue(channelName, out var bundle))
-                    return bundle;
-                if (
-                    !registration.Channels.TryGetValue(channelName, out var channel)
-                    || !channel.HasClientServerClient
-                )
-                    throw new ZLinkConfigurationException(
-                        $"ClientServer client channel '{channelName}' is not registered."
-                    );
-                throw new ZLinkConfigurationException(
-                    $"ClientServer client channel '{channelName}' is not initialized."
                 );
             })
             .GetAwaiter()
@@ -207,23 +185,24 @@ internal sealed class ZLinkChannelRuntimeManager(
                 var channel = entry.Value;
                 var runtime = new ZLinkClientServerClientRuntime(
                     entry.Key,
-                    backendAdapterFactory.CreateMonitoringAdapter(),
                     state.Context,
                     channel.Client!.SocketConfig,
                     state.StopTokenSource.Token,
                     state.ErrorSink,
                     state.TaskRunner,
                     outboundFlow?.Invoke(),
-                    registration.TimeProvider
+                    registration.TimeProvider,
+                    loggerFactory?.CreateLogger<ZLinkClientServerClientRuntime>(),
+                    dispatchErrors
                 );
-                // The lane turn registers the runtime and reads the local server.
+                // Always register same-process server info so loopback manual endpoint merge
+                // works with or without Location Store; connectByDefault is true only without Store.
                 var localServer = AwaitStateLane(
                     state.RunStateAsync(() =>
                     {
                         state.ClientServerClientRuntimes.Add(entry.Key, runtime);
                         return
-                            !registration.Locations.Enabled
-                            && channel.HasClientServerServer
+                            channel.HasClientServerServer
                             && state.ClientServerServerBundles.TryGetValue(
                                 entry.Key,
                                 out var server
@@ -235,11 +214,16 @@ internal sealed class ZLinkChannelRuntimeManager(
                             : null;
                     })
                 );
+                if (localServer is not null)
+                    await runtime
+                        .SetLocalServerAsync(
+                            localServer,
+                            connectByDefault: !registration.Locations.Enabled
+                        )
+                        .ConfigureAwait(false);
                 runtime.OwnManualConnectionAttachment(
                     channel.Client.ManualConnections.Attach(runtime.AddManual, runtime.RemoveManual)
                 );
-                if (localServer is not null)
-                    await runtime.AddLocalAsync(localServer).ConfigureAwait(false);
             }
 
             if (entry.Value.Publisher is null)

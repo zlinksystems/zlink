@@ -9,11 +9,6 @@ internal sealed partial class ZLinkFrameworkRuntime
         return _channels.GetPublisherBundle(GetOrStartState(), channelName);
     }
 
-    internal ZLinkChannelRuntimeBundle GetClientServerClientBundle(string channelName)
-    {
-        return _channels.GetClientServerClientBundle(GetOrStartState(), channelName);
-    }
-
     internal ZLinkClientServerClientRuntime GetClientServerClientRuntime(string channelName) =>
         _channels.GetClientServerClientRuntime(GetOrStartState(), channelName);
 

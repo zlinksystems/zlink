@@ -57,10 +57,13 @@ public sealed class RouteMeshReceiveFlowTests
             new ZLinkListenerRecords()
         );
         var factory = new ZLinkChannelBundleFactory(registration);
-        await using var client = await factory.CreateClientServerClientBundleAsync(
-            state,
+        await using var client = new ZLinkClientServerClientRuntime(
             "pressure",
-            registration.Channels["pressure"]
+            state.Context,
+            registration.Channels["pressure"].Client!.SocketConfig,
+            state.StopTokenSource.Token,
+            state.ErrorSink,
+            state.TaskRunner
         );
         using (
             var lease = await state.ApplicationJobQueue.AcquireAsync(

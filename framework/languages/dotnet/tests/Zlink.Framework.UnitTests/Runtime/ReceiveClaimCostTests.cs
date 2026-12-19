@@ -152,30 +152,17 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
         await clientRuntime.StartAsync(CancellationToken.None);
         try
         {
-            using var hello = await WaitForHelloAsync(router, TimeSpan.FromSeconds(5));
-            var clientRid = hello.RoutingId;
-            Assert.NotNull(clientRid);
-            var admission = ZLinkClientServerControlProtocol.EncodeAdmission(
-                new ZLinkClientServerControlProtocol.Admission(
-                    "work",
-                    RoutingId.From("inline-rid-server"),
-                    1,
-                    1,
-                    100,
-                    ZLinkFrameworkRuntimeState.Serving,
-                    "plaintext",
-                    1024 * 1024,
-                    endpoint
-                )
-            );
-            using (admission)
-                hello.Reply().Message(admission).Submit();
-
             var transport = clientRuntime.GetClientServerClientRuntime("work");
             var readyDeadline = DateTime.UtcNow.AddSeconds(5);
             while (transport.ReadyCount == 0 && DateTime.UtcNow < readyDeadline)
                 await Task.Delay(5);
             Assert.True(transport.ReadyCount > 0);
+
+            var routeClient = client.GetRequiredService<IZLinkRouteClient>();
+            await routeClient.SendToChannel("work", new InlineRidPayload(0)).Async();
+            using var firstRecord = await WaitForRecordAsync(router, TimeSpan.FromSeconds(5));
+            var clientRid = firstRecord.RoutingId;
+            Assert.NotNull(clientRid);
 
             using var baselineDealer = context.CreateDealerSocket();
             baselineDealer.SetRoutingId(RoutingId.From(Guid.NewGuid()));
@@ -195,7 +182,6 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
                 warmup,
                 measured
             );
-            var routeClient = client.GetRequiredService<IZLinkRouteClient>();
             var clientMin = await MeasureRecvAsync(
                 router,
                 pool,
@@ -218,7 +204,7 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
         }
     }
 
-    private static async Task<Received> WaitForHelloAsync(IRouterSocket router, TimeSpan timeout)
+    private static async Task<Received> WaitForRecordAsync(IRouterSocket router, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
@@ -229,7 +215,7 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
             received.Dispose();
             await Task.Delay(5);
         }
-        throw new TimeoutException("Did not receive ClientServer hello.");
+        throw new TimeoutException("Did not receive ClientServer record.");
     }
 
     private static async Task<long> MeasureRecvAsync(
@@ -285,27 +271,14 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
         dealer.SetRoutingId(RoutingId.From(Guid.NewGuid()));
         dealer.Connect(endpoint);
 
-        using var helloMsg = ZLinkClientServerControlProtocol.EncodeHello(
-            new ZLinkClientServerControlProtocol.Hello("work", "plaintext", 1024 * 1024)
-        );
-        await dealer.Send().Message(helloMsg).Async().EnsureAcceptedAsync();
-        using var hello = await WaitForHelloAsync(router, TimeSpan.FromSeconds(5));
-        Assert.NotNull(hello.RoutingId);
-        var dealerRid = hello.RoutingId.Value;
-        var dealerGeneration = hello.RouteGeneration;
-
         var identity = new ZLinkClientServerServerIdentity(
             "work",
             RoutingId.From("c10-server"),
             1,
             "plaintext",
             100,
-            1024 * 1024,
-            endpoint,
-            TimeProvider.System,
-            new AuditRuntimeFailureReporter()
+            endpoint
         );
-        await identity.AdmitPeerAsync(dealerRid, 1024 * 1024, dealerGeneration);
 
         for (var i = 0; i < batchCount; i++)
         {

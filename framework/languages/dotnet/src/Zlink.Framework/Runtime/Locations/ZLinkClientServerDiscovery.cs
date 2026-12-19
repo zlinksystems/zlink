@@ -304,8 +304,7 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
         private async ValueTask ReconcileAsync(CancellationToken cancellationToken)
         {
             var rows = await ListAllAsync(cancellationToken).ConfigureAwait(false);
-            var desired =
-                new Dictionary<(RoutingId ServerRid, ulong LifecycleGeneration), Target>();
+            var desired = new List<ZLinkClientServerServerDescriptor>(rows.Count);
             foreach (var row in rows)
             {
                 if (
@@ -334,21 +333,10 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
                 )
                     continue;
                 _observedRevisions[revisionKey] = row.DescriptorRevision;
-                desired[revisionKey] = new Target(
-                    row.ServerRid,
-                    row.LifecycleGeneration,
-                    row.Endpoint,
-                    row.Weight,
-                    row.State == ZLinkFrameworkRuntimeState.Serving && row.Weight > 0
-                );
+                desired.Add(row);
             }
 
-            await runtime
-                .ReplaceAutomaticAsync(
-                    rows.Where(row => desired.ContainsKey((row.ServerRid, row.LifecycleGeneration)))
-                        .ToArray()
-                )
-                .ConfigureAwait(false);
+            await runtime.ReplaceAutomaticAsync(desired).ConfigureAwait(false);
         }
 
         private async ValueTask<IReadOnlyList<ZLinkClientServerServerDescriptor>> ListAllAsync(
@@ -409,13 +397,5 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
             }
             await runtime.ReplaceAutomaticAsync([]).ConfigureAwait(false);
         }
-
-        private sealed record Target(
-            RoutingId Rid,
-            ulong LifecycleGeneration,
-            string Endpoint,
-            int Weight,
-            bool Selectable
-        );
     }
 }

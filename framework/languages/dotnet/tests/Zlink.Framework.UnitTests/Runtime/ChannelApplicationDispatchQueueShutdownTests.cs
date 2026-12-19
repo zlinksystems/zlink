@@ -576,28 +576,6 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         using var dealerPoller = Systems.Zlink.Zlink.CreatePoller();
         dealerPoller.Add(dealer, PollEventFlags.PollIn | PollEventFlags.PollCompletion, 1);
 
-        using var helloMsg = ZLinkClientServerControlProtocol.EncodeHello(
-            new ZLinkClientServerControlProtocol.Hello("work", "plaintext", 1024 * 1024)
-        );
-        await dealer.Send().Message(helloMsg).Async().EnsureAcceptedAsync();
-        var helloDeadline = DateTime.UtcNow.AddSeconds(5);
-        RoutingId dealerRid;
-        ulong dealerGeneration;
-        while (true)
-        {
-            using var received = Received.Create();
-            if (router.Recv(received, RecvFlags.DontWait))
-            {
-                Assert.NotNull(received.RoutingId);
-                dealerRid = received.RoutingId.Value;
-                dealerGeneration = received.RouteGeneration;
-                break;
-            }
-            if (DateTime.UtcNow >= helloDeadline)
-                throw new TimeoutException("Did not receive ClientServer hello.");
-            await Task.Delay(5);
-        }
-
         var errorSink = new AuditRuntimeFailureReporter();
         var identity = new ZLinkClientServerServerIdentity(
             "work",
@@ -605,12 +583,8 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
             1,
             "plaintext",
             100,
-            1024 * 1024,
-            endpoint,
-            TimeProvider.System,
-            errorSink
+            endpoint
         );
-        await identity.AdmitPeerAsync(dealerRid, 1024 * 1024, dealerGeneration);
 
         var services = new ServiceCollection();
         services.AddZLinkFramework(options =>

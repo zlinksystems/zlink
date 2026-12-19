@@ -12,9 +12,16 @@ public sealed class SinglePartRecordTests
     [Fact]
     public void Service_record_without_payload_has_a_single_framed_head()
     {
-        using var record = ZLinkClientServerControlProtocol.EncodeLivenessProbe(1);
+        var probe = new Pb.ServiceRecord { LivenessProbe = new() { ProbeId = 1 } };
+        using var record = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            ZLinkServiceWireCodec.WriteServiceHeadBytes(probe),
+            ReadOnlySpan<byte>.Empty
+        );
         Assert.Equal("01000000042A020801", Convert.ToHexString(record.AsReadOnlySpan()));
-        Assert.True(ZLinkClientServerControlProtocol.TryDecodeRecord([record], out var decoded));
+        Assert.True(
+            ZLinkServiceWireCodec.TryDecodeWireRecord([record], out var decoded, out _, out _)
+        );
         Assert.Equal(1UL, decoded.LivenessProbe.ProbeId);
     }
 
@@ -28,8 +35,10 @@ public sealed class SinglePartRecordTests
         using var record = Message.From(Convert.FromHexString(hex));
         using var extra = Message.Allocate(0);
         Assert.False(
-            ZLinkClientServerControlProtocol.TryDecodeRecord(
+            ZLinkServiceWireCodec.TryDecodeWireRecord(
                 multipart ? [record, extra] : [record],
+                out _,
+                out _,
                 out _
             )
         );

@@ -472,7 +472,6 @@ public sealed class SingleDealerServerTests
                 router,
                 receivedReq,
                 gate,
-                16 * 1024 * 1024,
                 CancellationToken.None,
                 identity: identity
             );
@@ -532,7 +531,6 @@ public sealed class SingleDealerServerTests
                 router,
                 receivedSend,
                 gate,
-                16 * 1024 * 1024,
                 CancellationToken.None,
                 identity: identity
             );
@@ -837,7 +835,6 @@ public sealed class SingleDealerServerTests
                     router,
                     rec,
                     gate,
-                    16 * 1024 * 1024,
                     CancellationToken.None,
                     resolvePeerAddress: rid =>
                         liveAddresses.TryGetValue(rid, out var e) ? e.Address : null
@@ -900,7 +897,6 @@ public sealed class SingleDealerServerTests
                 router,
                 recSend,
                 gate,
-                16 * 1024 * 1024,
                 CancellationToken.None,
                 resolvePeerAddress: null
             );
@@ -1039,7 +1035,7 @@ public sealed class SingleDealerServerTests
                 while (!router.Recv(rec, RecvFlags.DontWait) && DateTime.UtcNow < d)
                     await Task.Delay(5);
                 Assert.NotNull(rec.ReplyToken);
-                await dispatcher.DispatchAsync("work", router, rec, gate, 16 * 1024 * 1024, CancellationToken.None);
+                await dispatcher.DispatchAsync("work", router, rec, gate, CancellationToken.None);
             }
             var cmdReply = await cmdReplyTask.WaitAsync(TimeSpan.FromSeconds(5));
             try
@@ -1089,7 +1085,7 @@ public sealed class SingleDealerServerTests
                 while (!router.Recv(rec, RecvFlags.DontWait) && DateTime.UtcNow < d)
                     await Task.Delay(5);
                 Assert.Null(rec.ReplyToken);
-                await dispatcher.DispatchAsync("work", router, rec, gate, 16 * 1024 * 1024, CancellationToken.None);
+                await dispatcher.DispatchAsync("work", router, rec, gate, CancellationToken.None);
             }
             var dropEntries = dispatchLogger.Entries.Skip(beforeDrop).ToArray();
             Assert.Single(dropEntries);

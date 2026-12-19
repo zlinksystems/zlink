@@ -5,44 +5,6 @@ namespace Zlink.Framework.Runtime.Channels;
 
 internal sealed class ZLinkChannelBundleFactory(ZLinkFrameworkRegistration registration)
 {
-    public async ValueTask<ZLinkChannelRuntimeBundle> CreateClientServerClientBundleAsync(
-        ZLinkFrameworkComponentState state,
-        string channelName,
-        ZLinkChannelRegistration channel
-    )
-    {
-        IDealerSocket? dealer = null;
-        ZLinkChannelRuntimeBundle? bundle = null;
-        try
-        {
-            dealer = state.Context.CreateDealerSocket();
-            ApplySocketConfig(dealer.Options, channel.Client!.SocketConfig);
-            dealer.Options.Probe = true;
-            bundle = new ZLinkChannelRuntimeBundle(
-                dealer,
-                dealer.Connect,
-                dealer.Disconnect,
-                socketRole: "client"
-            );
-
-            bundle.OwnManualConnectionAttachment(
-                channel.Client.ManualConnections.Attach(
-                    bundle.ConnectManual,
-                    bundle.DisconnectManual
-                )
-            );
-            return bundle;
-        }
-        catch (Exception initializationFailure)
-        {
-            await ThrowAfterCleanupAsync(initializationFailure, bundle, dealer)
-                .ConfigureAwait(false);
-            throw new InvalidOperationException(
-                "Unreachable after startup cleanup failure propagation."
-            );
-        }
-    }
-
     public async ValueTask<ZLinkChannelRuntimeBundle> CreateClientServerServerBundleAsync(
         ZLinkFrameworkComponentState state,
         string channelName,
@@ -80,17 +42,13 @@ internal sealed class ZLinkChannelBundleFactory(ZLinkFrameworkRegistration regis
                 CreateLifecycleGeneration(),
                 ZLinkTransportSecurityIdentity.Plaintext,
                 channel.Server.SocketConfig.Weight,
-                ZLinkClientServerControlProtocol.NormalizeMaximumMessageBytes(
-                    channel.Server.SocketConfig.MaxMessageSize
-                ),
                 ZLinkNetworkEndpointResolver.Advertise(
                     actualEndpoint,
                     channel.Server.AdvertiseHost,
                     channel.Server.BindHost,
                     registration.NetworkOptions
                 ),
-                registration.TimeProvider,
-                state.ErrorSink
+                actualEndpoint
             );
             bundle = new ZLinkChannelRuntimeBundle(
                 router,

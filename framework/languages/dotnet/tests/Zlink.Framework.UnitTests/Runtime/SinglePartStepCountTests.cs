@@ -39,16 +39,13 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
         await clientRuntime.StartAsync(CancellationToken.None);
         try
         {
-            using var hello = await ReceiveRouterRecordAsync(rawRouter, isHello: true);
-            Assert.Single(hello.Parts);
-            ReplyAdmission(hello, routerEndpoint);
             var transport = clientRuntime.GetClientServerClientRuntime("work");
             await WaitUntilReadyAsync(transport);
 
             var routeClient = client.GetRequiredService<IZLinkRouteClient>();
             await routeClient.SendToChannel("work", payload).Async();
 
-            using var sendReceived = await ReceiveRouterRecordAsync(rawRouter, isHello: false);
+            using var sendReceived = await ReceiveRouterRecordAsync(rawRouter);
             AssertChannelRecord(sendReceived.Parts, ZLinkMessageKind.Command);
 
             var replyTask = routeClient
@@ -57,7 +54,7 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
                 .Async<LargeJsonPayload>()
                 .AsTask();
 
-            using var reqReceived = await ReceiveRouterRecordAsync(rawRouter, isHello: false);
+            using var reqReceived = await ReceiveRouterRecordAsync(rawRouter);
             var reqHeader = AssertChannelRecord(reqReceived.Parts, ZLinkMessageKind.Request);
 
             var respHeader = new ZLinkEnvelopeHeader(
@@ -111,28 +108,6 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
             rawDealer.Connect(serverEndpoint);
             using var dealerPoller = Systems.Zlink.Zlink.CreatePoller();
             dealerPoller.Add(rawDealer, PollEventFlags.PollIn | PollEventFlags.PollCompletion, 1);
-
-            using var helloMsg = ZLinkClientServerControlProtocol.EncodeHello(
-                new ZLinkClientServerControlProtocol.Hello("work", "plaintext", 1024 * 1024)
-            );
-            var admitted = await SendRequestWithPollerAsync(
-                rawDealer,
-                dealerPoller,
-                helloMsg,
-                TimeSpan.FromSeconds(5)
-            );
-            try
-            {
-                Assert.Single(admitted);
-                Assert.True(
-                    ZLinkClientServerControlProtocol.TryDecodeRecord(admitted, out var admitWire)
-                );
-                Assert.NotNull(admitWire.Admit);
-            }
-            finally
-            {
-                ZLinkMessageParts.DisposeAll(admitted);
-            }
 
             var reqHeader = new ZLinkEnvelopeHeader(
                 ZLinkMessageKind.Request,
@@ -632,57 +607,18 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
     }
 #endif
 
-    private static async Task<Received> ReceiveRouterRecordAsync(IRouterSocket router, bool isHello)
+    private static async Task<Received> ReceiveRouterRecordAsync(IRouterSocket router)
     {
         var deadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < deadline)
         {
             var storage = Received.Create();
             if (router.Recv(storage, RecvFlags.DontWait))
-            {
-                if (
-                    isHello
-                    && ZLinkClientServerControlProtocol.TryDecodeRecord(storage.Parts, out var wire)
-                    && wire.Hello is not null
-                )
-                    return storage;
-                if (
-                    !isHello
-                    && ZLinkClientServerControlProtocol.TryDecodeRecord(storage.Parts, out var ctrl)
-                    && ctrl.LivenessProbe is not null
-                )
-                {
-                    using var ack = ZLinkClientServerControlProtocol.EncodeLivenessAck(
-                        ctrl.LivenessProbe.ProbeId
-                    );
-                    storage.Reply().Message(ack).Submit();
-                    storage.Dispose();
-                    continue;
-                }
                 return storage;
-            }
             storage.Dispose();
             await Task.Delay(5);
         }
         throw new TimeoutException("Timed out waiting for router record.");
-    }
-
-    private static void ReplyAdmission(Received hello, string endpoint)
-    {
-        using var admission = ZLinkClientServerControlProtocol.EncodeAdmission(
-            new ZLinkClientServerControlProtocol.Admission(
-                "work",
-                RoutingId.From("step-server"),
-                1,
-                1,
-                100,
-                ZLinkFrameworkRuntimeState.Serving,
-                "plaintext",
-                1024 * 1024,
-                endpoint
-            )
-        );
-        hello.Reply().Message(admission).Submit();
     }
 
     private static async Task WaitUntilReadyAsync(ZLinkClientServerClientRuntime transport)

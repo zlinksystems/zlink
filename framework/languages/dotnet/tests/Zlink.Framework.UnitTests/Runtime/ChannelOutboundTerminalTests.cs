@@ -299,41 +299,8 @@ public sealed class ChannelOutboundTerminalTests
                 dealer.SetRoutingId(RoutingId.From("mal-client"));
                 dealer.Connect(endpoint);
 
-                //  The raw dealer may not have finished connecting yet; retry the
-                //  admission hello until the transport accepts it.
-                var deadlineTimeout = TimeSpan.FromSeconds(5);
-                var deadlineStarted = Stopwatch.GetTimestamp();
-                while (true)
-                {
-                    var hello = ZLinkClientServerControlProtocol.EncodeHello(
-                        new ZLinkClientServerControlProtocol.Hello(
-                            "mal-work",
-                            "plaintext",
-                            1024 * 1024
-                        )
-                    );
-                    try
-                    {
-                        var admission = dealer
-                            .Request()
-                            .Message(hello)
-                            .Timeout(TimeSpan.FromSeconds(5))
-                            .Async(CancellationToken.None)
-                            .Reply;
-                        ZLinkMessageParts.DisposeAll(
-                            await admission.WaitAsync(TimeSpan.FromSeconds(5))
-                        );
-                        break;
-                    }
-                    catch (ZlinkSubmitException)
-                        when (Stopwatch.GetElapsedTime(deadlineStarted) < deadlineTimeout)
-                    {
-                        await Task.Delay(20);
-                    }
-                }
-
                 //  A malformed envelope keeps producing the protocol error path,
-                //  and now additionally records zlink.dispatch_error(invalid_frame).
+                //  and records zlink.dispatch_error(invalid_frame).
                 await dealer
                     .Send()
                     .Message(Message.From("{"))
