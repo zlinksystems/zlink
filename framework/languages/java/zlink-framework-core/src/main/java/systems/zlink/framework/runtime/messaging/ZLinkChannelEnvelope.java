@@ -322,9 +322,11 @@ public final class ZLinkChannelEnvelope {
         public void writeTo(ByteBuffer target) {
             try {
                 prefix.copyTo(target);
-                var output = CodedOutputStream.newInstance(target);
-                header.writeTo(output);
-                output.flush();
+                if (header.getSerializedSize() > 0) {
+                    var output = CodedOutputStream.newInstance(target);
+                    header.writeTo(output);
+                    output.flush();
+                }
             } catch (IOException failure) {
                 throw protocolError("could not write ZLink envelope header", failure);
             }
@@ -346,6 +348,18 @@ public final class ZLinkChannelEnvelope {
         validateFlowPair(header.flowId(), header.flowOrigin());
         validateMetadata(header.metadata());
         validateEncodingStrings(header);
+        if (!includeFixedFields
+                && header.correlationId() == null
+                && header.deadline() == null
+                && header.errorCode() == null
+                && header.errorMessage() == null
+                && header.flowId() == null
+                && header.flowOrigin() == null
+                && header.source() == null
+                && header.topic() == null
+                && header.metadata().isEmpty()) {
+            return ChannelHeader.getDefaultInstance();
+        }
         var builder = includeFixedFields ? fixedFields(header) : ChannelHeader.newBuilder();
         if (header.correlationId() != null) builder.setCorrelationId(header.correlationId());
         if (header.deadline() != null) builder.setDeadline(header.deadline());
@@ -407,6 +421,20 @@ public final class ZLinkChannelEnvelope {
 
     public static List<Message> encodeRecord(Header header, Message body) {
         return ZLinkRecordCodec.channelMessage(encode(header, body));
+    }
+
+    /**
+     * Encodes a single-part ClientServer {@code CHANNEL} record directly from a prepared header and
+     * payload without allocating an intermediate multipart view or single-element {@code List}.
+     */
+    public static Message encodeChannelRecord(
+            Header header,
+            ZLinkFrameworkMultipartView body,
+            PreparedNames channelNames,
+            PreparedNames names,
+            PreparedNames contentNames) {
+        HeaderEncoding encoding = prepareHeader(header, channelNames, names, contentNames);
+        return ZLinkRecordCodec.channelRecordMessage(encoding.size(), encoding::writeTo, body);
     }
 
     public static ChannelRecord decodeRecord(List<Message> parts, boolean captureFlow) {

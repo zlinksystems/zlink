@@ -109,6 +109,21 @@ public final class ZLinkRecordCodec {
         }
     }
 
+    /** Writes a single-part CHANNEL record directly from header writer and single-part payload. */
+    public static Message channelRecordMessage(
+            int headBytes, Consumer<ByteBuffer> headWriter, ZLinkFrameworkMultipartView payload) {
+        try {
+            return message(
+                    CHANNEL,
+                    headBytes,
+                    headWriter,
+                    ZLinkFrameworkMultipartView.partSize(payload, 0),
+                    target -> ZLinkFrameworkMultipartView.writePart(payload, 0, target));
+        } finally {
+            payload.close();
+        }
+    }
+
     public static Message message(
             int kind,
             int headBytes,

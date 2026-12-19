@@ -594,6 +594,8 @@ final class ChannelSendCall
     final ZLinkFrameworkMultipartView payload;
     private final String packetName;
     private final String contentType;
+    private final ZLinkChannelEnvelope.PreparedNames channelNames;
+    private final ZLinkChannelEnvelope.PreparedNames names;
     private ZLinkApplicationMetadata metadata;
     private ZLinkApplicationMetadata submittedMetadata;
 
@@ -610,6 +612,8 @@ final class ChannelSendCall
                 payload,
                 packetName,
                 ZLinkChannelContentTypeFrame.DEFAULT_CONTENT_TYPE,
+                null,
+                null,
                 null);
     }
 
@@ -628,6 +632,30 @@ final class ChannelSendCall
                 payload,
                 packetName,
                 contentType,
+                null,
+                null,
+                metadata);
+    }
+
+    ChannelSendCall(
+            ZLinkChannelCallRuntime runtime,
+            String channelName,
+            ZLinkChannelSocketRegistry sockets,
+            ZLinkFrameworkMultipartView payload,
+            String packetName,
+            String contentType,
+            ZLinkChannelEnvelope.PreparedNames channelNames,
+            ZLinkChannelEnvelope.PreparedNames names,
+            ZLinkApplicationMetadata metadata) {
+        this(
+                runtime,
+                channelName,
+                sockets,
+                payload,
+                packetName,
+                contentType,
+                channelNames,
+                names,
                 metadata,
                 new AtomicBoolean(),
                 null);
@@ -640,6 +668,8 @@ final class ChannelSendCall
             ZLinkFrameworkMultipartView payload,
             String packetName,
             String contentType,
+            ZLinkChannelEnvelope.PreparedNames channelNames,
+            ZLinkChannelEnvelope.PreparedNames names,
             ZLinkApplicationMetadata metadata,
             AtomicBoolean submitGate,
             java.util.function.Supplier<ZLinkChannelRuntime> host) {
@@ -651,6 +681,8 @@ final class ChannelSendCall
         this.payload = payload;
         this.packetName = packetName;
         this.contentType = contentType;
+        this.channelNames = channelNames;
+        this.names = names;
         this.metadata = metadata;
     }
 
@@ -663,12 +695,36 @@ final class ChannelSendCall
             String contentType,
             ZLinkApplicationMetadata metadata) {
         this(
+                host,
+                channelName,
+                sockets,
+                payload,
+                packetName,
+                contentType,
+                null,
+                null,
+                metadata);
+    }
+
+    ChannelSendCall(
+            java.util.function.Supplier<ZLinkChannelRuntime> host,
+            String channelName,
+            ZLinkChannelSocketRegistry sockets,
+            ZLinkFrameworkMultipartView payload,
+            String packetName,
+            String contentType,
+            ZLinkChannelEnvelope.PreparedNames channelNames,
+            ZLinkChannelEnvelope.PreparedNames names,
+            ZLinkApplicationMetadata metadata) {
+        this(
                 null,
                 channelName,
                 sockets,
                 payload,
                 packetName,
                 contentType,
+                channelNames,
+                names,
                 metadata,
                 new AtomicBoolean(),
                 host);
@@ -736,24 +792,30 @@ final class ChannelSendCall
                             null,
                             null));
         }
-        List<Message> parts;
+        Message record;
         try {
-            parts =
-                    ZLinkRecordCodec.channelMessage(
-                            ZLinkChannelCallRuntime.envelopeParts(
+            record =
+                    ZLinkChannelEnvelope.encodeChannelRecord(
+                            ZLinkChannelEnvelope.create(
                                     ZLinkChannelEnvelope.KIND_COMMAND,
                                     channelName,
                                     packetName == null ? "" : packetName,
-                                    payload,
                                     contentType,
+                                    null,
                                     submittedMetadata == null
                                             ? Map.of()
-                                            : submittedMetadata.values()));
+                                            : submittedMetadata.values(),
+                                    ZLinkFlowContext.current(),
+                                    null),
+                            payload,
+                            channelNames,
+                            names,
+                            names);
         } catch (RuntimeException | Error failure) {
             payload.close();
             return CompletableFuture.failedFuture(failure);
         }
-        return client.sendRecord(parts.getFirst());
+        return client.sendRecord(record);
     }
 
     @Override
@@ -966,22 +1028,25 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
             }
             var operationId = ZLinkServiceOperationIds.next();
             String reqPacket = packetName.orElse(null);
-            List<Message> requestParts;
+            Message record;
             try {
-                requestParts =
-                        ZLinkRecordCodec.channelMessage(
-                                runtime.registeredEnvelopeParts(
+                record =
+                        ZLinkChannelEnvelope.encodeChannelRecord(
+                                ZLinkChannelEnvelope.create(
                                         ZLinkChannelEnvelope.KIND_REQUEST,
                                         channelName,
-                                        packetName.or(() -> Optional.of("")),
-                                        payload,
+                                        packetName.orElse(""),
                                         contentType,
+                                        null,
                                         selectedMetadata == null
                                                 ? Map.of()
                                                 : selectedMetadata.values(),
-                                        operationId,
-                                        channelNames,
-                                        names));
+                                        ZLinkFlowContext.current(),
+                                        operationId),
+                                payload,
+                                channelNames,
+                                names,
+                                names);
             } catch (RuntimeException | Error failure) {
                 payload.close();
                 completeMetric(metric, started, failure);
@@ -1029,7 +1094,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                             }
                             : null;
             return client.requestRecord(
-                    requestParts.getFirst(),
+                    record,
                     effectiveTimeout,
                     parts -> runtime.decodeClientServerReply(parts, replyType),
                     metric,
