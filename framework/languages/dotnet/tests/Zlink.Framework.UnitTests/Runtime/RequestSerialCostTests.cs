@@ -307,6 +307,69 @@ public sealed class RequestSerialCostTests(ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    public async Task Node_claim_receive_and_dispose_enters_mailbox_lane_once()
+    {
+        var mailbox = new ZLinkMeshNodeOwnedMailbox(_ => { }, _ => { });
+        try
+        {
+            var record = new MeshReceiveRecord(
+                MeshRecordKind.NodeSend,
+                MeshReadyDomains.Application,
+                default,
+                string.Empty,
+                0,
+                default,
+                default,
+                default,
+                null,
+                null,
+                null,
+                0,
+                0,
+                0,
+                0,
+                null
+            );
+            Assert.True(mailbox.TryEnqueue(new ZLinkMeshQueuedRecord(record, [], 0)));
+            Assert.True(mailbox.HasRecords);
+
+            ZLinkStateLane? mailboxLane = null;
+            ZLinkStateLane.WorkObserver.Value = (_, lane) => mailboxLane = lane;
+            try
+            {
+                _ = mailbox.Count;
+            }
+            finally
+            {
+                ZLinkStateLane.WorkObserver.Value = null;
+            }
+            Assert.NotNull(mailboxLane);
+
+            var laneEntries = 0;
+            ZLinkStateLane.WorkObserver.Value = (stage, lane) =>
+            {
+                if (stage == "lane-entry" && ReferenceEquals(lane, mailboxLane))
+                    Interlocked.Increment(ref laneEntries);
+            };
+            try
+            {
+                using var claim = mailbox.CreateClaim(MeshOwnerKind.Node);
+                using var batch = new MeshReceiveBatch();
+                Assert.True(await claim.ReceiveAsync(batch));
+            }
+            finally
+            {
+                ZLinkStateLane.WorkObserver.Value = null;
+            }
+            Assert.Equal(1, laneEntries);
+        }
+        finally
+        {
+            mailbox.Dispose();
+        }
+    }
+
     private static (int Gen0, int Gen1, int Gen2) Collections() =>
         (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));
 }
