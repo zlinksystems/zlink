@@ -26,6 +26,7 @@ internal sealed class ZLinkClientServerServerIdentity(
     private ulong _revision = 1;
     private int _weight = weight;
     private int _servingWeight = weight;
+    private bool _fenced;
     private ZLinkFrameworkRuntimeState _state = ZLinkFrameworkRuntimeState.Serving;
     private IRouterSocket? _router;
     private int _workState;
@@ -88,6 +89,18 @@ internal sealed class ZLinkClientServerServerIdentity(
             return existing;
         var created = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         return Interlocked.CompareExchange(ref _workDrained, created, null) ?? created;
+    }
+
+    internal void OnOwnerAdmissionChanged(bool open)
+    {
+        if (!open)
+            Interlocked.Or(ref _workState, FencedBit);
+        else
+            Interlocked.And(ref _workState, ~FencedBit);
+        _ = _lane.TryPost(
+            static state => state.Identity.ApplyFencedOnLane(state.Fenced),
+            (Identity: this, Fenced: !open)
+        );
     }
 
     internal ValueTask<int> GetAdmittedPeerCountAsync() => _lane.RunAsync(() => _peers.Count);
@@ -314,7 +327,7 @@ internal sealed class ZLinkClientServerServerIdentity(
         }
         _revision++;
         _state = state;
-        _weight = state == ZLinkFrameworkRuntimeState.Serving ? _servingWeight : 0;
+        _weight = EffectiveWeightOnLane();
         ApplyRouterWeightOnLane();
         return ReadOnLane();
     }
@@ -326,16 +339,32 @@ internal sealed class ZLinkClientServerServerIdentity(
                 $"ClientServer Server '{ChannelName}' is not serving."
             );
         _revision = checked(_revision + 1);
-        _weight = weight;
         _servingWeight = weight;
+        _weight = EffectiveWeightOnLane();
         ApplyRouterWeightOnLane();
         return ReadOnLane();
     }
 
+    private void ApplyFencedOnLane(bool fenced)
+    {
+        if (fenced)
+            Interlocked.Or(ref _workState, FencedBit);
+        else
+            Interlocked.And(ref _workState, ~FencedBit);
+        if (_fenced == fenced)
+            return;
+        _fenced = fenced;
+        _weight = EffectiveWeightOnLane();
+        ApplyRouterWeightOnLane();
+    }
+
+    private int EffectiveWeightOnLane() =>
+        _fenced || _state != ZLinkFrameworkRuntimeState.Serving ? 0 : _servingWeight;
+
     private void ApplyRouterWeightOnLane()
     {
         if (_router is { } router)
-            router.Options.PeerWeight = _weight;
+            router.Options.PeerWeight = EffectiveWeightOnLane();
     }
 
     private (

@@ -43,8 +43,19 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
                             "ClientServer server identity is not initialized."
                         )
                 );
-                await PublishAsync(server, ZLinkLocationWriteIntent.NewClaim, cancellationToken)
-                    .ConfigureAwait(false);
+                _locationRuntime.OwnerAdmissionChanged += server.OnOwnerAdmissionChanged;
+                if (!_locationRuntime.IsOwnerAdmissionOpen)
+                    server.OnOwnerAdmissionChanged(false);
+                try
+                {
+                    await PublishAsync(server, ZLinkLocationWriteIntent.NewClaim, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    _locationRuntime.OwnerAdmissionChanged -= server.OnOwnerAdmissionChanged;
+                    throw;
+                }
                 _servers.Add(server);
             }
 
@@ -156,6 +167,8 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
         _clients.Clear();
 
         foreach (var server in _servers)
+        {
+            _locationRuntime.OwnerAdmissionChanged -= server.OnOwnerAdmissionChanged;
             try
             {
                 _ = await _store
@@ -173,6 +186,7 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
             {
                 failures.Add(exception);
             }
+        }
 
         _servers.Clear();
 
@@ -239,6 +253,7 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
     {
         internal ZLinkClientServerServerIdentity Identity { get; } = identity;
         internal string ChannelName => Identity.ChannelName.Value;
+        internal Action<bool> OnOwnerAdmissionChanged { get; } = identity.OnOwnerAdmissionChanged;
     }
 
     private sealed class ClientLoop(
