@@ -126,8 +126,16 @@ pub fn run_server(config: ReqRepConfig) {
         stop_reader.store(true, Ordering::Release);
     });
 
+    serve_requests(&router, &stop, |request| reply_request(request, &stop));
+}
+
+pub(crate) fn serve_requests(
+    router: &RouterSocket,
+    stop: &AtomicBool,
+    mut reply: impl FnMut(&zlink::Received) -> bool,
+) {
     let poller = Poller::new().expect("poller");
-    poller.add_socket(&router, POLLIN, 0).expect("poller add");
+    poller.add_socket(router, POLLIN, 0).expect("poller add");
     let mut events = [PollEvent::default()];
     let mut pending = VecDeque::new();
     let mut by_route = HashMap::<RoutingId, usize>::new();
@@ -149,7 +157,7 @@ pub fn run_server(config: ReqRepConfig) {
             if stopping { 0 } else { POLLIN } | if pending.is_empty() { 0 } else { POLLOUT };
         if wanted != interest {
             poller
-                .modify_socket(&router, wanted)
+                .modify_socket(router, wanted)
                 .expect("reply interest");
             interest = wanted;
         }
@@ -172,9 +180,7 @@ pub fn run_server(config: ReqRepConfig) {
                         && !common::message_payload(request.parts()).is_empty(),
                     "invalid request"
                 );
-                if !by_route.is_empty() && by_route.contains_key(&route)
-                    || !reply_request(&request, &stop)
-                {
+                if !by_route.is_empty() && by_route.contains_key(&route) || !reply(&request) {
                     *by_route.entry(route).or_default() += 1;
                     pending.push_back(request);
                 }
@@ -182,7 +188,7 @@ pub fn run_server(config: ReqRepConfig) {
         }
         if events[0].revents & POLLOUT != 0 {
             let request = pending.pop_front().expect("pending reply");
-            if reply_request(&request, &stop) {
+            if reply(&request) {
                 let route = request.routing_id().expect("request route");
                 let remaining = by_route.get_mut(route).expect("pending route");
                 *remaining -= 1;
