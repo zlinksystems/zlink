@@ -105,6 +105,8 @@ size_t packet_size (const unsigned char *prefix)
     return header <= limit && payload <= limit - header ? prefix_size + header + payload : 0;
 }
 
+uint64_t blocked_sends = 0;
+
 bool echo_packet (void *server, route_t route, message_t &frame, clock_t::time_point &stop_deadline)
 {
     // A rejected routing frame leaves the packet in hand for the next POLLOUT.
@@ -114,6 +116,7 @@ bool echo_packet (void *server, route_t route, message_t &frame, clock_t::time_p
             return true;
         if (error != EAGAIN && error != EINTR)
             return false;
+        ++blocked_sends;
         if (perf_stop_requested ().load (std::memory_order_acquire)) {
             if (stop_deadline == clock_t::time_point::max ())
                 stop_deadline = clock_t::now () + std::chrono::seconds (10);
@@ -278,6 +281,7 @@ int main (int argc, char **argv)
     std::cout << "SERVER_START_READY," << msg_size << std::endl;
 
     const int rc = run_server_event_loop (server, connections);
+    std::cout << "LIBZMQ_STREAM_BLOCKED," << blocked_sends << std::endl;
 
     const bench_multi_resource_metrics_t metrics = bench_multi_finish_resource_probe (cpu_start);
     print_server_metrics (lib_name, transport, sizes, metrics);

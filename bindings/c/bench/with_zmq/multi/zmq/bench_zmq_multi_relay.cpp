@@ -1,66 +1,10 @@
-#include "bench_zmq_setup.hpp"
-#include "bench_zmq_parts.hpp"
+#include "bench_zmq_relay.hpp"
 
-#include <chrono>
-#include <cstdint>
-#include <cstring>
 #include <iostream>
 #include <string>
 #include <thread>
 
 using namespace bench_zmq;
-
-namespace
-{
-
-bool relay (void *server)
-{
-    using clock = std::chrono::steady_clock;
-    bench_zmq::parts_t record;
-    auto drain_deadline = clock::time_point::max ();
-    bool pending = false;
-    uint64_t blocked = 0;
-    const int drain_timeout = resolve_multi_int_env ("PERF_MULTI_SEND_DRAIN_TIMEOUT_MS", 5000, 1);
-
-    for (;;) {
-        if (perf_stop_requested ().load (std::memory_order_acquire)) {
-            if (!pending) {
-                std::cout << "LIBZMQ_RELAY_BLOCKED," << blocked << std::endl;
-                return true;
-            }
-            if (drain_deadline == clock::time_point::max ())
-                drain_deadline = clock::now () + std::chrono::milliseconds (drain_timeout);
-            if (clock::now () >= drain_deadline) {
-                errno = ETIMEDOUT;
-                return false;
-            }
-        }
-        if (!pending) {
-            if (record.receive<true> (server) < 0) {
-                if (zmq_errno () != EAGAIN && zmq_errno () != EINTR)
-                    return false;
-                if (!bench_zmq::wait_for_event (server, ZMQ_POLLIN, perf_aux_poll_wait_ms ()))
-                    return false;
-                continue;
-            }
-            pending = true;
-        }
-
-        if (record.forward (server) == 0 || zmq_errno () == EHOSTUNREACH) {
-            pending = false;
-            continue;
-        }
-        if (zmq_errno () != EAGAIN && zmq_errno () != EINTR)
-            return false;
-        ++blocked;
-        // POLLOUT is socket-wide. Another peer can make it ready while
-        // the retained route is full. Retry the same record before reading.
-        if (!bench_zmq::wait_for_event (server, ZMQ_POLLOUT, perf_aux_poll_wait_ms ()))
-            return false;
-    }
-}
-
-} // namespace
 
 int main (int argc, char **argv)
 {
@@ -109,8 +53,12 @@ int main (int argc, char **argv)
     });
     watcher.detach ();
     std::cout << "READY," << endpoint << std::endl;
-    if (relay (server))
+    relay_t relay (server);
+    if (relay.run (resolve_multi_int_env ("PERF_MULTI_SEND_DRAIN_TIMEOUT_MS", 5000, 1))) {
+        std::cout << "LIBZMQ_RELAY_BLOCKED," << relay.retries () << '\n'
+                  << "LIBZMQ_RELAY_HELD," << relay.held () << ',' << relay.peak () << std::endl;
         return 0;
+    }
     std::cerr << "[multi-relay-server] " << zmq_strerror (zmq_errno ()) << std::endl;
     return 1;
 }

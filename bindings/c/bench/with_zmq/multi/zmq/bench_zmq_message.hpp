@@ -17,6 +17,7 @@ class message_t
 
     message_t (const message_t &) = delete;
     message_t &operator= (const message_t &) = delete;
+    message_t (message_t &&other) noexcept : message_t () { zmq_msg_move (&_msg, &other._msg); }
 
     bool resize (size_t size)
     {

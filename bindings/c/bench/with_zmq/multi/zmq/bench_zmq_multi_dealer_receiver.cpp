@@ -19,8 +19,6 @@ constexpr char pattern[] = "DEALER_DEALER";
 
 struct samples_t
 {
-    long count = 0;
-    double sum = 0;
     bench_latency_sampler_t histogram;
 };
 

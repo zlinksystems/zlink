@@ -871,7 +871,7 @@ def run_split_server_client_test(
                     tail = read_pipe_tail(stdout, pending)
             if tail:
                 for line in tail.splitlines():
-                    if line.startswith("LIBZMQ_RELAY_BLOCKED,"):
+                    if line.startswith(("LIBZMQ_RELAY_", "LIBZMQ_STREAM_BLOCKED,")):
                         print(f"{line},server,{pattern_name},{transport},{fallback_size}")
                     capture_limits(line, "server", starts, ends, times, pattern_name)
                     if special_status(line):

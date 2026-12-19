@@ -223,5 +223,8 @@ Single과 Multi 모두 `BENCH_FIRST=zlink` 또는 `BENCH_FIRST=libzmq`로
 칸마다 어느 라이브러리를 먼저 실행할지 지정한다. 기본 순서는 Single에서
 libzmq 먼저, Multi에서 zlink 먼저다. Multi는 본 측정에서 적용한 zlink
 큐 한도가 사전 실행과 다르면 같은 칸의 두 결과를 실패로 처리한다.
-libzmq 중계 서버가 막힌 경로 때문에 같은
-메시지를 다시 보낸 횟수는 `LIBZMQ_RELAY_BLOCKED` 줄에 남긴다.
+
+libzmq 중계 서버는 막힌 경로의 응답을 순서대로 보관하고 다른 경로를 계속 처리한다
+(`multi/zmq/bench_zmq_relay.hpp`). 보관 한도는 zlink 소켓의 대기 토큰 수와 같은 65,536건이다.
+다시 보낸 횟수는 `LIBZMQ_RELAY_BLOCKED`, 보관한 응답 수와 한꺼번에 보관한 최대 건수는 `LIBZMQ_RELAY_HELD`, STREAM 서버가 막힌
+횟수는 `LIBZMQ_STREAM_BLOCKED` 줄에 남긴다.
