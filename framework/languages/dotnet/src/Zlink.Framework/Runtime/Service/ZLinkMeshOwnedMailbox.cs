@@ -68,10 +68,11 @@ internal sealed class ZLinkMeshNodeOwnedMailbox(
     internal MeshClaim CreateClaim(MeshOwnerKind ownerKind)
     {
         // ChannelName mailboxes also use Node, with the channel as their identity.
-        // TakeRecordAsync already updates and publishes readiness on the mailbox lane;
-        // an ungated claim retains no FIFO prefix and needs no release turn.
+        // MeshClaim(singleReceive: true) flips _disposed to 1 inside ReceiveAsync, so
+        // Dispose skips Releaser after a normal receive (1 lane turn total) and only
+        // invokes Release to restore readiness when a reservation is abandoned unread.
         if (ownerKind == MeshOwnerKind.Node)
-            return new(singleReceive: true) { Receiver = TakeRecordAsync };
+            return new(singleReceive: true) { Receiver = TakeRecordAsync, Releaser = Release };
         return new()
         {
             Receiver = (batch, _) =>
