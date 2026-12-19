@@ -20,7 +20,9 @@ import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendConnectableSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitor;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
+import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
@@ -125,6 +127,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     private boolean closing;
     private volatile boolean receiveStopped;
     private volatile Thread receiveOwner;
+    private final ZLinkBackendSocketMonitor externalMonitor;
     private final AtomicBoolean dealerClosed = new AtomicBoolean(false);
 
     ZLinkClientServerClientRuntime(
@@ -133,6 +136,16 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             Runnable onTopologyChanged,
             BiConsumer<String, Throwable> onReceiveFailure,
             LongSupplier nanoTime) {
+        this(channelName, dealer, onTopologyChanged, onReceiveFailure, nanoTime, null);
+    }
+
+    ZLinkClientServerClientRuntime(
+            String channelName,
+            ZLinkBackendDealerSocket dealer,
+            Runnable onTopologyChanged,
+            BiConsumer<String, Throwable> onReceiveFailure,
+            LongSupplier nanoTime,
+            ZLinkMonitoringBackendAdapter monitoringBackend) {
         this.channelName = Objects.requireNonNull(channelName, "channelName");
         this.dealer = Objects.requireNonNull(dealer, "dealer");
         this.onTopologyChanged = onTopologyChanged == null ? () -> {} : onTopologyChanged;
@@ -153,8 +166,14 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         this.dealer.setChannelName(channelName);
         this.dealer.configureClientServerOptions(RoutingId.from(UUID.randomUUID()));
         if (this.dealer.supportsClientServerPoller()) {
+            this.externalMonitor = null;
             this.dealer.enableClientServerPoller();
             startPollerThread();
+        } else if (monitoringBackend != null) {
+            this.externalMonitor = monitoringBackend.openSocketMonitor(this.dealer);
+            startExternalMonitorThread(this.externalMonitor);
+        } else {
+            this.externalMonitor = null;
         }
     }
 
@@ -1003,6 +1022,59 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         owner.start();
     }
 
+    private void startExternalMonitorThread(ZLinkBackendSocketMonitor monitor) {
+        Thread owner =
+                new Thread(
+                        () -> runExternalMonitorLoop(monitor),
+                        "zlink-client-server-monitor-" + channelName);
+        owner.setDaemon(true);
+        this.receiveOwner = owner;
+        owner.start();
+    }
+
+    private void runExternalMonitorLoop(ZLinkBackendSocketMonitor monitor) {
+        while (!receiveStopped && !monitor.isClosed()) {
+            boolean readable;
+            try {
+                readable = monitor.waitForReadable(Duration.ofMillis(-1));
+            } catch (RuntimeException failure) {
+                if (receiveStopped || monitor.isClosed()) {
+                    break;
+                }
+                onReceiveFailure.accept(channelName, failure);
+                continue;
+            }
+            if (!readable || receiveStopped || monitor.isClosed()) {
+                break;
+            }
+            List<ZLinkBackendSocketMonitorEvent> events = null;
+            ZLinkBackendSocketMonitorEvent ev;
+            while ((ev = monitor.recvDontWait()) != null) {
+                if (events == null) {
+                    events = new ArrayList<>(4);
+                }
+                events.add(ev);
+            }
+            if (events != null) {
+                List<ZLinkBackendSocketMonitorEvent> batch = events;
+                boolean changed =
+                        stateLane.awaitResult(
+                                () -> {
+                                    boolean dirty = false;
+                                    for (ZLinkBackendSocketMonitorEvent event : batch) {
+                                        if (applyMonitorEventCore(event)) {
+                                            dirty = true;
+                                        }
+                                    }
+                                    return dirty;
+                                });
+                if (changed) {
+                    onTopologyChanged.run();
+                }
+            }
+        }
+    }
+
     private void runPollerLoop() {
         Received spare = new Received();
         try {
@@ -1255,7 +1327,27 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                 });
         receiveStopped = true;
         Thread owner = receiveOwner;
-        if (owner == null) {
+        if (externalMonitor != null) {
+            try {
+                externalMonitor.close();
+            } catch (RuntimeException failure) {
+                LOGGER.log(Level.FINE, "ClientServer external monitor close failed", failure);
+            }
+            if (owner != null && owner != Thread.currentThread()) {
+                boolean interrupted = false;
+                while (owner.isAlive()) {
+                    try {
+                        owner.join();
+                    } catch (InterruptedException interruption) {
+                        interrupted = true;
+                    }
+                }
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            closeDealerOnce();
+        } else if (owner == null) {
             closeDealerOnce();
         } else {
             dealer.signalClientServerPoller();

@@ -725,6 +725,7 @@ public final class ZLinkChannelRuntime
                 new ZLinkChannelRuntimeConfigurator(
                         channelBackend,
                         context,
+                        fanoutMonitoringBackend,
                         sockets,
                         dispatchRegistry,
                         channelHandlers,
@@ -890,8 +891,10 @@ public final class ZLinkChannelRuntime
                 || registrations.stream()
                         .noneMatch(
                                 channel ->
-                                        channel.kind() == ChannelKind.FANOUT
-                                                && channel.subscriberEnabled())) {
+                                        (channel.kind() == ChannelKind.FANOUT
+                                                        && channel.subscriberEnabled())
+                                                || (channel.kind() == ChannelKind.CLIENT_SERVER
+                                                        && channel.clientEnabled()))) {
             return null;
         }
         try {

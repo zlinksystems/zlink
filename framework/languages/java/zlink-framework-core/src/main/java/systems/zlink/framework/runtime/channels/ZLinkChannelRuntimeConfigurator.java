@@ -8,6 +8,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendPublisherSoc
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscriberSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapter;
+import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.transport.ZLinkListenerIdentity;
 
 import java.util.UUID;
@@ -17,6 +18,7 @@ import java.util.function.LongSupplier;
 final class ZLinkChannelRuntimeConfigurator {
     private final ZLinkChannelBackendAdapter backend;
     private final ZLinkBackendContext context;
+    private final ZLinkMonitoringBackendAdapter monitoringBackend;
     private final ZLinkChannelSocketRegistry sockets;
     private final ZLinkChannelDispatchRegistry dispatchRegistry;
     private final ZLinkChannelHandlerCatalog handlers;
@@ -29,6 +31,7 @@ final class ZLinkChannelRuntimeConfigurator {
     ZLinkChannelRuntimeConfigurator(
             ZLinkChannelBackendAdapter backend,
             ZLinkBackendContext context,
+            ZLinkMonitoringBackendAdapter monitoringBackend,
             ZLinkChannelSocketRegistry sockets,
             ZLinkChannelDispatchRegistry dispatchRegistry,
             ZLinkChannelHandlerCatalog handlers,
@@ -39,6 +42,7 @@ final class ZLinkChannelRuntimeConfigurator {
             LongSupplier nanoTime) {
         this.backend = backend;
         this.context = context;
+        this.monitoringBackend = monitoringBackend;
         this.sockets = sockets;
         this.dispatchRegistry = dispatchRegistry;
         this.handlers = handlers;
@@ -69,7 +73,8 @@ final class ZLinkChannelRuntimeConfigurator {
                             dealer,
                             sockets::signalTopologyChanged,
                             onClientServerReceiveFailure,
-                            nanoTime);
+                            nanoTime,
+                            monitoringBackend);
             sockets.registerClientServerClient(channel.name(), client);
             channel.clientConnections().attach(client.manualEndpointAdapter());
         }
