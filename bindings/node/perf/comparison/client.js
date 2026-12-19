@@ -13,6 +13,7 @@ const {
   encodeOperation,
   validateIdentity,
   validTicks,
+  startRequest,
   request,
   print,
   ticks,
@@ -89,51 +90,124 @@ async function run(
       let depthArea = 0n;
       let active = 0;
       let peak = 0;
+      let failed = false;
+      let fail;
+      let drainResolve;
+      let completedInRound = 0;
+      let yieldTurn;
       const start = ticks();
       const end = start + BigInt(duration) * 1000000000n;
       const deadline = end + drainNs;
       const appliedHwmBytes = Number(
         context.getCoreHwmBudgetSnapshot().totalAppliedHwmBytes,
       );
+      // The first failure ends the window at once instead of hiding behind the drain deadline.
+      const failure = new Promise((_, reject) => {
+        fail = (error) => {
+          failed = true;
+          reject(error);
+        };
+      });
+      failure.catch(() => undefined);
+      function finishOperation() {
+        if (--active === 0 && drainResolve !== undefined) {
+          const resolve = drainResolve;
+          drainResolve = undefined;
+          resolve();
+        }
+      }
+      // Yield once per round of admissions so immediate completions cannot starve reply polling.
+      function yieldAfterRound() {
+        if (failed || ticks() >= end) return undefined;
+        if (yieldTurn !== undefined) return yieldTurn;
+        if (++completedInRound < concurrency) return undefined;
+        completedInRound = 0;
+        yieldTurn = new Promise((resolve) =>
+          setImmediate(() => {
+            yieldTurn = undefined;
+            resolve();
+          }),
+        );
+        return yieldTurn;
+      }
       const lanes = sequences.map(async (_, clientId) => {
         const message = streamRequests[clientId];
         setPhase(message, phase);
-        for (let issued = ticks(); issued < end; issued = ticks()) {
+        for (let issued = ticks(); issued < end && !failed; issued = ticks()) {
           const body = encodeOperation(message, ++sequences[clientId], issued);
           peak = Math.max(peak, ++active);
           submitted++;
-          try {
-            if (mode === "request") {
-              const echo = JSON.parse(
-                await request(socket, body, drainTimeoutMs),
-              );
-              validateIdentity(message, echo);
-              if (
-                echo.payload !== message.payload ||
-                typeof echo.clockDomainId !== "string" ||
-                !echo.clockDomainId ||
-                !validTicks(echo.receivedTicks)
-              )
-                throw new Error("invalid reply payload or fields");
-            } else {
-              await socket.send().message(Buffer.from(body)).submit().admitted;
+          if (mode === "request") {
+            // Capture per-call identity before the stream reuses message for the next operation.
+            const expectedSequence = message.sequence;
+            const expectedCorrelationId = message.correlationId;
+            let operation;
+            try {
+              operation = startRequest(socket, body, drainTimeoutMs);
+            } catch (error) {
+              fail(error);
+              finishOperation();
+              throw error;
             }
-            const terminal = ticks();
-            if (terminal >= deadline)
-              throw new Error("comparison drain timed out");
-            if (terminal < end) completed++;
-            depthArea += (terminal < end ? terminal : end) - issued;
-          } finally {
-            active--;
+            operation.reply.then(
+              (text) => {
+                try {
+                  const echo = JSON.parse(text);
+                  validateIdentity(
+                    message,
+                    echo,
+                    expectedSequence,
+                    expectedCorrelationId,
+                  );
+                  if (
+                    echo.payload !== message.payload ||
+                    typeof echo.clockDomainId !== "string" ||
+                    !echo.clockDomainId ||
+                    !validTicks(echo.receivedTicks)
+                  )
+                    throw new Error("invalid reply payload or fields");
+                  const terminal = ticks();
+                  if (terminal >= deadline)
+                    throw new Error("comparison drain timed out");
+                  if (terminal < end) completed++;
+                  depthArea += (terminal < end ? terminal : end) - issued;
+                } catch (error) {
+                  fail(error);
+                } finally {
+                  finishOperation();
+                }
+              },
+              (error) => {
+                fail(error);
+                finishOperation();
+              },
+            );
+            await operation.admitted;
+            const pause = yieldAfterRound();
+            if (pause !== undefined) await pause;
+          } else {
+            try {
+              await socket.send().message(Buffer.from(body)).submit().admitted;
+              const terminal = ticks();
+              if (terminal >= deadline)
+                throw new Error("comparison drain timed out");
+              if (terminal < end) completed++;
+              depthArea += (terminal < end ? terminal : end) - issued;
+            } finally {
+              active--;
+            }
           }
         }
       });
-      for (const result of await withDeadline(
-        Promise.allSettled(lanes),
-        deadline,
-      )) {
-        if (result.status === "rejected") throw result.reason;
+      await withDeadline(Promise.race([Promise.all(lanes), failure]), deadline);
+      // Admission ends a lane; replies of its last requests may still be outstanding.
+      if (active > 0) {
+        const drained = new Promise((resolve) => {
+          drainResolve = resolve;
+        });
+        await withDeadline(Promise.race([drained, failure]), deadline);
       }
+      if (failed) await failure;
       peakInFlight = Math.max(peakInFlight, peak);
       return {
         completed,
