@@ -2750,19 +2750,24 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${CMAKE_CURRENT_BINARY_DIR})
   add_dependencies(test_cpp_framework_client_server_observation
     zlink_framework_service_wire_proto)
-  add_zlink_framework_test(
-    test_cpp_framework_client_server_single_dealer
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_single_dealer.cpp
-    "framework-unit;framework-contract;framework-client-server;framework-monitoring")
-  target_sources(test_cpp_framework_client_server_single_dealer PRIVATE
+  foreach(_cs_sd_target IN ITEMS
+      test_cpp_framework_client_server_single_dealer_transport
+      test_cpp_framework_client_server_single_dealer_server
+      test_cpp_framework_client_server_single_dealer_topology)
+    add_zlink_framework_test(
+      ${_cs_sd_target}
+      tests/Zlink.Framework.UnitTests/${_cs_sd_target}.cpp
+      "framework-unit;framework-regression;framework-client-server;framework-monitoring")
+    target_use_zlink_gtest_main(${_cs_sd_target})
+    target_include_directories(${_cs_sd_target} PRIVATE
+      ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+      ${CMAKE_CURRENT_BINARY_DIR})
+    add_dependencies(${_cs_sd_target}
+      zlink_framework_service_wire_proto
+      zlink_framework_channel_header_proto)
+  endforeach()
+  target_sources(test_cpp_framework_client_server_single_dealer_transport PRIVATE
     tests/support/allocation_counter.cpp)
-  target_use_zlink_gtest_main(test_cpp_framework_client_server_single_dealer)
-  target_include_directories(test_cpp_framework_client_server_single_dealer PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
-    ${CMAKE_CURRENT_BINARY_DIR})
-  add_dependencies(test_cpp_framework_client_server_single_dealer
-    zlink_framework_service_wire_proto
-    zlink_framework_channel_header_proto)
   add_executable(test_cpp_framework_client_server_manual_snapshot
     tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_manual_snapshot.cpp)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_client_server_manual_snapshot)
