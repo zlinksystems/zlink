@@ -87,8 +87,10 @@ public final class ZLinkChannelEnvelope {
         public boolean canCorrelateReply() {
             if (correlationId == null || correlationId.isEmpty() || correlationId.length() > 64)
                 return false;
-            for (int i = 0; i < correlationId.length(); i++)
-                if (correlationId.charAt(i) > 0x7f) return false;
+            for (int i = 0; i < correlationId.length(); i++) {
+                char c = correlationId.charAt(i);
+                if (c == '\0' || c > 0x7f) return false;
+            }
             return true;
         }
 
