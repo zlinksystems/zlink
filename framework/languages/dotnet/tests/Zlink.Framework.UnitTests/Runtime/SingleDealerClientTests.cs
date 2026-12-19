@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -11,6 +12,7 @@ using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Channels;
+using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
@@ -1805,6 +1807,132 @@ public sealed class SingleDealerClientTests
         public void Dispose() => inner.Dispose();
 
         public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+
+    public sealed record TimedReq(string Value);
+
+    public sealed record TimedRep(string Value);
+
+    public sealed class DelayedTimedReqProbe
+    {
+        public int HandlerCalls;
+        public TimeSpan ReplyDelay;
+    }
+
+    public sealed class DelayedTimedReqHandler(DelayedTimedReqProbe probe)
+        : IZLinkRequestHandler<TimedReq, TimedRep>
+    {
+        public async ValueTask<TimedRep> HandleAsync(
+            TimedReq request,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            Interlocked.Increment(ref probe.HandlerCalls);
+            if (probe.ReplyDelay > TimeSpan.Zero)
+                await Task.Delay(probe.ReplyDelay, cancellationToken).ConfigureAwait(false);
+            return new TimedRep(request.Value);
+        }
+    }
+
+    private sealed class SlowTimedReqSerializer : IZLinkMessageSerializer
+    {
+        public TimeSpan Delay;
+
+        public ZLinkEncodedPayload Serialize(object value, Type type)
+        {
+            if (Delay > TimeSpan.Zero)
+                Thread.Sleep(Delay);
+            return ZLinkEncodedPayload.From(JsonSerializer.SerializeToUtf8Bytes(value, type));
+        }
+
+        public object? Deserialize(ZLinkEncodedPayload payload, Type type) =>
+            JsonSerializer.Deserialize(payload.Bytes.Span, type);
+    }
+
+    [Fact]
+    public async Task ClientServerRequest_SubtractsSerializationTimeFromSubmitTimeout_AndSkipsSendWhenExpired()
+    {
+        var probe = new DelayedTimedReqProbe();
+        var serverSerializer = new SlowTimedReqSerializer();
+        var serverServices = new ServiceCollection();
+        serverServices.AddSingleton(probe);
+        serverServices.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .AddRequestHandler<DelayedTimedReqHandler, TimedReq, TimedRep>();
+        });
+        await using var server = serverServices.BuildServiceProvider();
+        server
+            .GetRequiredService<ZLinkFrameworkRegistration>()
+            .Codecs.AddSerializer(
+                "application/x-timed",
+                serverSerializer,
+                static type => type == typeof(TimedReq) || type == typeof(TimedRep)
+            );
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        await serverRuntime.StartAsync(CancellationToken.None);
+        var endpoint = serverRuntime
+            .GetListenerStatus(ZLinkListenerKind.ClientServer, "work")
+            .Endpoint!;
+
+        var clientSerializer = new SlowTimedReqSerializer();
+        var clientServices = new ServiceCollection();
+        clientServices.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Client().Connect(endpoint)
+        );
+        await using var client = clientServices.BuildServiceProvider();
+        client
+            .GetRequiredService<ZLinkFrameworkRegistration>()
+            .Codecs.AddSerializer(
+                "application/x-timed",
+                clientSerializer,
+                static type => type == typeof(TimedReq) || type == typeof(TimedRep)
+            );
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+        await clientRuntime.StartAsync(CancellationToken.None);
+        try
+        {
+            var transport = clientRuntime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(() => transport.ReadyCount == 1, TimeSpan.FromSeconds(5));
+            var route = client.GetRequiredService<IZLinkRouteClient>();
+
+            // Case 1: Serialization consumes the full timeout -> must fail with DeadlineExceeded
+            // without sending anything to the server.
+            clientSerializer.Delay = TimeSpan.FromMilliseconds(160);
+            probe.ReplyDelay = TimeSpan.Zero;
+            var expiredError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await route
+                    .RequestToChannel("work", new TimedReq("expired"))
+                    .Timeout(TimeSpan.FromMilliseconds(100))
+                    .Async<TimedRep>()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, expiredError.Kind);
+            await Task.Delay(100);
+            Assert.Equal(0, Volatile.Read(ref probe.HandlerCalls));
+
+            // Case 2: Serialization consumes 220ms of a 300ms timeout (~80ms left).
+            // A server replying after 200ms must time out rather than receiving the full 300ms.
+            clientSerializer.Delay = TimeSpan.FromMilliseconds(220);
+            probe.ReplyDelay = TimeSpan.FromMilliseconds(200);
+            var partialError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await route
+                    .RequestToChannel("work", new TimedReq("partial"))
+                    .Timeout(TimeSpan.FromMilliseconds(300))
+                    .Async<TimedRep>()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, partialError.Kind);
+        }
+        finally
+        {
+            await clientRuntime.StopAsync(CancellationToken.None);
+            await serverRuntime.StopAsync(CancellationToken.None);
+        }
     }
 
     private static int NextFreePort()

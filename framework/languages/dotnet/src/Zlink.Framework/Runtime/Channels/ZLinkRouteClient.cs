@@ -245,6 +245,8 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
     )
     {
         _submission.ClaimRequest(runtime);
+        var timeProvider = runtime.Registration.TimeProvider;
+        var startedTimestamp = timeProvider.GetTimestamp();
         var packetName = ZLinkMessageNameResolver.ResolveFromMessage(request);
         var timeout = _timeout ?? runtime.Registration.ResolveChannelRequestTimeout(channelName);
         var clientServer = runtime.IsClientServerClientChannel(channelName);
@@ -265,7 +267,7 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
                 clientServer
             );
             var header = ZLinkClientCallCodec.CreateEnvelope(
-                runtime.Registration.TimeProvider,
+                timeProvider,
                 ZLinkMessageKind.Request,
                 channelName,
                 packetName,
@@ -278,11 +280,21 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
             if (clientServer)
             {
                 var record = runtime.EncodeClientServerChannelCall(header, request);
+                var remaining = timeout - timeProvider.GetElapsedTime(startedTimestamp);
+                if (remaining <= TimeSpan.Zero)
+                {
+                    record.Dispose();
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.DeadlineExceeded,
+                        $"ClientServer channel '{channelName}' request timed out.",
+                        ZLinkRetryAdvice.RetryAfterBackoff
+                    );
+                }
                 var replyParts = await runtime
                     .RequestClientServerChannelAsync(
                         channelName,
                         record,
-                        timeout,
+                        remaining,
                         cancellationToken,
                         requestAdmission: requestAdmission
                     )

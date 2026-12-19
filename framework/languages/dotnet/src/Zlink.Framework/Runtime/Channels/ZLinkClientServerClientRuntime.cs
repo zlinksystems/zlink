@@ -430,6 +430,17 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             record.Dispose();
             return ValueTask.FromCanceled<IReadOnlyList<Message>>(cancellationToken);
         }
+        if (timeout <= TimeSpan.Zero)
+        {
+            record.Dispose();
+            return ValueTask.FromException<IReadOnlyList<Message>>(
+                new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    $"ClientServer channel '{_channelName}' request timed out.",
+                    ZLinkRetryAdvice.RetryAfterBackoff
+                )
+            );
+        }
         if (!TryEnterSubmit())
         {
             record.Dispose();
