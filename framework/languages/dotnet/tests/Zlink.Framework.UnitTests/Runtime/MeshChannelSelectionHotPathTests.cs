@@ -460,7 +460,12 @@ public sealed class MeshChannelSelectionHotPathTests
     public async Task Relocation_prepare_does_not_submit_when_the_view_route_differs_from_the_chunk_route()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
-        await using var source = new ZLinkManagedMeshNode(context, "mesh");
+        // The rejection must come from route identity, independent of wall-clock scheduling.
+        await using var source = new ZLinkManagedMeshNode(
+            context,
+            "mesh",
+            deadlineTimeProvider: new ControllableTimeProvider()
+        );
         var targetRid = RoutingId.From("prepare-route-target");
         var peer = new ZLinkMeshPeer(1)
         {

@@ -2,6 +2,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Channels;
+using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.UnitTests;
@@ -242,6 +245,87 @@ public sealed class ClientServerLoopOwnershipTests
         {
             await gate.HoldAsync().ConfigureAwait(false);
             return new GatedReply(request.Value);
+        }
+    }
+
+    [Fact]
+    public async Task Fatal_pool_failure_ends_server_source_and_is_reported_once()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(ClientServerLoopOwnershipTests),
+                nameof(Fatal_pool_failure_ends_server_source_and_is_reported_once)
+            )
+        )
+            return;
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        using var router = context.CreateRouterSocket();
+        var failure = new InvalidOperationException("fatal server pool");
+        var poller = new MeshReceiveWakeTests.ControlledReceivePoller
+        {
+            BeforeWait = () => throw failure,
+        };
+        var source = ZLinkProcessExecutionPool.CreateReceiveSource(() => poller);
+        using var stop = new CancellationTokenSource();
+        using var errors = new ZLinkRuntimeErrorSink();
+        var reports = 0;
+        Exception? reported = null;
+        errors.UnhandledCallbackException += exception =>
+        {
+            reported = exception;
+            Interlocked.Increment(ref reports);
+        };
+        var runner = new ZLinkRuntimeTaskRunner(errors, stop.Token);
+        using var queue = new ZLinkApplicationJobQueue(
+            ZLinkApplicationJobQueueCapacityResolver.Resolve(
+                ZLinkApplicationJobQueueProfile.Balanced,
+                int.MaxValue,
+                1
+            )
+        );
+        var identity = new ZLinkClientServerServerIdentity(
+            "work",
+            RoutingId.From("fatal-server"),
+            1,
+            "plaintext",
+            1,
+            "inproc://fatal-server"
+        );
+        var loop = new ZLinkChannelReceiveLoop(null!, null!);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ended = runner.Run(
+            "server-fatal-test",
+            token =>
+            {
+                var receiving = loop.RunClientServerLoop(
+                    "work",
+                    router,
+                    identity,
+                    queue,
+                    errors,
+                    token,
+                    token
+                );
+                started.TrySetResult();
+                return receiving;
+            }
+        );
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await poller.FirstWait.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            poller.AllowWait();
+            await ended.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, Volatile.Read(ref reports));
+            Assert.Same(failure, reported);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            poller.ReleaseWait();
+            await ended.WaitAsync(TimeSpan.FromSeconds(5));
+            await runner.StopAsync();
+            Assert.Same(failure, await Record.ExceptionAsync(() => source.DisposeAsync().AsTask()));
         }
     }
 }

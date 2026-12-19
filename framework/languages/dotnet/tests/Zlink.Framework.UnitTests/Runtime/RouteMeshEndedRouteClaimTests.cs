@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Messaging;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
 namespace Zlink.Framework.UnitTests;
@@ -27,6 +28,7 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
             return;
 
         ObservedRouter? router = null;
+        MeshReceiveWakeTests.ControlledReceivePoller? poller = null;
         await using var fixture = new Fixture(
             (owner, native) =>
                 router = new ObservedRouter(
@@ -35,7 +37,7 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
                     () => owner.Route.SelectedGeneration
                 ),
             () =>
-                new MeshReceiveWakeTests.ControlledReceivePoller(socket =>
+                poller = new MeshReceiveWakeTests.ControlledReceivePoller(socket =>
                     socket is ObservedRouter decorated ? decorated.Native : socket
                 )
                 {
@@ -50,10 +52,21 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         Assert.Equal("current", await fixture.NextDeliveryAsync());
         await observedRouter.CurrentDataDrained.WaitAsync(ObservationTimeout);
 
-        var (blocked, receipt) = observedRouter.HoldUntilRouteEnds();
+        // Keep Core's input unclaimed while the same receive owner applies the
+        // route snapshot, then restore its normal readable interest.
+        const PollEventFlags infrastructure =
+            PollEventFlags.PollErr
+            | PollEventFlags.PollOut
+            | PollEventFlags.PollCompletion
+            | PollEventFlags.PollRoute
+            | PollEventFlags.PollConnect;
+        fixture.Node._poller!.Modify(observedRouter, infrastructure);
+        await poller!.SourcePaused.Task.WaitAsync(ObservationTimeout);
+        var receipt = observedRouter.ObserveNextChannelRecord();
         SendChannel(first, "ended");
-        await blocked.WaitAsync(ObservationTimeout);
         first.Close();
+        await WaitUntilAsync(() => fixture.Route.SelectedGeneration == 0);
+        fixture.Node._poller.Modify(observedRouter, infrastructure | PollEventFlags.PollIn);
 
         var observed = await receipt.WaitAsync(ObservationTimeout);
         output.WriteLine(
@@ -188,7 +201,7 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
             );
             try
             {
-                dealer.Send().Messages(wire).Submit();
+                dealer.Send().Message(Assert.Single(wire)).Submit();
             }
             finally
             {
@@ -312,7 +325,8 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
 
         internal void SendAdmission(IDealerSocket dealer, WireCommand command)
         {
-            using var head = Message.From(
+            using var head = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
                     command,
                     MeshName,
@@ -377,22 +391,11 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         Func<ulong> appliedGeneration
     ) : PressureRouter(inner)
     {
-        private sealed class Hold
-        {
-            internal readonly TaskCompletionSource Blocked = new(
-                TaskCreationOptions.RunContinuationsAsynchronously
-            );
-            internal readonly TaskCompletionSource<(ulong Receipt, ulong Selected)> Receipt = new(
-                TaskCreationOptions.RunContinuationsAsynchronously
-            );
-            internal bool RouteEnded;
-        }
-
         private readonly TaskCompletionSource _currentDataDrained = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         private bool _readCurrentData;
-        private Hold? _hold;
+        private TaskCompletionSource<(ulong Receipt, ulong Selected)>? _nextReceipt;
         internal IRouterSocket Native => inner;
         internal Task CurrentDataDrained => _currentDataDrained.Task;
 
@@ -402,50 +405,34 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
                 _currentDataDrained.TrySetResult();
         }
 
-        internal (Task Blocked, Task<(ulong Receipt, ulong Selected)> Receipt) HoldUntilRouteEnds()
+        internal Task<(ulong Receipt, ulong Selected)> ObserveNextChannelRecord()
         {
-            var hold = new Hold();
-            Volatile.Write(ref _hold, hold);
-            return (hold.Blocked.Task, hold.Receipt.Task);
-        }
-
-        public override IReadOnlyList<RouterRoute> RoutesSnapshot()
-        {
-            var routes = base.RoutesSnapshot();
-            if (
-                Volatile.Read(ref _hold) is { } hold
-                && !routes.Any(route => route.RoutingId == peer)
-            )
-                hold.RouteEnded = true;
-            return routes;
+            var receipt = new TaskCompletionSource<(ulong, ulong)>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            Volatile.Write(ref _nextReceipt, receipt);
+            return receipt.Task;
         }
 
         public override bool Recv(Received result, RecvFlags flags = RecvFlags.None)
         {
-            var hold = Volatile.Read(ref _hold);
-            if (hold is { RouteEnded: false })
-            {
-                hold.Blocked.TrySetResult();
-                return false;
-            }
             if (!base.Recv(result, flags))
                 return false;
             if (
-                hold is null
-                && ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                    result.FirstPart().AsReadOnlySpan(),
-                    result.Parts.Count,
+                result.RoutingId == peer
+                && ZLinkServiceWireCodec.TryDecodeWireRecord(
+                    result.Parts,
                     out var wire,
                     out _,
-                    result.Parts.Count == 2 ? result.Parts[1].Size : null
+                    out _
                 )
                 && wire.ChannelSend is not null
             )
-                Volatile.Write(ref _readCurrentData, true);
-            if (hold is not null && result.RoutingId == peer)
             {
-                Volatile.Write(ref _hold, null);
-                hold.Receipt.TrySetResult((result.RouteGeneration, appliedGeneration()));
+                Volatile.Write(ref _readCurrentData, true);
+                Interlocked
+                    .Exchange(ref _nextReceipt, null)
+                    ?.TrySetResult((result.RouteGeneration, appliedGeneration()));
             }
             return true;
         }

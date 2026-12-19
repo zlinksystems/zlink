@@ -41,10 +41,21 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
                     serverBundle.ClientServerServer
                         ?? throw new InvalidOperationException(
                             "ClientServer server identity is not initialized."
-                        )
+                        ),
+                    _locationRuntime
                 );
-                await PublishAsync(server, ZLinkLocationWriteIntent.NewClaim, cancellationToken)
-                    .ConfigureAwait(false);
+                _locationRuntime.OwnerAdmissionChanged += server.OnOwnerAdmissionChanged;
+                server.SyncOwnerAdmission();
+                try
+                {
+                    await PublishAsync(server, ZLinkLocationWriteIntent.NewClaim, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    _locationRuntime.OwnerAdmissionChanged -= server.OnOwnerAdmissionChanged;
+                    throw;
+                }
                 _servers.Add(server);
             }
 
@@ -156,6 +167,8 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
         _clients.Clear();
 
         foreach (var server in _servers)
+        {
+            _locationRuntime.OwnerAdmissionChanged -= server.OnOwnerAdmissionChanged;
             try
             {
                 _ = await _store
@@ -173,6 +186,7 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
             {
                 failures.Add(exception);
             }
+        }
 
         _servers.Clear();
 
@@ -235,10 +249,25 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
         return result;
     }
 
-    private sealed class LocalServer(ZLinkClientServerServerIdentity identity)
+    private sealed class LocalServer
     {
-        internal ZLinkClientServerServerIdentity Identity { get; } = identity;
+        private readonly Func<bool> _isOwnerAdmissionOpen;
+
+        internal LocalServer(
+            ZLinkClientServerServerIdentity identity,
+            ZLinkLocationRuntime locationRuntime
+        )
+        {
+            Identity = identity;
+            _isOwnerAdmissionOpen = () => locationRuntime.IsOwnerAdmissionOpen;
+            OnOwnerAdmissionChanged = _ => SyncOwnerAdmission();
+        }
+
+        internal ZLinkClientServerServerIdentity Identity { get; }
         internal string ChannelName => Identity.ChannelName.Value;
+        internal Action<bool> OnOwnerAdmissionChanged { get; }
+
+        internal void SyncOwnerAdmission() => Identity.SyncOwnerAdmission(_isOwnerAdmissionOpen);
     }
 
     private sealed class ClientLoop(
@@ -289,8 +318,7 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
         private async ValueTask ReconcileAsync(CancellationToken cancellationToken)
         {
             var rows = await ListAllAsync(cancellationToken).ConfigureAwait(false);
-            var desired =
-                new Dictionary<(RoutingId ServerRid, ulong LifecycleGeneration), Target>();
+            var desired = new List<ZLinkClientServerServerDescriptor>(rows.Count);
             foreach (var row in rows)
             {
                 if (
@@ -319,21 +347,10 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
                 )
                     continue;
                 _observedRevisions[revisionKey] = row.DescriptorRevision;
-                desired[revisionKey] = new Target(
-                    row.ServerRid,
-                    row.LifecycleGeneration,
-                    row.Endpoint,
-                    row.Weight,
-                    row.State == ZLinkFrameworkRuntimeState.Serving && row.Weight > 0
-                );
+                desired.Add(row);
             }
 
-            await runtime
-                .ReplaceAutomaticAsync(
-                    rows.Where(row => desired.ContainsKey((row.ServerRid, row.LifecycleGeneration)))
-                        .ToArray()
-                )
-                .ConfigureAwait(false);
+            await runtime.ReplaceAutomaticAsync(desired).ConfigureAwait(false);
         }
 
         private async ValueTask<IReadOnlyList<ZLinkClientServerServerDescriptor>> ListAllAsync(
@@ -394,13 +411,5 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
             }
             await runtime.ReplaceAutomaticAsync([]).ConfigureAwait(false);
         }
-
-        private sealed record Target(
-            RoutingId Rid,
-            ulong LifecycleGeneration,
-            string Endpoint,
-            int Weight,
-            bool Selectable
-        );
     }
 }

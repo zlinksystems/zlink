@@ -96,39 +96,34 @@ public sealed class RawPortCloseFailureTests
     [Fact]
     public async Task ClientRuntime_Preserves_Connection_After_Failed_Close()
     {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(RawPortCloseFailureTests),
+                nameof(ClientRuntime_Preserves_Connection_After_Failed_Close)
+            )
+        )
+            return;
         using var context = Systems.Zlink.Zlink.CreateContext();
         using var socket = context.CreateDealerSocket();
         var dealer = DispatchProxy.Create<IDealerSocket, CloseFailureProxy>();
         var proxy = (CloseFailureProxy)(object)dealer;
         proxy.Inner = socket;
         proxy.FailClose = true;
+        await using var process = ZLinkProcessExecutionPool.CreateReceiveSource(() =>
+            new SubscriberPoller(dealer, socket)
+        );
+        var backend = DispatchProxy.Create<IZLinkBackendRuntimeContext, CloseFailureProxy>();
+        ((CloseFailureProxy)(object)backend).Dealer = dealer;
         using var errors = new ZLinkRuntimeErrorSink();
         var runner = new ZLinkRuntimeTaskRunner(errors, CancellationToken.None);
-        await using var deadlineLane = new ZLinkStateLane();
-        await using var deadlines = new ZLinkRequestDeadlineIndex(deadlineLane);
         var runtime = new ZLinkClientServerClientRuntime(
             "events",
-            null!,
-            null!,
-            null!,
+            backend,
+            new ZLinkSocketConfig(),
             CancellationToken.None,
             errors,
             runner
         );
-        var connection = new ZLinkClientServerClientRuntime.Connection(
-            "events",
-            "tcp://127.0.0.1:1",
-            null,
-            dealer,
-            CancellationToken.None,
-            null!,
-            _ => { },
-            TimeProvider.System,
-            errors,
-            runner,
-            deadlines
-        );
-        runtime._connections.Add("manual:tcp://127.0.0.1:1", connection);
         await Assert.ThrowsAnyAsync<Exception>(async () => await runtime.DisposeAsync());
         await runtime.DisposeAsync();
         Assert.Equal(2, proxy.CloseAttempts);
@@ -413,7 +408,7 @@ public sealed class RawPortCloseFailureTests
         Assert.Equal(2, socketProxy.CloseAttempts);
     }
 
-    private sealed class SubscriberPoller(ISubSocket proxySocket, ISubSocket nativeSocket) : IPoller
+    private sealed class SubscriberPoller(IZlinkSocket proxySocket, IZlinkSocket nativeSocket) : IPoller
     {
         private readonly IPoller _inner = Systems.Zlink.Zlink.CreatePoller();
 
@@ -464,6 +459,7 @@ public sealed class RawPortCloseFailureTests
     {
         public object Inner { get; set; } = null!;
         public IRouterSocket? Router { get; set; }
+        public IDealerSocket? Dealer { get; set; }
         public ISubSocket? Subscriber { get; set; }
         public TaskCompletionSource CloseAttempted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -479,6 +475,8 @@ public sealed class RawPortCloseFailureTests
             var method = targetMethod!;
             if (method.Name == nameof(IContext.CreateRouterSocket))
                 return Router;
+            if (method.Name == nameof(IZLinkBackendRuntimeContext.CreateDealerSocket))
+                return Dealer;
             if (method.Name == nameof(IZLinkBackendRuntimeContext.CreateSubscriberSocket))
                 return Subscriber;
             if (BlockClose && method.Name is "Dispose" or "DisposeAsync")

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Google.Protobuf;
+using Zlink.Framework.Runtime.Messaging;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 
@@ -196,7 +197,7 @@ public sealed class MeshNodeHelloSubmissionTests
             1,
             new Dictionary<string, uint> { [MeshName] = 100 }
         );
-        using (var hello = Message.From(helloBytes))
+        using (var hello = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, helloBytes))
             await peer.Send(localRid).Message(hello).Async().EnsureAcceptedAsync();
         Assert.Equal(WireCommand.Admit, ReceiveAdmission(peer, poller).Command);
         await CompleteSubmissions(node);
@@ -262,7 +263,7 @@ public sealed class MeshNodeHelloSubmissionTests
             while (peer.Recv(received, RecvFlags.DontWait))
                 Assert.False(
                     ZLinkServiceWireCodec.TryDecodeRouteAdmission(
-                        received.FirstPart().AsSpan(),
+                        RawMeshPeerAdmission.ServiceHead(received.Parts),
                         out _,
                         out _,
                         out _
@@ -364,7 +365,8 @@ public sealed class MeshNodeHelloSubmissionTests
             node.PublishDraining();
 
         using (
-            var message = Message.From(
+            var message = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
                     WireCommand.Hello,
                     MeshName,
@@ -389,7 +391,8 @@ public sealed class MeshNodeHelloSubmissionTests
         );
 
         using (
-            var message = Message.From(
+            var message = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
                     WireCommand.Admit,
                     MeshName,
@@ -459,7 +462,7 @@ public sealed class MeshNodeHelloSubmissionTests
             using var received = Received.Create();
             if (!peer.Recv(received, RecvFlags.DontWait))
                 break;
-            Assert.Equal(first.Bytes, received.FirstPart().AsSpan().ToArray());
+            Assert.Equal(first.Bytes, RawMeshPeerAdmission.ServiceHead(received.Parts).ToArray());
         }
 
         var admitBytes = ZLinkServiceWireCodec.EncodeRouteAdmission(
@@ -821,12 +824,12 @@ public sealed class MeshNodeHelloSubmissionTests
         bool extraPart = false
     )
     {
-        using var message = Message.From(head);
+        using var message = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, head);
         if (
-            !ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                head,
-                extraPart ? 2 : 1,
+            !ZLinkServiceWireCodec.TryDecodeWireRecord(
+                extraPart ? [message, message] : [message],
                 out var wire,
+                out _,
                 out _
             )
         )
@@ -835,10 +838,10 @@ public sealed class MeshNodeHelloSubmissionTests
             peerRid,
             generation,
             17,
-            extraPart ? [message, message] : [message],
             () => throw new Xunit.Sdk.XunitException("REJECT must not capture a reply."),
             () => throw new Xunit.Sdk.XunitException("REJECT must not capture a send."),
-            wire
+            wire,
+            default
         );
     }
 
@@ -852,7 +855,7 @@ public sealed class MeshNodeHelloSubmissionTests
         {
             if (
                 ZLinkServiceWireCodec.TryDecodeRouteAdmission(
-                    received.FirstPart().AsSpan(),
+                    RawMeshPeerAdmission.ServiceHead(received.Parts),
                     out var command,
                     out _,
                     out _
@@ -890,13 +893,17 @@ public sealed class MeshNodeHelloSubmissionTests
             if (
                 peer.Recv(received, RecvFlags.DontWait)
                 && ZLinkServiceWireCodec.TryDecodeRouteAdmission(
-                    received.FirstPart().AsSpan(),
+                    RawMeshPeerAdmission.ServiceHead(received.Parts),
                     out var command,
                     out var record,
                     out _
                 )
             )
-                return (command, record, received.FirstPart().AsSpan().ToArray());
+                return (
+                    command,
+                    record,
+                    RawMeshPeerAdmission.ServiceHead(received.Parts).ToArray()
+                );
         }
         throw new Xunit.Sdk.XunitException(
             "No admission descriptor was submitted within the observation bound."

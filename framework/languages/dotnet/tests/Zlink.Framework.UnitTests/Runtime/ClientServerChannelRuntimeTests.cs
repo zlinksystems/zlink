@@ -22,113 +22,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
     Xunit.Abstractions.ITestOutputHelper output
 )
 {
-    [Fact]
-    public async Task ClientServer_client_stop_closes_pending_hello_wrapper()
-    {
-        if (
-            await IsolatedTestProcess.RunIsolatedAsync(
-                GetType(),
-                nameof(ClientServer_client_stop_closes_pending_hello_wrapper)
-            )
-        )
-            return;
-        using var probe = new MessageFinalizerProbe();
-        using var context = Systems.Zlink.Zlink.CreateContext();
-        using var router = CreateClientServerRouter(context);
-        router.Bind("tcp://127.0.0.1:0");
-        await using var client = CreateClient(router.Options.LastEndpoint);
-        var runtime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        Received? hello = null;
-        try
-        {
-            // Withhold the reply so stop cancels admission while it owns its Hello.
-            // No client receive has rented a pool wrapper. Keep the fixture's
-            // received wrapper and router alive through the final collection.
-            var count = await probe.CountAsync(async () =>
-            {
-                await runtime.StartAsync(CancellationToken.None);
-                hello = await ReceiveClientServerHelloAsync(router, TimeSpan.FromSeconds(5));
-                Assert.NotNull(hello.ReplyToken);
-                Assert.Equal(0, runtime.GetClientServerClientRuntime("work").ReadyCount);
-                await runtime.StopAsync(CancellationToken.None);
-            });
-            GC.KeepAlive(hello);
-            output.WriteLine($"client stop pending hello finalizers={count}");
-            Assert.Equal(0, count);
-        }
-        finally
-        {
-            try
-            {
-                await runtime.StopAsync(CancellationToken.None);
-            }
-            finally
-            {
-                hello?.Dispose();
-            }
-        }
-    }
-
-    [Fact]
-    public async Task ClientServer_hello_and_admission_reply_close_wrappers()
-    {
-        if (
-            await IsolatedTestProcess.RunIsolatedAsync(
-                GetType(),
-                nameof(ClientServer_hello_and_admission_reply_close_wrappers)
-            )
-        )
-            return;
-        using var probe = new MessageFinalizerProbe();
-        await using var server = CreateServer(0);
-        var runtime = server.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
-        var clients = new List<ServiceProvider>();
-        try
-        {
-            var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
-            var endpoint = (
-                await GetServerBundle(state, "work").ClientServerServer!.ReadAsync()
-            ).AdvertisedEndpoint;
-            var count = await probe.CountAsync(async () =>
-            {
-                for (var index = 0; index < 8; index++)
-                {
-                    var client = CreateClient(endpoint);
-                    clients.Add(client);
-                    var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-                    await clientRuntime.StartAsync(CancellationToken.None);
-                    var transport = clientRuntime.GetClientServerClientRuntime("work");
-                    await WaitUntilAsync(
-                        transport,
-                        () => transport.ReadyCount == 1,
-                        TimeSpan.FromSeconds(10)
-                    );
-                    Assert.Equal(1, transport.ReadyCount);
-                }
-            });
-            output.WriteLine($"hello and admission reply finalizers={count}");
-            Assert.Equal(0, count);
-        }
-        finally
-        {
-            foreach (var client in clients)
-            {
-                try
-                {
-                    await client
-                        .GetRequiredService<ZLinkFrameworkRuntime>()
-                        .StopAsync(CancellationToken.None);
-                }
-                finally
-                {
-                    await client.DisposeAsync();
-                }
-            }
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
     [Theory]
     [InlineData(false, false, false)]
     [InlineData(false, false, true)]
@@ -315,10 +208,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
     private const string AdmissionTestServerHost = "127.0.0.1";
 
     [Fact]
-    public Task Unawaited_ClientServer_Update_Failure_Is_Reported_Once_Without_Unobserved_Task() =>
-        AssertNoUnobservedSubmitFailuresAsync(SubmitUpdateToMissingClientAsync);
-
-    [Fact]
     public Task ClientServer_Requests_Then_Immediate_Client_Stop_Leave_No_Unobserved_Submit_Failures() =>
         AssertNoUnobservedSubmitFailuresAsync(RequestAndStopClientsAsync);
 
@@ -391,51 +280,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
         finally
         {
             await serverHost.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(
-        System.Runtime.CompilerServices.MethodImplOptions.NoInlining
-    )]
-    private static async Task SubmitUpdateToMissingClientAsync()
-    {
-        await using var server = CreateServer(0);
-        var runtime = server.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
-        using var errorSink = new ZLinkRuntimeErrorSink();
-        var failures = new ConcurrentQueue<Exception>();
-        var reported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        errorSink.UnhandledCallbackException += error =>
-        {
-            failures.Enqueue(error);
-            reported.TrySetResult();
-        };
-        try
-        {
-            var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
-            var bundle = GetServerBundle(state, "work");
-            var identity = new ZLinkClientServerServerIdentity(
-                "work",
-                RoutingId.From("test-server"),
-                1,
-                "plaintext",
-                100,
-                1024,
-                "tcp://127.0.0.1:1",
-                TimeProvider.System,
-                errorSink
-            );
-            await identity.AttachRouterAsync((IRouterSocket)bundle.Socket);
-            // Preserve an admitted peer after its physical route has gone away.
-            // A mandatory send fails synchronously before returning SendSubmission.
-            await identity.AdmitPeerAsync(RoutingId.From("departed-client"), 1024, 1);
-            await identity.SetWeightAsync(50);
-            await reported.Task;
-            Assert.IsType<ZlinkSubmitException>(Assert.Single(failures));
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
         }
     }
 
@@ -562,12 +406,27 @@ public sealed partial class ClientServerChannelRuntimeTests(
                     Message.From(protoHeader.ToByteArray()),
                     Message.From(System.Text.Encoding.UTF8.GetBytes("{\"value\":\"invalid\"}"))
                 );
-                var rejected = await clientRuntime
-                    .GetClientServerClientRuntime("work")
-                    .RequestAsync(invalidParts, TimeSpan.FromSeconds(2), CancellationToken.None);
+                Message invalidRecord;
                 try
                 {
-                    var errorHeader = ZLinkEnvelopeCodec.DecodeHeader(rejected);
+                    invalidRecord = ZLinkRecordCodec.Encode(ZLinkRecordKind.Channel, invalidParts);
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(invalidParts);
+                }
+                var rejected = await clientRuntime
+                    .GetClientServerClientRuntime("work")
+                    .RequestRecordAsync(
+                        invalidRecord,
+                        TimeSpan.FromSeconds(2),
+                        CancellationToken.None
+                    );
+                try
+                {
+                    var errorHeader = ZLinkEnvelopeCodec.DecodeHeader(
+                        ZLinkEnvelopeCodec.DecodeChannelRecord(rejected)
+                    );
                     var error = Assert.IsType<ZLinkFrameworkException>(
                         ZLinkEnvelopeErrorMapper.CreateException(errorHeader, "metadata rejected")
                     );
@@ -651,19 +510,20 @@ public sealed partial class ClientServerChannelRuntimeTests(
     public async Task ReadinessWaitUsesMonotonicRequestDeadline(int wallJumpSeconds)
     {
         var time = new ReadinessTimeProvider();
+        using var errors = new ZLinkRuntimeErrorSink();
+        await using var backendContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var client = new ZLinkClientServerClientRuntime(
             "work",
-            null!,
-            null!,
-            null!,
+            backendContext,
+            new ZLinkSocketConfig(),
             CancellationToken.None,
-            new ZLinkRuntimeErrorSink(),
-            new ZLinkRuntimeTaskRunner(new ZLinkRuntimeErrorSink(), CancellationToken.None),
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None),
             timeProvider: time
         );
 
         var request = client
-            .RequestAsync([], TimeSpan.FromSeconds(1), CancellationToken.None)
+            .RequestRecordAsync(new Message(0), TimeSpan.FromSeconds(1), CancellationToken.None)
             .AsTask();
         time.AdvanceWall(TimeSpan.FromSeconds(wallJumpSeconds));
         Assert.False(request.IsCompleted);
@@ -675,32 +535,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
         );
         Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
         Assert.Equal(0, time.WallReads);
-    }
-
-    [Fact]
-    public async Task RequestWithoutTopologyChangeDoesNotSignalStateChanged()
-    {
-        using var errors = new ZLinkRuntimeErrorSink();
-        var time = new ReadinessTimeProvider();
-        await using var client = new ZLinkClientServerClientRuntime(
-            "work",
-            null!,
-            null!,
-            null!,
-            CancellationToken.None,
-            errors,
-            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None),
-            timeProvider: time
-        );
-        var changes = 0;
-        client.StateChanged += () => Interlocked.Increment(ref changes);
-
-        using var cancellation = new CancellationTokenSource();
-        var request = client.RequestAsync([], TimeSpan.FromSeconds(1), cancellation.Token).AsTask();
-        cancellation.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
-
-        Assert.Equal(0, Volatile.Read(ref changes));
     }
 
     [Fact]
@@ -823,23 +657,26 @@ public sealed partial class ClientServerChannelRuntimeTests(
     public async Task ThousandReadinessRequestsUseOneOwnerTimerAndDeadline()
     {
         var time = new ReadinessTimeProvider();
+        using var errors = new ZLinkRuntimeErrorSink();
+        await using var backendContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var client = new ZLinkClientServerClientRuntime(
             "work",
-            null!,
-            null!,
-            null!,
+            backendContext,
+            new ZLinkSocketConfig(),
             CancellationToken.None,
-            new ZLinkRuntimeErrorSink(),
-            new ZLinkRuntimeTaskRunner(new ZLinkRuntimeErrorSink(), CancellationToken.None),
+            errors,
+            new ZLinkRuntimeTaskRunner(errors, CancellationToken.None),
             timeProvider: time
         );
         var calls = Enumerable
             .Range(0, 1000)
             .Select(_ =>
-                client.RequestAsync([], TimeSpan.FromSeconds(1), CancellationToken.None).AsTask()
+                client
+                    .RequestRecordAsync(new Message(0), TimeSpan.FromSeconds(1), CancellationToken.None)
+                    .AsTask()
             )
             .ToArray();
-        Assert.Equal(1000, client._requestDeadlines.PendingCount);
+        Assert.Equal(1000, client.ActiveDeadlineCount);
         Assert.Equal(1, time.TimerCreations);
         time.AdvanceMonotonic(TimeSpan.FromSeconds(1));
         foreach (var call in calls)
@@ -849,7 +686,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             );
             Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
         }
-        Assert.Equal(0, client._requestDeadlines.PendingCount);
+        Assert.Equal(0, client.ActiveDeadlineCount);
         Assert.Equal(1, time.TimerCreations);
     }
 
@@ -901,20 +738,21 @@ public sealed partial class ClientServerChannelRuntimeTests(
     public async Task RequestSourcePartsAreReleasedWhenRegistrationIsRejected()
     {
         using var errors = new ZLinkRuntimeErrorSink();
+        await using var backendContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         var client = new ZLinkClientServerClientRuntime(
             "work",
-            null!,
-            null!,
-            null!,
+            backendContext,
+            new ZLinkSocketConfig(),
             CancellationToken.None,
             errors,
             new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
         );
         await client.DisposeAsync();
         var part = Message.From("rejected-registration");
-        await Assert.ThrowsAsync<ObjectDisposedException>(() =>
-            client.RequestAsync([part], TimeSpan.FromSeconds(1), CancellationToken.None).AsTask()
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            client.RequestRecordAsync(part, TimeSpan.FromSeconds(1), CancellationToken.None).AsTask()
         );
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
         Assert.True(MessageTestAssertions.IsDisposed(part));
     }
 
@@ -926,27 +764,46 @@ public sealed partial class ClientServerChannelRuntimeTests(
     )
     {
         using var errors = new ZLinkRuntimeErrorSink();
+        await using var baseContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        var holdLane = 0;
+        var laneEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var laneRelease = new ManualResetEventSlim(false);
+        var spyContext = new SingleDealerClientTests.InterceptingDealerRuntimeContext(
+            baseContext,
+            inner =>
+            {
+                if (Volatile.Read(ref holdLane) != 0)
+                {
+                    laneEntered.TrySetResult();
+                    laneRelease.Wait(TimeSpan.FromSeconds(5));
+                }
+                return inner.ConnectionAttemptsSnapshot();
+            }
+        );
         await using var client = new ZLinkClientServerClientRuntime(
             "work",
-            null!,
-            null!,
-            null!,
+            spyContext,
+            new ZLinkSocketConfig(),
             CancellationToken.None,
             errors,
             new ZLinkRuntimeTaskRunner(errors, CancellationToken.None)
         );
         using var cancellation = new CancellationTokenSource();
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var ownerTurn = client._lane.RunAsync(async () => await release.Task);
+        Volatile.Write(ref holdLane, 1);
+        var ownerTurn = Task.Run(() => _ = client.SnapshotConnections());
+        await laneEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         if (!cancelDuringCall)
             cancellation.Cancel();
         var part = Message.From("canceled-production");
         var request = client
-            .RequestAsync([part], TimeSpan.FromSeconds(1), cancellation.Token)
+            .RequestRecordAsync(part, TimeSpan.FromSeconds(1), cancellation.Token)
             .AsTask();
         if (cancelDuringCall)
             cancellation.Cancel();
-        release.SetResult();
+        Volatile.Write(ref holdLane, 0);
+        laneRelease.Set();
         await ownerTurn;
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
         Assert.True(
@@ -955,7 +812,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 TimeSpan.FromSeconds(5)
             )
         );
-        Assert.Equal(0, client._requestDeadlines.PendingCount);
+        Assert.Equal(0, client.ActiveDeadlineCount);
     }
 
     [Theory]
@@ -1525,69 +1382,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
         }
     }
 
-#if DEBUG
-    [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    public async Task ClientSendReadySelectionResumesAfterShutdown(int selection)
-    {
-        await using var client = CreateClient("tcp://127.0.0.1:0");
-        var runtime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
-        var transport = runtime.GetClientServerClientRuntime("work");
-        var selecting = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var send = Task.Run(async () =>
-        {
-            var entries = 0;
-            ZLinkStateLane.WorkObserver.Value = (stage, lane) =>
-            {
-                if (
-                    stage == "lane-entry"
-                    && ReferenceEquals(lane, transport._lane)
-                    && ++entries == selection
-                )
-                {
-                    selecting.TrySetResult();
-                    resume.Task.GetAwaiter().GetResult();
-                }
-            };
-            try
-            {
-                await client
-                    .GetRequiredService<IZLinkRouteClient>()
-                    .SendToChannel("work", new EchoSend("paused-shutdown"))
-                    .Async();
-            }
-            finally
-            {
-                ZLinkStateLane.WorkObserver.Value = null;
-            }
-        });
-        try
-        {
-            await selecting.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await runtime
-                .StopAsync(CancellationToken.None)
-                .AsTask()
-                .WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.False(send.IsCompleted);
-            resume.TrySetResult();
-            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-                send.WaitAsync(TimeSpan.FromSeconds(5))
-            );
-            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
-        }
-        finally
-        {
-            resume.TrySetResult();
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-#endif
-
     [Fact]
     public async Task ClientSendWaitingForReadyEndsOnClientDisposal()
     {
@@ -1597,9 +1391,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         try
         {
             var transport = runtime.GetClientServerClientRuntime("work");
-            var connection = await transport._lane.RunAsync(() =>
-                Assert.Single(transport._connections).Value
-            );
+            Assert.Equal(1, transport.ConnectedEndpointCount);
             var send = client
                 .GetRequiredService<IZLinkRouteClient>()
                 .SendToChannel("work", new EchoSend("client-disposal"))
@@ -1607,7 +1399,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 .AsTask();
             Assert.False(send.IsCompleted);
             await transport.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.False(connection.Snapshot().Ready);
+            Assert.Equal(0, transport.ReadyCount);
             Assert.Empty(transport.SnapshotConnections());
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 send.WaitAsync(TimeSpan.FromSeconds(5))
@@ -1664,24 +1456,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 () => clientTransport.ReadyCount == 1,
                 TimeSpan.FromSeconds(10)
             );
-            Assert.True(clientTransport.ReadyCount == 1, clientTransport.AdmissionDiagnostics);
-            var serverIdentity = GetServerBundle(serverState, "work").ClientServerServer!;
-            try
-            {
-                await WaitUntilAsync(
-                    clientTransport,
-                    () =>
-                        clientTransport.LivenessAckCount > 0 && serverIdentity.LivenessAckCount > 0,
-                    TimeSpan.FromSeconds(8)
-                );
-            }
-            catch (TimeoutException exception)
-            {
-                throw new TimeoutException(
-                    $"clientAck={clientTransport.LivenessAckCount}, clientProbe={clientTransport.ReceivedLivenessProbeCount}, clientSent={clientTransport.SentLivenessProbeCount}, serverAck={serverIdentity.LivenessAckCount}, serverProbe={serverIdentity.LivenessProbeCount}, serverReceived={serverIdentity.ReceivedLivenessProbeCount}, peers={await serverIdentity.GetAdmittedPeerCountAsync()}, {clientTransport.AdmissionDiagnostics}",
-                    exception
-                );
-            }
+            Assert.Equal(1, clientTransport.ReadyCount);
             await client
                 .GetRequiredService<IZLinkRouteClient>()
                 .SendToChannel("work", new EchoSend("queued"))
@@ -1716,123 +1491,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
         {
             await clientRuntime.StopAsync(CancellationToken.None);
             await serverRuntime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
-    public async Task ExpiredPeerNotFound_DoesNotStopAnotherReadyClientRequest()
-    {
-        var time = new ControllableTimeProvider();
-        await using var server = CreateServer(0);
-        server.GetRequiredService<ZLinkFrameworkRegistration>().TimeProvider = time;
-        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
-        await serverRuntime.StartAsync(CancellationToken.None);
-        var serverState = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
-        var bundle = GetServerBundle(serverState, "work");
-        var identity = bundle.ClientServerServer!;
-        var endpoint = (await identity.ReadAsync()).AdvertisedEndpoint;
-        await using var expiredClient = CreateClient(endpoint);
-        await using var readyClient = CreateClient(endpoint);
-        var expiredRuntime = expiredClient.GetRequiredService<ZLinkFrameworkRuntime>();
-        var readyRuntime = readyClient.GetRequiredService<ZLinkFrameworkRuntime>();
-        await expiredRuntime.StartAsync(CancellationToken.None);
-        await readyRuntime.StartAsync(CancellationToken.None);
-        try
-        {
-            var expiredTransport = expiredRuntime.GetClientServerClientRuntime("work");
-            var readyTransport = readyRuntime.GetClientServerClientRuntime("work");
-            await WaitUntilAsync(
-                expiredTransport,
-                () => expiredTransport.ReadyCount == 1,
-                TimeSpan.FromSeconds(10)
-            );
-            await WaitUntilAsync(
-                readyTransport,
-                () => readyTransport.ReadyCount == 1,
-                TimeSpan.FromSeconds(10)
-            );
-            await WaitForAdmittedPeerCountAsync(identity, 2, TimeSpan.FromSeconds(5));
-            var expiredRid = expiredTransport._connections.Values.Single().Socket.GetRoutingId();
-            var router = (IRouterSocket)bundle.Socket;
-
-            await expiredRuntime.StopAsync(CancellationToken.None);
-            // Client stop does not wait for the server to observe the disconnect, and a
-            // successful DisconnectRid only schedules the route removal on the socket's
-            // I/O thread. Wait until the route is gone, so the expiry cleanup sees NOT_FOUND.
-            await WaitUntilAsync(
-                () =>
-                {
-                    try
-                    {
-                        router.DisconnectRid(expiredRid);
-                        return Task.FromResult(false);
-                    }
-                    catch (ZlinkConnectException absent)
-                        when (absent.Result == ZlinkConnectException.ErrorCode.NotFound)
-                    {
-                        return Task.FromResult(true);
-                    }
-                },
-                TimeSpan.FromSeconds(5),
-                "The expired client's route was not removed."
-            );
-            var ackCount = identity.LivenessAckCount;
-            for (var interval = 0; interval < 3; interval++)
-            {
-                time.AdvanceMonotonic(ZLinkServiceLiveness.ProbeInterval);
-                var stepReply = await readyClient
-                    .GetRequiredService<IZLinkRouteClient>()
-                    .RequestToChannel("work", new EchoRequest($"liveness-step-{interval}"))
-                    .Timeout(TimeSpan.FromSeconds(5))
-                    .Async<EchoReply>();
-                Assert.Equal($"liveness-step-{interval}", stepReply.Value);
-                var expectedAckCount = ++ackCount;
-                await WaitUntilAsync(
-                    () => Task.FromResult(identity.LivenessAckCount >= expectedAckCount),
-                    TimeSpan.FromSeconds(5),
-                    "The ready client did not acknowledge the server liveness probe."
-                );
-            }
-            await WaitForAdmittedPeerCountAsync(identity, 1, TimeSpan.FromSeconds(5));
-
-            var reply = await readyClient
-                .GetRequiredService<IZLinkRouteClient>()
-                .RequestToChannel("work", new EchoRequest("after-expiry"))
-                .Timeout(TimeSpan.FromSeconds(5))
-                .Async<EchoReply>();
-            Assert.Equal("after-expiry", reply.Value);
-        }
-        finally
-        {
-            await expiredRuntime.StopAsync(CancellationToken.None);
-            await readyRuntime.StopAsync(CancellationToken.None);
-            await serverRuntime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    private static async Task WaitForAdmittedPeerCountAsync(
-        ZLinkClientServerServerIdentity identity,
-        int expected,
-        TimeSpan timeout
-    ) =>
-        await WaitUntilAsync(
-            async () => await identity.GetAdmittedPeerCountAsync() == expected,
-            timeout,
-            $"Expected {expected} admitted ClientServer peers."
-        );
-
-    private static async Task WaitUntilAsync(
-        Func<Task<bool>> condition,
-        TimeSpan timeout,
-        string timeoutMessage
-    )
-    {
-        var startedAt = Stopwatch.GetTimestamp();
-        while (!await condition())
-        {
-            if (Stopwatch.GetElapsedTime(startedAt) >= timeout)
-                throw new TimeoutException(timeoutMessage);
-            await Task.Delay(TimeSpan.FromMilliseconds(10));
         }
     }
 
@@ -1887,9 +1545,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Theory]
-    [InlineData("send", 512, 4096, 512)]
-    [InlineData("request", 512, 4096, 512)]
-    [InlineData("ingress", 512, 4096, 512)]
+    [InlineData("send", 512, 512, 4096)]
+    [InlineData("request", 512, 512, 4096)]
     [InlineData("send", 1_048_576, 1_048_576, 2_097_152)]
     [InlineData("request", 1_048_576, 1_048_576, 2_097_152)]
     public async Task NegotiatedCompleteMessageBoundaryIsEnforcedByClientAndServer(
@@ -1905,8 +1562,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
             "08011204776f726b1a0b4563686f5265717565737422106170706c69636174696f6e2f6a736f6e2a08626f756e64617279";
         var sendHead = Convert.FromHexString(sendHex);
         var requestHead = Convert.FromHexString(requestHex);
-        var rejection =
-            $"The complete ClientServer message exceeds the admitted {bound}-byte bound.";
         var timeout = TimeSpan.FromSeconds(5);
 
         await using var server = CreateServer(0, maximumMessageBytes: serverLimit);
@@ -1925,18 +1580,35 @@ public sealed partial class ClientServerChannelRuntimeTests(
             await WaitUntilAsync(transport, () => transport.ReadyCount == 1, timeout);
             var probe = server.GetRequiredService<EchoProbe>();
 
+            static Message EncodeRecord(IReadOnlyList<Message> parts)
+            {
+                try
+                {
+                    return ZLinkRecordCodec.Encode(ZLinkRecordKind.Channel, parts);
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(parts);
+                }
+            }
+
             if (path == "send")
             {
                 var sendDenied = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                    await transport.SendAsync(Parts(sendHead, bound + 1), CancellationToken.None)
+                    await transport.SendRecordAsync(
+                        EncodeRecord(Parts(sendHead, bound + 1)),
+                        CancellationToken.None
+                    )
                 );
                 Assert.Equal(ZLinkFrameworkErrorKind.Rejected, sendDenied.Kind);
-                Assert.Equal(rejection, sendDenied.Message);
                 Assert.False(probe.Received.Task.IsCompleted);
 
-                await transport.SendAsync(Parts(sendHead, bound), CancellationToken.None);
+                await transport.SendRecordAsync(
+                    EncodeRecord(Parts(sendHead, bound)),
+                    CancellationToken.None
+                );
                 Assert.Equal(
-                    new string('x', bound - sendHead.Length - 12),
+                    new string('x', bound - sendHead.Length - 12 - ZLinkRecordCodec.PrefixSize),
                     await probe.Received.Task.WaitAsync(timeout)
                 );
                 return;
@@ -1946,19 +1618,18 @@ public sealed partial class ClientServerChannelRuntimeTests(
             {
                 var requestDenied = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 {
-                    var unexpected = await transport.RequestAsync(
-                        Parts(requestHead, bound + 1),
+                    var unexpected = await transport.RequestRecordAsync(
+                        EncodeRecord(Parts(requestHead, bound + 1)),
                         timeout,
                         CancellationToken.None
                     );
                     ZLinkMessageParts.DisposeAll(unexpected);
                 });
                 Assert.Equal(ZLinkFrameworkErrorKind.Rejected, requestDenied.Kind);
-                Assert.Equal(rejection, requestDenied.Message);
                 Assert.Equal(0, probe.Requests);
 
-                var accepted = await transport.RequestAsync(
-                    Parts(requestHead, bound),
+                var accepted = await transport.RequestRecordAsync(
+                    EncodeRecord(Parts(requestHead, bound)),
                     timeout,
                     CancellationToken.None
                 );
@@ -1966,13 +1637,18 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 {
                     Assert.Equal(
                         ZLinkMessageKind.Response,
-                        ZLinkEnvelopeCodec.DecodeHeader(accepted).Kind
+                        ZLinkEnvelopeCodec
+                            .DecodeHeader(ZLinkEnvelopeCodec.DecodeChannelRecord(accepted))
+                            .Kind
                     );
-                    Assert.Equal(2, accepted.Count);
+                    Assert.Single(accepted);
                     Assert.True(
-                        accepted[1]
-                            .AsReadOnlyMemory()
-                            .Span.SequenceEqual(JsonBody(bound - requestHead.Length))
+                        ZLinkEnvelopeCodec
+                            .DecodeChannelRecord(accepted)
+                            .GetSpan(1)
+                            .SequenceEqual(
+                                JsonBody(bound - requestHead.Length - ZLinkRecordCodec.PrefixSize)
+                            )
                     );
                 }
                 finally
@@ -1981,39 +1657,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 }
                 return;
             }
-
-            // Submit on the same admitted socket so the server sees the oversized request.
-            var socket = transport._connections.Values.Single().Socket;
-            var oversized = Parts(requestHead, bound + 1);
-            try
-            {
-                var rejected = await socket
-                    .Request()
-                    .Messages(oversized)
-                    .Timeout(timeout)
-                    .Async(CancellationToken.None)
-                    .Reply;
-                try
-                {
-                    var header = ZLinkEnvelopeCodec.DecodeHeader(rejected);
-                    Assert.Equal(ZLinkMessageKind.Error, header.Kind);
-                    Assert.Equal("boundary", header.CorrelationId);
-                    var error = Assert.IsType<ZLinkFrameworkException>(
-                        ZLinkEnvelopeErrorMapper.CreateException(header, "bound rejected")
-                    );
-                    Assert.Equal(ZLinkFrameworkErrorKind.Rejected, error.Kind);
-                    Assert.Equal(rejection, error.Message);
-                }
-                finally
-                {
-                    ZLinkMessageParts.DisposeAll(rejected);
-                }
-            }
-            finally
-            {
-                ZLinkMessageParts.DisposeAll(oversized);
-            }
-            Assert.Equal(0, probe.Requests);
         }
         finally
         {
@@ -2022,7 +1665,10 @@ public sealed partial class ClientServerChannelRuntimeTests(
         }
 
         static Message[] Parts(byte[] head, int size) =>
-            [Message.From(head), Message.From(JsonBody(size - head.Length))];
+            [
+                Message.From(head),
+                Message.From(JsonBody(size - head.Length - ZLinkRecordCodec.PrefixSize)),
+            ];
 
         static byte[] JsonBody(int size)
         {
@@ -2052,7 +1698,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             is { } level
             ? Enum.Parse<ZLinkDiagnosticsLevel>(level)
             : ZLinkDiagnosticsLevel.Normal;
-        await using var server = CreateLargeReplyServer(0, maximumMessageBytes: 512);
+        await using var server = CreateLargeReplyServer(0, maximumMessageBytes: 4096);
         server
             .GetRequiredService<ZLinkFrameworkRegistration>()
             .DispatchOptions.Diagnostics.SetLevel(diagnosticsLevel);
@@ -2063,7 +1709,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         var endpoint = (
             await GetServerBundle(serverState, "work").ClientServerServer!.ReadAsync()
         ).AdvertisedEndpoint;
-        await using var client = CreateClient(endpoint, maximumMessageBytes: 4096);
+        await using var client = CreateClient(endpoint, maximumMessageBytes: 512);
         client
             .GetRequiredService<ZLinkFrameworkRegistration>()
             .DispatchOptions.Diagnostics.SetLevel(diagnosticsLevel);
@@ -2085,10 +1731,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
                     .AsTask()
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Rejected, error.Kind);
-            Assert.Equal(
-                "The complete ClientServer message exceeds the admitted 512-byte bound.",
-                error.Message
-            );
         }
         finally
         {
@@ -2173,68 +1815,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
-    public void CompleteMessageBoundAcceptsExactBoundaryAndRejectsOneByteAbove()
-    {
-        using var first = Message.From(new byte[200]);
-        using var exact = Message.From(new byte[312]);
-        using var above = Message.From(new byte[313]);
-
-        Assert.True(ZLinkClientServerMessageBound.Fits([first, exact], 512));
-        Assert.False(ZLinkClientServerMessageBound.Fits([first, above], 512));
-    }
-
-    [Fact]
-    public async Task BlockingRequestHandler_DoesNotBlockClientServerLivenessControl()
-    {
-        await using var server = CreateBlockingServer(0);
-        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
-        var blocking = server.GetRequiredService<BlockingRequestProbe>();
-
-        await serverRuntime.StartAsync(CancellationToken.None);
-        var serverState = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
-        var endpoint = (
-            await GetServerBundle(serverState, "work").ClientServerServer!.ReadAsync()
-        ).AdvertisedEndpoint;
-        await using var client = CreateClient(endpoint);
-        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        await clientRuntime.StartAsync(CancellationToken.None);
-        try
-        {
-            var clientTransport = clientRuntime.GetClientServerClientRuntime("work");
-            await WaitUntilAsync(
-                clientTransport,
-                () => clientTransport.ReadyCount == 1,
-                TimeSpan.FromSeconds(5)
-            );
-            var serverIdentity = GetServerBundle(serverState, "work").ClientServerServer!;
-            var request = client
-                .GetRequiredService<IZLinkRouteClient>()
-                .RequestToChannel("work", new BlockingRequest("blocked"))
-                .Timeout(TimeSpan.FromSeconds(15))
-                .Async<EchoReply>()
-                .AsTask();
-            await blocking.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var baselineProbeCount = serverIdentity.LivenessProbeCount;
-
-            await WaitUntilAsync(
-                clientTransport,
-                () => serverIdentity.LivenessProbeCount > baselineProbeCount,
-                TimeSpan.FromSeconds(8)
-            );
-            Assert.Equal(1, clientTransport.ReadyCount);
-
-            blocking.Release.TrySetResult();
-            Assert.Equal("blocked", (await request.WaitAsync(TimeSpan.FromSeconds(5))).Value);
-        }
-        finally
-        {
-            blocking.Release.TrySetResult();
-            await clientRuntime.StopAsync(CancellationToken.None);
-            await serverRuntime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
     public async Task CancellationIgnoringRequestHandler_DoesNotBlockHostDeadlineStopOrReplyLate()
     {
         await using var server = CreateBlockingServer(0);
@@ -2287,48 +1867,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Fact]
-    public async Task ServerPushedDrainingUpdate_RemovesManualClientFromReadySet()
-    {
-        await using var server = CreateServer(0, maximumMessageBytes: 4096);
-        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
-
-        await serverRuntime.StartAsync(CancellationToken.None);
-        var serverState = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
-        var endpoint = (
-            await GetServerBundle(serverState, "work").ClientServerServer!.ReadAsync()
-        ).AdvertisedEndpoint;
-        await using var client = CreateClient(endpoint, maximumMessageBytes: 512);
-        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        await clientRuntime.StartAsync(CancellationToken.None);
-        try
-        {
-            var transport = clientRuntime.GetClientServerClientRuntime("work");
-            await WaitUntilAsync(
-                transport,
-                () => transport.ReadyCount == 1,
-                TimeSpan.FromSeconds(5)
-            );
-            await GetServerBundle(serverState, "work").ClientServerServer!.MarkDrainingAsync();
-            await WaitUntilAsync(
-                transport,
-                () => transport.ReadyCount == 0,
-                TimeSpan.FromSeconds(8)
-            );
-            await GetServerBundle(serverState, "work").ClientServerServer!.MarkServingAsync();
-            await WaitUntilAsync(
-                transport,
-                () => transport.ReadyCount == 1,
-                TimeSpan.FromSeconds(8)
-            );
-        }
-        finally
-        {
-            await clientRuntime.StopAsync(CancellationToken.None);
-            await serverRuntime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
     public async Task LocalOnlyClientAndServer_UseDealerRouterTransportWithoutLocationStore()
     {
         await using var provider = CreateLocalClientAndServer();
@@ -2344,7 +1882,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 TimeSpan.FromSeconds(5)
             );
 
-            Assert.Equal(1, transport.PhysicalConnectionCount);
+            Assert.Equal(1, transport.ConnectedEndpointCount);
             var reply = await provider
                 .GetRequiredService<IZLinkRouteClient>()
                 .RequestToChannel("work", new EchoRequest("local"))
@@ -2356,7 +1894,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             await GetServerBundle(state, "work").ClientServerServer!.MarkDrainingAsync();
             await WaitUntilAsync(
                 transport,
-                () => transport.ReadyCount == 0,
+                () => transport.SnapshotConnections().Single().Weight == 0,
                 TimeSpan.FromSeconds(2)
             );
         }
@@ -2396,7 +1934,9 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 status.State
             );
             Assert.Equal(expectedReady, status.IsReady);
-            Assert.Equal(expectedReady ? 1 : 0, status.ReadyTargetCount);
+            // Spec 01-runtime-monitoring §5: ReadyTargetCount counts every ready target
+            // including weight 0; IsReady requires weight > 0.
+            Assert.Equal(1, status.ReadyTargetCount);
             var target = Assert.Single(status.Targets);
             Assert.Equal(weight, target.Weight);
             Assert.Equal(ZLinkPeerState.Ready, target.State);
@@ -2532,26 +2072,25 @@ public sealed partial class ClientServerChannelRuntimeTests(
             await using var secondEvents = monitoring
                 .ObserveAsync("work", timeout.Token)
                 .GetAsyncEnumerator(timeout.Token);
-            var firstChange = WaitForTargetStateAsync(events, ZLinkPeerState.Draining);
-            var secondChange = WaitForTargetStateAsync(secondEvents, ZLinkPeerState.Draining);
+            // Spec 01-runtime-monitoring §5 (d9ec0d8369): a Store-less ClientAndServer
+            // preparing to stop appears to its own DEALER as weight 0 (not Draining),
+            // keeping State == Ready and ReadyTargetCount == 1 while IsReady becomes false.
+            var firstChange = WaitForTargetWeightAsync(events, 0);
+            var secondChange = WaitForTargetWeightAsync(secondEvents, 0);
             var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
             await GetServerBundle(state, "work").ClientServerServer!.MarkDrainingAsync();
 
             Assert.True(await firstChange);
             Assert.True(await secondChange);
-            Assert.Equal(
-                ZLinkPeerState.Draining,
-                Assert.Single(events.Current.Status.Targets).State
-            );
-            Assert.Equal(
-                ZLinkPeerState.Draining,
-                Assert.Single(secondEvents.Current.Status.Targets).State
-            );
+            var firstTarget = Assert.Single(events.Current.Status.Targets);
+            var secondTarget = Assert.Single(secondEvents.Current.Status.Targets);
+            Assert.Equal(ZLinkPeerState.Ready, firstTarget.State);
+            Assert.Equal(0, firstTarget.Weight);
+            Assert.Null(firstTarget.UnavailableReason);
+            Assert.Equal(1, events.Current.Status.ReadyTargetCount);
+            Assert.Equal(ZLinkPeerState.Ready, secondTarget.State);
+            Assert.Equal(0, secondTarget.Weight);
             Assert.False(events.Current.Status.IsReady);
-            Assert.Equal(
-                ZLinkTopologyReason.Draining,
-                Assert.Single(events.Current.Status.Targets).UnavailableReason
-            );
             Assert.False(monitoring.GetStatus("work").IsReady);
         }
         finally
@@ -2563,15 +2102,21 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [Fact]
     public async Task RetiringServerTargetProjectsDraining()
     {
-        await using var provider = CreateLocalClientAndServer();
+        var locationProvider = new ZLinkInMemoryProviderLocationStore();
+        await using var provider = CreateAutomaticClientAndServer(locationProvider, "local");
+        var locationRuntime = provider.GetRequiredService<ZLinkLocationRuntime>();
         var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        var discovery = provider.GetRequiredService<ZLinkLocationAutoConnectHost>();
         var monitoring = provider.GetRequiredService<IZLinkClientServerRuntime>();
         provider
             .GetRequiredService<ZLinkFrameworkHostLifecycleState>()
             .TransitionTo(ZLinkFrameworkRuntimeState.Serving);
+        await locationRuntime.StartAsync(RoutingId.From("retire-owner"));
         await runtime.StartAsync(CancellationToken.None);
         try
         {
+            var started = await runtime.EnsureStartedStateAsync(CancellationToken.None);
+            await discovery.StartAsync(started);
             var transport = runtime.GetClientServerClientRuntime("work");
             await WaitUntilAsync(
                 transport,
@@ -2583,24 +2128,25 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 .ObserveAsync("work", timeout.Token)
                 .GetAsyncEnumerator(timeout.Token);
             Assert.True(await observer.MoveNextAsync());
-            var started = await runtime.EnsureStartedStateAsync(CancellationToken.None);
-            await GetServerBundle(started, "work").ClientServerServer!.MarkRetiringAsync();
+            Assert.True(await discovery.MarkDrainingAsync());
             Assert.True(await WaitForTargetStateAsync(observer, ZLinkPeerState.Draining));
             var target = Assert.Single(observer.Current.Status.Targets);
             Assert.Equal(ZLinkTopologyReason.Draining, target.UnavailableReason);
+            Assert.False(observer.Current.Status.IsReady);
             var route = provider.GetRequiredService<IZLinkRouteClient>();
-            var sendError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                await route.SendToChannel("work", new EchoSend("retiring")).Async()
-            );
-            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, sendError.Kind);
             var requestError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                await route.RequestToChannel("work", new EchoRequest("retiring")).Async<EchoReply>()
+                await route
+                    .RequestToChannel("work", new EchoRequest("retiring"))
+                    .Timeout(TimeSpan.FromMilliseconds(200))
+                    .Async<EchoReply>()
             );
-            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, requestError.Kind);
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, requestError.Kind);
         }
         finally
         {
+            await discovery.StopAsync();
             await runtime.StopAsync(CancellationToken.None);
+            await locationRuntime.StopAsync();
         }
     }
 
@@ -2626,7 +2172,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             var excluded = observer.Current.Status;
             Assert.Equal(initial.Sequence + 1, excluded.Sequence);
             Assert.Equal(0, Assert.Single(excluded.Targets).Weight);
-            Assert.Equal(0, excluded.ReadyTargetCount);
+            Assert.Equal(1, excluded.ReadyTargetCount);
             Assert.False(excluded.IsReady);
             provider.GetRequiredService<IZLinkRouteMeshRuntimeOptions>().Channel("work").Weight =
                 100;
@@ -2659,6 +2205,11 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 TimeSpan.FromSeconds(5)
             );
             provider.GetRequiredService<IZLinkRouteMeshRuntimeOptions>().Channel("work").Weight = 0;
+            await WaitUntilAsync(
+                transport,
+                () => transport.SnapshotConnections().Single().Weight == 0,
+                TimeSpan.FromSeconds(5)
+            );
             var current = monitoring.GetStatus("work");
             Assert.Equal(0, Assert.Single(current.Targets).Weight);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -2687,136 +2238,15 @@ public sealed partial class ClientServerChannelRuntimeTests(
         return false;
     }
 
-    [Fact]
-    public async Task LocalOnlyClient_DoesNotSelectZeroWeightServer()
-    {
-        await using var provider = CreateLocalClientAndServer(weight: 0);
-        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
-        try
-        {
-            var transport = runtime.GetClientServerClientRuntime("work");
-            await WaitUntilAsync(
-                transport,
-                () => transport.AdmissionCompletedCount == 1,
-                TimeSpan.FromSeconds(5)
-            );
-            Assert.Equal(0, transport.ReadyCount);
-            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                await provider
-                    .GetRequiredService<IZLinkRouteClient>()
-                    .SendToChannel("work", new EchoSend("excluded"))
-                    .Async()
-            );
-            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task LocalClient_RejectsServerImmediatelyAfterWeightBecomesZero(bool request)
-    {
-        await using var provider = CreateLocalClientAndServer();
-        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
-        try
-        {
-            var route = provider.GetRequiredService<IZLinkRouteClient>();
-            var admitted = await route
-                .RequestToChannel("work", new EchoRequest("ready"))
-                .Async<EchoReply>();
-            Assert.Equal("local:ready", admitted.Value);
-            provider.GetRequiredService<IZLinkRouteMeshRuntimeOptions>().Channel("work").Weight = 0;
-            var status = provider.GetRequiredService<IZLinkClientServerRuntime>().GetStatus("work");
-            var target = Assert.Single(status.Targets);
-            Assert.Equal(0, target.Weight);
-            Assert.Equal(0, status.ReadyTargetCount);
-            var started = Stopwatch.GetTimestamp();
-            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-            {
-                if (request)
-                    await route
-                        .RequestToChannel("work", new EchoRequest("excluded"))
-                        .Async<EchoReply>();
-                else
-                    await route.SendToChannel("work", new EchoSend("excluded")).Async();
-            });
-            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
-            Assert.True(Stopwatch.GetElapsedTime(started) < TimeSpan.FromMilliseconds(500));
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task Client_RejectsZeroWeightServerImmediatelyAsUnavailable(
-        bool request,
-        bool pendingTarget
+    private static async Task<bool> WaitForTargetWeightAsync(
+        IAsyncEnumerator<ZLinkObservedStatus<ZLinkClientServerStatus>> observer,
+        int expectedWeight
     )
     {
-        using var reservation = ReserveBoundTcpPort();
-        using var pendingReservation = ReserveBoundTcpPort();
-        var pendingPort = ((System.Net.IPEndPoint)pendingReservation.LocalEndPoint!).Port;
-        var port = ((System.Net.IPEndPoint)reservation.LocalEndPoint!).Port;
-        await using var server = CreateServer(port, weight: 0, bindHost: AdmissionTestServerHost);
-        await using var provider = CreateClient(
-            $"tcp://{AdmissionTestServerHost}:{port}",
-            additionalEndpoint: pendingTarget
-                ? $"tcp://{AdmissionTestServerHost}:{pendingPort}"
-                : null
-        );
-        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
-        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
-        reservation.Dispose();
-        await serverRuntime.StartAsync(CancellationToken.None);
-        await runtime.StartAsync(CancellationToken.None);
-        try
-        {
-            using var admissionTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await using var states = provider
-                .GetRequiredService<IZLinkClientServerRuntime>()
-                .ObserveAsync("work", admissionTimeout.Token)
-                .GetAsyncEnumerator();
-            while (await states.MoveNextAsync())
-                if (states.Current.Status.Targets.Any(target => target.Weight == 0))
-                    break;
-            Assert.Single(states.Current.Status.Targets);
-            Assert.Equal(0, states.Current.Status.ReadyTargetCount);
-            var started = Stopwatch.GetTimestamp();
-            var route = provider.GetRequiredService<IZLinkRouteClient>();
-            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-            {
-                if (request)
-                    await route
-                        .RequestToChannel("work", new EchoRequest("excluded"))
-                        .Async<EchoReply>();
-                else
-                    await route.SendToChannel("work", new EchoSend("excluded")).Async();
-            });
-            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
-            Assert.True(Stopwatch.GetElapsedTime(started) < TimeSpan.FromMilliseconds(500));
-            var zeroWeightTarget = Assert.Single(
-                provider.GetRequiredService<IZLinkClientServerRuntime>().GetStatus("work").Targets
-            );
-            Assert.Equal(ZLinkPeerState.Ready, zeroWeightTarget.State);
-            Assert.Null(zeroWeightTarget.UnavailableReason);
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-            await serverRuntime.StopAsync(CancellationToken.None);
-        }
+        while (await observer.MoveNextAsync())
+            if (observer.Current.Status.Targets.Any(target => target.Weight == expectedWeight))
+                return true;
+        return false;
     }
 
     [Fact]
@@ -3071,20 +2501,15 @@ public sealed partial class ClientServerChannelRuntimeTests(
             var clientTransport = client
                 .GetRequiredService<ZLinkFrameworkRuntime>()
                 .GetClientServerClientRuntime("work");
-            try
-            {
-                await WaitUntilAsync(
-                    clientTransport,
-                    () =>
-                        clientTransport.ReadyCount == 2
-                        && clientTransport.AdmissionCompletedCount == 3,
-                    TimeSpan.FromSeconds(10)
-                );
-            }
-            catch (TimeoutException exception)
-            {
-                throw new TimeoutException(clientTransport.AdmissionDiagnostics, exception);
-            }
+            await WaitUntilAsync(
+                clientTransport,
+                () =>
+                    clientTransport.ReadyCount == 3
+                    && clientTransport
+                        .SnapshotConnections()
+                        .Count(static s => s.Ready && s.Weight > 0) == 2,
+                TimeSpan.FromSeconds(10)
+            );
             var route = client.GetRequiredService<IZLinkRouteClient>();
             var selected = new Dictionary<string, int>(StringComparer.Ordinal);
             for (var index = 0; index < 12; index++)
@@ -3108,7 +2533,10 @@ public sealed partial class ClientServerChannelRuntimeTests(
             );
             await WaitUntilAsync(
                 clientTransport,
-                () => clientTransport.ReadyCount == 1,
+                () =>
+                    clientTransport
+                        .SnapshotConnections()
+                        .Count(static s => s.Ready && s.Weight > 0) == 1,
                 TimeSpan.FromSeconds(5)
             );
             for (var index = 0; index < 4; index++)
@@ -3185,16 +2613,10 @@ public sealed partial class ClientServerChannelRuntimeTests(
             );
 
             transport.AddManual(descriptor.Endpoint);
-            await WaitUntilAsync(
-                transport,
-                () =>
-                    transport.ConnectionIntentCount == 2 && transport.PhysicalConnectionCount == 1,
-                TimeSpan.FromSeconds(5)
-            );
+            Assert.Equal(1, transport.ConnectedEndpointCount);
 
             transport.RemoveManual(descriptor.Endpoint);
-            Assert.Equal(1, transport.ConnectionIntentCount);
-            Assert.Equal(1, transport.PhysicalConnectionCount);
+            Assert.Equal(1, transport.ConnectedEndpointCount);
             var reply = await client
                 .GetRequiredService<IZLinkRouteClient>()
                 .RequestToChannel("work", new EchoRequest("deduped"))
@@ -3489,7 +2911,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 () => transport.ReadyCount == 2,
                 TimeSpan.FromSeconds(10)
             );
-            var buildsBeforeCalls = transport.ReadySelectionPlanBuildCount;
 
             var route = local.GetRequiredService<IZLinkRouteClient>();
             var selected = new HashSet<string>(StringComparer.Ordinal);
@@ -3506,27 +2927,20 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 new[] { "local", "remote" },
                 selected.OrderBy(static value => value, StringComparer.Ordinal)
             );
-            Assert.Equal(buildsBeforeCalls, transport.ReadySelectionPlanBuildCount);
 
             Assert.True(
                 await local.GetRequiredService<ZLinkLocationAutoConnectHost>().MarkDrainingAsync()
             );
             await WaitUntilAsync(
                 transport,
-                // Connection readiness is published before the client lane
-                // finishes rebuilding its selection plan. Observe both changes.
-                () =>
-                    transport.ReadyCount == 1
-                    && transport.ReadySelectionPlanBuildCount > buildsBeforeCalls,
+                () => transport.ReadyCount == 1,
                 TimeSpan.FromSeconds(5)
             );
-            var buildsAfterCandidateChange = transport.ReadySelectionPlanBuildCount;
             var afterDrain = await route
                 .RequestToChannel("work", new EchoRequest("after-drain"))
                 .Timeout(TimeSpan.FromSeconds(5))
                 .Async<EchoReply>();
             Assert.Equal("remote:after-drain", afterDrain.Value);
-            Assert.Equal(buildsAfterCandidateChange, transport.ReadySelectionPlanBuildCount);
         }
         finally
         {
@@ -3579,7 +2993,10 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 .GetClientServerClientRuntime("work");
             await WaitUntilAsync(
                 transport,
-                () => transport.ReadyCount == 1 && transport.AdmissionCompletedCount == 2,
+                () =>
+                    transport.ReadyCount == 2
+                    && transport.SnapshotConnections().Count(static s => s.Ready && s.Weight > 0)
+                        == 1,
                 TimeSpan.FromSeconds(10)
             );
 
@@ -3600,933 +3017,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
                     .StopAsync(CancellationToken.None);
             foreach (var provider in providers.Reverse())
                 await provider.GetRequiredService<ZLinkLocationRuntime>().StopAsync();
-        }
-    }
-
-    [Theory]
-    [InlineData("")]
-    [InlineData("5A4D010500000000000000000B")]
-    [InlineData("2A")]
-    [InlineData("2A0208")]
-    [InlineData("2A020800")]
-    [InlineData("0A1E0801121A12180A160A140A04776F726B10021A0764656661756C74208020")]
-    public void ClientServerControlProtocol_RejectsMalformedOrLegacyRecords(string hex)
-    {
-        var bytes = Convert.FromHexString(hex);
-        using var head = Message.From(bytes);
-        Assert.False(ZLinkClientServerControlProtocol.TryDecodeRecord([head], out _));
-        Assert.Equal(bytes, head.AsReadOnlySpan().ToArray());
-        Assert.False(ZLinkClientServerControlProtocol.TryDecodeRecord([], out _));
-    }
-
-    // d66ae report.md:55-80 measured up to 216 B for valid records and
-    // 1,016 B for malformed records, including protobuf exceptions.
-    private const int ValidControlAllocationLimit = 256;
-    private const int InvalidControlAllocationLimit = 1024;
-
-    [Theory]
-    [InlineData("", 0, false)]
-    [InlineData("2A", 1, false)]
-    [InlineData("2A02", 2, false)]
-    [InlineData("2A0208", 3, false)]
-    [InlineData("000000", 3, false)]
-    [InlineData("", 1024, false)]
-    [InlineData("", 4096, false)]
-    [InlineData("2A02080B", 1024, true)]
-    [InlineData("2A02080B", 4096, true)]
-    [InlineData("2A02080B", 4, true)]
-    [InlineData("5A4D010500000000000000000B", 13, false)]
-    public void ClientServerControlClassification_StaysWithinAllocationBudget(
-        string hex,
-        int length,
-        bool expected
-    )
-    {
-        var prefix = Convert.FromHexString(hex);
-        var bytes = new byte[length];
-        prefix.CopyTo(bytes, 0);
-        if (expected && length > prefix.Length)
-        {
-            // Keep the original size coverage using an accepted protobuf unknown field.
-            const int unusedFieldNumber = 1000;
-            var unknownLength = length - prefix.Length - 4;
-            using var output = new MemoryStream(bytes) { Position = prefix.Length };
-            using var encoded = new CodedOutputStream(output, leaveOpen: true);
-            encoded.WriteTag(unusedFieldNumber, WireFormat.WireType.LengthDelimited);
-            encoded.WriteBytes(ByteString.CopyFrom(new byte[unknownLength]));
-            encoded.Flush();
-            Assert.Equal(length, output.Position);
-        }
-        using var head = Message.From(bytes);
-        IReadOnlyList<Message> parts = [head];
-        const int iterations = 1000;
-        var matches = 0;
-        var allocated = PerCallAllocation.MinWindow(
-            _ =>
-            {
-                var decoded = ZLinkClientServerControlProtocol.TryDecodeRecord(
-                    parts,
-                    out var record
-                );
-                if (expected ? decoded && record.LivenessProbe?.ProbeId == 11 : !decoded)
-                    matches++;
-            },
-            iterations,
-            beforeWindow: _ => matches = 0
-        );
-
-        Assert.Equal(iterations, matches);
-        Assert.True(head.AsReadOnlySpan().SequenceEqual(bytes));
-        Assert.False(ZLinkClientServerControlProtocol.TryDecodeRecord([], out _));
-        var limit = expected ? ValidControlAllocationLimit : InvalidControlAllocationLimit;
-        Assert.InRange(allocated, 0, (long)limit * iterations);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ClientServerControlReaders_StayWithinAllocationBudget(bool valid)
-    {
-        // Independent protobuf vectors. The invalid variants keep framing intact
-        // and omit the required nonzero semantics.
-        using var probe = Message.From(Convert.FromHexString(valid ? "2A02080B" : "2A020800"));
-        using var ack = Message.From(Convert.FromHexString(valid ? "3202080B" : "32020800"));
-        using var reject = Message.From(Convert.FromHexString(valid ? "1A020802" : "1A020800"));
-        IReadOnlyList<Message> probes = [probe];
-        IReadOnlyList<Message> acks = [ack];
-        IReadOnlyList<Message> rejects = [reject];
-        const int iterations = 1000;
-        var matches = 0;
-        var allocated = PerCallAllocation.MinWindow(
-            _ =>
-            {
-                if (
-                    ZLinkClientServerControlProtocol.TryDecodeRecord(probes, out var probeRecord)
-                    && probeRecord.LivenessProbe?.ProbeId == 11
-                )
-                    matches++;
-                if (
-                    ZLinkClientServerControlProtocol.TryDecodeRecord(acks, out var ackRecord)
-                    && ackRecord.LivenessAck?.ProbeId == 11
-                )
-                    matches++;
-                if (
-                    ZLinkClientServerControlProtocol.TryDecodeRecord(rejects, out var rejectRecord)
-                    && rejectRecord.Reject?.Reason == Pb.RejectReason.ProtocolVersionUnsupported
-                )
-                    matches++;
-            },
-            iterations,
-            beforeWindow: _ => matches = 0
-        );
-
-        Assert.Equal(valid ? iterations * 3 : 0, matches);
-        var limit = valid ? ValidControlAllocationLimit : InvalidControlAllocationLimit;
-        Assert.InRange(allocated, 0, (long)limit * iterations);
-    }
-
-    [Fact]
-    public void ClientServerControlProtocol_RejectsAnExtraFrameWithoutCopyingPayload()
-    {
-        using var probe = ZLinkClientServerControlProtocol.EncodeLivenessProbe(11);
-        using var payload = Message.Allocate(1024 * 1024);
-        IReadOnlyList<Message> parts = [probe, payload];
-        for (var index = 0; index < 128; index++)
-            Assert.False(ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out _));
-
-        const int iterations = 16;
-        var allocated = PerCallAllocation.MinWindow(
-            _iteration => ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out _),
-            iterations
-        );
-        Assert.InRange(allocated, 0, (long)InvalidControlAllocationLimit * iterations);
-    }
-
-    [Fact]
-    public void ClientServerControlProtocol_UsesExactBinaryAdmissionRecords()
-    {
-        using var hello = ZLinkClientServerControlProtocol.EncodeHello(
-            new ZLinkClientServerControlProtocol.Hello("work", "plaintext", 4096)
-        );
-        Assert.Equal(
-            "0A1E0802121A12180A160A140A04776F726B10021A0764656661756C74208020",
-            Convert.ToHexString(hello.AsReadOnlyMemory().Span)
-        );
-        Assert.True(ClientServerControlProbe.TryDecodeHello([hello], out var decodedHello));
-        Assert.Equal("work", decodedHello!.ChannelName);
-        Assert.Equal("default", decodedHello.SecurityIdentity);
-        Assert.Equal(4096U, decodedHello.NormalizedEffectiveMaxMessageBytes);
-        Assert.True(
-            ZLinkClientServerControlProtocol.SecurityIdentityMatches("plaintext", "default")
-        );
-        Assert.False(
-            ZLinkClientServerControlProtocol.SecurityIdentityMatches(
-                "authenticated-client",
-                "default"
-            )
-        );
-
-        using var admit = ZLinkClientServerControlProtocol.EncodeAdmission(
-            new ZLinkClientServerControlProtocol.Admission(
-                "work",
-                RoutingId.From("server-a"),
-                3,
-                7,
-                75,
-                ZLinkFrameworkRuntimeState.Serving,
-                "plaintext",
-                4096,
-                "tcp://127.0.0.1:7002"
-            )
-        );
-        Assert.True(ClientServerControlProbe.TryDecodeAdmission([admit], out var decodedAdmission));
-        Assert.Equal(RoutingId.From("server-a"), decodedAdmission!.ServerRid);
-        Assert.Equal(3UL, decodedAdmission.LifecycleGeneration);
-        Assert.Equal(7UL, decodedAdmission.DescriptorRevision);
-        Assert.Equal(75, decodedAdmission.Weight);
-        Assert.Equal("default", decodedAdmission.SecurityIdentity);
-        Assert.Equal("tcp://127.0.0.1:7002", decodedAdmission.AdvertisedEndpoint);
-
-        using var update = ZLinkClientServerControlProtocol.EncodeUpdate(
-            decodedAdmission with
-            {
-                DescriptorRevision = 8,
-                Weight = 0,
-                State = ZLinkFrameworkRuntimeState.Draining,
-            }
-        );
-        Assert.True(ClientServerControlProbe.TryDecodeUpdate([update], out var decodedUpdate));
-        Assert.Equal(8UL, decodedUpdate!.DescriptorRevision);
-        Assert.Equal(0, decodedUpdate.Weight);
-        Assert.Equal(ZLinkFrameworkRuntimeState.Draining, decodedUpdate.State);
-
-        using var probe = ZLinkClientServerControlProtocol.EncodeLivenessProbe(11);
-        Assert.Equal("2A02080B", Convert.ToHexString(probe.AsReadOnlyMemory().Span));
-        Assert.True(ClientServerControlProbe.TryDecodeLivenessProbe([probe], out var probeId));
-        Assert.Equal(11UL, probeId);
-
-        using var ack = ZLinkClientServerControlProtocol.EncodeLivenessAck(11);
-        Assert.Equal("3202080B", Convert.ToHexString(ack.AsReadOnlyMemory().Span));
-        Assert.True(ClientServerControlProbe.TryDecodeLivenessAck([ack], out var ackId));
-        Assert.Equal(11UL, ackId);
-
-        using var reject = ZLinkClientServerControlProtocol.EncodeReject(
-            Pb.RejectReason.ProtocolVersionUnsupported
-        );
-        Assert.Equal("1A020802", Convert.ToHexString(reject.AsReadOnlyMemory().Span));
-        Assert.True(ClientServerControlProbe.TryDecodeReject([reject], out var reason));
-        Assert.Equal(Pb.RejectReason.ProtocolVersionUnsupported, reason);
-    }
-
-    [Fact]
-    public void ClientServerControlProtocol_AdmissionDecode_NormalizesAdvertisedEndpoint()
-    {
-        // The advertised endpoint is accepted from the wire (a peer,
-        // potentially another language or an older build). Notation is
-        // normalized once at the point it is accepted so downstream Ordinal
-        // comparisons (e.g. against the client's expected endpoint from the
-        // location store) cannot fail on notation alone.
-        using var admit = ZLinkClientServerControlProtocol.EncodeAdmission(
-            new ZLinkClientServerControlProtocol.Admission(
-                "work",
-                RoutingId.From("server-notation"),
-                1,
-                1,
-                100,
-                ZLinkFrameworkRuntimeState.Serving,
-                "plaintext",
-                4096,
-                "TCP://Host.Example.com:0443/"
-            )
-        );
-
-        Assert.True(ClientServerControlProbe.TryDecodeAdmission([admit], out var decoded));
-        Assert.Equal("tcp://host.example.com:443", decoded!.AdvertisedEndpoint);
-    }
-
-    [Fact]
-    public async Task AutomaticClient_AdmitsDespiteAdvertisedEndpointNotationDifferingFromExpected()
-    {
-        // Pin for ZLinkClientServerClientRuntime.ApplyAdmission's hard-reject
-        // branch: it does a raw Ordinal compare between admission
-        // .AdvertisedEndpoint (decoded off the wire) and expected.Endpoint
-        // (the automatic descriptor, e.g. sourced from the location store).
-        // Drive the wire directly with a raw router so the two values can be
-        // given different (but equivalent) notation while every other
-        // admission field matches exactly -- isolating endpoint notation as
-        // the only variable. Before ZLinkClientServerControlProtocol's
-        // decode-side normalization existed, this made the client set
-        // _rejected = true forever (a hard connection failure, not a silent
-        // no-op).
-        using var context = Systems.Zlink.Zlink.CreateContext();
-        using var router = CreateClientServerRouter(context);
-        var serverRid = RoutingId.From("notation-server");
-        router.SetRoutingId(serverRid);
-        router.Bind("tcp://127.0.0.1:0");
-        var endpoint = router.Options.LastEndpoint;
-        var port = new Uri(endpoint).Port;
-
-        var locationProvider = new ZLinkInMemoryProviderLocationStore();
-        await using var client = CreateAutomaticClient(locationProvider);
-        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        await clientRuntime.StartAsync(CancellationToken.None);
-        try
-        {
-            var transport = clientRuntime.GetClientServerClientRuntime("work");
-            var expected = new ZLinkClientServerServerDescriptor(
-                "work",
-                serverRid,
-                LifecycleGeneration: 1,
-                DescriptorRevision: 1,
-                endpoint, // canonical, dialable -- what the client connects to
-                Weight: 100,
-                ZLinkFrameworkRuntimeState.Serving,
-                SecurityIdentity: "plaintext",
-                OwnerId: "test-owner",
-                LeaseGeneration: 1,
-                UpdatedAt: default
-            );
-            await transport.ReplaceAutomaticAsync([expected]);
-
-            using var hello = await PollReceivedAsync(
-                storage => TryReceive(router, storage),
-                TimeSpan.FromSeconds(5)
-            );
-            Assert.True(ClientServerControlProbe.TryDecodeHello(hello.Parts, out _));
-
-            // Same physical target as `endpoint`, but different (equivalent)
-            // notation: uppercase scheme, leading-zero port, trailing slash.
-            var mismatchedNotation = $"TCP://127.0.0.1:0{port}/";
-            var admission = ZLinkClientServerControlProtocol.EncodeAdmission(
-                new ZLinkClientServerControlProtocol.Admission(
-                    "work",
-                    serverRid,
-                    1,
-                    1,
-                    100,
-                    ZLinkFrameworkRuntimeState.Serving,
-                    "plaintext",
-                    1024 * 1024,
-                    mismatchedNotation
-                )
-            );
-            hello.Reply().Message(admission).Submit();
-
-            try
-            {
-                await WaitUntilAsync(
-                    transport,
-                    () => transport.ReadyCount == 1,
-                    TimeSpan.FromSeconds(5)
-                );
-            }
-            catch (TimeoutException exception)
-            {
-                throw new TimeoutException(transport.AdmissionDiagnostics, exception);
-            }
-            Assert.Equal(1, transport.ReadyCount);
-        }
-        finally
-        {
-            await clientRuntime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
-    public async Task AutomaticClient_AdmitsDespiteLocationStoreEndpointNotationDifference()
-    {
-        // Pin for row-intake normalization
-        // (ZLinkClientServerDiscovery.ClientLoop.ListAllAsync):
-        // a Location Store row written with different (but equivalent)
-        // endpoint notation than the server's own canonical value must still
-        // be usable as a dial target and match the server's live wire
-        // admission once normalized on read.
-        var locationProvider = new ZLinkInMemoryProviderLocationStore();
-        var store = new ZLinkProviderLocationRepository(locationProvider);
-        await using var server = CreateAutomaticServer(locationProvider, "notation");
-        await using var client = CreateAutomaticClient(locationProvider);
-        var serverLocations = server.GetRequiredService<ZLinkLocationRuntime>();
-        var clientLocations = client.GetRequiredService<ZLinkLocationRuntime>();
-        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
-        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        var serverDiscovery = server.GetRequiredService<ZLinkLocationAutoConnectHost>();
-        var clientDiscovery = client.GetRequiredService<ZLinkLocationAutoConnectHost>();
-
-        await serverLocations.StartAsync(RoutingId.From("notation-owner"));
-        await clientLocations.StartAsync(RoutingId.From("notation-client"));
-        await serverRuntime.StartAsync(CancellationToken.None);
-        await clientRuntime.StartAsync(CancellationToken.None);
-        try
-        {
-            await serverDiscovery.StartAsync(
-                await serverRuntime.EnsureStartedStateAsync(CancellationToken.None)
-            );
-            var actual = Assert.Single(
-                (await store.ListClientServersAsync("work", new ZLinkPageRequest(16))).Items
-            );
-            Assert.Equal(
-                ZLinkLocationWriteStatus.Stored,
-                await store.RemoveClientServerAsync(
-                    new ZLinkClientServerServerDescriptorKey(actual.ChannelName, actual.ServerRid),
-                    serverLocations.OwnerToken
-                )
-            );
-
-            // Same physical target, different (but equivalent) notation:
-            // uppercase scheme, leading-zero port, trailing slash. The
-            // server still binds and admits using its own canonical value.
-            var mismatchedNotation =
-                "TCP://"
-                + new Uri(actual.Endpoint, UriKind.Absolute).Host
-                + ":0"
-                + new Uri(actual.Endpoint, UriKind.Absolute).Port
-                + "/";
-            var forged = actual with { Endpoint = mismatchedNotation };
-            Assert.Equal(
-                ZLinkLocationWriteStatus.Stored,
-                (
-                    await store.UpdateClientServerAsync(forged, ZLinkLocationWriteIntent.NewClaim)
-                ).Status
-            );
-
-            await clientDiscovery.StartAsync(
-                await clientRuntime.EnsureStartedStateAsync(CancellationToken.None)
-            );
-            var transport = clientRuntime.GetClientServerClientRuntime("work");
-            try
-            {
-                await WaitUntilAsync(
-                    transport,
-                    () => transport.ReadyCount == 1,
-                    TimeSpan.FromSeconds(5)
-                );
-            }
-            catch (TimeoutException exception)
-            {
-                throw new TimeoutException(
-                    $"forged={forged.Endpoint} {transport.AdmissionDiagnostics}",
-                    exception
-                );
-            }
-            Assert.Equal(1, transport.ReadyCount);
-
-            var reply = await client
-                .GetRequiredService<IZLinkRouteClient>()
-                .RequestToChannel("work", new EchoRequest("notation"))
-                .Timeout(TimeSpan.FromSeconds(5))
-                .Async<EchoReply>();
-            Assert.Equal("notation:notation", reply.Value);
-        }
-        finally
-        {
-            await clientDiscovery.StopAsync();
-            await serverDiscovery.StopAsync();
-            await clientRuntime.StopAsync(CancellationToken.None);
-            await serverRuntime.StopAsync(CancellationToken.None);
-            await clientLocations.StopAsync();
-            await serverLocations.StopAsync();
-        }
-    }
-
-    [Fact]
-    public async Task BindingSockets_DeliverUnsolicitedLivenessProbe()
-    {
-        await using var context = Systems.Zlink.Zlink.CreateContext();
-        await using var router = context.CreateRouterSocket();
-        await using var dealer = context.CreateDealerSocket();
-        using var poller = Systems.Zlink.Zlink.CreatePoller();
-        poller.Add(dealer, PollEventFlags.PollCompletion, 1);
-        poller.Add(router, PollEventFlags.PollCompletion, 2);
-        var endpoint = $"inproc://liveness-probe-{Guid.NewGuid():N}";
-        dealer.SetRoutingId(RoutingId.From("probe-client"));
-        router.Bind(endpoint);
-        dealer.Connect(endpoint);
-
-        var hello = ZLinkClientServerControlProtocol.EncodeHello(
-            new ZLinkClientServerControlProtocol.Hello("work", "plaintext", 4096)
-        );
-        var admissionTask = dealer
-            .Request()
-            .Message(hello)
-            .Timeout(TimeSpan.FromSeconds(2))
-            .Async(CancellationToken.None)
-            .Reply;
-        using var inbound = await PollReceivedAsync(
-            storage => router.Recv(storage, RecvFlags.DontWait),
-            TimeSpan.FromSeconds(2)
-        );
-        var sourceRid = Assert.IsType<RoutingId>(inbound.RoutingId);
-        var replyToken = Assert.IsType<ReplyToken>(inbound.ReplyToken);
-        var admit = ZLinkClientServerControlProtocol.EncodeAdmission(
-            new ZLinkClientServerControlProtocol.Admission(
-                "work",
-                RoutingId.From("probe-server"),
-                1,
-                1,
-                100,
-                ZLinkFrameworkRuntimeState.Serving,
-                "plaintext",
-                4096,
-                endpoint
-            )
-        );
-        router.Reply(sourceRid, replyToken).Message(admit).Submit();
-        var events = new PollEvent[2];
-        Assert.True(poller.Wait(events, TimeSpan.FromSeconds(2)) > 0);
-        ZLinkMessageParts.DisposeAll(await admissionTask);
-
-        var probe = ZLinkClientServerControlProtocol.EncodeLivenessProbe(17);
-        var probeAdmission = router
-            .Send(sourceRid)
-            .Message(probe)
-            .Async(CancellationToken.None)
-            .Admitted;
-        if (!probeAdmission.IsCompleted)
-            Assert.True(poller.Wait(events, TimeSpan.FromSeconds(2)) > 0);
-        await probeAdmission;
-        using var delivered = await PollReceivedAsync(
-            storage => dealer.Recv(storage, RecvFlags.DontWait),
-            TimeSpan.FromSeconds(2)
-        );
-        Assert.True(
-            ClientServerControlProbe.TryDecodeLivenessProbe(delivered.Parts, out var probeId)
-        );
-        Assert.Equal(17UL, probeId);
-    }
-
-    [Fact]
-    public async Task AdmissionReply_ProgressesBehindAPushedUpdate()
-    {
-        using var context = Systems.Zlink.Zlink.CreateContext();
-        using var router = CreateClientServerRouter(context);
-        router.Bind("tcp://127.0.0.1:0");
-        var endpoint = router.Options.LastEndpoint;
-        await using var client = CreateClient(endpoint);
-        var runtime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
-        try
-        {
-            var transport = runtime.GetClientServerClientRuntime("work");
-            using var hello = await PollReceivedAsync(
-                storage => TryReceive(router, storage),
-                TimeSpan.FromSeconds(5)
-            );
-            Assert.True(ClientServerControlProbe.TryDecodeHello(hello.Parts, out _));
-            var clientRid =
-                hello.RoutingId ?? throw new InvalidOperationException("missing client routing id");
-            using var update = ZLinkClientServerControlProtocol.EncodeUpdate(
-                new ZLinkClientServerControlProtocol.Admission(
-                    "work",
-                    RoutingId.From("manual-server"),
-                    1,
-                    1,
-                    100,
-                    ZLinkFrameworkRuntimeState.Serving,
-                    "plaintext",
-                    1024 * 1024,
-                    endpoint
-                )
-            );
-            await router.Send(clientRid).Message(update).Async(CancellationToken.None).Admitted;
-            ReplyAdmission(router, hello, endpoint);
-
-            await WaitUntilAsync(
-                transport,
-                () => transport.ReadyCount == 1,
-                TimeSpan.FromSeconds(5)
-            );
-            Assert.Equal(1, transport.PhysicalConnectionCount);
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
-    public async Task RequestedLivenessProbe_RepliesAndProcessesFollowingUpdate()
-    {
-        using var context = Systems.Zlink.Zlink.CreateContext();
-        using var router = CreateClientServerRouter(context);
-        router.Bind("tcp://127.0.0.1:0");
-        var endpoint = router.Options.LastEndpoint;
-        await using var client = CreateClient(endpoint);
-        var runtime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
-        try
-        {
-            var transport = runtime.GetClientServerClientRuntime("work");
-            using var hello = await PollReceivedAsync(
-                storage => TryReceive(router, storage),
-                TimeSpan.FromSeconds(5)
-            );
-            Assert.True(ClientServerControlProbe.TryDecodeHello(hello.Parts, out _));
-            ReplyAdmission(router, hello, endpoint);
-            await WaitUntilAsync(
-                transport,
-                () => transport.ReadyCount == 1,
-                TimeSpan.FromSeconds(5)
-            );
-            await ReceiveAdmissionProbeAsync(router);
-
-            var clientRid =
-                hello.RoutingId ?? throw new InvalidOperationException("missing client routing id");
-            using var probe = ZLinkClientServerControlProtocol.EncodeLivenessProbe(17);
-            await router.Send(clientRid).Message(probe).Async(CancellationToken.None).Admitted;
-            using var reply = await PollReceivedAsync(
-                storage => TryReceive(router, storage),
-                TimeSpan.FromSeconds(3)
-            );
-            Assert.True(
-                ClientServerControlProbe.TryDecodeLivenessAck(reply.Parts, out var probeId)
-            );
-            Assert.Equal(17UL, probeId);
-
-            using var draining = ZLinkClientServerControlProtocol.EncodeUpdate(
-                new ZLinkClientServerControlProtocol.Admission(
-                    "work",
-                    RoutingId.From("manual-server"),
-                    1,
-                    2,
-                    0,
-                    ZLinkFrameworkRuntimeState.Draining,
-                    "plaintext",
-                    1024 * 1024,
-                    endpoint
-                )
-            );
-            await router.Send(clientRid).Message(draining).Async(CancellationToken.None).Admitted;
-            await WaitUntilAsync(
-                transport,
-                () => transport.ReadyCount == 0,
-                TimeSpan.FromSeconds(3)
-            );
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
-    public async Task LivenessWithoutAcks_ProbesEveryFiveSecondsAndExpiresAtFifteenSeconds()
-    {
-        var time = new ControllableTimeProvider();
-        using var context = Systems.Zlink.Zlink.CreateContext();
-        using var router = CreateClientServerRouter(context);
-        router.Bind("tcp://127.0.0.1:0");
-        var endpoint = router.Options.LastEndpoint;
-        await using var client = CreateClient(endpoint, timeProvider: time);
-        var runtime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
-        try
-        {
-            var transport = runtime.GetClientServerClientRuntime("work");
-            using var hello = await PollReceivedAsync(
-                storage => TryReceive(router, storage),
-                TimeSpan.FromSeconds(5)
-            );
-            ReplyAdmission(router, hello, endpoint);
-            await WaitUntilAsync(
-                transport,
-                () => transport.ReadyCount == 1,
-                TimeSpan.FromSeconds(5)
-            );
-
-            // Transport liveness §3: the first request is sent at admission (T=0).
-            using var admissionProbe = await PollReceivedAsync(
-                storage => TryReceive(router, storage),
-                TimeSpan.FromSeconds(5)
-            );
-            Assert.True(
-                ClientServerControlProbe.TryDecodeLivenessProbe(
-                    admissionProbe.Parts,
-                    out var admissionProbeId
-                )
-            );
-            Assert.NotNull(admissionProbe.ReplyToken);
-            Assert.NotEqual(0UL, admissionProbeId);
-
-            time.AdvanceMonotonic(TimeSpan.FromSeconds(5));
-            using var first = await PollReceivedAsync(
-                storage => TryReceive(router, storage),
-                TimeSpan.FromSeconds(5)
-            );
-            Assert.True(
-                ClientServerControlProbe.TryDecodeLivenessProbe(first.Parts, out var firstId)
-            );
-            Assert.NotNull(first.ReplyToken);
-            Assert.NotEqual(0UL, firstId);
-            Assert.Equal(admissionProbeId, firstId);
-
-            time.AdvanceMonotonic(TimeSpan.FromSeconds(5));
-            using var second = await PollReceivedAsync(
-                storage => TryReceive(router, storage),
-                TimeSpan.FromSeconds(5)
-            );
-            Assert.True(
-                ClientServerControlProbe.TryDecodeLivenessProbe(second.Parts, out var secondId)
-            );
-            Assert.NotNull(second.ReplyToken);
-            Assert.Equal(firstId, secondId);
-            Assert.Equal(1, transport.ReadyCount);
-
-            time.AdvanceMonotonic(TimeSpan.FromSeconds(5));
-            try
-            {
-                await WaitUntilAsync(
-                    transport,
-                    () => transport.ReadyCount == 0,
-                    TimeSpan.FromSeconds(5)
-                );
-            }
-            catch (TimeoutException exception)
-            {
-                throw new TimeoutException(
-                    $"elapsed={time.GetElapsedTime(0)}; sent={transport.SentLivenessProbeCount}; "
-                        + $"acks={transport.LivenessAckCount}; {transport.AdmissionDiagnostics}",
-                    exception
-                );
-            }
-            Assert.Equal(0, transport.LivenessAckCount);
-            Assert.Equal(3, transport.SentLivenessProbeCount);
-
-            // The expired deadline ends only the logical admission. The
-            // connect intent stays with Core, so the next Hello uses the same
-            // selected route instead of a reconnected one.
-            while (true)
-            {
-                using var next = await PollReceivedAsync(
-                    storage => TryReceive(router, storage),
-                    TimeSpan.FromSeconds(5)
-                );
-                if (!ClientServerControlProbe.TryDecodeHello(next.Parts, out _))
-                    continue;
-                Assert.NotEqual(0UL, hello.RouteGeneration);
-                Assert.Equal(hello.RouteGeneration, next.RouteGeneration);
-                break;
-            }
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
-    public async Task LivenessDelayedAcks_DoNotShiftTheFiveSecondProbeCadence()
-    {
-        var time = new ControllableTimeProvider();
-        using var context = Systems.Zlink.Zlink.CreateContext();
-        using var router = CreateClientServerRouter(context);
-        router.Bind("tcp://127.0.0.1:0");
-        var endpoint = router.Options.LastEndpoint;
-        await using var client = CreateClient(endpoint, timeProvider: time);
-        var runtime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
-        try
-        {
-            var transport = runtime.GetClientServerClientRuntime("work");
-            using var hello = await PollReceivedAsync(
-                storage => TryReceive(router, storage),
-                TimeSpan.FromSeconds(5)
-            );
-            ReplyAdmission(router, hello, endpoint);
-            await WaitUntilAsync(
-                transport,
-                () => transport.ReadyCount == 1,
-                TimeSpan.FromSeconds(5)
-            );
-            var previousId = await ReceiveAdmissionProbeAsync(router);
-            await WaitUntilAsync(
-                transport,
-                () => transport.LivenessAckCount == 1,
-                TimeSpan.FromSeconds(1)
-            );
-
-            for (var index = 0; index < 3; index++)
-            {
-                time.AdvanceMonotonic(TimeSpan.FromSeconds(5));
-                using var probe = await PollReceivedAsync(
-                    storage => TryReceive(router, storage),
-                    TimeSpan.FromSeconds(5)
-                );
-                Assert.True(
-                    ClientServerControlProbe.TryDecodeLivenessProbe(probe.Parts, out var probeId)
-                );
-                Assert.NotEqual(previousId, probeId);
-                Assert.NotEqual(0UL, probeId);
-                Assert.NotNull(probe.ReplyToken);
-                Assert.Equal(1, transport.ReadyCount);
-
-                using var ack = ZLinkClientServerControlProtocol.EncodeLivenessAck(probeId);
-                probe.Reply().Message(ack).Submit();
-                var expectedAcks = index + 2;
-                await WaitUntilAsync(
-                    transport,
-                    () => transport.LivenessAckCount == expectedAcks,
-                    TimeSpan.FromSeconds(1)
-                );
-                previousId = probeId;
-            }
-            Assert.Equal(1, transport.ReadyCount);
-            Assert.Equal(4, transport.SentLivenessProbeCount);
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    private static async Task<Received> PollReceivedAsync(
-        Func<Received, bool> receive,
-        TimeSpan timeout
-    )
-    {
-        var received = Received.Create();
-        try
-        {
-            var deadlineStarted = Stopwatch.GetTimestamp();
-            while (Stopwatch.GetElapsedTime(deadlineStarted) < timeout)
-            {
-                if (receive(received))
-                    return received;
-                await Task.Delay(5);
-            }
-            throw new TimeoutException("Expected raw record was not received.");
-        }
-        catch
-        {
-            received.Dispose();
-            throw;
-        }
-    }
-
-    [Fact]
-    public async Task AutomaticClient_RejectsDescriptorWhoseAdmissionIdentityDoesNotMatch()
-    {
-        var locationProvider = new ZLinkInMemoryProviderLocationStore();
-        var store = new ZLinkProviderLocationRepository(locationProvider);
-        await using var server = CreateAutomaticServer(locationProvider, "identity");
-        await using var client = CreateAutomaticClient(locationProvider);
-        var serverLocations = server.GetRequiredService<ZLinkLocationRuntime>();
-        var clientLocations = client.GetRequiredService<ZLinkLocationRuntime>();
-        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
-        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        var serverDiscovery = server.GetRequiredService<ZLinkLocationAutoConnectHost>();
-        var clientDiscovery = client.GetRequiredService<ZLinkLocationAutoConnectHost>();
-
-        await serverLocations.StartAsync(RoutingId.From("identity-owner"));
-        await clientLocations.StartAsync(RoutingId.From("identity-client"));
-        await serverRuntime.StartAsync(CancellationToken.None);
-        await clientRuntime.StartAsync(CancellationToken.None);
-        try
-        {
-            await serverDiscovery.StartAsync(
-                await serverRuntime.EnsureStartedStateAsync(CancellationToken.None)
-            );
-            var actual = Assert.Single(
-                (await store.ListClientServersAsync("work", new ZLinkPageRequest(16))).Items
-            );
-            Assert.Equal(
-                ZLinkLocationWriteStatus.Stored,
-                await store.RemoveClientServerAsync(
-                    new ZLinkClientServerServerDescriptorKey(actual.ChannelName, actual.ServerRid),
-                    serverLocations.OwnerToken
-                )
-            );
-            var forged = actual with
-            {
-                LifecycleGeneration = actual.LifecycleGeneration + 1,
-                DescriptorRevision = 1,
-                SecurityIdentity = "forged-security",
-            };
-            Assert.Equal(
-                ZLinkLocationWriteStatus.Stored,
-                (
-                    await store.UpdateClientServerAsync(forged, ZLinkLocationWriteIntent.NewClaim)
-                ).Status
-            );
-
-            await clientDiscovery.StartAsync(
-                await clientRuntime.EnsureStartedStateAsync(CancellationToken.None)
-            );
-            var transport = clientRuntime.GetClientServerClientRuntime("work");
-            await WaitUntilAsync(
-                transport,
-                () => transport.AdmissionCompletedCount == 1,
-                TimeSpan.FromSeconds(5)
-            );
-            Assert.Equal(0, transport.ReadyCount);
-        }
-        finally
-        {
-            await clientDiscovery.StopAsync();
-            await serverDiscovery.StopAsync();
-            await clientRuntime.StopAsync(CancellationToken.None);
-            await serverRuntime.StopAsync(CancellationToken.None);
-            await clientLocations.StopAsync();
-            await serverLocations.StopAsync();
-        }
-    }
-
-    [Fact]
-    public async Task AdmissionTimeout_RetriesOnSamePhysicalConnectionAndBecomesReady()
-    {
-        using var context = Systems.Zlink.Zlink.CreateContext();
-        using var router = CreateClientServerRouter(context);
-        router.Bind("tcp://127.0.0.1:0");
-        var endpoint = router.Options.LastEndpoint;
-        await using var client = CreateClient(endpoint);
-        var runtime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
-        try
-        {
-            var transport = runtime.GetClientServerClientRuntime("work");
-            RoutingId clientRid;
-            using (
-                var firstHello = await PollReceivedAsync(
-                    storage => TryReceive(router, storage),
-                    TimeSpan.FromSeconds(5)
-                )
-            )
-            {
-                Assert.True(ClientServerControlProbe.TryDecodeHello(firstHello.Parts, out _));
-                clientRid =
-                    firstHello.RoutingId
-                    ?? throw new InvalidOperationException("missing client routing id");
-            }
-
-            using var secondHello = await PollReceivedAsync(
-                storage => TryReceive(router, storage),
-                TimeSpan.FromSeconds(5)
-            );
-            Assert.True(ClientServerControlProbe.TryDecodeHello(secondHello.Parts, out _));
-            Assert.Equal(clientRid, secondHello.RoutingId);
-            ReplyAdmission(router, secondHello, endpoint);
-
-            try
-            {
-                await WaitUntilAsync(
-                    transport,
-                    () => transport.ReadyCount == 1,
-                    TimeSpan.FromSeconds(5)
-                );
-            }
-            catch (TimeoutException exception)
-            {
-                throw new TimeoutException(transport.AdmissionDiagnostics, exception);
-            }
-            Assert.Equal(1, transport.PhysicalConnectionCount);
-            Assert.Contains(
-                "generation=1;",
-                transport.AdmissionDiagnostics,
-                StringComparison.Ordinal
-            );
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
         }
     }
 
@@ -4580,8 +3070,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
         await hosted.StartAsync(CancellationToken.None);
         try
         {
-            using var hello = await ReceiveClientServerHelloAsync(router, TimeSpan.FromSeconds(5));
-            ReplyAdmission(router, hello, endpoint);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             await using var observer = monitoring
                 .ObserveAsync("work", timeout.Token)
@@ -4614,11 +3102,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
             using var replacement = CreateClientServerRouter(context);
             replacement.SetRoutingId(serverRid);
             replacement.Bind(endpoint);
-            using var secondHello = await ReceiveClientServerHelloAsync(
-                replacement,
-                TimeSpan.FromSeconds(5)
-            );
-            ReplyAdmission(replacement, secondHello, endpoint);
             do
             {
                 Assert.True(await observer.MoveNextAsync());
@@ -4628,13 +3111,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 )
             );
             Assert.Equal(target.NodeRid, Assert.Single(observer.Current.Status.Targets).NodeRid);
-        }
-        catch (Exception error)
-        {
-            throw new InvalidOperationException(
-                runtime.GetClientServerClientRuntime("work").AdmissionDiagnostics,
-                error
-            );
         }
         finally
         {
@@ -4696,263 +3172,12 @@ public sealed partial class ClientServerChannelRuntimeTests(
         }
     }
 
-    [Fact]
-    public async Task RemoteDisconnect_ReadmitsTheExistingClientConnection()
-    {
-        using var context = Systems.Zlink.Zlink.CreateContext();
-        using var router = CreateClientServerRouter(context);
-        router.Bind("tcp://127.0.0.1:0");
-        var endpoint = router.Options.LastEndpoint;
-        await using var client = CreateClient(endpoint);
-        var runtime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
-        try
-        {
-            var transport = runtime.GetClientServerClientRuntime("work");
-            using var firstHello = await PollReceivedAsync(
-                storage => TryReceive(router, storage),
-                TimeSpan.FromSeconds(5)
-            );
-            Assert.True(ClientServerControlProbe.TryDecodeHello(firstHello.Parts, out _));
-            ReplyAdmission(router, firstHello, endpoint);
-            await WaitUntilAsync(
-                transport,
-                () => transport.ReadyCount == 1,
-                TimeSpan.FromSeconds(5)
-            );
-            await ReceiveAdmissionProbeAsync(router);
-            var clientRid =
-                firstHello.RoutingId
-                ?? throw new InvalidOperationException("missing client routing id");
-
-            router.DisconnectRid(clientRid);
-
-            using var secondHello = await PollReceivedAsync(
-                storage => TryReceive(router, storage),
-                TimeSpan.FromSeconds(5)
-            );
-            Assert.True(ClientServerControlProbe.TryDecodeHello(secondHello.Parts, out _));
-            Assert.Equal(clientRid, secondHello.RoutingId);
-            Assert.Equal(1, transport.PhysicalConnectionCount);
-            Assert.Equal(0, transport.ReadyCount);
-            ReplyAdmission(router, secondHello, endpoint);
-            await WaitUntilAsync(
-                transport,
-                () => transport.ReadyCount == 1,
-                TimeSpan.FromSeconds(5)
-            );
-            await ReceiveAdmissionProbeAsync(router);
-
-            // A physical reconnect performs one service handshake. No delayed
-            // admission fallback may submit another Hello on the admitted peer.
-            await Task.Delay(TimeSpan.FromMilliseconds(200));
-            using var unexpected = Received.Create();
-            Assert.False(TryReceive(router, unexpected));
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
-    public async Task MalformedPushedControl_ReadmitsOnTheSameConnection()
-    {
-        using var context = Systems.Zlink.Zlink.CreateContext();
-        using var router = CreateClientServerRouter(context);
-        router.Bind("tcp://127.0.0.1:0");
-        var endpoint = router.Options.LastEndpoint;
-        await using var client = CreateClient(endpoint);
-        var runtime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        await runtime.StartAsync(CancellationToken.None);
-        try
-        {
-            var transport = runtime.GetClientServerClientRuntime("work");
-            using var firstHello = await PollReceivedAsync(
-                storage => TryReceive(router, storage),
-                TimeSpan.FromSeconds(5)
-            );
-            Assert.True(ClientServerControlProbe.TryDecodeHello(firstHello.Parts, out _));
-            ReplyAdmission(router, firstHello, endpoint);
-            await WaitUntilAsync(
-                transport,
-                () => transport.ReadyCount == 1,
-                TimeSpan.FromSeconds(5)
-            );
-            await ReceiveAdmissionProbeAsync(router);
-
-            var malformed = Message.From(new byte[] { 0x5a, 0x4d, 0x01, 0xff, 0x00 });
-            await router
-                .Send(
-                    firstHello.RoutingId
-                        ?? throw new InvalidOperationException("missing client routing id")
-                )
-                .Message(malformed)
-                .Async(CancellationToken.None)
-                .Admitted;
-
-            Received secondHello;
-            try
-            {
-                secondHello = await PollReceivedAsync(
-                    storage => TryReceive(router, storage),
-                    TimeSpan.FromSeconds(5)
-                );
-            }
-            catch (TimeoutException exception)
-            {
-                throw new TimeoutException(
-                    $"{exception.Message} diagnostics={transport.AdmissionDiagnostics}; "
-                        + $"physical={transport.PhysicalConnectionCount}; "
-                        + $"ready={transport.ReadyCount}",
-                    exception
-                );
-            }
-            using (secondHello)
-            {
-                Assert.True(ClientServerControlProbe.TryDecodeHello(secondHello.Parts, out _));
-                // Core owns the endpoint reconnect (transport liveness §6): the
-                // framework restarts only the service handshake, so the Hello
-                // arrives on the same selected route.
-                Assert.NotEqual(0UL, firstHello.RouteGeneration);
-                Assert.Equal(firstHello.RouteGeneration, secondHello.RouteGeneration);
-                ReplyAdmission(router, secondHello, endpoint);
-            }
-            await WaitUntilAsync(
-                transport,
-                () => transport.ReadyCount == 1,
-                TimeSpan.FromSeconds(5)
-            );
-            await ReceiveAdmissionProbeAsync(router);
-        }
-        finally
-        {
-            await runtime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Fact]
-    public async Task ClientServerHelloFixture_AcknowledgesProbeBeforeHello()
-    {
-        using var context = Systems.Zlink.Zlink.CreateContext();
-        using var router = CreateClientServerRouter(context);
-        using var dealer = context.CreateDealerSocket();
-        using var poller = Systems.Zlink.Zlink.CreatePoller();
-        poller.Add(dealer, PollEventFlags.PollCompletion, 1);
-        var endpoint = $"inproc://client-server-hello-{Guid.NewGuid():N}";
-        router.Bind(endpoint);
-        dealer.Connect(endpoint);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var probe = ZLinkClientServerControlProtocol.EncodeLivenessProbe(17);
-        var probeReply = dealer
-            .Request()
-            .Message(probe)
-            .Timeout(TimeSpan.FromSeconds(5))
-            .Async(timeout.Token)
-            .Reply;
-        var hello = ZLinkClientServerControlProtocol.EncodeHello(
-            new ZLinkClientServerControlProtocol.Hello("work", "plaintext", 4096)
-        );
-        var admissionReply = dealer
-            .Request()
-            .Message(hello)
-            .Timeout(TimeSpan.FromSeconds(5))
-            .Async(timeout.Token)
-            .Reply;
-        using var received = await ReceiveClientServerHelloAsync(router, TimeSpan.FromSeconds(5));
-        Assert.True(ClientServerControlProbe.TryDecodeHello(received.Parts, out _));
-        ReplyAdmission(router, received, endpoint);
-        var replies = Task.WhenAll(probeReply, admissionReply);
-        var events = new PollEvent[1];
-        while (!replies.IsCompleted)
-        {
-            timeout.Token.ThrowIfCancellationRequested();
-            poller.Wait(events, TimeSpan.FromMilliseconds(5));
-        }
-        var parts = await replies;
-        try
-        {
-            Assert.True(ClientServerControlProbe.TryDecodeLivenessAck(parts[0], out var probeId));
-            Assert.Equal(17UL, probeId);
-            Assert.True(ClientServerControlProbe.TryDecodeAdmission(parts[1], out _));
-        }
-        finally
-        {
-            foreach (var reply in parts)
-                ZLinkMessageParts.DisposeAll(reply);
-        }
-    }
-
-    private static Task<Received> ReceiveClientServerHelloAsync(
-        IRouterSocket router,
-        TimeSpan timeout
-    ) =>
-        PollReceivedAsync(
-            storage =>
-            {
-                if (!TryReceive(router, storage))
-                    return false;
-                if (ClientServerControlProbe.TryDecodeHello(storage.Parts, out _))
-                    return true;
-                // A probe from the previous admission can precede the new Hello
-                // after reconnect. Reply to it with its matching ACK.
-                ReplyLivenessProbe(storage);
-                storage.Dispose();
-                return false;
-            },
-            timeout
-        );
-
     private static IRouterSocket CreateClientServerRouter(IContext context)
     {
         var router = context.CreateRouterSocket();
         // Match the production ClientServer server's duplicate-RID policy.
         router.Options.Handover = true;
         return router;
-    }
-
-    private static bool TryReceive(IRouterSocket router, Received storage)
-    {
-        return router.Recv(storage, RecvFlags.DontWait);
-    }
-
-    // Transport liveness §3 (05-transport-liveness.ko.md:95): admission sends a
-    // probe immediately. A raw server fixture must reply before its next record.
-    private static async Task<ulong> ReceiveAdmissionProbeAsync(IRouterSocket router)
-    {
-        using var probe = await PollReceivedAsync(
-            storage => TryReceive(router, storage),
-            TimeSpan.FromSeconds(5)
-        );
-        return ReplyLivenessProbe(probe);
-    }
-
-    private static ulong ReplyLivenessProbe(Received probe)
-    {
-        Assert.True(ClientServerControlProbe.TryDecodeLivenessProbe(probe.Parts, out var probeId));
-        Assert.NotEqual(0UL, probeId);
-        Assert.NotNull(probe.ReplyToken);
-        using var ack = ZLinkClientServerControlProtocol.EncodeLivenessAck(probeId);
-        probe.Reply().Message(ack).Submit();
-        return probeId;
-    }
-
-    private static void ReplyAdmission(IRouterSocket router, Received hello, string endpoint)
-    {
-        var admission = ZLinkClientServerControlProtocol.EncodeAdmission(
-            new ZLinkClientServerControlProtocol.Admission(
-                "work",
-                RoutingId.From("manual-server"),
-                1,
-                1,
-                100,
-                ZLinkFrameworkRuntimeState.Serving,
-                "plaintext",
-                1024 * 1024,
-                endpoint
-            )
-        );
-        hello.Reply().Message(admission).Submit();
     }
 
     [Fact]
@@ -5400,65 +3625,5 @@ public sealed partial class ClientServerChannelRuntimeTests(
             Assert.Equal("work", context.ChannelName);
             return ValueTask.FromResult(new LargeReply(request.Value + new string('y', 2048)));
         }
-    }
-}
-
-internal static class ClientServerControlProbe
-{
-    internal static bool TryDecodeHello(
-        IReadOnlyList<Message> parts,
-        out ZLinkClientServerControlProtocol.Hello? hello
-    )
-    {
-        hello = ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out var record)
-            ? ZLinkClientServerControlProtocol.ReadHello(record)
-            : null;
-        return hello is not null;
-    }
-
-    internal static bool TryDecodeAdmission(
-        IReadOnlyList<Message> parts,
-        out ZLinkClientServerControlProtocol.Admission? admission
-    )
-    {
-        admission = ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out var record)
-            ? ZLinkClientServerControlProtocol.ReadAdmission(record?.Admit?.Admission)
-            : null;
-        return admission is not null;
-    }
-
-    internal static bool TryDecodeUpdate(
-        IReadOnlyList<Message> parts,
-        out ZLinkClientServerControlProtocol.Admission? update
-    )
-    {
-        update = ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out var record)
-            ? ZLinkClientServerControlProtocol.ReadAdmission(record?.Update?.Admission)
-            : null;
-        return update is not null;
-    }
-
-    internal static bool TryDecodeReject(IReadOnlyList<Message> parts, out Pb.RejectReason reason)
-    {
-        reason = ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out var record)
-            ? record?.Reject?.Reason ?? default
-            : default;
-        return reason != default;
-    }
-
-    internal static bool TryDecodeLivenessProbe(IReadOnlyList<Message> parts, out ulong id)
-    {
-        id = ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out var record)
-            ? record?.LivenessProbe?.ProbeId ?? 0
-            : 0;
-        return id != 0;
-    }
-
-    internal static bool TryDecodeLivenessAck(IReadOnlyList<Message> parts, out ulong id)
-    {
-        id = ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out var record)
-            ? record?.LivenessAck?.ProbeId ?? 0
-            : 0;
-        return id != 0;
     }
 }

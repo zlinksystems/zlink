@@ -92,7 +92,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             Assert.True(poller.Wait(events, CompletionBound) > 0);
         poller.Modify(client, PollEventFlags.PollCompletion);
         var id = node.AllocateOperationId();
-        using var request = Message.From("first");
+        using var request = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, "first"u8);
         var first = node.RequestDirectWireAsync(
                 target,
                 [request],
@@ -105,7 +105,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         Assert.True(server.Recv(received));
         Assert.Equal(
             "first",
-            System.Text.Encoding.UTF8.GetString(received.SinglePartOrThrow().AsReadOnlySpan())
+            System.Text.Encoding.UTF8.GetString(RawMeshPeerAdmission.ServiceHead(received.Parts))
         );
         var duplicate = node.RequestDirectWireAsync(
                 target,
@@ -118,13 +118,16 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
         await Assert.ThrowsAsync<InvalidOperationException>(() => duplicate);
         Assert.False(first.IsCompleted);
         Assert.Equal(1, node.PendingOperationCount);
-        using var reply = Message.From(BitConverter.GetBytes(true));
+        using var reply = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            BitConverter.GetBytes(true)
+        );
         received.Reply().Message(reply).Submit();
         Assert.True(poller.Wait(events, CompletionBound) > 0);
         var parts = await first.WaitAsync(CompletionBound);
         try
         {
-            Assert.True(BitConverter.ToBoolean(Assert.Single(parts).AsReadOnlySpan()));
+            Assert.True(BitConverter.ToBoolean(RawMeshPeerAdmission.ServiceHead(parts)));
         }
         finally
         {
@@ -1569,6 +1572,12 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
                 default,
                 payloadBytes
             );
+            using var baselineRecord = ZLinkRecordCodec.Encode(
+                ZLinkRecordKind.Service,
+                head,
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([payload])
+            );
+            IReadOnlyList<Message> baselineParts = [baselineRecord];
             // The baseline retains the one uncontended source lane turn that reads
             // route currency and generation together, the shared ServiceRecord
             // parser, and the existing record/mailbox containers.
@@ -1587,12 +1596,11 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
                 var start = GC.GetAllocatedBytesForCurrentThread();
                 baselineScratch.Clear();
                 if (
-                    !ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                        head,
-                        2,
+                    !ZLinkServiceWireCodec.TryDecodeWireRecord(
+                        baselineParts,
                         out var baselineWire,
                         out _,
-                        payloadBytes,
+                        out _,
                         scratch: baselineScratch
                     ) || baselineWire.NodeSend is null
                 )
@@ -1749,7 +1757,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
                 var accepted = inner.Recv(result, flags);
                 if (
                     accepted
-                    && result.Parts.Count == 2
+                    && ZLinkRecordCodec.TryRead(result.Parts, ZLinkRecordKind.Service, out _)
                     && result.MessageType == ReceivedMessageType.Raw
                 )
                 {

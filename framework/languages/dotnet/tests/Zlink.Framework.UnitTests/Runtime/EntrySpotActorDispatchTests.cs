@@ -449,20 +449,20 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
             );
             if (nativeEnvelope)
             {
-                var payload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([
-                    response,
-                ]);
+                using var payload =
+                    ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([response]);
                 Message[] wire =
                 [
-                    Message.From(
+                    ZLinkRecordCodec.Encode(
+                        ZLinkRecordKind.Service,
                         ZLinkServiceWireCodec.EncodeInstanceSpotReply(
                             record.OperationId.Low,
                             RequestResult.Ok,
                             0,
                             payload.Size
-                        )
+                        ),
+                        payload.AsReadOnlySpan()
                     ),
-                    payload,
                 ];
                 mesh.CompleteNativeApplicationRequest(pending, RequestResult.Ok, wire, physical);
                 Assert.All(wire, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
@@ -13718,7 +13718,6 @@ public sealed partial class EntrySpotActorDispatchTests : IAsyncLifetime
         Assert.True(
             ZLinkServiceWireCodec.TryDecodeServiceRecord(
                 parts[0],
-                2,
                 out var wire,
                 out var error,
                 parts[1].Length

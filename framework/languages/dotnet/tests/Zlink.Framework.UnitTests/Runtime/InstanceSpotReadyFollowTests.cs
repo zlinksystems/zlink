@@ -5,6 +5,7 @@ using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Spots;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -346,14 +347,19 @@ public sealed class InstanceSpotReadyFollowTests
                 route,
                 hop
             );
-            using var head = Message.From(follow.ToByteArray());
+
             var parts = SignalParts(payloadMarker);
             try
             {
                 using var payload = Message.From(
                     ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts)
                 );
-                await forwarder.Send().Messages([head, payload]).Async(deadline.Token).Admitted;
+                using var record = ZLinkRecordCodec.Encode(
+                    ZLinkRecordKind.Service,
+                    follow.ToByteArray(),
+                    payload.AsReadOnlySpan()
+                );
+                await forwarder.Send().Message(record).Async(deadline.Token).Admitted;
             }
             finally
             {
@@ -443,11 +449,7 @@ public sealed class InstanceSpotReadyFollowTests
         record.InstanceSpotFollow.Metadata = metadata;
         using var body = Message.From(new byte[] { 42 });
         var payloadBytes = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([body]);
-        var validationContext = new ValidatorContext
-        {
-            FrameCount = 2,
-            PayloadBytes = payloadBytes.Length,
-        };
+        var validationContext = new ValidatorContext { PayloadBytes = payloadBytes.Length };
         Assert.Null(ServiceWireValidator.Validate(record, validationContext));
         if (invalidHop)
         {
@@ -481,9 +483,8 @@ public sealed class InstanceSpotReadyFollowTests
         var sends = accepted ? 2UL : 1UL;
         for (var index = 0UL; index < sends; index++)
         {
-            using var wireHeader = Message.From(header);
-            using var payload = Message.From(payloadBytes);
-            await forwarder.Send().Messages([wireHeader, payload]).Async(deadline.Token).Admitted;
+            using var wire = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, header, payloadBytes);
+            await forwarder.Send().Message(wire).Async(deadline.Token).Admitted;
         }
 
         await WaitUntilAsync(
@@ -586,7 +587,8 @@ public sealed class InstanceSpotReadyFollowTests
         forwarder.SetRoutingId(RoutingId.From($"forwarder-{id}"));
         forwarder.Connect(endpoint);
         var advertised = $"inproc://follow-forwarder-{id}";
-        using var hello = Message.From(
+        using var hello = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
             ZLinkServiceWireCodec.EncodeRouteAdmission(
                 WireCommand.Hello,
                 mesh,

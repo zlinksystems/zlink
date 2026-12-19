@@ -102,6 +102,13 @@ internal static class ZLinkSubmitFailureMapper
         bool completionFailure = false
     )
     {
+        if (error.IsMessageTooLarge)
+            return new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Rejected,
+                $"{operationName} failed because the message exceeds the socket maximum size.",
+                ZLinkRetryAdvice.DoNotRetry,
+                error
+            );
         // A failed binding terminal has no admission wait left to observe.
         // Submit section 5 ends capacity refusal without a wait token immediately.
         if (error.Result == ZlinkSubmitException.ErrorCode.Backpressured)

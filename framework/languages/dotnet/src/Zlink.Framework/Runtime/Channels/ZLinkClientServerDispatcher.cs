@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace Zlink.Framework.Runtime.Channels;
 
 internal sealed class ZLinkClientServerDispatcher(
@@ -5,22 +7,35 @@ internal sealed class ZLinkClientServerDispatcher(
     ZLinkChannelRequestDispatchPipeline requestPipeline,
     ZLinkCodecRegistryBuilder codecs,
     Func<bool> flowCaptureEnabled,
-    ZLinkDispatchErrorReporter? dispatchErrors = null
+    ZLinkDispatchErrorReporter? dispatchErrors = null,
+    ILogger? logger = null
 )
 {
+    private const string UnknownPeerValue = "(unknown)";
+    private static readonly EventId WrongChannelEventId = new(
+        28002,
+        "zlink.runtime.client_server.wrong_channel"
+    );
+
+    internal bool FlowCaptureEnabled => flowCaptureEnabled();
+
     public async ValueTask DispatchAsync(
         string channelName,
         IRouterSocket router,
         Received received,
         ZLinkChannelReplyGate replyGate,
-        uint maximumMessageBytes,
         CancellationToken cancellationToken,
-        (ZLinkEnvelopeHeader? Header, ZLinkEnvelopeProtocolException? Error)? decodedEnvelope =
-            null,
-        DateTimeOffset? receivedAt = null
+        (
+            ZLinkEnvelopeHeader? Header,
+            ZLinkEnvelopeProtocolException? Error,
+            ZLinkMultipartPayloadView Payload
+        )? decodedEnvelope = null,
+        DateTimeOffset? receivedAt = null,
+        ZLinkClientServerServerIdentity? identity = null,
+        Func<RoutingId, string?>? resolvePeerAddress = null
     )
     {
-        var envelope = decodedEnvelope ?? ReadHeader(received.Parts);
+        var envelope = decodedEnvelope ?? ReadHeader(received);
         ZLinkEnvelopeHeader header;
         try
         {
@@ -28,11 +43,14 @@ internal sealed class ZLinkClientServerDispatcher(
                 throw error;
             header = envelope.Header!;
             if (!StringComparer.Ordinal.Equals(header.ChannelName, channelName))
+            {
+                LogWrongChannel(channelName, header.ChannelName, received, resolvePeerAddress);
                 throw new ZLinkEnvelopeProtocolException(
                     header,
                     $"ClientServer channel '{channelName}' received an envelope for "
                         + $"'{header.ChannelName}'."
                 );
+            }
         }
         catch (ZLinkEnvelopeProtocolException protocolError)
         {
@@ -42,11 +60,49 @@ internal sealed class ZLinkClientServerDispatcher(
                 received,
                 replyGate,
                 protocolError.Header,
-                protocolError.Message,
-                maximumMessageBytes
+                protocolError.Message
             );
             return;
         }
+
+        if (header.Kind == ZLinkMessageKind.Command && received.ReplyToken is not null)
+        {
+            ReplyProtocolError(
+                channelName,
+                router,
+                received,
+                replyGate,
+                header,
+                "ClientServer command envelope cannot carry a reply token."
+            );
+            return;
+        }
+        if (header.Kind == ZLinkMessageKind.Request && received.ReplyToken is null)
+        {
+            ReplyProtocolError(
+                channelName,
+                router,
+                received,
+                replyGate,
+                header,
+                "ClientServer request envelope requires a reply token."
+            );
+            return;
+        }
+        if (header.Kind is not (ZLinkMessageKind.Command or ZLinkMessageKind.Request))
+        {
+            ReplyProtocolError(
+                channelName,
+                router,
+                received,
+                replyGate,
+                header,
+                $"ClientServer server cannot accept '{header.Kind}' envelopes."
+            );
+            return;
+        }
+
+        var payload = envelope.Payload;
 
         // Spec 27 §5: the ClientServer handler context preserves the inbound
         // flow pair, so downstream calls reuse it and the reply encoder finds
@@ -60,93 +116,131 @@ internal sealed class ZLinkClientServerDispatcher(
         var metadata = header.Metadata is { Count: > 0 } values
             ? new ZLinkMessageMetadata(values)
             : ZLinkMessageMetadata.Empty;
-        switch (header.Kind)
+        if (identity is not null && !identity.TryBeginAcceptedWork())
         {
-            case ZLinkMessageKind.Command:
-                await commandPipeline
-                    .DispatchAsync(
-                        channelName,
-                        received.Parts,
-                        header,
-                        cancellationToken,
-                        metadata,
-                        receivedAt: receivedAt
-                    )
-                    .ConfigureAwait(false);
-                break;
-            case ZLinkMessageKind.Request:
-                await requestPipeline
-                    .DispatchAsync(
-                        channelName,
-                        received.Parts,
-                        header,
-                        (Self: this, replyGate, router, received, header, maximumMessageBytes),
-                        static (s, replyHeader, reply, replyType) =>
-                        {
-                            s.Self.Reply(
-                                s.replyGate,
-                                s.router,
-                                s.received,
-                                s.header,
-                                replyHeader,
-                                reply,
-                                replyType,
-                                s.maximumMessageBytes
-                            );
-                            return ValueTask.CompletedTask;
-                        },
-                        static (s, errorHeader) =>
-                        {
-                            s.Self.Reply(
-                                s.replyGate,
-                                s.router,
-                                s.received,
-                                s.header,
-                                errorHeader,
-                                null,
-                                null,
-                                s.maximumMessageBytes
-                            );
-                            return ValueTask.CompletedTask;
-                        },
-                        cancellationToken,
-                        metadata,
-                        receivedAt: receivedAt
-                    )
-                    .ConfigureAwait(false);
-                break;
-            default:
-                ReplyProtocolError(
-                    channelName,
-                    router,
-                    received,
-                    replyGate,
-                    header,
-                    $"ClientServer server cannot accept '{header.Kind}' envelopes.",
-                    maximumMessageBytes
-                );
-                break;
+            RejectNotAccepting(channelName, router, received, replyGate, header, identity.IsFenced);
+            return;
+        }
+        try
+        {
+            switch (header.Kind)
+            {
+                case ZLinkMessageKind.Command:
+                    await commandPipeline
+                        .DispatchAsync(
+                            channelName,
+                            payload,
+                            header,
+                            cancellationToken,
+                            metadata,
+                            receivedAt: receivedAt
+                        )
+                        .ConfigureAwait(false);
+                    break;
+                case ZLinkMessageKind.Request:
+                    await requestPipeline
+                        .DispatchAsync(
+                            channelName,
+                            payload,
+                            header,
+                            (Self: this, replyGate, router, received, header),
+                            static (s, replyHeader, reply, replyType) =>
+                            {
+                                s.Self.Reply(
+                                    s.replyGate,
+                                    s.router,
+                                    s.received,
+                                    s.header,
+                                    replyHeader,
+                                    reply,
+                                    replyType
+                                );
+                                return ValueTask.CompletedTask;
+                            },
+                            static (s, errorHeader) =>
+                            {
+                                s.Self.Reply(
+                                    s.replyGate,
+                                    s.router,
+                                    s.received,
+                                    s.header,
+                                    errorHeader,
+                                    null,
+                                    null
+                                );
+                                return ValueTask.CompletedTask;
+                            },
+                            cancellationToken,
+                            metadata,
+                            receivedAt: receivedAt
+                        )
+                        .ConfigureAwait(false);
+                    break;
+            }
+        }
+        finally
+        {
+            identity?.EndAcceptedWork();
         }
     }
 
-    internal (ZLinkEnvelopeHeader? Header, ZLinkEnvelopeProtocolException? Error) ReadHeader(
-        IReadOnlyList<Message> parts
-    )
+    internal (
+        ZLinkEnvelopeHeader? Header,
+        ZLinkEnvelopeProtocolException? Error,
+        ZLinkMultipartPayloadView Payload
+    ) ReadHeader(Received received)
     {
         try
         {
-            return (ZLinkEnvelopeCodec.DecodeHeader(parts, flowCaptureEnabled()), null);
+            var payload = received.IsSinglePart
+                ? ZLinkEnvelopeCodec.DecodeChannelRecord(received.FirstPart())
+                : ZLinkEnvelopeCodec.DecodeChannelRecord(received.Parts);
+            return (ZLinkEnvelopeCodec.DecodeHeader(payload, flowCaptureEnabled()), null, payload);
         }
         catch (ZLinkEnvelopeProtocolException error)
         {
-            return (null, error);
+            return (null, error, default);
         }
     }
 
-    internal void TraceAdmission(
+    internal (
+        ZLinkEnvelopeHeader? Header,
+        ZLinkEnvelopeProtocolException? Error,
+        ZLinkMultipartPayloadView Payload
+    ) ReadHeader(IReadOnlyList<Message> parts)
+    {
+        try
+        {
+            var payload = ZLinkEnvelopeCodec.DecodeChannelRecord(parts);
+            return (ZLinkEnvelopeCodec.DecodeHeader(payload, flowCaptureEnabled()), null, payload);
+        }
+        catch (ZLinkEnvelopeProtocolException error)
+        {
+            return (null, error, default);
+        }
+    }
+
+    internal void TraceReceived(ZLinkEnvelopeHeader? header, string channelName) =>
+        TraceFlowStep(
+            header,
+            channelName,
+            ZLinkMessageFlowOutcome.Received,
+            updateHeaderFlow: true
+        );
+
+    internal void TraceAdmitted(ZLinkEnvelopeHeader? header, string channelName) =>
+        TraceFlowStep(
+            header,
+            channelName,
+            ZLinkMessageFlowOutcome.Admitted,
+            updateHeaderFlow: false
+        );
+
+    private void TraceFlowStep(
         ZLinkEnvelopeHeader? header,
         string channelName,
-        ZLinkApplicationJobQueueLease admission
+        ZLinkMessageFlowOutcome outcome,
+        bool updateHeaderFlow
     )
     {
         if (
@@ -161,11 +255,13 @@ internal sealed class ZLinkClientServerDispatcher(
             flowCaptureEnabled(),
             ZLinkFlowOrigin.Inbound
         );
-        if (ZLinkFlowContext.Current is { } current)
+        if (updateHeaderFlow && ZLinkFlowContext.Current is { } current)
         {
             header.FlowId = current.FlowId;
             header.FlowOrigin = current.Origin;
         }
+        if (dispatchErrors is null)
+            return;
         var scope = new ZLinkDispatchFlowScope(
             ZLinkDispatchErrorSurface.Channel,
             flowCaptureEnabled(),
@@ -177,11 +273,33 @@ internal sealed class ZLinkClientServerDispatcher(
             header.ContentType,
             header.CorrelationId
         );
-        if (dispatchErrors is not null)
-            scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Received);
-        admission.MarkQueued();
-        if (dispatchErrors is not null)
-            scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Admitted);
+        scope.Trace(dispatchErrors, outcome);
+    }
+
+    private void LogWrongChannel(
+        string serverChannel,
+        string messageChannel,
+        Received received,
+        Func<RoutingId, string?>? resolvePeerAddress
+    )
+    {
+        if (logger is null)
+            return;
+        var senderRid = received.RoutingId is { Size: > 0 } rid
+            ? rid.ToString()
+            : UnknownPeerValue;
+        var senderAddress = received.RoutingId is { Size: > 0 } peerRid
+            && resolvePeerAddress?.Invoke(peerRid) is { Length: > 0 } address
+            ? address
+            : UnknownPeerValue;
+        logger.LogError(
+            WrongChannelEventId,
+            "zlink.runtime.client_server.wrong_channel server_channel={server_channel} message_channel={message_channel} sender_rid={sender_rid} sender_address={sender_address}",
+            serverChannel,
+            messageChannel,
+            senderRid,
+            senderAddress
+        );
     }
 
     private void ReplyProtocolError(
@@ -190,11 +308,11 @@ internal sealed class ZLinkClientServerDispatcher(
         Received received,
         ZLinkChannelReplyGate replyGate,
         ZLinkEnvelopeHeader request,
-        string message,
-        uint maximumMessageBytes
+        string message
     )
     {
-        var canReply = ZLinkEnvelopeCodec.CanCorrelateReply(request);
+        var canReply =
+            received.ReplyToken is not null && ZLinkEnvelopeCodec.CanCorrelateReply(request);
         //  Spec 26 §3.1 closed vocabulary: a malformed channel envelope records
         //  `zlink.dispatch_error(invalid_frame)` in addition to the protocol
         //  error reply the peer already receives.
@@ -233,27 +351,33 @@ internal sealed class ZLinkClientServerDispatcher(
             request,
             ZLinkChannelReplyWriter.CreateProtocolErrorHeader(channelName, request, message),
             null,
-            null,
-            maximumMessageBytes
+            null
         );
     }
 
-    internal void RejectMessageTooLarge(
+    internal void RejectQueueClosed(
         string channelName,
         IRouterSocket router,
         Received received,
         ZLinkChannelReplyGate replyGate,
-        uint maximumMessageBytes
+        (
+            ZLinkEnvelopeHeader? Header,
+            ZLinkEnvelopeProtocolException? Error,
+            ZLinkMultipartPayloadView Payload
+        )? decodedEnvelope = null
     )
     {
-        try
+        var envelope = decodedEnvelope ?? ReadHeader(received);
+        var request = envelope.Header;
+        if (request is null)
+            return;
+
+        // Spec 03-client-server-channel §6: once the host has started to stop and
+        // closed the queue accepting new work, arriving requests complete with ShuttingDown.
+        var canReply =
+            received.ReplyToken is not null && ZLinkEnvelopeCodec.CanCorrelateReply(request);
+        if (request.Kind == ZLinkMessageKind.Request && canReply)
         {
-            var request = ZLinkEnvelopeCodec.DecodeHeader(received.Parts, flowCaptureEnabled());
-            if (
-                request.Kind != ZLinkMessageKind.Request
-                || !StringComparer.Ordinal.Equals(request.ChannelName, channelName)
-            )
-                return;
             Reply(
                 replyGate,
                 router,
@@ -262,14 +386,90 @@ internal sealed class ZLinkClientServerDispatcher(
                 ZLinkChannelReplyWriter.CreateErrorHeader(
                     channelName,
                     request,
-                    ZLinkClientServerMessageBound.CreateExceededException(maximumMessageBytes)
+                    new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.ShuttingDown,
+                        $"ClientServer server '{channelName}' is shutting down.",
+                        ZLinkRetryAdvice.RetryAfterBackoff
+                    )
                 ),
                 null,
-                null,
-                maximumMessageBytes
+                null
+            );
+            return;
+        }
+
+        if (dispatchErrors is { Enabled: true })
+        {
+            dispatchErrors.Report(
+                new ZLinkDispatchFailure(
+                    ZLinkDispatchErrorSurface.Channel,
+                    received.ReplyToken is not null
+                        ? ZLinkDispatchMessageKind.Request
+                        : ZLinkDispatchMessageKind.Send,
+                    ZLinkDispatchErrorReason.Shutdown,
+                    ZLinkDispatchErrorAction.Drop,
+                    request.MessageName,
+                    channelName,
+                    CorrelationId: request.CorrelationId
+                )
             );
         }
-        catch (ZLinkEnvelopeProtocolException) { }
+    }
+
+    private void RejectNotAccepting(
+        string channelName,
+        IRouterSocket router,
+        Received received,
+        ZLinkChannelReplyGate replyGate,
+        ZLinkEnvelopeHeader request,
+        bool fenced
+    )
+    {
+        var canReply =
+            received.ReplyToken is not null && ZLinkEnvelopeCodec.CanCorrelateReply(request);
+        if (request.Kind == ZLinkMessageKind.Request && canReply)
+        {
+            var reasonText = fenced
+                ? $"ClientServer server '{channelName}' is fenced."
+                : $"ClientServer server '{channelName}' is draining.";
+            Reply(
+                replyGate,
+                router,
+                received,
+                request,
+                ZLinkChannelReplyWriter.CreateErrorHeader(
+                    channelName,
+                    request,
+                    new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.Rejected,
+                        reasonText,
+                        ZLinkRetryAdvice.RetryAfterBackoff
+                    )
+                ),
+                null,
+                null
+            );
+            return;
+        }
+
+        if (dispatchErrors is { Enabled: true })
+        {
+            dispatchErrors.Report(
+                new ZLinkDispatchFailure(
+                    ZLinkDispatchErrorSurface.Channel,
+                    received.ReplyToken is not null
+                        ? ZLinkDispatchMessageKind.Request
+                        : ZLinkDispatchMessageKind.Send,
+                    fenced
+                        ? ZLinkDispatchErrorReason.StaleTarget
+                        : ZLinkDispatchErrorReason.Shutdown,
+                    ZLinkDispatchErrorAction.Drop,
+                    request.MessageName,
+                    channelName,
+                    CorrelationId: request.CorrelationId
+                )
+            );
+        }
     }
 
     private void Reply(
@@ -279,57 +479,64 @@ internal sealed class ZLinkClientServerDispatcher(
         ZLinkEnvelopeHeader requestHeader,
         ZLinkEnvelopeHeader replyHeader,
         object? body,
-        Type? bodyType,
-        uint maximumMessageBytes
+        Type? bodyType
     )
     {
+        _ = router;
         replyGate.TryInvoke(
             static state =>
             {
-                var (
-                    received,
-                    requestHeader,
-                    replyHeader,
-                    body,
-                    bodyType,
-                    maximumMessageBytes,
-                    codecs
-                ) = state;
+                var (received, requestHeader, replyHeader, body, bodyType, codecs) = state;
                 if (received.ReplyToken is null)
                     return;
 
-                var reply = ZLinkEnvelopeCodec.EncodeParts(replyHeader, body, bodyType, codecs);
-                if (!ZLinkClientServerMessageBound.Fits(reply, maximumMessageBytes))
+                var reply = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
+                    replyHeader,
+                    body,
+                    bodyType,
+                    codecs
+                );
+                try
                 {
-                    ZLinkMessageParts.DisposeAll(reply);
-                    reply = ZLinkEnvelopeCodec.EncodeParts(
+                    received.Reply().Message(reply).Submit();
+                }
+                catch (ZlinkSubmitException error) when (error.IsMessageTooLarge)
+                {
+                    // Spec 06-wire-protocol §4: when a reply exceeds the Client's
+                    // MaxMessageSize, return a Rejected error reply so the caller does not
+                    // wait until timeout.
+                    var rejected = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
                         ZLinkChannelReplyWriter.CreateErrorHeader(
                             requestHeader.ChannelName,
                             requestHeader,
-                            ZLinkClientServerMessageBound.CreateExceededException(
-                                maximumMessageBytes
+                            ZLinkSubmitFailureMapper.CreateException(
+                                error,
+                                $"ClientServer reply failed for '{requestHeader.ChannelName}'"
                             )
                         ),
                         null,
                         null,
                         codecs
                     );
-                    if (!ZLinkClientServerMessageBound.Fits(reply, maximumMessageBytes))
+                    try
                     {
-                        ZLinkMessageParts.DisposeAll(reply);
-                        return;
+                        received.Reply().Message(rejected).Submit();
                     }
-                }
-                try
-                {
-                    received.Reply().Messages(reply).Submit();
+                    catch (ZlinkSubmitException)
+                    {
+                        // Even the small error reply could not be delivered.
+                    }
+                    finally
+                    {
+                        rejected.Dispose();
+                    }
                 }
                 finally
                 {
-                    ZLinkMessageParts.DisposeAll(reply);
+                    reply.Dispose();
                 }
             },
-            (received, requestHeader, replyHeader, body, bodyType, maximumMessageBytes, codecs)
+            (received, requestHeader, replyHeader, body, bodyType, codecs)
         );
     }
 }
