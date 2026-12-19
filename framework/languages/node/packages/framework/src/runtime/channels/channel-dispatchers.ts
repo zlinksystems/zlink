@@ -164,15 +164,12 @@ export class ZLinkChannelRequestDispatcher {
       await appendParts(received.send(), received.parts).submit().admitted;
       return true;
     }
-    if (received.parts.length === 0 || received.parts[0].data().length === 0) {
-      return;
-    }
     let envelope: ReturnType<typeof decodeChannelEnvelope>;
     try {
-      envelope = decodeChannelEnvelope(received.parts, decodedHeader, this.flowEnabled());
+      envelope = decodeChannelEnvelope(received.parts, decodedHeader, this.flowEnabled(), true);
     } catch (error) {
       const replyToken = received.replyToken;
-      const info = inspectMalformedChannelHeader(received.parts, this.flowEnabled());
+      const info = inspectMalformedChannelHeader(received.parts, this.flowEnabled(), true);
       await this.pipeline.dispatchMalformed({
         info,
         error,
@@ -186,7 +183,9 @@ export class ZLinkChannelRequestDispatcher {
                     router.reply(received.routingId, replyToken),
                     encodeChannelErrorReplyParts(
                       malformedProtocolErrorRequestHeader(this.options.channelName, info),
-                      protocolError
+                      protocolError,
+                      undefined,
+                      'record'
                     )
                   ),
                   signal
@@ -265,7 +264,7 @@ export class ZLinkChannelRequestDispatcher {
         this.submitReply(
           appendParts(
             router.reply(received.routingId, replyToken),
-            encodeChannelReplyParts(envelope.header, reply, this.options.codecs)
+            encodeChannelReplyParts(envelope.header, reply, this.options.codecs, 'record')
           ),
           signal
         ),
@@ -273,7 +272,7 @@ export class ZLinkChannelRequestDispatcher {
         this.submitReply(
           appendParts(
             router.reply(received.routingId, replyToken),
-            encodeChannelErrorReplyParts(envelope.header, error)
+            encodeChannelErrorReplyParts(envelope.header, error, undefined, 'record')
           ),
           signal
         )

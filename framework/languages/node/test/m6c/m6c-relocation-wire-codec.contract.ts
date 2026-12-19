@@ -21,7 +21,7 @@ import {
   type ServiceSessionRelocationSeal
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 import {
-  decodeServiceWireRecord,
+  decodeServiceWireFields,
   encodeServiceRecord,
   parseServiceWireMessage,
   ServiceWireParseError,
@@ -125,7 +125,7 @@ const session = fixture('session-relocation-barrier');
 for (const entry of session.canonical) {
   test(`Session relocation wire: ${entry.name}`, () => {
     const [head] = frames(entry);
-    const { value } = decodeServiceWireRecord([head!]);
+    const { value } = decodeServiceWireFields([head!]);
     if (value.command === 'sessionRelocationSeal') {
       const seal = projectSessionRelocationSeal(value);
       assert.notEqual(seal.targetNodeRid, seal.actor.actor.nodeRid);
@@ -139,7 +139,7 @@ for (const entry of session.canonical) {
 }
 for (const entry of session.reject) {
   test(`Session relocation rejects ${entry.name}`, () => {
-    assert.throws(() => decodeServiceWireRecord(frames(entry)), rejectedByFixture(entry));
+    assert.throws(() => decodeServiceWireFields(frames(entry)), rejectedByFixture(entry));
   });
 }
 
@@ -152,7 +152,7 @@ test('command 42 decode rejects a zero target node generation', () => {
     targetNodeGeneration: 0n
   });
   assert.throws(
-    () => projectSessionRelocationSeal(decodeServiceWireRecord([malformed]).value),
+    () => projectSessionRelocationSeal(decodeServiceWireFields([malformed]).value),
     (error: Error) =>
       error instanceof ServiceWireValidationError &&
       error.rule === 'nonzero-u64' &&

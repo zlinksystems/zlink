@@ -1,3 +1,4 @@
+const { serviceRecord, serviceHead } = require('./helpers/framework-record');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const {
   mapZLinkRequestReply,
@@ -182,7 +183,7 @@ test('ClientServer v2 accepts HELLO and observes invalid records without guessin
     securityIdentity: 'cluster-a',
     normalizedEffectiveMaxMessageBytes: 4096
   });
-  const value = protobufServiceWire.parseServiceWireMessage('ServiceRecord', hello);
+  const value = protobufServiceWire.parseServiceWireMessage('ServiceRecord', serviceHead([hello]));
   assert.equal(value.command, 'hello');
   assert.equal(value.hello.wireMajor, serviceWireConstants.wireMajor);
   const wrongVersion = protobufServiceWire.encodeServiceWireMessage('ServiceRecord', {
@@ -199,8 +200,8 @@ test('ClientServer v2 accepts HELLO and observes invalid records without guessin
     }
   }
 
-  receive([hello, Buffer.from('unexpected payload')]);
-  receive([Buffer.from([0x0a, 0x7f])]);
+  receive(serviceRecord([serviceHead([hello]), Buffer.from('unexpected payload')]));
+  receive(serviceRecord([Buffer.from([0x0a, 0x7f])]));
   receive([hello], null);
   assert.equal(replies.length, 0);
   assert.equal(sockets.clientServerServerPeersForChannel('orders').has('client'), false);
@@ -209,7 +210,7 @@ test('ClientServer v2 accepts HELLO and observes invalid records without guessin
   assert.equal(diagnostics[1].cause.name, 'ServiceWireParseError');
   assert.match(diagnostics[2].cause.message, /Unexpected hello/);
 
-  receive([wrongVersion]);
+  receive(serviceRecord([wrongVersion]));
   assert.deepEqual(replies[0], {
     token,
     control: {
@@ -1269,7 +1270,7 @@ for (const cause of ['malformed control', 'invalid pushed control', 'liveness de
       if (cause !== 'liveness deadline') {
         if (cause === 'malformed control') {
           assert.throws(
-            () => decodeClientServerFrame(clientServerWire.encodeClientServerLivenessProbe(1n).subarray(0, -1)),
+            () => decodeClientServerFrame(serviceRecord([serviceHead([clientServerWire.encodeClientServerLivenessProbe(1n)]).subarray(0, -1)])[0]),
             (error) =>
               error instanceof protobufServiceWire.ServiceWireParseError &&
               error.cause instanceof RangeError &&
@@ -1758,7 +1759,7 @@ test('ClientServer admits HELLO and dispatches the separate ChannelHeader record
   let reply;
   const pushedFrames = [];
   const application = channelEnvelope
-    .encodeChannelEnvelopeParts(3, 'orders', 'notice', { value: 'application' })
+    .encodeChannelEnvelopeParts(3, 'orders', 'notice', { value: 'application' }, undefined, undefined, undefined, undefined, false, undefined, 'record')
     .map((part) => zlink.Message.from(part));
   const received = [[hello], application].map((parts) => ({
     parts,
@@ -2473,10 +2474,10 @@ test('ClientServer readiness reduces the outbound request budget without moving 
     submittedTimeoutMs = timeoutMs;
     const messages = parts.map((part) => zlink.Message.from(part));
     try {
-      const header = channelEnvelope.decodeChannelHeader(messages);
+      const header = channelEnvelope.decodeChannelHeader(messages, true, true);
       assert.equal(header.deadline, new Date(1050).toISOString());
       return channelEnvelope
-        .encodeChannelReplyParts(header, { found: true })
+        .encodeChannelReplyParts(header, { found: true }, undefined, 'record')
         .map((part) => zlink.Message.from(part));
     } finally {
       channelEnvelope.closeMessages(messages);
@@ -2970,10 +2971,10 @@ test('ClientServer readiness and HWM admission retain one logical request entry'
   releaseAdmission();
   const messages = parts.map((part) => zlink.Message.from(part));
   try {
-    const header = channelEnvelope.decodeChannelHeader(messages);
+    const header = channelEnvelope.decodeChannelHeader(messages, true, true);
     releaseReply(
       channelEnvelope
-        .encodeChannelReplyParts(header, { found: true })
+        .encodeChannelReplyParts(header, { found: true }, undefined, 'record')
         .map((part) => zlink.Message.from(part))
     );
   } finally {

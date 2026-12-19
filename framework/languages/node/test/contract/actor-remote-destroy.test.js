@@ -1,3 +1,4 @@
+const { serviceHead } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const test = require('node:test');
@@ -257,7 +258,7 @@ test('remote destroy without admitted owner is Unavailable', { timeout: 15000 },
   assert.equal(
     submit.mock.calls.filter(
       ({ arguments: [, parts] }) =>
-        decodeHeader(parts[0]).command === M6bServiceWireCommand.actorDestroy
+        decodeHeader(serviceHead(parts)).command === M6bServiceWireCommand.actorDestroy
     ).length,
     0
   );

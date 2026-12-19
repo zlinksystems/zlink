@@ -51,6 +51,9 @@ import {
 import {
   ServiceWireParseError,
   decodeServiceWireRecord,
+  decodeServiceWireEnvelope,
+  decodeServiceWireFields,
+  encodeServiceWireFields,
   encodeServiceRecord,
   serviceApplicationPayload,
   type ServiceWireValue
@@ -130,17 +133,15 @@ test('RouteMesh HELLO uses the generated v2 wire major and required capability',
     statefulCapabilities: [{ objectKind: 'actor', stableType: 'Player', policy: 'snapshot' }]
   } satisfies ServiceNodeDescriptor;
   const head = encodeRouteMeshAdmission(ServiceWireCommand.hello, peer);
-  const { value } = decodeServiceWireRecord([head]);
+  const [frame] = encodeServiceWireFields([head]);
+  const { value } = decodeServiceWireRecord([frame]);
   assert.equal(serviceRecordCommand(value), ServiceWireCommand.hello);
   assert.equal((value.hello as ServiceWireValue).wireMajor, 2);
   const decoded = routeMeshDescriptor(value, 'peer');
   assert.deepEqual(decoded.protocolCapabilities, ['framework-service-v15']);
   assert.deepEqual(decoded.spotTypes, peer.spotTypes);
   assert.deepEqual(decoded.statefulCapabilities, peer.statefulCapabilities);
-  assert.throws(() => decodeServiceWireRecord([head, Buffer.alloc(0)]), {
-    name: 'ServiceWireValidationError',
-    rule: 'payload-descriptor-frame'
-  });
+  assert.throws(() => decodeServiceWireRecord([frame, Buffer.alloc(0)]), ServiceWireParseError);
 });
 
 test('RouteMesh admission requires the generated capability but accepts sorted unknown extras', () => {
@@ -179,9 +180,13 @@ test('RouteMesh runtime state uses the shared service wire values', () => {
       ...descriptor(`state-${state}`),
       state
     });
-    assert.equal(runtimeStateWireValue(frame), wireValue);
+    assert.equal(runtimeStateWireValue(encodeServiceWireFields([frame])[0]), wireValue);
     assert.equal(
-      decodeRouteMeshAdmission(frame, ServiceWireCommand.update, `state-${state}`).state,
+      decodeRouteMeshAdmission(
+        encodeServiceWireFields([frame])[0],
+        ServiceWireCommand.update,
+        `state-${state}`
+      ).state,
       state
     );
   }
@@ -190,9 +195,13 @@ test('RouteMesh runtime state uses the shared service wire values', () => {
     ...descriptor('state-retiring'),
     state: 'retiring'
   });
-  assert.equal(runtimeStateWireValue(retiring), 3);
+  assert.equal(runtimeStateWireValue(encodeServiceWireFields([retiring])[0]), 3);
   assert.equal(
-    decodeRouteMeshAdmission(retiring, ServiceWireCommand.update, 'state-retiring').state,
+    decodeRouteMeshAdmission(
+      encodeServiceWireFields([retiring])[0],
+      ServiceWireCommand.update,
+      'state-retiring'
+    ).state,
     'draining'
   );
 });
@@ -204,8 +213,11 @@ test('RouteMesh admission preserves an optional maintenance wave across updates'
   };
   const frame = encodeRouteMeshAdmission(ServiceWireCommand.update, initial);
   assert.equal(
-    decodeRouteMeshAdmission(frame, ServiceWireCommand.update, initial.nodeRoutingId)
-      .maintenanceWave,
+    decodeRouteMeshAdmission(
+      encodeServiceWireFields([frame])[0],
+      ServiceWireCommand.update,
+      initial.nodeRoutingId
+    ).maintenanceWave,
     'rolling-a'
   );
 
@@ -325,7 +337,9 @@ test('RouteMesh hello advertises the configured host instead of the bind host', 
 test('RouteMesh admission rejects malformed UTF-8 instead of replacing bytes', () => {
   const meshName = 'canonical-utf8-mesh';
   const frame = Buffer.from(
-    encodeRouteMeshAdmission(ServiceWireCommand.update, { ...descriptor('utf8-peer'), meshName })
+    encodeServiceWireFields([
+      encodeRouteMeshAdmission(ServiceWireCommand.update, { ...descriptor('utf8-peer'), meshName })
+    ])[0]
   );
   const meshOffset = frame.indexOf(Buffer.from(meshName, 'utf8'));
   assert.ok(meshOffset > 0);
@@ -371,17 +385,19 @@ test('reply headers round-trip a typed Stream bind rejection and reject the wron
   });
 });
 
-test('application receives exactly the offset Uint8Array supplied as the payload frame', () => {
+test('application receives a view of the record payload in the original part', () => {
   const payload = Uint8Array.from([0, 1, 2, 3, 4, 5]).subarray(2, 5);
   const payloadDescriptor = { packetName: 'Notice', contentType: 'application/octet-stream' };
   const head = encodeServiceRecord('nodeSend', { payloadDescriptor });
-  const received = decodeServiceWireRecord([head, payload]);
-  assert.equal(received.payload, payload);
+  const [record] = encodeServiceWireFields([head, payload]);
+  const received = decodeServiceWireRecord([record]);
+  assert.equal(received.payload!.buffer, record.buffer);
+  assert.equal(received.payload!.byteOffset, record.byteOffset + record.length - payload.length);
   assert.deepEqual(
-    serviceApplicationPayload(received.value.nodeSend as ServiceWireValue, payload),
+    serviceApplicationPayload(received.value.nodeSend as ServiceWireValue, received.payload!),
     {
       ...payloadDescriptor,
-      payload: Uint8Array.from([2, 3, 4])
+      payload: Buffer.from([2, 3, 4])
     }
   );
 });
@@ -452,12 +468,12 @@ test('RouteMesh admission classifies stale and conflicting descriptor revisions 
       {
         sourceRid: current.nodeRoutingId,
         routeGeneration: 7n,
-        parts: [
+        parts: encodeServiceWireFields([
           encodeRouteMeshAdmission(ServiceWireCommand.update, {
             ...current,
             descriptorRevision: 1n
           })
-        ]
+        ])
       },
       performance.now()
     ),
@@ -468,12 +484,12 @@ test('RouteMesh admission classifies stale and conflicting descriptor revisions 
       {
         sourceRid: current.nodeRoutingId,
         routeGeneration: 7n,
-        parts: [
+        parts: encodeServiceWireFields([
           encodeRouteMeshAdmission(ServiceWireCommand.update, {
             ...current,
             channels: [{ name: 'alpha', weight: 99 }]
           })
-        ]
+        ])
       },
       performance.now()
     ),
@@ -1187,13 +1203,13 @@ test('remote request is not rejected by legacy mailbox limits after shared admis
       sourceRid: 'peer',
       routeGeneration: 1n,
       requestSeq: 19n,
-      parts: [
+      parts: encodeServiceWireFields([
         encodeServiceRecord('nodeRequest', {
           correlation: 7n,
           payloadDescriptor: { packetName: 'Blocked', contentType: 'application/octet-stream' }
         }),
         Buffer.from('payload')
-      ],
+      ]),
       reply(parts) {
         reply = parts;
       }
@@ -1243,7 +1259,7 @@ test('raw protocol errors reply when correlation is recoverable and always repor
           sourceRoute: Buffer.from('peer-request'),
           routeGeneration: 1n,
           requestSeq: 41n,
-          parts: [encodeServiceRecord('nodeRequest', { correlation: 9n })],
+          parts: encodeServiceWireFields([encodeServiceRecord('nodeRequest', { correlation: 9n })]),
           reply(parts) {
             assert.ok(parts.every((part) => part instanceof Uint8Array));
             reply = parts;
@@ -1256,11 +1272,14 @@ test('raw protocol errors reply when correlation is recoverable and always repor
       'protocolError'
     );
     assert.ok(reply);
-    assert.deepEqual(decodeStatefulReply(reply, 9n, 'nodeRequest'), {
-      correlation: 9n,
-      terminalResult: 104,
-      failureCode: code.requestProtocolError
-    });
+    assert.deepEqual(
+      decodeStatefulReply([decodeServiceWireEnvelope(reply).head], 9n, 'nodeRequest'),
+      {
+        correlation: 9n,
+        terminalResult: 104,
+        failureCode: code.requestProtocolError
+      }
+    );
     assert.equal(
       await runtime.processReceived(
         {
@@ -1339,7 +1358,9 @@ test('#2512 malformed requests recover only schema correlations and original rep
         // The incomplete body parses as protobuf but fails generated field or frame validation.
         const suppliedCorrelation =
           mode === 'zero' ? 0n : mode === 'above-bound' ? correlation + 1n : correlation;
-        const head = encodeServiceRecord(command, { correlation: suppliedCorrelation });
+        const [head] = encodeServiceWireFields([
+          encodeServiceRecord(command, { correlation: suppliedCorrelation })
+        ]);
         const bytes =
           mode === 'truncated' || mode === 'admitted-truncated' ? head.subarray(0, -1) : head;
         const outsideAdmission = mode === 'truncated' || mode === 'unadmitted';
@@ -1356,11 +1377,18 @@ test('#2512 malformed requests recover only schema correlations and original rep
                   reply(parts: readonly (Uint8Array | string)[]) {
                     ++replies;
                     assert.ok(parts.every((part) => part instanceof Uint8Array));
-                    assert.deepEqual(decodeStatefulReply(parts, correlation, operation), {
-                      correlation,
-                      terminalResult: 104,
-                      failureCode: code.requestProtocolError
-                    });
+                    assert.deepEqual(
+                      decodeStatefulReply(
+                        [decodeServiceWireEnvelope(parts).head],
+                        correlation,
+                        operation
+                      ),
+                      {
+                        correlation,
+                        terminalResult: 104,
+                        failureCode: code.requestProtocolError
+                      }
+                    );
                   }
                 }),
             close() {}
@@ -1432,7 +1460,7 @@ test('unsequenced canonical actorJoin(28) drops with ProtocolError observation a
   const received: UnsequencedReceived = {
     sourceRid: 'peer',
     routeGeneration: 1n,
-    parts: frames,
+    parts: encodeServiceWireFields(frames),
     reply(_parts) {
       replyAttempts++;
     },
@@ -1561,11 +1589,11 @@ test('security identity mismatch reject does not mark a peer NotRequired', async
       await internals.processReceived(
         {
           sourceRid: 'peer',
-          parts: [
+          parts: encodeServiceWireFields([
             encodeServiceRecord('reject', {
               reason: RejectReason.REJECT_REASON_SECURITY_IDENTITY_MISMATCH
             })
-          ]
+          ])
         },
         0
       ),
@@ -1906,7 +1934,7 @@ test('terminal reply completion progresses while ordinary job flow is saturated'
     assert.ok(drained.record, 'Node owner claim carries one original');
     const record = drained.record;
     assert.equal(record.sourceRoutingId, 'm6a-r6-right');
-    const { value, payload } = decodeServiceWireRecord(record.parts);
+    const { value, payload } = decodeServiceWireFields(record.parts);
     assert.deepEqual(serviceApplicationPayload(value.nodeSend as ServiceWireValue, payload!), {
       packetName: 'OrdinaryNotice',
       contentType: 'application/json',

@@ -1,3 +1,4 @@
+const { serviceRecord, serviceHead } = require('./helpers/framework-record');
 'use strict';
 const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
@@ -107,19 +108,19 @@ function fixture(kind, source = 'source') {
       submissions.push({ rid, parts, timeoutMs });
       onAdmitted?.();
       const correlation = kind.startsWith('node')
-        ? meshWire.decodeNodeRequestHeader(parts[0])
+        ? meshWire.decodeNodeRequestHeader(serviceHead(parts))
         : kind.startsWith('spot')
-          ? wire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0])).correlation
+          ? wire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', serviceHead(parts))).correlation
           : 1n;
       return Promise.resolve(
         kind === 'lifecycle'
-          ? [Buffer.from('reply')]
-          : [
+          ? serviceRecord([Buffer.from('reply')])
+          : serviceRecord([
               kind.startsWith('node')
                 ? meshWire.encodeReplyHeader(correlation, RequestResult.Ok, 0, payload)
                 : wire.encodeStatefulReply(correlation, RequestResult.Ok, 0, undefined, payload),
               payload.payload
-            ]
+            ])
       ).then(onReply, onFailed);
     }
   };
@@ -155,7 +156,7 @@ function fixture(kind, source = 'source') {
       incoming.push({
         sourceRid: 'target',
         routeGeneration: 9n,
-        parts: [meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit, target)],
+        parts: serviceRecord([meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit, target)]),
         close() {}
       });
       assert.equal(await raw.pumpOne(), 'infrastructure');
@@ -510,7 +511,7 @@ test('Entry Spot request waits on the target descriptor generation before peer a
     await f.admit();
     for (let i = 0; i < 10 && f.submissions.length === 0; i++) await turn();
     assert.equal(f.submissions.length, 1, 'descriptor G must match the admitted peer and submit');
-    const header = wire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', f.submissions[0].parts[0]));
+    const header = wire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', serviceHead(f.submissions[0].parts)));
     assert.equal(header.target.targetNodeGeneration, 7n);
     assert.equal(await completed, RequestResult.Ok);
   } finally {

@@ -1,6 +1,6 @@
 const relocationControlIngress = require('./helpers/relocation-control-ingress');
 const { decodeHeader } = require('./helpers/route-mesh-wire');
-const { decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const { decodeServiceWireFields } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { observeDiagnosticSubmissions } = require('./helpers/diagnostic-submissions.cjs');
 const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
 const { createRelayHost } = require('./fixtures/relay-host');
@@ -31,8 +31,8 @@ const {
 const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { withTestSessionOwners } = require('./fixtures/session-owner-descriptors');
 
-const readSessionSeal = (bytes) => wire.projectSessionRelocationSeal(decodeServiceWireRecord([bytes]).value);
-const readSessionSealed = (bytes) => wire.projectSessionRelocationSealed(decodeServiceWireRecord([bytes]).value);
+const readSessionSeal = (bytes) => wire.projectSessionRelocationSeal(decodeServiceWireFields([bytes]).value);
+const readSessionSealed = (bytes) => wire.projectSessionRelocationSealed(decodeServiceWireFields([bytes]).value);
 
 async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
   const { host, relay: hostRelay } = createRelayHost({
@@ -56,7 +56,7 @@ async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
           observePeerConnectionIntentRemoved: () => () => {},
           setServiceIngress() {},
           async requestService(_target, parts) {
-            const command = wire.decodeStatefulHeader(decodeServiceWireRecord(parts).value);
+            const command = wire.decodeStatefulHeader(decodeServiceWireFields(parts).value);
             if (command.kind === 'boundSessionBind') {
               bindWireSession = command.sessionRid;
               return [

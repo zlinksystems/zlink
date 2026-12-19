@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
@@ -104,7 +105,7 @@ function fixture(deferred) {
     receive(command) {
       received.push({
         sourceRid: 'peer', sourceRoute: Buffer.from('peer'), routeGeneration: 11n,
-        parts: [encodeRouteMeshAdmission(command, descriptor('peer'))], close() {}
+        parts: serviceRecord([encodeRouteMeshAdmission(command, descriptor('peer'))]), close() {}
       });
       return runtime.pumpOne();
     },
@@ -248,9 +249,9 @@ test('local HELLO admission permits inbound liveness before remote ADMIT', async
           sourceRid: 'peer',
           sourceRoute: Buffer.from('peer'),
           routeGeneration: 11n,
-          parts: [
+          parts: serviceRecord([
             encodeServiceRecord('livenessProbe', { probeId: 1n })
-          ],
+          ]),
           close() {}
         }
       ),

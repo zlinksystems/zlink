@@ -86,7 +86,8 @@ export class ZLinkChannelOutboundOperations {
       this.codecs,
       undefined,
       this.dispatchServices.flowCreationEnabled(),
-      metadata
+      metadata,
+      'record'
     ) as readonly Message[];
     try {
       await dealer.send(parts);
@@ -220,7 +221,8 @@ export class ZLinkChannelOutboundOperations {
               this.codecs,
               correlationId,
               this.dispatchServices.flowCreationEnabled(),
-              metadata
+              metadata,
+              'record'
             ) as readonly Message[];
             this.dispatchServices.beginOutbound(ZLinkMessageFlowOutcome.Sent)?.trace({
               surface: ZLinkDispatchErrorSurface.Channel,
@@ -243,7 +245,13 @@ export class ZLinkChannelOutboundOperations {
         (raw) => {
           const replyParts = raw as readonly Message[];
           try {
-            return decodeChannelReply<TReply>(replyParts, this.codecs, operation.replyType);
+            return decodeChannelReply<TReply>(
+              replyParts,
+              this.codecs,
+              operation.replyType,
+              undefined,
+              true
+            );
           } finally {
             closeMessages(replyParts);
           }

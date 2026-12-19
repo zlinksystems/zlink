@@ -1,3 +1,4 @@
+const { channelRecord, channelFields } = require('./helpers/framework-record');
 const { createPublisherRuntime } = require('./fixtures/publisher-runtime');
 'use strict';
 
@@ -779,10 +780,10 @@ test('channel request completion owner records success and in-flight cancellatio
       const messages = parts.map((part) =>
         typeof part.data === 'function' ? part : bindingMessage(part)
       );
-      const header = channelEnvelope.decodeChannelHeader(messages);
+      const header = channelEnvelope.decodeChannelHeader(messages, true, true);
       channelEnvelope.closeMessages(parts);
       return channelEnvelope
-        .encodeChannelReplyParts(header, { ok: true })
+        .encodeChannelReplyParts(header, { ok: true }, undefined, 'record')
         .map((part) => (typeof part.data === 'function' ? part : bindingMessage(part)));
     })
   };
@@ -1642,16 +1643,14 @@ function makeDispatchErrorReporter(mode = 'errors') {
 }
 
 function malformedEnvelopeParts(headerFields) {
-  return [
-    bindingMessage(encodeChannelHeader({
-      channelName: 'api',
-      messageName: 'EchoRequest',
-      contentType: 'application/json',
-      metadata: {},
-      ...headerFields
-    })),
-    bindingMessage('{}')
-  ];
+  const head = encodeChannelHeader({
+    channelName: 'api',
+    messageName: 'EchoRequest',
+    contentType: 'application/json',
+    metadata: {},
+    ...headerFields
+  });
+  return channelRecord([head, '{}']).map(bindingMessage);
 }
 
 test('MFLOW-MAL malformed request envelope replies protocol error and records invalid_frame/reply_error', async () => {
@@ -1692,7 +1691,7 @@ test('MFLOW-MAL malformed request envelope replies protocol error and records in
   );
 
   assert.equal(replies.length >= 1, true);
-  const replyHeader = decodeProtobufChannelHeader(Buffer.from(replies[0]));
+  const replyHeader = decodeProtobufChannelHeader(channelFields(replies)[0]);
   assert.equal(replyHeader.kind, 5);
   assert.equal(replyHeader.errorCode, 'protocol_error'); // ProtocolError
   assert.equal(replyHeader.correlationId, 'corr-malformed');
@@ -1784,4 +1783,3 @@ function physicalFlowRequest(work) {
   return entry.promise;
  };
 }
-

@@ -19,7 +19,7 @@ const {
   ReceiveKind
 } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 const {
-  decodeServiceWireRecord,
+  decodeServiceWireFields,
   encodeServiceRecord
 } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const {
@@ -88,7 +88,7 @@ test('Actor Join submits a bare command 29 and accepts it from the infrastructur
   const [[lane, rid, frame]] = sent;
   assert.equal(lane, 'infrastructure');
   assert.equal(rid, 'source');
-  assert.deepEqual(decodeServiceWireRecord([frame]).value.actorLeft, wireLeave);
+  assert.deepEqual(decodeServiceWireFields([frame]).value.actorLeft, wireLeave);
 
   const received = [];
   host.acceptActorJoinSourceLeave = (...args) => {

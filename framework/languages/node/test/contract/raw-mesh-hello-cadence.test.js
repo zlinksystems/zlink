@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
@@ -110,7 +111,7 @@ function fixture(deferred, options = {}) {
     receive(command) {
       received.push({
         sourceRid: 'peer', sourceRoute: Buffer.from('peer'), routeGeneration: 11n,
-        parts: [encodeRouteMeshAdmission(command, descriptor('peer'))], close() {}
+        parts: serviceRecord([encodeRouteMeshAdmission(command, descriptor('peer'))]), close() {}
       });
       return runtime.pumpOne();
     },

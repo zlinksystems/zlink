@@ -15,7 +15,7 @@ import {
   serviceRecordCommand
 } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
 import {
-  decodeServiceWireRecord,
+  decodeServiceWireFields,
   encodeServiceRecord,
   parseServiceWireMessage,
   ServiceWireParseError,
@@ -236,7 +236,7 @@ function invokeStatefulIngress<R extends TestIngressRecord, T>(
 }
 
 function decodeStatefulHeader(header: Buffer): ReturnType<typeof projectStatefulHeader> {
-  return projectStatefulHeader(decodeServiceWireRecord(statefulFixtureParts([header], true)).value);
+  return projectStatefulHeader(decodeServiceWireFields(statefulFixtureParts([header], true)).value);
 }
 
 function decodeStatefulReply(

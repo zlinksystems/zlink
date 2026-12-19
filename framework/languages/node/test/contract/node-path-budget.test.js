@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -300,12 +301,12 @@ test('ordinary ingress transfers its existing permit and payload without operati
     {
       sourceRid: 'peer',
       routeGeneration: 1n,
-      parts: [
+      parts: serviceRecord([
         wire.encodeRouteMeshAdmission(generatedServiceCommand.admit, {
           ...descriptor,
           nodeRoutingId: 'peer'
         })
-      ],
+      ]),
       close() {}
     }
   ];
@@ -322,7 +323,7 @@ test('ordinary ingress transfers its existing permit and payload without operati
     sourceRid: 'peer',
     sourceRoute: Buffer.from('peer'),
     routeGeneration: 1n,
-    parts: [wire.encodeNodeSendHeader(), Buffer.alloc(1024)],
+    parts: serviceRecord([wire.encodeNodeSendHeader(), Buffer.alloc(1024)]),
     close() {}
   };
   const permit = queue.acquireOrResume(

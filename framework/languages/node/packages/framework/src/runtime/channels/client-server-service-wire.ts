@@ -1,3 +1,4 @@
+import { encodeRecord, RecordKind } from '../foundation/record-envelope';
 import { serviceWireCase } from '../foundation/service-wire-constants';
 import { normalizeEndpoint } from '../../contracts/Configuration/EndpointNotation';
 import type { Message } from '../../contracts/Common/Message';
@@ -289,5 +290,8 @@ function encodeServerAdmission(
 }
 
 function encodeControl(value: ServiceWireValue): Buffer {
-  return encodeValidatedServiceWireMessage('ServiceRecord', value, { frameCount: 1 });
+  return encodeRecord(
+    RecordKind.Service,
+    encodeValidatedServiceWireMessage('ServiceRecord', value, { payloadBytes: 0 })
+  );
 }

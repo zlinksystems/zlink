@@ -1,3 +1,4 @@
+const { serviceRecord } = require('./helpers/framework-record');
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const assert = require('node:assert/strict');
@@ -123,7 +124,7 @@ function selectedRouteRuntime(routes, submit, options = {}) {
         {
           sourceRid: peer.nodeRoutingId,
           routeGeneration,
-          parts: [encodeRouteMeshAdmission(ServiceWireCommand.hello, peer)]
+          parts: serviceRecord([encodeRouteMeshAdmission(ServiceWireCommand.hello, peer)])
         },
         nowMs
       );
@@ -157,7 +158,7 @@ for (const deferred of [false, true]) {
       h.processReceived({
         sourceRid: 'peer',
         routeGeneration: 11n,
-        parts: [encodeRouteMeshAdmission(command, descriptor('peer'))]
+        parts: serviceRecord([encodeRouteMeshAdmission(command, descriptor('peer'))])
       });
     try {
       h.runtime.connectPeerByRoutingId(descriptor('peer').advertisedEndpoint, 'peer');
@@ -223,12 +224,12 @@ for (const command of [ServiceWireCommand.hello, ServiceWireCommand.admit]) {
       h.processReceived({
         sourceRid: 'peer',
         routeGeneration: 11n,
-        parts: [
+        parts: serviceRecord([
           encodeRouteMeshAdmission(command, {
             ...descriptor('peer'),
             descriptorRevision: revision
           })
-        ]
+        ])
       });
     try {
       await h.runtime.observeSelectedRoutes();
@@ -289,7 +290,7 @@ test('RouteMesh admission follows the observed Core selected route (FW01)', asyn
     processReceived({
       sourceRid: 'peer',
       routeGeneration,
-      parts: [Buffer.from(encodeRouteMeshAdmission(ServiceWireCommand.admit, peer))]
+      parts: serviceRecord([Buffer.from(encodeRouteMeshAdmission(ServiceWireCommand.admit, peer))])
     });
   try {
     runtime.connectPeerByRoutingId(peer.advertisedEndpoint, 'peer');
@@ -435,7 +436,7 @@ test('native target removal settles pending admission once on liveness expiry', 
       sourceRid: 'peer',
       sourceRoute: Buffer.from('peer'),
       routeGeneration: route.routeGeneration,
-      parts: [encodeRouteMeshAdmission(ServiceWireCommand.hello, descriptor('peer'))],
+      parts: serviceRecord([encodeRouteMeshAdmission(ServiceWireCommand.hello, descriptor('peer'))]),
       close() {}
     };
     router.receive = () => {
@@ -571,11 +572,11 @@ for (const admittedGeneration of [undefined, 11n]) {
       if (admittedGeneration !== undefined)
         assert.equal(await h.admit(descriptor('peer'), admittedGeneration, 0), 'infrastructure');
       routes.set('peer', 12n);
-      const update = [encodeRouteMeshAdmission(ServiceWireCommand.update, descriptor('peer'))];
-      const request = [
+      const update = serviceRecord([encodeRouteMeshAdmission(ServiceWireCommand.update, descriptor('peer'))]);
+      const request = serviceRecord([
         encodeServiceRecord('nodeRequest', { correlation: 1n, payloadDescriptor }),
         Buffer.from([0])
-      ];
+      ]);
       for (const { parts, requestSeq, expected } of [
         { parts: [], requestSeq: 1n, expected: 'dropped' },
         { parts: [Buffer.alloc(0)], requestSeq: 1n, expected: 'dropped' },
@@ -583,7 +584,7 @@ for (const admittedGeneration of [undefined, 11n]) {
         { parts: update, requestSeq: 1n, expected: 'dropped' },
         { parts: update, expected: 'dropped' },
         { parts: request, requestSeq: 1n, expected: 'dropped' },
-        { parts: [request[0]], requestSeq: 1n, expected: 'dropped' }
+        { parts: [...request, Buffer.alloc(0)], requestSeq: 1n, expected: 'dropped' }
       ]) {
         const result = await h.processReceived({
           sourceRid: 'peer',
@@ -627,7 +628,7 @@ for (const crossedHello of [false, true]) {
       h.processReceived({
         sourceRid: 'peer',
         routeGeneration: 11n,
-        parts: [encodeRouteMeshAdmission(command, descriptor('peer'))]
+        parts: serviceRecord([encodeRouteMeshAdmission(command, descriptor('peer'))])
       });
     try {
       await h.runtime.observeSelectedRoutes();
@@ -680,7 +681,7 @@ for (const beforeSnapshot of [false, true]) {
       h.processReceived({
         sourceRid: 'peer',
         routeGeneration,
-        parts: [encodeRouteMeshAdmission(command, descriptor('peer'))]
+        parts: serviceRecord([encodeRouteMeshAdmission(command, descriptor('peer'))])
       });
     const hellos = () =>
       h.sent.filter(([, command]) => command === ServiceWireCommand.hello).length;
@@ -732,7 +733,7 @@ test('peer route readiness wait uses existing admission notifications and remove
     await h.processReceived({
       sourceRid: 'peer',
       routeGeneration: 11n,
-      parts: [Buffer.from(encodeRouteMeshAdmission(ServiceWireCommand.admit, peer))]
+      parts: serviceRecord([Buffer.from(encodeRouteMeshAdmission(ServiceWireCommand.admit, peer))])
     });
     await ready;
     assert.equal(h.runtime.pendingOperationCount, 0);
@@ -788,7 +789,7 @@ test('idle liveness maintenance does not enumerate routes or control sends', asy
     await h.processReceived({
       sourceRid: 'peer',
       routeGeneration: 11n,
-      parts: [encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))]
+      parts: serviceRecord([encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))])
     });
     assert.equal(h.runtime.tickLiveness(0).probes.length, 1);
     assert.equal(h.runtime.liveness.nextDeadlineMs(), 5000);
@@ -819,7 +820,7 @@ for (const requestCount of [1, 64]) {
       await h.processReceived({
         sourceRid: 'peer',
         routeGeneration: 11n,
-        parts: [encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))]
+        parts: serviceRecord([encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))])
       });
       h.runtime.tickLiveness(0);
       t.mock.method(performance, 'now', () => 1000);
@@ -834,7 +835,7 @@ for (const requestCount of [1, 64]) {
               sourceRoute: Buffer.from('peer'),
               routeGeneration: 11n,
               requestSeq: BigInt(received + 1),
-              parts: [encodeServiceRecord('nodeRequest', { correlation: BigInt(received + 1), payloadDescriptor }), Buffer.from([0])],
+              parts: serviceRecord([encodeServiceRecord('nodeRequest', { correlation: BigInt(received + 1), payloadDescriptor }), Buffer.from([0])]),
               close() {
                 closedRecords++;
               }
@@ -870,7 +871,7 @@ test('maintenance preserves probe boundaries, ACK expiry and replacement admissi
     h.processReceived({
       sourceRid: 'peer',
       routeGeneration: generation,
-      parts: [encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))]
+      parts: serviceRecord([encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))])
     });
   try {
     await h.runtime.observeSelectedRoutes();
@@ -887,9 +888,9 @@ test('maintenance preserves probe boundaries, ACK expiry and replacement admissi
     await h.processReceived({
       sourceRid: 'peer',
       routeGeneration: 11n,
-      parts: [
+      parts: serviceRecord([
         encodeServiceRecord('livenessAck', { probeId: first.probeId })
-      ]
+      ])
     });
     assert.equal(h.runtime.tickLiveness(9999).probes.length, 0);
     assert.notEqual(h.runtime.tickLiveness(10000).probes[0].probeId, first.probeId);
@@ -1033,9 +1034,9 @@ for (const phase of ['unadmitted', 'hello', 'admit']) {
     const helloCount = () => h.sent.filter(([, command]) => command === ServiceWireCommand.hello).length;
     const receive = (command) => h.processReceived({
       sourceRid: 'peer', routeGeneration: 11n,
-      parts: [command === ServiceWireCommand.reject
+      parts: serviceRecord([command === ServiceWireCommand.reject
         ? encodeServiceRecord('reject', { reason: 2 })
-        : encodeRouteMeshAdmission(command, descriptor('peer'))]
+        : encodeRouteMeshAdmission(command, descriptor('peer'))])
     });
     let intentRemoved = 0;
     const stop = h.runtime.observePeerConnectionIntentRemoved(() => intentRemoved++);
@@ -1097,9 +1098,9 @@ for (const invalid of ['ended-route', 'malformed']) {
       await h.runtime.observeSelectedRoutes();
       await h.processReceived({
         sourceRid: 'peer', routeGeneration: 11n,
-        parts: [encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))]
+        parts: serviceRecord([encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))])
       });
-      const frame = encodeServiceRecord('reject', { reason: 2 });
+      const [frame] = serviceRecord([encodeServiceRecord('reject', { reason: 2 })]);
       const result = await h.processReceived({
         sourceRid: 'peer', routeGeneration: invalid === 'ended-route' ? 10n : 11n,
         parts: [invalid === 'malformed' ? frame.subarray(0, frame.length - 1) : frame]

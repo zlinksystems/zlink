@@ -1,5 +1,6 @@
+const { channelRecord } = require('./helpers/framework-record');
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
-const { parseServiceWireMessage, decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const { parseServiceWireMessage, decodeServiceWireFields } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
 const { sessionBindingControlPorts } = require('./fixtures/session-binding-control');
 const assert = require('node:assert/strict');
@@ -151,11 +152,10 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
           );
           const header = decodeProtobufChannelHeader(encoded[0]);
           header.contentType = CONTENT_TYPE;
-          const messages = [
-            zlink.Message.from(codec === 'malformed' ? '{' : encodeChannelHeader(header)),
-            zlink.Message.from('answer')
-          ];
-          const closes = [0, 0];
+          const fields = [codec === 'malformed' ? '{' : encodeChannelHeader(header), 'answer'];
+          const messages = (boundary === 'ClientServer' ? channelRecord(fields) : fields)
+            .map((part) => zlink.Message.from(part));
+          const closes = messages.map(() => 0);
           const originals = messages.map((message) => message.close);
           const cleanup = messages.map((message) => message.close.bind(message));
           messages.forEach((message, index) => {
@@ -240,7 +240,7 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
             assert.equal(submissions, 1);
             assert.equal(settlements, 1);
             assert.equal(runtime.registry.size, 0);
-            assert.deepEqual(observedCloses, [1, 1]);
+            assert.deepEqual(observedCloses, messages.map(() => 1));
             assert.equal(observedCodecs, codec === 'malformed' ? 0 : 1);
             assert.equal(fixtureCleanup, 0);
             if (early) {
@@ -487,10 +487,10 @@ for (const raw of [false, true]) {
         const result = await caller;
         await barrier();
         if (raw && !cancelled) {
-          assert.deepEqual(closes, [0, 0]);
+          assert.deepEqual(closes, messages.map(() => 0));
           closeMessages(result.value);
         }
-        assert.deepEqual(closes, [1, 1]);
+        assert.deepEqual(closes, messages.map(() => 1));
         if (cancelled) assert.equal(result.error, reason);
         else if (!raw) assert.deepEqual(result.value, { answer: 42 });
       } finally {
@@ -1489,25 +1489,30 @@ for (const publicResult of ['submit', 'yield']) {
             correlationId: '0123456789abcdef0123456789abcdef'
           },
           { answer: 42 }
-        ).map((value) => zlink.Message.from(value));
+        , undefined, 'record').map((value) => zlink.Message.from(value));
         const closes = parts.map(() => 0);
         const originalClose = parts.map((part) => part.close);
         const originalData = parts[0].data;
-        const originalBodyData = parts[1].data;
         const close = parts.map((part) => part.close.bind(part));
         const data = parts[0].data.bind(parts[0]);
+        let recordBytes;
         parts[0].data = () => {
           codecs++;
           if (terminal === 'codec') throw reason;
           if (terminal.endsWith('-codec')) throw codecFailure;
           return terminal === 'malformed' || terminal.endsWith('-malformed')
             ? Buffer.from('{')
-            : data();
+            : (recordBytes = data());
         };
-        parts[1].data = function () {
-          bodyCalls++;
-          return originalBodyData.call(this);
-        };
+        const toString = Buffer.prototype.toString;
+        t.mock.method(Buffer.prototype, 'toString', function (...args) {
+          if (
+            recordBytes !== undefined &&
+            this.buffer === recordBytes.buffer &&
+            this.byteOffset === recordBytes.byteOffset + 5 + recordBytes.readUInt32BE(1)
+          ) bodyCalls++;
+          return toString.apply(this, args);
+        });
         parts.forEach((part, index) => {
           part.close = () => {
             closes[index]++;
@@ -1583,7 +1588,7 @@ for (const publicResult of ['submit', 'yield']) {
                 ? 0
                 : 1
             );
-            assert.deepEqual(closes, [1, 1]);
+            assert.deepEqual(closes, [1]);
           }
           assert.equal(runtime.registry.size, 0);
           assert.equal(await caller, result);
@@ -1594,7 +1599,6 @@ for (const publicResult of ['submit', 'yield']) {
           runtime.close();
           request.close();
           parts[0].data = originalData;
-          parts[1].data = originalBodyData;
           parts.forEach((part, index) => {
             part.close = originalClose[index];
             if (closes[index] === 0) close[index]();
@@ -1660,8 +1664,8 @@ for (const publicResult of ['create', 'map']) {
           correlationId: '0123456789abcdef0123456789abcdef'
         },
         { answer: 42 }
-      ).map((value) => zlink.Message.from(value));
-      const data = parts[1].data;
+      , undefined, 'record').map((value) => zlink.Message.from(value));
+      const data = parts[0].data;
       const close = parts.map((part) => part.close);
       const closes = parts.map(() => 0);
       let codecs = 0,
@@ -1670,7 +1674,7 @@ for (const publicResult of ['create', 'map']) {
         sizeDuringCodec,
         admitted = 0,
         settlements = 0;
-      parts[1].data = function () {
+      parts[0].data = function () {
         codecs++;
         pendingDuringCodec = entry.isPending();
         sizeDuringCodec = runtime.registry.size;
@@ -1742,14 +1746,14 @@ for (const publicResult of ['create', 'map']) {
         assert.equal(pendingDuringCodec, false);
         assert.equal(sizeDuringCodec, 0);
         assert.equal(codecs, 1);
-        assert.deepEqual(closes, [1, 1]);
+        assert.deepEqual(closes, [1]);
         assert.equal(admitted, 1);
         assert.equal(settlements, 1);
         assert.equal(runtime.registry.size, 0);
       } finally {
         runtime.close();
         request.close();
-        parts[1].data = data;
+        parts[0].data = data;
         parts.forEach((part, index) => {
           part.close = close[index];
           if (closes[index] === 0) close[index].call(part);
@@ -2009,10 +2013,10 @@ for (const boundary of ['source', 'codec']) {
           correlationId: '0123456789abcdef0123456789abcdef'
         },
         { answer: 42 }
-      ).map((value) => zlink.Message.from(value));
-      const data = parts[1].data;
+      , undefined, 'record').map((value) => zlink.Message.from(value));
+      const data = parts[0].data;
       const close = parts.map((part) => part.close),
-        closes = [0, 0];
+        closes = [0];
       let calls = 0,
         sourceError,
         sourceLabel,
@@ -2024,7 +2028,7 @@ for (const boundary of ['source', 'codec']) {
         if (throwing) throw mapped;
         return mapped;
       });
-      parts[1].data = function () {
+      parts[0].data = function () {
         codecs++;
         throw reason;
       };
@@ -2076,7 +2080,7 @@ for (const boundary of ['source', 'codec']) {
         assert.equal(results[1].reason, results[0].reason);
         assert.equal(calls, boundary === 'source' ? 1 : 0);
         assert.equal(codecs, boundary === 'codec' ? 1 : 0);
-        assert.deepEqual(closes, boundary === 'codec' ? [1, 1] : [0, 0]);
+        assert.deepEqual(closes, boundary === 'codec' ? [1] : [0]);
         if (boundary === 'source') {
           assert.equal(sourceError, reason);
           assert.equal(sourceLabel, 'channel request');
@@ -2086,7 +2090,7 @@ for (const boundary of ['source', 'codec']) {
         t.mock.restoreAll();
         runtime.close();
         request.close();
-        parts[1].data = data;
+        parts[0].data = data;
         parts.forEach((part, index) => {
           part.close = close[index];
           if (closes[index] === 0) close[index].call(part);
@@ -2165,9 +2169,9 @@ for (const throwing of [false, true]) {
         correlationId: '0123456789abcdef0123456789abcdef'
       },
       { answer: 42 }
-    ).map((value) => zlink.Message.from(value));
+    , undefined, 'record').map((value) => zlink.Message.from(value));
     const close = parts.map((part) => part.close),
-      closes = [0, 0];
+      closes = [0];
     parts.forEach((part, index) => {
       part.close = function () {
         closes[index]++;
@@ -2197,7 +2201,7 @@ for (const throwing of [false, true]) {
       assert.equal(mapped, 1);
       assert.equal(outbound.pendingRequestCount('channel'), 0);
       assert.equal(runtime.registry.size, 0);
-      assert.deepEqual(closes, [1, 1]);
+      assert.deepEqual(closes, [1]);
       const terminals = events.filter(
         (event) => event.outcome === ZLinkRuntimeMessageFlowOutcome.ReplyReceived
       );
@@ -3151,7 +3155,7 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
       const control = require('../../packages/framework/dist/runtime/host/service-relocation-control');
       const { projectMaintenanceRelocationControl } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
       const readRelocationControl = (head) => projectMaintenanceRelocationControl(
-        decodeServiceWireRecord([head]).value
+        decodeServiceWireFields([head]).value
       );
       const {
         encodeActorAuthorityIdentity

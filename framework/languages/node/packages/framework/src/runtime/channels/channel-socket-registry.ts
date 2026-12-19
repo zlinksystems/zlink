@@ -1,9 +1,11 @@
+import { decodeRecord, RecordKind } from '../foundation/record-envelope';
 import { inspectRuntime } from '../internal-observation';
 import { RuntimeDisposal } from '../disposal';
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { ReceiveFlowState } from '@zlink-systems/zlink';
 import {
+  ZLinkFrameworkException,
   ZLinkFrameworkRuntimeState,
   type RoutingId,
   type ZLinkClientServerServerDescriptor,
@@ -926,6 +928,13 @@ export class ZLinkChannelSocketRegistry {
     const peer = peers.get(routingId);
     peer?.liveness.recordReceived();
     if (applicationHeader !== undefined) return false;
+    try {
+      if (decodeRecord(received.parts).kind === RecordKind.Channel) return false;
+    } catch (error) {
+      if (!(error instanceof ZLinkFrameworkException)) throw error;
+      this.reportClientServerProtocolError(channelName, error);
+      return true;
+    }
 
     const replyToken = received.replyToken;
     let reply: Buffer | undefined;
@@ -933,11 +942,7 @@ export class ZLinkChannelSocketRegistry {
     try {
       record = decodeClientServerControl(clientServerFrameViews(received.parts));
     } catch (error) {
-      if (error instanceof ServiceWireParseError) {
-        // The application dispatcher owns malformed multipart ChannelHeader records.
-        if (received.parts.length >= 2) return false;
-      } else if (error instanceof ServiceWireValidationError) {
-        if (error.record?.command === undefined && received.parts.length >= 2) return false;
+      if (error instanceof ServiceWireValidationError) {
         if (
           error.rule === 'wire-major' &&
           error.record?.command === 'hello' &&
@@ -949,7 +954,7 @@ export class ZLinkChannelSocketRegistry {
         if (error.helloRejectReason !== undefined && replyToken !== null) {
           reply = encodeClientServerReject(error.helloRejectReason);
         }
-      } else {
+      } else if (!(error instanceof ServiceWireParseError)) {
         throw error;
       }
       this.reportClientServerProtocolError(channelName, error);

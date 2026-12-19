@@ -456,7 +456,8 @@ export class ZLinkChannelReceiveLoop {
     | { readonly kind: 'application'; readonly decodedHeader?: ZLinkChannelEnvelopeHeader } {
     const decodedHeader = tryDecodeChannelHeader(
       received.parts,
-      this.dispatcher.flowEnabled?.() ?? true
+      this.dispatcher.flowEnabled?.() ?? true,
+      true
     );
     if (this.infrastructureHandler?.(received, this.router, decodedHeader) === true) {
       return { kind: 'consumed', closeReceived: true };

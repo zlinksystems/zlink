@@ -54,7 +54,8 @@ export class ZLinkDealerChannelClientTransport implements ZLinkChannelClientTran
             undefined,
             undefined,
             true,
-            metadata
+            metadata,
+            'record'
           )
         ).submit().admitted
     );
@@ -99,7 +100,8 @@ export class ZLinkDealerChannelClientTransport implements ZLinkChannelClientTran
             undefined,
             undefined,
             true,
-            metadata
+            metadata,
+            'record'
           )
         )
       );
@@ -107,7 +109,13 @@ export class ZLinkDealerChannelClientTransport implements ZLinkChannelClientTran
       const decode = (raw: unknown): TReply => {
         const reply = raw as readonly Message[];
         try {
-          return decodeChannelReply<TReply>(reply, undefined, requestOperation.replyType);
+          return decodeChannelReply<TReply>(
+            reply,
+            undefined,
+            requestOperation.replyType,
+            undefined,
+            true
+          );
         } finally {
           closeReply(reply);
         }
