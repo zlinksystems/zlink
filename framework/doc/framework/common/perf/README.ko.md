@@ -204,6 +204,7 @@ Shell runner의 옵션 이름과 consumer는 다음과 같다. 미적용 옵션�
 | `--channel-topology` | `routemesh` | `channel-echo-only` bootstrap이 `routemesh`/`clientserver`를 소비; 나머지 S2S Channel은 RouteMesh 고정 |
 | `--codec` | `json`만 수락 | Typed payload 설정 검증과 serializer metadata 기록 |
 | `--package-source` | `published`; `published` 또는 `local` | 공통 runner가 build에 넘기는 참조 방식(§6.5) |
+| `--prebuilt` | 꺼짐 | Role을 빌드하지 않고 이미 빌드한 출력을 실행한다. 빌드 없이 묶음만 푼 측정 장비에서 쓴다. `--package-source local`에서만 허용하고 실행 폴더의 `env.json`에 `prebuilt`로 남긴다 |
 | `--output` | `perf-results/<run-id>` | Writer·공통 runner가 사용하는 run root |
 | `--run-id` | UTC 표기+고유 suffix | 공통 runner가 자원·로그·결과 identity에 사용; `[A-Za-z0-9_-]+` |
 | `--endpoint-config` | 공통 runner 생성 파일 | Standalone client가 읽는 실제 endpoint manifest |
