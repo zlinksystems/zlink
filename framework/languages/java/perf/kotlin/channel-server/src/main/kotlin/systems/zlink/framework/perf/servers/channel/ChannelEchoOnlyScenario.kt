@@ -205,6 +205,9 @@ internal class KotlinChannelEchoOnlyScenario(
         val sent =
             if (comparison) request.also { it.updateOperation(sequence, started) }
             else request.withSentTicks(started)
+        // Capture per-operation identity before admission can release the reused request DTO.
+        val expectedSequence = sent.sequence()
+        val expectedCorrelationId = sent.correlationId()
         val call: CompletionStage<PerfEchoReply> =
             try {
                 client
@@ -219,7 +222,12 @@ internal class KotlinChannelEchoOnlyScenario(
             CompletionLoop.Iteration(call) { reply, error ->
                 if (error == null) {
                     try {
-                        PayloadPattern.validateIdentity(sent, reply)
+                        PayloadPattern.validateIdentity(
+                            sent,
+                            reply,
+                            expectedSequence,
+                            expectedCorrelationId,
+                        )
                         measurement.pattern().validate(reply.payload())
                         measurement.completeOperation(started)
                     } catch (invalid: RuntimeException) {
