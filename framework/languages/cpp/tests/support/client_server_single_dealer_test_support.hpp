@@ -306,6 +306,95 @@ inline bool wait_for_monitor (zlink::socket_monitor_t &monitor,
 }
 
 
+class fault_injectable_store_t final : public fw::location_store_t
+{
+  public:
+    std::atomic_bool fail_writes{false};
+    std::atomic_bool fail_reads{false};
+
+    fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
+    {
+        if (fail_reads.load (std::memory_order_acquire))
+            throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                             "injected store read outage");
+        return _inner.read (std::move (key));
+    }
+
+    fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
+    {
+        if (fail_writes.load (std::memory_order_acquire))
+            throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                             "injected store outage");
+        return _inner.write (std::move (request));
+    }
+
+    fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
+    {
+        if (fail_reads.load (std::memory_order_acquire))
+            throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                             "injected store scan outage");
+        return _inner.scan (std::move (request));
+    }
+
+  private:
+    fw::runtime::in_memory_location_store_t _inner;
+};
+
+class hanging_location_store_t final : public fw::location_store_t
+{
+  public:
+    std::atomic_bool hang_all{false};
+
+    fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
+    {
+        if (hang_all.load (std::memory_order_acquire))
+            return hold_never<fw::store_read_result_t> ();
+        return _inner.read (std::move (key));
+    }
+
+    fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
+    {
+        if (hang_all.load (std::memory_order_acquire))
+            return hold_never<fw::store_write_result_t> ();
+        return _inner.write (std::move (request));
+    }
+
+    fw::task_t<fw::store_scan_result_t> scan (fw::store_scan_request_t request) override
+    {
+        if (hang_all.load (std::memory_order_acquire))
+            return hold_never<fw::store_scan_result_t> ();
+        return _inner.scan (std::move (request));
+    }
+
+    void release_all ()
+    {
+        std::vector<std::function<void ()>> release;
+        {
+            std::lock_guard lock (_mutex);
+            release.swap (_releasers);
+        }
+        for (auto &fn : release)
+            fn ();
+    }
+
+  private:
+    template <typename T> fw::task_t<T> hold_never ()
+    {
+        auto src = std::make_shared<fw::task_completion_source_t<T>> ();
+        auto task = src->task ();
+        std::lock_guard lock (_mutex);
+        _releasers.push_back ([src] {
+            src->complete (fw::result_t<T>::failure (fw::framework_error_kind_t::unavailable,
+                                                     "store released at teardown"));
+        });
+        return task;
+    }
+
+    fw::runtime::in_memory_location_store_t _inner;
+    std::mutex _mutex;
+    std::vector<std::function<void ()>> _releasers;
+};
+
 } // namespace
 
 namespace zlink::framework::runtime
