@@ -1,6 +1,7 @@
 #include "perf_common.hpp"
 #include "perf_common_multi.hpp"
 #include "bench_multi_resource.hpp"
+#include "bench_zlink_limits.hpp"
 #include "../../../../perf/multi/common/perf_multi_handshake.hpp"
 #include "../../../../perf/multi/common/perf_multi_stream_session.hpp"
 
@@ -221,6 +222,7 @@ int main (int argc, char **argv)
     const int rc = perf_multi_stream::run_server_event_loop (&g_stream_session, k_stop_token);
 
     perf_multi_stream::clear_session (&g_stream_session);
+    bench_zlink::report_end_limit (ctx.get (), settings.clients);
 
     const bench_multi_resource_metrics_t metrics = bench_multi_finish_resource_probe (cpu_start);
     print_server_metrics (lib_name, transport, sizes, metrics);
