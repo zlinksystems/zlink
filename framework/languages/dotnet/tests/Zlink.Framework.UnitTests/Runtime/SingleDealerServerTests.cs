@@ -1349,13 +1349,10 @@ public sealed class SingleDealerServerTests
         identity.EndAcceptedWork();
     }
 
-    public sealed class QueuedDrainGate(int blockerCount)
+    public sealed class QueuedDrainGate
     {
-        private int _enteredBlockers;
+        private readonly TaskCompletionSource[] _blockerEntered;
         private readonly ManualResetEventSlim _blockerRelease = new(false);
-        private readonly TaskCompletionSource _allBlockersEntered = new(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
         private readonly TaskCompletionSource _queuedGateEntered = new(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
@@ -1363,13 +1360,21 @@ public sealed class SingleDealerServerTests
             TaskCreationOptions.RunContinuationsAsynchronously
         );
 
-        public Task AllBlockersEntered => _allBlockersEntered.Task;
+        public QueuedDrainGate(int blockerCount)
+        {
+            _blockerEntered = new TaskCompletionSource[blockerCount];
+            for (var i = 0; i < blockerCount; i++)
+                _blockerEntered[i] = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+        }
+
+        public Task BlockerEntered(int index) => _blockerEntered[index].Task;
         public Task QueuedGateEntered => _queuedGateEntered.Task;
 
-        public void EnterBlocker()
+        public void EnterBlocker(int index)
         {
-            if (Interlocked.Increment(ref _enteredBlockers) == blockerCount)
-                _allBlockersEntered.TrySetResult();
+            _blockerEntered[index].TrySetResult();
             _blockerRelease.Wait(TimeSpan.FromSeconds(15));
         }
 
@@ -1400,7 +1405,10 @@ public sealed class SingleDealerServerTests
         )
         {
             if (request.Value.StartsWith("block:", StringComparison.Ordinal))
-                gate.EnterBlocker();
+            {
+                var idx = int.Parse(request.Value.AsSpan("block:".Length));
+                gate.EnterBlocker(idx);
+            }
             else if (request.Value == "queued:0")
                 await gate.HoldQueuedAsync().ConfigureAwait(false);
             return new PingReply(request.Value);
@@ -1497,15 +1505,19 @@ public sealed class SingleDealerServerTests
         Task? stopTask = null;
         try
         {
-            // 1. Occupy all application worker turns so subsequent received requests remain in the queue.
+            // 1. Occupy all application worker turns one by one so each handler enters
+            // synchronously on its worker thread without lane contention, keeping all
+            // worker turns blocked while subsequent received requests accumulate in the queue.
             var blockerTasks = new Task<PingReply>[workerCount];
             for (var i = 0; i < workerCount; i++)
+            {
                 blockerTasks[i] = route
                     .RequestToChannel("work", new PingRequest($"block:{i}"))
                     .Timeout(TimeSpan.FromSeconds(15))
                     .Async<PingReply>()
                     .AsTask();
-            await gate.AllBlockersEntered.WaitAsync(TimeSpan.FromSeconds(5));
+                await gate.BlockerEntered(i).WaitAsync(TimeSpan.FromSeconds(5));
+            }
 
             // 2. Send requests that are received by router.Recv and sit in the dispatch queue.
             var queuedTasks = new Task<PingReply>[queuedCount];
