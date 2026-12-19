@@ -447,8 +447,21 @@ void client_server_location_runtime_t::reconcile ()
 task_t<void> client_server_location_runtime_t::reconcile_task (
   raw_client_server_client_t::transport_turn_t transport_turn)
 {
-    for (auto &[_, channel] : _clients)
-        co_await reconcile_channel_task (*channel, transport_turn);
+    for (auto &[_, channel] : _clients) {
+        try {
+            co_await reconcile_channel_task (*channel, transport_turn);
+        }
+        catch (const std::exception &error) {
+            _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
+            trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
+                                                 "reconcile-channel-error", error.what ());
+        }
+        catch (...) {
+            _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
+            trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
+                                                 "reconcile-channel-error", "unknown exception");
+        }
+    }
 }
 
 task_t<void> client_server_location_runtime_t::reconcile_channel_task (
@@ -526,12 +539,44 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
 
     const auto connected = co_await channel.client->connected_endpoints_task ();
     for (const auto &ep : desired_endpoints) {
-        if (!connected.contains (ep))
-            (void) co_await channel.client->connect_endpoint_task (ep);
+        if (!connected.contains (ep)) {
+            try {
+                (void) co_await channel.client->connect_endpoint_task (ep);
+            }
+            catch (const std::exception &error) {
+                _channel_runtime.runtime_failures ()->report_diagnostic (
+                  std::current_exception ());
+                trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
+                                                     "reconcile-connect-error", error.what ());
+            }
+            catch (...) {
+                _channel_runtime.runtime_failures ()->report_diagnostic (
+                  std::current_exception ());
+                trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
+                                                     "reconcile-connect-error",
+                                                     "unknown exception");
+            }
+        }
     }
     for (const auto &ep : connected) {
-        if (!desired_endpoints.contains (ep))
-            (void) co_await channel.client->disconnect_endpoint_task (ep);
+        if (!desired_endpoints.contains (ep)) {
+            try {
+                (void) co_await channel.client->disconnect_endpoint_task (ep);
+            }
+            catch (const std::exception &error) {
+                _channel_runtime.runtime_failures ()->report_diagnostic (
+                  std::current_exception ());
+                trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
+                                                     "reconcile-disconnect-error", error.what ());
+            }
+            catch (...) {
+                _channel_runtime.runtime_failures ()->report_diagnostic (
+                  std::current_exception ());
+                trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
+                                                     "reconcile-disconnect-error",
+                                                     "unknown exception");
+            }
+        }
     }
 }
 
@@ -666,8 +711,25 @@ client_server_location_runtime_t::run_worker_turn ()
             if (local->state != mesh::service_node_state_t::stopped
                 && local->state != mesh::service_node_state_t::error) {
                 const auto ep = transport::normalize_endpoint (local->advertised_endpoint);
-                if (!ep.empty ())
-                    (void) co_await channel->client->connect_endpoint_task (ep);
+                if (!ep.empty ()) {
+                    try {
+                        (void) co_await channel->client->connect_endpoint_task (ep);
+                    }
+                    catch (const std::exception &error) {
+                        _channel_runtime.runtime_failures ()->report_diagnostic (
+                          std::current_exception ());
+                        trace_client_server_runtime_failure (
+                          _channel_runtime.dispatch_options_ref (), "worker-local-connect-error",
+                          error.what ());
+                    }
+                    catch (...) {
+                        _channel_runtime.runtime_failures ()->report_diagnostic (
+                          std::current_exception ());
+                        trace_client_server_runtime_failure (
+                          _channel_runtime.dispatch_options_ref (), "worker-local-connect-error",
+                          "unknown exception");
+                    }
+                }
             }
         }
     }

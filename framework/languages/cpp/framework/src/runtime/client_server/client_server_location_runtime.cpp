@@ -592,6 +592,10 @@ void client_server_location_runtime_t::start_client (const channel_snapshot_t &c
     entry->client = std::make_shared<raw_client_server_client_t> (std::move (options),
                                                                   _channel_runtime.core_context ());
     entry->client->start ();
+    // Connect configured manual endpoints at startup so malformed manual endpoint syntax
+    // fails host startup immediately, while runtime reconcile isolates dynamic Store errors.
+    for (const auto &ep : entry->manual_endpoints)
+        (void) entry->client->connect_endpoint (ep);
     _lane.run_sync ([&] { _clients.emplace (channel.name, entry); });
     _channel_runtime.bind_client_server_receiver_transport (
       channel.name,
