@@ -34,3 +34,14 @@ test("binding comparison reuses the request with identical JSON across phases", 
     );
   }
 });
+
+test("binding comparison request JSON equals the Framework runner's", () => {
+  // perf.test.cjs in framework/languages/node/perf checks the same text.
+  const request = streamRequest("run", "cell", 3, payloadPattern(3));
+  request.clockDomainId = "clock";
+  setPhase(request, "measured");
+  assert.equal(
+    encodeOperation(request, 8, 202),
+    '{"runId":"run","cellId":"cell","resetSeq":"1","phase":"measured","clientId":3,"sequence":"8","correlationId":"cell/measured/3/8","sentTicks":"202","clockDomainId":"clock","returnSpotId":null,"returnChannel":null,"payload":"HTxb"}',
+  );
+});
