@@ -2000,7 +2000,19 @@ class preparing_readiness_probe_t final : public zlink::framework::hosted_servic
         const auto &runtime = services.get_required<zlink::framework::client_server_runtime_t> ();
         assert (host.status ().state == zlink::framework::framework_runtime_state_t::preparing);
         for (const auto &test : readiness_cases) {
-            const auto snapshot = runtime.snapshot (test.channel_name);
+            auto snapshot = runtime.snapshot (test.channel_name);
+            // Spec 05-transport-liveness.ko.md:277 & 01-runtime-monitoring.ko.md:253-256 (S7):
+            // client_and_server projects targets solely from its DEALER Core connection rather
+            // than local_admission, so wait briefly for the local TCP handshake to finish while
+            // the host is still in preparing state.
+            if (test.role == zlink::framework::client_server_role_t::client_and_server) {
+                const auto wait_deadline = std::chrono::steady_clock::now () + 5s;
+                while (snapshot.ready_target_count < test.ready_target_count
+                       && std::chrono::steady_clock::now () < wait_deadline) {
+                    std::this_thread::sleep_for (1ms);
+                    snapshot = runtime.snapshot (test.channel_name);
+                }
+            }
             assert (snapshot.ready_target_count == test.ready_target_count);
             assert (!runtime.is_ready (test.channel_name));
         }
