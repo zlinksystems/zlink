@@ -86,6 +86,7 @@ function fixture(kind, source = 'source') {
     routes = new Map(),
     submissions = [];
   const router = {
+    setRoutingId() {},
     setReceiveFlowState() {},
     bind() {},
     connectToRoutingId() {},

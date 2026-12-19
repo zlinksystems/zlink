@@ -15,6 +15,7 @@ for (const [size, clockStep, expected] of [[1, 0, 64], [2 * 1024 * 1024, 0, 2], 
     let routeSnapshots = 0;
     const payload = Buffer.alloc(size); // malformed control still consumes ordinary ingress budget
     const router = {
+    setRoutingId() {}, setReceiveFlowState() {}, bind() {}, close() {},
       localEndpoint: () => 'inproc://round',
       routesSnapshot() { routeSnapshots++; return []; },
       receive() {

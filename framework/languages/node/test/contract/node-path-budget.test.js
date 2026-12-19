@@ -68,6 +68,7 @@ function startRawRuntime(options, router) {
     bindingPort: {
       createHost: () => ({
         createRouter: () => ({
+    setRoutingId() {},
           setReceiveFlowState() {},
           bind() {},
           localEndpoint: () => options.descriptor.advertisedEndpoint,

@@ -605,6 +605,7 @@ test('ClientServer rejected caller is not reinjected into physical receiver', as
   );
   const cause = new Error('physical');
   const socket = {
+    request(_parts, _timeout, _admitted, entry, receiver) {
       receiver.operationFailed(entry.id, cause, undefined);
     }
   };

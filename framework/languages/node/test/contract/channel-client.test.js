@@ -5709,6 +5709,7 @@ test('ZLinkChannelRequestDispatcher replies error and reports provider record fo
     { value: 'request' }
   ).map(fakeMessagePart);
   const router = {
+    reply() {
       return captureMultipart(replies);
     }
   };
@@ -5791,6 +5792,7 @@ test('ZLinkChannelRequestDispatcher rejects filter short circuit without seriali
       replyToken: {}
     },
     {
+      reply() {
         return captureMultipart(replies);
       }
     }
@@ -5918,6 +5920,7 @@ test('DERR-006 ZLinkChannelRequestDispatcher replies error and reports provider 
         errorMessage: null
       }), Buffer.from('{')]).map(fakeMessagePart);
   const router = {
+    reply() {
       return captureMultipart(replies);
     }
   };
@@ -5999,6 +6002,7 @@ test('ZLinkChannelRequestDispatcher submits error replies directly to the comple
     sendHandlers: new Map()
   });
   const router = {
+    attempts: 0,
     routingId: undefined,
     replyToken: undefined,
     reply(routingId, replyToken) {
@@ -7076,6 +7080,7 @@ function fakeBackpressuredDealer() {
     sendAttempts: 0,
     requestAttempts: 0,
     sentParts: undefined,
+    replyParts: undefined,
     setChannelName(channelName) {
       this.channelName = channelName;
     },

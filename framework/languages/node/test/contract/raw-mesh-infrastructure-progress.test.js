@@ -54,6 +54,7 @@ function harness(options = {}) {
     pendingCapacityUsed: 0
   };
   const router = {
+    setRoutingId() {},
     setReceiveFlowState() {},
     setReadableHandler() {},
     bind() {},

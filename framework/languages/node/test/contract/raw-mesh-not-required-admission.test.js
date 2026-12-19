@@ -192,6 +192,7 @@ function createPair({ endpointOnly, hostAttached }) {
       setRoutingId(value) { assert.equal(value, rid); },
       bind(endpoint) { assert.equal(endpoint, descriptors[rid].advertisedEndpoint); },
       localEndpoint() { return descriptors[rid].advertisedEndpoint; },
+      setReceiveFlowState() {},
       connect,
       connectToRoutingId(target, endpoint) { assert.equal(target, remote); connect(endpoint); },
       disconnect(endpoint) {

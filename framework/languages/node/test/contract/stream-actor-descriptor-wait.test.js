@@ -104,6 +104,7 @@ function descriptorFixture(t) {
     return targetReplies[0][0];
   };
   const router = {
+    setRoutingId() {},
     setReceiveFlowState() {},
     bind() {},
     connectToRoutingId() {},

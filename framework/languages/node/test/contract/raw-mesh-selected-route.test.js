@@ -66,6 +66,7 @@ function selectedRouteRuntime(routes, submit, options = {}) {
   const admissionsEnded = [];
   let monitorOpened = false;
   const router = {
+    setRoutingId() {},
     setReceiveFlowState() {},
     setReadableHandler() {},
     bind() {},

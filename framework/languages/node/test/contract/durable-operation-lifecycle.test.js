@@ -40,6 +40,7 @@ function fixture(request, disconnectOnFailure = true) {
   const bindingFailure = new ZLinkBackendResultError('request', RequestResult.NotConnected);
   let connectionRows = [];
   const router = {
+    setRoutingId() {}, setReceiveFlowState() {}, bind() {}, connectToRoutingId() {}, connect() {},
     disconnect() {}, disconnectRid() {}, close() {}, localEndpoint: () => 'inproc://source-node',
     receive: () => incoming.shift(), send: async () => {},
     submitSend: () => ({ result: SubmitResult.Ok, admitted: Promise.resolve() }),

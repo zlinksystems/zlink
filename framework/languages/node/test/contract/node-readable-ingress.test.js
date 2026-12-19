@@ -27,6 +27,7 @@ function fixture(registrationFailure) {
   const sourceRoute = Buffer.from('peer');
   const parts = [Buffer.from([0xff])];
   const router = {
+    setRoutingId() {}, setReceiveFlowState() {}, bind() {},
     localEndpoint: () => 'tcp://127.0.0.1:54321',
     setReadableHandler(handler) {
       registrations++;

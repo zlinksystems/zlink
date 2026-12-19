@@ -34,6 +34,7 @@ async function channelSendFixture(dist, backend = false) {
     pendingCapacityUsed: 0
   });
   const router = {
+    setRoutingId() {},
     bind() {},
     close() {},
     setReceiveFlowState() {},

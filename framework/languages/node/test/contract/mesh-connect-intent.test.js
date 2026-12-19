@@ -26,6 +26,7 @@ const {
 function fixture(objectRole) {
   const calls = [];
   const router = {
+    setRoutingId() {},
     setReceiveFlowState() {},
     setReadableHandler() {},
     bind() {},
@@ -196,6 +197,7 @@ test('route manual configuration uses one connect per normalized endpoint', asyn
   const calls = [];
   const router = {
     setChannelName() {},
+    setRoutingId() {},
     dispose() {},
     connect(endpoint) {
       calls.push(endpoint);

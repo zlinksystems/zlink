@@ -35,6 +35,7 @@ function fixture() {
   let failure;
   const routes = new Set();
   const router = {
+    setRoutingId() {}, bind() {}, close() {}, setReceiveFlowState() {}, localEndpoint() { return descriptor("local").advertisedEndpoint; },
     submitSend(target, parts) {
       sent.push({ target, command: serviceRecordCommand(decodeServiceWireRecord(parts).value) });
       if (failure !== undefined) {

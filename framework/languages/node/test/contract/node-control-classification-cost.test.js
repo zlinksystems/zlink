@@ -179,6 +179,7 @@ test(
       bindingPort: {
         createHost: () => ({
           createRouter: () => ({
+    setRoutingId() {},
             setReceiveFlowState() {},
             bind() {},
             localEndpoint: () => descriptor.advertisedEndpoint,

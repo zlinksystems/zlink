@@ -62,6 +62,7 @@ function fixture(deferred) {
       createHost: () => ({
         createRouter: () => ({
           receive: () => received.shift(),
+    setRoutingId() {},
           setReceiveFlowState() {},
           setReadableHandler() {},
           bind() {},

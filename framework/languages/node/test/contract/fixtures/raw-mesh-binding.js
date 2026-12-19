@@ -3,6 +3,7 @@
 function rawMeshBinding(overrides = {}) {
   const records = [];
   const router = {
+    setRoutingId() {},
     setReceiveFlowState() {},
     setReadableHandler() {},
     bind() {},

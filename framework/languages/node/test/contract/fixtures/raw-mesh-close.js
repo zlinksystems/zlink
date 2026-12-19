@@ -25,6 +25,7 @@ function fixture(taskRunner) {
     if (closed) throw new Error(`router.${method} after close`);
   };
   const router = {
+    setRoutingId() {},
     setReceiveFlowState() {},
     setReadableHandler(handler) {
       readable = handler;
