@@ -47,25 +47,14 @@ internal sealed class ZLinkChannelRuntimeManager(
         string channelName
     )
     {
-        return state
-            .RunStateAsync(
-                static lookup =>
-                {
-                    if (
-                        lookup.State.ClientServerClientRuntimes.TryGetValue(
-                            lookup.ChannelName,
-                            out var runtime
-                        )
-                    )
-                        return runtime;
-                    throw new ZLinkConfigurationException(
-                        $"ClientServer client channel '{lookup.ChannelName}' is not initialized."
-                    );
-                },
-                (State: state, ChannelName: channelName)
-            )
-            .GetAwaiter()
-            .GetResult();
+        // ClientServerClientRuntimes is populated once during startup before Running
+        // is published and is read-only afterwards, so message paths read it directly
+        // without entering state._lane (spec 01 §10.1 / 03-client-server-channel §7).
+        if (state.ClientServerClientRuntimes.TryGetValue(channelName, out var runtime))
+            return runtime;
+        throw new ZLinkConfigurationException(
+            $"ClientServer client channel '{channelName}' is not initialized."
+        );
     }
 
     public async ValueTask InitializeInboundChannelsAsync(ZLinkFrameworkComponentState state)

@@ -10,14 +10,14 @@ internal static class ZLinkChannelReplyWriter
         ZLinkCodecRegistryBuilder? codecs = null
     )
     {
-        var parts = ZLinkEnvelopeCodec.EncodeChannelRecord(header, body, bodyType, codecs);
+        var reply = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(header, body, bodyType, codecs);
         try
         {
-            received.Reply().Messages(parts).Submit();
+            received.Reply().Message(reply).Submit();
         }
         finally
         {
-            ZLinkMessageParts.DisposeAll(parts);
+            reply.Dispose();
         }
     }
 

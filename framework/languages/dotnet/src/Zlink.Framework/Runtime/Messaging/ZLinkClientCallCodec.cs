@@ -72,6 +72,59 @@ internal static class ZLinkClientCallCodec
             codecs
         );
 
+    internal static Message EncodeClientServerRecordMessage<TMessage>(
+        ZLinkEnvelopeHeader header,
+        TMessage message,
+        ZLinkCodecRegistryBuilder? codecs
+    ) =>
+        ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
+            header,
+            message,
+            ZLinkClientCallTypeCache<TMessage>.Resolve(message),
+            codecs
+        );
+
+    internal static TReply DecodeChannelRecordReplyAndDispose<TReply>(
+        IReadOnlyList<Message> reply,
+        string emptyMessage,
+        string errorMessage,
+        ZLinkCodecRegistryBuilder? codecs,
+        bool validateFlow = true,
+        string? errorMessageArgument = null
+    )
+    {
+        try
+        {
+            ZLinkMultipartPayloadView payload;
+            try
+            {
+                payload = ZLinkEnvelopeCodec.DecodeChannelRecord(reply);
+            }
+            catch (ZLinkEnvelopeProtocolException error)
+            {
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ProtocolError,
+                    error.Message,
+                    innerException: error
+                );
+            }
+
+            return ZLinkEnvelopeReplyDecoder.Decode<TReply>(
+                reply,
+                emptyMessage,
+                errorMessage,
+                codecs,
+                validateFlow,
+                payload,
+                errorMessageArgument
+            );
+        }
+        finally
+        {
+            ZLinkMessageParts.DisposeAll(reply);
+        }
+    }
+
     public static TReply DecodeEnvelopeReplyAndDispose<TReply>(
         IReadOnlyList<Message> reply,
         string emptyMessage,

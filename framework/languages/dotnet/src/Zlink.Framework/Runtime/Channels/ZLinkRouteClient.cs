@@ -144,11 +144,35 @@ internal sealed class ZLinkChannelSendCall<TMessage>(
     {
         var cancellationToken = runtime.GetSendCancellationToken();
         _submission.Claim();
+        if (runtime.IsClientServerClientChannel(channelName))
+        {
+            var record = EncodeClientServerRecord();
+            var csResult = await runtime
+                .SendClientServerChannelAsync(channelName, record, cancellationToken)
+                .ConfigureAwait(false);
+            ZLinkOneWaySubmitOutcome.EnsureAccepted(csResult, "Channel send");
+            return;
+        }
+
         var parts = EncodePayloadParts(out var metadata);
         var result = await runtime
             .SendToChannelAsync(channelName, parts, cancellationToken, metadata)
             .ConfigureAwait(false);
         ZLinkOneWaySubmitOutcome.EnsureAccepted(result, "Channel send");
+    }
+
+    private Message EncodeClientServerRecord()
+    {
+        var selected = ZLinkCallMetadata.EncodeChannel(_metadata, clientServer: true);
+        var header = ZLinkClientCallCodec.CreateEnvelope(
+            runtime.Registration.TimeProvider,
+            ZLinkMessageKind.Command,
+            channelName,
+            ZLinkMessageNameResolver.ResolveFromMessage(message),
+            metadata: selected.Header,
+            encoding: prefix
+        );
+        return runtime.EncodeClientServerChannelCall(header, message);
     }
 
     private IReadOnlyList<Message> EncodePayloadParts(out Pb.MetadataFrame? metadata)
@@ -250,26 +274,50 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
                 encoding: prefix
             );
             terminal?.SetCorrelation(header.CorrelationId);
-            var parts = runtime.EncodeChannelCall(header, request);
-
-            var reply = await runtime
-                .RequestToChannelAsync(
-                    channelName,
-                    parts,
-                    timeout,
-                    cancellationToken,
-                    metadata,
-                    requestAdmission: requestAdmission
-                )
-                .ConfigureAwait(false);
-            var decoded = ZLinkClientCallCodec.DecodeEnvelopeReplyAndDispose<TReply>(
-                reply,
-                "Channel request reply is empty.",
-                "Channel request failed for '{0}'.",
-                runtime.Registration.Codecs,
-                runtime.Flow.CaptureEnabled,
-                packetName
-            );
+            TReply decoded;
+            if (clientServer)
+            {
+                var record = runtime.EncodeClientServerChannelCall(header, request);
+                var replyParts = await runtime
+                    .RequestClientServerChannelAsync(
+                        channelName,
+                        record,
+                        timeout,
+                        cancellationToken,
+                        requestAdmission: requestAdmission
+                    )
+                    .ConfigureAwait(false);
+                decoded = ZLinkClientCallCodec.DecodeChannelRecordReplyAndDispose<TReply>(
+                    replyParts,
+                    "Channel request reply is empty.",
+                    "Channel request failed for '{0}'.",
+                    runtime.Registration.Codecs,
+                    runtime.Flow.CaptureEnabled,
+                    packetName
+                );
+            }
+            else
+            {
+                var parts = runtime.EncodeChannelCall(header, request);
+                var reply = await runtime
+                    .RequestToChannelAsync(
+                        channelName,
+                        parts,
+                        timeout,
+                        cancellationToken,
+                        metadata,
+                        requestAdmission: requestAdmission
+                    )
+                    .ConfigureAwait(false);
+                decoded = ZLinkClientCallCodec.DecodeEnvelopeReplyAndDispose<TReply>(
+                    reply,
+                    "Channel request reply is empty.",
+                    "Channel request failed for '{0}'.",
+                    runtime.Registration.Codecs,
+                    runtime.Flow.CaptureEnabled,
+                    packetName
+                );
+            }
             terminal?.Succeeded();
             return decoded;
         }

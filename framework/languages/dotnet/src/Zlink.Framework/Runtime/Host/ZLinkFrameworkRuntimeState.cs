@@ -98,6 +98,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         ZLinkAutomaticFanoutSubscriberRuntime
     > AutomaticFanoutSubscriberRuntimes { get; } = [];
 
+    // Written only by the state factory before the runtime publishes Running;
+    // read-only afterwards, so message paths read it without a lane turn.
     public Dictionary<
         ZLinkChannelName,
         ZLinkClientServerClientRuntime

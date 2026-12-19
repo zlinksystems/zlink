@@ -12,6 +12,53 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal ZLinkClientServerClientRuntime GetClientServerClientRuntime(string channelName) =>
         _channels.GetClientServerClientRuntime(GetOrStartState(), channelName);
 
+    internal ValueTask<ZLinkOneWaySubmitResult> SendClientServerChannelAsync(
+        string channelName,
+        Message record,
+        CancellationToken cancellationToken
+    )
+    {
+        ZLinkClientServerClientRuntime clientRuntime;
+        try
+        {
+            _ = UsesClientServerClientPath(channelName);
+            clientRuntime = GetClientServerClientRuntime(channelName);
+        }
+        catch
+        {
+            record.Dispose();
+            throw;
+        }
+        return clientRuntime.SendRecordAsync(record, cancellationToken);
+    }
+
+    internal ValueTask<IReadOnlyList<Message>> RequestClientServerChannelAsync(
+        string channelName,
+        Message record,
+        TimeSpan timeout,
+        CancellationToken cancellationToken,
+        ZLinkRequestAdmission? requestAdmission = null
+    )
+    {
+        ZLinkClientServerClientRuntime clientRuntime;
+        try
+        {
+            _ = UsesClientServerClientPath(channelName);
+            clientRuntime = GetClientServerClientRuntime(channelName);
+        }
+        catch
+        {
+            record.Dispose();
+            throw;
+        }
+        return clientRuntime.RequestRecordAsync(
+            record,
+            timeout,
+            cancellationToken,
+            requestAdmission
+        );
+    }
+
     internal async ValueTask<ZLinkOneWaySubmitResult> SendToChannelAsync(
         string channelName,
         IReadOnlyList<Message> parts,
@@ -206,6 +253,11 @@ internal sealed partial class ZLinkFrameworkRuntime
             return null;
         }
     }
+
+    internal Message EncodeClientServerChannelCall<TMessage>(
+        ZLinkEnvelopeHeader header,
+        TMessage message
+    ) => ZLinkClientCallCodec.EncodeClientServerRecordMessage(header, message, Registration.Codecs);
 
     internal IReadOnlyList<Message> EncodeChannelCall<TMessage>(
         ZLinkEnvelopeHeader header,

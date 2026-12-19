@@ -205,6 +205,13 @@ internal static class ZLinkEnvelopeCodec
         object? body,
         Type? bodyType,
         ZLinkCodecRegistryBuilder? codecs
+    ) => [EncodeChannelRecordMessage(header, body, bodyType, codecs)];
+
+    internal static Message EncodeChannelRecordMessage(
+        ZLinkEnvelopeHeader header,
+        object? body,
+        Type? bodyType,
+        ZLinkCodecRegistryBuilder? codecs
     )
     {
         var contentType = header.ContentType;
@@ -216,22 +223,22 @@ internal static class ZLinkEnvelopeCodec
             ref contentType
         );
         if (bodyType is null || (body is null && bodyType != typeof(ZLinkMessage)))
-            return [WriteChannelRecord(PrepareHeader(header, contentType), default)];
+            return WriteChannelRecord(PrepareHeader(header, contentType), default);
 
         if (body is Message raw && bodyType == typeof(Message))
         {
             ZLinkMessageParts.ThrowIfClosedApplicationMessage(raw, nameof(body));
-            return [WriteChannelRecord(PrepareHeader(header, contentType), raw.AsReadOnlySpan())];
+            return WriteChannelRecord(PrepareHeader(header, contentType), raw.AsReadOnlySpan());
         }
 
         if (serializer is null && bodyType != typeof(ZLinkMessage) && bodyType != typeof(Message))
         {
             using var json = ZLinkFrameworkJsonPayloadCodec.SerializePooled(body, bodyType);
-            return [WriteChannelRecord(PrepareHeader(header, contentType), json.WrittenSpan)];
+            return WriteChannelRecord(PrepareHeader(header, contentType), json.WrittenSpan);
         }
 
         using var encoded = EncodeBody(body, bodyType, serializer, codecs, ref contentType);
-        return [WriteChannelRecord(PrepareHeader(header, contentType), encoded.AsReadOnlySpan())];
+        return WriteChannelRecord(PrepareHeader(header, contentType), encoded.AsReadOnlySpan());
     }
 
     private static Message WriteChannelRecord(EncodedHeader head, ReadOnlySpan<byte> payload)

@@ -424,7 +424,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 if (received.ReplyToken is null)
                     return;
 
-                var reply = ZLinkEnvelopeCodec.EncodeChannelRecord(
+                var reply = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
                     replyHeader,
                     body,
                     bodyType,
@@ -432,14 +432,14 @@ internal sealed class ZLinkClientServerDispatcher(
                 );
                 try
                 {
-                    received.Reply().Messages(reply).Submit();
+                    received.Reply().Message(reply).Submit();
                 }
                 catch (ZlinkSubmitException error) when (error.IsMessageTooLarge)
                 {
                     // Spec 06-wire-protocol §4: when a reply exceeds the Client's
                     // MaxMessageSize, return a Rejected error reply so the caller does not
                     // wait until timeout.
-                    var rejected = ZLinkEnvelopeCodec.EncodeChannelRecord(
+                    var rejected = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
                         ZLinkChannelReplyWriter.CreateErrorHeader(
                             requestHeader.ChannelName,
                             requestHeader,
@@ -454,7 +454,7 @@ internal sealed class ZLinkClientServerDispatcher(
                     );
                     try
                     {
-                        received.Reply().Messages(rejected).Submit();
+                        received.Reply().Message(rejected).Submit();
                     }
                     catch (ZlinkSubmitException)
                     {
@@ -462,12 +462,12 @@ internal sealed class ZLinkClientServerDispatcher(
                     }
                     finally
                     {
-                        ZLinkMessageParts.DisposeAll(rejected);
+                        rejected.Dispose();
                     }
                 }
                 finally
                 {
-                    ZLinkMessageParts.DisposeAll(reply);
+                    reply.Dispose();
                 }
             },
             (received, requestHeader, replyHeader, body, bodyType, codecs)
