@@ -87,6 +87,12 @@ export function wrapSocket<T extends { close(): void }>(
       sendTimeout?: number;
       noDrop?: boolean;
       linger?: number;
+      immediate?: boolean;
+      tcpKeepalive?: number;
+      tcpKeepaliveIdle?: number;
+      tcpKeepaliveInterval?: number;
+      tcpKeepaliveCount?: number;
+      tcpMaxrt?: number;
       maxMsgSize?: bigint;
       lastEndpoint?: string;
     };
@@ -215,6 +221,42 @@ export function wrapSocket<T extends { close(): void }>(
     },
     set lingerMs(value: number) {
       requireSocketOptions(socket).linger = value;
+    },
+    get immediate(): boolean {
+      return requireSocketOptions(socket).immediate ?? false;
+    },
+    set immediate(value: boolean) {
+      requireSocketOptions(socket).immediate = value;
+    },
+    get tcpKeepalive(): number {
+      return requireSocketOptions(socket).tcpKeepalive ?? -1;
+    },
+    set tcpKeepalive(value: number) {
+      requireSocketOptions(socket).tcpKeepalive = value;
+    },
+    get tcpKeepaliveIdle(): number {
+      return requireSocketOptions(socket).tcpKeepaliveIdle ?? -1;
+    },
+    set tcpKeepaliveIdle(value: number) {
+      requireSocketOptions(socket).tcpKeepaliveIdle = value;
+    },
+    get tcpKeepaliveInterval(): number {
+      return requireSocketOptions(socket).tcpKeepaliveInterval ?? -1;
+    },
+    set tcpKeepaliveInterval(value: number) {
+      requireSocketOptions(socket).tcpKeepaliveInterval = value;
+    },
+    get tcpKeepaliveCount(): number {
+      return requireSocketOptions(socket).tcpKeepaliveCount ?? -1;
+    },
+    set tcpKeepaliveCount(value: number) {
+      requireSocketOptions(socket).tcpKeepaliveCount = value;
+    },
+    get tcpMaxrt(): number {
+      return requireSocketOptions(socket).tcpMaxrt ?? 0;
+    },
+    set tcpMaxrt(value: number) {
+      requireSocketOptions(socket).tcpMaxrt = value;
     },
     get peerWeight(): number {
       return socket.options?.peerWeight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;

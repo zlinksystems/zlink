@@ -356,7 +356,8 @@ export class ZLinkChannelSocketRegistry {
     router.setRoutingId(identity.serverRid);
     const publicWeight = channel.server.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
     this.clientServerPublicWeights.set(channelName, publicWeight);
-    router.peerWeight = this.clientServerServersFenced ? 0 : rawAvailabilityWeight(publicWeight);
+    router.peerWeight = this.clientServerServersFenced ? 0 : publicWeight;
+    applyClientServerTcpLiveness(router);
     applySocketConfig(router, channel.server);
     router.bind(channel.server.bind);
     if (this.monitoringAdapter !== undefined) {
@@ -460,7 +461,7 @@ export class ZLinkChannelSocketRegistry {
     requirePublicWeight(weight);
     const router = this.channelRouter(channelName);
     this.clientServerPublicWeights.set(channelName, weight);
-    router.peerWeight = this.clientServerServersFenced ? 0 : rawAvailabilityWeight(weight);
+    router.peerWeight = this.clientServerServersFenced ? 0 : weight;
   }
 
   setClientServerServersFenced(fenced: boolean): void {
@@ -470,7 +471,7 @@ export class ZLinkChannelSocketRegistry {
       const publicWeight =
         this.clientServerPublicWeights.get(channelName) ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
       try {
-        router.peerWeight = fenced ? 0 : rawAvailabilityWeight(publicWeight);
+        router.peerWeight = fenced ? 0 : publicWeight;
       } catch {
         // Ignore already-closed router sockets during concurrent teardown.
       }
@@ -1832,7 +1833,7 @@ export class ZLinkChannelSocketRegistry {
     );
     const publicWeight = routeChannel.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
     this.routeMeshPublicWeights.set(routerChannelId, publicWeight);
-    router.peerWeight = rawAvailabilityWeight(publicWeight);
+    router.peerWeight = publicWeight;
     applySocketConfig(router, routeChannel);
     this.trackRouteMonitor(routerChannelId, router);
     if ((routeChannel.manualConnections ?? []).length > 0) {
@@ -1863,7 +1864,7 @@ export class ZLinkChannelSocketRegistry {
     requirePublicWeight(weight);
     const router = this.routeRouter(routerChannelId);
     this.routeMeshPublicWeights.set(routerChannelId, weight);
-    router.peerWeight = rawAvailabilityWeight(weight);
+    router.peerWeight = weight;
   }
 
   private registerReceiveFlowSocket(socket: ZLinkBackendRouterSocket): void {
@@ -2060,10 +2061,20 @@ function requirePublicWeight(weight: number): void {
   }
 }
 
-function rawAvailabilityWeight(weight: number): number {
-  // Core raw peer weight remains a transport availability signal in 0..100.
-  // Framework descriptors and selectors retain the exact public weight.
-  return weight === 0 ? 0 : 100;
+const CLIENT_SERVER_TCP_KEEPALIVE = 1;
+const CLIENT_SERVER_TCP_KEEPALIVE_IDLE_SECONDS = 5;
+const CLIENT_SERVER_TCP_KEEPALIVE_INTERVAL_SECONDS = 5;
+const CLIENT_SERVER_TCP_KEEPALIVE_COUNT = 2;
+const CLIENT_SERVER_TCP_MAXRT_MS = 15_000;
+
+function applyClientServerTcpLiveness(
+  socket: ZLinkBackendDealerSocket | ZLinkBackendRouterSocket
+): void {
+  socket.tcpKeepalive = CLIENT_SERVER_TCP_KEEPALIVE;
+  socket.tcpKeepaliveIdle = CLIENT_SERVER_TCP_KEEPALIVE_IDLE_SECONDS;
+  socket.tcpKeepaliveInterval = CLIENT_SERVER_TCP_KEEPALIVE_INTERVAL_SECONDS;
+  socket.tcpKeepaliveCount = CLIENT_SERVER_TCP_KEEPALIVE_COUNT;
+  socket.tcpMaxrt = CLIENT_SERVER_TCP_MAXRT_MS;
 }
 
 function applySocketConfig(

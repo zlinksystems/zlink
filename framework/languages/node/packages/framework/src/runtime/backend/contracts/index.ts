@@ -611,6 +611,13 @@ export interface ZLinkBackendContext extends ZLinkBackendObject {
 
 export interface ZLinkBackendSocket extends ZLinkBackendObject {
   readonly lastEndpoint?: string;
+  immediate?: boolean;
+  lingerMs?: number;
+  tcpKeepalive?: number;
+  tcpKeepaliveIdle?: number;
+  tcpKeepaliveInterval?: number;
+  tcpKeepaliveCount?: number;
+  tcpMaxrt?: number;
   bind(endpoint: string): void;
   setChannelName(channelName: string): void;
   dispose(): Promise<void>;
