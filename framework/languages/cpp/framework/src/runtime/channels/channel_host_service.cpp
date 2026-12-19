@@ -623,13 +623,18 @@ class channel_host_service_t::server_loop_t
             if (!event) {
                 return;
             }
-            _source->observe_monitor_event (*event);
-            const auto kind = detail::map_socket_monitor_event (event->event);
-            if (!kind) {
-                continue;
+            try {
+                _source->observe_monitor_event (*event);
+                const auto kind = detail::map_socket_monitor_event (event->event);
+                if (!kind) {
+                    continue;
+                }
+                _runtime.publish_socket_event (_channel_name, *kind, event->local_addr,
+                                               event->remote_addr);
             }
-            _runtime.publish_socket_event (_channel_name, *kind, event->local_addr,
-                                           event->remote_addr);
+            catch (...) {
+                _runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
+            }
         }
     }
 

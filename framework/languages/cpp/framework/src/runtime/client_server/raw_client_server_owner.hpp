@@ -129,6 +129,9 @@ class raw_client_server_server_t
 
     std::size_t drain_monitor_events ();
     task_t<std::size_t> drain_monitor_events_task ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    void fail_next_monitor_drain_for_tests ();
+#endif
     task_t<client_server_pump_result_t>
     pump_one (std::shared_ptr<application_job_queue_t::permit_t> application_permit = {},
               receive_batch_budget_t *budget = nullptr,
@@ -221,6 +224,9 @@ class raw_client_server_server_t
     mutable std::mutex _peer_addrs_mutex;
     std::map<std::vector<std::uint8_t>, peer_addr_entry_t, byte_vector_less_t> _peer_remote_addrs;
     std::atomic_bool _fenced{false};
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::atomic_bool _fail_next_monitor_drain{false};
+#endif
     bool _closed = false;
 };
 

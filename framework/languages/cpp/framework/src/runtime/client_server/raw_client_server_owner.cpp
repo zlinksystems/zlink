@@ -409,25 +409,43 @@ task_t<std::size_t> raw_client_server_server_t::drain_monitor_events_task ()
     return _lane.run_task ([this] { return drain_monitor_events_owned (); });
 }
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+void raw_client_server_server_t::fail_next_monitor_drain_for_tests ()
+{
+    _fail_next_monitor_drain.store (true, std::memory_order_release);
+}
+#endif
+
 std::size_t raw_client_server_server_t::drain_monitor_events_owned ()
 {
     std::size_t count = 0;
-    for (;;) {
-        if (!_monitor || !_monitor->valid ())
-            return count;
-        const auto event = _monitor->recv (zlink::recv_flags_t::dontwait);
-        if (!event) {
-            return count;
+    try {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (_fail_next_monitor_drain.exchange (false, std::memory_order_acq_rel))
+            throw std::runtime_error ("injected monitor drain failure");
+#endif
+        for (;;) {
+            if (!_monitor || !_monitor->valid ())
+                return count;
+            const auto event = _monitor->recv (zlink::recv_flags_t::dontwait);
+            if (!event) {
+                return count;
+            }
+            ++count;
+            trace_client_server_lazy ("server-monitor-event", [&] {
+                return "event=" + std::to_string (static_cast<int> (event->event)) + " routing_id="
+                       + (event->routing_id ? event->routing_id->to_string () : std::string ("-"))
+                       + " value=" + std::to_string (event->value) + " local=" + event->local_addr
+                       + " remote=" + event->remote_addr;
+            });
+            observe_monitor_event (*event);
         }
-        ++count;
-        trace_client_server_lazy ("server-monitor-event", [&] {
-            return "event=" + std::to_string (static_cast<int> (event->event)) + " routing_id="
-                   + (event->routing_id ? event->routing_id->to_string () : std::string ("-"))
-                   + " value=" + std::to_string (event->value) + " local=" + event->local_addr
-                   + " remote=" + event->remote_addr;
-        });
-        observe_monitor_event (*event);
     }
+    catch (...) {
+        if (_options.runtime_failures)
+            _options.runtime_failures->report_diagnostic (std::current_exception ());
+    }
+    return count;
 }
 
 void raw_client_server_server_t::observe_monitor_event (const zlink::monitor_event_t &event)
@@ -1132,57 +1150,65 @@ task_t<std::set<std::string>> raw_client_server_client_t::connected_endpoints_ta
 std::size_t raw_client_server_client_t::drain_monitor_events_owned ()
 {
     std::size_t count = 0;
-    for (;;) {
-        if (!_monitor || !_monitor->valid ())
-            return count;
-        const auto event = _monitor->recv (zlink::recv_flags_t::dontwait);
-        if (!event)
-            return count;
-        ++count;
-        trace_client_server_lazy ("client-monitor-event", [&] {
-            return "event=" + std::to_string (static_cast<int> (event->event))
-                   + " value=" + std::to_string (event->value)
-                   + " flags=" + std::to_string (event->flags)
-                   + " conn=" + std::to_string (event->connection_id)
-                   + " remote=" + event->remote_addr;
-        });
-        const auto ep = transport::normalize_endpoint (event->remote_addr);
-        if (ep.empty ())
-            continue;
-        if (event->event == zlink::monitor_event::connection_ready) {
-            // Core emits an edge-less CONNECTION_READY on disconnect carrying the
-            // remaining ready count (socket_base_monitor.cpp:489-504). Only the
-            // edge flag marks a peer becoming ready.
-            if (!zlink::has_flag (event->flags, zlink::monitor_event_flag_t::connection_ready_edge))
+    try {
+        for (;;) {
+            if (!_monitor || !_monitor->valid ())
+                return count;
+            const auto event = _monitor->recv (zlink::recv_flags_t::dontwait);
+            if (!event)
+                return count;
+            ++count;
+            trace_client_server_lazy ("client-monitor-event", [&] {
+                return "event=" + std::to_string (static_cast<int> (event->event))
+                       + " value=" + std::to_string (event->value)
+                       + " flags=" + std::to_string (event->flags)
+                       + " conn=" + std::to_string (event->connection_id)
+                       + " remote=" + event->remote_addr;
+            });
+            const auto ep = transport::normalize_endpoint (event->remote_addr);
+            if (ep.empty ())
                 continue;
-            auto &obs = _peer_observations[ep];
-            if (obs.connection_id != 0 && event->connection_id != 0
-                && obs.connection_id != event->connection_id) {
-                obs.weight.reset ();
-            }
-            if (event->connection_id != 0)
-                obs.connection_id = event->connection_id;
-            if (event->routing_id)
-                obs.server_rid = *event->routing_id;
-        } else if (event->event == zlink::monitor_event::disconnected) {
-            const auto found = _peer_observations.find (ep);
-            if (found != _peer_observations.end ()) {
-                auto &obs = found->second;
-                if (obs.connection_id == 0 || event->connection_id == 0
-                    || obs.connection_id == event->connection_id) {
-                    obs.connection_id = 0;
+            if (event->event == zlink::monitor_event::connection_ready) {
+                // Core emits an edge-less CONNECTION_READY on disconnect carrying the
+                // remaining ready count (socket_base_monitor.cpp:489-504). Only the
+                // edge flag marks a peer becoming ready.
+                if (!zlink::has_flag (event->flags,
+                                      zlink::monitor_event_flag_t::connection_ready_edge))
+                    continue;
+                auto &obs = _peer_observations[ep];
+                if (obs.connection_id != 0 && event->connection_id != 0
+                    && obs.connection_id != event->connection_id) {
                     obs.weight.reset ();
                 }
+                if (event->connection_id != 0)
+                    obs.connection_id = event->connection_id;
+                if (event->routing_id)
+                    obs.server_rid = *event->routing_id;
+            } else if (event->event == zlink::monitor_event::disconnected) {
+                const auto found = _peer_observations.find (ep);
+                if (found != _peer_observations.end ()) {
+                    auto &obs = found->second;
+                    if (obs.connection_id == 0 || event->connection_id == 0
+                        || obs.connection_id == event->connection_id) {
+                        obs.connection_id = 0;
+                        obs.weight.reset ();
+                    }
+                }
+            } else if (event->event == zlink::monitor_event::peer_weight_changed) {
+                auto &obs = _peer_observations[ep];
+                if (event->connection_id != 0)
+                    obs.connection_id = event->connection_id;
+                obs.weight = static_cast<int> (event->value);
+                if (event->routing_id)
+                    obs.server_rid = *event->routing_id;
             }
-        } else if (event->event == zlink::monitor_event::peer_weight_changed) {
-            auto &obs = _peer_observations[ep];
-            if (event->connection_id != 0)
-                obs.connection_id = event->connection_id;
-            obs.weight = static_cast<int> (event->value);
-            if (event->routing_id)
-                obs.server_rid = *event->routing_id;
         }
     }
+    catch (...) {
+        if (_options.runtime_failures)
+            _options.runtime_failures->report_diagnostic (std::current_exception ());
+    }
+    return count;
 }
 
 task_t<std::size_t> raw_client_server_client_t::drain_monitor_events ()

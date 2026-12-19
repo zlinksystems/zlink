@@ -203,18 +203,25 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
         run_transport_turns (role);
         // Spec 03-client-server-channel.ko.md:512-523 (S6):
         // Enforce fencing deadline independently of hung Store calls (reconcile/publish).
-        if (_locations && !_servers.empty () && !_stopping.load (std::memory_order_acquire)) {
-            const bool usable = _locations->owner_lease_usable ();
-            if (!role.last_lease_usable || *role.last_lease_usable != usable) {
-                role.last_lease_usable = usable;
-                for (const auto &[_, server] : _servers) {
-                    if (const auto raw = server->owner.lock ()) {
-                        auto task = raw->set_fenced_task (!usable);
-                        detail::observe_task_terminal (
-                          task, [wake = _wake_timer] (const result_t<void> &) { wake->signal (); });
+        try {
+            if (_locations && !_servers.empty () && !_stopping.load (std::memory_order_acquire)) {
+                const bool usable = _locations->owner_lease_usable ();
+                if (!role.last_lease_usable || *role.last_lease_usable != usable) {
+                    role.last_lease_usable = usable;
+                    for (const auto &[_, server] : _servers) {
+                        if (const auto raw = server->owner.lock ()) {
+                            auto task = raw->set_fenced_task (!usable);
+                            detail::observe_task_terminal (
+                              task, [wake = _wake_timer] (const result_t<void> &) {
+                                  wake->signal ();
+                              });
+                        }
                     }
                 }
             }
+        }
+        catch (...) {
+            _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
         }
         if (pending_maintenance && pending_maintenance->await_ready ()) {
             auto completed = std::move (pending_maintenance);
