@@ -23,6 +23,7 @@ internal sealed class ZLinkClientServerServerIdentity(
     private bool _fenced;
     private ZLinkFrameworkRuntimeState _state = ZLinkFrameworkRuntimeState.Serving;
     private IRouterSocket? _router;
+    private Func<bool>? _ownerAdmissionReader;
     private int _workState;
     private TaskCompletionSource? _workDrained;
 
@@ -82,15 +83,15 @@ internal sealed class ZLinkClientServerServerIdentity(
         return Interlocked.CompareExchange(ref _workDrained, created, null) ?? created;
     }
 
-    internal void OnOwnerAdmissionChanged(bool open)
+    internal void SyncOwnerAdmission(Func<bool> isOwnerAdmissionOpen)
     {
-        if (!open)
-            Interlocked.Or(ref _workState, FencedBit);
-        else
-            Interlocked.And(ref _workState, ~FencedBit);
+        Volatile.Write(ref _ownerAdmissionReader, isOwnerAdmissionOpen);
+        UpdateFencedBit(isOwnerAdmissionOpen());
         // Spec 06-state-ownership-and-lanes: OwnerAdmissionChanged may be raised from
         // ZLinkLocationRuntime's state lane; dispatch to this identity's lane without
-        // nesting two state lanes synchronously.
+        // nesting two state lanes synchronously. Reading the live admission predicate
+        // both here and inside SyncFencedOnLane prevents a stale initial false from
+        // overwriting a newer open=true notification (PM review S9).
         using (ExecutionContext.SuppressFlow())
         {
             ThreadPool.UnsafeQueueUserWorkItem(
@@ -100,6 +101,14 @@ internal sealed class ZLinkClientServerServerIdentity(
                 preferLocal: false
             );
         }
+    }
+
+    private void UpdateFencedBit(bool open)
+    {
+        if (!open)
+            Interlocked.Or(ref _workState, FencedBit);
+        else
+            Interlocked.And(ref _workState, ~FencedBit);
     }
 
     internal ValueTask<Snapshot> ReadAsync() => _lane.RunAsync(ReadOnLane);
@@ -205,6 +214,8 @@ internal sealed class ZLinkClientServerServerIdentity(
 
     private void SyncFencedOnLane()
     {
+        if (Volatile.Read(ref _ownerAdmissionReader) is { } reader)
+            UpdateFencedBit(reader());
         var fenced = (Volatile.Read(ref _workState) & FencedBit) != 0;
         if (_fenced == fenced)
             return;
