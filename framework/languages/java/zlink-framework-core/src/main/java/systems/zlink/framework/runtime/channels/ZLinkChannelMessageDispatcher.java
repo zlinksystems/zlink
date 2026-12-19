@@ -64,7 +64,7 @@ final class ZLinkChannelMessageDispatcher {
                         && received.isRequest()
                         && failure instanceof ZLinkChannelEnvelope.HeaderDecodeException decoded
                         && decoded.header() != null) {
-                    errors.replyClientServerError(
+                    errors.replyError(
                             router,
                             received,
                             ZLinkDispatchErrorSurface.CHANNEL,
@@ -135,7 +135,7 @@ final class ZLinkChannelMessageDispatcher {
                     registry.requestHandler(channelName, packet.packetName());
             long requestSeq = received.requestSeq().orElse(0L);
             if (registration == null) {
-                errors.replyClientServerError(
+                errors.replyError(
                         router,
                         received,
                         ZLinkDispatchErrorSurface.CHANNEL,
@@ -380,7 +380,7 @@ final class ZLinkChannelMessageDispatcher {
             ChannelRequestHandlerRegistration registration,
             String contentType) {
         CompletableFuture<Void> admission = new CompletableFuture<>();
-        errors.replyClientServerShutdownOnAdmissionRejected(
+        errors.replyShutdownOnAdmissionRejected(
                 admission,
                 router,
                 received,
@@ -423,7 +423,7 @@ final class ZLinkChannelMessageDispatcher {
                             .handle(
                                     (reply, error) -> {
                                         if (error != null) {
-                                            errors.replyClientServerError(
+                                            errors.replyError(
                                                     router,
                                                     received,
                                                     ZLinkDispatchErrorSurface.CHANNEL,
@@ -436,13 +436,14 @@ final class ZLinkChannelMessageDispatcher {
                                                     error);
                                         } else {
                                             try {
-                                                errors.replyClientServerPayloadAndClose(
+                                                errors.replyRegisteredPayloadAndClose(
                                                         router,
                                                         received,
                                                         packet.header(),
                                                         reply,
                                                         registration.channelEnvelopeNames(),
-                                                        registration.envelopeNames());
+                                                        registration.envelopeNames(),
+                                                        ZLinkDispatchErrorSurface.CHANNEL);
                                                 traceFlow(
                                                         ZLinkMessageFlowOutcome.REPLIED,
                                                         ZLinkDispatchMessageKind.REQUEST,

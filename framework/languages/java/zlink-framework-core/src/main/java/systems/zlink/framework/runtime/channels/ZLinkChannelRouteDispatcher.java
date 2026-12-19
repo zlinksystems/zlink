@@ -406,7 +406,9 @@ final class ZLinkChannelRouteDispatcher {
                                                         packet.header(),
                                                         reply,
                                                         registration.channelEnvelopeNames(),
-                                                        registration.envelopeNames());
+                                                        registration.envelopeNames(),
+                                                        ZLinkDispatchErrorSurface
+                                                                .ROUTE_MESH_CHANNEL);
                                                 traceFlow(
                                                         ZLinkMessageFlowOutcome.REPLIED,
                                                         ZLinkDispatchMessageKind.REQUEST,
