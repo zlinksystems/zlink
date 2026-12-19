@@ -97,14 +97,32 @@ class ctx_guard_t
     void *_ctx;
 };
 
+// Call after the last measured window, before the sockets close.
+inline void report_end_hwm (const std::vector<void *> &sockets)
+{
+    int sndhwm = 0, rcvhwm = 0;
+    for (size_t i = 0; i < sockets.size (); ++i) {
+        int snd = 0, rcv = 0;
+        if (!get_option (sockets[i], ZMQ_SNDHWM, snd) || !get_option (sockets[i], ZMQ_RCVHWM, rcv)
+            || (i != 0 && (snd != sndhwm || rcv != rcvhwm)))
+            return;
+        sndhwm = snd;
+        rcvhwm = rcv;
+    }
+    if (!sockets.empty ())
+        std::cout << "LIBZMQ_END_HWM," << sndhwm << ',' << rcvhwm << std::endl;
+}
+
 class socket_guard_t
 {
   public:
     socket_guard_t (void *ctx, int type) : _socket (zmq_socket (ctx, type)) {}
     ~socket_guard_t ()
     {
-        if (_socket)
+        if (_socket) {
+            report_end_hwm ({_socket});
             zmq_close (_socket);
+        }
     }
 
     socket_guard_t (const socket_guard_t &) = delete;
@@ -294,6 +312,7 @@ class connections_t
     connections_t () = default;
     ~connections_t ()
     {
+        report_end_hwm (sockets);
         for (auto *socket : sockets)
             zmq_close (socket);
     }

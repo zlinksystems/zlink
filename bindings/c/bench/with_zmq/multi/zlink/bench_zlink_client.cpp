@@ -1,0 +1,52 @@
+// Runs a C perf client and reports the queue limit of its connected pipes before
+// and after the measurement. The client reads one monitor status just before its
+// first window and closes its first socket after its last window.
+
+#include "bench_zlink_limits.hpp"
+
+namespace bench_zlink
+{
+void *create_context ();
+zlink_config_result_t read_status_and_report (void *monitor, zlink_monitor_status_t *status);
+zlink_close_result_t report_and_close (void *socket);
+}
+
+#define zlink_ctx_new bench_zlink::create_context
+#define zlink_monitor_status bench_zlink::read_status_and_report
+#define zlink_close bench_zlink::report_and_close
+#include BENCH_ZLINK_SOURCE
+#undef zlink_ctx_new
+#undef zlink_monitor_status
+#undef zlink_close
+
+namespace
+{
+void *context = nullptr;
+uint64_t measured_clients = 0;
+}
+
+namespace bench_zlink
+{
+
+void *create_context ()
+{
+    context = zlink_ctx_new ();
+    return context;
+}
+
+zlink_config_result_t read_status_and_report (void *monitor, zlink_monitor_status_t *status)
+{
+    measured_clients = resolve_multi_bench_settings ().clients;
+    report_start_limit (monitor, context, measured_clients);
+    return zlink_monitor_status (monitor, status);
+}
+
+zlink_close_result_t report_and_close (void *socket)
+{
+    if (measured_clients != 0)
+        report_end_limit (context, measured_clients);
+    measured_clients = 0;
+    return zlink_close (socket);
+}
+
+} // namespace bench_zlink

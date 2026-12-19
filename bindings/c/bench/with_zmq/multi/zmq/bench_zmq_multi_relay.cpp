@@ -2,6 +2,7 @@
 #include "bench_zmq_parts.hpp"
 
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -18,12 +19,15 @@ bool relay (void *server)
     bench_zmq::parts_t record;
     auto drain_deadline = clock::time_point::max ();
     bool pending = false;
+    uint64_t blocked = 0;
     const int drain_timeout = resolve_multi_int_env ("PERF_MULTI_SEND_DRAIN_TIMEOUT_MS", 5000, 1);
 
     for (;;) {
         if (perf_stop_requested ().load (std::memory_order_acquire)) {
-            if (!pending)
+            if (!pending) {
+                std::cout << "LIBZMQ_RELAY_BLOCKED," << blocked << std::endl;
                 return true;
+            }
             if (drain_deadline == clock::time_point::max ())
                 drain_deadline = clock::now () + std::chrono::milliseconds (drain_timeout);
             if (clock::now () >= drain_deadline) {
@@ -48,6 +52,7 @@ bool relay (void *server)
         }
         if (zmq_errno () != EAGAIN && zmq_errno () != EINTR)
             return false;
+        ++blocked;
         // POLLOUT is socket-wide. Another peer can make it ready while
         // the retained route is full. Retry the same record before reading.
         if (!bench_zmq::wait_for_event (server, ZMQ_POLLOUT, perf_aux_poll_wait_ms ()))

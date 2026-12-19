@@ -190,6 +190,13 @@ Single은 양쪽 모두 [payload, empty]를 사용한다(`doc/perf/PERF_POLICY.m
 Multi는 각 칸의 본 측정 전에 zlink 서버와 클라이언트를 별도로 실행한다. 두 프로세스가 출력한
 `AUTO_HWM_DETAIL`의 방향별 `sndhwm`과 `rcvhwm`이 적용 바이트 수 B다
 (`bindings/c/perf/multi/common/perf_multi_runtime.hpp:372–385`).
+그 줄은 연결이 소켓에 붙기 전에도 출력된다. 연결이 없으면 Core는 큐에 적용되지 않은 소켓 기본값
+4,096,000 B를 돌려준다(`core/src/runtime/sockets/common/socket_base_monitor.cpp:127–132`). 그래서
+STREAM이 아닌 패턴의 B는 모든 연결이 준비된 뒤에 읽은 `ZLINK_START_HWM`을 쓴다
+(`multi/zlink/bench_zlink_server.cpp`, `bench_zlink_client.cpp`). 측정이 끝나면 `ZLINK_END_HWM`을
+읽는다. libzmq도 시작과 끝의 `SNDHWM`·`RCVHWM`을 읽는다. `HWM_RUN` 줄에 두 값을 남기고, 시작과 끝이
+다르거나 libzmq의 값이 환산한 값과 다르거나 연결마다 한도가 다르면 그 칸의 두 결과를 실패로 처리한다.
+읽는 일은 모두 측정 구간 밖에서 한다.
 libzmq의 방향별 메시지 한도는 `max(1, min(INT_MAX, floor(B / R)))`다.
 0은 무제한이므로 최소 1개를 허용한다. 보고서의 HWM 줄에 B, R, 메시지 수를 기록한다.
 
@@ -211,3 +218,5 @@ Single과 Multi 모두 `BENCH_FIRST=zlink` 또는 `BENCH_FIRST=libzmq`로
 칸마다 어느 라이브러리를 먼저 실행할지 지정한다. 기본 순서는 Single에서
 libzmq 먼저, Multi에서 zlink 먼저다. Multi는 본 측정에서 적용한 zlink
 큐 한도가 사전 실행과 다르면 같은 칸의 두 결과를 실패로 처리한다.
+libzmq 중계 서버가 막힌 경로 때문에 같은
+메시지를 다시 보낸 횟수는 `LIBZMQ_RELAY_BLOCKED` 줄에 남긴다.

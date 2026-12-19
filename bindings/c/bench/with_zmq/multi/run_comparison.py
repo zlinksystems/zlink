@@ -549,10 +549,19 @@ def record_bytes(pattern, size, layout):
     return max(size, header) + count * part + (topic + part if pattern == "MULTI_PUBSUB" else 0)
 
 
-def capture_limits(line, source, limits):
+def capture_limits(line, source, limits, ends, pattern):
     if line.startswith("STREAM_BACKLOG,"):
         limits["backlog"] = int(line.split(",")[1])
+    elif line.startswith(("ZLINK_START_HWM,", "LIBZMQ_HWM,")):
+        limits[source] = [int(value) for value in line.split(",")[1:3]]
+    elif line.startswith(("ZLINK_END_HWM,", "LIBZMQ_END_HWM,")):
+        ends[source] = [int(value) for value in line.split(",")[1:3]]
+    elif line.startswith("ZLINK_MIXED_HWM,"):
+        ends[source] = line.strip()
     elif line.startswith("AUTO_HWM_DETAIL,"):
+        # The other programs print ZLINK_START_HWM once every pipe is connected.
+        if pattern != "MULTI_STREAM":
+            return
         fields = dict(field.split("=", 1) for field in line.strip().split(",")[1:] if "=" in field)
         limits[source] = [int(fields[key]) for key in ("sndhwm", "rcvhwm")]
 
@@ -591,8 +600,13 @@ def run_split_server_client_test(
     server_cmd = [server_binary_path, lib_name, transport, str(fallback_size), "--server-only"]
     client_cmd = [client_binary_path, lib_name, transport, str(fallback_size)]
     is_stream = pattern_name == "MULTI_STREAM"
+    check_limits = limits is not None and not probe_limits
     if limits is None:
         limits = {}
+    # Limits that this run reports at the start and at the end of its measurement.
+    starts = limits if lib_name == "zlink" else {}
+    ends = {}
+    expected = {}
     server_env, client_env = env.copy(), env.copy()
     if lib_name == "zlink":
         for role, child in (("server", server_env), ("client", client_env)):
@@ -610,8 +624,10 @@ def run_split_server_client_test(
                 return outcome
             child["PERF_MULTI_PRINT_AUTO_HWM_DETAIL"] = "0"
             child["PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES"] = "1"
+            expected[role] = []
             for key, value in zip(("SNDHWM", "RCVHWM"), limits[role]):
                 messages = max(1, min(value // cost, 2**31 - 1))
+                expected[role].append(messages)
                 child["PERF_MULTI_" + key] = str(messages)
                 print(f"HWM,{transport},{fallback_size},{role},{key},{value},{cost},{messages}")
         if is_stream:
@@ -655,7 +671,7 @@ def run_split_server_client_test(
                     return outcome
                 if line.startswith(("LIBZMQ_RUNTIME,", "LIBZMQ_HWM,", "LIBZMQ_BACKLOG,")):
                     print(f"{line.strip()},server,{pattern_name},{transport},{fallback_size}")
-                capture_limits(line, "server", limits)
+                capture_limits(line, "server", starts, ends, pattern_name)
                 endpoint = parse_ready_endpoint_line(line)
                 if endpoint:
                     break
@@ -727,7 +743,7 @@ def run_split_server_client_test(
                     return outcome
                 if line.startswith(("LIBZMQ_RUNTIME,", "LIBZMQ_HWM,", "LIBZMQ_BACKLOG,")):
                     print(f"{line.strip()},{source},{pattern_name},{transport},{fallback_size}")
-                capture_limits(line, source, limits)
+                capture_limits(line, source, starts, ends, pattern_name)
                 if probe_limits and have_limits(limits, is_stream):
                     return outcome
                 if perf_runner.forward_multi_phase(line, source, pattern, server_proc, proc, expected_sizes):
@@ -797,7 +813,7 @@ def run_split_server_client_test(
             tail = read_pipe_tail(proc.stdout, pending)
             if tail:
                 for line in tail.splitlines():
-                    capture_limits(line, "client", limits)
+                    capture_limits(line, "client", starts, ends, pattern_name)
                     if special_status(line):
                         outcome["error"] = special_status(line)
                         return outcome
@@ -850,7 +866,9 @@ def run_split_server_client_test(
                     tail = read_pipe_tail(stdout, pending)
             if tail:
                 for line in tail.splitlines():
-                    capture_limits(line, "server", limits)
+                    if line.startswith("LIBZMQ_RELAY_BLOCKED,"):
+                        print(f"{line},server,{pattern_name},{transport},{fallback_size}")
+                    capture_limits(line, "server", starts, ends, pattern_name)
                     if special_status(line):
                         outcome["error"] = special_status(line)
                         continue
@@ -867,6 +885,11 @@ def run_split_server_client_test(
                         metric_cb(line_size, metric, value)
                     if progress_cb is not None and metric == "throughput":
                         progress_cb(line_size)
+        if check_limits:
+            roles = {role: starts[role] for role in ("server", "client") if role in starts}
+            print(f"HWM_RUN,{lib_name},{pattern_name},{transport},{fallback_size},start={roles},end={ends}")
+            if (not roles or roles != ends or (expected and roles != expected)) and not outcome["error"]:
+                outcome["error"] = "applied_hwm_changed"
 
 
 def run_single_test(
@@ -1585,11 +1608,13 @@ def main():
                         data[lib].update(partial)
                         failures[lib].extend(partial_fail)
 
-                if any(f[:4] == (p_name, "zlink", tr, sz) and f[4] == "applied_hwm_changed"
-                       for f in zlk_fail):
-                    for metric in RESULT_METRICS:
-                        std_data.pop(f"{cell}|{metric}", None)
-                    std_fail.append((p_name, "libzmq", tr, sz, "applied_hwm_changed"))
+                # Without one limit for both libraries neither result can be compared.
+                for lib, other in (("zlink", "libzmq"), ("libzmq", "zlink")):
+                    if (p_name, lib, tr, sz, "applied_hwm_changed") in failures[lib]:
+                        for metric in RESULT_METRICS:
+                            data[other].pop(f"{cell}|{metric}", None)
+                        failures[other].append((p_name, other, tr, sz, "applied_hwm_changed"))
+                        break
 
                 result_lines += print_cell(p_name, tr, sz, "libzmq", std_data, std_fail)
                 result_lines += print_cell(p_name, tr, sz, "zlink", zlk_data, zlk_fail)

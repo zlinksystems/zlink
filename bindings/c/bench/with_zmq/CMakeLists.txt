@@ -202,7 +202,9 @@ if(EXISTS "${ZLINK_INCLUDE_DIR}/zlink.h")
         foreach(pattern IN ITEMS dealer_dealer dealer_router router_router pubsub)
             foreach(role IN ITEMS client server)
                 add_zlink_bench_multi(comp_zlink_multi_${pattern}_${role}
-                    ../../perf/multi/src/perf_multi_${pattern}_${role}.cpp)
+                    multi/zlink/bench_zlink_${role}.cpp)
+                target_compile_definitions(comp_zlink_multi_${pattern}_${role} PRIVATE
+                    BENCH_ZLINK_SOURCE="${ZLINK_C_BINDINGS_DIR}/perf/multi/src/perf_multi_${pattern}_${role}.cpp")
             endforeach()
         endforeach()
 
