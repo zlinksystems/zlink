@@ -138,6 +138,7 @@ pub(crate) fn serve_requests(
     poller.add_socket(router, POLLIN, 0).expect("poller add");
     let mut events = [PollEvent::default()];
     let mut pending = VecDeque::new();
+    let mut request = zlink::Received::empty();
     let mut by_route = HashMap::<RoutingId, usize>::new();
     let mut interest = POLLIN;
     let mut deadline = None;
@@ -166,7 +167,6 @@ pub(crate) fn serve_requests(
         }
         if events[0].revents & POLLIN != 0 {
             while !stop.load(Ordering::Acquire) {
-                let mut request = zlink::Received::empty();
                 match router.recv(&mut request, RecvFlags::DONT_WAIT) {
                     Ok(true) => {}
                     Ok(false) => break,
@@ -182,7 +182,7 @@ pub(crate) fn serve_requests(
                 );
                 if !by_route.is_empty() && by_route.contains_key(&route) || !reply(&request) {
                     *by_route.entry(route).or_default() += 1;
-                    pending.push_back(request);
+                    pending.push_back(std::mem::take(&mut request));
                 }
             }
         }
