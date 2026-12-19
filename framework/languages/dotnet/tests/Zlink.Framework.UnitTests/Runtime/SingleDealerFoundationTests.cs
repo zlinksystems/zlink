@@ -97,4 +97,128 @@ public sealed class SingleDealerFoundationTests
         Assert.Equal(observed.Value.Flags, mapped.Flags);
         Assert.Equal(observed.Value.RemoteAddr, mapped.RemoteAddr);
     }
+
+    [Fact]
+    public async Task LocationRuntime_FiresOwnerAdmissionChangedFalseAtFencingDeadline_WhileStoreRenewHangs()
+    {
+        var time = new ManualTimeProvider();
+        var backing = new ZLinkInMemoryLocationStore(time);
+        var store = new HangingRenewLocationStore(backing);
+        var options = new ZLinkLocationOptions
+        {
+            OwnerLeaseTtl = TimeSpan.FromSeconds(10),
+            OwnerLeaseFencingMargin = TimeSpan.FromSeconds(2),
+            OwnerLeaseRenewInterval = TimeSpan.FromSeconds(2),
+            OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(2),
+        };
+        await using var runtime = new ZLinkLocationRuntime(options, store, time);
+        var transitions = new System.Collections.Concurrent.ConcurrentQueue<bool>();
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fenced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reopened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var seenFenced = 0;
+
+        runtime.OwnerAdmissionChanged += open =>
+        {
+            transitions.Enqueue(open);
+            if (open)
+            {
+                opened.TrySetResult();
+                if (Volatile.Read(ref seenFenced) != 0)
+                    reopened.TrySetResult();
+            }
+            else
+            {
+                Volatile.Write(ref seenFenced, 1);
+                fenced.TrySetResult();
+            }
+        };
+
+        await runtime.StartAsync(RoutingId.From("owner-fence-test"));
+        try
+        {
+            await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(runtime.IsOwnerAdmissionOpen);
+
+            // Hang RenewOwnerLeaseAsync indefinitely (ignoring CancellationToken).
+            store.HangNextRenew();
+            time.Advance(TimeSpan.FromSeconds(2));
+            await store.RenewEntered.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Advance past the 8s fencing deadline while the Store call is still hung.
+            time.Advance(TimeSpan.FromSeconds(6.5));
+            await fenced.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(runtime.IsOwnerAdmissionOpen);
+            Assert.False(store.RenewReleased);
+
+            // Release the hung call and perform a fresh renewal to verify recovery notification.
+            store.ReleaseHang();
+            var renewed = await runtime.RenewOwnerLeaseOnceAsync();
+            Assert.True(renewed);
+            await reopened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(runtime.IsOwnerAdmissionOpen);
+            Assert.Equal(new[] { true, false, true }, transitions.ToArray());
+        }
+        finally
+        {
+            store.ReleaseHang();
+            await runtime.StopAsync();
+        }
+    }
+
+    private sealed class HangingRenewLocationStore(ZLinkInMemoryLocationStore inner)
+        : ZLinkLocationStoreTestDouble
+    {
+        private int _hangNext;
+        private readonly TaskCompletionSource _hangGate = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly TaskCompletionSource _renewEntered = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        public Task RenewEntered => _renewEntered.Task;
+        public bool RenewReleased => _hangGate.Task.IsCompleted;
+
+        public void HangNextRenew() => Volatile.Write(ref _hangNext, 1);
+
+        public void ReleaseHang() => _hangGate.TrySetResult();
+
+        public override ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
+            string ownerId,
+            TimeSpan leaseTtl,
+            CancellationToken cancellationToken = default
+        ) => inner.ClaimOwnerLeaseAsync(ownerId, leaseTtl, cancellationToken);
+
+        public override ValueTask<ZLinkOwnerLeaseReadResult> ReadOwnerLeaseAsync(
+            string ownerId,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadOwnerLeaseAsync(ownerId, cancellationToken);
+
+        public override async ValueTask<ZLinkOwnerLeaseRenewResult> RenewOwnerLeaseAsync(
+            ZLinkLocationOwnerToken token,
+            TimeSpan leaseTtl,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (Interlocked.Exchange(ref _hangNext, 0) != 0)
+            {
+                _renewEntered.TrySetResult();
+                await _hangGate.Task.ConfigureAwait(false);
+            }
+            return await inner
+                .RenewOwnerLeaseAsync(token, leaseTtl, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        public override ValueTask<ZLinkOwnerLeaseReleaseResult> ReleaseOwnerLeaseAsync(
+            ZLinkLocationOwnerToken token,
+            CancellationToken cancellationToken = default
+        ) => inner.ReleaseOwnerLeaseAsync(token, cancellationToken);
+
+        public override ValueTask<long> RemoveAllByOwnerAsync(
+            ZLinkLocationOwnerToken owner,
+            CancellationToken cancellationToken = default
+        ) => inner.RemoveAllByOwnerAsync(owner, cancellationToken);
+    }
 }
