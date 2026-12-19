@@ -6,10 +6,12 @@ import systems.zlink.stream.connector.ZLinkStreamErrorCode;
 import systems.zlink.stream.connector.ZLinkStreamException;
 
 import java.lang.management.ManagementFactory;
+import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,6 +27,8 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -44,31 +48,107 @@ public final class Measurement {
                         return thread;
                     });
 
+    private static final String[] DIRECTIONS = {"request", "send", "reply", "event"};
+
+    private record PhaseWindow(
+            String phase, String resetSeq, long start, long end, boolean sealed) {
+        boolean contains(long ticks) {
+            return start != 0 && ticks >= start && ticks < end;
+        }
+    }
+
+    private static final class ThreadCounters {
+        final ReentrantLock lock = new ReentrantLock();
+        long sent;
+        long completed;
+        long inflightArea;
+        BigInteger bigInflightArea;
+        final long[] directional = new long[DIRECTIONS.length];
+        final Histogram latency = new Histogram();
+
+        void addInflightArea(long delta) {
+            if (bigInflightArea == null) {
+                long next = inflightArea + delta;
+                if (((inflightArea ^ next) & (delta ^ next)) < 0) {
+                    bigInflightArea =
+                            BigInteger.valueOf(inflightArea).add(BigInteger.valueOf(delta));
+                } else {
+                    inflightArea = next;
+                }
+            } else {
+                bigInflightArea = bigInflightArea.add(BigInteger.valueOf(delta));
+            }
+        }
+
+        BigInteger inflightAreaValue() {
+            return bigInflightArea != null ? bigInflightArea : BigInteger.valueOf(inflightArea);
+        }
+
+        void clear() {
+            sent = 0;
+            completed = 0;
+            inflightArea = 0;
+            bigInflightArea = null;
+            Arrays.fill(directional, 0L);
+            latency.clear();
+        }
+    }
+
+    // With gate held, lock every registered shard in registration order. Writers lock only their
+    // own shard and never acquire gate while holding a shard lock.
+    private int lockAllShards() {
+        int count = shards.size();
+        for (int i = 0; i < count; i++) {
+            shards.get(i).lock.lock();
+        }
+        return count;
+    }
+
+    private void unlockAllShards(int count) {
+        for (int i = count - 1; i >= 0; i--) {
+            shards.get(i).lock.unlock();
+        }
+    }
+
+    private static int directionIndex(String direction) {
+        return switch (direction) {
+            case "request" -> 0;
+            case "send" -> 1;
+            case "reply" -> 2;
+            case "event" -> 3;
+            default -> throw new IllegalArgumentException("Unknown direction: " + direction);
+        };
+    }
+
     private final Object gate = new Object();
+    private final Object errorGate = new Object();
     private final AtomicBoolean firstSendProbeRecorded = new AtomicBoolean();
     private final RoleConfig config;
     private final boolean primary;
     private final ProcessSampler sampler = new ProcessSampler();
-    private Histogram latency = new Histogram();
-    private final Map<String, Long> counts = new HashMap<>();
+    private final List<ThreadCounters> shards = new ArrayList<>();
+    private final ThreadLocal<ThreadCounters> localCounters =
+            ThreadLocal.withInitial(
+                    () -> {
+                        synchronized (gate) {
+                            ThreadCounters shard = new ThreadCounters();
+                            shards.add(shard);
+                            return shard;
+                        }
+                    });
+    private final Map<String, Long> errorCounts = new HashMap<>();
     private final Map<String, Long> byKind = new LinkedHashMap<>();
     private final Map<String, Long> harness = new LinkedHashMap<>();
     private final Map<String, Long> language = new LinkedHashMap<>();
     private final List<Object> errors = new ArrayList<>();
     private final List<Object> publicStateSamples = new ArrayList<>();
-    private final Map<String, Long> directional = new HashMap<>();
-    private long maxInflight;
-    private double inflightArea;
-    private long lastInflightChange;
-    private long outstandingOperations;
-    private int activeHandlers;
-    private volatile long start;
-    private volatile long end;
+    private final AtomicLong inflight = new AtomicLong();
+    private final AtomicLong activeHandlers = new AtomicLong();
+    private final AtomicLong maxInflight = new AtomicLong();
+    private volatile PhaseWindow current = new PhaseWindow("setup", "0", 0, 0, false);
+    private volatile boolean drainWaiterPresent;
     private String startUnix;
     private String endUnix;
-    private String phase = "setup";
-    private String resetSeq = "0";
-    private volatile boolean sealedResults;
     private ResetReply resetAck;
     private final Map<String, PerfTriggerReply> starts = new HashMap<>();
     private CompletableFuture<Void> phaseTask = CompletableFuture.completedFuture(null);
@@ -95,6 +175,11 @@ public final class Measurement {
         this.config = config;
         this.primary = primary;
         this.pattern = new PayloadPattern(config.workload().payloadSize());
+        // Load histogram bounds during construction so class initialization never runs inside a
+        // measured window.
+        if (Histogram.BOUNDS.length == 0) {
+            throw new IllegalStateException("histogram-bounds.json is empty");
+        }
     }
 
     public RoleConfig config() {
@@ -106,28 +191,22 @@ public final class Measurement {
     }
 
     public String phase() {
-        synchronized (gate) {
-            return phase;
-        }
+        return current.phase();
     }
 
     public String resetSeq() {
-        synchronized (gate) {
-            return resetSeq;
-        }
+        return current.resetSeq();
     }
 
     public long endTicks() {
-        synchronized (gate) {
-            return end;
-        }
+        return current.end();
     }
 
     /**
      * The deadline for every public call owned by this measurement, in its monotonic clock domain.
      */
     public long callDeadlineTicks() {
-        long phaseEnd = end;
+        long phaseEnd = current.end();
         return phaseEnd == 0
                 ? PerfClock.now()
                         + TimeUnit.MILLISECONDS.toNanos(config.workload().setupTimeoutMs())
@@ -149,7 +228,7 @@ public final class Measurement {
     }
 
     private boolean isDrained() {
-        return outstandingOperations == 0 && activeHandlers == 0;
+        return inflight.get() == 0 && activeHandlers.get() == 0;
     }
 
     /**
@@ -157,13 +236,39 @@ public final class Measurement {
      */
     public CompletableFuture<Void> operationsDrained() {
         synchronized (gate) {
-            if (isDrained()) {
-                return CompletableFuture.completedFuture(null);
+            int lockedShards = lockAllShards();
+            try {
+                if (isDrained()) {
+                    return CompletableFuture.completedFuture(null);
+                }
+                if (operationsDrained == null) {
+                    operationsDrained = new CompletableFuture<>();
+                }
+                drainWaiterPresent = true;
+                return operationsDrained;
+            } finally {
+                unlockAllShards(lockedShards);
             }
-            if (operationsDrained == null) {
-                operationsDrained = new CompletableFuture<>();
+        }
+    }
+
+    private void notifyDrained() {
+        CompletableFuture<Void> drained;
+        synchronized (gate) {
+            if (!isDrained() || operationsDrained == null) {
+                return;
             }
-            return operationsDrained;
+            drained = operationsDrained;
+            operationsDrained = null;
+            drainWaiterPresent = false;
+        }
+        drained.complete(null);
+    }
+
+    private void updateMaxInflight(long pending) {
+        long peak = maxInflight.get();
+        while (pending > peak && !maxInflight.compareAndSet(peak, pending)) {
+            peak = maxInflight.get();
         }
     }
 
@@ -174,21 +279,15 @@ public final class Measurement {
     }
 
     public boolean canIssue() {
-        long now = PerfClock.now();
-        return !sealedResults && start != 0 && now >= start && now < end;
+        PhaseWindow window = current;
+        return !window.sealed() && window.contains(PerfClock.now());
     }
 
     /**
      * The owning process's measured or warmup window is half-open: {@code start <= ticks < end}.
      */
     public boolean windowContainsTicks(long ticks) {
-        synchronized (gate) {
-            return containsWindowTicks(ticks);
-        }
-    }
-
-    private boolean containsWindowTicks(long ticks) {
-        return start != 0 && ticks >= start && ticks < end;
+        return current.contains(ticks);
     }
 
     /**
@@ -210,13 +309,13 @@ public final class Measurement {
     }
 
     public boolean hasErrors() {
-        synchronized (gate) {
+        synchronized (errorGate) {
             return !byKind.isEmpty() || !harness.isEmpty() || !language.isEmpty();
         }
     }
 
     public List<Object> errorEvidence() {
-        synchronized (gate) {
+        synchronized (errorGate) {
             return List.copyOf(errors);
         }
     }
@@ -270,8 +369,9 @@ public final class Measurement {
     }
 
     public PerfEchoRequest request(int stream, long sequence, boolean probe) {
-        String currentReset = resetSeq();
-        boolean warmup = probe || "warmup".equals(phase());
+        PhaseWindow window = current;
+        String currentReset = window.resetSeq();
+        boolean warmup = probe || "warmup".equals(window.phase());
         String name = warmup ? "warmup" : "measured";
         return new PerfEchoRequest(
                 config.runId(),
@@ -329,6 +429,8 @@ public final class Measurement {
     public PerfTriggerReply start(
             PerfTriggerRequest trigger, Supplier<CompletionStage<Void>> workload) {
         synchronized (gate) {
+            PhaseWindow window = current;
+            String resetSeq = window.resetSeq();
             if (!config.runId().equals(trigger.runId())
                     || !config.cellId().equals(trigger.cellId())
                     || !("warmup".equals(trigger.phase()) || "measured".equals(trigger.phase()))
@@ -343,29 +445,37 @@ public final class Measurement {
             if (previous != null) {
                 return previous.withState("alreadyStarted");
             }
-            if (!phaseTask.isDone()
-                    || !isDrained()
-                    || ("warmup".equals(trigger.phase())
-                            ? !"setup".equals(phase)
-                            : !"reset".equals(phase))) {
-                return ack(trigger, false, "rejected", "Previous phase has not drained and reset.");
+            int lockedShards = lockAllShards();
+            try {
+                if (!phaseTask.isDone()
+                        || !isDrained()
+                        || ("warmup".equals(trigger.phase())
+                                ? !"setup".equals(window.phase())
+                                : !"reset".equals(window.phase()))) {
+                    return ack(
+                            trigger,
+                            false,
+                            "rejected",
+                            "Previous phase has not drained and reset.");
+                }
+                long start = PerfClock.now();
+                double seconds =
+                        "warmup".equals(trigger.phase())
+                                ? config.workload().warmupSeconds()
+                                : config.workload().durationSeconds();
+                long end = Math.addExact(start, (long) (seconds * 1e9));
+                current = new PhaseWindow(trigger.phase(), resetSeq, start, end, false);
+                startUnix = PerfClock.unixMs();
+                sampler.start();
+                PerfTriggerReply started = ack(trigger, true, "started", null);
+                starts.put(key, started);
+                // Launching on its own thread lets the HTTP/control acknowledgement leave before
+                // load starts.
+                phaseTask = CompletableFuture.runAsync(() -> runPhase(workload), PHASES);
+                return started;
+            } finally {
+                unlockAllShards(lockedShards);
             }
-            phase = trigger.phase();
-            sealedResults = false;
-            start = PerfClock.now();
-            double seconds =
-                    "warmup".equals(phase)
-                            ? config.workload().warmupSeconds()
-                            : config.workload().durationSeconds();
-            end = Math.addExact(start, (long) (seconds * 1e9));
-            startUnix = PerfClock.unixMs();
-            sampler.start();
-            PerfTriggerReply started = ack(trigger, true, "started", null);
-            starts.put(key, started);
-            // Launching on its own thread lets the HTTP/control acknowledgement leave before load
-            // starts.
-            phaseTask = CompletableFuture.runAsync(() -> runPhase(workload), PHASES);
-            return started;
         }
     }
 
@@ -383,6 +493,7 @@ public final class Measurement {
     }
 
     private void runPhase(Supplier<CompletionStage<Void>> workload) {
+        PhaseWindow window = current;
         CompletionStage<Void> operations;
         try {
             operations =
@@ -399,7 +510,7 @@ public final class Measurement {
             }
         }
         while (true) {
-            long remaining = end - PerfClock.now();
+            long remaining = window.end() - PerfClock.now();
             if (remaining <= 0) {
                 break;
             }
@@ -421,8 +532,7 @@ public final class Measurement {
         }
         sampler.end();
         boolean interrupted = Thread.interrupted();
-        boolean warmup = "warmup".equals(phase());
-        if (warmup) {
+        if ("warmup".equals(window.phase())) {
             try {
                 operations.toCompletableFuture().get();
             } catch (ExecutionException error) {
@@ -435,9 +545,15 @@ public final class Measurement {
             operationsDrained().join();
         }
         synchronized (gate) {
-            endUnix = PerfClock.unixMs();
-            sealedResults = true;
-            phase = "complete";
+            int lockedShards = lockAllShards();
+            try {
+                endUnix = PerfClock.unixMs();
+                current =
+                        new PhaseWindow(
+                                "complete", window.resetSeq(), window.start(), window.end(), true);
+            } finally {
+                unlockAllShards(lockedShards);
+            }
         }
         if (interrupted) {
             Thread.currentThread().interrupt();
@@ -447,87 +563,93 @@ public final class Measurement {
     public ResetReply reset(ResetRequest request, LongSupplier resetCapacity) {
         long requested = DecimalText.u64(request.resetSeq());
         synchronized (gate) {
-            boolean drained =
-                    phaseTask.isDone() && (start == 0 || PerfClock.now() >= end) && isDrained();
-            if (config.runId().equals(request.runId())
-                    && config.cellId().equals(request.cellId())
-                    && resetAck != null
-                    && resetAck.resetSeq().equals(request.resetSeq())
-                    && drained) {
-                return resetAck;
-            }
-            String reason =
-                    !config.runId().equals(request.runId())
-                                    || !config.cellId().equals(request.cellId())
-                            ? "Different run or cell."
-                            : requested == 0
-                                            || Long.compareUnsigned(
-                                                            requested, DecimalText.u64(resetSeq))
-                                                    <= 0
-                                    ? "resetSeq must advance."
-                                    : !drained || "setup".equals(phase)
-                                            ? "Warmup or measured operations have not drained."
-                                            : (!byKind.isEmpty()
-                                                            || !harness.isEmpty()
-                                                            || !language.isEmpty())
-                                                    ? "Previous phase failed."
-                                                    : null;
-            if (reason != null) {
-                return new ResetReply(
-                        false,
-                        request.runId(),
-                        request.cellId(),
-                        config.role(),
-                        config.roleInstance(),
-                        request.resetSeq(),
-                        PerfClock.unixMs(),
-                        null,
-                        reason,
-                        Map.of());
-            }
-            counts.clear();
-            byKind.clear();
-            harness.clear();
-            language.clear();
-            errors.clear();
-            directional.clear();
-            publicStateSamples.clear();
-            latency = new Histogram();
-            maxInflight = 0;
-            inflightArea = 0;
-            lastInflightChange = 0;
-            start = 0;
-            end = 0;
-            startUnix = null;
-            endUnix = null;
-            sealedResults = false;
-            Runnable scenarioReset = onReset;
-            if (scenarioReset != null) {
-                scenarioReset.run();
-            }
-            resetSeq = request.resetSeq();
-            phase = "reset";
-            String resetAt = PerfClock.unixMs();
-            Long epoch = resetCapacity == null ? null : resetCapacity.getAsLong();
-            Map<String, NullReason> reasons = new LinkedHashMap<>();
-            if (epoch == null) {
-                reasons.put(
-                        "/capacityEpoch",
-                        new NullReason("NOT_APPLICABLE", "The client owns no Framework host."));
-            }
-            resetAck =
-                    new ResetReply(
-                            true,
-                            config.runId(),
-                            config.cellId(),
+            int lockedShards = lockAllShards();
+            try {
+                PhaseWindow window = current;
+                String resetSeq = window.resetSeq();
+                boolean drained =
+                        phaseTask.isDone()
+                                && (window.start() == 0 || PerfClock.now() >= window.end())
+                                && isDrained();
+                if (config.runId().equals(request.runId())
+                        && config.cellId().equals(request.cellId())
+                        && resetAck != null
+                        && resetAck.resetSeq().equals(request.resetSeq())
+                        && drained) {
+                    return resetAck;
+                }
+                boolean hasErrors;
+                synchronized (errorGate) {
+                    hasErrors = !byKind.isEmpty() || !harness.isEmpty() || !language.isEmpty();
+                }
+                String reason =
+                        !config.runId().equals(request.runId())
+                                        || !config.cellId().equals(request.cellId())
+                                ? "Different run or cell."
+                                : requested == 0
+                                                || Long.compareUnsigned(
+                                                                requested, DecimalText.u64(resetSeq))
+                                                        <= 0
+                                        ? "resetSeq must advance."
+                                        : !drained || "setup".equals(window.phase())
+                                                ? "Warmup or measured operations have not drained."
+                                                : hasErrors ? "Previous phase failed." : null;
+                if (reason != null) {
+                    return new ResetReply(
+                            false,
+                            request.runId(),
+                            request.cellId(),
                             config.role(),
                             config.roleInstance(),
-                            resetSeq,
-                            resetAt,
-                            epoch == null ? null : DecimalText.of(epoch),
+                            request.resetSeq(),
+                            PerfClock.unixMs(),
                             null,
-                            reasons);
-            return resetAck;
+                            reason,
+                            Map.of());
+                }
+                synchronized (errorGate) {
+                    errorCounts.clear();
+                    byKind.clear();
+                    harness.clear();
+                    language.clear();
+                    errors.clear();
+                }
+                for (ThreadCounters shard : shards) {
+                    shard.clear();
+                }
+                publicStateSamples.clear();
+                maxInflight.set(0);
+                startUnix = null;
+                endUnix = null;
+                Runnable scenarioReset = onReset;
+                if (scenarioReset != null) {
+                    scenarioReset.run();
+                }
+                current = new PhaseWindow("reset", request.resetSeq(), 0, 0, false);
+                String resetAt = PerfClock.unixMs();
+                Long epoch = resetCapacity == null ? null : resetCapacity.getAsLong();
+                Map<String, NullReason> reasons = new LinkedHashMap<>();
+                if (epoch == null) {
+                    reasons.put(
+                            "/capacityEpoch",
+                            new NullReason("NOT_APPLICABLE", "The client owns no Framework host."));
+                }
+                resetAck =
+                        new ResetReply(
+                                true,
+                                config.runId(),
+                                config.cellId(),
+                                config.role(),
+                                config.roleInstance(),
+                                request.resetSeq(),
+                                resetAt,
+                                epoch == null ? null : DecimalText.of(epoch),
+                                null,
+                                reasons);
+                return resetAck;
+            } finally {
+                unlockAllShards(lockedShards);
+            }
         }
     }
 
@@ -536,17 +658,25 @@ public final class Measurement {
      * closed.
      */
     public long beginOperation(String direction) {
-        synchronized (gate) {
+        int index = directionIndex(direction);
+        ThreadCounters shard = localCounters.get();
+        shard.lock.lock();
+        try {
             long started = PerfClock.now();
-            if (sealedResults || !containsWindowTicks(started)) {
+            PhaseWindow window = current;
+            if (window.sealed() || !window.contains(started)) {
                 return -1;
             }
-            advanceInflightArea(started);
-            outstandingOperations++;
-            increment(counts, "sent");
-            maxInflight = Math.max(maxInflight, outstandingOperations);
-            increment(directional, direction);
+            // Each started op contributes (end - started) until a terminal shortens it by
+            // (end - terminal).
+            shard.addInflightArea(window.end() - started);
+            shard.sent++;
+            shard.directional[index]++;
+            long pending = inflight.incrementAndGet();
+            updateMaxInflight(pending);
             return started;
+        } finally {
+            shard.lock.unlock();
         }
     }
 
@@ -565,61 +695,61 @@ public final class Measurement {
     /** Counts a terminal before sealing and before the measured window ends. */
     public boolean completeOperation(long started, Throwable error, Long completedTicks) {
         long terminal = completedTicks == null ? PerfClock.now() : completedTicks;
-        CompletableFuture<Void> drained = null;
+        boolean notify = false;
         boolean counted = false;
-        synchronized (gate) {
-            advanceInflightArea(PerfClock.now());
-            outstandingOperations--;
-            if (isDrained()) {
-                drained = operationsDrained;
-                operationsDrained = null;
+        ThreadCounters shard = localCounters.get();
+        shard.lock.lock();
+        try {
+            PhaseWindow window = current;
+            long remaining = inflight.decrementAndGet();
+            if (remaining == 0 && activeHandlers.get() == 0 && drainWaiterPresent) {
+                notify = true;
             }
-            if (sealedResults || terminal >= end) {
-                counted = false;
-            } else if (error != null) {
-                recordError(error, true);
-            } else {
-                increment(counts, "completed");
-                latency.record(terminal - started);
-                counted = true;
+            if (!window.sealed() && terminal < window.end()) {
+                shard.addInflightArea(-(window.end() - terminal));
+                if (error != null) {
+                    synchronized (errorGate) {
+                        recordError(error, true);
+                    }
+                } else {
+                    shard.completed++;
+                    shard.latency.record(terminal - started);
+                    counted = true;
+                }
             }
+        } finally {
+            shard.lock.unlock();
         }
-        if (drained != null) {
-            drained.complete(null);
+        if (notify) {
+            notifyDrained();
         }
         return counted;
     }
 
-    private void advanceInflightArea(long now) {
-        long until = Math.min(now, end);
-        inflightArea += (double) outstandingOperations * (until - Math.max(start, lastInflightChange));
-        lastInflightChange = until;
-    }
-
-    private long settledCount() {
-        return get(counts, "completed")
-                + get(counts, "failed")
-                + get(counts, "timeout")
-                + get(counts, "cancelled");
-    }
-
     public void handlerEnter() {
-        synchronized (gate) {
-            activeHandlers++;
+        ThreadCounters shard = localCounters.get();
+        shard.lock.lock();
+        try {
+            activeHandlers.incrementAndGet();
+        } finally {
+            shard.lock.unlock();
         }
     }
 
     public void handlerExit() {
-        CompletableFuture<Void> drained = null;
-        synchronized (gate) {
-            activeHandlers--;
-            if (isDrained()) {
-                drained = operationsDrained;
-                operationsDrained = null;
+        boolean notify = false;
+        ThreadCounters shard = localCounters.get();
+        shard.lock.lock();
+        try {
+            long remaining = activeHandlers.decrementAndGet();
+            if (remaining == 0 && inflight.get() == 0 && drainWaiterPresent) {
+                notify = true;
             }
+        } finally {
+            shard.lock.unlock();
         }
-        if (drained != null) {
-            drained.complete(null);
+        if (notify) {
+            notifyDrained();
         }
     }
 
@@ -632,17 +762,23 @@ public final class Measurement {
      * own window.
      */
     public void recordApplicationCall(PerfEchoRequest request, String direction) {
-        synchronized (gate) {
-            if (request.resetSeq().equals(resetSeq)
-                    && containsWindowTicks(PerfClock.now())
-                    && request.phase().equals("0".equals(resetSeq) ? "warmup" : "measured")) {
-                increment(directional, direction);
+        int index = directionIndex(direction);
+        ThreadCounters shard = localCounters.get();
+        shard.lock.lock();
+        try {
+            PhaseWindow window = current;
+            if (request.resetSeq().equals(window.resetSeq())
+                    && window.contains(PerfClock.now())
+                    && request.phase().equals("0".equals(window.resetSeq()) ? "warmup" : "measured")) {
+                shard.directional[index]++;
             }
+        } finally {
+            shard.lock.unlock();
         }
     }
 
     public void recordDiagnostic(Throwable error) {
-        synchronized (gate) {
+        synchronized (errorGate) {
             recordError(error, false);
         }
     }
@@ -700,7 +836,7 @@ public final class Measurement {
             }
         }
         if (outcome) {
-            increment(counts, category);
+            increment(errorCounts, category);
         }
         if (errors.size() < 32) {
             Map<String, Object> evidence = new LinkedHashMap<>();
@@ -729,6 +865,53 @@ public final class Measurement {
 
     public PerfSnapshot snapshot(Object publicStatus) {
         synchronized (gate) {
+            PhaseWindow windowCopy;
+            long sent = 0;
+            long completed = 0;
+            BigInteger inflightArea = BigInteger.ZERO;
+            long[] directional = new long[DIRECTIONS.length];
+            Histogram latency = new Histogram();
+            Map<String, Long> errorCountsCopy;
+            Map<String, Long> byKindCopy;
+            Map<String, Long> harnessCopy;
+            Map<String, Long> languageCopy;
+            List<Object> errorsCopy;
+            long peakInflight;
+            long inflightNow;
+            long activeHandlersNow;
+            int lockedShards = lockAllShards();
+            try {
+                windowCopy = current;
+                for (ThreadCounters shard : shards) {
+                    sent = Math.addExact(sent, shard.sent);
+                    completed = Math.addExact(completed, shard.completed);
+                    inflightArea = inflightArea.add(shard.inflightAreaValue());
+                    for (int i = 0; i < directional.length; i++) {
+                        directional[i] = Math.addExact(directional[i], shard.directional[i]);
+                    }
+                    latency.merge(shard.latency);
+                }
+                peakInflight = maxInflight.get();
+                inflightNow = inflight.get();
+                activeHandlersNow = activeHandlers.get();
+                synchronized (errorGate) {
+                    errorCountsCopy = new HashMap<>(errorCounts);
+                    byKindCopy = new LinkedHashMap<>(byKind);
+                    harnessCopy = new LinkedHashMap<>(harness);
+                    languageCopy = new LinkedHashMap<>(language);
+                    errorsCopy = List.copyOf(errors);
+                }
+            } finally {
+                unlockAllShards(lockedShards);
+            }
+            long start = windowCopy.start();
+            long end = windowCopy.end();
+            String phase = windowCopy.phase();
+            String resetSeq = windowCopy.resetSeq();
+            long failed = get(errorCountsCopy, "failed");
+            long timeout = get(errorCountsCopy, "timeout");
+            long cancelled = get(errorCountsCopy, "cancelled");
+            long inflightAtEnd = sent - (completed + failed + timeout + cancelled);
             Map<String, Object> metrics = new LinkedHashMap<>();
             Map<String, Object> histograms = new LinkedHashMap<>();
             Map<String, Object> runtime = new LinkedHashMap<>();
@@ -736,12 +919,14 @@ public final class Measurement {
             MetricCatalog.baselineNulls(metrics, histograms, reasons);
             for (String key : MetricCatalog.OUTCOMES) {
                 if (primary) {
-                    metrics.put(
-                            "messages." + key,
-                            DecimalText.of(
-                                    "inflightAtEnd".equals(key)
-                                            ? get(counts, "sent") - settledCount()
-                                            : get(counts, key)));
+                    long value =
+                            switch (key) {
+                                case "sent" -> sent;
+                                case "completed" -> completed;
+                                case "inflightAtEnd" -> inflightAtEnd;
+                                default -> get(errorCountsCopy, key);
+                            };
+                    metrics.put("messages." + key, DecimalText.of(value));
                 } else {
                     MetricCatalog.nullValue(
                             metrics,
@@ -800,7 +985,7 @@ public final class Measurement {
                     long value =
                             switch (key) {
                                 case "logicalStreams" -> workload.logicalStreams();
-                                default -> maxInflight;
+                                default -> peakInflight;
                             };
                     metrics.put("load." + key, DecimalText.of(value));
                 } else {
@@ -816,11 +1001,11 @@ public final class Measurement {
             }
             if (primary && end > start) {
                 long until = Math.max(start, Math.min(PerfClock.now(), end));
-                double area =
-                        inflightArea
-                                + (double) outstandingOperations
-                                        * (until - Math.max(start, lastInflightChange));
-                metrics.put("load.inflight.mean", area / (end - start));
+                BigInteger area =
+                        inflightArea.subtract(
+                                BigInteger.valueOf(inflightNow)
+                                        .multiply(BigInteger.valueOf(end - until)));
+                metrics.put("load.inflight.mean", area.doubleValue() / (end - start));
             } else {
                 MetricCatalog.nullValue(
                         metrics,
@@ -832,22 +1017,21 @@ public final class Measurement {
                                 ? "No positive measurement window is available."
                                 : "This process has no applicable source load observation.");
             }
-            for (String direction : List.of("request", "send", "reply", "event")) {
-                long count = get(directional, direction);
+            long applicationCount = 0;
+            for (int i = 0; i < DIRECTIONS.length; i++) {
+                String direction = DIRECTIONS[i];
+                long count = directional[i];
+                applicationCount = Math.addExact(applicationCount, count);
                 metrics.put("applicationMessages." + direction, DecimalText.of(count));
                 metrics.put(
                         "applicationPayloadBytes." + direction,
                         DecimalText.of(Math.multiplyExact(count, (long) workload.payloadSize())));
             }
             Double seconds = start == 0 ? null : (end - start) / 1e9;
-            long applicationCount = 0;
-            for (long value : directional.values()) {
-                applicationCount = Math.addExact(applicationCount, value);
-            }
             metrics.put(
                     "throughput.kops",
                     primary && seconds != null && seconds > 0
-                            ? get(counts, "completed") / seconds / 1000
+                            ? completed / seconds / 1000
                             : null);
             metrics.put(
                     "throughput.messagesPerSec",
@@ -857,9 +1041,9 @@ public final class Measurement {
                     seconds != null && seconds > 0
                             ? applicationCount * (double) workload.payloadSize() / seconds / 1048576
                             : null);
-            metrics.put("errors.byKind", texts(byKind));
-            metrics.put("errors.harness", texts(harness));
-            metrics.put("errors.language", texts(language));
+            metrics.put("errors.byKind", texts(byKindCopy));
+            metrics.put("errors.harness", texts(harnessCopy));
+            metrics.put("errors.language", texts(languageCopy));
             for (String key :
                     List.of(
                             "throughput.kops",
@@ -905,15 +1089,14 @@ public final class Measurement {
                             List.copyOf(publicStateSamples)));
             runtime.put(
                     "errors",
-                    ProcessSampler.named(
-                            "firstErrors", "observation", "array", List.copyOf(errors)));
+                    ProcessSampler.named("firstErrors", "observation", "array", errorsCopy));
             runtime.put(
                     "activeHandlers",
                     ProcessSampler.named(
                             "application active handlers",
                             "count",
                             "integer",
-                            DecimalText.of(activeHandlers)));
+                            DecimalText.of(activeHandlersNow)));
             Map<String, Object> window = new LinkedHashMap<>();
             window.put("startedAtUnixMs", startUnix);
             window.put("endedAtUnixMs", endUnix);
