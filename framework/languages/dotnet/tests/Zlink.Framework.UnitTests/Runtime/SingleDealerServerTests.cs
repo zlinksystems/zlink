@@ -1518,12 +1518,12 @@ public sealed class SingleDealerServerTests
 
             var queueDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
             while (
-                state.ApplicationJobQueue.SnapshotStatus().QueuedApplicationJobs < queuedCount
+                state.ApplicationJobQueue.GetStatus().QueuedApplicationJobs < queuedCount
                 && DateTime.UtcNow < queueDeadline
             )
                 await Task.Delay(5);
             Assert.True(
-                state.ApplicationJobQueue.SnapshotStatus().QueuedApplicationJobs >= queuedCount
+                state.ApplicationJobQueue.GetStatus().QueuedApplicationJobs >= queuedCount
             );
 
             // 3. Begin drain while those requests are still queued.
@@ -1556,8 +1556,7 @@ public sealed class SingleDealerServerTests
                 serverRuntime.Registration.Codecs
             );
             var postDrainReplyTask = postDrainRouter
-                .Request()
-                .To(identity.ServerRid)
+                .Request(identity.ServerRid)
                 .Message(postDrainMsg)
                 .Timeout(TimeSpan.FromSeconds(10))
                 .Async()
@@ -1565,7 +1564,7 @@ public sealed class SingleDealerServerTests
 
             var postDrainQueueDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
             while (
-                state.ApplicationJobQueue.SnapshotStatus().QueuedApplicationJobs
+                state.ApplicationJobQueue.GetStatus().QueuedApplicationJobs
                     < queuedCount + 1
                 && DateTime.UtcNow < postDrainQueueDeadline
             )
@@ -1588,13 +1587,14 @@ public sealed class SingleDealerServerTests
             try
             {
                 var err = Assert.Throws<ZLinkFrameworkException>(() =>
-                    ZLinkClientCallCodec.DecodeChannelRecordReplyAndDispose<PingReply>(
+                {
+                    _ = ZLinkClientCallCodec.DecodeChannelRecordReplyAndDispose<PingReply>(
                         postDrainReply,
                         "empty",
                         "failed",
                         serverRuntime.Registration.Codecs
-                    )
-                );
+                    );
+                });
                 Assert.Equal(ZLinkFrameworkErrorKind.Rejected, err.Kind);
             }
             catch
