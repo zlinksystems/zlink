@@ -49,6 +49,7 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
     private final Executor infrastructureExecutor;
     private ScheduledFuture<?> scheduledTick;
     volatile boolean running;
+    private boolean draining;
     private long lifecycleEpoch;
     private CompletableFuture<Void> admittedTick;
     private CompletableFuture<Void> stopCompletion;
@@ -89,6 +90,7 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                             }
                             lifecycleEpoch = Math.addExact(lifecycleEpoch, 1);
                             running = true;
+                            draining = false;
                             stopCompletion = null;
                             return StartState.started(lifecycleEpoch);
                         });
@@ -104,31 +106,47 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
     }
 
     CompletionStage<Void> markDraining() {
-        List<CompletionStage<?>> writes = new ArrayList<>();
         List<ZLinkClientServerServerDescriptor> updates = new ArrayList<>();
         ZLinkLocationOwnerToken ownerToken = owner.get();
-        inStateLane(
-                () -> {
-                    for (Map.Entry<String, PublishedServer> entry : published.entrySet()) {
-                        PublishedServer current = entry.getValue();
-                        ZLinkClientServerServerDescriptor descriptor =
-                                descriptor(
-                                        ownerToken,
-                                        entry.getKey(),
-                                        current,
-                                        current.revision() + 1,
-                                        current.weight(),
-                                        ZLinkFrameworkRuntimeState.DRAINING);
-                        entry.setValue(current.withDescriptor(descriptor));
-                        updates.add(descriptor);
-                    }
-                    return null;
-                });
+        CompletableFuture<Void> pendingTick =
+                inStateLane(
+                        () -> {
+                            draining = true;
+                            for (Map.Entry<String, PublishedServer> entry : published.entrySet()) {
+                                PublishedServer current = entry.getValue();
+                                long nextRevision = current.revision() + 1;
+                                ZLinkClientServerServerDescriptor descriptor =
+                                        descriptor(
+                                                ownerToken,
+                                                entry.getKey(),
+                                                current,
+                                                nextRevision,
+                                                current.weight(),
+                                                ZLinkFrameworkRuntimeState.DRAINING);
+                                entry.setValue(
+                                        current.withRevisionAndDescriptor(
+                                                nextRevision, descriptor));
+                                updates.add(descriptor);
+                            }
+                            return admittedTick;
+                        });
         for (ZLinkClientServerServerDescriptor descriptor : updates) {
             sockets.setClientServerServerDescriptor(descriptor.channelName(), descriptor);
-            writes.add(store.updateClientServer(descriptor, ZLinkLocationWriteIntent.RENEW));
         }
-        return all(writes);
+        CompletionStage<Void> settled =
+                pendingTick == null
+                        ? CompletableFuture.completedFuture(null)
+                        : pendingTick.handle((ignored, failure) -> null);
+        return settled.thenCompose(
+                ignored -> {
+                    List<CompletionStage<?>> writes = new ArrayList<>(updates.size());
+                    for (ZLinkClientServerServerDescriptor descriptor : updates) {
+                        writes.add(
+                                store.updateClientServer(
+                                        descriptor, ZLinkLocationWriteIntent.RENEW));
+                    }
+                    return all(writes);
+                });
     }
 
     CompletionStage<Void> stop() {
@@ -249,9 +267,12 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                             if (!running || lifecycleEpoch != epoch) {
                                 return false;
                             }
-                            for (Map.Entry<String, PublishedServer> entry : published.entrySet()) {
-                                PublishedServer current = entry.getValue();
-                                publishes.add(new PublishedUpdate(entry.getKey(), current));
+                            if (!draining) {
+                                for (Map.Entry<String, PublishedServer> entry :
+                                        published.entrySet()) {
+                                    PublishedServer current = entry.getValue();
+                                    publishes.add(new PublishedUpdate(entry.getKey(), current));
+                                }
                             }
                             return true;
                         });
@@ -547,6 +568,12 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
         PublishedServer withDescriptor(ZLinkClientServerServerDescriptor value) {
             return new PublishedServer(
                     serverRid, lifecycleGeneration, revision, endpoint, weight, value, claimed);
+        }
+
+        PublishedServer withRevisionAndDescriptor(
+                long nextRevision, ZLinkClientServerServerDescriptor value) {
+            return new PublishedServer(
+                    serverRid, lifecycleGeneration, nextRevision, endpoint, weight, value, claimed);
         }
 
         PublishedServer withWeight(int value, long nextRevision) {

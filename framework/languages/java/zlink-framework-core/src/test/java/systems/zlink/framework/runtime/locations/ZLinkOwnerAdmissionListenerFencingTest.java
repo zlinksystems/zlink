@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimRe
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReleaseResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewResult;
+import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
 import java.time.Clock;
@@ -93,6 +94,8 @@ class ZLinkOwnerAdmissionListenerFencingTest {
                                     }
                                     transitions.add(open);
                                 })) {
+            // Initial state before start() is closed (false), delivered atomically on subscribe.
+            assertEquals(Boolean.FALSE, transitions.poll(5, TimeUnit.SECONDS));
             runtime.start(RoutingId.from("server-node")).toCompletableFuture().join();
             assertEquals(Boolean.TRUE, transitions.poll(5, TimeUnit.SECONDS));
             assertTrue(runtime.isOwnerAdmissionOpen());
@@ -127,6 +130,40 @@ class ZLinkOwnerAdmissionListenerFencingTest {
             now.addAndGet(Duration.ofSeconds(30).toNanos());
             ZLinkTimerAdmissionTestRuntime.latch(runtime);
             assertNull(transitions.poll(100, TimeUnit.MILLISECONDS));
+        }
+    }
+
+    @Test
+    void subscribingAfterFencingDeliversInitialClosedStateAtomically() throws Exception {
+        AtomicLong now = new AtomicLong(1_000L);
+        Clock fixedClock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC);
+        ZLinkInMemoryLocationStore backing = new ZLinkInMemoryLocationStore(fixedClock);
+        ZLinkLocationRuntime runtime =
+                new ZLinkLocationRuntime(
+                        ZLinkRegisteredLocationStores.fromUnified(
+                                new ZLinkProviderLocationRepository(backing)),
+                        "late-subscribe-owner",
+                        Duration.ofSeconds(30),
+                        Duration.ofSeconds(5),
+                        Duration.ofSeconds(60),
+                        Duration.ofSeconds(5),
+                        now::get,
+                        new ZLinkLocationFirstHeartbeatTest.RecordingScheduler());
+        try (runtime) {
+            runtime.start(RoutingId.from("late-node")).toCompletableFuture().join();
+            now.addAndGet(Duration.ofSeconds(25).toNanos());
+            ZLinkTimerAdmissionTestRuntime.latch(runtime);
+            assertFalse(runtime.isOwnerAdmissionOpen());
+
+            // Subscribe AFTER fencing already happened: must immediately receive false so an
+            // initial assumption of open/serving cannot win over the fenced state.
+            BlockingQueue<Boolean> lateEvents = new LinkedBlockingQueue<>();
+            try (AutoCloseable sub = runtime.addOwnerAdmissionListener(lateEvents::add)) {
+                assertEquals(
+                        Boolean.FALSE,
+                        lateEvents.poll(2, TimeUnit.SECONDS),
+                        "late subscriber must observe current fenced state immediately");
+            }
         }
     }
 }

@@ -967,8 +967,37 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
      */
     public AutoCloseable addOwnerAdmissionListener(Consumer<Boolean> listener) {
         Objects.requireNonNull(listener, "listener");
-        ownerAdmissionListeners.add(listener);
-        return () -> ownerAdmissionListeners.remove(listener);
+        java.util.concurrent.atomic.AtomicBoolean active =
+                new java.util.concurrent.atomic.AtomicBoolean(true);
+        Consumer<Boolean> guarded =
+                open -> {
+                    if (active.get()) {
+                        listener.accept(open);
+                    }
+                };
+        inStateLane(
+                () -> {
+                    ownerAdmissionListeners.add(guarded);
+                    boolean currentOpen = executionOpen && !ownerAdmissionRevoked;
+                    ownerAdmissionNotificationLane.runAsync(
+                            () -> {
+                                try {
+                                    guarded.accept(currentOpen);
+                                } catch (RuntimeException | Error failure) {
+                                    LOGGER.log(
+                                            Level.WARNING,
+                                            "Owner admission listener failed for initial open="
+                                                    + currentOpen,
+                                            failure);
+                                }
+                                return null;
+                            });
+                    return null;
+                });
+        return () -> {
+            active.set(false);
+            ownerAdmissionListeners.remove(guarded);
+        };
     }
 
     private void setExecutionOpenCore(boolean open) {

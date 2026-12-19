@@ -13,6 +13,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.locations.ZLinkLocationPage;
 import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.locations.ZLinkPageRequest;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRecvMode;
@@ -160,20 +161,86 @@ final class ZLinkClientServerM6ARuntimeTest {
         }
     }
 
+    @Test
+    void markDrainingWaitsForInFlightServingPublicationSoServingNeverOverwritesDraining()
+            throws Exception {
+        BlockingUpdateStore store = new BlockingUpdateStore();
+        ZLinkChannelSocketRegistry sockets = new ZLinkChannelSocketRegistry();
+        var scheduler = Executors.newSingleThreadScheduledExecutor();
+        var infrastructure = Executors.newCachedThreadPool();
+        ZLinkClientServerLocationRuntime runtime =
+                new ZLinkClientServerLocationRuntime(
+                        store,
+                        ZLinkLiveLocationRows.create(
+                                ZLinkRegisteredLocationStores.fromUnified(store),
+                                new systems.zlink.framework.locations.ZLinkLocationOptions()),
+                        () -> new ZLinkLocationOwnerToken("owner", 1),
+                        sockets,
+                        scheduler,
+                        infrastructure,
+                        Duration.ofHours(1),
+                        100);
+        ZLinkChannelRuntime.AutoConnectSurface server =
+                new ZLinkChannelRuntime.AutoConnectSurface(
+                        ZLinkAutoConnectType.CLIENT_SERVER,
+                        "orders",
+                        ZLinkLocationRole.ROUTER,
+                        RoutingId.from("server"),
+                        "tcp://127.0.0.1:7011",
+                        100,
+                        null,
+                        List.of());
+
+        try {
+            CompletionStage<Void> started = runtime.start(List.of(server));
+            store.updateAdmitted.get(1, TimeUnit.SECONDS);
+            assertEquals(ZLinkFrameworkRuntimeState.SERVING, store.captured.state());
+
+            CompletionStage<Void> draining = runtime.markDraining();
+            assertFalse(
+                    draining.toCompletableFuture().isDone(),
+                    "markDraining must wait for in-flight SERVING publication before writing DRAINING");
+            assertEquals(List.of(), store.operations());
+
+            store.releaseUpdate();
+            started.toCompletableFuture().get(1, TimeUnit.SECONDS);
+            draining.toCompletableFuture().get(1, TimeUnit.SECONDS);
+
+            assertEquals(
+                    List.of("update:SERVING", "update:DRAINING"),
+                    store.stateOperations(),
+                    "DRAINING must commit after in-flight SERVING so SERVING never overwrites DRAINING");
+            assertEquals(ZLinkFrameworkRuntimeState.DRAINING, store.current().state());
+        } finally {
+            runtime.close();
+            scheduler.shutdownNow();
+            infrastructure.shutdownNow();
+        }
+    }
+
     private static final class BlockingUpdateStore extends ZLinkLocationStoreTestAdapter {
         private final CompletableFuture<Void> updateAdmitted = new CompletableFuture<>();
         private final CompletableFuture<ZLinkLocationWriteResult> update =
                 new CompletableFuture<>();
         private final List<String> operations = new ArrayList<>();
+        private final List<String> stateOperations = new ArrayList<>();
         private ZLinkClientServerServerDescriptor captured;
         private ZLinkClientServerServerDescriptor current;
+        private boolean releasedFirst;
 
         @Override
         public synchronized CompletionStage<ZLinkLocationWriteResult> updateClientServer(
                 ZLinkClientServerServerDescriptor descriptor, ZLinkLocationWriteIntent intent) {
-            captured = descriptor;
-            updateAdmitted.complete(null);
-            return update;
+            if (!releasedFirst && captured == null) {
+                captured = descriptor;
+                updateAdmitted.complete(null);
+                return update;
+            }
+            current = descriptor;
+            operations.add("update");
+            stateOperations.add("update:" + descriptor.state());
+            return CompletableFuture.completedFuture(
+                    ZLinkLocationWriteResult.stored(descriptor.leaseGeneration(), Instant.now()));
         }
 
         synchronized boolean hasCapturedUpdate() {
@@ -181,8 +248,10 @@ final class ZLinkClientServerM6ARuntimeTest {
         }
 
         synchronized void releaseUpdate() {
+            releasedFirst = true;
             current = captured;
             operations.add("update");
+            stateOperations.add("update:" + captured.state());
             update.complete(
                     ZLinkLocationWriteResult.stored(captured.leaseGeneration(), Instant.now()));
         }
@@ -203,6 +272,10 @@ final class ZLinkClientServerM6ARuntimeTest {
 
         synchronized List<String> operations() {
             return List.copyOf(operations);
+        }
+
+        synchronized List<String> stateOperations() {
+            return List.copyOf(stateOperations);
         }
 
         synchronized ZLinkClientServerServerDescriptor current() {
