@@ -267,7 +267,9 @@ public sealed class SingleDealerServerTests
             Assert.Equal("held-store", reply.Value);
             await stopTask.WaitAsync(TimeSpan.FromSeconds(10));
 
-            var afterStop = await repository.ListClientServersAsync("work", new ZLinkPageRequest(10));
+            var afterStop = await client
+                .GetRequiredService<IZLinkLocationRepository>()
+                .ListClientServersAsync("work", new ZLinkPageRequest(10));
             Assert.Empty(afterStop.Items);
         }
         finally
@@ -593,7 +595,11 @@ public sealed class SingleDealerServerTests
 
         public void HangNextRenew() => Volatile.Write(ref _hangNext, 1);
 
-        public void ReleaseHang() => _hangGate.TrySetResult();
+        public void ReleaseHang()
+        {
+            Volatile.Write(ref _hangNext, 0);
+            _hangGate.TrySetResult();
+        }
 
         public override ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
             string ownerId,
@@ -612,7 +618,7 @@ public sealed class SingleDealerServerTests
             CancellationToken cancellationToken = default
         )
         {
-            if (Interlocked.Exchange(ref _hangNext, 0) != 0)
+            if (Volatile.Read(ref _hangNext) != 0)
             {
                 _renewEntered.TrySetResult();
                 await _hangGate.Task.ConfigureAwait(false);

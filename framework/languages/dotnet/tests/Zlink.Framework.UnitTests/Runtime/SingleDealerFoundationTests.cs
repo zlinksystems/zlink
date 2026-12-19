@@ -185,7 +185,11 @@ public sealed class SingleDealerFoundationTests
 
         public void HangNextRenew() => Volatile.Write(ref _hangNext, 1);
 
-        public void ReleaseHang() => _hangGate.TrySetResult();
+        public void ReleaseHang()
+        {
+            Volatile.Write(ref _hangNext, 0);
+            _hangGate.TrySetResult();
+        }
 
         public override ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
             string ownerId,
@@ -204,7 +208,7 @@ public sealed class SingleDealerFoundationTests
             CancellationToken cancellationToken = default
         )
         {
-            if (Interlocked.Exchange(ref _hangNext, 0) != 0)
+            if (Volatile.Read(ref _hangNext) != 0)
             {
                 _renewEntered.TrySetResult();
                 await _hangGate.Task.ConfigureAwait(false);

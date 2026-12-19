@@ -795,7 +795,12 @@ internal sealed class ZLinkProcessExecutionPool
         {
             lock (pool._gate)
             {
-                while (!Closing && Failure is null && !AllRegisteredUnderLock())
+                if (ReferenceEquals(_receiving, pool) && !Closing && !pool._stopping && Failure is null)
+                {
+                    pool.ApplySourceUnderLock(this);
+                    return;
+                }
+                while (!Closing && !pool._stopping && Failure is null && !AllRegisteredUnderLock())
                 {
                     pool._dirty.Add(this);
                     pool.WakeUnderLock();
