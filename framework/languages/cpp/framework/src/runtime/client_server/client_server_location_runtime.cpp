@@ -287,22 +287,29 @@ client_server_location_runtime_t::build_snapshot (snapshot_source_t source) cons
                 }
             }
         }
-        const auto node_rid = target.server_rid.value_or (
-          descriptor ? descriptor->server_rid
-                     : zlink::routing_id_t::from (
-                         target.endpoint.empty () ? std::string ("unknown") : target.endpoint));
+        // Spec 06-observability/01-runtime-monitoring.ko.md:278-279:
+        // Omit manual targets that have never connected (RID unknown) rather than
+        // synthesizing a node_rid from the endpoint string.
+        std::optional<zlink::routing_id_t> node_rid = target.server_rid;
+        if (!node_rid && descriptor)
+            node_rid = descriptor->server_rid;
+        if (!node_rid)
+            continue;
         const auto state =
           descriptor ? descriptor->state : framework_runtime_state_t::serving;
         // Spec 06-observability/01-runtime-monitoring.ko.md:255-256:
         // Target weight defaults to 100 until Core notifies ZLINK_EVENT_PEER_WEIGHT_CHANGED.
         const int weight = target.weight.value_or (100);
         const auto peer = detail::project_topology_peer (
-          node_rid, state, target.ready, target.connecting, topology_reason_t::no_ready_target);
+          *node_rid, state, target.ready, target.connecting, topology_reason_t::no_ready_target);
         result.targets.push_back (
           {peer.node_rid, weight, peer.state, peer.unavailable_reason});
     }
     const auto host_state = source.host_state;
-    if (source.local_admission) {
+    // Spec 05-transport-liveness.ko.md:277 & 01-runtime-monitoring.ko.md:253-256, 275-280 (S7):
+    // When the channel has a Client role, targets come exclusively from DEALER observations.
+    // Only Server-only channels project their own local_admission as the target.
+    if (source.role == client_server_role_t::server && source.local_admission) {
         const auto &admission = *source.local_admission;
         const auto local_state =
           detail::topology_state_for_host (host_state, topology_state_t::ready)
@@ -314,15 +321,8 @@ client_server_location_runtime_t::build_snapshot (snapshot_source_t source) cons
           admission.state == mesh::service_node_state_t::serving,
           admission.state == mesh::service_node_state_t::preparing,
           topology_reason_t::no_ready_target);
-        client_server_target_snapshot_t local{peer.node_rid, static_cast<int> (admission.weight),
-                                              peer.state, peer.unavailable_reason};
-        const auto existing = std::find_if (
-          result.targets.begin (), result.targets.end (),
-          [&local] (const auto &target) { return target.node_rid == local.node_rid; });
-        if (existing == result.targets.end ())
-            result.targets.push_back (std::move (local));
-        else
-            *existing = std::move (local);
+        result.targets.push_back (
+          {peer.node_rid, static_cast<int> (admission.weight), peer.state, peer.unavailable_reason});
     }
     const auto ready_count =
       std::count_if (result.targets.begin (), result.targets.end (),
@@ -1002,5 +1002,18 @@ task_t<bool> client_server_location_runtime_t::owner_is_live_task (
       && found->token.lease_generation == descriptor.lease_generation
       && found->lease_expires_at > found->store_now;
 }
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+std::shared_ptr<raw_client_server_server_t>
+client_server_location_runtime_t::server_owner_for_tests (const std::string &channel_name) const
+{
+    return _lane
+      .run_checked ([this, &channel_name] () -> std::shared_ptr<raw_client_server_server_t> {
+          const auto found = _servers.find (channel_name);
+          return found == _servers.end () ? nullptr : found->second->owner.lock ();
+      })
+      .get ();
+}
+#endif
 
 } // namespace zlink::framework::runtime::client_server

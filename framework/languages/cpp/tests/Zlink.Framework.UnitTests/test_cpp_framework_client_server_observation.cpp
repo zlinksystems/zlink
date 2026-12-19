@@ -150,13 +150,14 @@ void verify_first_observation_contains_current_status ()
 
 void verify_reconnecting_target_status ()
 {
+    // Spec 06-observability/01-runtime-monitoring.ko.md:278-279 (1ec69db828):
+    // A manual target that has never connected (RID unknown) must be omitted from
+    // snapshot.targets instead of fabricating a node_rid from the endpoint string.
     with_observation_runtime ([] (auto &runtime, auto &, const auto &) {
         const auto status = runtime.snapshot ("1295-disconnected");
-        assert (status.targets.size () == 1);
-        assert (status.targets.front ().state == zlink::framework::peer_state_t::connecting);
-        assert (status.targets.front ().unavailable_reason
-                == zlink::framework::topology_reason_t::no_ready_target);
+        assert (status.targets.empty ());
         assert (status.ready_target_count == 0);
+        assert (!status.is_ready);
     });
 }
 

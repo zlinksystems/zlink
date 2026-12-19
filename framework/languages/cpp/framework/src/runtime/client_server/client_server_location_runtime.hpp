@@ -200,6 +200,11 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     std::condition_variable _server_progress_changed;
     std::vector<std::shared_ptr<worker_request_t>> _worker_requests;
     std::size_t _active_application_drains = 0;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::shared_ptr<raw_client_server_server_t>
+    server_owner_for_tests (const std::string &channel_name) const;
+    std::function<void ()> _after_claim_hook_for_tests;
+#endif
     std::shared_ptr<offload_executor_t> _transport_workers;
     std::future<void> _transport_stopped;
 };
