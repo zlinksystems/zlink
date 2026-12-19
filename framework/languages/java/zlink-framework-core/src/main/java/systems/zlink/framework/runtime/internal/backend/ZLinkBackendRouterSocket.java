@@ -31,6 +31,8 @@ public interface ZLinkBackendRouterSocket
 
     void setPeerWeight(int weight);
 
+    default void setLinger(Duration linger) {}
+
     default String lastEndpoint() {
         return "";
     }

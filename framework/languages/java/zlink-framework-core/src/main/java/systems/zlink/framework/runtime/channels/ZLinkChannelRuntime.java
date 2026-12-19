@@ -1677,7 +1677,7 @@ public final class ZLinkChannelRuntime
             receiveLoops.close();
             receiveLoops.awaitTermination();
             closeSpotRouteBridges();
-            sockets.closeAll();
+            sockets.closeAll(deadline);
             if (ownsContext) {
                 context.close();
             }

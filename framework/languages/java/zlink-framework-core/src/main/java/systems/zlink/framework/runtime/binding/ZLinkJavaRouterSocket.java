@@ -109,6 +109,11 @@ final class ZLinkJavaRouterSocket implements ZLinkBackendRouterSocket, ZLinkJava
     }
 
     @Override
+    public synchronized void setLinger(Duration linger) {
+        socket.options().linger(linger);
+    }
+
+    @Override
     public synchronized String lastEndpoint() {
         return socket.options().lastEndpoint();
     }

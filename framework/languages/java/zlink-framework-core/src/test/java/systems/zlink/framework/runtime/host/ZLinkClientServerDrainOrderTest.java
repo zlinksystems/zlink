@@ -85,6 +85,78 @@ class ZLinkClientServerDrainOrderTest {
         }
     }
 
+    @Test
+    void serverShutdownAppliesRemainingDeadlineLingerAndZeroWhenExpired() {
+        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
+        options.addClientServerChannel("linger-positive")
+                .server()
+                .setBindHost("127.0.0.1")
+                .addRequestHandler(SlowPingHandler.class, Ping.class, Pong.class)
+                .listen();
+        SpyBackendProvider spy = new SpyBackendProvider();
+        try (ZLinkFrameworkRuntime runtime =
+                ZLinkFrameworkRuntime.startHost(
+                        options,
+                        spy,
+                        type ->
+                                type == SlowPingHandler.class
+                                        ? new SlowPingHandler(
+                                                (req, ctx) ->
+                                                        CompletableFuture.completedFuture(
+                                                                new Pong(req.value())))
+                                        : null,
+                        null)) {
+            SpyRouterSocket router = spy.lastRouter.get();
+            assertNotNull(router);
+            runtime.shutdown(Duration.ofSeconds(4)).toCompletableFuture().join();
+
+            assertFalse(
+                    router.lingerEventsBeforeClose.isEmpty(),
+                    "router close must set remaining shutdown deadline linger");
+            Duration applied =
+                    router.lingerEventsBeforeClose.get(router.lingerEventsBeforeClose.size() - 1);
+            assertTrue(
+                    applied.compareTo(Duration.ZERO) > 0
+                            && applied.compareTo(Duration.ofSeconds(4)) <= 0,
+                    "expected 0 < linger <= 4s, got " + applied);
+        }
+
+        DefaultZLinkFrameworkOptions expiredOptions = new DefaultZLinkFrameworkOptions();
+        expiredOptions
+                .addClientServerChannel("linger-expired")
+                .server()
+                .setBindHost("127.0.0.1")
+                .addRequestHandler(SlowPingHandler.class, Ping.class, Pong.class)
+                .listen();
+        SpyBackendProvider expiredSpy = new SpyBackendProvider();
+        try (ZLinkFrameworkRuntime runtime =
+                ZLinkFrameworkRuntime.startHost(
+                        expiredOptions,
+                        expiredSpy,
+                        type ->
+                                type == SlowPingHandler.class
+                                        ? new SlowPingHandler(
+                                                (req, ctx) ->
+                                                        CompletableFuture.completedFuture(
+                                                                new Pong(req.value())))
+                                        : null,
+                        null)) {
+            SpyRouterSocket router = expiredSpy.lastRouter.get();
+            assertNotNull(router);
+            runtime.channels()
+                    .closeAsync(System.nanoTime() - Duration.ofSeconds(1).toNanos())
+                    .toCompletableFuture()
+                    .handle((ignored, failure) -> null)
+                    .join();
+
+            assertFalse(
+                    router.lingerEventsBeforeClose.isEmpty(),
+                    "expired close must still set zero linger");
+            Duration applied =
+                    router.lingerEventsBeforeClose.get(router.lingerEventsBeforeClose.size() - 1);
+            assertEquals(Duration.ZERO, applied);
+        }
+    }
 
     @Test
     void storeServerShutdownKeepsDrainingDescriptorUntilAcceptedHandlerCompletes()
@@ -358,6 +430,15 @@ class ZLinkClientServerDrainOrderTest {
             }
             inner.setPeerWeight(weight);
         }
+
+        @Override
+        public void setLinger(Duration linger) {
+            if (!closed) {
+                lingerEventsBeforeClose.add(linger);
+            }
+            inner.setLinger(linger);
+        }
+
 
         @Override
         public String lastEndpoint() {

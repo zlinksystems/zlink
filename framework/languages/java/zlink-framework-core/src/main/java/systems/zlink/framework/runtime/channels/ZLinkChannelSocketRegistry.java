@@ -1980,6 +1980,10 @@ final class ZLinkChannelSocketRegistry {
     }
 
     void closeAll() {
+        closeAll(null);
+    }
+
+    void closeAll(Long deadlineNanos) {
         rejectPendingAdmission();
         List<ChannelRegistration> registrationsToDetach =
                 inStateLane(() -> List.copyOf(registrations.values()));
@@ -2006,8 +2010,15 @@ final class ZLinkChannelSocketRegistry {
         for (ClientServerConnection connection : physical) {
             closeClientServerPhysical(connection);
         }
+        Duration serverLinger = remainingServerLinger(deadlineNanos);
         for (ZLinkClientServerServerState serverState : List.copyOf(clientServerServers.values())) {
-            serverState.detachRouter();
+            ZLinkBackendRouterSocket router = serverState.detachRouter();
+            if (router != null) {
+                try {
+                    router.setLinger(serverLinger);
+                } catch (RuntimeException ignored) {
+                }
+            }
         }
         clientServerServers.clear();
         List<ZLinkBackendObject> owned =
@@ -2022,6 +2033,23 @@ final class ZLinkChannelSocketRegistry {
                         });
         owned.forEach(this::deregisterReceiveFlow);
         closeAll(owned, Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    static Duration remainingServerLinger(Long deadlineNanos) {
+        if (deadlineNanos == null) {
+            return Duration.ofSeconds(30);
+        }
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        if (remainingNanos <= 0L) {
+            return Duration.ZERO;
+        }
+        long millis =
+                Math.max(
+                        1L,
+                        Math.min(
+                                (long) Integer.MAX_VALUE,
+                                (remainingNanos + 999_999L) / 1_000_000L));
+        return Duration.ofMillis(millis);
     }
 
     private void registerReceiveFlow(ZLinkBackendRouterSocket socket) {

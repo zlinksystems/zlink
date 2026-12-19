@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
 
+import java.time.Duration;
+
 class ZLinkClientServerSocketOptionsTest {
 
     @Test
@@ -24,6 +26,21 @@ class ZLinkClientServerSocketOptionsTest {
             assertEquals(2, nativeRouter.options().tcpKeepaliveCount());
             assertEquals(15_000, nativeRouter.options().tcpMaxRt());
             assertEquals(250, nativeRouter.options().peerWeight());
+        }
+    }
+
+    @Test
+    void routerAppliesConfiguredCloseLinger() {
+        ZLinkJavaChannelBackendAdapter adapter = new ZLinkJavaChannelBackendAdapter();
+        try (ZLinkBackendContext ctx = adapter.createContext();
+                ZLinkJavaRouterSocket router =
+                        (ZLinkJavaRouterSocket) adapter.createRouterSocket(ctx)) {
+            RouterSocket nativeRouter = (RouterSocket) router.nativeSocket();
+            router.setLinger(Duration.ofMillis(1250));
+            assertEquals(Duration.ofMillis(1250), nativeRouter.options().linger());
+
+            router.setLinger(Duration.ZERO);
+            assertEquals(Duration.ZERO, nativeRouter.options().linger());
         }
     }
 }
