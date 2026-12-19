@@ -1059,6 +1059,8 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
       })
     }
   );
+  const clientConfig = registration.channels.get('orders').client;
+  const handle = endpointConnections(clientConfig, clientConfig.manualConnections);
   try {
     sockets.startManualClientServerConnections();
     // Connection 1 connects with weight 250, then disconnects.
@@ -1127,6 +1129,89 @@ test('CI-3: PeerAdmissionChanged arriving before ConnectionReady on reconnect up
     assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
       { serverRoutingId: 'srv-lh-2', weight: 400, state: 'serving' }
     ]);
+
+    // CI2-2: Core v1.32.0 (before 31723f7418) reports resolved numeric loopback IP
+    // (tcp://127.0.0.1:<port> or tcp://[::1]:<port>) in reconnect monitor events
+    // for a manual connect intent registered as tcp://localhost:<port>.
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.Disconnected,
+      readyEdge: false,
+      routingId: 'srv-lh-2',
+      remoteAddr: 'tcp://127.0.0.1:9977',
+      localAddr: '',
+      value: 0n,
+      connectionId: 2n
+    });
+    assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
+      { serverRoutingId: 'srv-lh-2', weight: 100, state: 'disconnected' }
+    ]);
+
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.PeerAdmissionChanged,
+      readyEdge: false,
+      routingId: 'srv-lh-3',
+      remoteAddr: 'tcp://127.0.0.1:9977',
+      localAddr: '',
+      value: 500n,
+      connectionId: 3n
+    });
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.ConnectionReady,
+      readyEdge: true,
+      routingId: 'srv-lh-3',
+      remoteAddr: 'tcp://127.0.0.1:9977',
+      localAddr: '',
+      value: 1n,
+      connectionId: 3n
+    });
+    assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
+      { serverRoutingId: 'srv-lh-3', weight: 500, state: 'serving' }
+    ]);
+
+    // IPv6 loopback resolved remoteAddr on reconnect also maps back to tcp://localhost:9977.
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.Disconnected,
+      readyEdge: false,
+      routingId: 'srv-lh-3',
+      remoteAddr: 'tcp://[::1]:9977',
+      localAddr: '',
+      value: 0n,
+      connectionId: 3n
+    });
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.ConnectionReady,
+      readyEdge: true,
+      routingId: 'srv-lh-4',
+      remoteAddr: 'tcp://[::1]:9977',
+      localAddr: '',
+      value: 1n,
+      connectionId: 4n
+    });
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.PeerAdmissionChanged,
+      readyEdge: false,
+      routingId: 'srv-lh-4',
+      remoteAddr: 'tcp://[::1]:9977',
+      localAddr: '',
+      value: 600n,
+      connectionId: 4n
+    });
+    assert.deepEqual(sockets.clientServerActiveTargets('orders'), [
+      { serverRoutingId: 'srv-lh-4', weight: 600, state: 'serving' }
+    ]);
+
+    // Removing tcp://localhost:9977 must still ignore late tcp://127.0.0.1:9977 events.
+    handle.disconnect('tcp://localhost:9977');
+    emitMonitor({
+      nativeEvent: ZLinkSocketNativeEventType.ConnectionReady,
+      readyEdge: true,
+      routingId: 'srv-lh-late',
+      remoteAddr: 'tcp://127.0.0.1:9977',
+      localAddr: '',
+      value: 1n,
+      connectionId: 5n
+    });
+    assert.deepEqual(sockets.clientServerActiveTargets('orders'), []);
   } finally {
     await sockets.dispose();
   }

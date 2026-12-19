@@ -783,12 +783,17 @@ export class ZLinkChannelSocketRegistry {
       }
     }
     const rawEndpoint = event.remoteAddr;
-    const endpoint = rawEndpoint.length > 0 ? normalizeEndpoint(rawEndpoint) : '';
+    const normalizedEndpoint = rawEndpoint.length > 0 ? normalizeEndpoint(rawEndpoint) : '';
+    const endpoint =
+      normalizedEndpoint.length > 0
+        ? (resolveConnectedMonitorEndpoint(clientChannel.connectedEndpoints, normalizedEndpoint) ??
+          '')
+        : '';
     const routingId = formatMonitorRoutingId(event.routingId);
 
     // Ignore late monitor events for endpoints already removed from the connected set.
-    if (endpoint.length > 0) {
-      if (!clientChannel.connectedEndpoints.has(endpoint)) return;
+    if (normalizedEndpoint.length > 0) {
+      if (endpoint.length === 0) return;
     } else if (routingId !== undefined) {
       const byRid = clientChannel.peersByRid.get(routingId);
       if (byRid === undefined || !clientChannel.connectedEndpoints.has(byRid.endpoint)) return;
@@ -1750,6 +1755,26 @@ function computeRemainingLingerMs(deadline?: {
   if (deadline === undefined || deadline.signal.aborted) return 0;
   const remaining = Math.ceil(deadline.wallTime.getTime() - Date.now());
   return remaining > 0 ? Math.min(remaining, 2_147_483_647) : 0;
+}
+
+function resolveConnectedMonitorEndpoint(
+  connectedEndpoints: ReadonlySet<string>,
+  normalizedEventEndpoint: string
+): string | undefined {
+  if (connectedEndpoints.has(normalizedEventEndpoint)) {
+    return normalizedEventEndpoint;
+  }
+  // Core v1.32.0 (before 31723f7418) reports the resolved numeric loopback IP
+  // (tcp://127.0.0.1:<port> or tcp://[::1]:<port>) in reconnect monitor events
+  // for a connect intent registered as tcp://localhost:<port>. Map that numeric
+  // loopback event back to the active localhost:<port> intent without letting
+  // removed endpoints through.
+  const parsed = parseTcpEndpoint(normalizedEventEndpoint);
+  if (parsed === undefined || !parsed.isLoopback || parsed.host === 'localhost') {
+    return undefined;
+  }
+  const localhostAlias = `tcp://localhost:${parsed.port}`;
+  return connectedEndpoints.has(localhostAlias) ? localhostAlias : undefined;
 }
 
 function isStalePeerConnectionId(

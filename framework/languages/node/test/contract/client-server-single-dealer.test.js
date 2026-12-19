@@ -13,13 +13,14 @@ const {
 } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
 const { RecordKind, decodeRecordKind } = require('../../packages/framework/dist/runtime/foundation/record-envelope');
 
-async function waitUntil(predicate, timeoutMs = 5_000) {
+async function waitUntil(predicate, timeoutMs = 5_000, describeFailure) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (await predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 15));
   }
-  throw new Error('Timed out waiting for condition.');
+  const detail = describeFailure === undefined ? '' : ` (${describeFailure()})`;
+  throw new Error(`Timed out waiting for condition.${detail}`);
 }
 
 test('Single DEALER connects to multiple raw ROUTERs with zero hello frames and sends 0x02 business records', async () => {
@@ -650,15 +651,42 @@ test('Never-connected manual target is omitted from monitoring targets and local
   });
   const cliHost = new framework.ZLinkFrameworkRuntimeHost({ registration: cliReg });
   await cliHost.start();
+  const observedMonitorEvents = [];
+  const monitorSource = cliHost.channelRuntime.openMonitoringSource('orders:client');
+  monitorSource.onEvent((evt) => {
+    observedMonitorEvents.push({
+      event: evt.nativeEvent,
+      readyEdge: evt.readyEdge,
+      remoteAddr: evt.remoteAddr,
+      rid: evt.routingId === undefined ? undefined : String(evt.routingId),
+      value: evt.value.toString(),
+      connId: evt.connectionId === undefined ? undefined : evt.connectionId.toString()
+    });
+  });
+  const describeState = () =>
+    `snap=${JSON.stringify(cliHost.clientServerRuntime.snapshot('orders'))} events=${JSON.stringify(observedMonitorEvents)}`;
   let srvHost2;
   try {
-    await waitUntil(() => {
-      const snap = cliHost.clientServerRuntime.snapshot('orders');
-      return snap.isReady && snap.targets.length === 1 && snap.targets[0].nodeRid === 'srv-lh-1' && snap.targets[0].weight === 250;
-    });
+    await waitUntil(
+      () => {
+        const snap = cliHost.clientServerRuntime.snapshot('orders');
+        return (
+          snap.isReady &&
+          snap.targets.length === 1 &&
+          snap.targets[0].nodeRid === 'srv-lh-1' &&
+          snap.targets[0].weight === 250
+        );
+      },
+      5_000,
+      describeState
+    );
 
     await srvHost1.stop();
-    await waitUntil(() => cliHost.clientServerRuntime.snapshot('orders').isReady === false);
+    await waitUntil(
+      () => cliHost.clientServerRuntime.snapshot('orders').isReady === false,
+      5_000,
+      describeState
+    );
 
     // Restart server on the exact same port with a new RID and weight.
     const srvReg2 = framework.createFrameworkRegistration({
@@ -672,11 +700,21 @@ test('Never-connected manual target is omitted from monitoring targets and local
     srvHost2 = new framework.ZLinkFrameworkRuntimeHost({ registration: srvReg2 });
     await srvHost2.start();
 
-    await waitUntil(() => {
-      const snap = cliHost.clientServerRuntime.snapshot('orders');
-      return snap.isReady && snap.targets.length === 1 && snap.targets[0].nodeRid === 'srv-lh-2' && snap.targets[0].weight === 400;
-    });
+    await waitUntil(
+      () => {
+        const snap = cliHost.clientServerRuntime.snapshot('orders');
+        return (
+          snap.isReady &&
+          snap.targets.length === 1 &&
+          snap.targets[0].nodeRid === 'srv-lh-2' &&
+          snap.targets[0].weight === 400
+        );
+      },
+      5_000,
+      describeState
+    );
   } finally {
+    await monitorSource.dispose();
     await cliHost.stop();
     await srvHost1.stop();
     if (srvHost2 !== undefined) await srvHost2.stop();
