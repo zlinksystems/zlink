@@ -611,19 +611,18 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
                 async () => await route.SendToChannel("cost", notice).Async(),
                 200
             );
-            var reqAlloc = await PerCallAllocation.MinWindowAsync(
-                async () =>
-                {
-                    var r = await route
-                        .RequestToChannel("cost", req)
-                        .Timeout(TimeSpan.FromSeconds(5))
-                        .Async<CostRep>();
-                    Assert.Equal("ok:bench", r.Value);
-                },
-                200
-            );
+            var totalBefore = GC.GetTotalAllocatedBytes(precise: true);
+            for (var i = 0; i < 200; i++)
+            {
+                var r = await route
+                    .RequestToChannel("cost", req)
+                    .Timeout(TimeSpan.FromSeconds(5))
+                    .Async<CostRep>();
+                Assert.Equal("ok:bench", r.Value);
+            }
+            var reqTotalAlloc = GC.GetTotalAllocatedBytes(precise: true) - totalBefore;
             output.WriteLine(
-                $"client-server steady-state: send {sendAlloc} B/window ({sendAlloc / 200.0:F1} B/op); request {reqAlloc} B/window ({reqAlloc / 200.0:F1} B/op); deadlineRegistrations={transport._requestDeadlines.RegistrationCount}"
+                $"client-server steady-state: send {sendAlloc} B/window ({sendAlloc / 200.0:F1} B/op); request(client+server total) {reqTotalAlloc} B/200 ({reqTotalAlloc / 200.0:F1} B/op); deadlineRegistrations={transport._requestDeadlines.RegistrationCount}"
             );
             Assert.Equal(0, transport._requestDeadlines.RegistrationCount);
         }

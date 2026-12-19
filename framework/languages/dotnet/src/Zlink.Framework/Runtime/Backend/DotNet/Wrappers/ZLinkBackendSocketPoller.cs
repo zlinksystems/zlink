@@ -26,6 +26,8 @@ internal sealed class ZLinkBackendSocketPoller
         if (socket is IPairSocket or IDealerSocket or IRouterSocket or IStreamSocket)
             events |= PollEventFlags.PollCompletion;
         source.Add(socket, events, Slot);
+        if ((events & PollEventFlags.PollCompletion) != 0)
+            source.WaitRegistered();
         return new ZLinkBackendSocketPoller(source);
     }
 
