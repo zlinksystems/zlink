@@ -251,7 +251,7 @@ class channel_host_service_t::server_loop_t
             mailbox.begin_application_receive_turn ();
             try {
                 receive_batch_budget_t budget;
-                std::vector<client_server::received_application_record_t> activity;
+                std::vector<client_server::received_application_activity_t> activity;
                 auto next_permit = (**permit).take ();
                 while (next_permit && budget.can_receive ()
                        && !_stop->load (std::memory_order_acquire)) {
@@ -275,10 +275,7 @@ class channel_host_service_t::server_loop_t
                         next = _source->next_liveness_activity ();
                     } else {
                         if (next && received.routing_id ()) {
-                            mesh::service_mailbox_record_t record{};
-                            record.source_routing_id = received.routing_id ()->to_bytes ();
-                            activity.push_back ({std::move (record),
-                                                 {},
+                            activity.push_back ({*received.routing_id (),
                                                  mesh::service_liveness_registry_t::clock_t::now (),
                                                  received.route_generation ()});
                         }

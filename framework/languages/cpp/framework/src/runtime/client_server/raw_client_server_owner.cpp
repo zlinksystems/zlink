@@ -693,23 +693,26 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
 }
 
 bool raw_client_server_server_t::record_application_activity_in_owner (
-  const received_application_record_t &received)
+  std::span<const std::uint8_t> routing_id,
+  mesh::service_liveness_registry_t::clock_t::time_point received_at,
+  std::uint64_t route_generation)
 {
-    const auto peer = _connections.find (received.record.source_routing_id);
+    const auto peer = _connections.find (routing_id);
     if (peer == _connections.end () || !peer->second)
         return false;
-    if (detail::backend::is_route_connection (peer->second->connection_id,
-                                              received.route_generation))
-        peer->second->record_received (received.received_at);
+    if (detail::backend::is_route_connection (peer->second->connection_id, route_generation))
+        peer->second->record_received (received_at);
     return true;
 }
 
 void raw_client_server_server_t::record_application_activity (
-  const std::vector<received_application_record_t> &records)
+  const std::vector<received_application_activity_t> &records)
 {
     _lane.run_sync_result ([this, &records] {
         for (const auto &received : records)
-            (void) record_application_activity_in_owner (received);
+            (void) record_application_activity_in_owner (
+              {received.routing_id.data (), received.routing_id.size ()}, received.received_at,
+              received.route_generation);
     });
 }
 
@@ -723,7 +726,9 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
         std::vector<client_server_pump_result_t> results;
         results.reserve (records.size ());
         for (auto &received : records) {
-            if (!record_application_activity_in_owner (received)) {
+            if (!record_application_activity_in_owner (received.record.source_routing_id,
+                                                       received.received_at,
+                                                       received.route_generation)) {
                 results.push_back (client_server_pump_result_t::protocol_error);
             } else if (_mailbox.try_enqueue (
                          std::move (received.record), [&received, dispatch_options] {
@@ -941,7 +946,7 @@ task_t<bool> raw_client_server_server_t::reply (const mesh::service_mailbox_reco
 }
 
 bool raw_client_server_server_t::byte_vector_less_t::operator() (
-  const std::vector<std::uint8_t> &left, const std::vector<std::uint8_t> &right) const noexcept
+  std::span<const std::uint8_t> left, std::span<const std::uint8_t> right) const noexcept
 {
     return std::lexicographical_compare (left.begin (), left.end (), right.begin (), right.end ());
 }

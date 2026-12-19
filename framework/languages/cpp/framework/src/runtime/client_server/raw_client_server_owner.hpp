@@ -28,6 +28,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -105,6 +106,13 @@ struct received_application_record_t
     std::uint64_t route_generation = 0;
 };
 
+struct received_application_activity_t
+{
+    zlink::routing_id_t routing_id;
+    mesh::service_liveness_registry_t::clock_t::time_point received_at;
+    std::uint64_t route_generation;
+};
+
 struct raw_client_server_server_options_t
 {
     protocol::client_server_server_admission_t descriptor;
@@ -134,7 +142,7 @@ class raw_client_server_server_t
                                                   bool accept_application_receive = true);
     void signal_activity () noexcept;
     std::optional<client_server_pump_result_t> consume_control (zlink::received_t &received);
-    void record_application_activity (const std::vector<received_application_record_t> &records);
+    void record_application_activity (const std::vector<received_application_activity_t> &records);
     void observe_monitor_event (const zlink::monitor_event_t &event);
     std::optional<mesh::service_liveness_registry_t::clock_t::time_point>
     advance_liveness (mesh::service_liveness_registry_t::clock_t::time_point now);
@@ -184,7 +192,10 @@ class raw_client_server_server_t
     next_liveness_activity_owned () const;
     std::size_t
     drain_monitor_events_owned (mesh::service_liveness_registry_t::clock_t::time_point now);
-    bool record_application_activity_in_owner (const received_application_record_t &received);
+    bool record_application_activity_in_owner (
+      std::span<const std::uint8_t> routing_id,
+      mesh::service_liveness_registry_t::clock_t::time_point received_at,
+      std::uint64_t route_generation);
     client_server_pump_result_t
     process_control_received (const detail::backend::raw_received_t &received,
                               mesh::service_liveness_registry_t::clock_t::time_point now);
@@ -198,8 +209,9 @@ class raw_client_server_server_t
 
     struct byte_vector_less_t
     {
-        bool operator() (const std::vector<std::uint8_t> &left,
-                         const std::vector<std::uint8_t> &right) const noexcept;
+        using is_transparent = void;
+        bool operator() (std::span<const std::uint8_t> left,
+                         std::span<const std::uint8_t> right) const noexcept;
     };
 
     raw_client_server_server_options_t _options;
