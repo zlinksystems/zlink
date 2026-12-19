@@ -67,6 +67,7 @@ echo ""
 
 run_check perf_builds bash "$SCRIPT_DIR/build_perf.sh"
 run_check single_perf_tests cargo test --locked --manifest-path "$PROJECT_DIR/perf/single/Cargo.toml"
+run_check multi_perf_tests cargo test --locked --manifest-path "$PROJECT_DIR/perf/multi/Cargo.toml"
 run_check single_perf_runner bash "$PROJECT_DIR/perf/tests/test_single_runner.sh"
 run_check lib_tests cargo test --lib -- --test-threads=1
 
