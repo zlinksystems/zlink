@@ -138,8 +138,11 @@ class raw_client_server_server_t
                                  const dispatch_options_t *dispatch_options = nullptr);
     // Shared inbound gate for Manual server_loop_t: enforces kind=0x02,
     // header syntax + reply-route-remains, and wrong-channel drop + per-message error log.
+    // Optionally moves the validated ChannelHeader into decoded_header_out so the
+    // dispatcher does not parse it a second time.
     bool accept_manual_inbound (zlink::received_t &received,
-                                const dispatch_options_t *dispatch_options = nullptr);
+                                const dispatch_options_t *dispatch_options = nullptr,
+                                messaging::envelope_header_t *decoded_header_out = nullptr);
     task_t<bool> reply (const mesh::service_mailbox_record_t &request,
                         const protocol::application_payload_t &payload);
     task_t<bool> reply (const mesh::service_mailbox_record_t &request,

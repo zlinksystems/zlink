@@ -351,4 +351,8 @@ class envelope_codec_t
                              std::shared_ptr<const std::string> channel_fields) const;
 };
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+std::size_t envelope_header_decode_count_for_tests () noexcept;
+#endif
+
 } // namespace zlink::framework::runtime::messaging

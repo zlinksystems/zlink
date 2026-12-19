@@ -266,7 +266,8 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
   runtime::offload_executor_t *executor,
   std::function<void (const result_t<runtime::messaging::message_parts_t> &,
                       const runtime::messaging::message_parts_t &)> incoming_complete,
-  std::chrono::system_clock::time_point received_at) const
+  std::chrono::system_clock::time_point received_at,
+  std::optional<runtime::messaging::envelope_header_t> predecoded_header) const
 {
     auto parts = std::move (incoming_parts);
     auto scope = std::move (incoming_scope);
@@ -286,7 +287,10 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
     try {
         runtime::messaging::envelope_codec_t codec;
         message_flow_tracer_t flow (_runtime.dispatch_options_ref ());
-        auto header = codec.decode_header (parts, flow.flow_tracing ());
+        auto header = predecoded_header
+                        ? result_t<runtime::messaging::envelope_header_t>::success (
+                            std::move (*predecoded_header))
+                        : codec.decode_header (parts, flow.flow_tracing ());
         if (!header) {
             return finish_result (detail::propagate_failure<runtime::messaging::message_parts_t> (
               header, "channel envelope header decode failed"));

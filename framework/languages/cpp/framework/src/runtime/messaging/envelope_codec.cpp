@@ -974,12 +974,19 @@ void serialize_header_into (const channel_header_proto_t &proto,
                                      "ZLink envelope header cannot be encoded");
 }
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+std::atomic<std::size_t> envelope_header_decode_counter{0};
+#endif
+
 result_t<envelope_header_t>
 decode_header_bytes (std::span<const std::byte> bytes,
                      bool capture_flow,
                      std::optional<envelope_header_t> *rejection_context,
                      bool view_text = false)
 {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    envelope_header_decode_counter.fetch_add (1, std::memory_order_relaxed);
+#endif
     if (rejection_context)
         rejection_context->reset ();
     if (bytes.size () > static_cast<std::size_t> (std::numeric_limits<int>::max ()))
@@ -1191,6 +1198,13 @@ result_t<zlink::message_t> envelope_codec_t::take_body (message_parts_t &parts) 
     }
     return decode_body (parts);
 }
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+std::size_t envelope_header_decode_count_for_tests () noexcept
+{
+    return envelope_header_decode_counter.load (std::memory_order_acquire);
+}
+#endif
 
 } // namespace zlink::framework::runtime::messaging
 

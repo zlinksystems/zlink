@@ -659,14 +659,19 @@ raw_client_server_server_t::validate_inbound_record (
 }
 
 bool raw_client_server_server_t::accept_manual_inbound (
-  zlink::received_t &received, const dispatch_options_t *dispatch_options)
+  zlink::received_t &received,
+  const dispatch_options_t *dispatch_options,
+  messaging::envelope_header_t *decoded_header_out)
 {
     const auto &channel_name = _options.descriptor.channel_name;
     const bool capture_flow =
       dispatch_options && detail::message_flow_tracer_t (*dispatch_options).flow_tracing ();
     auto validated = validate_inbound_record (received, capture_flow, dispatch_options);
-    if (validated.accepted)
+    if (validated.accepted) {
+        if (decoded_header_out && validated.header)
+            *decoded_header_out = std::move (*validated.header);
         return true;
+    }
     if (validated.error_reply && validated.reply_context && received.reply_token ()
         && received.routing_id () && _router && _router->valid ()) {
         try {
