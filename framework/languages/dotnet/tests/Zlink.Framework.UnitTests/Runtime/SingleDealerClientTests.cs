@@ -1344,6 +1344,172 @@ public sealed class SingleDealerClientTests
         }
     }
 
+    [Fact]
+    public async Task SnapshotConnections_DoesNotSwallowPendingStateChangedNotification()
+    {
+        await using var baseContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        var loopBlocked = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var releaseLoop = new ManualResetEventSlim(false);
+        var interceptLoopSnapshots = 1;
+        var inSnapshotQuery = 0;
+
+        var spyContext = new InterceptingDealerRuntimeContext(
+            baseContext,
+            inner =>
+            {
+                var snapshot = inner.ConnectionAttemptsSnapshot();
+                if (
+                    Volatile.Read(ref interceptLoopSnapshots) != 0
+                    && Volatile.Read(ref inSnapshotQuery) == 0
+                    && snapshot.Any(static a => a.State == ConnectionAttemptState.AttemptFailed)
+                )
+                {
+                    loopBlocked.TrySetResult();
+                    releaseLoop.Wait(TimeSpan.FromSeconds(5));
+                }
+                return snapshot;
+            }
+        );
+
+        var errors = new ZLinkRuntimeErrorSink();
+        using var stop = new CancellationTokenSource();
+        var taskRunner = new ZLinkRuntimeTaskRunner(errors, stop.Token);
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            spyContext,
+            new ZLinkSocketConfig(),
+            stop.Token,
+            errors,
+            taskRunner
+        );
+
+        var unusedEndpoint = NextLoopbackEndpoint();
+        client.AddManual(unusedEndpoint);
+
+        // Wait until the receive loop wakes on PollConnect (Connecting -> AttemptFailed)
+        // and blocks before applying the attempts snapshot to client state.
+        await loopBlocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var stateChangedAfterSnapshot = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        client.StateChanged += () => stateChangedAfterSnapshot.TrySetResult();
+
+        // Query SnapshotConnections BEFORE the receive loop applies AttemptFailed.
+        // This must not mutate stored attempt state or swallow the pending StateChanged.
+        Volatile.Write(ref inSnapshotQuery, 1);
+        try
+        {
+            _ = client.SnapshotConnections();
+        }
+        finally
+        {
+            Volatile.Write(ref inSnapshotQuery, 0);
+        }
+
+        Volatile.Write(ref interceptLoopSnapshots, 0);
+        releaseLoop.Set();
+
+        await stateChangedAfterSnapshot.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await stop.CancelAsync();
+    }
+
+    private sealed class InterceptingDealerRuntimeContext(
+        IZLinkBackendRuntimeContext inner,
+        Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts
+    ) : IZLinkBackendRuntimeContext
+    {
+        public void ConfigureCoreHwm(
+            AutoHwmProfile profile,
+            ulong memoryLimitBytes,
+            ulong budgetBytes
+        ) => inner.ConfigureCoreHwm(profile, memoryLimitBytes, budgetBytes);
+
+        public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() =>
+            inner.GetCoreHwmBudgetSnapshot();
+
+        public void ResetCoreHwmBudgetMetrics() => inner.ResetCoreHwmBudgetMetrics();
+
+        public void ConfigureApplicationJobQueue(ZLinkApplicationJobQueue applicationJobQueue) =>
+            inner.ConfigureApplicationJobQueue(applicationJobQueue);
+
+        public IDealerSocket CreateDealerSocket() =>
+            new InterceptingDealerSocket(inner.CreateDealerSocket(), snapshotAttempts);
+
+        public IRouterSocket CreateRouterSocket() => inner.CreateRouterSocket();
+
+        public IPubSocket CreatePublisherSocket() => inner.CreatePublisherSocket();
+
+        public ISubSocket CreateSubscriberSocket() => inner.CreateSubscriberSocket();
+
+        public IZLinkBackendSpotNode CreateSpotNode(string meshName) =>
+            inner.CreateSpotNode(meshName);
+
+        public IZLinkBackendStreamSocket CreateStreamSocket(
+            string standaloneMeshName,
+            IZLinkBackendSpotNode? actorDispatchNode = null
+        ) => inner.CreateStreamSocket(standaloneMeshName, actorDispatchNode);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class InterceptingDealerSocket(
+        IDealerSocket inner,
+        Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts
+    ) : IDealerSocket, Zlink.Framework.Runtime.Execution.IZLinkUnderlyingSocket
+    {
+        IZlinkSocket Zlink.Framework.Runtime.Execution.IZLinkUnderlyingSocket.UnderlyingSocket =>
+            inner;
+        public DealerSocketOptions Options => inner.Options;
+        CommonSocketOptions IZlinkSocket.Options => inner.Options;
+
+        public void Bind(string address) => inner.Bind(address);
+
+        public void Unbind(string address) => inner.Unbind(address);
+
+        public void Connect(string address) => inner.Connect(address);
+
+        public void Disconnect(string address) => inner.Disconnect(address);
+
+        public void DisconnectRid(RoutingId rid) => inner.DisconnectRid(rid);
+
+        public void SetRoutingId(RoutingId routingId) => inner.SetRoutingId(routingId);
+
+        public RoutingId GetRoutingId() => inner.GetRoutingId();
+
+        public SendOperation Send() => inner.Send();
+
+        public RequestOperation Request() => inner.Request();
+
+        public bool Recv(Received result, RecvFlags flags = RecvFlags.None) =>
+            inner.Recv(result, flags);
+
+        public ISocketMonitor MonitorOpen(SocketEvent events = SocketEvent.All) =>
+            inner.MonitorOpen(events);
+
+        public ISocketMonitor MonitorOpen(SocketEvent events, ulong bytes) =>
+            inner.MonitorOpen(events, bytes);
+
+        public IReadOnlyList<ConnectionAttempt> ConnectionAttemptsSnapshot() =>
+            snapshotAttempts(inner);
+
+        public void SetReceiveFlowState(ReceiveFlowState state) => inner.SetReceiveFlowState(state);
+
+        public void SetTlsServer(string cert, string key, bool requireClientCert = false) =>
+            inner.SetTlsServer(cert, key, requireClientCert);
+
+        public void SetTlsClient(string ca, string host, bool trustSystem = false) =>
+            inner.SetTlsClient(ca, host, trustSystem);
+
+        public void Close() => inner.Close();
+
+        public void Dispose() => inner.Dispose();
+
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
     {
         var deadline = Stopwatch.GetTimestamp();

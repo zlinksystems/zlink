@@ -1172,11 +1172,25 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     private IReadOnlyList<ZLinkClientServerConnectionSnapshot> SnapshotConnectionsOnLane()
     {
+        // PM review M3: Snapshot queries must never mutate _attemptsByEndpoint,
+        // otherwise a query that observes a transition before RunReceiveLoopAsync
+        // would swallow the edge and suppress StateChanged notifications.
+        Dictionary<string, ConnectionAttemptState> attemptsView = _attemptsByEndpoint;
         if (!_disposing)
         {
             try
             {
-                _ = ApplyAttemptsSnapshotOnLane(_dealer.ConnectionAttemptsSnapshot());
+                var live = _dealer.ConnectionAttemptsSnapshot();
+                attemptsView = new Dictionary<string, ConnectionAttemptState>(
+                    live.Count,
+                    StringComparer.Ordinal
+                );
+                foreach (var attempt in live)
+                {
+                    var normalized = ZLinkEndpointNotation.Normalize(attempt.Endpoint);
+                    if (normalized.Length != 0)
+                        attemptsView[normalized] = attempt.State;
+                }
             }
             catch (ObjectDisposedException) { }
         }
@@ -1200,7 +1214,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         {
             var autoDesc = FindAutomaticDescriptorForEndpointOnLane(endpoint);
             _monitorByEndpoint.TryGetValue(endpoint, out var mon);
-            var hasAttempt = _attemptsByEndpoint.TryGetValue(endpoint, out var attemptState);
+            var hasAttempt = attemptsView.TryGetValue(endpoint, out var attemptState);
 
             var serverRid = mon?.ServerRid ?? autoDesc?.ServerRid;
             // Spec 01-runtime-monitoring §5: a manual target that has never connected has no
