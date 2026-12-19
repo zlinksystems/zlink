@@ -41,7 +41,8 @@ fields are framework-managed context — not an application metadata key.
 | `flow_id` | Several messages and fan-out branches derived from the same cause | The framework runtime processing that flow's first work | Until work propagating to related branches finishes |
 
 The framework only uses `correlation_id` to link a reply with the
-currently pending request. `flow_id` is a value for observation and
+currently pending request. On ClientServer, Core links the two and this value is for observation only
+([ClientServer §5](../02-channel-transport/03-client-server-channel.en.md#5-send-request-and-reply)). `flow_id` is a value for observation and
 isn't used for message dedup, idempotency, or current-owner
 verification.
 
