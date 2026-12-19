@@ -663,10 +663,6 @@ export class ZLinkSubscriberReceiveLoop {
     }
   }
 
-  waitForInFlightHandlers(signal?: AbortSignal): Promise<void> {
-    return awaitWithAbort(this.pending.waitForZero(), signal);
-  }
-
   async stop(): Promise<void> {
     this.stoppedFlag = true;
     this.capacityStop.abort();
@@ -877,10 +873,6 @@ export class ZLinkRouteReceiveLoop {
         await batch.yieldAndReset();
       }
     }
-  }
-
-  waitForInFlightHandlers(signal?: AbortSignal): Promise<void> {
-    return awaitWithAbort(this.pending.waitForZero(), signal);
   }
 
   async stop(): Promise<void> {
