@@ -869,8 +869,9 @@ class socket_base_t : public own_t,
     int begin_public_part_receive_delivery_hold ();
     // A DEALER inbound FIFO can carry a private head (REPLY, error reply, or
     // network control frame) only after this socket admitted a REQUEST or
-    // attached a network pipe. Both set this flag inside the socket turn, and
-    // public receive reads it inside the receive attempt turn. Sticky.
+    // attached a network pipe. A ROUTER application FIFO never receives REPLY
+    // or error replies, so it can carry a private head (network control frame)
+    // only after attaching a network or peer-less pipe. Sticky.
     bool private_inbound_possible () const
     {
         return _private_inbound_possible.load (std::memory_order_acquire);

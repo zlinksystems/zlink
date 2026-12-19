@@ -1262,6 +1262,12 @@ void zlink::socket_base_t::enable_private_inbound_possible ()
     //  Reclassify them once under the current socket turn before the first
     //  REQUEST is written so a subsequent REPLY arriving on an empty pipe
     //  wakes read_activated() and the completion owner.
+    //
+    //  ROUTER does not need this pass: any pipe attached while this flag was
+    //  false is inproc, inproc controls travel via mailbox commands rather
+    //  than the physical FIFO, and ROUTER never receives REPLY/error replies
+    //  on an application FIFO. A newly attached network pipe is reclassified
+    //  immediately after xattach_pipe() in attach_pipe().
     if (options.type != ZLINK_CORE_SOCKET_DEALER)
         return;
 
