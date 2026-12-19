@@ -867,6 +867,21 @@ class socket_base_t : public own_t,
     // Keep a following REPLY private until a DATA record retained after
     // BUFFER_TOO_SMALL is delivered to its caller.
     int begin_public_part_receive_delivery_hold ();
+    // A DEALER inbound FIFO can carry a private head (REPLY, error reply, or
+    // network control frame) only after this socket admitted a REQUEST or
+    // attached a network pipe. Both set this flag inside the socket turn, and
+    // public receive reads it inside the receive attempt turn. Sticky.
+    bool private_inbound_possible () const
+    {
+        return _private_inbound_possible.load (std::memory_order_acquire);
+    }
+    void mark_private_inbound_possible ()
+    {
+        if (unlikely (
+              !_private_inbound_possible.load (std::memory_order_relaxed)))
+            enable_private_inbound_possible ();
+    }
+    void enable_private_inbound_possible ();
     void bind_public_part_receive_delivery_hold (pipe_t *source_pipe_);
     void end_public_part_receive_delivery_hold ();
 
@@ -1570,6 +1585,7 @@ class socket_base_t : public own_t,
     //  bounded owner turn.
     std::atomic<pipe_t *> _ready_count1_completion_pipes;
     std::atomic<bool> _public_part_receive_delivery_hold_active;
+    std::atomic<bool> _private_inbound_possible;
     pipe_t *_public_part_receive_delivery_hold_pipe;
     transport_pair_key_t _public_part_receive_delivery_hold_key;
     //  Socket-wide local receive-flow state, guarded by _transport_pairs_sync

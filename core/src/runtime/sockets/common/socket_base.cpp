@@ -126,6 +126,7 @@ zlink::socket_base_t::socket_base_t (ctx_t *parent_, uint32_t tid_, int sid_) :
     _local_peer_weight (100),
     _ready_count1_completion_pipes (NULL),
     _public_part_receive_delivery_hold_active (false),
+    _private_inbound_possible (false),
     _public_part_receive_delivery_hold_pipe (NULL),
     _public_part_receive_delivery_hold_key (0, 0),
     _local_receive_flow_state (flow_state::receive_flow_running),

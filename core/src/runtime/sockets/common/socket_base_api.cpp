@@ -1251,6 +1251,36 @@ bool zlink::socket_base_t::reclassify_transport_pair_application_head (
     return queued;
 }
 
+void zlink::socket_base_t::enable_private_inbound_possible ()
+{
+    if (_private_inbound_possible.exchange (true, std::memory_order_acq_rel))
+        return;
+
+    //  An inproc DEALER that previously drained DATA with private inbound
+    //  disabled skipped reclassify_transport_pair_application_head(), leaving
+    //  _head_reclassify_wake unarmed on attached count-1 application pipes.
+    //  Reclassify them once under the current socket turn before the first
+    //  REQUEST is written so a subsequent REPLY arriving on an empty pipe
+    //  wakes read_activated() and the completion owner.
+    if (options.type != ZLINK_CORE_SOCKET_DEALER)
+        return;
+
+    std::vector<pipe_t *> application_pipes;
+    {
+        scoped_lock_t lock (_transport_pairs_sync);
+        for (transport_pairs_t::const_iterator it = _transport_pairs.begin (),
+                                               end = _transport_pairs.end ();
+             it != end; ++it) {
+            if (it->second.ready && it->second.expected_lane_count == 1u
+                && it->second.application)
+                application_pipes.push_back (it->second.application);
+        }
+    }
+    for (size_t i = 0; i < application_pipes.size (); ++i)
+        (void) reclassify_transport_pair_application_head (
+          application_pipes[i]);
+}
+
 int zlink::socket_base_t::begin_public_part_receive_delivery_hold ()
 {
     scoped_lock_t lock (_transport_pairs_sync);

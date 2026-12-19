@@ -669,6 +669,7 @@ zlink::socket_base_t::try_request_admission_submit_fast (
   std::optional<socket_public_send_scope_t> &send_scope_)
 {
     zlink_assert (send_scope_ && send_scope_->acquired ());
+    mark_private_inbound_possible ();
     // Every result but admitted keeps the scope with its socket turn: a
     // DONTWAIT refusal resolves and registers its wait in this same turn, and
     // a blocking request releases the whole scope before selecting.
@@ -897,6 +898,7 @@ int zlink::socket_base_t::request_admission_submit_blocking (
         return -1;
     }
 
+    mark_private_inbound_possible ();
     submit_timeout_budget_t timeout (&_clock, send_timeout_ms ());
     request_submit_selection_t selection;
     const request_admission_fast_result_t fast_result =
