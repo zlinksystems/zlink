@@ -193,6 +193,12 @@ in brackets, writes the port in decimal without leading zeros, and removes trail
 path. An IPv6 zone ID is kept as is, and for `ipc` only the scheme and whitespace change. Names
 aren't resolved, so `localhost` and `127.0.0.1` are different endpoints.
 
+The only exception is a Server registered in the same process. If that Server listens on a wildcard or
+loopback address, and a manual endpoint has the same port as that listener and a loopback host
+(`localhost`, `127.0.0.0/8`, `::1`), the manual endpoint is treated as that Server's endpoint. Otherwise
+one Server would get two connections with the same RID, and one of them would be rejected and retried
+over and over.
+
 - **When a descriptor disappears, the connection to its endpoint is closed.** Requests sent
   over that connection end as described in [§7](#7-server-restart).
 - **The connection of a descriptor marked draining is not closed,** because replies to

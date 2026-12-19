@@ -169,6 +169,10 @@ endpoint에 대한 두 번째 연결을 별도 연결로 다루므로, 중복 RI
 바꾸고 경로 끝의 `/`를 없애는 것까지다. IPv6 zone ID는 그대로 두고, `ipc`는 scheme과 공백만 바꾼다. 이름을 주소로
 풀지 않으므로 `localhost`와 `127.0.0.1`은 서로 다른 endpoint다.
 
+예외는 같은 process에 등록한 Server 하나뿐이다. 그 Server가 wildcard나 loopback 주소에서 받고, manual endpoint의
+port가 그 listener의 port와 같으며 host가 loopback 표기(`localhost`, `127.0.0.0/8`, `::1`)이면 그 Server의 endpoint로
+본다. 그러지 않으면 한 Server에 연결이 둘 생기고, 두 연결의 RID가 같아 하나가 거절된 뒤 재연결을 되풀이한다.
+
 - **Descriptor가 사라지면 그 endpoint의 연결을 끊는다.** 그 연결로 나간 request는 [§7](#7-server-재시작)대로 끝난다.
 - **Draining으로 표시된 descriptor의 연결은 끊지 않는다.** 이미 보낸 request의 reply를 받아야 하기 때문이다.
 
