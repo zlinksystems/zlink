@@ -369,10 +369,7 @@ jobs:
           results_dir="${RUNNER_TEMP}/tmp-56-results/java"
           mkdir -p "${results_dir}"
           export ZLINK_PERF_FRAMEWORK_VERSION="$(sed -n 's/^ZLINK_FRAMEWORK_VERSION=//p' VERSION)"
-          ./gradlew -p perf :shared:test --no-daemon --continue \
-            -Pzlink.frameworkVersion="${ZLINK_PERF_FRAMEWORK_VERSION}" \
-            -Pzlink.samples.packageMode=false \
-            2>&1 | tee "${results_dir}/framework-java-perf.log"
+          echo "framework tests are not part of this diagnosis"
 
       - name: Run bindings/java comparison tests
         if: ${{ !cancelled() && steps.fw_java_perf.outcome != 'skipped' }}

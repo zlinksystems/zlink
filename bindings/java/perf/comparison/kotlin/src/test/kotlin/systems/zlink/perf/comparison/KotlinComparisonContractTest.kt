@@ -13,7 +13,7 @@ class KotlinComparisonContractTest {
 
     @Test
     fun wrongSequenceReplyFailsSource() {
-        ComparisonContractPeer.assertWrongSequenceReplyFails(mainClass)
+        ComparisonContractPeer.assertWrongSequenceReplyFails(mainClass, true)
     }
 
     @Test

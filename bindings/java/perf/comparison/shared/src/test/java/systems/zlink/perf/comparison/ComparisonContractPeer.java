@@ -59,7 +59,7 @@ final class ComparisonContractPeer {
         }
     }
 
-    static void assertWrongSequenceReplyFails(String mainClass) throws Exception {
+    static void assertWrongSequenceReplyFails(String mainClass, boolean keepReading) throws Exception {
         try (var context = Comparison.createContext();
                 var router = context.createRouterSocket()) {
             router.bind("tcp://127.0.0.1:*");
@@ -68,7 +68,12 @@ final class ComparisonContractPeer {
                 expectControl(router, "!start " + RUN_ID + " 1");
                 HeldRequest first = receiveData(router, Duration.ofSeconds(2));
                 assertTrue(first != null, "did not receive first request");
+                // Let the source fill its send queue before it fails.
+                Thread.sleep(300);
                 sendEcho(router, first, "999");
+                long limit = System.nanoTime() + Duration.ofSeconds(8).toNanos();
+                while (keepReading && source.process.isAlive() && System.nanoTime() < limit)
+                    receiveAny(router, Duration.ofMillis(50));
                 ProcessOutcome outcome = source.awaitExit();
                 assertNotEquals(0, outcome.exitCode, "wrong-sequence reply should fail source");
                 assertTrue(
