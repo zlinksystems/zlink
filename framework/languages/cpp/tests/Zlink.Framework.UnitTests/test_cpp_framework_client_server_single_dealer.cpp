@@ -3846,4 +3846,232 @@ TEST (ClientServerSingleDealer, ServerRestartWithNewRidDoesNotAttachNewDescripto
       << "snapshot still paired old_rid with restarted Server 2's descriptor";
 }
 
+// Follow-up 5 #1 (Spec 03-client-server-channel.ko.md §6):
+// During drain (after publish_draining(), before mailbox close), newly arriving requests must end
+// with Rejected and one-way sends must be dropped & recorded once, while requests accepted before
+// drain finish and reply normally on BOTH Store and Manual paths. Once the application queue
+// (mailbox) is closed for host shutdown, newly arriving requests end with ShuttingDown.
+TEST (ClientServerSingleDealer, DrainRejectsNewRequestAndSendWhileCompletingInflightOnStoreAndManual)
+{
+    for (const bool manual_path : {false, true}) {
+        SCOPED_TRACE (manual_path ? "manual" : "store");
+        protocol::client_server_server_admission_t desc{
+          "f5-drain", {'f', '5'}, 1, 1, 100, fw::runtime::mesh::service_node_state_t::serving,
+          "default", 16 * 1024 * 1024, "tcp://127.0.0.1:0"};
+        cs::raw_client_server_server_t server (
+          fw::test::runtime_failure_options (cs::raw_client_server_server_options_t{desc}));
+        server.start ();
+
+        std::mutex err_mutex;
+        std::vector<fw::message_dispatch_error_event_t> errors;
+        fw::dispatch_options_t dispatch_opts;
+        fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+          dispatch_opts, [&] (const fw::message_dispatch_error_event_t &ev) {
+              std::lock_guard lock (err_mutex);
+              errors.push_back (ev);
+          });
+
+        zlink::context_t ctx;
+        zlink::dealer_socket_t dealer (ctx);
+        dealer.options ().linger (0ms);
+        dealer.set_routing_id (zlink::routing_id_t::from ("f5-cli"));
+        auto mon = dealer.monitor_open (zlink::monitor_event::connection_ready);
+        fw::test::completion_poller_driver_t completions (dealer);
+        dealer.connect (server.endpoint ());
+        ASSERT_TRUE (wait_for_monitor (mon, zlink::monitor_event::connection_ready));
+
+        // 1. Send request #1 BEFORE drain and accept it on the server without replying yet.
+        auto pre_req = make_channel_record (messaging::message_kind_t::request, "f5-drain",
+                                            cs_echo_request_t::packet_name,
+                                            R"({"seq":1,"payload":"pre"})", "f5-pre-1");
+        auto pre_pending =
+          await_raw_reply (dealer.request ().message (pre_req).timeout (3s).async ().reply);
+
+        std::optional<zlink::routing_id_t> manual_pre_rid;
+        std::optional<zlink::reply_token_t> manual_pre_token;
+        messaging::envelope_header_t manual_pre_header;
+
+        const auto accept_deadline = std::chrono::steady_clock::now () + 3s;
+        bool accepted_pre = false;
+        while (!accepted_pre && std::chrono::steady_clock::now () < accept_deadline) {
+            if (manual_path) {
+                zlink::received_t rec;
+                if (server.router ().recv (rec, zlink::recv_flags_t::dontwait) == 0) {
+                    ASSERT_TRUE (
+                      server.accept_manual_inbound (rec, &dispatch_opts, &manual_pre_header));
+                    ASSERT_TRUE (rec.routing_id ().has_value ());
+                    ASSERT_TRUE (rec.reply_token ().has_value ());
+                    manual_pre_rid = *rec.routing_id ();
+                    manual_pre_token = *rec.reply_token ();
+                    rec.close ();
+                    accepted_pre = true;
+                }
+            } else {
+                const auto r =
+                  server.pump_one (nullptr, nullptr, nullptr, &dispatch_opts).result ().value ();
+                if (r != cs::client_server_pump_result_t::no_data) {
+                    ASSERT_EQ (cs::client_server_pump_result_t::application, r);
+                    accepted_pre = true;
+                }
+            }
+            if (!accepted_pre)
+                std::this_thread::sleep_for (1ms);
+        }
+        ASSERT_TRUE (accepted_pre);
+
+        // 2. Submit request #2, one-way send #3, and (on store path) request #4 onto the wire
+        //    before weight=0 reaches the client (reproducing the Spec 03 §6 race).
+        auto drain_req = make_channel_record (messaging::message_kind_t::request, "f5-drain",
+                                              cs_echo_request_t::packet_name,
+                                              R"({"seq":2,"payload":"during-drain"})", "f5-drain-2");
+        auto drain_pending =
+          await_raw_reply (dealer.request ().message (drain_req).timeout (2s).async ().reply);
+
+        auto drain_send = make_channel_record (messaging::message_kind_t::command, "f5-drain",
+                                               cs_oneway_t::packet_name, R"({"seq":3})");
+        dealer.send ().message (drain_send).submit ();
+
+        std::optional<fw::task_t<std::vector<zlink::message_t>>> shutdown_pending;
+        if (!manual_path) {
+            auto shutdown_req = make_channel_record (
+              messaging::message_kind_t::request, "f5-drain", cs_echo_request_t::packet_name,
+              R"({"seq":4,"payload":"after-seal"})", "f5-seal-4");
+            shutdown_pending.emplace (
+              await_raw_reply (dealer.request ().message (shutdown_req).timeout (2s).async ().reply));
+        }
+
+        // Wait until the queued frames have reached the server socket, then begin drain.
+        ASSERT_TRUE (wait_until ([&] {
+            const auto ready = server.poll (10ms, true);
+            return ready.has_value () && *ready != zlink::poll_event_flag_t::none;
+        }, 2s));
+        server.publish_draining ();
+
+        // 3. Pump request #2 (must be rejected with Rejected and NOT enter mailbox) and
+        //    one-way send #3 (must be dropped and recorded once).
+        const auto pump_next = [&] () -> bool {
+            const auto deadline = std::chrono::steady_clock::now () + 2s;
+            while (std::chrono::steady_clock::now () < deadline) {
+                if (manual_path) {
+                    zlink::received_t rec;
+                    if (server.router ().recv (rec, zlink::recv_flags_t::dontwait) == 0) {
+                        const bool accepted = server.accept_manual_inbound (rec, &dispatch_opts);
+                        rec.close ();
+                        return accepted;
+                    }
+                } else {
+                    const auto r = server.pump_one (nullptr, nullptr, nullptr, &dispatch_opts)
+                                     .result ()
+                                     .value ();
+                    if (r != cs::client_server_pump_result_t::no_data)
+                        return r == cs::client_server_pump_result_t::application;
+                }
+                std::this_thread::sleep_for (1ms);
+            }
+            ADD_FAILURE () << "timed out waiting for inbound frame";
+            return true;
+        };
+
+        EXPECT_FALSE (pump_next ()) << "request arriving during drain must not be accepted";
+        EXPECT_FALSE (pump_next ()) << "one-way send arriving during drain must not be accepted";
+
+        const auto drain_reply = drain_pending.result ();
+        ASSERT_TRUE (drain_reply) << "draining request must receive Rejected error reply";
+        const auto drain_wire =
+          protocol::decode_record (drain_reply.value (), protocol::record_kind_t::channel);
+        const auto drain_header =
+          messaging::envelope_codec_t{}.decode_header (drain_wire.head, false);
+        ASSERT_TRUE (drain_header);
+        EXPECT_EQ (messaging::message_kind_t::error, drain_header.value ().kind);
+        EXPECT_EQ ("rejected", drain_header.value ().error_code.value_or (""));
+        EXPECT_EQ ("f5-drain-2", std::string_view (drain_header.value ().correlation_id));
+
+        {
+            std::lock_guard lock (err_mutex);
+            ASSERT_EQ (1u, errors.size ())
+              << "draining one-way send must be dropped and recorded once";
+            EXPECT_EQ (fw::dispatch_message_kind_t::send, errors[0].message_kind);
+            EXPECT_EQ (fw::dispatch_error_action_t::drop, errors[0].action);
+            EXPECT_EQ ("f5-drain", errors[0].channel_name.value_or (""));
+        }
+
+        // 4. Complete and reply to in-flight request #1 accepted BEFORE drain.
+        if (manual_path) {
+            fw::detail::channel_reply_writer_t writer;
+            auto reply_header = writer.create_reply_header (
+              messaging::message_kind_t::response, "f5-drain", manual_pre_header);
+            reply_header.content_type = "application/json";
+            const auto body = zlink::message_t::from (R"({"seq":1,"server":"manual-ok"})");
+            auto wire_reply =
+              messaging::envelope_codec_t{}.encode_channel_record (reply_header, body.bytes ());
+            server.router ()
+              .reply (*manual_pre_rid, *manual_pre_token)
+              .message (wire_reply)
+              .submit ();
+        } else {
+            EXPECT_EQ (1u, server.mailbox ().pending_messages (
+                             fw::runtime::mesh::service_mailbox_domain_t::application));
+            const auto owner = fw::runtime::mesh::service_mailbox_t::application_owner (
+              fw::runtime::host::owner_kind_t::channel, "f5-drain");
+            ASSERT_TRUE (server.mailbox ().begin_application_drain (owner));
+            auto claim = server.mailbox ().try_claim_owner (
+              fw::runtime::mesh::service_mailbox_domain_t::application, owner, 8, 1024 * 1024);
+            ASSERT_NE (nullptr, claim);
+            ASSERT_EQ (1u, claim->records.size ());
+            const auto &record = *claim->records.front ();
+            EXPECT_EQ ("f5-pre-1", record.envelope_header.correlation_id);
+            ASSERT_TRUE (server
+                           .reply (record, zlink::message_t::from (R"({"seq":1,"server":"store-ok"})"),
+                                   "application/json")
+                           .result ()
+                           .value ());
+            server.mailbox ().release (*claim);
+            server.mailbox ().end_application_drain (owner);
+        }
+
+        const auto pre_reply = pre_pending.result ();
+        ASSERT_TRUE (pre_reply) << "in-flight request accepted before drain must receive reply";
+        const auto pre_wire =
+          protocol::decode_record (pre_reply.value (), protocol::record_kind_t::channel);
+        const auto pre_header = messaging::envelope_codec_t{}.decode_header (pre_wire.head, false);
+        ASSERT_TRUE (pre_header);
+        EXPECT_EQ (messaging::message_kind_t::response, pre_header.value ().kind);
+        EXPECT_EQ ("f5-pre-1", std::string_view (pre_header.value ().correlation_id));
+
+        // 5. After host closes the application queue (mailbox.close()), a newly arriving request
+        //    ends with ShuttingDown (Spec 03 §6 final sentence).
+        if (!manual_path) {
+            server.mailbox ().close ();
+            const auto deadline = std::chrono::steady_clock::now () + 2s;
+            bool pumped_sealed = false;
+            while (!pumped_sealed && std::chrono::steady_clock::now () < deadline) {
+                const auto r = server.pump_one (nullptr, nullptr, nullptr, &dispatch_opts)
+                                 .result ()
+                                 .value ();
+                if (r != cs::client_server_pump_result_t::no_data) {
+                    EXPECT_EQ (cs::client_server_pump_result_t::backpressured, r);
+                    pumped_sealed = true;
+                } else {
+                    std::this_thread::sleep_for (1ms);
+                }
+            }
+            ASSERT_TRUE (pumped_sealed);
+            const auto seal_reply = shutdown_pending->result ();
+            ASSERT_TRUE (seal_reply);
+            const auto seal_wire =
+              protocol::decode_record (seal_reply.value (), protocol::record_kind_t::channel);
+            const auto seal_header =
+              messaging::envelope_codec_t{}.decode_header (seal_wire.head, false);
+            ASSERT_TRUE (seal_header);
+            EXPECT_EQ (messaging::message_kind_t::error, seal_header.value ().kind);
+            EXPECT_EQ ("shutting_down", seal_header.value ().error_code.value_or (""));
+            EXPECT_EQ ("f5-seal-4", std::string_view (seal_header.value ().correlation_id));
+        }
+
+        mon.close ();
+        dealer.close ();
+        server.close ();
+    }
+}
+
 } // namespace
