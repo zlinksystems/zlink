@@ -109,21 +109,21 @@ internal sealed class ZLinkSpotOutboundEndpoint(
         CancellationToken cancellationToken
     )
     {
-        ZLinkOperationAdmission admission;
+        var ownsRecord = true;
         try
         {
             activation.EnsureOperationAllowed();
-            admission = await runtime.AdmitOperationAsync().ConfigureAwait(false);
+            using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
+            ownsRecord = false;
+            return await runtime
+                .SendClientServerChannelAsync(channelName, record, cancellationToken)
+                .ConfigureAwait(false);
         }
-        catch
+        finally
         {
-            record.Dispose();
-            throw;
+            if (ownsRecord)
+                record.Dispose();
         }
-        using var operation = admission.Enter();
-        return await runtime
-            .SendClientServerChannelAsync(channelName, record, cancellationToken)
-            .ConfigureAwait(false);
     }
 
     public async ValueTask<ZLinkOneWaySubmitResult> SendToChannelAsync(
