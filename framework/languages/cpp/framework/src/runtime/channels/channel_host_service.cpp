@@ -255,32 +255,34 @@ class channel_host_service_t::server_loop_t
                 auto next_permit = (**permit).take ();
                 while (next_permit && budget.can_receive ()
                        && !_stop->load (std::memory_order_acquire)) {
+                    mesh::service_mailbox_record_t incoming{};
+                    auto &received = incoming.receive_target ();
                     const int rc =
-                      _source->router ().recv (_received, zlink::recv_flags_t::dontwait);
+                      _source->router ().recv (received, zlink::recv_flags_t::dontwait);
                     if (rc != static_cast<int> (zlink::recv_result_t::ok))
                         break;
                     // A single-part wire record stays one Core message until the handler thread
                     // splits it, so this thread allocates no slice holders or part vectors.
                     std::size_t bytes = 0;
-                    if (_received.is_single_part ())
-                        bytes = _received.first_part ().size ();
+                    if (received.is_single_part ())
+                        bytes = received.first_part ().size ();
                     else
-                        for (const auto &part : _received.parts ())
+                        for (const auto &part : received.parts ())
                             bytes += part.size ();
                     budget.account (bytes);
-                    if (auto control = _source->consume_control (_received)) {
-                        _received.close ();
+                    if (auto control = _source->consume_control (received)) {
+                        received.close ();
                         next = _source->next_liveness_activity ();
                     } else {
-                        if (next && _received.routing_id ()) {
+                        if (next && received.routing_id ()) {
                             mesh::service_mailbox_record_t record{};
-                            record.source_routing_id = _received.routing_id ()->to_bytes ();
+                            record.source_routing_id = received.routing_id ()->to_bytes ();
                             activity.push_back ({std::move (record),
                                                  {},
                                                  mesh::service_liveness_registry_t::clock_t::now (),
-                                                 _received.route_generation ()});
+                                                 received.route_generation ()});
                         }
-                        enqueue_application (_received, std::move (next_permit));
+                        enqueue_application (incoming, std::move (next_permit));
                     }
                     next_permit = (**permit).take ();
                 }
@@ -325,12 +327,10 @@ class channel_host_service_t::server_loop_t
           [registry = _server_owners, name = _channel_name] { registry->finish_stop (name); });
     }
 
-    void enqueue_application (zlink::received_t &received, application_job_queue_t::permit_t permit)
+    void enqueue_application (mesh::service_mailbox_record_t &record,
+                              application_job_queue_t::permit_t permit)
     {
-        // The owner key and routing id stay beside the record or in the received frame, so the
-        // queued record owns no extra heap object for the draining thread to free.
-        auto record = mesh::service_mailbox_record_t::from_received (
-          std::string{}, mesh::service_mailbox_domain_t::application, std::move (received), false);
+        record.domain = mesh::service_mailbox_domain_t::application;
         // The permit travels inside the record: no shared control block or std::function is
         // allocated here and freed by the draining thread.
         record.application_permit.emplace (std::move (permit));
@@ -636,7 +636,6 @@ class channel_host_service_t::server_loop_t
     std::shared_ptr<application_job_queue_t> _application_jobs;
     application_job_queue_t::supply_request_t _supply;
     std::shared_ptr<client_server::server_owner_registry_t> _server_owners;
-    zlink::received_t _received;
     std::shared_ptr<client_server::raw_client_server_server_t> _source;
     std::set<std::string> _pending_handshake_remotes;
     std::optional<int> _applied_peer_weight;
