@@ -6,7 +6,7 @@ use crate::contracts::errors::results::ConfigResult;
 /// The 255 byte bound maps to the C routing-id contract, but this public value
 /// does not expose the native mirror type.
 #[repr(C)]
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug)]
 pub struct RoutingId {
     pub(crate) size: u8,
     pub(crate) data: [u8; 255],
@@ -111,6 +111,21 @@ fn hex_nibble(value: u8) -> Option<u8> {
         b'a'..=b'f' => Some(value - b'a' + 10),
         b'A'..=b'F' => Some(value - b'A' + 10),
         _ => None,
+    }
+}
+
+// Only the first `size` bytes are the id. A received value may hold other bytes after them.
+impl PartialEq for RoutingId {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl Eq for RoutingId {}
+
+impl std::hash::Hash for RoutingId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_bytes().hash(state);
     }
 }
 

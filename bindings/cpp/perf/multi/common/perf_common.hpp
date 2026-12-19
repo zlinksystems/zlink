@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <climits>
 #include <cstddef>
@@ -41,6 +42,18 @@ namespace multi
 {
 
 typedef ::perf::socket_t perf_socket_t;
+
+template <typename Record> struct close_receive_record_t
+{
+    Record &record;
+
+    ~close_receive_record_t ()
+    {
+        const int saved_errno = errno;
+        record.close ();
+        errno = saved_errno;
+    }
+};
 
 static const char *k_stop_token = "__zlink_perf_stop__";
 
