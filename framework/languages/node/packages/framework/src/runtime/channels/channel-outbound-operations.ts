@@ -38,7 +38,7 @@ import {
   decodeChannelReply,
   encodeChannelEnvelopeParts,
   encodeChannelEnvelopePartsAtDeadline,
-  encodeChannelRecordMessageAtDeadline,
+  encodeChannelRecordBufferAtDeadline,
   newChannelCorrelationId,
   type ZLinkChannelEnvelopeCodecRegistry,
   ZLinkChannelMessageKind
@@ -96,43 +96,23 @@ export class ZLinkChannelOutboundOperations {
   ): ZLinkSubmitResult | Promise<ZLinkSubmitResult> {
     const dealer = this.sockets.clientDealerForOutbound(channelName);
     const flowEnabled = this.dispatchServices.flowCreationEnabled();
-    const allocator = dealerRecordAllocator(dealer);
-    const payload =
-      allocator !== undefined
-        ? (encodeChannelRecordMessageAtDeadline(
-            ZLinkChannelMessageKind.Command,
-            channelName,
-            packetName,
-            message,
-            undefined,
-            undefined,
-            this.codecs,
-            undefined,
-            flowEnabled,
-            metadata,
-            allocator
-          ) as Message)
-        : (encodeChannelEnvelopeParts(
-            ZLinkChannelMessageKind.Command,
-            channelName,
-            packetName,
-            message,
-            undefined,
-            undefined,
-            this.codecs,
-            undefined,
-            flowEnabled,
-            metadata,
-            false
-          ) as readonly Message[]);
+    const payload = encodeChannelRecordBufferAtDeadline(
+      ZLinkChannelMessageKind.Command,
+      channelName,
+      packetName,
+      message,
+      undefined,
+      undefined,
+      this.codecs,
+      undefined,
+      flowEnabled,
+      metadata
+    );
     if (dealer.submitSend !== undefined) {
       let submission: import('../backend/raw-binding-port').ZLinkRawSendSubmission;
       try {
         submission = dealer.submitSend(payload);
       } catch (error) {
-        if (!(isZLinkBackendResultError(error) && error.phase === 'completion')) {
-          closeOutboundPayload(payload);
-        }
         if (isZLinkBackendResultError(error) && error.operation === 'submit') {
           return classifySubmitResult(
             error.result,
@@ -151,7 +131,8 @@ export class ZLinkChannelOutboundOperations {
       const flow = flowEnabled ? currentFlowContext() : undefined;
       return submission.admitted.then(
         () => {
-          if (flow !== undefined) runWithFlow(flow, () => this.traceSend(channelName, packetName, undefined));
+          if (flow !== undefined)
+            runWithFlow(flow, () => this.traceSend(channelName, packetName, undefined));
           else this.traceSend(channelName, packetName, undefined);
           return submittedResult;
         },
@@ -169,21 +150,18 @@ export class ZLinkChannelOutboundOperations {
         }
       );
     }
-    return this.sendAsyncFallback(channelName, packetName, dealer, payload);
+    return this.sendAsyncFallback(channelName, packetName, dealer, [payload]);
   }
 
   private async sendAsyncFallback(
     channelName: string,
     packetName: string | undefined,
     dealer: ReturnType<ZLinkChannelSocketRegistry['clientDealerForOutbound']>,
-    payload: Message | readonly Message[]
+    payload: readonly Buffer[]
   ): Promise<ZLinkSubmitResult> {
     try {
       await dealer.send(payload);
     } catch (error) {
-      if (!(isZLinkBackendResultError(error) && error.phase === 'completion')) {
-        closeOutboundPayload(payload);
-      }
       if (isZLinkBackendResultError(error) && error.operation === 'submit') {
         return classifySubmitResult(
           error.result,
@@ -285,35 +263,18 @@ export class ZLinkChannelOutboundOperations {
         const deadlineMs = timeoutMs === undefined ? undefined : performance.now() + timeoutMs;
         const deadlineUnixMs = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
         correlationId = newChannelCorrelationId();
-        const allocator = dealerRecordAllocator(dealer);
-        const payload =
-          allocator !== undefined
-            ? (encodeChannelRecordMessageAtDeadline(
-                ZLinkChannelMessageKind.Request,
-                channelName,
-                packetName,
-                request,
-                deadlineUnixMs,
-                undefined,
-                this.codecs,
-                correlationId,
-                flowEnabled,
-                metadata ?? EMPTY_OUTBOUND_METADATA,
-                allocator
-              ) as Message)
-            : (encodeChannelEnvelopePartsAtDeadline(
-                ZLinkChannelMessageKind.Request,
-                channelName,
-                packetName,
-                request,
-                deadlineUnixMs,
-                undefined,
-                this.codecs,
-                correlationId,
-                flowEnabled,
-                metadata,
-                false
-              ) as readonly Message[]);
+        const payload = encodeChannelRecordBufferAtDeadline(
+          ZLinkChannelMessageKind.Request,
+          channelName,
+          packetName,
+          request,
+          deadlineUnixMs,
+          undefined,
+          this.codecs,
+          correlationId,
+          flowEnabled,
+          metadata ?? EMPTY_OUTBOUND_METADATA
+        );
         this.dispatchServices.beginOutbound(ZLinkMessageFlowOutcome.Sent)?.trace({
           surface: ZLinkDispatchErrorSurface.Channel,
           messageKind: ZLinkDispatchMessageKind.Request,
@@ -327,7 +288,6 @@ export class ZLinkChannelOutboundOperations {
         try {
           submission = dealer.submitRequest(payload, timeoutMs);
         } catch (error) {
-          closeOutboundPayload(payload);
           throw mapClientServerRequestError(channelName, error, signal);
         }
         if (submission.result !== SubmitResult.Backpressured) {
@@ -562,8 +522,8 @@ export class ZLinkChannelOutboundOperations {
           correlationId,
           this.dispatchServices.flowCreationEnabled(),
           metadata,
-          dealer.allocateRecord
-        ) as readonly Message[];
+          'record'
+        );
         this.dispatchServices.beginOutbound(ZLinkMessageFlowOutcome.Sent)?.trace({
           surface: ZLinkDispatchErrorSurface.Channel,
           messageKind: ZLinkDispatchMessageKind.Request,
@@ -573,18 +533,13 @@ export class ZLinkChannelOutboundOperations {
           packetName,
           correlationId
         });
-        try {
-          dealer.request(
-            parts,
-            remainingRequestTimeout(`Channel request '${channelName}'`, deadlineMs),
-            onAdmitted,
-            requestOperation,
-            receiver
-          );
-        } catch (error) {
-          closeMessages(parts);
-          throw error;
-        }
+        dealer.request(
+          parts,
+          remainingRequestTimeout(`Channel request '${channelName}'`, deadlineMs),
+          onAdmitted,
+          requestOperation,
+          receiver
+        );
       },
       (raw) => {
         const replyParts = raw as readonly Message[];
@@ -930,20 +885,6 @@ export function isRemoteChannelErrorReply(error: unknown): boolean {
     'origin' in error &&
     (error as { readonly origin?: unknown }).origin !== undefined
   );
-}
-
-function dealerRecordAllocator(
-  dealer: ReturnType<ZLinkChannelSocketRegistry['clientDealerForOutbound']>
-): ((byteLength: number) => Message) | undefined {
-  return (dealer as { readonly allocateRecord?: (byteLength: number) => Message }).allocateRecord;
-}
-
-function closeOutboundPayload(payload: Message | readonly Message[]): void {
-  if (Array.isArray(payload)) {
-    closeMessages(payload);
-  } else {
-    (payload as Message).close();
-  }
 }
 
 function mapClientServerRequestError(

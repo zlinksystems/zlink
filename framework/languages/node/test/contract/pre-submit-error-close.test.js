@@ -27,22 +27,6 @@ const {
 } = require('../../packages/framework/dist/runtime/channels/channel-outbound-operations');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist/contracts');
 
-function makeCountingAllocator(nativeAllocate) {
-  const allocated = [];
-  const allocateRecord = (byteLength) => {
-    const message = nativeAllocate(byteLength);
-    const entry = { closes: 0 };
-    const close = message.close.bind(message);
-    message.close = () => {
-      entry.closes += 1;
-      close();
-    };
-    allocated.push(entry);
-    return message;
-  };
-  return { allocateRecord, allocated };
-}
-
 function testDescriptor(nodeRoutingId) {
   return {
     meshName: 'pre-submit-mesh',
@@ -62,15 +46,14 @@ function testDescriptor(nodeRoutingId) {
   };
 }
 
-test('ClientServer closes allocated native message once and reports timeout once when deadline expires before submit', async (t) => {
+test('ClientServer allocates 0 native messages and reports timeout once when deadline expires before submit', async (t) => {
   let now = 100;
   t.mock.method(performance, 'now', () => now);
-  const { allocateRecord, allocated } = makeCountingAllocator((n) => zlink.Message.allocate(n));
+  const allocMock = t.mock.method(zlink.Message, 'allocate');
 
   let submitCalls = 0;
   const socket = wrapSocket({
     request() {
-      // Advance clock past deadline inside adapter request(), BEFORE submitBindingRequest checks remainingRequestTimeout.
       now = 200;
       return {
         message() {
@@ -87,7 +70,6 @@ test('ClientServer closes allocated native message once and reports timeout once
     },
     close() {}
   });
-  socket.allocateRecord = allocateRecord;
 
   const runtime = new RequestRuntime();
   t.after(() => {
@@ -117,14 +99,22 @@ test('ClientServer closes allocated native message once and reports timeout once
 
   const errors = [];
   try {
-    await outbound.request('orders', 'req', { ok: true }, 10, undefined, undefined, undefined, existing);
+    await outbound.request(
+      'orders',
+      'req',
+      { ok: true },
+      10,
+      undefined,
+      undefined,
+      undefined,
+      existing
+    );
   } catch (error) {
     errors.push(error);
   }
 
   assert.equal(submitCalls, 0);
-  assert.equal(allocated.length, 1);
-  assert.equal(allocated[0].closes, 1, 'allocated native message must be closed exactly once');
+  assert.equal(allocMock.mock.callCount(), 0, 'outbound record must not allocate native Message');
   assert.equal(errors.length, 1);
   assert.equal(errors[0].kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
 });
@@ -178,10 +168,10 @@ test('wrapSocket.request with receiver throws synchronously on pre-submit failur
 
 for (const mode of ['receiver', 'promise']) {
   for (const withExisting of [true, false]) {
-    test(`RouteMesh requestService (${mode}, existing=${withExisting}) closes native message once on pre-submit timeout`, async (t) => {
+    test(`RouteMesh requestService (${mode}, existing=${withExisting}) allocates 0 native messages on pre-submit timeout`, async (t) => {
       let now = 100;
       t.mock.method(performance, 'now', () => now);
-      const { allocateRecord, allocated } = makeCountingAllocator((n) => zlink.Message.allocate(n));
+      const allocMock = t.mock.method(zlink.Message, 'allocate');
 
       const originalCreateRouter = zlink.createRouterSocket;
       let submitCalls = 0;
@@ -212,20 +202,7 @@ for (const mode of ['receiver', 'promise']) {
       const mesh = new RawServiceMeshRuntime({
         descriptor: testDescriptor('node-a'),
         applicationJobQueue: new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()),
-        bindingPort: {
-          createHost() {
-            const host = basePort.createHost();
-            return {
-              createRouter() {
-                const router = host.createRouter();
-                router.allocateRecord = allocateRecord;
-                return router;
-              },
-              shutdown: () => host.shutdown(),
-              close: () => host.close()
-            };
-          }
-        }
+        bindingPort: basePort
       });
       mesh.start();
       t.after(() => {
@@ -244,21 +221,14 @@ for (const mode of ['receiver', 'promise']) {
 
       const errors = [];
       if (mode === 'receiver') {
-        mesh.requestService(
-          'node-b',
-          [Buffer.from('payload')],
-          10,
-          undefined,
-          existing,
-          {
-            operationCompleted() {
-              errors.push(new Error('unexpected completion'));
-            },
-            operationFailed(_id, error) {
-              errors.push(error);
-            }
+        mesh.requestService('node-b', [Buffer.from('payload')], 10, undefined, existing, {
+          operationCompleted() {
+            errors.push(new Error('unexpected completion'));
+          },
+          operationFailed(_id, error) {
+            errors.push(error);
           }
-        );
+        });
       } else {
         try {
           await mesh.requestService('node-b', [Buffer.from('payload')], 10, undefined, existing);
@@ -268,8 +238,7 @@ for (const mode of ['receiver', 'promise']) {
       }
 
       assert.equal(submitCalls, 0);
-      assert.equal(allocated.length, 1);
-      assert.equal(allocated[0].closes, 1, 'allocated native message must be closed exactly once');
+      assert.equal(allocMock.mock.callCount(), 0, 'outbound record must not allocate native Message');
       assert.equal(errors.length, 1);
       assert.equal(errors[0].kind, ZLinkFrameworkErrorKind.DeadlineExceeded);
     });

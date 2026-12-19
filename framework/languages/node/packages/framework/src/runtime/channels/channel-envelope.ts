@@ -1,9 +1,8 @@
 import {
   decodeRecord,
   decodeRecordBuffer,
-  encodeRecordMessage,
-  RecordKind,
-  type RecordMessageAllocator
+  encodeRecord,
+  RecordKind
 } from '../foundation/record-envelope';
 import { JSON_CONTENT_TYPE } from '../foundation/service-wire-constants';
 export { JSON_CONTENT_TYPE } from '../foundation/service-wire-constants';
@@ -61,7 +60,7 @@ import {
   type ZLinkHandlerMessageType
 } from '../../contracts/Common/HandlerMessageType';
 
-type ChannelRecordTarget = boolean | RecordMessageAllocator;
+type ChannelRecordTarget = boolean | 'record';
 
 interface ChannelHeaderWriter {
   readonly buf: Uint8Array;
@@ -200,7 +199,7 @@ export function encodeChannelEnvelopeParts(
   );
 }
 
-export function encodeChannelRecordMessageAtDeadline(
+export function encodeChannelRecordBufferAtDeadline(
   kind: ZLinkChannelMessageKind,
   channelName: string,
   packetName: string | undefined,
@@ -210,9 +209,8 @@ export function encodeChannelRecordMessageAtDeadline(
   codecs: ZLinkChannelEnvelopeCodecRegistry | undefined,
   correlationId: string | undefined,
   createFlow: boolean,
-  metadata: ReadonlyMap<string, string>,
-  allocator: RecordMessageAllocator
-): MessageLike {
+  metadata: ReadonlyMap<string, string>
+): Buffer {
   if (
     deadlineUnixMs !== undefined &&
     (!Number.isSafeInteger(deadlineUnixMs) || deadlineUnixMs <= 0)
@@ -231,8 +229,7 @@ export function encodeChannelRecordMessageAtDeadline(
     deadlineUnixMs,
     topic,
     createFlow,
-    metadata,
-    allocator
+    metadata
   );
 }
 
@@ -594,9 +591,8 @@ function encodePayloadSingleRecord(
   deadlineUnixMs: number | undefined,
   topic: string | undefined,
   createFlow: boolean,
-  metadata: ReadonlyMap<string, string>,
-  allocator: RecordMessageAllocator
-): MessageLike {
+  metadata: ReadonlyMap<string, string>
+): Buffer {
   let declaredType;
   let contentType: string;
   let message: MessageLike;
@@ -637,8 +633,7 @@ function encodePayloadSingleRecord(
     applicationMetadataRecord(metadata),
     flow?.flowId,
     flow?.flowOrigin,
-    message,
-    allocator
+    message
   );
 }
 
@@ -656,9 +651,8 @@ function writeChannelSingleRecord(
   metadata: Readonly<Record<string, string>>,
   flowId: string | undefined,
   flowOrigin: ZLinkFlowOrigin | undefined,
-  payload: MessageLike,
-  allocator: RecordMessageAllocator
-): MessageLike {
+  payload: MessageLike
+): Buffer {
   const sortedMetadata =
     metadata === EMPTY_APPLICATION_METADATA
       ? EMPTY_PROTOBUF_METADATA
@@ -686,12 +680,11 @@ function writeChannelSingleRecord(
   try {
     CHANNEL_HEADER_WRITER.raw(prefix.bytes);
     const writer = CHANNEL_HEADER_CODEC.encode(header, CHANNEL_HEADER_WRITER);
-    return encodeRecordMessage(
-      allocator,
+    return encodeRecord(
       RecordKind.Channel,
       writer.buf.subarray(0, writer.pos),
       isMessage(payload) ? payload.data() : payload
-    ) as MessageLike;
+    );
   } finally {
     CHANNEL_HEADER_WRITER.reset();
   }
@@ -834,10 +827,9 @@ function writeChannelParts(
     if (payloadView !== undefined) {
       return encodeChannelMultipartApplicationPayload(writer.buf, writer.pos, payloadView);
     }
-    if (typeof forService === 'function') {
+    if (forService === 'record') {
       return [
-        encodeRecordMessage(
-          forService,
+        encodeRecord(
           RecordKind.Channel,
           writer.buf.subarray(0, writer.pos),
           isMessage(payload) ? payload.data() : payload

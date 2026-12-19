@@ -109,7 +109,7 @@ test('Single DEALER connects to multiple raw ROUTERs with zero hello frames and 
                 env.header,
                 { handledBy: label },
                 undefined,
-                (len) => zlink.Message.allocate(len)
+                'record'
               );
               router.reply(received.routingId, received.replyToken).message(replyParts[0]).submit();
               replied += 1;
@@ -554,7 +554,7 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
             env.header,
             { from: 'B', n: 1 },
             undefined,
-            (len) => zlink.Message.allocate(len)
+            'record'
           );
           routerB.reply(received.routingId, received.replyToken).message(replyParts[0]).submit();
           break;
@@ -587,7 +587,7 @@ test('Blocked server is bypassed to healthy server and unsolicited server push l
             env.header,
             { from: 'B', n: 2 },
             undefined,
-            (len) => zlink.Message.allocate(len)
+            'record'
           );
           routerB.reply(received.routingId, received.replyToken).message(replyParts[0]).submit();
           break;

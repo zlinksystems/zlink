@@ -7,7 +7,6 @@ import type { Message } from '../../../contracts/Common/Message';
 import type { ZLinkBackendObject } from '../contracts';
 import { ZLinkBufferMessage } from '../runtime-message';
 import {
-  allocateNativeRecordMessage,
   closeBindingHandle,
   isContextTerminatedError,
   isRouteRecvRetryable,
@@ -65,8 +64,7 @@ class NodeBackendReceivedRecord {
   }
 
   get parts(): readonly Message[] {
-    this._parts ??=
-      this.payload === undefined ? [] : [ZLinkBufferMessage.fromOwned(this.payload)];
+    this._parts ??= this.payload === undefined ? [] : [ZLinkBufferMessage.fromOwned(this.payload)];
     return this._parts;
   }
 
@@ -161,7 +159,6 @@ export function wrapSocket<T extends { close(): void }>(
   };
   const adapter = {
     nativeInstance,
-    ...(hasRequest ? { allocateRecord: allocateNativeRecordMessage } : {}),
     setEventLoopHandler(handler: (receiveReady: boolean, connectReady: boolean) => void): void {
       eventLoopPoller?.setReadableHandler((receiveReady, _routeReady, connectReady) => {
         handler(receiveReady, connectReady);

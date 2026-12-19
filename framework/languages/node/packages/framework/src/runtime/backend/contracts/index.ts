@@ -642,7 +642,6 @@ export interface ZLinkBackendRequestSubmission {
 }
 
 export interface ZLinkBackendDealerSocket extends ZLinkBackendConnectableSocket {
-  allocateRecord(byteLength: number): Message;
   setRoutingId(routingId: RoutingId): void;
   setEventLoopHandler?(handler: (receiveReady: boolean, connectReady: boolean) => void): void;
   peerWeight: number;
@@ -650,22 +649,22 @@ export interface ZLinkBackendDealerSocket extends ZLinkBackendConnectableSocket 
   receiveHighWaterMark: number;
   receiveTimeoutMs: number;
   maxMessageSize: number;
-  send(message: Message | readonly Message[]): Promise<void>;
+  send(message: MessageLike | readonly MessageLike[]): Promise<void>;
   submitSend?(
-    message: Message | readonly Message[]
+    message: MessageLike | readonly MessageLike[]
   ): import('../raw-binding-port').ZLinkRawSendSubmission;
   submitRequest?(
-    message: Message | readonly Message[],
+    message: MessageLike | readonly MessageLike[],
     timeoutMs: number | undefined
   ): ZLinkBackendRequestSubmission;
   request(
-    message: Message | readonly Message[],
+    message: MessageLike | readonly MessageLike[],
     timeoutMs?: number,
     onAdmitted?: () => void,
     requestOperation?: undefined
   ): Promise<readonly Message[]>;
   request(
-    message: Message | readonly Message[],
+    message: MessageLike | readonly MessageLike[],
     timeoutMs: number | undefined,
     onAdmitted: (() => void) | undefined,
     requestOperation: PendingOperation<unknown>,
@@ -696,7 +695,6 @@ export interface ZLinkBackendRequestOperation {
 }
 
 export interface ZLinkBackendRouterSocket extends ZLinkBackendConnectableSocket {
-  allocateRecord(byteLength: number): Message;
   setReceiveFlowState(state: ReceiveFlowState): void;
   /** Enables the native probe handshake for manually configured routes. */
   setProbe(enabled: boolean): void;

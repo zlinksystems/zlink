@@ -494,9 +494,6 @@ test('ClientServer send and request map EMSGSIZE submit failure to Rejected', as
       phase: 'submit'
     });
   const dealer = {
-    allocateRecord(byteLength) {
-      return zlink.Message.allocate(byteLength);
-    },
     async send() {
       throw oversizedError();
     },
@@ -582,15 +579,12 @@ test('Server reply exceeding client maxMsgSize (EMSGSIZE) sends a Rejected error
     'corr-emsgsize-1',
     false,
     undefined,
-    (byteLength) => zlink.Message.allocate(byteLength)
+    'record'
   );
 
   const submittedReplies = [];
   let replyAttempts = 0;
   const router = {
-    allocateRecord(byteLength) {
-      return zlink.Message.allocate(byteLength);
-    },
     reply() {
       const buffered = [];
       return {

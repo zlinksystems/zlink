@@ -14,7 +14,6 @@ const {
   encodeChannelReplyParts,
   decodeChannelHeader
 } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
-const { allocateRecordBuffer } = require('./helpers/framework-record');
 
 async function waitUntil(predicate, timeoutMs = 4_000) {
   const deadline = Date.now() + timeoutMs;
@@ -232,7 +231,6 @@ test('BACKPRESSURED ClientServer request registers 1 entry at original deadline 
   let resolveReply;
   let capturedPayload;
   const dealer = {
-    allocateRecord: allocateRecordBuffer,
     nativeInstance: {},
     peerWeight: 100,
     sendHighWaterMark: 0,
@@ -323,15 +321,16 @@ test('BACKPRESSURED ClientServer request registers 1 entry at original deadline 
     assert.equal(runtime.registry.size, 0);
 
     // Late reply arrives after deadline -> native Message is closed exactly once, no second terminal.
-    const reqMsg = zlink.Message.from(capturedPayload.data());
+    assert.equal(Buffer.isBuffer(capturedPayload), true, 'outbound record must be written into Buffer');
+    const reqMsg = zlink.Message.from(capturedPayload);
     let header;
     try {
       header = decodeChannelHeader([reqMsg], false, true);
     } finally {
       reqMsg.close();
     }
-    const rawReplyParts = encodeChannelReplyParts(header, { pong: 1 }, undefined, allocateRecordBuffer);
-    const nativeReply = zlink.Message.from(rawReplyParts[0].data());
+    const rawReplyParts = encodeChannelReplyParts(header, { pong: 1 }, undefined, 'record');
+    const nativeReply = zlink.Message.from(rawReplyParts[0]);
     let closeCalls = 0;
     const origClose = nativeReply.close.bind(nativeReply);
     nativeReply.close = () => {
@@ -359,7 +358,6 @@ test('AbortSignal on immediate Ok ClientServer request avoids OperationRegistry 
   let resolveReply;
   let capturedPayload;
   const dealer = {
-    allocateRecord: allocateRecordBuffer,
     nativeInstance: {},
     peerWeight: 100,
     sendHighWaterMark: 0,
@@ -414,15 +412,16 @@ test('AbortSignal on immediate Ok ClientServer request avoids OperationRegistry 
     await assert.rejects(() => result.pending, (err) => err === customReason);
 
     // Late reply arrives after caller abort -> native Message must still be closed exactly once!
-    const reqMsg = zlink.Message.from(capturedPayload.data());
+    assert.equal(Buffer.isBuffer(capturedPayload), true, 'outbound record must be written into Buffer');
+    const reqMsg = zlink.Message.from(capturedPayload);
     let header;
     try {
       header = decodeChannelHeader([reqMsg], false, true);
     } finally {
       reqMsg.close();
     }
-    const rawReplyParts = encodeChannelReplyParts(header, { pong: 7 }, undefined, allocateRecordBuffer);
-    const nativeReply = zlink.Message.from(rawReplyParts[0].data());
+    const rawReplyParts = encodeChannelReplyParts(header, { pong: 7 }, undefined, 'record');
+    const nativeReply = zlink.Message.from(rawReplyParts[0]);
     let closeCalls = 0;
     const origClose = nativeReply.close.bind(nativeReply);
     nativeReply.close = () => {

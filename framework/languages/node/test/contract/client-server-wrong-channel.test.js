@@ -64,7 +64,6 @@ test('Wrong-channel request and send skip handlers, log every message with 4 fie
 
   const submittedReplies = [];
   const router = {
-    allocateRecord: (byteLength) => zlink.Message.allocate(byteLength),
     reply() {
       const buffered = [];
       return {
@@ -91,7 +90,7 @@ test('Wrong-channel request and send skip handlers, log every message with 4 fie
     'corr-wrong-1',
     false,
     undefined,
-    (byteLength) => zlink.Message.allocate(byteLength)
+    'record'
   );
   const wrongSend = encodeChannelEnvelopeParts(
     3, // Command
@@ -104,7 +103,7 @@ test('Wrong-channel request and send skip handlers, log every message with 4 fie
     undefined,
     false,
     undefined,
-    (byteLength) => zlink.Message.allocate(byteLength)
+    'record'
   );
   const wrongUnknownAddr = encodeChannelEnvelopeParts(
     3, // Command
@@ -117,7 +116,7 @@ test('Wrong-channel request and send skip handlers, log every message with 4 fie
     undefined,
     false,
     undefined,
-    (byteLength) => zlink.Message.allocate(byteLength)
+    'record'
   );
 
   try {
@@ -200,7 +199,6 @@ test('Unexpected envelope kind follows unified reply-route-remains rule (Protoco
 
   const submittedReplies = [];
   const router = {
-    allocateRecord: (byteLength) => zlink.Message.allocate(byteLength),
     reply() {
       const buffered = [];
       return {
@@ -228,7 +226,7 @@ test('Unexpected envelope kind follows unified reply-route-remains rule (Protoco
     'corr-unexp-1',
     false,
     undefined,
-    (byteLength) => zlink.Message.allocate(byteLength)
+    'record'
   );
   // Publish (kind=4) arriving without replyToken -> drop + 1x report (no silent return)
   const unexpectedOneWay = encodeChannelEnvelopeParts(
@@ -242,7 +240,7 @@ test('Unexpected envelope kind follows unified reply-route-remains rule (Protoco
     undefined,
     false,
     undefined,
-    (byteLength) => zlink.Message.allocate(byteLength)
+    'record'
   );
 
   try {
@@ -320,7 +318,7 @@ test('Live wrong-channel request keeps connection open and logs actual sender_ri
         correlationId,
         false,
         undefined,
-        (byteLength) => zlink.Message.allocate(byteLength)
+        'record'
       );
       const sub = dealer.request().message(parts[0]).timeout(3_000).submit();
       sub.admitted.catch(() => undefined);

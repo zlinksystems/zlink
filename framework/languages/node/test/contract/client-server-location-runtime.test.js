@@ -1,4 +1,3 @@
-const { allocateRecordBuffer } = require('./helpers/framework-record');
 const {
   mapZLinkRequestReply,
   prepareZLinkRequestReply,
@@ -923,14 +922,14 @@ test('ClientServer readiness reduces the outbound request budget without moving 
   now = 20;
   t.mock.timers.tick(20);
   releaseAdmission();
-  const messages = capturedParts.map((part) => zlink.Message.from(part.data()));
+  const messages = capturedParts.map((part) => zlink.Message.from(part));
   try {
     const header = channelEnvelope.decodeChannelHeader(messages, true, true);
     assert.equal(header.deadline, new Date(1050).toISOString());
     releaseReply(
       channelEnvelope
-        .encodeChannelReplyParts(header, { found: true }, undefined, allocateRecordBuffer)
-        .map((part) => zlink.Message.from(part.data()))
+        .encodeChannelReplyParts(header, { found: true }, undefined, 'record')
+        .map((part) => zlink.Message.from(part))
     );
   } finally {
     channelEnvelope.closeMessages(messages);
@@ -1163,7 +1162,6 @@ function automaticClientServerSockets() {
 function fakeDealer(id) {
   return {
     id,
-    allocateRecord: allocateRecordBuffer,
     nativeInstance: {},
     peerWeight: 100,
     sendHighWaterMark: 0,

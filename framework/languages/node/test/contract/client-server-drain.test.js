@@ -82,7 +82,7 @@ async function sendDirectRawRequest(
       correlationId,
       false,
       undefined,
-      (byteLength) => zlink.Message.allocate(byteLength)
+      'record'
     );
     const reqOp =
       options.targetRouterRid !== undefined
@@ -423,7 +423,6 @@ test('Arriving request during drain receives Rejected, and after server queue st
   });
   const submittedReplies = [];
   const router = {
-    allocateRecord: (byteLength) => zlink.Message.allocate(byteLength),
     reply() {
       const buffered = [];
       return {
@@ -450,7 +449,7 @@ test('Arriving request during drain receives Rejected, and after server queue st
       correlationId,
       false,
       undefined,
-      (byteLength) => zlink.Message.allocate(byteLength)
+      'record'
     );
     try {
       await dispatcher.dispatch(

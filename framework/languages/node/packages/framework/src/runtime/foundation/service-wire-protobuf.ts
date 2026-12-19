@@ -1,10 +1,7 @@
 import {
   decodeRecord,
   encodeRecord,
-  encodeRecordMessage,
   RecordKind,
-  type RecordMessage,
-  type RecordMessageAllocator,
   type RecordPayloadWriter
 } from './record-envelope';
 import type { ServiceWireCommand } from './service-wire-constants';
@@ -317,16 +314,6 @@ export function decodeServiceWireEnvelope<T extends Uint8Array | { data(): Uint8
   } catch (error) {
     throw new ServiceWireParseError('ServiceRecord', error);
   }
-}
-
-export function encodeServiceWireRecord<T extends RecordMessage>(
-  allocate: RecordMessageAllocator<T>,
-  parts: readonly (Uint8Array | string | RecordPayloadWriter)[]
-): readonly [T] {
-  const head = parts.at(0);
-  if (!(head instanceof Uint8Array))
-    throw new TypeError('ServiceRecord requires protobuf head bytes.');
-  return [encodeRecordMessage(allocate, RecordKind.Service, head, parts.at(1))];
 }
 
 export function encodeServiceWireFields(

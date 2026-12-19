@@ -775,7 +775,7 @@ test('channel request completion owner records success and in-flight cancellatio
       const header = channelEnvelope.decodeChannelHeader(messages, true, true);
       channelEnvelope.closeMessages(parts);
       return channelEnvelope
-        .encodeChannelReplyParts(header, { ok: true }, undefined, allocateRecordBuffer)
+        .encodeChannelReplyParts(header, { ok: true }, undefined, 'record')
         .map((part) => (typeof part.data === 'function' ? part : bindingMessage(part)));
     })
   };

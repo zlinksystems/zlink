@@ -36,7 +36,6 @@ import type { ZLinkRuntimeMetrics } from '../diagnostics';
 import {
   ZLINK_FRAMEWORK_ORIGIN_METADATA_KEY,
   ZLINK_FRAMEWORK_ORIGIN_METADATA_VALUE,
-  closeMessages,
   decodeChannelEnvelope,
   encodeChannelErrorReplyParts,
   encodeChannelReplyParts,
@@ -171,7 +170,6 @@ export class ZLinkChannelRequestDispatcher {
       send?: () => ZLinkMultipartOperation<ZLinkMultipartAsyncSubmitOperation>;
     },
     router: {
-      allocateRecord(byteLength: number): Message;
       reply(routingId: unknown, replyToken: unknown): ZLinkMultipartReplyOperation;
     },
     signal?: AbortSignal,
@@ -184,7 +182,9 @@ export class ZLinkChannelRequestDispatcher {
           'Routed SPOT packet is missing a local SPOT delivery context.'
         );
       }
-      return appendParts(received.send(), received.parts).submit().admitted.then(() => true);
+      return appendParts(received.send(), received.parts)
+        .submit()
+        .admitted.then(() => true);
     }
     let envelope: ReturnType<typeof decodeChannelEnvelope>;
     try {
@@ -215,7 +215,7 @@ export class ZLinkChannelRequestDispatcher {
                   malformedProtocolErrorRequestHeader(this.options.channelName, info),
                   protocolError,
                   undefined,
-                  router.allocateRecord
+                  'record'
                 );
                 this.submitReplyParts(router, received.routingId, replyToken, parts, signal);
               }
@@ -269,7 +269,7 @@ export class ZLinkChannelRequestDispatcher {
             envelope.header,
             rejection,
             FRAMEWORK_ERROR_REPLY_METADATA,
-            router.allocateRecord
+            'record'
           );
           try {
             this.submitReplyParts(router, received.routingId, received.replyToken, errorParts, signal);
@@ -500,7 +500,6 @@ export class ZLinkChannelRequestDispatcher {
     routingId: unknown,
     replyToken: unknown | null,
     router: {
-      allocateRecord(byteLength: number): Message;
       reply(routingId: unknown, replyToken: unknown): ZLinkMultipartReplyOperation;
     },
     signal: AbortSignal | undefined,
@@ -525,7 +524,7 @@ export class ZLinkChannelRequestDispatcher {
         header,
         protocolError,
         FRAMEWORK_ERROR_REPLY_METADATA,
-        router.allocateRecord
+        'record'
       );
       try {
         this.submitReplyParts(router, routingId, replyToken, errorParts, signal);
@@ -581,16 +580,11 @@ export class ZLinkChannelRequestDispatcher {
     parts: readonly MessageLike[],
     signal?: AbortSignal
   ): void {
-    try {
-      const op =
-        parts.length === 1
-          ? router.reply(routingId, replyToken).message(parts[0]!)
-          : appendParts(router.reply(routingId, replyToken), parts);
-      this.submitReply(op, signal);
-    } catch (error) {
-      closeMessages(parts);
-      throw error;
-    }
+    const op =
+      parts.length === 1
+        ? router.reply(routingId, replyToken).message(parts[0]!)
+        : appendParts(router.reply(routingId, replyToken), parts);
+    this.submitReply(op, signal);
   }
 
   private submitReply(operation: ZLinkMultipartReplyOperation, signal?: AbortSignal): void {
@@ -641,7 +635,6 @@ class ZLinkChannelRequestDispatch implements ZLinkRequestDispatch<ZLinkMessageCo
     readonly signal: AbortSignal | undefined,
     private readonly dispatcher: ZLinkChannelRequestDispatcher,
     private readonly router: {
-      allocateRecord(byteLength: number): Message;
       reply(routingId: unknown, replyToken: unknown): ZLinkMultipartReplyOperation;
     },
     private readonly routingId: unknown,
@@ -662,12 +655,7 @@ class ZLinkChannelRequestDispatch implements ZLinkRequestDispatch<ZLinkMessageCo
   }
 
   writeReply(reply: unknown): void {
-    const parts = encodeChannelReplyParts(
-      this.envelope.header,
-      reply,
-      this.codecs,
-      this.router.allocateRecord
-    );
+    const parts = encodeChannelReplyParts(this.envelope.header, reply, this.codecs, 'record');
     try {
       this.dispatcher.submitReplyParts(
         this.router,
@@ -690,7 +678,7 @@ class ZLinkChannelRequestDispatch implements ZLinkRequestDispatch<ZLinkMessageCo
             error
           ),
           FRAMEWORK_ERROR_REPLY_METADATA,
-          this.router.allocateRecord
+          'record'
         );
         this.dispatcher.submitReplyParts(
           this.router,
@@ -706,12 +694,7 @@ class ZLinkChannelRequestDispatch implements ZLinkRequestDispatch<ZLinkMessageCo
   }
 
   writeError(error: unknown): void {
-    const parts = encodeChannelErrorReplyParts(
-      this.envelope.header,
-      error,
-      undefined,
-      this.router.allocateRecord
-    );
+    const parts = encodeChannelErrorReplyParts(this.envelope.header, error, undefined, 'record');
     this.dispatcher.submitReplyParts(
       this.router,
       this.routingId,

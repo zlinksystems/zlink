@@ -23,7 +23,6 @@ import type {
   ZLinkRawRouterPort
 } from '../../packages/framework/src/runtime/backend/raw-binding-port';
 import { ZLinkNodeRawMeshBackend } from '../../packages/framework/src/internal';
-import { ZLinkBufferMessage } from '../../packages/framework/src/runtime/backend/runtime-message';
 import {
   RequestResult,
   SubmitResult,
@@ -274,8 +273,6 @@ test('RouteMesh hello advertises the configured host instead of the bind host', 
       part instanceof Uint8Array ? Buffer.from(part) : Buffer.from(part.data())
     );
   const router = {
-    allocateRecord: (byteLength: number) =>
-      ZLinkBufferMessage.fromOwned(Buffer.allocUnsafe(byteLength)),
     setReadableHandler(handler: (receiveReady: boolean, routeReady: boolean) => void) {
       readableHandler = handler;
     },
@@ -2367,10 +2364,8 @@ test('channel send projects absent routes and propagates other admission failure
         ServiceWireCommand.admit
       );
       (
-        runtime as unknown as { router: Pick<ZLinkRawRouterPort, 'allocateRecord' | 'submitSend'> }
+        runtime as unknown as { router: Pick<ZLinkRawRouterPort, 'submitSend'> }
       ).router = {
-        allocateRecord: (byteLength: number) =>
-          ZLinkBufferMessage.fromOwned(Buffer.allocUnsafe(byteLength)),
         submitSend() {
           return { result: SubmitResult.Backpressured, admitted: Promise.reject(cause) };
         }

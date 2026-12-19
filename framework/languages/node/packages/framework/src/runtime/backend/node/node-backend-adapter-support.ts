@@ -208,12 +208,6 @@ export function submitBindingSyncSend(
   }
 }
 
-export function allocateNativeRecordMessage(
-  byteLength: number
-): import('@zlink-systems/zlink').Message {
-  return zlink.Message.allocate(byteLength);
-}
-
 export function submitBindingRequest(
   operation: ZLinkBindingRequestOperation,
   payload: unknown,

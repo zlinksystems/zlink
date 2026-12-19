@@ -253,9 +253,6 @@ test('Fenced Server dispatcher returns Rejected error reply for requests and dro
 
   const submittedReplies = [];
   const router = {
-    allocateRecord(byteLength) {
-      return zlink.Message.allocate(byteLength);
-    },
     reply() {
       const buffered = [];
       return {
@@ -282,7 +279,7 @@ test('Fenced Server dispatcher returns Rejected error reply for requests and dro
     'corr-fenced-1',
     false,
     undefined,
-    (byteLength) => zlink.Message.allocate(byteLength)
+    'record'
   );
   const sendParts = encodeChannelEnvelopeParts(
     3, // Command
@@ -295,7 +292,7 @@ test('Fenced Server dispatcher returns Rejected error reply for requests and dro
     undefined,
     false,
     undefined,
-    (byteLength) => zlink.Message.allocate(byteLength)
+    'record'
   );
 
   try {

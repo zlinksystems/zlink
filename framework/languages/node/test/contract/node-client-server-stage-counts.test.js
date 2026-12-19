@@ -6,9 +6,6 @@ const { test } = require('node:test');
 const zlink = require('@zlink-systems/zlink');
 const { ZLinkEncodedPayload } = require('../../packages/framework/dist/contracts');
 const {
-  allocateNativeRecordMessage
-} = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-support');
-const {
   ZLinkNodeEventLoopPoller
 } = require('../../packages/framework/dist/runtime/backend/node/node-event-loop-poller');
 const {
@@ -24,7 +21,6 @@ const {
   encodeChannelEnvelopeParts,
   encodeChannelReplyParts
 } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
-const { allocateRecordBuffer } = require('./helpers/framework-record');
 const {
   ZLinkNodeRawBindingPort
 } = require('../../packages/framework/dist/runtime/backend/node/node-raw-binding-port');
@@ -52,9 +48,6 @@ const RECORD_KIND_SERVICE = 1;
 const RECORD_KIND_CHANNEL = 2;
 const CHANNEL_KIND_REQUEST = 1;
 const CHANNEL_KIND_COMMAND = 3;
-const {
-  ZLinkBufferMessage
-} = require('../../packages/framework/dist/runtime/backend/runtime-message');
 
 const BODY_BYTES = 1024;
 const CONTENT_TYPE = 'application/x-stage-count-test';
@@ -128,16 +121,18 @@ function trackLargeBufferAllocations(fn) {
   Buffer.from = function (value, encodingOrOffset, length) {
     if (typeof value === 'string') {
       count(Buffer.byteLength(value, encodingOrOffset));
-    } else if (
-      value instanceof Uint8Array ||
-      Array.isArray(value)
-    ) {
+    } else if (value instanceof Uint8Array || Array.isArray(value)) {
       count(value.byteLength ?? value.length);
     }
     return origFrom.call(this, value, encodingOrOffset, length);
   };
   try {
-    return { result: fn(), get largeAllocations() { return largeAllocations; } };
+    return {
+      result: fn(),
+      get largeAllocations() {
+        return largeAllocations;
+      }
+    };
   } finally {
     Buffer.alloc = origAlloc;
     Buffer.allocUnsafe = origAllocUnsafe;
@@ -188,7 +183,8 @@ async function recvNextData(router) {
   }
 }
 
-test('ClientServer send and request/reply use 1 Core part per direction', async () => {
+test('ClientServer send and request/reply use 1 Core part per direction with 0 native Message allocations', async (t) => {
+  const allocSpy = t.mock.method(zlink.Message, 'allocate');
   await withLoopbackPair(async ({ router, dealer }) => {
     const transport = new ZLinkDealerChannelClientTransport(dealer);
     const sendPartsPromise = transport.send('stage', 'Notice', makeJsonPayload('send'));
@@ -211,22 +207,23 @@ test('ClientServer send and request/reply use 1 Core part per direction', async 
         envelope.header,
         makeJsonPayload('reply'),
         undefined,
-        allocateNativeRecordMessage
+        'record'
       );
       assert.equal(replyParts.length, 1, 'reply must use 1 Core part');
-      assert.ok(replyParts[0] instanceof zlink.Message, 'reply must write directly into native Message');
+      assert.ok(Buffer.isBuffer(replyParts[0]), 'reply must write into final Buffer');
       router.reply(inbound.routingId, inbound.replyToken).message(replyParts[0]).submit();
     } finally {
       inbound.close();
     }
     const reply = await req.pending;
     assert.equal(reply.marker, 'reply');
+    assert.equal(allocSpy.mock.callCount(), 0, 'ClientServer must not call Message.allocate');
   });
 });
 
-test('ClientServer server dispatcher writes 1-part native Message reply', async () => {
+test('ClientServer server dispatcher writes 1-part Buffer reply with 0 native allocations', async (t) => {
+  const allocSpy = t.mock.method(zlink.Message, 'allocate');
   let replyCount = 0;
-  let allocatedBytes = 0;
   let sentPart;
   const dispatcher = new ZLinkChannelRequestDispatcher({
     channelName: 'stage',
@@ -265,7 +262,7 @@ test('ClientServer server dispatcher writes 1-part native Message reply', async 
     undefined,
     false,
     undefined,
-    allocateRecordBuffer
+    'record'
   );
   const tracked = await trackLargeBufferAllocationsAsync(() =>
     dispatcher.dispatch(
@@ -275,10 +272,6 @@ test('ClientServer server dispatcher writes 1-part native Message reply', async 
         replyToken: 1n
       },
       {
-        allocateRecord(byteLength) {
-          allocatedBytes = byteLength;
-          return allocateNativeRecordMessage(byteLength);
-        },
         reply() {
           const op = {
             message(part) {
@@ -295,21 +288,17 @@ test('ClientServer server dispatcher writes 1-part native Message reply', async 
     )
   );
   assert.equal(replyCount, 1);
-  assert.ok(allocatedBytes > BODY_BYTES, 'reply must allocate native Message directly');
-  assert.ok(sentPart instanceof zlink.Message, 'reply must submit native Message without Buffer copy');
-  assert.equal(tracked.largeAllocations, 0, 'default JSON reply must not allocate intermediate >=1KB Buffer');
-  sentPart.close();
+  assert.equal(allocSpy.mock.callCount(), 0, 'reply must not call Message.allocate');
+  assert.ok(Buffer.isBuffer(sentPart), 'reply must submit final Buffer directly');
+  assert.equal(
+    tracked.largeAllocations,
+    1,
+    'default JSON reply must allocate only the single final record Buffer'
+  );
 });
 
-test('default JSON outbound writes directly into native Message without intermediate Buffer copy', () => {
-  let allocations = 0;
-  let lastSize = 0;
-  const origAllocate = zlink.Message.allocate;
-  const allocate = (size) => {
-    allocations += 1;
-    lastSize = size;
-    return origAllocate.call(zlink.Message, size);
-  };
+test('default JSON outbound writes once into a single final Buffer with 0 native allocations', (t) => {
+  const allocSpy = t.mock.method(zlink.Message, 'allocate');
   const origStringify = JSON.stringify;
   let stringifyCalls = 0;
   JSON.stringify = function (...args) {
@@ -332,22 +321,17 @@ test('default JSON outbound writes directly into native Message without intermed
         undefined,
         false,
         undefined,
-        allocate
+        'record'
       )
     ));
   } finally {
     JSON.stringify = origStringify;
   }
-  try {
-    assert.equal(parts.length, 1);
-    assert.ok(parts[0] instanceof zlink.Message, 'outbound record must be a native zlink.Message');
-    assert.equal(allocations, 1, 'must allocate native Message once');
-    assert.equal(lastSize, parts[0].data().byteLength);
-    assert.equal(largeAllocations, 0, 'must not allocate intermediate >=1KB JS Buffer');
-    assert.equal(stringifyCalls, 1, 'default JSON must serialize once');
-  } finally {
-    parts[0].close();
-  }
+  assert.equal(parts.length, 1);
+  assert.ok(Buffer.isBuffer(parts[0]), 'outbound record must be a single Buffer');
+  assert.equal(allocSpy.mock.callCount(), 0, 'must not allocate native Message');
+  assert.equal(largeAllocations, 1, 'must allocate only the single final record Buffer');
+  assert.equal(stringifyCalls, 1, 'default JSON must serialize once');
 });
 
 test('inbound default JSON and binary payloads read without intermediate Buffer copy', () => {
@@ -363,10 +347,10 @@ test('inbound default JSON and binary payloads read without intermediate Buffer 
     undefined,
     false,
     undefined,
-    allocateRecordBuffer
+    'record'
   );
-  const binWire = binRecord[0].data();
-  const binEnv = decodeChannelEnvelope([binRecord[0]], undefined, false, true);
+  const binWire = binRecord[0];
+  const binEnv = decodeChannelEnvelope(binRecord, undefined, false, true);
   const binDecoded = decodeChannelPayload(binEnv);
   assert.equal(binDecoded.buffer, binWire.buffer, 'binary payload must share backing store');
   assert.equal(binDecoded.byteOffset, binWire.byteOffset + 5 + binWire.readUInt32BE(1));
@@ -382,10 +366,10 @@ test('inbound default JSON and binary payloads read without intermediate Buffer 
     undefined,
     false,
     undefined,
-    allocateRecordBuffer
+    'record'
   );
   const { result: jsonDecoded, largeAllocations } = trackLargeBufferAllocations(() => {
-    const env = decodeChannelEnvelope([jsonRecord[0]], undefined, false, true);
+    const env = decodeChannelEnvelope(jsonRecord, undefined, false, true);
     return decodeChannelPayload(env);
   });
   assert.equal(jsonDecoded.marker, 'in');
@@ -404,10 +388,10 @@ test('inbound default JSON and binary payloads read without intermediate Buffer 
     },
     makeJsonPayload('rep'),
     undefined,
-    allocateRecordBuffer
+    'record'
   );
   const replyRun = trackLargeBufferAllocations(() =>
-    decodeChannelReply([replyRecord[0]], undefined, undefined, undefined, true)
+    decodeChannelReply(replyRecord, undefined, undefined, undefined, true)
   );
   assert.equal(replyRun.result.marker, 'rep');
   assert.equal(replyRun.largeAllocations, 0, 'JSON reply decode must not allocate intermediate >=1KB Buffer');
@@ -437,7 +421,6 @@ test('custom serializer runs once per send and twice per request/reply round tri
     ])
   };
 
-  // Send: 1 serialize + 1 deserialize
   const sendParts = encodeChannelEnvelopeParts(
     CHANNEL_KIND_COMMAND,
     'stage',
@@ -449,14 +432,13 @@ test('custom serializer runs once per send and twice per request/reply round tri
     undefined,
     false,
     undefined,
-    allocateRecordBuffer
+    'record'
   );
-  const sendEnv = decodeChannelEnvelope([sendParts[0]], undefined, false, true);
+  const sendEnv = decodeChannelEnvelope(sendParts, undefined, false, true);
   assert.equal(decodeChannelPayload(sendEnv, codecs).marker, 's');
   assert.equal(serializeCount, 1);
   assert.equal(deserializeCount, 1);
 
-  // Request/reply: +2 serialize +2 deserialize => totals 3/3 (2/2 for this round trip)
   serializeCount = 0;
   deserializeCount = 0;
   const reqParts = encodeChannelEnvelopeParts(
@@ -470,18 +452,18 @@ test('custom serializer runs once per send and twice per request/reply round tri
     undefined,
     false,
     undefined,
-    allocateRecordBuffer
+    'record'
   );
-  const reqEnv = decodeChannelEnvelope([reqParts[0]], undefined, false, true);
+  const reqEnv = decodeChannelEnvelope(reqParts, undefined, false, true);
   assert.equal(decodeChannelPayload(reqEnv, codecs).marker, 'q');
-  const repParts = encodeChannelReplyParts(reqEnv.header, makeJsonPayload('a'), codecs, allocateRecordBuffer);
-  const rep = decodeChannelReply([repParts[0]], codecs, undefined, undefined, true);
+  const repParts = encodeChannelReplyParts(reqEnv.header, makeJsonPayload('a'), codecs, 'record');
+  const rep = decodeChannelReply(repParts, codecs, undefined, undefined, true);
   assert.equal(rep.marker, 'a');
   assert.equal(serializeCount, 2);
   assert.equal(deserializeCount, 2);
 });
 
-test('RouteMesh send, request, and reply write 1-part native Message without intermediate Buffer copy', async () => {
+test('RouteMesh send, request, and reply write 1-part Buffer with 0 native Message allocations', async (t) => {
   const ctx = zlink.createContext();
   const port = new ZLinkNodeRawBindingPort(ctx);
   const peer = zlink.createRouterSocket(ctx);
@@ -490,6 +472,7 @@ test('RouteMesh send, request, and reply write 1-part native Message without int
   peer.setRoutingId(zlink.RoutingId.from('peer'));
   peer.bind('tcp://127.0.0.1:*');
   const endpoint = peer.options.lastEndpoint;
+  let capturedRouter;
   const runtime = new RawServiceMeshRuntime({
     descriptor: {
       meshName: 'stage',
@@ -510,14 +493,26 @@ test('RouteMesh send, request, and reply write 1-part native Message without int
       pendingCapacityUsed: 0
     },
     applicationJobQueue: new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()),
-    bindingPort: port
+    bindingPort: {
+      createHost() {
+        const host = port.createHost();
+        return {
+          createRouter() {
+            capturedRouter = host.createRouter();
+            return capturedRouter;
+          },
+          shutdown: () => host.shutdown(),
+          close: () => host.close()
+        };
+      }
+    }
   });
+  const allocSpy = t.mock.method(zlink.Message, 'allocate');
   try {
     runtime.start();
-    const router = runtime.requireStarted();
-    router.connectToRoutingId('peer', endpoint);
+    runtime.connectPeerByRoutingId(endpoint, 'peer');
     for (let i = 0; i < 400; i += 1) {
-      if (router.routesSnapshot().some((route) => route.routingId === 'peer')) break;
+      if (capturedRouter.routesSnapshot().some((route) => route.routingId === 'peer')) break;
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
 
@@ -525,26 +520,13 @@ test('RouteMesh send, request, and reply write 1-part native Message without int
     const sendHead = encodeServiceRecord('nodeSend', {
       payloadDescriptor: { packetName: 'Echo', contentType: 'application/octet-stream' }
     });
-    const origAllocate = zlink.Message.allocate;
-    let allocCalls = 0;
-    zlink.Message.allocate = function (size) {
-      allocCalls += 1;
-      return origAllocate.call(this, size);
-    };
-    let sendOk;
-    let sendAlloc;
-    try {
-      const tracked = await trackLargeBufferAllocationsAsync(() =>
-        runtime.sendService('peer', [sendHead, payload])
-      );
-      sendOk = tracked.result;
-      sendAlloc = tracked.largeAllocations;
-    } finally {
-      zlink.Message.allocate = origAllocate;
-    }
+    const sendBefore = allocSpy.mock.callCount();
+    const { result: sendOk, largeAllocations: sendAlloc } = await trackLargeBufferAllocationsAsync(
+      () => runtime.sendService('peer', [sendHead, payload])
+    );
     assert.equal(sendOk, true);
-    assert.equal(allocCalls, 1, 'RouteMesh send must allocate native Message once');
-    assert.equal(sendAlloc, 0, 'RouteMesh send must not allocate intermediate >=1KB Buffer');
+    assert.equal(allocSpy.mock.callCount() - sendBefore, 0, 'RouteMesh send must not allocate native Message');
+    assert.equal(sendAlloc, 1, 'RouteMesh send must allocate only the single final record Buffer');
 
     const receivedSend = await recvNextData(peer);
     try {
@@ -559,24 +541,12 @@ test('RouteMesh send, request, and reply write 1-part native Message without int
       correlation: 7n,
       payloadDescriptor: { packetName: 'Ask', contentType: 'application/octet-stream' }
     });
-    allocCalls = 0;
-    zlink.Message.allocate = function (size) {
-      allocCalls += 1;
-      return origAllocate.call(this, size);
-    };
-    let reqPromise;
-    let reqAlloc;
-    try {
-      const tracked = trackLargeBufferAllocations(() =>
-        runtime.requestService('peer', [reqHead, payload], 5000)
-      );
-      reqPromise = tracked.result;
-      reqAlloc = tracked.largeAllocations;
-    } finally {
-      zlink.Message.allocate = origAllocate;
-    }
-    assert.equal(allocCalls, 1, 'RouteMesh request must allocate native Message once');
-    assert.equal(reqAlloc, 0, 'RouteMesh request must not allocate intermediate >=1KB Buffer');
+    const reqBefore = allocSpy.mock.callCount();
+    const { result: reqPromise, largeAllocations: reqAlloc } = trackLargeBufferAllocations(() =>
+      runtime.requestService('peer', [reqHead, payload], 5000)
+    );
+    assert.equal(allocSpy.mock.callCount() - reqBefore, 0, 'RouteMesh request must not allocate native Message');
+    assert.equal(reqAlloc, 1, 'RouteMesh request must allocate only the single final record Buffer');
 
     const receivedReq = await recvNextData(peer);
     try {
@@ -586,11 +556,11 @@ test('RouteMesh send, request, and reply write 1-part native Message without int
         contentType: 'application/octet-stream',
         payload
       });
-      const replyWire = allocateNativeRecordMessage(5 + replyHead.byteLength + payload.byteLength);
-      replyWire.data()[0] = RECORD_KIND_SERVICE;
-      replyWire.data().writeUInt32BE(replyHead.byteLength, 1);
-      replyWire.data().set(replyHead, 5);
-      replyWire.data().set(payload, 5 + replyHead.byteLength);
+      const replyWire = Buffer.allocUnsafe(5 + replyHead.byteLength + payload.byteLength);
+      replyWire[0] = RECORD_KIND_SERVICE;
+      replyWire.writeUInt32BE(replyHead.byteLength, 1);
+      replyHead.copy(replyWire, 5);
+      payload.copy(replyWire, 5 + replyHead.byteLength);
       peer.reply(receivedReq.routingId, receivedReq.replyToken).message(replyWire).submit();
     } finally {
       receivedReq.close();
@@ -598,40 +568,28 @@ test('RouteMesh send, request, and reply write 1-part native Message without int
     const replyFields = await reqPromise;
     assert.deepEqual(replyFields[1], payload);
 
-    // Server-side RouteMesh reply via runtime.reply()
     let replySubmitted;
-    allocCalls = 0;
-    zlink.Message.allocate = function (size) {
-      allocCalls += 1;
-      return origAllocate.call(this, size);
-    };
-    let srvReplyAlloc;
-    try {
-      const tracked = trackLargeBufferAllocations(() => {
-        runtime.reply(
-          {
-            correlation: 9n,
-            reply: (parts) => {
-              replySubmitted = parts;
-            }
-          },
-          {
-            packetName: 'Ask',
-            contentType: 'application/octet-stream',
-            payload
+    const srvBefore = allocSpy.mock.callCount();
+    const { largeAllocations: srvReplyAlloc } = trackLargeBufferAllocations(() => {
+      runtime.reply(
+        {
+          correlation: 9n,
+          reply: (parts) => {
+            replySubmitted = parts;
           }
-        );
-      });
-      srvReplyAlloc = tracked.largeAllocations;
-    } finally {
-      zlink.Message.allocate = origAllocate;
-    }
-    assert.equal(allocCalls, 1, 'RouteMesh reply must allocate native Message once');
-    assert.equal(srvReplyAlloc, 0, 'RouteMesh reply must not allocate intermediate >=1KB Buffer');
+        },
+        {
+          packetName: 'Ask',
+          contentType: 'application/octet-stream',
+          payload
+        }
+      );
+    });
+    assert.equal(allocSpy.mock.callCount() - srvBefore, 0, 'RouteMesh reply must not allocate native Message');
+    assert.equal(srvReplyAlloc, 1, 'RouteMesh reply must allocate only the single final record Buffer');
     assert.equal(replySubmitted.length, 1, 'RouteMesh reply must produce 1 Core part');
-    assert.ok(replySubmitted[0] instanceof zlink.Message, 'RouteMesh reply must be native Message');
+    assert.ok(Buffer.isBuffer(replySubmitted[0]), 'RouteMesh reply must be a single Buffer');
     assert.deepEqual(decodeRecord(replySubmitted, RECORD_KIND_SERVICE).payload, payload);
-    replySubmitted[0].close();
   } finally {
     runtime.close();
     peer.close();
