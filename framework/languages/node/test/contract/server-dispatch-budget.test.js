@@ -633,3 +633,171 @@ test('10ms dispatch time budget yields via setImmediate before finishing all 10x
   );
   assert.equal(queue.snapshot().permitsInUse, 0n);
 });
+
+test('cleanup throw in first item finish() reports once, returns permit once, processes second item, and stop() returns', async () => {
+  const queue = new ApplicationJobQueue(
+    resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 32n }, () => 1n)
+  );
+  const finishError = new Error('finish-boom');
+  const first = makeSendRecord(1, { seq: 1 });
+  first.close = () => {
+    throw finishError;
+  };
+  const second = makeSendRecord(2, { seq: 2 });
+  const records = [first, second];
+  const handled = [];
+  const reported = [];
+  const secondDone = deferred();
+  const { reporter } = makeSilentReporter();
+  const dispatcher = new ZLinkChannelRequestDispatcher({
+    channelName: 'orders',
+    dispatchErrors: reporter,
+    handlers: new Map(),
+    sendHandlers: new Map([
+      [
+        'note',
+        {
+          handler: {
+            handle(payload) {
+              handled.push(payload.seq);
+              if (payload.seq === 2) secondDone.resolve();
+            }
+          }
+        }
+      ]
+    ])
+  });
+  const router = {
+    recv() {
+      return records.shift();
+    },
+    reply() {
+      throw new Error('unexpected reply');
+    }
+  };
+  let waiterResolve;
+  const poller = {
+    wait() {
+      return records.length > 0;
+    },
+    waitForReadable(signal) {
+      if (signal.aborted) return Promise.resolve(false);
+      return new Promise((resolve) => {
+        waiterResolve = resolve;
+        signal.addEventListener('abort', () => resolve(false), { once: true });
+      });
+    },
+    markDrained() {},
+    dispose() {
+      waiterResolve?.(false);
+    }
+  };
+
+  const loop = new ZLinkChannelReceiveLoop(
+    'orders',
+    router,
+    dispatcher,
+    undefined,
+    undefined,
+    poller,
+    queue,
+    (error) => reported.push(error)
+  );
+  const running = loop.run();
+  await Promise.race([
+    secondDone.promise,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('second item was not processed')), 2000).unref()
+    )
+  ]);
+  await loop.stop();
+  await running;
+
+  assert.deepEqual(handled, [1, 2]);
+  assert.equal(reported.length, 1);
+  assert.equal(reported[0], finishError);
+  assert.equal(queue.snapshot().permitsInUse, 0n);
+});
+
+test('cleanup throw in permit release or releaseStorage reports once, returns permit once, processes next item, and resolves waitForIdle()', async () => {
+  const dispatchQueue = new ChannelDispatchQueue();
+  const releaseError = new Error('release-boom');
+  const storageError = new Error('storage-boom');
+  const handled = [];
+  const reported = [];
+  const counts = {
+    release1: 0,
+    storage1: 0,
+    release2: 0,
+    storage2: 0,
+    release3: 0,
+    storage3: 0
+  };
+
+  dispatchQueue.enqueue({
+    permit: {
+      detachedForHandlerTurn: false,
+      releaseAfterInternalProcessing() {
+        counts.release1 += 1;
+        throw releaseError;
+      },
+      releaseStorage() {
+        counts.storage1 += 1;
+      }
+    },
+    reportError: (error) => reported.push(error),
+    run() {
+      handled.push(1);
+    },
+    finish() {}
+  });
+  dispatchQueue.enqueue({
+    permit: {
+      detachedForHandlerTurn: false,
+      releaseAfterInternalProcessing() {
+        counts.release2 += 1;
+      },
+      releaseStorage() {
+        counts.storage2 += 1;
+        throw storageError;
+      }
+    },
+    reportError: (error) => reported.push(error),
+    run() {
+      handled.push(2);
+    },
+    finish() {}
+  });
+  dispatchQueue.enqueue({
+    permit: {
+      detachedForHandlerTurn: false,
+      releaseAfterInternalProcessing() {
+        counts.release3 += 1;
+      },
+      releaseStorage() {
+        counts.storage3 += 1;
+      }
+    },
+    reportError: (error) => reported.push(error),
+    run() {
+      handled.push(3);
+    },
+    finish() {}
+  });
+
+  await Promise.race([
+    dispatchQueue.close(),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('waitForIdle hung')), 2000).unref())
+  ]);
+
+  assert.deepEqual(handled, [1, 2, 3]);
+  assert.deepEqual(reported, [releaseError, storageError]);
+  assert.deepEqual(counts, {
+    release1: 1,
+    storage1: 1,
+    release2: 1,
+    storage2: 1,
+    release3: 1,
+    storage3: 1
+  });
+});

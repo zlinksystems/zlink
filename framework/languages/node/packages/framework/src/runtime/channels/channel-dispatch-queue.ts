@@ -157,17 +157,24 @@ export class ChannelDispatchQueue {
   }
 
   private completeItem(item: ChannelDispatchItem, consumed: boolean, error: unknown): void {
+    let failure = error;
     try {
       item.finish(consumed);
-    } finally {
-      try {
-        releaseApplicationJobPermitTurn(item.permit);
-      } finally {
-        item.permit.releaseStorage();
-      }
+    } catch (finishError) {
+      failure ??= finishError;
     }
-    if (error !== undefined) {
-      reportDispatchFailure(item.reportError, error);
+    try {
+      releaseApplicationJobPermitTurn(item.permit);
+    } catch (releaseError) {
+      failure ??= releaseError;
+    }
+    try {
+      item.permit.releaseStorage();
+    } catch (storageError) {
+      failure ??= storageError;
+    }
+    if (failure !== undefined) {
+      reportDispatchFailure(item.reportError, failure);
     }
   }
 
