@@ -279,31 +279,31 @@ final class ZLinkChannelMessageDispatcher {
             ZLinkChannelEnvelope.ChannelRecord packet,
             String contentType,
             ZLinkBackendReceived received) {
-        ChannelSendHandlerRegistration registration =
-                registry.sendHandler(channelName, packet.packetName());
-        if (registration == null) {
-            errors.report(
-                    ZLinkDispatchErrorSurface.CHANNEL,
+        boolean handedOff = false;
+        try {
+            ChannelSendHandlerRegistration registration =
+                    registry.sendHandler(channelName, packet.packetName());
+            if (registration == null) {
+                errors.report(
+                        ZLinkDispatchErrorSurface.CHANNEL,
+                        ZLinkDispatchMessageKind.SEND,
+                        ZLinkDispatchErrorReason.HANDLER_MISSING,
+                        ZLinkDispatchErrorAction.DROP,
+                        packet.packetName(),
+                        channelName,
+                        null,
+                        null);
+                return;
+            }
+            String packetName = packet.packetName();
+            traceFlow(
+                    ZLinkMessageFlowOutcome.RECEIVED,
                     ZLinkDispatchMessageKind.SEND,
-                    ZLinkDispatchErrorReason.HANDLER_MISSING,
-                    ZLinkDispatchErrorAction.DROP,
-                    packet.packetName(),
+                    packetName,
                     channelName,
                     null,
-                    null);
-            received.close();
-            return;
-        }
-        String packetName = packet.packetName();
-        traceFlow(
-                ZLinkMessageFlowOutcome.RECEIVED,
-                ZLinkDispatchMessageKind.SEND,
-                packetName,
-                channelName,
-                null,
-                0L);
-        CompletableFuture<Void> admission = new CompletableFuture<>();
-        try {
+                    0L);
+            CompletableFuture<Void> admission = new CompletableFuture<>();
             registry.enqueueChannel(
                     registry.clientServerQueue(channelName),
                     () -> {
@@ -365,9 +365,11 @@ final class ZLinkChannelMessageDispatcher {
                     },
                     admission,
                     ignored -> received.close());
-        } catch (RuntimeException error) {
-            received.close();
-            throw error;
+            handedOff = true;
+        } finally {
+            if (!handedOff) {
+                received.close();
+            }
         }
     }
 
@@ -379,95 +381,107 @@ final class ZLinkChannelMessageDispatcher {
             ZLinkChannelEnvelope.ChannelRecord packet,
             ChannelRequestHandlerRegistration registration,
             String contentType) {
-        CompletableFuture<Void> admission = new CompletableFuture<>();
-        errors.replyShutdownOnAdmissionRejected(
-                admission,
-                router,
-                received,
-                ZLinkDispatchErrorSurface.CHANNEL,
-                packet.packetName(),
-                channelName,
-                null,
-                packet.header());
-        registry.enqueueChannel(
-                registry.clientServerQueue(channelName),
-                () -> {
-                    traceFlow(
-                            ZLinkMessageFlowOutcome.ADMITTED,
-                            ZLinkDispatchMessageKind.REQUEST,
-                            packet.packetName(),
-                            channelName,
-                            null,
-                            requestSeq);
-                    return invoker.executeHandler(
-                                    () ->
-                                            invoker.invokeRequestHandler(
-                                                    channelName,
-                                                    registration,
-                                                    packet.payload(),
-                                                    packet.header().metadata(),
-                                                    contentType,
-                                                    null,
-                                                    flow.enabled(ZLinkMessageFlowOutcome.DISPATCHED)
-                                                            ? () ->
-                                                                    traceFlow(
-                                                                            ZLinkMessageFlowOutcome
-                                                                                    .DISPATCHED,
-                                                                            ZLinkDispatchMessageKind
-                                                                                    .REQUEST,
-                                                                            packet.packetName(),
-                                                                            channelName,
-                                                                            null,
-                                                                            requestSeq)
-                                                            : null))
-                            .handle(
-                                    (reply, error) -> {
-                                        if (error != null) {
-                                            errors.replyError(
-                                                    router,
-                                                    received,
-                                                    ZLinkDispatchErrorSurface.CHANNEL,
-                                                    ZLinkDispatchMessageKind.REQUEST,
-                                                    ZLinkChannelDispatchReporter.reasonFrom(error),
-                                                    packet.packetName(),
-                                                    channelName,
-                                                    null,
-                                                    packet.header(),
-                                                    error);
-                                        } else {
-                                            try {
-                                                errors.replyRegisteredPayloadAndClose(
+        boolean handedOff = false;
+        try {
+            CompletableFuture<Void> admission = new CompletableFuture<>();
+            errors.replyShutdownOnAdmissionRejected(
+                    admission,
+                    router,
+                    received,
+                    ZLinkDispatchErrorSurface.CHANNEL,
+                    packet.packetName(),
+                    channelName,
+                    null,
+                    packet.header());
+            registry.enqueueChannel(
+                    registry.clientServerQueue(channelName),
+                    () -> {
+                        traceFlow(
+                                ZLinkMessageFlowOutcome.ADMITTED,
+                                ZLinkDispatchMessageKind.REQUEST,
+                                packet.packetName(),
+                                channelName,
+                                null,
+                                requestSeq);
+                        return invoker.executeHandler(
+                                        () ->
+                                                invoker.invokeRequestHandler(
+                                                        channelName,
+                                                        registration,
+                                                        packet.payload(),
+                                                        packet.header().metadata(),
+                                                        contentType,
+                                                        null,
+                                                        flow.enabled(
+                                                                        ZLinkMessageFlowOutcome
+                                                                                .DISPATCHED)
+                                                                ? () ->
+                                                                        traceFlow(
+                                                                                ZLinkMessageFlowOutcome
+                                                                                        .DISPATCHED,
+                                                                                ZLinkDispatchMessageKind
+                                                                                        .REQUEST,
+                                                                                packet.packetName(),
+                                                                                channelName,
+                                                                                null,
+                                                                                requestSeq)
+                                                                : null))
+                                .handle(
+                                        (reply, error) -> {
+                                            if (error != null) {
+                                                errors.replyError(
                                                         router,
                                                         received,
-                                                        packet.header(),
-                                                        reply,
-                                                        registration.channelEnvelopeNames(),
-                                                        registration.envelopeNames(),
-                                                        ZLinkDispatchErrorSurface.CHANNEL);
-                                                traceFlow(
-                                                        ZLinkMessageFlowOutcome.REPLIED,
-                                                        ZLinkDispatchMessageKind.REQUEST,
-                                                        packet.packetName(),
-                                                        channelName,
-                                                        null,
-                                                        requestSeq);
-                                            } catch (RuntimeException replyFailure) {
-                                                errors.report(
                                                         ZLinkDispatchErrorSurface.CHANNEL,
                                                         ZLinkDispatchMessageKind.REQUEST,
-                                                        ZLinkDispatchErrorReason.REPLY_PATH_MISSING,
-                                                        ZLinkDispatchErrorAction.DROP,
+                                                        ZLinkChannelDispatchReporter.reasonFrom(
+                                                                error),
                                                         packet.packetName(),
                                                         channelName,
                                                         null,
-                                                        replyFailure);
+                                                        packet.header(),
+                                                        error);
+                                            } else {
+                                                try {
+                                                    errors.replyRegisteredPayloadAndClose(
+                                                            router,
+                                                            received,
+                                                            packet.header(),
+                                                            reply,
+                                                            registration.channelEnvelopeNames(),
+                                                            registration.envelopeNames(),
+                                                            ZLinkDispatchErrorSurface.CHANNEL);
+                                                    traceFlow(
+                                                            ZLinkMessageFlowOutcome.REPLIED,
+                                                            ZLinkDispatchMessageKind.REQUEST,
+                                                            packet.packetName(),
+                                                            channelName,
+                                                            null,
+                                                            requestSeq);
+                                                } catch (RuntimeException replyFailure) {
+                                                    errors.report(
+                                                            ZLinkDispatchErrorSurface.CHANNEL,
+                                                            ZLinkDispatchMessageKind.REQUEST,
+                                                            ZLinkDispatchErrorReason
+                                                                    .REPLY_PATH_MISSING,
+                                                            ZLinkDispatchErrorAction.DROP,
+                                                            packet.packetName(),
+                                                            channelName,
+                                                            null,
+                                                            replyFailure);
+                                                }
                                             }
-                                        }
-                                        return null;
-                                    });
-                },
-                admission,
-                ignored -> received.closeParts());
+                                            return null;
+                                        });
+                    },
+                    admission,
+                    ignored -> received.closeParts());
+            handedOff = true;
+        } finally {
+            if (!handedOff) {
+                received.closeParts();
+            }
+        }
     }
 
     private static <T> CompletionStage<T> invokeStarted(Supplier<CompletionStage<T>> invocation) {
