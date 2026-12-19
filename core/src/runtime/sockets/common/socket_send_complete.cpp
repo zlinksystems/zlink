@@ -27,50 +27,6 @@ void fail_blocking_send_wait_state (
     state_->terminal_errno = terminal_errno_ != 0 ? terminal_errno_ : EIO;
 }
 
-void close_send_part_array (zlink_msg_t *parts_, size_t part_count_)
-{
-    const int saved_errno = errno;
-    for (size_t i = 0; i != part_count_; ++i) {
-        zlink::msg_t *msg = reinterpret_cast<zlink::msg_t *> (&parts_[i]);
-        if (msg->check ()) {
-            const int rc = msg->close ();
-            errno_assert (rc == 0);
-        }
-    }
-    errno = saved_errno;
-}
-
-int copy_send_part_array (zlink_msg_t *parts_,
-                          size_t part_count_,
-                          zlink_msg_t *copies_)
-{
-    size_t initialized = 0;
-    for (; initialized != part_count_; ++initialized) {
-        zlink::msg_t *copy =
-          reinterpret_cast<zlink::msg_t *> (&copies_[initialized]);
-        if (copy->init () != 0)
-            break;
-    }
-    if (initialized != part_count_) {
-        const int saved_errno = errno;
-        close_send_part_array (copies_, initialized);
-        errno = saved_errno;
-        return -1;
-    }
-
-    for (size_t i = 0; i != part_count_; ++i) {
-        zlink::msg_t *copy = reinterpret_cast<zlink::msg_t *> (&copies_[i]);
-        zlink::msg_t *source = reinterpret_cast<zlink::msg_t *> (&parts_[i]);
-        if (copy->copy (*source) != 0) {
-            const int saved_errno = errno;
-            close_send_part_array (copies_, part_count_);
-            errno = saved_errno;
-            return -1;
-        }
-    }
-    return 0;
-}
-
 }
 
 int zlink::send_terminal_errno (zlink_send_complete_result_t result_)
@@ -119,9 +75,11 @@ uint64_t zlink::socket_base_t::xsend_writable_target_room (
     return xhas_out () ? UINT64_MAX : 0;
 }
 
-uint64_t zlink::socket_base_t::xsend_writable_request_pipe_room (pipe_t *pipe_)
+uint64_t zlink::socket_base_t::xsend_writable_request_pipe_room (
+  pipe_t *pipe_, socket_completion::correlation_room_t *corr_room_out_)
 {
     LIBZLINK_UNUSED (pipe_);
+    LIBZLINK_UNUSED (corr_room_out_);
     return 0;
 }
 
@@ -187,11 +145,12 @@ void zlink::socket_base_t::recheck_send_writable_after_receive ()
     const int saved_errno = errno;
     socket_public_send_scope_t scope (lifecycle_coordinator (), true);
     if (scope.acquired ()) {
+        bool dealer_recheck_other_pipes = !routes.empty ();
         for (size_t i = 0; i != targets.size (); ++i) {
-            wake_send_writable_by_room (targets[i].size != 0 ? &targets[i] : NULL);
-            if (options.type == ZLINK_CORE_SOCKET_DEALER && targets[i].size == 0
-                && has_send_correlation_wait ())
-                xwake_send_writable_correlation_other_pipes ();
+            if (targets[i].size == 0)
+                dealer_recheck_other_pipes = true;
+            wake_send_writable_by_room (targets[i].size != 0 ? &targets[i]
+                                                             : NULL);
         }
         // A route key may outlive its pipe; read it through a waiting token's
         // retained reference, and skip it when no token waits on it.
@@ -202,6 +161,9 @@ void zlink::socket_base_t::recheck_send_writable_after_receive ()
             if (route)
                 publish_send_writable_correlation (route.get ());
         }
+        if (options.type == ZLINK_CORE_SOCKET_DEALER && dealer_recheck_other_pipes
+            && has_send_correlation_wait ())
+            xwake_send_writable_correlation_other_pipes ();
     }
     errno = saved_errno;
 }
@@ -240,12 +202,12 @@ void zlink::socket_base_t::publish_send_writable_correlation (pipe_t *pipe_)
     errno = saved_errno;
 }
 
-void zlink::socket_base_t::publish_send_writable_correlation_other_pipe (const pipe_t *pipe_,
-                                                                         uint64_t room_bytes_)
+void zlink::socket_base_t::publish_send_writable_correlation_other_pipe (
+  const socket_completion::correlation_room_t &corr_room_, uint64_t write_room_bytes_)
 {
     const int saved_errno = errno;
     const int published = socket_completion::publish_correlation_waiters_for_other_pipe (
-      &completion_runtime (), pipe_, room_bytes_);
+      &completion_runtime (), corr_room_, write_room_bytes_);
     if (published > 0)
         notify_send_writable_completion ();
     errno = saved_errno;
@@ -287,9 +249,10 @@ void zlink::socket_base_t::notify_send_writable (pipe_t *pipe_)
     if (has_credit)
         wake_send_writable_by_room (target);
     if (has_dealer_correlation) {
-        const uint64_t room = xsend_writable_request_pipe_room (pipe_);
+        socket_completion::correlation_room_t corr_room;
+        const uint64_t room = xsend_writable_request_pipe_room (pipe_, &corr_room);
         if (room != 0)
-            publish_send_writable_correlation_other_pipe (pipe_, room);
+            publish_send_writable_correlation_other_pipe (corr_room, room);
     }
 }
 
@@ -342,6 +305,7 @@ int zlink::socket_base_t::register_send_writable_wait_after_failure (
     }
 
     const bool correlation_wait = request_wait_ && !request_wait_->empty ();
+    const bool dealer_request_wait = type == ZLINK_CORE_SOCKET_DEALER && request_wait_ != NULL;
     // SEND only: nobody can observe the token, so register no wait and
     // reserve no slot. REQUEST callers always pass a request_wait_ pointer.
     if (!request_wait_ && !user_context_ && !completion_id_out_) {
@@ -366,7 +330,10 @@ int zlink::socket_base_t::register_send_writable_wait_after_failure (
     // credit recovery across many sockets into a serialized submit-side loop.
     if (published)
         notify_send_writable_completion ();
-    if (!correlation_wait)
+    if (dealer_request_wait) {
+        if (!published && !correlation_wait)
+            xwake_send_writable_correlation_other_pipes ();
+    } else if (!correlation_wait)
         wake_send_writable_by_room (routed ? target_rid_or_null_ : NULL);
 
     if (completion_id_out_)
@@ -476,8 +443,7 @@ int zlink::socket_base_t::try_admit_send_parts_scoped (
         zlink_msg_t attempt_part;
         msg_t *msg = reinterpret_cast<msg_t *> (
           copy_attempt_part ? &attempt_part : &parts_[i]);
-        if (copy_attempt_part
-            && copy_send_part_array (&parts_[i], 1, &attempt_part) != 0) {
+        if (copy_attempt_part && msg->init_copy (*reinterpret_cast<msg_t *> (&parts_[i])) != 0) {
             const int copy_errno = errno;
             if (i != 0)
                 (void) rollback_scoped (scope);

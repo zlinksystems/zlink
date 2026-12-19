@@ -481,19 +481,8 @@ bool zlink::lb_t::try_write_complete_record (pipe_t *pipe_,
 
     for (size_t i = 0; i != part_count_; ++i) {
         msg_t attempt;
-        if (attempt.init () != 0) {
+        if (attempt.init_copy (parts_[i]) != 0) {
             const int saved_errno = errno;
-            if (i != 0)
-                pipe_->rollback ();
-            if (admission_out_)
-                *admission_out_ = pipe_message_admission_invalid;
-            errno = saved_errno;
-            return false;
-        }
-        if (attempt.copy (parts_[i]) != 0) {
-            const int saved_errno = errno;
-            const int close_rc = attempt.close ();
-            errno_assert (close_rc == 0);
             if (i != 0)
                 pipe_->rollback ();
             if (admission_out_)
@@ -665,12 +654,11 @@ int zlink::lb_t::sendpipe_record (msg_t *parts_,
                                                observer_userdata_, write_mode_);
 }
 
-int zlink::lb_t::sendpipe (msg_t *msg_,
-                           pipe_t **pipe_,
-                           pipe_message_admission_t *admission_out_,
-                           pipe_write_observer_fn observer_,
-                           void *observer_userdata_,
-                           pipe_write_mode_t write_mode_)
+int zlink::lb_t::sendpipe (
+  msg_t *msg_, pipe_t **pipe_,
+  pipe_message_admission_t *admission_out_,
+  pipe_write_observer_fn observer_, void *observer_userdata_,
+  pipe_write_mode_t write_mode_)
 {
     if (admission_out_)
         *admission_out_ = pipe_message_admission_ready;

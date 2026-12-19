@@ -459,12 +459,21 @@ uint64_t zlink::dealer_t::xsend_writable_target_room (
     return target_rid_or_null_ ? 0 : _lb.out_room ();
 }
 
-uint64_t zlink::dealer_t::xsend_writable_request_pipe_room (pipe_t *pipe_)
+uint64_t zlink::dealer_t::xsend_writable_request_pipe_room (
+  pipe_t *pipe_, socket_completion::correlation_room_t *corr_room_out_)
 {
     if (!pipe_ || !_lb.contains (pipe_) || _lb.weight (pipe_) == 0
         || !request_submit_candidate (pipe_, this))
         return 0;
-    return pipe_->check_write_room ();
+    const uint64_t write_room = pipe_->check_write_room ();
+    if (write_room == 0)
+        return 0;
+    if (corr_room_out_) {
+        corr_room_out_->route = pipe_;
+        pipe_->take_request_correlation_room (&corr_room_out_->count, &corr_room_out_->work,
+                                              &corr_room_out_->empty);
+    }
+    return write_room;
 }
 
 void zlink::dealer_t::wake_correlation_other_pipe_visitor (pipe_t *pipe_, void *userdata_)
@@ -472,9 +481,10 @@ void zlink::dealer_t::wake_correlation_other_pipe_visitor (pipe_t *pipe_, void *
     dealer_t *const dealer = static_cast<dealer_t *> (userdata_);
     if (!dealer)
         return;
-    const uint64_t room = dealer->xsend_writable_request_pipe_room (pipe_);
+    socket_completion::correlation_room_t corr_room;
+    const uint64_t room = dealer->xsend_writable_request_pipe_room (pipe_, &corr_room);
     if (room != 0)
-        dealer->publish_send_writable_correlation_other_pipe (pipe_, room);
+        dealer->publish_send_writable_correlation_other_pipe (corr_room, room);
 }
 
 void zlink::dealer_t::xwake_send_writable_correlation_other_pipes ()

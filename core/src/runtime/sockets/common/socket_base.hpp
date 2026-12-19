@@ -933,7 +933,9 @@ class socket_base_t : public own_t,
     // ROUTER and STREAM override this for one logical RID.
     virtual uint64_t xsend_writable_target_room (
       const zlink_routing_id_t *target_rid_or_null_);
-    virtual uint64_t xsend_writable_request_pipe_room (pipe_t *pipe_);
+    virtual uint64_t
+    xsend_writable_request_pipe_room (pipe_t *pipe_,
+                                      socket_completion::correlation_room_t *corr_room_out_);
     virtual void xwake_send_writable_correlation_other_pipes ();
     // Whether the logical target can ever become writable. A ROUTER/STREAM
     // RID without a route fails immediately instead of holding a token.
@@ -1144,7 +1146,8 @@ class socket_base_t : public own_t,
     // state says a retry is worthwhile. Passing a pipe derives the routed key;
     // PAIR/DEALER use their socket-wide candidate target.
     void notify_send_writable (pipe_t *pipe_);
-    void publish_send_writable_correlation_other_pipe (const pipe_t *pipe_, uint64_t room_bytes_);
+    void publish_send_writable_correlation_other_pipe (
+      const socket_completion::correlation_room_t &corr_room_, uint64_t write_room_bytes_);
     void flush_deferred_peer_controls ();
     void mark_deferred_peer_controls ();
     // A route ended: retire writable tokens and wake blocking submitters.

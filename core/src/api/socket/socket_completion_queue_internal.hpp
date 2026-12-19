@@ -109,6 +109,7 @@ struct queue_state_t
         const pipe_t *pipe;
         uint64_t unreceived_count;
         uint64_t unreceived_work;
+        uint64_t unreceived_bytes;
         bool recheck_at_no_data;
     };
     std::vector<correlation_claim_t> correlation_claims;
@@ -161,11 +162,12 @@ struct correlation_room_t
 // admits them.
 int publish_correlation_waiters (queue_state_t *state_,
                                  const correlation_room_t &room_);
-// Wakes unrouted (DEALER) correlation waiters when another eligible ROUTER
-// pipe (not in the waiter's refused request_wait set) becomes writable.
+// Wakes unrouted (DEALER) request waiters when another eligible ROUTER
+// pipe (not in the waiter's refused request_wait set) has both write room
+// and correlation room.
 int publish_correlation_waiters_for_other_pipe (queue_state_t *state_,
-                                                const pipe_t *pipe_,
-                                                uint64_t room_bytes_);
+                                                const correlation_room_t &corr_room_,
+                                                uint64_t write_room_bytes_);
 // A live reference to route_ held by one of its waiting tokens, so a caller
 // can read the route's room without the queue mutex; empty if none waits.
 std::shared_ptr<pipe_t> retain_correlation_route (queue_state_t *state_,

@@ -106,7 +106,8 @@ class dealer_t : public socket_base_t
     bool xhas_out () ZLINK_OVERRIDE;
     uint64_t xsend_writable_target_room (
       const zlink_routing_id_t *target_rid_or_null_) ZLINK_OVERRIDE;
-    uint64_t xsend_writable_request_pipe_room (pipe_t *pipe_) ZLINK_OVERRIDE;
+    uint64_t xsend_writable_request_pipe_room (
+      pipe_t *pipe_, socket_completion::correlation_room_t *corr_room_out_) ZLINK_OVERRIDE;
     void xwake_send_writable_correlation_other_pipes () ZLINK_OVERRIDE;
     int xrollback () ZLINK_OVERRIDE;
     void xread_deactivated (zlink::pipe_t *pipe_) ZLINK_FINAL;
