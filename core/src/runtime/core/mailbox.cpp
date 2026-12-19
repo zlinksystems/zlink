@@ -77,11 +77,17 @@ void zlink::mailbox_t::send (const command_t &cmd_) noexcept
     test_poller_phase (poller_test_phase_t::mailbox_flushed, _signaler.get_fd ());
 #endif
     //  A command can join an already-active receiver without producing a
-    //  primary signal. Preserve that edge only while a slow-path owner is
-    //  observing the drain/wait handoff; ordinary commands pay no epoch work.
-    if (_command_wait_observers != 0 || _command_waiters != 0) {
-        ++_command_wait_epoch;
-        if (_command_waiters != 0)
+    //  primary signal. Observers register without _sync; the seq_cst fence
+    //  orders this command's publication before the observer check, and an
+    //  observer registers (seq_cst) before its own drain, so it either sees
+    //  this command in the drain or sees the epoch move.
+    std::atomic_thread_fence (std::memory_order_seq_cst);
+    const uint32_t waiters =
+      _command_waiters.load (std::memory_order_relaxed);
+    if (_command_wait_observers.load (std::memory_order_seq_cst) != 0
+        || waiters != 0) {
+        _command_wait_epoch.fetch_add (1, std::memory_order_seq_cst);
+        if (waiters != 0)
             _command_wait_cv.broadcast ();
     }
     if (!ok) {
@@ -128,11 +134,16 @@ void zlink::mailbox_t::wake_command_waiters_for_receive_progress ()
 void zlink::mailbox_t::signal ()
 {
     _sync.lock ();
-    if (_command_wait_observers != 0 || _command_waiters != 0)
-        ++_command_wait_epoch;
-    if (_command_waiters != 0) {
+    std::atomic_thread_fence (std::memory_order_seq_cst);
+    const uint32_t observers =
+      _command_wait_observers.load (std::memory_order_seq_cst);
+    const uint32_t waiters =
+      _command_waiters.load (std::memory_order_relaxed);
+    if (observers != 0 || waiters != 0)
+        _command_wait_epoch.fetch_add (1, std::memory_order_seq_cst);
+    if (waiters != 0) {
         _command_wait_cv.broadcast ();
-    } else if (_command_wait_observers == 0) {
+    } else if (observers == 0) {
         //  signal() also transfers command ownership without enqueueing a
         //  command. Preserve one such edge across waiter registration.
         _command_wait_signal_pending = true;
@@ -238,19 +249,15 @@ bool zlink::mailbox_t::activate_if_command_pending (
 
 uint64_t zlink::mailbox_t::begin_command_wait_observation ()
 {
-    _sync.lock ();
-    ++_command_wait_observers;
-    const uint64_t epoch = _command_wait_epoch;
-    _sync.unlock ();
-    return epoch;
+    _command_wait_observers.fetch_add (1, std::memory_order_seq_cst);
+    return _command_wait_epoch.load (std::memory_order_seq_cst);
 }
 
 void zlink::mailbox_t::end_command_wait_observation ()
 {
-    _sync.lock ();
-    zlink_assert (_command_wait_observers != 0);
-    --_command_wait_observers;
-    _sync.unlock ();
+    const uint32_t prior =
+      _command_wait_observers.fetch_sub (1, std::memory_order_seq_cst);
+    zlink_assert (prior != 0);
 }
 
 int zlink::mailbox_t::wait_for_command_signal (
@@ -269,9 +276,11 @@ int zlink::mailbox_t::wait_for_command_signal (
     //  whether a registered waiter needs a CV wake. This closes the enqueue
     //  versus waiter-registration race without adding work to active sends.
     const uint64_t observed_epoch =
-      observed_epoch_ ? *observed_epoch_ : _command_wait_epoch;
+      observed_epoch_ ? *observed_epoch_
+                      : _command_wait_epoch.load (std::memory_order_acquire);
     const auto progress_observed = [&] {
-        return _command_wait_epoch != observed_epoch
+        return _command_wait_epoch.load (std::memory_order_acquire)
+                 != observed_epoch
                || _command_pending_hint.load (std::memory_order_acquire)
                || _command_wait_signal_pending
                || (receive_epoch_

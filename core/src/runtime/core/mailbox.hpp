@@ -134,15 +134,17 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
     //  A blocking command owner cannot wait on a secondary poller signaler:
     //  secondary signalers can be shared, and their readiness can remain set
     //  until the poller consumes it. Keep this slow-path wakeup private to the
-    //  mailbox. All fields below are protected by _sync. send() only touches
-    //  the epoch/CV while a drain/wait observer or registered waiter needs the
-    //  otherwise signal-free active-receiver edge.
+    //  mailbox. _command_wait_observers and _command_wait_epoch are atomic so
+    //  drain/wait observation does not acquire _sync; epoch writes, waiters,
+    //  and signal_pending remain serialized by _sync. send() only touches the
+    //  epoch/CV while an observer or registered waiter needs the otherwise
+    //  signal-free active-receiver edge.
     condition_variable_t _command_wait_cv;
-    uint64_t _command_wait_epoch;
+    std::atomic<uint64_t> _command_wait_epoch;
     //  Atomic so a receive-progress publisher can skip the mutex while no
     //  command waiter is registered. Written only under _sync.
     std::atomic<uint32_t> _command_waiters;
-    uint32_t _command_wait_observers;
+    std::atomic<uint32_t> _command_wait_observers;
     bool _command_wait_signal_pending;
 
     //  Signalers for ZLINK_INTERNAL_OPT_FD support
