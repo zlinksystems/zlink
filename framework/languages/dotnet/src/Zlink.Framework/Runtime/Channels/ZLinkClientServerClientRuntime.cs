@@ -1227,7 +1227,14 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             _monitorByEndpoint.TryGetValue(endpoint, out var mon);
             var hasAttempt = attemptsView.TryGetValue(endpoint, out var attemptState);
 
-            var serverRid = mon?.ServerRid ?? autoDesc?.ServerRid;
+            // PM review S3: when disconnected (ConnectionId == 0), prefer the automatic
+            // descriptor's current ServerRid over a stale monitor RID so a restarted Server
+            // never shows its old RID paired with its new lifecycle generation. Manual
+            // targets have no descriptor and continue to retain their last known monitor RID.
+            var isLiveMonitor = mon is not null && mon.ConnectionId != 0;
+            var serverRid = isLiveMonitor
+                ? (mon!.ServerRid ?? autoDesc?.ServerRid)
+                : (autoDesc?.ServerRid ?? mon?.ServerRid);
             // Spec 01-runtime-monitoring §5: a manual target that has never connected has no
             // known RID and is omitted from Targets (never write an endpoint in place of RID).
             if (serverRid is null || serverRid.Value.Size == 0)

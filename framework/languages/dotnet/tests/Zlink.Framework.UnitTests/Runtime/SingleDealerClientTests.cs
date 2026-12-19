@@ -1496,6 +1496,89 @@ public sealed class SingleDealerClientTests
         }
     }
 
+    [Fact]
+    public async Task DisconnectedAutomaticTarget_PrefersNewDescriptorRidOverStaleMonitorRid()
+    {
+        var serverEndpoint = NextLoopbackEndpoint();
+        var oldRid = RoutingId.From(Guid.NewGuid());
+        var newRid = RoutingId.From(Guid.NewGuid());
+
+        var serverServices = new ServiceCollection();
+        serverServices.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Server().Bind(serverEndpoint)
+        );
+        serverServices.AddSingleton<IZLinkRequestHandler<EchoReq, EchoRep>>(
+            new EchoHandler("srv")
+        );
+        await using var server = serverServices.BuildServiceProvider();
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        await serverRuntime.StartAsync(CancellationToken.None);
+
+        await using var baseContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        var errors = new ZLinkRuntimeErrorSink();
+        using var stop = new CancellationTokenSource();
+        var taskRunner = new ZLinkRuntimeTaskRunner(errors, stop.Token);
+        await using var client = new ZLinkClientServerClientRuntime(
+            "work",
+            baseContext,
+            new ZLinkSocketConfig(),
+            stop.Token,
+            errors,
+            taskRunner
+        );
+        try
+        {
+            await client.ReplaceAutomaticAsync([
+                new ZLinkClientServerServerDescriptor(
+                    "work",
+                    oldRid,
+                    1,
+                    1,
+                    serverEndpoint,
+                    100,
+                    ZLinkFrameworkRuntimeState.Serving,
+                    "plaintext",
+                    "owner-1",
+                    1,
+                    default
+                ),
+            ]);
+            await WaitUntilAsync(() => client.ReadyCount == 1, TimeSpan.FromSeconds(5));
+            var liveRid = Assert.Single(client.SnapshotConnections()).ServerRid;
+            Assert.NotNull(liveRid);
+
+            // Stop server so monitor marks ConnectionId = 0 while retaining the stale RID.
+            await serverRuntime.StopAsync(CancellationToken.None);
+            await WaitUntilAsync(() => client.ReadyCount == 0, TimeSpan.FromSeconds(5));
+
+            // Publish replacement automatic descriptor with a new RID and generation while disconnected.
+            await client.ReplaceAutomaticAsync([
+                new ZLinkClientServerServerDescriptor(
+                    "work",
+                    newRid,
+                    2,
+                    2,
+                    serverEndpoint,
+                    100,
+                    ZLinkFrameworkRuntimeState.Serving,
+                    "plaintext",
+                    "owner-2",
+                    2,
+                    default
+                ),
+            ]);
+
+            var target = Assert.Single(client.SnapshotConnections());
+            Assert.Equal(newRid, target.ServerRid);
+            Assert.Equal(2ul, target.LifecycleGeneration);
+            Assert.False(target.Ready);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+        }
+    }
+
     private sealed class InterceptingDealerRuntimeContext(
         IZLinkBackendRuntimeContext inner,
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
