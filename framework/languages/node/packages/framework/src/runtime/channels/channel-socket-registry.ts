@@ -806,11 +806,7 @@ export class ZLinkChannelSocketRegistry {
         };
         clientChannel.peersByEndpoint.set(endpoint, peer);
       } else {
-        if (
-          event.connectionId !== undefined &&
-          ((peer.connectionId !== undefined && event.connectionId < peer.connectionId) ||
-            (peer.closedConnectionId !== undefined && event.connectionId <= peer.closedConnectionId))
-        ) {
+        if (isStalePeerConnectionId(peer, event.connectionId)) {
           return;
         }
         if (
@@ -863,11 +859,7 @@ export class ZLinkChannelSocketRegistry {
         // Core DEALER xattach_pipe replays peer weight before ConnectionReady, so a
         // reconnected server emits PeerAdmissionChanged with a newer connectionId > old.
         // Fence strictly older or already-closed connectionIds, and accept newer ones.
-        if (
-          event.connectionId !== undefined &&
-          ((peer.connectionId !== undefined && event.connectionId < peer.connectionId) ||
-            (peer.closedConnectionId !== undefined && event.connectionId <= peer.closedConnectionId))
-        ) {
+        if (isStalePeerConnectionId(peer, event.connectionId)) {
           return;
         }
         if (event.connectionId !== undefined) {
@@ -1758,6 +1750,16 @@ function computeRemainingLingerMs(deadline?: {
   if (deadline === undefined || deadline.signal.aborted) return 0;
   const remaining = Math.ceil(deadline.wallTime.getTime() - Date.now());
   return remaining > 0 ? Math.min(remaining, 2_147_483_647) : 0;
+}
+
+function isStalePeerConnectionId(
+  peer: ClientServerEndpointPeerState,
+  connectionId: bigint | undefined
+): boolean {
+  if (connectionId === undefined) return false;
+  if (peer.connectionId !== undefined && connectionId < peer.connectionId) return true;
+  if (peer.closedConnectionId !== undefined && connectionId <= peer.closedConnectionId) return true;
+  return false;
 }
 
 function isClientChannelClosing(clientChannel: ClientServerClientChannel): boolean {
