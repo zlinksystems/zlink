@@ -792,11 +792,23 @@ TEST (ClientServerSingleDealer, LateMonitorEventsForDisconnectedEndpointAreIgnor
         }
         return false;
     }, 5s));
-    std::this_thread::sleep_for (30ms);
+    ASSERT_TRUE (wait_until ([&] {
+        zlink::poll_event_t evs[2];
+        const auto n = poller.wait (evs, 2, 10ms);
+        for (std::size_t i = 0; i < n; ++i) {
+            if (evs[i].slot == 2)
+                return true;
+        }
+        return false;
+    }, 2s));
 
     // Disconnect endpoint BEFORE draining monitor, then drain those late monitor events.
     ASSERT_TRUE (client.disconnect_endpoint_task (ep).result ().value ());
-    ASSERT_GT (client.drain_monitor_events ().result ().value (), 0u);
+    std::size_t drained = 0;
+    ASSERT_TRUE (wait_until ([&] {
+        drained += client.drain_monitor_events ().result ().value ();
+        return drained > 0u;
+    }, 2s));
 
     // Stop the server so reconnecting cannot succeed, then re-add the endpoint:
     // snapshot_targets_task() must NOT see stale server_rid or weight=250 from late events!
@@ -873,14 +885,15 @@ TEST (ClientServerSingleDealer, NonReplyMessageFloodDoesNotBlockRequestCompletio
     });
     thread_stop_guard_t guard{stop_srv, {&healthy_thread}};
 
-    std::atomic_int rogue_errors{0};
+    auto rogue_errors = std::make_shared<std::atomic_int> (0);
     auto client = fw::app_t::create ();
     client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
         fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
-          options.configure_dispatch (), [&] (const fw::message_dispatch_error_event_t &ev) {
+          options.configure_dispatch (),
+          [rogue_errors] (const fw::message_dispatch_error_event_t &ev) {
               if (ev.reason == fw::dispatch_error_reason_t::invalid_frame
                   && ev.channel_name == "f4e-flood")
-                  rogue_errors.fetch_add (1, std::memory_order_release);
+                  rogue_errors->fetch_add (1, std::memory_order_release);
           });
         options.add_client_server_channel ("f4e-flood")
           .client ()
@@ -938,8 +951,8 @@ TEST (ClientServerSingleDealer, NonReplyMessageFloodDoesNotBlockRequestCompletio
     }
 
     // Every single one of the 200 non-reply messages must still be recorded!
-    ASSERT_TRUE (wait_until ([&] { return rogue_errors.load () == kFlood; }, 5s))
-      << "expected " << kFlood << " recorded ProtocolError events, got " << rogue_errors.load ();
+    ASSERT_TRUE (wait_until ([&] { return rogue_errors->load () == kFlood; }, 5s))
+      << "expected " << kFlood << " recorded ProtocolError events, got " << rogue_errors->load ();
 
     client.stop ();
     run_c.join ();

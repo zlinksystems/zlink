@@ -145,17 +145,10 @@ TEST (ClientServerSingleDealer, WrongChannelDropsLogsPerMessageAndRepliesProtoco
         auto state = std::make_shared<tagged_server_state_t> ();
         state->tag = "billing";
 
-        std::mutex log_mutex;
-        std::vector<fw::log_record_t> error_logs;
+        log_record_capture_t error_logs;
 
         auto srv = fw::app_t::create ();
-        srv.logging ().set_min_level (fw::log_level_t::error).use_callback_sink (
-          [&] (const fw::log_record_t &rec) {
-              if (rec.level == fw::log_level_t::error) {
-                  std::lock_guard lock (log_mutex);
-                  error_logs.push_back (rec);
-              }
-          });
+        error_logs.attach (srv.logging (), fw::log_level_t::error);
         srv.add_zlink_framework ([use_store, state] (fw::zlink_framework_options_t &options) {
             if (use_store)
                 options.add_location_store (
@@ -223,14 +216,11 @@ TEST (ClientServerSingleDealer, WrongChannelDropsLogsPerMessageAndRepliesProtoco
         EXPECT_EQ (0, state->send_count.load ()) << "wrong-channel sends must not run handler";
 
         // Verify ALL 4 wrong-channel messages produced individual error logs (not suppressed).
-        ASSERT_TRUE (wait_until ([&] {
-            std::lock_guard lock (log_mutex);
-            return error_logs.size () >= 4u;
-        }));
+        ASSERT_TRUE (error_logs.wait_for_count (4u, 5s));
         {
-            std::lock_guard lock (log_mutex);
+            const auto entries = error_logs.snapshot ();
             int matched = 0;
-            for (const auto &entry : error_logs) {
+            for (const auto &entry : entries) {
                 std::map<std::string, std::string> fields;
                 for (const auto &f : entry.fields)
                     fields.emplace (f.key, f.value);
@@ -327,14 +317,9 @@ TEST (ClientServerSingleDealer, FencingDeadlineSetsRouterWeightZeroAndRestoresOn
           fw::test::runtime_failure_options (cs::raw_client_server_server_options_t{fdesc}));
         fserver.start ();
 
-        std::mutex err_mutex;
-        std::vector<fw::message_dispatch_error_event_t> errors;
+        dispatch_error_capture_t errors;
         fw::dispatch_options_t dispatch_opts;
-        fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
-          dispatch_opts, [&] (const fw::message_dispatch_error_event_t &ev) {
-              std::lock_guard lock (err_mutex);
-              errors.push_back (ev);
-          });
+        errors.attach (dispatch_opts);
 
         zlink::dealer_socket_t fdealer (ctx);
         fdealer.options ().linger (0ms);
@@ -357,6 +342,9 @@ TEST (ClientServerSingleDealer, FencingDeadlineSetsRouterWeightZeroAndRestoresOn
         // Wait until the frames reach the server socket, then fence the server before pumping.
         ASSERT_TRUE (fserver.poll (2s).has_value ());
         fserver.set_fenced (true);
+        // Force the single-threaded "zlink-telemetry" worker to still be busy with a prior item
+        // when Pump #2 enqueues the fenced one-way send drop record.
+        ASSERT_TRUE (stall_telemetry_worker_once (20ms));
 
         int pumped = 0;
         const auto pump_dl = std::chrono::steady_clock::now () + 2s;
@@ -379,16 +367,17 @@ TEST (ClientServerSingleDealer, FencingDeadlineSetsRouterWeightZeroAndRestoresOn
         EXPECT_EQ ("rejected", decoded.value ().error_code.value_or (""))
           << "fenced request must return Rejected, not Unavailable";
 
-        {
-            std::lock_guard lock (err_mutex);
-            const auto send_drops = std::count_if (
-              errors.begin (), errors.end (), [] (const auto &ev) {
-                  return ev.message_kind == fw::dispatch_message_kind_t::send
-                         && ev.action == fw::dispatch_error_action_t::drop;
-              });
-            EXPECT_EQ (1, send_drops)
-              << "fenced one-way send must be dropped and recorded once (spec 03:522)";
-        }
+        const auto count_send_drops = [] (const auto &evs) {
+            return std::count_if (evs.begin (), evs.end (), [] (const auto &ev) {
+                return ev.message_kind == fw::dispatch_message_kind_t::send
+                       && ev.action == fw::dispatch_error_action_t::drop;
+            });
+        };
+        ASSERT_TRUE (errors.wait_until_events (
+          [&] (const auto &evs) { return count_send_drops (evs) >= 1; }, 2s))
+          << "fenced one-way send must be dropped and recorded once (spec 03:522)";
+        EXPECT_EQ (1, count_send_drops (errors.snapshot ()))
+          << "fenced one-way send must be dropped and recorded once (spec 03:522)";
 
         fmon.close ();
         fdealer.close ();
@@ -422,14 +411,9 @@ TEST (ClientServerSingleDealer, MalformedHeaderRequestReceivesNoReplyAndRecordsE
           fw::test::runtime_failure_options (cs::raw_client_server_server_options_t{desc}));
         server.start ();
 
-        std::mutex err_mutex;
-        std::vector<fw::message_dispatch_error_event_t> errors;
+        dispatch_error_capture_t errors;
         fw::dispatch_options_t dispatch_options;
-        fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
-          dispatch_options, [&] (const fw::message_dispatch_error_event_t &event) {
-              std::lock_guard lock (err_mutex);
-              errors.push_back (event);
-          });
+        errors.attach (dispatch_options);
 
         zlink::context_t ctx;
         zlink::dealer_socket_t dealer (ctx);
@@ -475,10 +459,11 @@ TEST (ClientServerSingleDealer, MalformedHeaderRequestReceivesNoReplyAndRecordsE
             ASSERT_TRUE (pump_one_inbound ());
             const auto reply = pending.result ();
             EXPECT_FALSE (reply) << "unparseable ChannelHeader request must NOT receive a reply";
-            std::lock_guard lock (err_mutex);
-            ASSERT_EQ (1u, errors.size ());
-            EXPECT_EQ (fw::dispatch_error_reason_t::invalid_frame, errors[0].reason);
-            EXPECT_EQ (fw::dispatch_error_action_t::drop, errors[0].action);
+            ASSERT_TRUE (errors.wait_for_count (1u, 2s));
+            const auto evs = errors.snapshot ();
+            ASSERT_EQ (1u, evs.size ());
+            EXPECT_EQ (fw::dispatch_error_reason_t::invalid_frame, evs[0].reason);
+            EXPECT_EQ (fw::dispatch_error_action_t::drop, evs[0].action);
         }
 
         // Case 2: parseable header with valid correlation_id but invalid metadata (empty key) ->
@@ -509,10 +494,11 @@ TEST (ClientServerSingleDealer, MalformedHeaderRequestReceivesNoReplyAndRecordsE
             EXPECT_EQ (messaging::message_kind_t::error, decoded.value ().kind);
             EXPECT_EQ ("protocol_error", decoded.value ().error_code.value_or (""));
             EXPECT_EQ ("corr-ok-1", std::string_view (decoded.value ().correlation_id));
-            std::lock_guard lock (err_mutex);
-            ASSERT_EQ (2u, errors.size ());
-            EXPECT_EQ (fw::dispatch_error_reason_t::invalid_frame, errors[1].reason);
-            EXPECT_EQ (fw::dispatch_error_action_t::reply_error, errors[1].action);
+            ASSERT_TRUE (errors.wait_for_count (2u, 2s));
+            const auto evs = errors.snapshot ();
+            ASSERT_EQ (2u, evs.size ());
+            EXPECT_EQ (fw::dispatch_error_reason_t::invalid_frame, evs[1].reason);
+            EXPECT_EQ (fw::dispatch_error_action_t::reply_error, evs[1].action);
         }
 
         mon.close ();
@@ -552,16 +538,9 @@ TEST (ClientServerSingleDealer, StoreServerShutdownPreservesShutdownDeadlineForL
 // remote address on the Server.
 TEST (ClientServerSingleDealer, StaleDisconnectDoesNotEraseReconnectedPeerAddress)
 {
-    std::mutex log_mutex;
-    std::vector<fw::log_record_t> error_logs;
+    log_record_capture_t error_logs;
     auto log_app = fw::app_t::create ();
-    log_app.logging ().set_min_level (fw::log_level_t::error).use_callback_sink (
-      [&] (const fw::log_record_t &rec) {
-          if (rec.level == fw::log_level_t::error) {
-              std::lock_guard lock (log_mutex);
-              error_logs.push_back (rec);
-          }
-      });
+    error_logs.attach (log_app.logging (), fw::log_level_t::error);
     auto logger = log_app.logging ().create_logger ("s3-test");
 
     protocol::client_server_server_admission_t desc{
@@ -580,9 +559,13 @@ TEST (ClientServerSingleDealer, StaleDisconnectDoesNotEraseReconnectedPeerAddres
     auto cli_mon = dealer.monitor_open (zlink::monitor_event::connection_ready);
     dealer.connect (server.endpoint ());
     ASSERT_TRUE (wait_for_monitor (cli_mon, zlink::monitor_event::connection_ready));
-    // Drain real server monitor event first, then inject deterministic connection_id sequence.
-    std::this_thread::sleep_for (20ms);
-    (void) server.drain_monitor_events ();
+    // Wait for and drain the real server monitor event first, then inject deterministic
+    // connection_id sequence.
+    std::size_t initial_drained = 0;
+    ASSERT_TRUE (wait_until ([&] {
+        initial_drained += server.drain_monitor_events ();
+        return initial_drained > 0u;
+    }, 2s));
 
     zlink::monitor_event_t ev1{};
     ev1.event = zlink::monitor_event::connection_ready;
@@ -614,12 +597,13 @@ TEST (ClientServerSingleDealer, StaleDisconnectDoesNotEraseReconnectedPeerAddres
     EXPECT_FALSE (server.accept_manual_inbound (rec));
     rec.close ();
 
-    std::lock_guard lock (log_mutex);
-    ASSERT_EQ (1u, error_logs.size ());
+    ASSERT_TRUE (error_logs.wait_for_count (1u, 2s));
+    const auto logs = error_logs.snapshot ();
+    ASSERT_EQ (1u, logs.size ());
     std::map<std::string, std::string> fields;
-    for (const auto &f : error_logs[0].fields)
+    for (const auto &f : logs[0].fields)
         fields.emplace (f.key, f.value);
-    EXPECT_EQ ("zlink.runtime.client_server.wrong_channel", error_logs[0].message);
+    EXPECT_EQ ("zlink.runtime.client_server.wrong_channel", logs[0].message);
     EXPECT_EQ ("tcp://127.0.0.1:42002", fields["sender_address"]);
 
     cli_mon.close ();
@@ -646,8 +630,8 @@ TEST (ClientServerSingleDealer, ManualWrongChannelDoesNotStealMonitorSocketEvent
     auto cli_mon = dealer.monitor_open (zlink::monitor_event::connection_ready);
     dealer.connect (server.endpoint ());
     ASSERT_TRUE (wait_for_monitor (cli_mon, zlink::monitor_event::connection_ready));
-    // Give Core a moment to enqueue server monitor events without draining server.monitor().
-    std::this_thread::sleep_for (20ms);
+    // Wait until Core has queued server monitor events WITHOUT draining server.monitor().
+    ASSERT_TRUE (wait_for_monitor_readable (server.monitor (), 2s));
 
     // Send a real wrong-channel message from the connected peer whose address is not cached yet.
     auto bad = make_channel_record (
@@ -681,16 +665,11 @@ TEST (ClientServerSingleDealer, ClientRecordsProtocolErrorOnUnexpectedServerNonR
 
     auto srv_mon = router.monitor_open (zlink::monitor_event::connection_ready);
 
-    std::mutex err_mutex;
-    std::vector<fw::message_dispatch_error_event_t> errors;
+    dispatch_error_capture_t errors;
 
     auto client = fw::app_t::create ();
     client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
-        fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
-          options.configure_dispatch (), [&] (const fw::message_dispatch_error_event_t &ev) {
-              std::lock_guard lock (err_mutex);
-              errors.push_back (ev);
-          });
+        errors.attach (options.configure_dispatch ());
         options.add_client_server_channel ("s4-unsolicited")
           .client ()
           .connect (ep);
@@ -727,17 +706,15 @@ TEST (ClientServerSingleDealer, ClientRecordsProtocolErrorOnUnexpectedServerNonR
       messaging::message_kind_t::command, "s4-unsolicited", cs_oneway_t::packet_name, R"({"seq":1})");
     router.send (*client_rid).message (rogue_msg).submit ();
 
-    ASSERT_TRUE (wait_until ([&] {
-        std::lock_guard lock (err_mutex);
-        return !errors.empty ();
-    }, 2s))
+    ASSERT_TRUE (errors.wait_for_count (1u, 2s))
       << "client did not record ProtocolError when receiving unsolicited non-reply message";
 
     {
-        std::lock_guard lock (err_mutex);
-        EXPECT_EQ (fw::dispatch_error_reason_t::invalid_frame, errors[0].reason);
-        EXPECT_EQ (fw::dispatch_error_action_t::drop, errors[0].action);
-        EXPECT_EQ ("s4-unsolicited", errors[0].channel_name.value_or (""));
+        const auto evs = errors.snapshot ();
+        ASSERT_FALSE (evs.empty ());
+        EXPECT_EQ (fw::dispatch_error_reason_t::invalid_frame, evs[0].reason);
+        EXPECT_EQ (fw::dispatch_error_action_t::drop, evs[0].action);
+        EXPECT_EQ ("s4-unsolicited", evs[0].channel_name.value_or (""));
     }
 
     client.stop ();
@@ -759,14 +736,9 @@ TEST (ClientServerSingleDealer, InvalidInboundKindRepliesProtocolErrorAndRecords
           fw::test::runtime_failure_options (cs::raw_client_server_server_options_t{desc}));
         server.start ();
 
-        std::mutex err_mutex;
-        std::vector<fw::message_dispatch_error_event_t> errors;
+        dispatch_error_capture_t errors;
         fw::dispatch_options_t dispatch_opts;
-        fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
-          dispatch_opts, [&] (const fw::message_dispatch_error_event_t &ev) {
-              std::lock_guard lock (err_mutex);
-              errors.push_back (ev);
-          });
+        errors.attach (dispatch_opts);
 
         zlink::context_t ctx;
         zlink::dealer_socket_t dealer (ctx);
@@ -816,10 +788,11 @@ TEST (ClientServerSingleDealer, InvalidInboundKindRepliesProtocolErrorAndRecords
         EXPECT_EQ ("protocol_error", decoded.value ().error_code.value_or (""));
         EXPECT_EQ ("s5-corr-1", std::string_view (decoded.value ().correlation_id));
 
-        std::lock_guard lock (err_mutex);
-        ASSERT_EQ (1u, errors.size ());
-        EXPECT_EQ (fw::dispatch_error_reason_t::invalid_frame, errors[0].reason);
-        EXPECT_EQ (fw::dispatch_error_action_t::reply_error, errors[0].action);
+        ASSERT_TRUE (errors.wait_for_count (1u, 2s));
+        const auto evs = errors.snapshot ();
+        ASSERT_EQ (1u, evs.size ());
+        EXPECT_EQ (fw::dispatch_error_reason_t::invalid_frame, evs[0].reason);
+        EXPECT_EQ (fw::dispatch_error_action_t::reply_error, evs[0].action);
 
         mon.close ();
         dealer.close ();
@@ -1110,14 +1083,9 @@ TEST (ClientServerSingleDealer, DrainRejectsNewRequestAndSendWhileCompletingInfl
           fw::test::runtime_failure_options (cs::raw_client_server_server_options_t{desc}));
         server.start ();
 
-        std::mutex err_mutex;
-        std::vector<fw::message_dispatch_error_event_t> errors;
+        dispatch_error_capture_t errors;
         fw::dispatch_options_t dispatch_opts;
-        fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
-          dispatch_opts, [&] (const fw::message_dispatch_error_event_t &ev) {
-              std::lock_guard lock (err_mutex);
-              errors.push_back (ev);
-          });
+        errors.attach (dispatch_opts);
 
         zlink::context_t ctx;
         zlink::dealer_socket_t dealer (ctx);
@@ -1234,13 +1202,15 @@ TEST (ClientServerSingleDealer, DrainRejectsNewRequestAndSendWhileCompletingInfl
         EXPECT_EQ ("rejected", drain_header.value ().error_code.value_or (""));
         EXPECT_EQ ("f5-drain-2", std::string_view (drain_header.value ().correlation_id));
 
+        ASSERT_TRUE (errors.wait_for_count (1u, 2s))
+          << "draining one-way send must be dropped and recorded once";
         {
-            std::lock_guard lock (err_mutex);
-            ASSERT_EQ (1u, errors.size ())
+            const auto evs = errors.snapshot ();
+            ASSERT_EQ (1u, evs.size ())
               << "draining one-way send must be dropped and recorded once";
-            EXPECT_EQ (fw::dispatch_message_kind_t::send, errors[0].message_kind);
-            EXPECT_EQ (fw::dispatch_error_action_t::drop, errors[0].action);
-            EXPECT_EQ ("f5-drain", errors[0].channel_name.value_or (""));
+            EXPECT_EQ (fw::dispatch_message_kind_t::send, evs[0].message_kind);
+            EXPECT_EQ (fw::dispatch_error_action_t::drop, evs[0].action);
+            EXPECT_EQ ("f5-drain", evs[0].channel_name.value_or (""));
         }
 
         // 4. Complete and reply to in-flight request #1 accepted BEFORE drain.

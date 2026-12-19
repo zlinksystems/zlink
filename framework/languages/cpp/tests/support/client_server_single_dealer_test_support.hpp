@@ -30,6 +30,7 @@
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/client_server/client_server_location_runtime.hpp"
 #include "runtime/client_server/raw_client_server_owner.hpp"
+#include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
@@ -303,6 +304,130 @@ inline bool wait_for_monitor (zlink::socket_monitor_t &monitor,
         }
     }
     return false;
+}
+
+
+inline bool wait_for_monitor_readable (zlink::socket_monitor_t &monitor,
+                                       std::chrono::milliseconds timeout = 2s)
+{
+    zlink::poller_t poller;
+    poller.add (monitor, zlink::poll_event_flag_t::pollin, 1);
+    const auto deadline = std::chrono::steady_clock::now () + timeout;
+    while (std::chrono::steady_clock::now () < deadline) {
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
+          std::max (std::chrono::steady_clock::duration::zero (),
+                    deadline - std::chrono::steady_clock::now ()));
+        zlink::poll_event_t ev;
+        if (poller.wait (&ev, 1, remaining) == 1)
+            return true;
+    }
+    return false;
+}
+
+class dispatch_error_capture_t
+{
+  public:
+    void attach (fw::dispatch_options_t &options) const
+    {
+        auto state = _state;
+        fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+          options, [state] (const fw::message_dispatch_error_event_t &ev) {
+              std::lock_guard lock (state->mutex);
+              state->events.push_back (ev);
+          });
+    }
+
+    template <typename Predicate>
+    bool wait_until_events (Predicate &&predicate, std::chrono::milliseconds timeout = 2s) const
+    {
+        return wait_until (
+          [&] {
+              std::lock_guard lock (_state->mutex);
+              return predicate (_state->events);
+          },
+          timeout);
+    }
+
+    bool wait_for_count (std::size_t expected, std::chrono::milliseconds timeout = 2s) const
+    {
+        return wait_until_events ([expected] (const auto &events) {
+            return events.size () >= expected;
+        }, timeout);
+    }
+
+    std::vector<fw::message_dispatch_error_event_t> snapshot () const
+    {
+        std::lock_guard lock (_state->mutex);
+        return _state->events;
+    }
+
+  private:
+    struct state_t
+    {
+        std::mutex mutex;
+        std::vector<fw::message_dispatch_error_event_t> events;
+    };
+
+    std::shared_ptr<state_t> _state = std::make_shared<state_t> ();
+};
+
+class log_record_capture_t
+{
+  public:
+    void attach (fw::logging_builder_t &logging,
+                 fw::log_level_t level = fw::log_level_t::error) const
+    {
+        auto state = _state;
+        logging.set_min_level (level).use_callback_sink (
+          [state, level] (const fw::log_record_t &rec) {
+              if (rec.level == level) {
+                  std::lock_guard lock (state->mutex);
+                  state->records.push_back (rec);
+              }
+          });
+    }
+
+    bool wait_for_count (std::size_t expected, std::chrono::milliseconds timeout = 2s) const
+    {
+        return wait_until (
+          [&] {
+              std::lock_guard lock (_state->mutex);
+              return _state->records.size () >= expected;
+          },
+          timeout);
+    }
+
+    std::vector<fw::log_record_t> snapshot () const
+    {
+        std::lock_guard lock (_state->mutex);
+        return _state->records;
+    }
+
+  private:
+    struct state_t
+    {
+        std::mutex mutex;
+        std::vector<fw::log_record_t> records;
+    };
+
+    std::shared_ptr<state_t> _state = std::make_shared<state_t> ();
+};
+
+// Deterministically stalls the single-threaded "zlink-telemetry" worker inside a prior
+// observer callback for `hold` duration and returns once the worker has entered the stall.
+inline bool stall_telemetry_worker_once (std::chrono::milliseconds hold)
+{
+    auto entered = std::make_shared<std::promise<void>> ();
+    auto entered_future = entered->get_future ();
+    fw::dispatch_options_t gate_opts;
+    fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+      gate_opts, [entered, hold] (const fw::message_dispatch_error_event_t &) {
+          entered->set_value ();
+          std::this_thread::sleep_for (hold);
+      });
+    fw::detail::dispatch_error_reporter_t (gate_opts).report (
+      fw::message_dispatch_error_event_t{});
+    return entered_future.wait_for (2s) == std::future_status::ready;
 }
 
 
