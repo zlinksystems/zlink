@@ -50,6 +50,7 @@ export class ZLinkClientServerLocationRuntime {
   private readonly connections = new Map<string, ActiveClientServerTarget>();
   private controller?: AbortController;
   private timer?: ReturnType<typeof scheduleDeadline>;
+  private unsubscribeOwnerAdmission?: () => void;
 
   constructor(
     private readonly registration: ZLinkFrameworkRegistration,
@@ -77,6 +78,11 @@ export class ZLinkClientServerLocationRuntime {
       return true;
     });
     if (!started) return;
+    this.unsubscribeOwnerAdmission?.();
+    this.unsubscribeOwnerAdmission = this.locationRuntime.onOwnerAdmissionChanged((open) => {
+      this.sockets.setClientServerServersFenced?.(!open);
+    });
+    this.sockets.setClientServerServersFenced?.(!this.locationRuntime.ownerAdmissionOpen);
     this.schedule();
   }
 
@@ -97,6 +103,8 @@ export class ZLinkClientServerLocationRuntime {
       this.timer = undefined;
       return current;
     });
+    this.unsubscribeOwnerAdmission?.();
+    this.unsubscribeOwnerAdmission = undefined;
     if (timer !== undefined) timer.cancel();
     await this.disconnectClients();
     await this.drainAndRemoveServers(signal);

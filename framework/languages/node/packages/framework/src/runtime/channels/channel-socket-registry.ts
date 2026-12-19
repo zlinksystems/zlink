@@ -177,6 +177,7 @@ export class ZLinkChannelSocketRegistry {
     ZLinkClientServerServerDescriptor
   >();
   private readonly clientServerPublicWeights = new Map<string, number>();
+  private clientServerServersFenced = false;
   private readonly routeMeshPublicWeights = new Map<string, number>();
   private readonly clientServerServerPeers = new Map<
     string,
@@ -254,6 +255,7 @@ export class ZLinkChannelSocketRegistry {
     this.clientServerReadyIdentities.clear();
     this.clientServerServerDescriptors.clear();
     this.clientServerPublicWeights.clear();
+    this.clientServerServersFenced = false;
     this.routeMeshPublicWeights.clear();
     for (const peers of this.clientServerServerPeers.values()) peers.clear();
     this.clientServerServerPeers.clear();
@@ -354,7 +356,7 @@ export class ZLinkChannelSocketRegistry {
     router.setRoutingId(identity.serverRid);
     const publicWeight = channel.server.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
     this.clientServerPublicWeights.set(channelName, publicWeight);
-    router.peerWeight = rawAvailabilityWeight(publicWeight);
+    router.peerWeight = this.clientServerServersFenced ? 0 : rawAvailabilityWeight(publicWeight);
     applySocketConfig(router, channel.server);
     router.bind(channel.server.bind);
     if (this.monitoringAdapter !== undefined) {
@@ -458,7 +460,25 @@ export class ZLinkChannelSocketRegistry {
     requirePublicWeight(weight);
     const router = this.channelRouter(channelName);
     this.clientServerPublicWeights.set(channelName, weight);
-    router.peerWeight = rawAvailabilityWeight(weight);
+    router.peerWeight = this.clientServerServersFenced ? 0 : rawAvailabilityWeight(weight);
+  }
+
+  setClientServerServersFenced(fenced: boolean): void {
+    if (this.clientServerServersFenced === fenced) return;
+    this.clientServerServersFenced = fenced;
+    for (const [channelName, router] of this.channelRouters) {
+      const publicWeight =
+        this.clientServerPublicWeights.get(channelName) ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
+      try {
+        router.peerWeight = fenced ? 0 : rawAvailabilityWeight(publicWeight);
+      } catch {
+        // Ignore already-closed router sockets during concurrent teardown.
+      }
+    }
+  }
+
+  isClientServerServerAcceptingWork(_channelName: string): boolean {
+    return !this.clientServerServersFenced;
   }
 
   openClientServerConnection(

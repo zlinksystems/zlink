@@ -16,7 +16,9 @@ import {
 } from '../../contracts';
 import {
   ZLinkDispatchErrorSurface,
-  ZLinkDispatchMessageKind
+  ZLinkDispatchMessageKind,
+  ZLinkRuntimeDispatchErrorAction,
+  ZLinkRuntimeDispatchErrorReason
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import type { Message } from '../../contracts/Common/Message';
 import {
@@ -87,6 +89,8 @@ export interface ZLinkChannelRequestDispatcherOptions {
   >;
   readonly filters?: readonly ZLinkHandlerFilter[];
   readonly unhandled?: ZLinkUnhandledDispatchOptions;
+  readonly isAcceptingWork?: () => boolean;
+  readonly rejectionErrorKind?: () => ZLinkFrameworkErrorKind;
 }
 
 type PreparedHandler<T> = T & { readonly decodePayload: ZLinkChannelPayloadDecoder };
@@ -219,6 +223,83 @@ export class ZLinkChannelRequestDispatcher {
       throw new ZLinkConfigurationException('Channel packet is missing packetName.');
     }
     const correlationId = envelope.header.correlationId ?? undefined;
+    if (this.options.isAcceptingWork !== undefined && !this.options.isAcceptingWork()) {
+      const kind = this.options.rejectionErrorKind?.() ?? ZLinkFrameworkErrorKind.Rejected;
+      if (envelope.header.kind === ZLinkChannelMessageKind.Request) {
+        const rejection = new ZLinkFrameworkException(
+          kind,
+          `Channel '${this.options.channelName}' server is not accepting new requests.`
+        );
+        if (received.replyToken !== null && correlationId !== undefined) {
+          const errorParts = encodeChannelErrorReplyParts(
+            envelope.header,
+            rejection,
+            FRAMEWORK_ERROR_REPLY_METADATA,
+            router.allocateRecord
+          );
+          try {
+            this.submitReplyParts(router, received.routingId, received.replyToken, errorParts, signal);
+            this.options.dispatchErrors.report({
+              surface: ZLinkDispatchErrorSurface.Channel,
+              messageKind: ZLinkDispatchMessageKind.Request,
+              reason: ZLinkRuntimeDispatchErrorReason.Shutdown,
+              action: ZLinkRuntimeDispatchErrorAction.ReplyError,
+              channelName: this.options.channelName,
+              channelRouteKind: 'client_server',
+              packetName,
+              correlationId,
+              flowId: envelope.header.flowId,
+              flowOrigin: envelope.header.flowOrigin,
+              error: rejection
+            });
+          } catch (replyError) {
+            this.options.dispatchErrors.report({
+              surface: ZLinkDispatchErrorSurface.Channel,
+              messageKind: ZLinkDispatchMessageKind.Request,
+              reason: ZLinkRuntimeDispatchErrorReason.ReplyPathMissing,
+              action: ZLinkRuntimeDispatchErrorAction.Drop,
+              channelName: this.options.channelName,
+              channelRouteKind: 'client_server',
+              packetName,
+              correlationId,
+              flowId: envelope.header.flowId,
+              flowOrigin: envelope.header.flowOrigin,
+              error: replyError
+            });
+          }
+        } else {
+          this.options.dispatchErrors.report({
+            surface: ZLinkDispatchErrorSurface.Channel,
+            messageKind: ZLinkDispatchMessageKind.Request,
+            reason: ZLinkRuntimeDispatchErrorReason.ReplyPathMissing,
+            action: ZLinkRuntimeDispatchErrorAction.Drop,
+            channelName: this.options.channelName,
+            channelRouteKind: 'client_server',
+            packetName,
+            correlationId,
+            flowId: envelope.header.flowId,
+            flowOrigin: envelope.header.flowOrigin,
+            error: rejection
+          });
+        }
+        return;
+      }
+      if (envelope.header.kind === ZLinkChannelMessageKind.Command) {
+        this.options.dispatchErrors.report({
+          surface: ZLinkDispatchErrorSurface.Channel,
+          messageKind: ZLinkDispatchMessageKind.Send,
+          reason: ZLinkRuntimeDispatchErrorReason.Shutdown,
+          action: ZLinkRuntimeDispatchErrorAction.Drop,
+          channelName: this.options.channelName,
+          channelRouteKind: 'client_server',
+          packetName,
+          correlationId,
+          flowId: envelope.header.flowId,
+          flowOrigin: envelope.header.flowOrigin
+        });
+        return;
+      }
+    }
     if (envelope.header.kind === ZLinkChannelMessageKind.Command) {
       const fields: ZLinkChannelDispatchFields = {
         messageKind: ZLinkDispatchMessageKind.Send,

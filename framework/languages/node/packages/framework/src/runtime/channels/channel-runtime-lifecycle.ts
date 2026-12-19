@@ -557,7 +557,8 @@ export class ZLinkChannelRuntimeLifecycle {
           ])
         ),
         filters: this.options.dispatchServices.handlerFilters(),
-        unhandled: this.options.registration.dispatch?.unhandled
+        unhandled: this.options.registration.dispatch?.unhandled,
+        isAcceptingWork: () => this.options.sockets.isClientServerServerAcceptingWork(channelName)
       });
       const spotRouteBridge = this.createSpotRouteBridgeForRouter(channelName, router);
       const serverPeers = this.options.sockets.clientServerServerPeersForChannel(channelName);
