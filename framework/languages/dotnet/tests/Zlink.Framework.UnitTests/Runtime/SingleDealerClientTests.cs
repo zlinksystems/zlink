@@ -9,9 +9,11 @@ using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.LocationProvider;
+using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Diagnostics;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
@@ -1721,7 +1723,7 @@ public sealed class SingleDealerClientTests
         IZlinkSocket Zlink.Framework.Runtime.Execution.IZLinkUnderlyingSocket.UnderlyingSocket =>
             inner;
         public DealerSocketOptions Options => inner.Options;
-        CommonSocketOptions IZlinkSocket.Options => inner.Options;
+        CommonSocketOptions ISocket.Options => inner.Options;
 
         public void Bind(string address) => inner.Bind(address);
 
