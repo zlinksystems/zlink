@@ -145,7 +145,10 @@ export class ZLinkClientServerLocationRuntime {
       const owner = this.requireOwnerToken();
       const descriptors = await this.lane.run(() => [...this.localDescriptors]);
       for (const [channelName, current] of descriptors) {
-        if (current.ownerId === owner.ownerId && current.leaseGeneration === owner.leaseGeneration) {
+        if (
+          current.ownerId === owner.ownerId &&
+          current.leaseGeneration === owner.leaseGeneration
+        ) {
           continue;
         }
         const candidate = {
@@ -155,7 +158,11 @@ export class ZLinkClientServerLocationRuntime {
         };
         const result = await this.locationRuntime.writeDescriptor(
           (writeSignal) =>
-            this.store.updateClientServer(candidate, ZLinkLocationWriteIntent.Takeover, writeSignal),
+            this.store.updateClientServer(
+              candidate,
+              ZLinkLocationWriteIntent.Takeover,
+              writeSignal
+            ),
           signal
         );
         if (result.status !== ZLinkLocationWriteStatus.Stored) {
@@ -219,7 +226,11 @@ export class ZLinkClientServerLocationRuntime {
         };
         const result = await this.locationRuntime.writeDescriptor(
           (writeSignal) =>
-            this.store.updateClientServer(descriptor, ZLinkLocationWriteIntent.NewClaim, writeSignal),
+            this.store.updateClientServer(
+              descriptor,
+              ZLinkLocationWriteIntent.NewClaim,
+              writeSignal
+            ),
           signal
         );
         if (result.status !== ZLinkLocationWriteStatus.Stored) {

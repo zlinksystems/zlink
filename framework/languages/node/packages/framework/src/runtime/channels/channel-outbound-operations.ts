@@ -274,9 +274,9 @@ export class ZLinkChannelOutboundOperations {
           consumeAbandonedSubmission(submission);
           throw error;
         }
-        if (signal?.aborted === true) {
+        if (isSignalAborted(signal)) {
           consumeAbandonedSubmission(submission);
-          throw signal.reason ?? createAbortError();
+          throw signal!.reason ?? createAbortError();
         }
         const counter = this.pendingCounter(channelName);
         counter.count += 1;
@@ -339,6 +339,7 @@ export class ZLinkChannelOutboundOperations {
       // Backpressured slow path (or caller-supplied existing operation in tests):
       // register one logical entry bounded by the original deadline.
       let boundToRuntime = false;
+      const isBoundToRuntime = (): boolean => boundToRuntime;
       try {
         const remaining = remainingRequestTimeout(`Channel request '${channelName}'`, deadlineMs);
         const operation = this.requests.begin(remaining, signal, existing, undefined, replyType);
@@ -389,7 +390,7 @@ export class ZLinkChannelOutboundOperations {
           operation: operation as PendingOperation<TReply>
         };
       } catch (error) {
-        if (!boundToRuntime) consumeAbandonedSubmission(submission);
+        if (!isBoundToRuntime()) consumeAbandonedSubmission(submission);
         throw error;
       }
     } catch (error) {
@@ -400,7 +401,7 @@ export class ZLinkChannelOutboundOperations {
           () => {
             throw error;
           },
-          identityRequestReply<TReply>,
+          (raw) => raw as TReply,
           identityRequestReply
         );
         return {
@@ -433,7 +434,7 @@ export class ZLinkChannelOutboundOperations {
       metadata,
       onAdmitted,
       requestOperation
-    ).pending;
+    ).pending as Promise<TReply>;
   }
 
   tryPublish(
@@ -554,13 +555,7 @@ export class ZLinkChannelOutboundOperations {
       await router.send(targetNodeRid, parts);
     } catch (error) {
       if (isZLinkBackendResultError(error) && error.operation === 'submit') {
-        return classifySubmitResult(
-          error.result,
-          'One-way send',
-          error.phase,
-          error,
-          error.nativeErrno
-        );
+        return classifySubmitResult(error.result, 'One-way send', error.phase, error);
       }
       throw error;
     }
@@ -808,6 +803,10 @@ function mapClientServerRequestError(
     );
   }
   return translated;
+}
+
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
 }
 
 function consumeAbandonedSubmission(

@@ -18,7 +18,7 @@ test('3.1 Server receive loop and Client monitor dispatch survive throwing monit
   // Part A: ZLinkChannelReceiveLoop must NOT terminate when beforeRecv (monitor drain) throws.
   let beforeRecvCalls = 0;
   let dispatchedCount = 0;
-  let recvQueue = [{ id: 1 }, { id: 2 }];
+  const recvQueue = [{ id: 1 }];
   const reportedErrors = [];
   const fakeRouter = {
     recv() {
@@ -58,7 +58,15 @@ test('3.1 Server receive loop and Client monitor dispatch survive throwing monit
     {
       dispatch() {
         dispatchedCount += 1;
-        if (dispatchedCount === 2) {
+        if (dispatchedCount === 1) {
+          // Trigger a second wakeup batch so beforeRecv runs again after batch 1's throw.
+          recvQueue.push({ id: 2 });
+          if (waitReadableResolve !== undefined) {
+            const wake = waitReadableResolve;
+            waitReadableResolve = undefined;
+            wake(true);
+          }
+        } else if (dispatchedCount === 2) {
           void loop.stop();
         }
       },
