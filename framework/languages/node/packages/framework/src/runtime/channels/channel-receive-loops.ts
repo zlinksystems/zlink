@@ -395,7 +395,14 @@ export class ZLinkChannelReceiveLoop {
             try {
               // Monitor-first ordering: drain router monitor before recv so peer
               // connection addresses and fences are current for this message.
-              this.beforeRecv?.();
+              // Isolate monitor/callback exceptions so the receive loop never dies.
+              if (this.beforeRecv !== undefined) {
+                try {
+                  this.beforeRecv();
+                } catch (error) {
+                  reportDispatchFailure(this.reportError, error);
+                }
+              }
               // Readiness can become stale during admission; recv owns no_data.
               const received = this.router.recv(1);
               if (received == null) {

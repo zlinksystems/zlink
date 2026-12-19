@@ -68,6 +68,7 @@ const FANOUT_BEACON_INTERVAL_MS = DEFAULT_SERVICE_PROBE_INTERVAL_MS;
 const FANOUT_PEER_DEADLINE_MS = DEFAULT_SERVICE_PEER_TIMEOUT_MS;
 const MONITOR_DRAIN_TICK_MS = 50;
 const DEFAULT_SEND_TIMEOUT_MS = 1_000;
+const CLIENT_DEALER_UNEXPECTED_RECV_BATCH_LIMIT = 64;
 
 const CONNECTION_ATTEMPT_STATE_CONNECTING = 0;
 const CONNECTION_ATTEMPT_STATE_CONNECTED = 1;
@@ -104,6 +105,7 @@ export interface ClientServerClientChannel {
   readonly dealer: ZLinkBackendDealerSocket;
   monitor?: ZLinkBackendSocketMonitor;
   closing: boolean;
+  unexpectedDrainScheduled: boolean;
   readonly manualEndpoints: Set<string>;
   readonly automaticDescriptors: Map<string, ZLinkClientServerServerDescriptor>;
   localServer?: ClientServerLocalServerInfo;
@@ -298,6 +300,7 @@ export class ZLinkChannelSocketRegistry {
       channelName,
       dealer,
       closing: false,
+      unexpectedDrainScheduled: false,
       manualEndpoints: new Set(),
       automaticDescriptors: new Map(),
       connectedEndpoints: new Set(),
@@ -329,7 +332,11 @@ export class ZLinkChannelSocketRegistry {
 
       dealer.setEventLoopHandler?.((receiveReady, connectReady) => {
         if (connectReady) {
-          drainMonitor(clientChannel.monitor);
+          try {
+            drainMonitor(clientChannel.monitor);
+          } catch (error) {
+            this.oneWayFailureSink?.(error);
+          }
           this.notifyClientServerTopology(channelName);
         }
         if (receiveReady) {
@@ -655,17 +662,30 @@ export class ZLinkChannelSocketRegistry {
     onError?: (error: unknown) => void
   ): void {
     const desired = new Set<string>();
+    const localServer = clientChannel.localServer;
+    let localServerCanonicalManual: string | undefined;
     for (const endpoint of clientChannel.manualEndpoints) {
+      if (localServer !== undefined && matchesLocalServerLoopback(localServer, endpoint)) {
+        // Spec 03-client-server-channel.ko.md §3.1: multiple manual loopback aliases
+        // pointing to the same-process Server collapse to one connection using the
+        // first-registered manual address.
+        if (localServerCanonicalManual !== undefined) continue;
+        localServerCanonicalManual = endpoint;
+      }
       desired.add(endpoint);
     }
     for (const endpoint of clientChannel.automaticDescriptors.keys()) {
+      if (
+        localServer !== undefined &&
+        localServerCanonicalManual !== undefined &&
+        (endpoint === localServer.endpoint || matchesLocalServerLoopback(localServer, endpoint))
+      ) {
+        continue;
+      }
       desired.add(endpoint);
     }
-    if (
-      clientChannel.localServer !== undefined &&
-      !shouldDeduplicateLocalServer(clientChannel.localServer, clientChannel.manualEndpoints)
-    ) {
-      desired.add(clientChannel.localServer.endpoint);
+    if (localServer !== undefined && localServerCanonicalManual === undefined) {
+      desired.add(localServer.endpoint);
     }
 
     let changed = false;
@@ -709,11 +729,23 @@ export class ZLinkChannelSocketRegistry {
   ): void {
     if (clientChannel.closing) return;
     for (const handler of this.clientServerMonitorHandlers.get(clientChannel.channelName) ?? []) {
-      handler(event);
+      try {
+        handler(event);
+      } catch (error) {
+        this.oneWayFailureSink?.(error);
+      }
     }
     const rawEndpoint = event.remoteAddr;
     const endpoint = rawEndpoint.length > 0 ? normalizeEndpoint(rawEndpoint) : '';
     const routingId = formatMonitorRoutingId(event.routingId);
+
+    // Ignore late monitor events for endpoints already removed from the connected set.
+    if (endpoint.length > 0) {
+      if (!clientChannel.connectedEndpoints.has(endpoint)) return;
+    } else if (routingId !== undefined) {
+      const byRid = clientChannel.peersByRid.get(routingId);
+      if (byRid === undefined || !clientChannel.connectedEndpoints.has(byRid.endpoint)) return;
+    }
 
     if (event.nativeEvent === ZLinkSocketNativeEventType.ConnectionReady) {
       if (!event.readyEdge && event.value === 0n) return;
@@ -803,7 +835,9 @@ export class ZLinkChannelSocketRegistry {
 
   private drainUnexpectedClientDealerReceives(clientChannel: ClientServerClientChannel): void {
     if (clientChannel.closing) return;
-    for (;;) {
+    let drained = 0;
+    while (drained < CLIENT_DEALER_UNEXPECTED_RECV_BATCH_LIMIT) {
+      if (clientChannel.closing) return;
       let received: { close(): void } | undefined;
       try {
         received = clientChannel.dealer.recv(1);
@@ -811,6 +845,7 @@ export class ZLinkChannelSocketRegistry {
         return;
       }
       if (received === undefined) return;
+      drained += 1;
       try {
         received.close();
       } finally {
@@ -821,6 +856,15 @@ export class ZLinkChannelSocketRegistry {
           )
         );
       }
+    }
+    // Cap each drain turn so continuous unsolicited messages from one Server
+    // never starve PollCompletion / request replies on the event loop.
+    if (!clientChannel.closing && !clientChannel.unexpectedDrainScheduled) {
+      clientChannel.unexpectedDrainScheduled = true;
+      setImmediate(() => {
+        clientChannel.unexpectedDrainScheduled = false;
+        this.drainUnexpectedClientDealerReceives(clientChannel);
+      });
     }
   }
 
@@ -1011,7 +1055,13 @@ export class ZLinkChannelSocketRegistry {
   }
 
   private notifyClientServerTopology(channelName: string): void {
-    for (const handler of this.clientServerMonitorHandlers.get(channelName) ?? []) handler();
+    for (const handler of this.clientServerMonitorHandlers.get(channelName) ?? []) {
+      try {
+        handler();
+      } catch (error) {
+        this.oneWayFailureSink?.(error);
+      }
+    }
   }
 
   tickClientServerLiveness(nowMs = performance.now()): void {
@@ -1307,7 +1357,13 @@ export class ZLinkChannelSocketRegistry {
 
   drainSocketMonitors(): void {
     for (const monitor of this.ownedResources) {
-      if ('drain' in monitor && !this.channelRouterMonitorSet.has(monitor)) monitor.drain();
+      if ('drain' in monitor && !this.channelRouterMonitorSet.has(monitor)) {
+        try {
+          monitor.drain();
+        } catch (error) {
+          this.oneWayFailureSink?.(error);
+        }
+      }
     }
   }
 
@@ -1539,20 +1595,17 @@ function parseTcpEndpoint(normalizedEndpoint: string): ParsedTcpEndpoint | undef
  * (keeping the manual address). Numeric loopback addresses must match the
  * listener's IP family; non-numeric `localhost` matches without DNS lookup.
  */
-function shouldDeduplicateLocalServer(
+function matchesLocalServerLoopback(
   localServer: ClientServerLocalServerInfo,
-  manualEndpoints: ReadonlySet<string>
+  endpoint: string
 ): boolean {
   if (!localServer.bindIsLoopbackOrWildcard || localServer.boundPort <= 0) return false;
-  for (const manual of manualEndpoints) {
-    const parsed = parseTcpEndpoint(manual);
-    if (parsed === undefined || parsed.port !== localServer.boundPort || !parsed.isLoopback) {
-      continue;
-    }
-    if (parsed.host === 'localhost') return true;
-    if (localServer.family === 'other' || parsed.family === localServer.family) return true;
+  const parsed = parseTcpEndpoint(endpoint);
+  if (parsed === undefined || parsed.port !== localServer.boundPort || !parsed.isLoopback) {
+    return false;
   }
-  return false;
+  if (parsed.host === 'localhost') return true;
+  return localServer.family === 'other' || parsed.family === localServer.family;
 }
 
 function setFanoutSubscriptions(

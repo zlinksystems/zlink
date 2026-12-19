@@ -15,13 +15,26 @@ export function wrapMonitorSocket(nativeInstance: {
     },
     drain() {
       let count = 0;
+      let firstError: unknown;
+      let hasError = false;
       for (;;) {
         const event = nativeInstance.recv(zlink.RecvFlags.DontWait);
-        if (event === null) return count;
+        if (event === null) break;
         const value = toBackendMonitorEvent(event);
-        for (const registered of handlers) registered(value);
+        for (const registered of handlers) {
+          try {
+            registered(value);
+          } catch (error) {
+            if (!hasError) {
+              firstError = error;
+              hasError = true;
+            }
+          }
+        }
         count += 1;
       }
+      if (hasError) throw firstError;
+      return count;
     },
     onEvent(handler): void {
       handlers.add(handler);
