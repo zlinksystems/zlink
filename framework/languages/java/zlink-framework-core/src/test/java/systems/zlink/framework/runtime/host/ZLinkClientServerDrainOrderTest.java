@@ -439,6 +439,16 @@ class ZLinkClientServerDrainOrderTest {
             inner.setLinger(linger);
         }
 
+        @Override
+        public void enableClientServerMonitor() {
+            inner.enableClientServerMonitor();
+        }
+
+        @Override
+        public systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent
+                recvMonitorDontWait() {
+            return inner.recvMonitorDontWait();
+        }
 
         @Override
         public String lastEndpoint() {

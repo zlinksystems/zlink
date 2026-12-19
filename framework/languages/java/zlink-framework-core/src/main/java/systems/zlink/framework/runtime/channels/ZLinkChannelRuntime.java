@@ -1652,6 +1652,10 @@ public final class ZLinkChannelRuntime
         return dispatchErrors.reportedCount();
     }
 
+    ZLinkClientServerServerState clientServerServerState(String channelName) {
+        return sockets.clientServerServerState(channelName);
+    }
+
     public CompletionStage<Void> awaitClientServerQuiescence() {
         return dispatchRegistry.awaitQuiescence();
     }
@@ -1848,8 +1852,10 @@ public final class ZLinkChannelRuntime
 
     private void startRequestLoop(String channelName, ZLinkBackendRouterSocket router) {
         var serverPeers = sockets.clientServerServerPeersForChannel(channelName);
+        ZLinkClientServerServerState serverState = sockets.clientServerServerState(channelName);
         receiveLoops.startRequest(
                 router,
+                serverState == null ? null : serverState::onMonitorEvent,
                 (received, permit) -> {
                     if (!received.isSinglePart()) {
                         reportReceiveFailure(

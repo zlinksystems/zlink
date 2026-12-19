@@ -1,14 +1,19 @@
 package systems.zlink.framework.runtime.binding;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.eventing.MonitorEvent;
+import systems.zlink.contracts.eventing.MonitorEventType;
+import systems.zlink.contracts.eventing.SocketMonitor;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.sockets.ReceiveFlowState;
+import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.Socket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRecvMode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
@@ -21,6 +26,7 @@ import java.util.function.BiConsumer;
 final class ZLinkJavaRouterSocket implements ZLinkBackendRouterSocket, ZLinkJavaSocketBacked {
     private final RouterSocket socket;
     private final ZLinkJavaSocketReceivePoller receivePoller;
+    private volatile SocketMonitor monitor;
     final ZLinkServiceOperationRegistry operations =
             new ZLinkServiceOperationRegistry(
                     ZLinkOneWayCalls.failureForStatus(ZLinkOneWayCalls.SHUTDOWN),
@@ -114,6 +120,30 @@ final class ZLinkJavaRouterSocket implements ZLinkBackendRouterSocket, ZLinkJava
     }
 
     @Override
+    public synchronized void enableClientServerMonitor() {
+        if (monitor != null) {
+            return;
+        }
+        SocketMonitor opened =
+                socket.monitorOpen(
+                        MonitorEventType.ACCEPTED,
+                        MonitorEventType.CONNECTION_READY,
+                        MonitorEventType.DISCONNECTED);
+        monitor = opened;
+        receivePoller.attachMonitor(opened);
+    }
+
+    @Override
+    public ZLinkBackendSocketMonitorEvent recvMonitorDontWait() {
+        SocketMonitor current = monitor;
+        if (current == null) {
+            return null;
+        }
+        MonitorEvent event = current.recv(RecvFlags.DONT_WAIT);
+        return event == null ? null : ZLinkJavaSocketMonitor.fromMonitorEvent(event);
+    }
+
+    @Override
     public synchronized String lastEndpoint() {
         return socket.options().lastEndpoint();
     }
@@ -171,6 +201,11 @@ final class ZLinkJavaRouterSocket implements ZLinkBackendRouterSocket, ZLinkJava
     public synchronized void close() {
         operations.close();
         receivePoller.close();
+        SocketMonitor currentMonitor = monitor;
+        monitor = null;
+        if (currentMonitor != null) {
+            currentMonitor.close();
+        }
         socket.close();
     }
 }

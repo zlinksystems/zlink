@@ -4,6 +4,7 @@ import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRecvMode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSubscriberSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
@@ -54,13 +55,38 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
             ZLinkBackendRouterSocket router,
             RequestHandler dispatch,
             Consumer<Throwable> reportFailure) {
+        startRequest(router, null, dispatch, reportFailure);
+    }
+
+    void startRequest(
+            ZLinkBackendRouterSocket router,
+            Consumer<ZLinkBackendSocketMonitorEvent> onMonitorEvent,
+            RequestHandler dispatch,
+            Consumer<Throwable> reportFailure) {
         start(
                 new ReceiveLoop(reportFailure) {
                     private Received spare = new Received();
 
+                    private void drainMonitor() {
+                        if (onMonitorEvent == null) {
+                            return;
+                        }
+                        ZLinkBackendSocketMonitorEvent event;
+                        while ((event = router.recvMonitorDontWait()) != null) {
+                            onMonitorEvent.accept(event);
+                        }
+                    }
+
                     @Override
                     boolean waitForReadable() {
-                        return router.waitForReadable(RECEIVE_POLL_TIMEOUT);
+                        boolean ready = router.waitForReadable(RECEIVE_POLL_TIMEOUT);
+                        drainMonitor();
+                        return ready;
+                    }
+
+                    @Override
+                    void batchBoundary() {
+                        drainMonitor();
                     }
 
                     @Override
@@ -71,6 +97,7 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
                     @Override
                     long receiveOne(ZLinkApplicationJobQueue.Permit permit) {
                         assertReceiveOwner();
+                        drainMonitor();
                         if (!router.recv(spare, ZLinkBackendRecvMode.DONT_WAIT)) {
                             permit.abandonReservation();
                             return NO_RECORD;

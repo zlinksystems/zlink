@@ -74,6 +74,7 @@ final class ZLinkChannelRuntimeConfigurator {
         applyServerSocketOptions(channel, router);
         // Apply the host's current absolute flow state before this ROUTER is
         // bound and therefore visible to ClientServer peers.
+        router.enableClientServerMonitor();
         sockets.registerServer(
                 channel.name(), serverRoutingId, router, channel.serverSocketOptions().weight());
         for (String endpoint : channel.serverBinds()) {

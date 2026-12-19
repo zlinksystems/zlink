@@ -1,17 +1,26 @@
 package systems.zlink.framework.runtime.channels;
 
+import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Single owner of a ClientServer Server channel's effective Core {@code peerWeight}, drain state,
  * fencing state, and router lifecycle boundary.
  */
 final class ZLinkClientServerServerState {
+    static final String UNKNOWN_ADDRESS = "unknown";
+
+    record PeerAddressEntry(String address, long connectionId) {}
+
     private final String channelName;
     private final ZLinkStateLane stateLane = new ZLinkStateLane();
+    private final ConcurrentHashMap<RoutingId, PeerAddressEntry> peerAddresses =
+            new ConcurrentHashMap<>();
     private ZLinkBackendRouterSocket router;
     private int configuredWeight;
     private boolean draining;
@@ -88,6 +97,39 @@ final class ZLinkClientServerServerState {
                     applyFencedCore(fenced);
                     return null;
                 });
+    }
+
+    void onMonitorEvent(ZLinkBackendSocketMonitorEvent event) {
+        if (event == null || event.routingId().isEmpty()) {
+            return;
+        }
+        RoutingId rid = event.routingId().orElseThrow();
+        String name = event.event();
+        if ("CONNECTION_READY".equals(name)
+                || "ConnectionReady".equals(name)
+                || "ACCEPTED".equals(name)
+                || "Accepted".equals(name)) {
+            String remote = event.remoteAddress();
+            if (remote != null && !remote.isBlank()) {
+                peerAddresses.put(rid, new PeerAddressEntry(remote, event.connectionId()));
+            }
+        } else if ("DISCONNECTED".equals(name) || "Disconnected".equals(name)) {
+            long disconnectedId = event.connectionId();
+            peerAddresses.computeIfPresent(
+                    rid,
+                    (key, current) ->
+                            disconnectedId != 0L && current.connectionId() != disconnectedId
+                                    ? current
+                                    : null);
+        }
+    }
+
+    String senderAddress(RoutingId routingId) {
+        if (routingId == null) {
+            return UNKNOWN_ADDRESS;
+        }
+        PeerAddressEntry entry = peerAddresses.get(routingId);
+        return entry == null ? UNKNOWN_ADDRESS : entry.address();
     }
 
     ZLinkBackendRouterSocket detachRouter() {

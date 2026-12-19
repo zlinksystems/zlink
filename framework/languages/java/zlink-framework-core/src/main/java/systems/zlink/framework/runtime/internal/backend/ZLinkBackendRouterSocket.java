@@ -33,6 +33,12 @@ public interface ZLinkBackendRouterSocket
 
     default void setLinger(Duration linger) {}
 
+    default void enableClientServerMonitor() {}
+
+    default ZLinkBackendSocketMonitorEvent recvMonitorDontWait() {
+        return null;
+    }
+
     default String lastEndpoint() {
         return "";
     }
