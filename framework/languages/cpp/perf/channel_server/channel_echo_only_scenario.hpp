@@ -68,13 +68,42 @@ class channel_send_handler_t
     role_t &_role;
 };
 
+inline std::string comparison_correlation_id (const echo_request_t &request,
+                                              const std::string &sequence)
+{
+    return request.cell_id + "/" + request.phase + "/" + std::to_string (request.client_id) + "/"
+           + sequence;
+}
+
 inline void
 update_comparison_operation (echo_request_t &request, std::uint64_t sequence, std::int64_t started)
 {
     request.sequence = dec (sequence);
-    request.correlation_id = request.cell_id + "/" + request.phase + "/"
-                             + std::to_string (request.client_id) + "/" + request.sequence;
+    request.correlation_id = comparison_correlation_id (request, request.sequence);
     request.sent_ticks = dec (started);
+}
+
+template <typename TPending>
+fw::task_t<void> observe_comparison_reply (measurement_t &measurement,
+                                           const echo_request_t &request,
+                                           std::uint64_t sequence,
+                                           std::int64_t started,
+                                           TPending pending)
+{
+    std::exception_ptr error;
+    try {
+        const auto reply = co_await pending;
+        const auto expected_sequence = dec (sequence);
+        payload_pattern_t::validate_identity (
+          request, reply, expected_sequence,
+          comparison_correlation_id (request, expected_sequence));
+        measurement.pattern ().validate (reply.payload);
+    }
+    catch (...) {
+        error = std::current_exception ();
+    }
+    // The measurement drains every started operation before changing the stream's phase identity.
+    measurement.complete_operation (started, error);
 }
 
 template <typename TSubmit>
@@ -88,15 +117,17 @@ fw::task_t<void> run_comparison_stream (measurement_t &measurement,
     while (measurement.begin_operation (started, direction)) {
         std::exception_ptr error;
         bool submitted = false;
+        bool observing_reply = false;
         try {
             update_comparison_operation (request, ++sequence, started);
             auto pending = submit (request);
             submitted = true;
             if constexpr (requires { pending.admitted (); }) {
-                co_await pending.admitted ();
-                const auto reply = co_await pending;
-                payload_pattern_t::validate_identity (request, reply);
-                measurement.pattern ().validate (reply.payload);
+                auto admitted = pending.admitted ();
+                (void) observe_comparison_reply (measurement, request, sequence, started,
+                                                 std::move (pending));
+                observing_reply = true;
+                co_await admitted;
             } else {
                 co_await pending;
             }
@@ -104,7 +135,8 @@ fw::task_t<void> run_comparison_stream (measurement_t &measurement,
         catch (...) {
             error = std::current_exception ();
         }
-        measurement.complete_operation (started, error);
+        if (!observing_reply)
+            measurement.complete_operation (started, error);
         if (!submitted && direction == direction_t::request)
             break;
     }

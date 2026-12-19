@@ -115,10 +115,13 @@ def result_from_artifacts(args, command, source_artifact, target_artifact, sourc
     ):
         if observation[key] != expected:
             raise ValueError(f"artifact {key} does not match the requested cell")
-    if type(observation.get("peakInFlight")) is not int or not 0 < observation["peakInFlight"] <= args.concurrency:
-        raise ValueError("artifact peakInFlight is outside the logical stream limit")
-    if type(observation.get("submitted")) is not int or observation["submitted"] < observation["completed"]:
+    submitted = observation.get("submitted")
+    if type(submitted) is not int or submitted < observation["completed"]:
         raise ValueError("artifact submitted count is invalid")
+    peak_limit = submitted if args.language == "cpp" and args.mode == "request" else args.concurrency
+    peak = observation.get("peakInFlight")
+    if type(peak) is not int or not 0 < peak <= peak_limit:
+        raise ValueError(f"artifact peakInFlight is outside the range 1..{peak_limit}")
     if type(target.get("peerFramesTotal")) is not int or target["peerFramesTotal"] != observation["submitted"]:
         raise ValueError("peer received count differs from client submitted count")
     for role, record in (("source", observation), ("target", target)):

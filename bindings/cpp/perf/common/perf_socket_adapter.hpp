@@ -621,6 +621,13 @@ class detached_async_task_t
   public:
     struct promise_type
     {
+        promise_type () = default;
+        template <typename... TArgs>
+        explicit promise_type (application_ready_queue_t &queue_, TArgs &&...) noexcept :
+            ready_queue (&queue_)
+        {
+        }
+
         detached_async_task_t get_return_object () noexcept { return {}; }
         std::suspend_never initial_suspend () noexcept { return {}; }
         std::suspend_never final_suspend () noexcept { return {}; }

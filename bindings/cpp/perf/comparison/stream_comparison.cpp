@@ -23,6 +23,25 @@ struct source_t
     int streams_running = 0, in_flight = 0, peak = 0, window_peak = 0;
     std::exception_ptr error{};
 
+    uint64_t failures = 0, timeouts = 0;
+
+    void record_failure (std::exception_ptr failure)
+    {
+        if (!error)
+            error = failure;
+        ++failures;
+        try {
+            std::rethrow_exception (failure);
+        }
+        catch (const zlink::request_error_t &e) {
+            if (e.result () == zlink::request_result_t::timed_out)
+                ++timeouts;
+        }
+        catch (...) {
+            // The first failure is rethrown after draining all active requests.
+        }
+    }
+
     void change_depth (int delta, int64_t now)
     {
         depth_area += delta * static_cast<double> (end - std::clamp (now, start, end));
@@ -33,9 +52,35 @@ struct source_t
     }
 };
 
+detached_async_task_t observe_reply (application_ready_queue_t &,
+                                     source_t &source,
+                                     zlink::async_result_t<std::vector<zlink::message_t>> pending,
+                                     identity_t id)
+{
+    ++source.streams_running;
+    try {
+        const auto parts = co_await std::move (pending);
+        if (parts.size () != 1)
+            throw std::runtime_error ("expected one reply part");
+        const parsed_t reply (body (parts.front ()));
+        id.validate (reply, source.payload);
+        decimal<int64_t> (reply.text ("receivedTicks"));
+        const auto terminal = ticks ();
+        if (terminal < source.end)
+            ++source.completed;
+        source.change_depth (-1, terminal);
+    }
+    catch (...) {
+        source.change_depth (-1, ticks ());
+        source.record_failure (std::current_exception ());
+    }
+    --source.streams_running;
+}
+
 detached_async_task_t submit_stream (source_t &source, int stream, std::string_view phase)
 {
     ++source.streams_running;
+    bool unobserved_request = false;
     try {
         auto &request = source.requests[stream];
         while (true) {
@@ -48,15 +93,13 @@ detached_async_task_t submit_stream (source_t &source, int stream, std::string_v
             ++source.submitted;
             source.change_depth (1, sent);
             if (source.mode == "request") {
+                unobserved_request = true;
                 auto pending =
                   source.socket.request ().message (message).timeout (source.timeout).async ();
+                observe_reply (source.queue, source, std::move (pending.reply), id);
+                unobserved_request = false;
                 co_await std::move (pending.admitted);
-                const auto parts = co_await std::move (pending.reply);
-                if (parts.size () != 1)
-                    throw std::runtime_error ("expected one reply part");
-                const parsed_t reply (body (parts.front ()));
-                id.validate (reply, source.payload);
-                decimal<int64_t> (reply.text ("receivedTicks"));
+                continue;
             } else {
                 auto pending = source.socket.send ().message (message).async ();
                 co_await std::move (pending.admitted);
@@ -68,7 +111,12 @@ detached_async_task_t submit_stream (source_t &source, int stream, std::string_v
         }
     }
     catch (...) {
-        source.error = std::current_exception ();
+        if (unobserved_request) {
+            source.change_depth (-1, ticks ());
+            source.record_failure (std::current_exception ());
+        } else if (!source.error) {
+            source.error = std::current_exception ();
+        }
     }
     --source.streams_running;
 }
@@ -106,8 +154,15 @@ void drive (source_t &source, zlink::poller_t &poller, int64_t deadline)
             poller.wait (&event, 1, poll_wait);
         }
     }
-    if (source.error)
+    if (source.error) {
+        if (source.mode == "request")
+            std::cerr << "comparison request failures=" << source.failures
+                      << " timeouts=" << source.timeouts << " submitted=" << source.submitted
+                      << " completed=" << source.completed << " inflight.max=" << source.window_peak
+                      << " inflight.mean=" << source.depth_area / (source.end - source.start)
+                      << '\n';
         std::rethrow_exception (source.error);
+    }
 }
 
 void run_source (const std::string &mode,
