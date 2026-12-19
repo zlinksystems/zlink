@@ -237,9 +237,8 @@ export class ZLinkChannelSocketRegistry {
       this.unregisterReceiveFlowSocket(socket);
     this.clientServerServerDescriptors.clear();
     this.clientServerPublicWeights.clear();
-    this.clientServerServersFenced = false;
-    this.clientServerServersDraining = false;
-    this.clientServerServersStopped = false;
+    this.clientServerServersDraining = true;
+    this.clientServerServersStopped = true;
     this.routeMeshPublicWeights.clear();
     this.channelRouterMonitors.clear();
     this.channelRouterMonitorSet.clear();
@@ -283,6 +282,12 @@ export class ZLinkChannelSocketRegistry {
    * a ClientServer client role.
    */
   clientServerClientChannel(channelName: string): ClientServerClientChannel {
+    if (this.disposal.started) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+        `Channel '${channelName}' client is shutting down.`
+      );
+    }
     const existing = this.clientServerClients.get(channelName);
     if (existing !== undefined) {
       return existing;
@@ -368,6 +373,12 @@ export class ZLinkChannelSocketRegistry {
   }
 
   clientDealerForOutbound(channelName: string): ZLinkBackendDealerSocket {
+    if (this.disposal.started) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+        `Channel '${channelName}' client is shutting down.`
+      );
+    }
     const channel = this.clientServerClientChannel(channelName);
     if (channel.closing) {
       throw createInternalFrameworkException(
@@ -379,6 +390,12 @@ export class ZLinkChannelSocketRegistry {
   }
 
   channelRouter(channelName: string): ZLinkBackendRouterSocket {
+    if (this.disposal.started) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+        `Channel '${channelName}' server is shutting down.`
+      );
+    }
     const existing = this.channelRouters.get(channelName);
     if (existing !== undefined) {
       return existing;
@@ -631,6 +648,7 @@ export class ZLinkChannelSocketRegistry {
     descriptors: readonly ZLinkClientServerServerDescriptor[],
     onError?: (error: unknown) => void
   ): void {
+    if (this.disposal.started) return;
     const channel = this.registration.channels.get(channelName);
     if (channel?.client === undefined) return;
     const clientChannel = this.clientServerClientChannel(channelName);
