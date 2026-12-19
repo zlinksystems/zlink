@@ -260,8 +260,8 @@ final class ZLinkSpotWideAuthorityFenceTest {
                                         root)))
                 .toCompletableFuture()
                 .join();
-        return zlink.framework.service.v1.ServiceWireV1.ServiceRecord.parseFrom(
-                        reply.get(5, TimeUnit.SECONDS))
+        return systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
+                .parseRecord(java.nio.ByteBuffer.wrap(reply.get(5, TimeUnit.SECONDS)))
                 .getCommandCase()
                 .getNumber();
     }

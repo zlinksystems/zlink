@@ -20,6 +20,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEven
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
@@ -730,13 +731,14 @@ final class ChannelSendCall
                             null));
         }
         List<Message> parts =
-                ZLinkChannelCallRuntime.envelopeParts(
-                        ZLinkChannelEnvelope.KIND_COMMAND,
-                        channelName,
-                        packetName,
-                        payload,
-                        contentType,
-                        submittedMetadata == null ? Map.of() : submittedMetadata.values());
+                ZLinkRecordCodec.channelMessage(
+                        ZLinkChannelCallRuntime.envelopeParts(
+                                ZLinkChannelEnvelope.KIND_COMMAND,
+                                channelName,
+                                packetName == null ? "" : packetName,
+                                payload,
+                                contentType,
+                                submittedMetadata == null ? Map.of() : submittedMetadata.values()));
         try {
             return ZLinkOneWayCalls.closeAfterAdmission(client.send(parts), parts);
         } catch (RuntimeException | Error failure) {
@@ -967,24 +969,25 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
         var operationId = ZLinkServiceOperationIds.next();
         String reqPacket = packetName.orElse(null);
         List<Message> requestParts =
-                runtime.registeredEnvelopeParts(
-                        ZLinkChannelEnvelope.KIND_REQUEST,
-                        channelName,
-                        packetName,
-                        payload,
-                        contentType,
-                        selectedMetadata == null ? Map.of() : selectedMetadata.values(),
-                        operationId,
-                        channelNames,
-                        names);
+                ZLinkRecordCodec.channelMessage(
+                        runtime.registeredEnvelopeParts(
+                                ZLinkChannelEnvelope.KIND_REQUEST,
+                                channelName,
+                                packetName.or(() -> Optional.of("")),
+                                payload,
+                                contentType,
+                                selectedMetadata == null ? Map.of() : selectedMetadata.values(),
+                                operationId,
+                                channelNames,
+                                names));
         var result =
                 requestResult(
-                        replyType,
                         ZLinkDispatchErrorSurface.CHANNEL,
                         metric,
                         started,
                         operationId,
-                        requestParts);
+                        requestParts,
+                        reply -> runtime.decodeClientServerReply(reply, replyType));
         try {
             Duration remaining = timeout;
             if (remaining.isZero() || remaining.isNegative()) {
@@ -1078,9 +1081,25 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
             long started,
             java.util.UUID id,
             List<Message> requestParts) {
+        return requestResult(
+                surface,
+                metric,
+                started,
+                id,
+                requestParts,
+                reply -> runtime.decodeReply(reply, replyType));
+    }
+
+    private <TReply> ZLinkServiceOperationRegistry.Operation<TReply> requestResult(
+            ZLinkDispatchErrorSurface surface,
+            ZLinkRequestMetrics.Series metric,
+            long started,
+            java.util.UUID id,
+            List<Message> requestParts,
+            java.util.function.Function<ZLinkBackendReceived, TReply> decode) {
         return ZLinkServiceOperationRegistry.<ZLinkBackendReceived, TReply>prepareOperation(
                 id,
-                reply -> runtime.decodeReply(reply, replyType),
+                decode,
                 null,
                 ZLinkChannelCallRuntime::requestFailure,
                 (result, error) -> {

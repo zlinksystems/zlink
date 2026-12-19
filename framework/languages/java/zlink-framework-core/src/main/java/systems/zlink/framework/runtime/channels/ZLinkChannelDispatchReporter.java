@@ -13,6 +13,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorRe
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 
@@ -40,6 +41,81 @@ final class ZLinkChannelDispatchReporter {
             ZLinkChannelEnvelope.PreparedNames names) {
         replyPartsAndClose(
                 router, received, replyParts(header, reply, channelNames, names, codecs));
+    }
+
+    void replyClientServerPayloadAndClose(
+            ZLinkBackendRouterSocket router,
+            ZLinkBackendReceived received,
+            ZLinkChannelEnvelope.Header header,
+            ZLinkFrameworkMultipartView reply,
+            ZLinkChannelEnvelope.PreparedNames channelNames,
+            ZLinkChannelEnvelope.PreparedNames names) {
+        replyPartsAndClose(
+                router,
+                received,
+                ZLinkRecordCodec.channelMessage(
+                        replyParts(header, reply, channelNames, names, codecs)));
+    }
+
+    void replyClientServerError(
+            ZLinkBackendRouterSocket router,
+            ZLinkBackendReceived received,
+            ZLinkDispatchErrorSurface surface,
+            ZLinkDispatchMessageKind kind,
+            ZLinkDispatchErrorReason reason,
+            String packetName,
+            String channelName,
+            String sourceRid,
+            ZLinkChannelEnvelope.Header requestHeader,
+            Throwable error) {
+        Throwable cause = unwrap(error);
+        var reply =
+                ZLinkRecordCodec.channelMessage(
+                        ZLinkFrameworkErrorReply.create(
+                                requestHeader,
+                                frameworkErrorKind(error),
+                                errorText(reason, packetName, cause),
+                                java.util.Map.of()));
+        replyPartsAndClose(router, received, reply);
+        report(
+                surface,
+                kind,
+                reason,
+                ZLinkDispatchErrorAction.REPLY_ERROR,
+                packetName,
+                channelName,
+                sourceRid,
+                cause);
+    }
+
+    void replyClientServerShutdownOnAdmissionRejected(
+            CompletableFuture<Void> admission,
+            ZLinkBackendRouterSocket router,
+            ZLinkBackendReceived received,
+            ZLinkDispatchErrorSurface surface,
+            String packetName,
+            String channelName,
+            String sourceRid,
+            ZLinkChannelEnvelope.Header requestHeader) {
+        admission.whenComplete(
+                (ignored, failure) -> {
+                    if (failure != null) {
+                        replyClientServerError(
+                                router,
+                                received,
+                                surface,
+                                ZLinkDispatchMessageKind.REQUEST,
+                                ZLinkDispatchErrorReason.SHUTDOWN,
+                                packetName,
+                                channelName,
+                                sourceRid,
+                                requestHeader,
+                                new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                                        "channel runtime is closing",
+                                        failure));
+                    }
+                });
     }
 
     static void onAdmissionRejected(

@@ -8,6 +8,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
+import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 
 import zlink.framework.service.v1.ServiceWireV1;
@@ -18,15 +19,6 @@ import java.util.List;
 final class ZLinkClientServerServiceWire {
     private static final ServiceWireV1.ClientServerDirection DIRECTION =
             ServiceWireV1.ClientServerDirection.CLIENT_SERVER_DIRECTION_CLIENT_TO_SERVER;
-
-    private static final ServiceWireValidator.ValidatorContext SINGLE_FRAME =
-            new ServiceWireValidator.ValidatorContext(
-                    1,
-                    -1,
-                    false,
-                    0,
-                    ServiceWireValidator.NO_CONTEXT,
-                    ServiceWireValidator.NO_CONTEXT);
 
     private ZLinkClientServerServiceWire() {}
 
@@ -101,19 +93,23 @@ final class ZLinkClientServerServiceWire {
     }
 
     private static byte[] encode(ServiceWireV1.ServiceRecord record) {
-        validate(record, SINGLE_FRAME);
-        return record.toByteArray();
+        validate(
+                record,
+                ZLinkServiceM6AWireCodec.validationContext(0, ServiceWireValidator.NO_CONTEXT));
+        return ZLinkRecordCodec.serviceBytes(record, ByteBuffer.allocate(0));
     }
 
     static Control decode(List<Message> parts) {
-        if (parts.isEmpty()) {
-            throw new MissingCommand("ClientServer record has no head", null);
-        }
-        return project(parse(parts.getFirst().dataBuffer()), parts.size());
+        var ranges = ZLinkServiceM6AWireCodec.serviceMessages(parts);
+        return project(parse(ranges.head()), ranges.payload().remaining());
     }
 
     static Control decodeServerInbound(List<Message> parts, boolean request) {
-        var record = parse(parts.getFirst().dataBuffer());
+        return decodeServerInbound(ZLinkServiceM6AWireCodec.serviceMessages(parts), request);
+    }
+
+    static Control decodeServerInbound(ZLinkRecordCodec.Ranges ranges, boolean request) {
+        var record = parse(ranges.head());
         var command = record.getCommandCase();
         var transfer = ZLinkServiceM6AWireCodec.commandTransfer(command);
         // ClientServer admission uses the Hello request's reply leg (wire §4).
@@ -127,7 +123,7 @@ final class ZLinkClientServerServiceWire {
                             + " arrived as Core "
                             + (request ? "request" : "send"));
         }
-        return project(record, parts.size());
+        return project(record, ranges.payload().remaining());
     }
 
     private static ServiceWireV1.ServiceRecord parse(ByteBuffer head) {
@@ -138,18 +134,11 @@ final class ZLinkClientServerServiceWire {
         }
     }
 
-    private static Control project(ServiceWireV1.ServiceRecord record, int frameCount) {
+    private static Control project(ServiceWireV1.ServiceRecord record, int payloadBytes) {
         validate(
                 record,
-                frameCount == 1
-                        ? SINGLE_FRAME
-                        : new ServiceWireValidator.ValidatorContext(
-                                frameCount,
-                                -1,
-                                false,
-                                0,
-                                ServiceWireValidator.NO_CONTEXT,
-                                ServiceWireValidator.NO_CONTEXT));
+                ZLinkServiceM6AWireCodec.validationContext(
+                        payloadBytes, ServiceWireValidator.NO_CONTEXT));
         return switch (record.getCommandCase()) {
             case HELLO -> {
                 var admission = clientServer(record.getHello().getAdmission());

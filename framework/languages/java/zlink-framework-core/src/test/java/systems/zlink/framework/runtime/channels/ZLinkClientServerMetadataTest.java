@@ -107,7 +107,7 @@ final class ZLinkClientServerMetadataTest {
                                             @SuppressWarnings("unchecked")
                                             var original = (List<Message>) args[0];
                                             var parts = ZLinkChannelRuntime.copyMessages(original);
-                                            assertEquals(2, parts.size());
+                                            assertEquals(1, parts.size());
                                             var reply =
                                                     new CompletableFuture<ZLinkBackendReceived>();
                                             boolean request = method.getName().equals("request");
@@ -124,10 +124,10 @@ final class ZLinkClientServerMetadataTest {
                                                                     ? response -> {
                                                                         assertTrue(
                                                                                 ZLinkChannelEnvelope
-                                                                                        .decodeHeader(
-                                                                                                response
-                                                                                                        .getFirst(),
+                                                                                        .decodeRecord(
+                                                                                                response,
                                                                                                 false)
+                                                                                        .header()
                                                                                         .metadata()
                                                                                         .isEmpty());
                                                                         reply.complete(
@@ -181,6 +181,7 @@ final class ZLinkClientServerMetadataTest {
                                 .setKindValue(1)
                                 .setChannelName("work")
                                 .setMessageName("Request")
+                                .setCorrelationId("test-2")
                                 .setContentType("application/json")
                                 .addMetadata(duplicateEntry)
                                 .addMetadata(duplicateEntry.toBuilder().setValue("green"))
@@ -191,6 +192,7 @@ final class ZLinkClientServerMetadataTest {
                                 .setKindValue(1)
                                 .setChannelName("work")
                                 .setMessageName("Request")
+                                .setCorrelationId("test-2")
                                 .setContentType("application/json")
                                 .addMetadata(
                                         zlink.framework.channel.v1.ChannelHeaderV1.MetadataEntry
@@ -209,12 +211,24 @@ final class ZLinkClientServerMetadataTest {
                                     Optional.of(RoutingId.from("client")),
                                     Optional.empty(),
                                     Optional.of(2L),
-                                    List.of(Message.from(invalidHeader), Message.from("{}")),
+                                    List.of(
+                                            Message.from(
+                                                    systems.zlink.framework.testfixtures
+                                                            .ZLinkWireFiles.record(
+                                                            2,
+                                                            invalidHeader,
+                                                            "{}"
+                                                                    .getBytes(
+                                                                            java.nio.charset
+                                                                                    .StandardCharsets
+                                                                                    .UTF_8)))),
                                     response ->
                                             rejected.complete(
-                                                    systems.zlink.framework.runtime.messaging
-                                                            .ZLinkFrameworkErrorReply.kind(
-                                                            response)),
+                                                    ZLinkChannelEnvelope.errorKindFromCode(
+                                                            ZLinkChannelEnvelope.decodeRecord(
+                                                                            response, false)
+                                                                    .header()
+                                                                    .errorCode())),
                                     () -> {});
                     dispatcher.dispatchRequest("work", null, invalid);
                     assertEquals(

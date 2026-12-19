@@ -663,12 +663,21 @@ final class ZLinkChannelMessageDispatcherTest {
                                 Optional.of(RoutingId.from("client")),
                                 Optional.empty(),
                                 Optional.of(7L),
-                                messageParts(
+                                transportParts(
+                                        route,
                                         ZLinkChannelEnvelope.KIND_REQUEST,
                                         "orders",
                                         "Request",
                                         "first"),
-                                parts -> rejected.complete(ZLinkFrameworkErrorReply.kind(parts)),
+                                parts ->
+                                        rejected.complete(
+                                                route
+                                                        ? ZLinkFrameworkErrorReply.kind(parts)
+                                                        : ZLinkChannelEnvelope.errorKindFromCode(
+                                                                ZLinkChannelEnvelope.decodeRecord(
+                                                                                parts, false)
+                                                                        .header()
+                                                                        .errorCode())),
                                 () -> {});
                 if (route) {
                     mesh.dispatch("orders", null, received);
@@ -911,7 +920,8 @@ final class ZLinkChannelMessageDispatcherTest {
                         Optional.of(RoutingId.from("client")),
                         Optional.empty(),
                         reply == null ? Optional.empty() : Optional.of(7L),
-                        messageParts(
+                        transportParts(
+                                route,
                                 reply == null
                                         ? ZLinkChannelEnvelope.KIND_COMMAND
                                         : ZLinkChannelEnvelope.KIND_REQUEST,
@@ -921,11 +931,24 @@ final class ZLinkChannelMessageDispatcherTest {
                         reply == null
                                 ? null
                                 : parts -> {
-                                    var failure = ZLinkFrameworkErrorReply.failure(parts);
-                                    reply.complete(
-                                            failure == null
-                                                    ? parts.getLast().toUtf8String()
-                                                    : "error:" + failure.kind());
+                                    if (route) {
+                                        var failure = ZLinkFrameworkErrorReply.failure(parts);
+                                        reply.complete(
+                                                failure == null
+                                                        ? parts.getLast().toUtf8String()
+                                                        : "error:" + failure.kind());
+                                    } else {
+                                        var record =
+                                                ZLinkChannelEnvelope.decodeRecord(parts, false);
+                                        var failure =
+                                                ZLinkFrameworkErrorReply.failure(record.header());
+                                        reply.complete(
+                                                failure == null
+                                                        ? StandardCharsets.UTF_8
+                                                                .decode(record.payload())
+                                                                .toString()
+                                                        : "error:" + failure.kind());
+                                    }
                                 },
                         () -> {});
         if (route) {
@@ -1172,11 +1195,25 @@ final class ZLinkChannelMessageDispatcherTest {
                 Optional.of(RoutingId.from("client")),
                 Optional.empty(),
                 Optional.of(7L),
-                messageParts(ZLinkChannelEnvelope.KIND_REQUEST, channel, "Request", "request"),
+                transportParts(
+                        channel.equals("routes"),
+                        ZLinkChannelEnvelope.KIND_REQUEST,
+                        channel,
+                        "Request",
+                        "request"),
                 ignored -> {
                     throw new IllegalStateException("reply path closed");
                 },
                 () -> {});
+    }
+
+    private static List<Message> transportParts(
+            boolean route, int kind, String channel, String packet, String body) {
+        var logicalParts = messageParts(kind, channel, packet, body);
+        return route
+                ? logicalParts
+                : systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec.channelMessage(
+                        logicalParts);
     }
 
     private static List<Message> messageParts(

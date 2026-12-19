@@ -46,6 +46,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteResu
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationWriteStatus;
 import systems.zlink.framework.runtime.locations.ZLinkCandidateLeaseFixture;
 import systems.zlink.framework.runtime.locations.ZLinkCandidateLeaseFixture.Lease;
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
 import java.lang.reflect.Proxy;
@@ -170,7 +171,11 @@ final class ZLinkClientServerM6ARuntimeTest {
         var encoded =
                 ZLinkClientServerServiceWire.encodeHello(
                         new ZLinkClientServerServiceWire.Hello("orders", "default", 4096));
-        var record = zlink.framework.service.v1.ServiceWireV1.ServiceRecord.parseFrom(encoded);
+        var record =
+                zlink.framework.service.v1.ServiceWireV1.ServiceRecord.parseFrom(
+                        systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec.decode(
+                                        java.nio.ByteBuffer.wrap(encoded))
+                                .head());
         assertEquals(2, record.getHello().getWireMajor());
         assertInstanceOf(ZLinkClientServerServiceWire.Hello.class, decodeControl(encoded));
 
@@ -624,7 +629,7 @@ final class ZLinkClientServerM6ARuntimeTest {
         ZLinkChannelSocketRegistry sockets = new ZLinkChannelSocketRegistry();
         ControlledRouter router = new ControlledRouter();
         RoutingId source = RoutingId.from("client");
-        byte[] probe = java.util.HexFormat.of().parseHex("2a02085b");
+        byte[] probe = ZLinkClientServerServiceWire.encodeLivenessProbe(91);
         List<byte[]> replies = new ArrayList<>();
         ZLinkBackendReceived request =
                 new ZLinkBackendReceived(
@@ -649,7 +654,8 @@ final class ZLinkClientServerM6ARuntimeTest {
                         List.of(Message.from(probe)));
         assertTrue(sockets.tryHandleClientServerControl("orders", router, send));
         assertEquals(1, router.sent.size());
-        assertArrayEquals(java.util.HexFormat.of().parseHex("3202085b"), router.sent.getFirst());
+        assertArrayEquals(
+                ZLinkClientServerServiceWire.encodeLivenessAck(91), router.sent.getFirst());
         assertEquals(
                 91,
                 assertInstanceOf(
@@ -787,7 +793,16 @@ final class ZLinkClientServerM6ARuntimeTest {
                         Optional.of(active),
                         Optional.empty(),
                         Optional.empty(),
-                        List.of(Message.from("ordinary-message")))) {
+                        ZLinkChannelEnvelope.encodeRecord(
+                                ZLinkChannelEnvelope.create(
+                                        ZLinkChannelEnvelope.KIND_COMMAND,
+                                        "orders",
+                                        "Command",
+                                        null,
+                                        null,
+                                        java.util.Map.of(),
+                                        null),
+                                Message.from("ordinary-message")))) {
             assertFalse(sockets.tryHandleClientServerControl("orders", router, received));
         }
         long afterReceive = System.nanoTime();

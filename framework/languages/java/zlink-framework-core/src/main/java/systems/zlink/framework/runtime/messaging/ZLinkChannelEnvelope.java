@@ -14,6 +14,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 
 import zlink.framework.channel.v1.ChannelHeaderV1.ChannelHeader;
@@ -400,6 +401,31 @@ public final class ZLinkChannelEnvelope {
             PreparedNames contentNames) {
         return ZLinkFrameworkMultipartView.encoded(
                 prepareHeader(header, channelNames, names, contentNames), body);
+    }
+
+    public static List<Message> encodeRecord(Header header, Message body) {
+        return ZLinkRecordCodec.channelMessage(encode(header, body));
+    }
+
+    public static ChannelRecord decodeRecord(List<Message> parts, boolean captureFlow) {
+        ZLinkRecordCodec.Ranges ranges;
+        try {
+            ranges = ZLinkRecordCodec.messages(parts).requireKind(ZLinkRecordCodec.CHANNEL);
+        } catch (IllegalArgumentException failure) {
+            throw protocolError(failure.getMessage(), failure);
+        }
+        return decodeRecord(ranges, captureFlow);
+    }
+
+    public static ChannelRecord decodeRecord(ZLinkRecordCodec.Ranges ranges, boolean captureFlow) {
+        return new ChannelRecord(
+                decodeHeader(ranges.head().duplicate(), captureFlow), ranges.payload());
+    }
+
+    public record ChannelRecord(Header header, ByteBuffer payload) {
+        public String packetName() {
+            return header.messageName();
+        }
     }
 
     public static Header decodeHeader(Message part, boolean captureFlow) {

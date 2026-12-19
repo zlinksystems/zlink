@@ -198,7 +198,7 @@ final class ZLinkChannelRuntimeTest {
                         Optional.of(RoutingId.from("client")),
                         Optional.empty(),
                         Optional.of(7L),
-                        ZLinkChannelEnvelope.encode(
+                        ZLinkChannelEnvelope.encodeRecord(
                                 ZLinkChannelEnvelope.create(
                                         ZLinkChannelEnvelope.KIND_REQUEST,
                                         "orders",
@@ -210,7 +210,12 @@ final class ZLinkChannelRuntimeTest {
                                 Message.from("first")),
                         parts -> {
                             replies.incrementAndGet();
-                            reply.complete(parts.getLast().toUtf8String());
+                            reply.complete(
+                                    java.nio.charset.StandardCharsets.UTF_8
+                                            .decode(
+                                                    ZLinkChannelEnvelope.decodeRecord(parts, false)
+                                                            .payload())
+                                            .toString());
                         },
                         () -> {}));
         closeHandlerEntered.get(2, TimeUnit.SECONDS);
@@ -393,12 +398,13 @@ final class ZLinkChannelRuntimeTest {
                     .toCompletableFuture()
                     .join();
 
-            assertEquals(2, backend.dealer.lastSendParts.size());
-            var header =
-                    ZLinkChannelEnvelope.decodeHeader(
-                            backend.dealer.lastSendParts.getFirst(), false);
+            assertEquals(1, backend.dealer.lastSendParts.size());
+            var record = ZLinkChannelEnvelope.decodeRecord(backend.dealer.lastSendParts, false);
+            var header = record.header();
             assertEquals("BaseOutbound", header.messageName());
-            assertEquals("BASE", backend.dealer.lastSendParts.get(1).toUtf8String());
+            assertEquals(
+                    "BASE",
+                    java.nio.charset.StandardCharsets.UTF_8.decode(record.payload()).toString());
             assertEquals("application/x-base", header.contentType());
         }
     }
@@ -2661,14 +2667,19 @@ final class ZLinkChannelRuntimeTest {
                 Duration timeout,
                 Runnable receiveAdmission,
                 CompletableFuture<Void> requestAdmission) {
-            if (parts.size() != 1) {
+            if (systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec.messages(parts)
+                            .kind()
+                    == systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec.CHANNEL) {
+                var record = ZLinkChannelEnvelope.decodeRecord(parts, false);
                 return ZLinkTestAdmissionFactory.acceptedRequest(
                         CompletableFuture.completedFuture(
                                         new ZLinkBackendReceived(
                                                 Optional.empty(),
                                                 Optional.empty(),
                                                 Optional.empty(),
-                                                List.of(Message.from(parts.get(1)))))
+                                                ZLinkChannelEnvelope.encodeRecord(
+                                                        ZLinkChannelEnvelope.reply(record.header()),
+                                                        Message.from(record.payload()))))
                                 .whenComplete(
                                         (received, failure) -> {
                                             if (failure == null && receiveAdmission != null)

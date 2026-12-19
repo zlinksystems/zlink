@@ -54,6 +54,7 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueu
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
@@ -269,12 +270,12 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             7,
                             8L);
             var record =
-                    ZLinkServiceM6AWireCodec.parseRecord(
+                    ZLinkServiceM6AWireCodec.parseHead(
                             ByteBuffer.wrap(
                                     ZLinkRouteMeshApplicationWire.instance(
                                                     message, MetadataFrame.getDefaultInstance())
                                             .toByteArray()));
-            ZLinkServiceM6AWireCodec.validateRecord(record, 2, 0);
+            ZLinkServiceM6AWireCodec.validatePayload(record, 0, ServiceWireValidator.NO_CONTEXT);
             CompletableFuture<Throwable> rejected = new CompletableFuture<>();
             assertTrue(
                     spots.enqueueRemoteInstanceSpot(
@@ -3379,9 +3380,10 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                 assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, unavailable.kind());
                 int[] terminal = ZLinkJavaRawMeshNode.relayedFailurePair(unavailable);
                 var reply =
-                        zlink.framework.service.v1.ServiceWireV1.ServiceRecord.parseFrom(
-                                        ZLinkServiceM6AWireCodec.encodeGenericReply(
-                                                1, terminal[0], terminal[1]))
+                        ZLinkServiceM6AWireCodec.parseRecord(
+                                        ByteBuffer.wrap(
+                                                ZLinkServiceM6AWireCodec.encodeGenericReply(
+                                                        1, terminal[0], terminal[1])))
                                 .getReply();
                 assertEquals(
                         zlink.framework.service.v1.ServiceWireV1.RequestTerminalResult

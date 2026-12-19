@@ -43,9 +43,15 @@ public final class ZLinkChannelRuntimeTestAccess {
 
     public static boolean isClientServerHello(byte[] bytes) {
         try {
-            return zlink.framework.service.v1.ServiceWireV1.ServiceRecord.parseFrom(bytes)
-                    .hasHello();
-        } catch (com.google.protobuf.InvalidProtocolBufferException failure) {
+            return systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec.decode(
+                                            java.nio.ByteBuffer.wrap(bytes))
+                                    .kind()
+                            == systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec
+                                    .SERVICE
+                    && systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
+                            .parseRecord(java.nio.ByteBuffer.wrap(bytes))
+                            .hasHello();
+        } catch (IllegalArgumentException failure) {
             return false;
         }
     }

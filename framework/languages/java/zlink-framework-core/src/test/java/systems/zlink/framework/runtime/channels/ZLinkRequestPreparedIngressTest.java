@@ -109,9 +109,24 @@ final class ZLinkRequestPreparedIngressTest {
         var errors = new ZLinkChannelDispatchReporter(reporter, new ZLinkCodecRegistration());
         var parts =
                 new OwnedParts(
-                        requestParts(
-                                "orders", "Request", ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE));
-        codec.expectedAddress = MemorySegment.ofBuffer(parts.get(1).dataBuffer()).address();
+                        route
+                                ? requestParts(
+                                        "orders",
+                                        "Request",
+                                        ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE)
+                                : systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec
+                                        .channelMessage(
+                                                requestParts(
+                                                        "orders",
+                                                        "Request",
+                                                        ZLinkChannelEnvelope
+                                                                .DEFAULT_CONTENT_TYPE)));
+        codec.expectedAddress =
+                MemorySegment.ofBuffer(
+                                route
+                                        ? parts.get(1).dataBuffer()
+                                        : ZLinkChannelEnvelope.decodeRecord(parts, false).payload())
+                        .address();
         var replies = new AtomicInteger();
         var received =
                 new ZLinkBackendReceived(
@@ -148,7 +163,15 @@ final class ZLinkRequestPreparedIngressTest {
                 assertEquals(1, codec.decodes);
                 assertEquals(1, handlerCalls.get());
                 assertEquals(0, parts.closes, "a suspended handler still owns its frame");
-                assertEquals("request", parts.get(1).toUtf8String());
+                assertEquals(
+                        "request",
+                        route
+                                ? parts.get(1).toUtf8String()
+                                : java.nio.charset.StandardCharsets.UTF_8
+                                        .decode(
+                                                ZLinkChannelEnvelope.decodeRecord(parts, false)
+                                                        .payload())
+                                        .toString());
                 switch (terminal) {
                     case 1 -> pending.cancel(false);
                     case 2 ->

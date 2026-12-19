@@ -66,7 +66,11 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
             assertFalse(reply.isDone());
             assertSame(reply, fixture.pendingReceiver());
             physical.complete(ZLinkJavaRawMeshNodeTesting.record(command(30)));
-            assertArrayEquals(command(30), reply.get(1, TimeUnit.SECONDS).toByteArray());
+            assertEquals(
+                    systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec.decode(
+                                    java.nio.ByteBuffer.wrap(command(30)))
+                            .head(),
+                    java.nio.ByteBuffer.wrap(reply.get(1, TimeUnit.SECONDS).toByteArray()));
             assertEquals(0, fixture.operations.pendingCount());
         }
     }
@@ -126,7 +130,11 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
             assertEquals(1, fixture.operations.pendingCount());
             var payload = Message.from(command(30));
             fixture.physicalReply.complete(List.of(payload));
-            assertArrayEquals(command(30), reply.get(1, TimeUnit.SECONDS).toByteArray());
+            assertEquals(
+                    systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec.decode(
+                                    java.nio.ByteBuffer.wrap(command(30)))
+                            .head(),
+                    java.nio.ByteBuffer.wrap(reply.get(1, TimeUnit.SECONDS).toByteArray()));
             assertTrue(payload.empty());
             assertEquals(0, fixture.operations.pendingCount());
         }
@@ -286,7 +294,7 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
         for (var entry : new ObjectMapper().readTree(Files.readString(file)).path("canonical")) {
             byte[] head = HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
             if (ServiceWireV1.ServiceRecord.parseFrom(head).getCommandCase().getNumber() == command)
-                return head;
+                return systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(head);
         }
         throw new IllegalStateException("canonical relocation command was not found: " + command);
     }

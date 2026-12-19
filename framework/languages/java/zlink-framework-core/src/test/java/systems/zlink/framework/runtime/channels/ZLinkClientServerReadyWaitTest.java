@@ -437,7 +437,11 @@ final class ZLinkClientServerReadyWaitTest {
                                             case "request" -> {
                                                 @SuppressWarnings("unchecked")
                                                 List<Message> parts = (List<Message>) args[0];
-                                                if (parts.size() == 1) {
+                                                if (systems.zlink.framework.runtime.internal.service
+                                                                .ZLinkRecordCodec.messages(parts)
+                                                                .kind()
+                                                        == systems.zlink.framework.runtime.internal
+                                                                .service.ZLinkRecordCodec.SERVICE) {
                                                     assertInstanceOf(
                                                             ZLinkClientServerServiceWire.Hello
                                                                     .class,
@@ -456,8 +460,31 @@ final class ZLinkClientServerReadyWaitTest {
                                                 yield replyImmediately
                                                         ? CompletableFuture.completedFuture(
                                                                 received(
-                                                                        Message.from(
-                                                                                "{\"value\":\"reply\"}")))
+                                                                        systems.zlink.framework
+                                                                                .runtime.messaging
+                                                                                .ZLinkChannelEnvelope
+                                                                                .encodeRecord(
+                                                                                        systems
+                                                                                                .zlink
+                                                                                                .framework
+                                                                                                .runtime
+                                                                                                .messaging
+                                                                                                .ZLinkChannelEnvelope
+                                                                                                .reply(
+                                                                                                        systems
+                                                                                                                .zlink
+                                                                                                                .framework
+                                                                                                                .runtime
+                                                                                                                .messaging
+                                                                                                                .ZLinkChannelEnvelope
+                                                                                                                .decodeRecord(
+                                                                                                                        parts,
+                                                                                                                        false)
+                                                                                                                .header()),
+                                                                                        Message
+                                                                                                .from(
+                                                                                                        "{\"value\":\"reply\"}"))
+                                                                                .getFirst()))
                                                         : new CompletableFuture<
                                                                 ZLinkBackendReceived>();
                                             }

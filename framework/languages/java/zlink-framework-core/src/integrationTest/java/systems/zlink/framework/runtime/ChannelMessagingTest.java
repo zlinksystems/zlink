@@ -55,7 +55,6 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorRe
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
-import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import systems.zlink.framework.spots.SpotHandle;
 import systems.zlink.framework.spots.SpotHandleResolver;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -622,15 +621,19 @@ final class ChannelMessagingTest {
                     admitRawClient(rawDealer);
                     List<Message> malformedParts = malformedDecodeRequest();
                     var requestHeader =
-                            ZLinkChannelEnvelope.decodeHeader(malformedParts.get(0), false);
+                            ZLinkChannelEnvelope.decodeRecord(malformedParts, false).header();
                     try {
                         try (ZLinkBackendReceived reply =
                                 awaitRawReply(rawDealer, malformedParts)) {
-                            assertTrue(ZLinkFrameworkErrorReply.isReply(reply.parts()));
-                            String errorMessage = ZLinkFrameworkErrorReply.message(reply.parts());
-                            assertTrue(errorMessage.contains("PayloadDecodeFailed"), errorMessage);
                             var replyHeader =
-                                    ZLinkChannelEnvelope.decodeHeader(reply.parts().get(0), false);
+                                    ZLinkChannelEnvelope.decodeRecord(reply.parts(), false)
+                                            .header();
+                            assertTrue(replyHeader.isError());
+                            String errorMessage = replyHeader.errorMessage();
+                            assertTrue(
+                                    errorMessage != null
+                                            && errorMessage.contains("PayloadDecodeFailed"),
+                                    errorMessage);
                             assertEquals(
                                     requestHeader.correlationId(), replyHeader.correlationId());
                             assertEquals(requestHeader.channelName(), replyHeader.channelName());
@@ -828,15 +831,19 @@ final class ChannelMessagingTest {
                     admitRawClient(rawDealer);
                     List<Message> malformedParts = malformedDecodeRequest();
                     var requestHeader =
-                            ZLinkChannelEnvelope.decodeHeader(malformedParts.get(0), false);
+                            ZLinkChannelEnvelope.decodeRecord(malformedParts, false).header();
                     try {
                         try (ZLinkBackendReceived reply =
                                 awaitRawReply(rawDealer, malformedParts)) {
-                            assertTrue(ZLinkFrameworkErrorReply.isReply(reply.parts()));
-                            String errorMessage = ZLinkFrameworkErrorReply.message(reply.parts());
-                            assertTrue(errorMessage.contains("PayloadDecodeFailed"), errorMessage);
                             var replyHeader =
-                                    ZLinkChannelEnvelope.decodeHeader(reply.parts().get(0), false);
+                                    ZLinkChannelEnvelope.decodeRecord(reply.parts(), false)
+                                            .header();
+                            assertTrue(replyHeader.isError());
+                            String errorMessage = replyHeader.errorMessage();
+                            assertTrue(
+                                    errorMessage != null
+                                            && errorMessage.contains("PayloadDecodeFailed"),
+                                    errorMessage);
                             assertEquals(
                                     requestHeader.correlationId(), replyHeader.correlationId());
                             assertEquals(requestHeader.channelName(), replyHeader.channelName());
@@ -2173,7 +2180,7 @@ final class ChannelMessagingTest {
                         null,
                         null,
                         null);
-        return ZLinkChannelEnvelope.encode(header, Message.from("{"));
+        return ZLinkChannelEnvelope.encodeRecord(header, Message.from("{"));
     }
 
     private static <T> T awaitChannelReply(

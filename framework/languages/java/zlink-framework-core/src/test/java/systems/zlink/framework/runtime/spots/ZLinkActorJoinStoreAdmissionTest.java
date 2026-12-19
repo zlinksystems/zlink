@@ -27,6 +27,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
@@ -225,12 +226,10 @@ final class ZLinkActorJoinStoreAdmissionTest {
             byte[] payload = input.hasPayloadDescriptor() ? expectedPayload : new byte[0];
             var record = ServiceWireV1.ServiceRecord.newBuilder().setActorJoin(input).build();
             var parsed =
-                    ZLinkServiceM6AWireCodec.parseRecord(
-                            java.nio.ByteBuffer.wrap(record.toByteArray()));
-            ZLinkServiceM6AWireCodec.validateRecord(
-                    parsed,
-                    input.hasPayloadDescriptor() ? 2 : 1,
-                    input.hasPayloadDescriptor() ? payload.length : -1);
+                    ZLinkServiceM6AWireCodec.decodeRecord(
+                            java.nio.ByteBuffer.wrap(
+                                    ZLinkServiceM6AWireCodec.encodeRecord(
+                                            record, java.nio.ByteBuffer.wrap(payload))));
             var decoded = parsed.getActorJoin();
             assertEquals(input.hasPayloadDescriptor(), decoded.hasPayloadDescriptor());
             if (decoded.hasPayloadDescriptor()) {
@@ -289,7 +288,9 @@ final class ZLinkActorJoinStoreAdmissionTest {
                         .build();
         assertThrows(
                 IllegalArgumentException.class,
-                () -> ZLinkServiceM6AWireCodec.validateRecord(malformed, 1, -1));
+                () ->
+                        ZLinkServiceM6AWireCodec.validatePayload(
+                                malformed, 0, ServiceWireValidator.NO_CONTEXT));
 
         var forgedActor = actorFence(ACTOR_ID, 7L, NODE, -9L, 2L, 4L);
         var target = spotFence("spot", 11L, NODE, -9L, 2L, 3L);

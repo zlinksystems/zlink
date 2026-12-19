@@ -126,8 +126,9 @@ final class ZLinkInstanceSpotFrozenRecordTest {
                                         .setRecord(frozen.header()))
                         .build();
         var received =
-                ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(relay.toByteArray()));
-        ZLinkServiceM6AWireCodec.validateRecord(received, 2, frozen.payload().length);
+                ZLinkServiceM6AWireCodec.parseHead(java.nio.ByteBuffer.wrap(relay.toByteArray()));
+        ZLinkServiceM6AWireCodec.validatePayload(
+                received, frozen.payload().length, ServiceWireValidator.NO_CONTEXT);
         assertArrayEquals(relay.toByteArray(), received.toByteArray());
         assertEquals(
                 frozen,

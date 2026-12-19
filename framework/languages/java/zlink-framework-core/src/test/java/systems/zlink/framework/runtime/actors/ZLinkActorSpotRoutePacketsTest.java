@@ -231,7 +231,7 @@ final class ZLinkActorSpotRoutePacketsTest {
         try (Message reply = Message.from("payload")) {
             var frames = encodeJoinReply(tail, reply);
             try {
-                assertEquals(2, frames.size());
+                assertEquals(1, frames.size());
                 var decoded = readJoinReply(frames);
                 var join = decoded.getTail().getCase2().getJoin();
                 assertTrue(join.hasCase1());
@@ -240,7 +240,9 @@ final class ZLinkActorSpotRoutePacketsTest {
                 assertEquals(5L, join.getCase1().getMembershipEpoch());
                 assertEquals(32_768L, join.getCase1().getReceiveChunkLimitBytes());
                 var payload =
-                        ZLinkServiceM6AWireCodec.decodeBorrowedReplyPayload(decoded, frames.get(1));
+                        ZLinkServiceM6AWireCodec.decodeBorrowedReplyPayload(
+                                decoded,
+                                ZLinkServiceM6AWireCodec.serviceMessages(frames).payload());
                 try {
                     assertEquals(1, payload.size());
                     assertArrayEquals(
@@ -264,13 +266,15 @@ final class ZLinkActorSpotRoutePacketsTest {
         try (Message reply = Message.from(new byte[0])) {
             var frames = encodeJoinReply(tail, reply);
             try {
-                assertEquals(2, frames.size());
+                assertEquals(1, frames.size());
                 var decoded = readJoinReply(frames);
                 var join = decoded.getTail().getCase2().getJoin();
                 assertFalse(join.hasCase1());
                 assertTrue(join.hasCase2());
                 var payload =
-                        ZLinkServiceM6AWireCodec.decodeBorrowedReplyPayload(decoded, frames.get(1));
+                        ZLinkServiceM6AWireCodec.decodeBorrowedReplyPayload(
+                                decoded,
+                                ZLinkServiceM6AWireCodec.serviceMessages(frames).payload());
                 try {
                     assertEquals(1, payload.size());
                     assertEquals(0, payload.getFirst().toByteArray().length);
@@ -296,10 +300,6 @@ final class ZLinkActorSpotRoutePacketsTest {
 
     private static ServiceWireV1.Reply readJoinReply(List<Message> frames) {
         return ZLinkServiceM6AWireCodec.readReply(
-                frames.getFirst().dataBuffer(),
-                frames.size(),
-                frames.get(1).dataBuffer().remaining(),
-                JOIN,
-                JOIN_CORRELATION);
+                ZLinkServiceM6AWireCodec.serviceMessages(frames), JOIN, JOIN_CORRELATION);
     }
 }

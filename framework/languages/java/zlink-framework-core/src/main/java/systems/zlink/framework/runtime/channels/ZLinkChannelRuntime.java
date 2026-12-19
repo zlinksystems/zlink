@@ -47,6 +47,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServe
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkClassicFanoutLiveness;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
@@ -1794,20 +1795,30 @@ public final class ZLinkChannelRuntime
         receiveLoops.startRequest(
                 router,
                 received -> {
-                    var applicationHeader = messageDispatcher.tryRequestHeader(received);
-                    if (sockets.tryHandleClientServerControl(
-                            channelName,
-                            router,
-                            received,
-                            serverPeers,
-                            applicationHeader != null)) {
+                    ZLinkRecordCodec.Ranges ranges;
+                    try {
+                        ranges = ZLinkRecordCodec.messages(received.parts());
+                    } catch (IllegalArgumentException malformed) {
+                        try (received) {
+                            reportReceiveFailure(
+                                    ZLinkDispatchErrorSurface.CHANNEL,
+                                    received.isRequest()
+                                            ? ZLinkDispatchMessageKind.REQUEST
+                                            : ZLinkDispatchMessageKind.SEND,
+                                    channelName,
+                                    new ZLinkFrameworkException(
+                                            ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                                            malformed.getMessage(),
+                                            malformed));
+                        }
                         return;
                     }
-                    if (routeDispatcher.dispatchBridgePacket(channelName, received)) {
-                        received.close();
+                    if (ranges.kind() == ZLinkRecordCodec.SERVICE) {
+                        sockets.handleClientServerControl(
+                                channelName, router, received, serverPeers, ranges);
                     } else {
-                        messageDispatcher.dispatchRequest(
-                                channelName, router, received, applicationHeader);
+                        sockets.recordClientServerApplication(serverPeers, received);
+                        messageDispatcher.dispatchRequest(channelName, router, received, ranges);
                     }
                 },
                 error ->

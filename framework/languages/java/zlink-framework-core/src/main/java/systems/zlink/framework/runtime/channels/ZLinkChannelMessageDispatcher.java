@@ -15,11 +15,10 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessage
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
-import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
@@ -41,107 +40,65 @@ final class ZLinkChannelMessageDispatcher {
         this.flow = flow;
     }
 
-    ZLinkChannelEnvelope.Header tryRequestHeader(ZLinkBackendReceived received) {
-        return received.parts().size() > 1
-                ? ZLinkChannelEnvelope.tryDecodeHeader(received.parts(), flow.captureEnabled())
-                : null;
-    }
-
     void dispatchRequest(
             String channelName, ZLinkBackendRouterSocket router, ZLinkBackendReceived received) {
-        dispatchRequest(channelName, router, received, null);
+        dispatchRequest(
+                channelName,
+                router,
+                received,
+                ZLinkRecordCodec.messages(received.parts()).requireKind(ZLinkRecordCodec.CHANNEL));
     }
 
     void dispatchRequest(
             String channelName,
             ZLinkBackendRouterSocket router,
             ZLinkBackendReceived received,
-            ZLinkChannelEnvelope.Header envelope) {
-        if (isProbeFrame(received.parts())) {
-            received.close();
-            return;
-        }
-        //  Spec 27 §4: decode and install the inbound flow pair (or start a new
-        //  flow) only while capture is enabled; at Off suppress flow state.
-        boolean transferred = false;
-        ZLinkFlowContext.State inboundFlow = null;
+            ZLinkRecordCodec.Ranges ranges) {
         boolean captureFlow = flow.captureEnabled();
-        if (captureFlow) {
-            try {
-                if (envelope == null) {
-                    envelope = ZLinkChannelEnvelope.decodeDispatchHeader(received.parts(), true);
-                }
-                inboundFlow = ZLinkChannelFlowFrame.fromEnvelopeHeader(envelope);
-            } catch (ZLinkFrameworkException invalidFlow) {
-                String packetName = null;
-                if (received.routingId().isPresent() && received.isRequest()) {
-                    errors.replyError(
+        ZLinkChannelEnvelope.ChannelRecord packet;
+        try {
+            packet = ZLinkChannelEnvelope.decodeRecord(ranges, captureFlow);
+        } catch (ZLinkFrameworkException failure) {
+            try (received) {
+                if (received.routingId().isPresent()
+                        && received.isRequest()
+                        && failure instanceof ZLinkChannelEnvelope.HeaderDecodeException decoded
+                        && decoded.header() != null) {
+                    errors.replyClientServerError(
                             router,
                             received,
                             ZLinkDispatchErrorSurface.CHANNEL,
                             ZLinkDispatchMessageKind.REQUEST,
-                            ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED,
-                            packetName,
+                            ZLinkDispatchErrorReason.INVALID_FRAME,
+                            null,
                             channelName,
                             received.routingId().orElseThrow().toString(),
-                            invalidFlow);
+                            decoded.header(),
+                            failure);
                 } else {
                     errors.report(
                             ZLinkDispatchErrorSurface.CHANNEL,
-                            ZLinkDispatchMessageKind.SEND,
-                            ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED,
+                            received.isRequest()
+                                    ? ZLinkDispatchMessageKind.REQUEST
+                                    : ZLinkDispatchMessageKind.SEND,
+                            ZLinkDispatchErrorReason.INVALID_FRAME,
                             ZLinkDispatchErrorAction.DROP,
-                            packetName,
+                            null,
                             channelName,
                             null,
-                            invalidFlow);
+                            failure);
                 }
-                if (received.isRequest()) {
-                    received.closeParts();
-                } else {
-                    received.close();
-                }
-                return;
             }
+            return;
         }
+        var inboundFlow =
+                captureFlow ? ZLinkChannelFlowFrame.fromEnvelopeHeader(packet.header()) : null;
+        boolean transferred = false;
         var flowScope =
                 captureFlow
                         ? ZLinkFlowContext.enterOrCreate(inboundFlow, ZLinkFlowOrigin.INBOUND)
                         : ZLinkFlowContext.suppress();
         try {
-            ZLinkChannelEnvelope.DispatchPacket packet;
-            try {
-                packet = ZLinkChannelEnvelope.decodeDispatchPacket(received.parts(), envelope);
-            } catch (ZLinkFrameworkException invalidEnvelope) {
-                if (received.routingId().isPresent() && received.isRequest()) {
-                    errors.replyError(
-                            router,
-                            received,
-                            ZLinkDispatchErrorSurface.CHANNEL,
-                            ZLinkDispatchMessageKind.REQUEST,
-                            ZLinkDispatchErrorReason.INVALID_FRAME,
-                            null,
-                            channelName,
-                            received.routingId().orElseThrow().toString(),
-                            invalidEnvelope
-                                            instanceof
-                                            ZLinkChannelEnvelope.HeaderDecodeException decoded
-                                    ? decoded.header()
-                                    : null,
-                            invalidEnvelope);
-                } else {
-                    errors.report(
-                            ZLinkDispatchErrorSurface.CHANNEL,
-                            ZLinkDispatchMessageKind.SEND,
-                            ZLinkDispatchErrorReason.INVALID_FRAME,
-                            ZLinkDispatchErrorAction.DROP,
-                            null,
-                            channelName,
-                            null,
-                            invalidEnvelope);
-                }
-                return;
-            }
             if (ZLinkFrameworkErrorReply.isPacketName(packet.packetName())) {
                 errors.report(
                         ZLinkDispatchErrorSurface.CLASSIC_FANOUT,
@@ -170,14 +127,15 @@ final class ZLinkChannelMessageDispatcher {
             }
             String contentType = packet.header().contentType();
             if (!received.isRequest()) {
-                dispatchSend(channelName, packet, contentType);
+                transferred = true;
+                dispatchSend(channelName, packet, contentType, received);
                 return;
             }
             ChannelRequestHandlerRegistration registration =
                     registry.requestHandler(channelName, packet.packetName());
             long requestSeq = received.requestSeq().orElse(0L);
             if (registration == null) {
-                errors.replyError(
+                errors.replyClientServerError(
                         router,
                         received,
                         ZLinkDispatchErrorSurface.CHANNEL,
@@ -317,7 +275,10 @@ final class ZLinkChannelMessageDispatcher {
     }
 
     private void dispatchSend(
-            String channelName, ZLinkChannelEnvelope.DispatchPacket packet, String contentType) {
+            String channelName,
+            ZLinkChannelEnvelope.ChannelRecord packet,
+            String contentType,
+            ZLinkBackendReceived received) {
         ChannelSendHandlerRegistration registration =
                 registry.sendHandler(channelName, packet.packetName());
         if (registration == null) {
@@ -330,6 +291,7 @@ final class ZLinkChannelMessageDispatcher {
                     channelName,
                     null,
                     null);
+            received.close();
             return;
         }
         String packetName = packet.packetName();
@@ -340,7 +302,6 @@ final class ZLinkChannelMessageDispatcher {
                 channelName,
                 null,
                 0L);
-        Message payload = Message.from(packet.payload());
         CompletableFuture<Void> admission = new CompletableFuture<>();
         try {
             registry.enqueueChannel(
@@ -360,7 +321,7 @@ final class ZLinkChannelMessageDispatcher {
                                                                 invoker.invokeSendHandler(
                                                                         channelName,
                                                                         registration,
-                                                                        payload.dataBuffer(),
+                                                                        packet.payload(),
                                                                         packet.header().metadata(),
                                                                         contentType,
                                                                         null,
@@ -403,9 +364,9 @@ final class ZLinkChannelMessageDispatcher {
                                         });
                     },
                     admission,
-                    ignored -> payload.close());
+                    ignored -> received.close());
         } catch (RuntimeException error) {
-            payload.close();
+            received.close();
             throw error;
         }
     }
@@ -415,11 +376,11 @@ final class ZLinkChannelMessageDispatcher {
             ZLinkBackendRouterSocket router,
             ZLinkBackendReceived received,
             long requestSeq,
-            ZLinkChannelEnvelope.DispatchPacket packet,
+            ZLinkChannelEnvelope.ChannelRecord packet,
             ChannelRequestHandlerRegistration registration,
             String contentType) {
         CompletableFuture<Void> admission = new CompletableFuture<>();
-        errors.replyShutdownOnAdmissionRejected(
+        errors.replyClientServerShutdownOnAdmissionRejected(
                 admission,
                 router,
                 received,
@@ -443,9 +404,7 @@ final class ZLinkChannelMessageDispatcher {
                                             invoker.invokeRequestHandler(
                                                     channelName,
                                                     registration,
-                                                    ZLinkFrameworkMultipartView.buffer(
-                                                            received.parts(),
-                                                            packet.payloadIndex()),
+                                                    packet.payload(),
                                                     packet.header().metadata(),
                                                     contentType,
                                                     null,
@@ -464,7 +423,7 @@ final class ZLinkChannelMessageDispatcher {
                             .handle(
                                     (reply, error) -> {
                                         if (error != null) {
-                                            errors.replyError(
+                                            errors.replyClientServerError(
                                                     router,
                                                     received,
                                                     ZLinkDispatchErrorSurface.CHANNEL,
@@ -477,7 +436,7 @@ final class ZLinkChannelMessageDispatcher {
                                                     error);
                                         } else {
                                             try {
-                                                errors.replyRegisteredPayloadAndClose(
+                                                errors.replyClientServerPayloadAndClose(
                                                         router,
                                                         received,
                                                         packet.header(),
@@ -549,9 +508,5 @@ final class ZLinkChannelMessageDispatcher {
                         null,
                         null,
                         null));
-    }
-
-    private static boolean isProbeFrame(List<Message> parts) {
-        return parts.isEmpty() || !ZLinkFrameworkMultipartView.buffer(parts, 0).hasRemaining();
     }
 }

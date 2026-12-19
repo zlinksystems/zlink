@@ -275,6 +275,19 @@ final class ZLinkChannelCallRuntime {
                 reply.parts(), header, replyType, "route mesh reply decode failed");
     }
 
+    <TReply> TReply decodeClientServerReply(ZLinkBackendReceived reply, Class<TReply> replyType) {
+        if (reply.result() != ZLinkBackendRequestResult.OK) {
+            throw ZLinkFrameworkErrorOrigin.framework(
+                    reply.result().toFrameworkErrorKind(reply.failureCode()),
+                    "channel request failed: " + reply.result(),
+                    reply.failureCode());
+        }
+        var record = ZLinkChannelEnvelope.decodeRecord(reply.parts(), false);
+        var error = ZLinkFrameworkErrorReply.failure(record.header());
+        if (error != null) throw error;
+        return replyDecoder.decodePayload(record.payload(), replyType);
+    }
+
     <TReply> TReply decodeSpotReply(List<Message> replies, Class<TReply> replyType) {
         return replyDecoder.decode(replies, replyType, "route mesh SPOT reply decode failed");
     }

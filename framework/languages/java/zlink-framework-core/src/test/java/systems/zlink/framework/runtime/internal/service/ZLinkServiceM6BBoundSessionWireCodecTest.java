@@ -94,7 +94,9 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
         assertEquals(highBit, ZLinkRouteMeshApplicationWire.spot(spot).operationHigh());
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> ZLinkServiceM6AWireCodec.validateRecord(spot, 2, 4));
+                () ->
+                        ZLinkServiceM6AWireCodec.validatePayload(
+                                spot, 4, ServiceWireValidator.NO_CONTEXT));
         var actorRoute =
                 new ZLinkServiceM6BWireCodec.ActorRouteFence(
                         new ZLinkBackendActorRef(RoutingId.from("target"), "actor", 2),
@@ -105,7 +107,9 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
         assertEquals(highBit, ZLinkRouteMeshApplicationWire.actor(actor).correlation());
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> ZLinkServiceM6AWireCodec.validateRecord(actor, 2, 4));
+                () ->
+                        ZLinkServiceM6AWireCodec.validatePayload(
+                                actor, 4, ServiceWireValidator.NO_CONTEXT));
         var bind =
                 new ZLinkServiceM6BWireCodec.BoundSessionBind(
                         Long.MAX_VALUE, route(), RoutingId.from("session"), true, 23);
@@ -125,8 +129,8 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
     void command36RoundTripsTheCompleteActorAndBindingFence() {
         var route = route();
         var encoded = ZLinkRouteMeshApplicationWire.boundSession(route, 19, -1);
-        ZLinkServiceM6AWireCodec.validateRecord(encoded, 2, 4);
-        var parsed = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded.toByteArray()));
+        ZLinkServiceM6AWireCodec.validatePayload(encoded, 4, ServiceWireValidator.NO_CONTEXT);
+        var parsed = ZLinkServiceM6AWireCodec.parseHead(ByteBuffer.wrap(encoded.toByteArray()));
         var decoded = ZLinkRouteMeshApplicationWire.boundSession(parsed.getBoundSessionSend());
         assertEquals(route, decoded.actor());
         assertEquals(19, decoded.expectedBindingGeneration());
@@ -203,7 +207,9 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
                 ZLinkServiceWireException.class,
                 () ->
                         ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(
-                                codec, zeroOwnerGeneration.build().toByteArray()));
+                                codec,
+                                systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(
+                                        zeroOwnerGeneration.build().toByteArray())));
 
         byte[] trailing = Arrays.copyOf(encoded, encoded.length + 1);
         assertThrows(
@@ -220,13 +226,17 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
         incomplete.getActorSendBuilder().getBoundSessionTailBuilder().clearSourceSessionRid();
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> ZLinkServiceM6AWireCodec.validateRecord(incomplete.build(), 2, 4));
+                () ->
+                        ZLinkServiceM6AWireCodec.validatePayload(
+                                incomplete.build(), 4, ServiceWireValidator.NO_CONTEXT));
 
         var invalidChannel = ZLinkRouteMeshApplicationWire.boundSession(route(), 1, -1).toBuilder();
         invalidChannel.getBoundSessionSendBuilder().setChannel(256);
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> ZLinkServiceM6AWireCodec.validateRecord(invalidChannel.build(), 2, 4));
+                () ->
+                        ZLinkServiceM6AWireCodec.validatePayload(
+                                invalidChannel.build(), 4, ServiceWireValidator.NO_CONTEXT));
 
         byte[] truncated =
                 codec.encodeBoundSessionBindHeader(
@@ -250,7 +260,9 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
                 ZLinkServiceWireException.class,
                 () ->
                         ZLinkControlWireTestDecoder.decodeBoundSessionBindHeader(
-                                codec, missingBindingCase.build().toByteArray()));
+                                codec,
+                                systems.zlink.framework.testfixtures.ZLinkWireFiles.serviceRecord(
+                                        missingBindingCase.build().toByteArray())));
     }
 
     private static ServiceWireV1.ServiceRecord spot(
