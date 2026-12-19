@@ -78,6 +78,16 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+async function waitUntil(predicate, describeFailure, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const detail = describeFailure === undefined ? '' : ` (${describeFailure()})`;
+  throw new Error(`Timed out waiting for condition.${detail}`);
+}
+
 function createReplyMessages(payload = { ok: true }) {
   const parts = encodeChannelReplyParts(
     {
@@ -758,12 +768,28 @@ test('M8: switching same-process Server local endpoint to manual disconnects old
     connections.connect(manualAlias);
     const r2 = await liveClient.requestToChannel('orders', new Echo(2)).timeout(3_000).submit();
     assert.deepEqual(r2, { n: 2 });
+    await waitUntil(
+      () => {
+        const s = host.clientServerRuntime.snapshot('orders');
+        return s.isReady && s.readyTargetCount === 1;
+      },
+      () => JSON.stringify(host.clientServerRuntime.snapshot('orders'))
+    );
 
     // Dynamically remove manual address -> falls back to local endpoint, requests keep succeeding.
     connections.disconnect(manualAlias);
     const r3 = await liveClient.requestToChannel('orders', new Echo(3)).timeout(3_000).submit();
     assert.deepEqual(r3, { n: 3 });
 
+    // Monitor ConnectionReady arrives asynchronously on its own PAIR pipe independent of
+    // the data reply (PollCompletion), so wait until the monitor observes the local fallback.
+    await waitUntil(
+      () => {
+        const s = host.clientServerRuntime.snapshot('orders');
+        return s.isReady && s.readyTargetCount === 1;
+      },
+      () => JSON.stringify(host.clientServerRuntime.snapshot('orders'))
+    );
     const status = host.clientServerRuntime.snapshot('orders');
     assert.equal(status.isReady, true);
     assert.equal(status.readyTargetCount, 1);
