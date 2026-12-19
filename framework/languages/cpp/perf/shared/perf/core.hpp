@@ -413,10 +413,17 @@ class payload_pattern_t
     }
     static void validate_identity (const echo_request_t &request, const echo_reply_t &reply)
     {
+        validate_identity (request, reply, request.sequence, request.correlation_id);
+    }
+    static void validate_identity (const echo_request_t &request,
+                                   const echo_reply_t &reply,
+                                   std::string_view sequence,
+                                   std::string_view correlation_id)
+    {
         if (request.run_id != reply.run_id || request.cell_id != reply.cell_id
             || request.reset_seq != reply.reset_seq || request.phase != reply.phase
-            || request.client_id != reply.client_id || request.sequence != reply.sequence
-            || request.correlation_id != reply.correlation_id || reply.clock_domain_id.empty ())
+            || request.client_id != reply.client_id || sequence != reply.sequence
+            || correlation_id != reply.correlation_id || reply.clock_domain_id.empty ())
             throw validation_error_t ("IdentityMismatch",
                                       "Echo identity differs from the submitted operation.");
         (void) parse_i64 (reply.received_ticks);
