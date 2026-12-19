@@ -15,6 +15,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.ZLinkHandlerDispatchKind;
 import systems.zlink.framework.ZLinkHandlerFilter;
 import systems.zlink.framework.ZLinkHandlerFilterContext;
@@ -904,24 +905,23 @@ final class ChannelMessagingTest {
             CompletableFuture<Void> server =
                     CompletableFuture.runAsync(
                             () -> {
-                                ZLinkBackendReceived incoming;
-                                do {
-                                    router.waitForReadable(RAW_REPLY_TIMEOUT);
-                                    incoming = router.recv(ZLinkBackendRecvMode.DONT_WAIT);
-                                } while (incoming == null);
-                                try (var received = incoming;
+                                try (var received = new Received();
                                         Message control = Message.from("control");
                                         Message reply = Message.from("reply")) {
+                                    do {
+                                        router.waitForReadable(RAW_REPLY_TIMEOUT);
+                                    } while (!router.recv(
+                                            received, ZLinkBackendRecvMode.DONT_WAIT));
                                     var admitted =
                                             router.send(
-                                                            received.routingId().orElseThrow(),
+                                                            received.getRoutingId().orElseThrow(),
                                                             List.of(control))
                                                     .toCompletableFuture();
                                     while (!admitted.isDone()) {
                                         router.waitForReadable(RAW_REPLY_TIMEOUT);
                                     }
                                     admitted.join();
-                                    received.reply(List.of(reply));
+                                    received.reply().message(reply).submit();
                                 }
                             },
                             worker);
