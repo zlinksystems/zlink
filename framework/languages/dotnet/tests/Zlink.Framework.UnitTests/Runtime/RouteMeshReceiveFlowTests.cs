@@ -209,10 +209,14 @@ internal sealed class PressureContext(IZLinkBackendRuntimeContext inner)
     public ValueTask DisposeAsync() => inner.DisposeAsync();
 }
 
-internal abstract class PressureSocket<T>(T inner) : IReceivingMessageSocket, IConnectableSocket
+internal abstract class PressureSocket<T>(T inner)
+    : IReceivingMessageSocket,
+        IConnectableSocket,
+        Zlink.Framework.Runtime.Execution.IZLinkUnderlyingSocket
     where T : IReceivingMessageSocket, IConnectableSocket
 {
     protected T InnerSocket => inner;
+    IZlinkSocket Zlink.Framework.Runtime.Execution.IZLinkUnderlyingSocket.UnderlyingSocket => inner;
     internal int FlowCalls { get; private set; }
     public CommonSocketOptions Options => inner.Options;
 

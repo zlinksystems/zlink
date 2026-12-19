@@ -538,6 +538,7 @@ public sealed class SingleDealerServerTests
                 CancellationToken.None,
                 identity: identity
             );
+            MessageFlowDeliveryTests.WaitForDelivery();
             var added = logger.Entries.Skip(beforeCount).ToArray();
             Assert.Single(added);
             Assert.Contains(expectedReason, added[0].Message, StringComparison.Ordinal);
@@ -1098,6 +1099,7 @@ public sealed class SingleDealerServerTests
                 Assert.Null(rec.ReplyToken);
                 await dispatcher.DispatchAsync("work", router, rec, gate, CancellationToken.None);
             }
+            MessageFlowDeliveryTests.WaitForDelivery();
             var dropEntries = dispatchLogger.Entries.Skip(beforeDrop).ToArray();
             Assert.Single(dropEntries);
             Assert.Contains("drop", dropEntries[0].Message, StringComparison.OrdinalIgnoreCase);

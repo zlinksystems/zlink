@@ -3,6 +3,11 @@ using System.Threading.Tasks.Sources;
 
 namespace Zlink.Framework.Runtime.Execution;
 
+internal interface IZLinkUnderlyingSocket
+{
+    IZlinkSocket UnderlyingSocket { get; }
+}
+
 // The process owns physical execution resources. Sources retain socket, permit and
 // coroutine lifetimes; application entries only reserve a turn of their existing queue.
 internal sealed class ZLinkProcessExecutionPool
@@ -207,6 +212,7 @@ internal sealed class ZLinkProcessExecutionPool
         _deadlines.Clear();
         _ready.Clear();
         NotifyAllUnderLock();
+        Monitor.PulseAll(_gate);
         return continuations;
     }
 
@@ -786,7 +792,11 @@ internal sealed class ZLinkProcessExecutionPool
         }
 
         internal void Add(IZlinkSocket socket, PollEventFlags events, nuint slot) =>
-            AddCore(socket, events, slot);
+            AddCore(
+                socket is IZLinkUnderlyingSocket wrapped ? wrapped.UnderlyingSocket : socket,
+                events,
+                slot
+            );
 
         internal void Add(ISocketMonitor monitor, PollEventFlags events, nuint slot) =>
             AddCore(monitor, events, slot);
