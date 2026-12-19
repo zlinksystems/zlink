@@ -174,11 +174,6 @@ class PerfMultiDrainFenceTest {
                     stalledActive = true;
                     Thread.sleep(300);
                 }
-                if (checkTimeouts && !stalledPaced
-                    && routes.values().stream().anyMatch(route -> route.firstPaced != 0)) {
-                    stalledPaced = true;
-                    Thread.sleep(300);
-                }
                 if (!server.recv(received, RecvFlags.DONT_WAIT)) {
                     poller.poll(10);
                     continue;
@@ -200,6 +195,10 @@ class PerfMultiDrainFenceTest {
                 } else if (phase == PerfUtil.PHASE_DRAIN_FENCE) {
                     route.fences++;
                     route.fenceReply = now;
+                }
+                if (checkTimeouts && !stalledPaced && phase == PerfUtil.PHASE_LATENCY) {
+                    stalledPaced = true;
+                    Thread.sleep(300);
                 }
                 if (requestReply) {
                     var reply = received.reply().message(payload);

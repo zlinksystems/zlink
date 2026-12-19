@@ -49,11 +49,6 @@ const {
   waitPollerOne
 } = require('./perf_multi_runtime');
 
-// Read once per process: the runner fixes PERF_PART_COUNT before launching
-// this process, and this is on the per-message recv path. A per-message
-// `process.env` lookup puts harness instrumentation inside the measured path.
-const MEASUREMENT_PART_COUNT = process.env.PERF_PART_COUNT === '1' ? 1 : 2;
-
 const SERVER_ROUTING_ID = zlink.RoutingId.from(Buffer.from('SERVER', 'ascii'));
 const ASYNC_PROGRESS_BATCH = MAX_BURST_PER_SENDER;
 // Echo clients keep their sockets open until every admitted record has been
@@ -435,13 +430,9 @@ async function runRoutedSendSendServer({ options, pattern, family }) {
           if (!received.routingId) {
             throw new Error('routed echo received without routing id');
           }
-          const expectedParts = MEASUREMENT_PART_COUNT;
-          if (received.parts.length !== expectedParts
-              || (expectedParts === 2 && received.parts[1].size() !== 0)) {
+          if (!measurementPayload(received.parts)) {
             const partSizes = received.parts.map((part) => part.size()).join(',');
-            throw new Error(
-              `invalid multipart echo request: expected=${expectedParts}, sizes=${partSizes}`
-            );
+            throw new Error(`invalid multipart echo request: sizes=${partSizes}`);
           }
           const submission = submitServerReply(received);
           if (submission?.result === zlink.SubmitResult.Backpressured) {

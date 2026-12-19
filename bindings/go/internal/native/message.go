@@ -53,7 +53,10 @@ func routingIDToC(r RoutingID) C.zlink_routing_id_t {
 	return *(*C.zlink_routing_id_t)(unsafe.Pointer(&r))
 }
 
+// Core writes only the first size bytes. Clear the rest, because == and map keys
+// see the whole array.
 func routingIDFromC(raw C.zlink_routing_id_t) RoutingID {
+	clear(raw.data[raw.size:])
 	return *(*RoutingID)(unsafe.Pointer(&raw))
 }
 

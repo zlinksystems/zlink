@@ -51,6 +51,8 @@ function submitReply(received, payload) {
   return appendMeasurement(received.reply(), payload).submit();
 }
 
+// Reads only the tail's size, like the C runner's perf_zlink_measurement_parts_valid
+// (perf_zlink_part_helpers.hpp). data() would copy the native frame into a Buffer.
 function measurementPayload(parts) {
   if (!Array.isArray(parts) || parts.length !== measurementPartCount()) return null;
   if (measurementPartCount() === 2 && parts[1].size() !== 0) return null;

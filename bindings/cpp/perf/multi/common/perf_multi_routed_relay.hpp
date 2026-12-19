@@ -109,6 +109,7 @@ inline bool run_routed_echo_relay (zlink::router_socket_t &server,
     using clock = std::chrono::steady_clock;
     auto replies = std::make_shared<detail::routed_reply_state_t> ();
     std::optional<zlink::received_t> reserved;
+    zlink::received_t received;
     zlink::poller_t poller;
     const auto active = flags::pollin | flags::pollcompletion;
     auto events = active;
@@ -150,7 +151,6 @@ inline bool run_routed_echo_relay (zlink::router_socket_t &server,
             throw;
         }
         while (!stop_requested.load (std::memory_order_acquire) && !replies->error) {
-            zlink::received_t received;
             const int rc = server.recv (received, zlink::recv_flags_t::dontwait);
             if (rc != 0) {
                 if (rc == static_cast<int> (zlink::recv_result_t::no_data)
@@ -158,13 +158,14 @@ inline bool run_routed_echo_relay (zlink::router_socket_t &server,
                     break;
                 return false;
             }
+            const close_receive_record_t close_record{received};
             if (!received.routing_id () || received.routing_id ()->size () == 0
                 || received.reply_token () || !measurement_parts_valid (received.parts ())) {
                 replies->error = EPROTO;
                 break;
             }
             if (!detail::submit_reply (server, replies, received)) {
-                reserved.emplace (std::move (received));
+                reserved.emplace (std::exchange (received, zlink::received_t ()));
                 break;
             }
         }

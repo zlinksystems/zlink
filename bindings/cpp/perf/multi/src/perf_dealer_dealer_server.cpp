@@ -101,6 +101,7 @@ bool perf_dealer_dealer_server (const std::string &lib_name,
         bool auto_hwm_detail_emitted = false;
         perf::multi::bench_latency_sampler_t latency;
         zlink::poll_event_t event;
+        zlink::received_t received;
         const auto receive_phase = [&] (perf_metric::phase_t phase_, clock_t::duration duration_,
                                         uint64_t &count_) {
             const bool paced = phase_ == perf_metric::phase_latency;
@@ -118,7 +119,6 @@ bool perf_dealer_dealer_server (const std::string &lib_name,
                 const auto now = clock_t::now ();
                 if (now >= drain_deadline)
                     return false;
-                zlink::received_t received;
                 const int rc = server.recv (received, zlink::recv_flags_t::dontwait);
                 if (rc != 0) {
                     if (errno == EINTR)
@@ -130,6 +130,7 @@ bool perf_dealer_dealer_server (const std::string &lib_name,
                     continue;
                 }
 
+                const perf::multi::close_receive_record_t close_record{received};
                 const auto &parts = received.parts ();
                 if (received.routing_id () || parts.empty ())
                     return false;

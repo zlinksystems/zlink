@@ -746,6 +746,9 @@ Request를 보낼 때 생성하여 request와 reply에 함께 유지하는 식�
 | 수명 | Request가 reply, error, timeout, cancellation 또는 shutdown으로 최종 완료될 때까지 유효하다. |
 | Application 제약 | 값을 해석하거나 새 값을 조립하지 않는다. Application metadata key로 넣지 않는다. |
 
+ClientServer에서는 request와 reply를 잇는 일을 Core가 하므로 이 값은 로그와 관측에서 둘을 함께 찾는 데만 쓴다
+([ClientServer §5](../02-channel-transport/03-client-server-channel.ko.md#5-send-request와-reply)).
+
 `flow_id`, target RID, endpoint, user ID와 payload는 `correlation_id`의 구성 요소가
 아니다. `flow_id`는 여러 message가 이어진 업무 흐름을 관측하는 별도 값이며
 request와 reply를 연결하는 기준으로 사용하지 않는다.
@@ -1585,7 +1588,7 @@ ChannelName의 후보가 하나도 남지 않았을 때의 error kind는
 | 생성·관리 | Application이 Server registration에 지정하고 허용된 runtime API로 변경한다. Descriptor revision이 변경을 순서화한다. |
 | 수명 | Server lifecycle 동안 유지된다. `0`은 새 선택에서 제외할 뿐 role, connection과 이미 제출된 작업을 없애지 않는다. |
 
-Node placement, RouteMesh Channel Server와 ClientServer Server가 같은 범위와 기본값을 사용한다. ChannelName weighted selection은 [Channel messaging §3](../02-channel-transport/02-channel-messaging.ko.md#3-target을-선택하는-방법--channelname-select-one-선택-순서가중-라운드로빈)을 따른다. Logical Multicast는 positive weight의 크기와
+Node placement, RouteMesh Channel Server와 ClientServer Server가 같은 범위와 기본값을 사용한다. RouteMesh ChannelName의 weighted selection은 [Channel messaging §3](../02-channel-transport/02-channel-messaging.ko.md#3-target을-선택하는-방법--channelname-select-one-선택-순서가중-라운드로빈)을, ClientServer는 [ClientServer §4](../02-channel-transport/03-client-server-channel.ko.md#4-weight와-target-선택)를 따른다. Logical Multicast는 positive weight의 크기와
 관계없이 eligible remote member를 한 번 포함한다.
 
 <a id="full-mesh"></a>
@@ -1887,14 +1890,14 @@ Application 설정으로 remote endpoint를 직접 등록하는 방식이다. En
 <a id="ready-target"></a>
 ### Ready target
 
-Listener와 transport 연결, identity 검사 및 필요한 handler 등록이 끝나 새로운
-message를 받을 수 있는 target이다.
+새로운 message를 받을 수 있는 target이다. RouteMesh에서는 listener와 transport 연결, identity 검사 및
+필요한 handler 등록이 끝난 node이고, ClientServer에서는 Core가 연결을 마쳤고 weight가 0보다 큰 Server다.
 
 | 항목 | 내용 |
 |---|---|
 | 형태 | Selectable runtime target state |
 | .NET 표기 | `ZLinkMeshPeerSnapshot.Ready`, `ZLinkClientServerServerSnapshot.Ready`와 기능별 state enum |
-| 공개 구성 | Transport가 준비되었고 identity·lifecycle 검사를 통과했으며 필요한 handler·role 조건을 만족한다. Select-one 후보 조건은 [Channel messaging §3](../02-channel-transport/02-channel-messaging.ko.md#3-target을-선택하는-방법--channelname-select-one-선택-순서가중-라운드로빈)이 정한다. |
+| 공개 구성 | 판정 조건은 [Transport liveness §5](../02-channel-transport/05-transport-liveness.ko.md#5-ready와-장애-판정)가 정한다. RouteMesh의 select-one 후보 조건은 [Channel messaging §3](../02-channel-transport/02-channel-messaging.ko.md#3-target을-선택하는-방법--channelname-select-one-선택-순서가중-라운드로빈)이 정한다. |
 | 수명 | 조건 중 하나가 닫히면 새 target 선택에서 즉시 제외된다. |
 
 <a id="max-message-size"></a>
@@ -1949,7 +1952,7 @@ application Node direct handler를 등록할 수 없으므로 Node direct target
 
 ChannelName에 참여한 여러 ready Server 중 현재 호출을 받을 하나를 선택하는
 방식이다. Weight, ready와 drain 상태를 함께 반영하고 선택한 target에 같은 작업에서
-message를 제출한다.
+message를 제출한다. RouteMesh에서는 Framework가, ClientServer에서는 Core의 `DEALER`가 고른다.
 
 | 항목 | 내용 |
 |---|---|
@@ -2040,15 +2043,16 @@ Client가 send와 request를 시작하고 Server가 handler 실행과 reply를 �
 <a id="server-identity"></a>
 ### Server identity
 
-ClientServer 연결에서 특정 Server 실행을 식별하는 값이다. Lifecycle generation과
-함께 확인하여 재시작 전의 오래된 연결을 새 target으로 사용하지 않게 한다.
+특정 Server 실행을 식별하는 값이다. Lifecycle generation과 함께 descriptor를 구분하여 재시작 전의
+오래된 descriptor를 사용하지 않게 하고, monitoring에서 Server를 구분하는 데 쓴다. Client가 message를 보낼
+Server를 정하는 데는 쓰지 않는다.
 
 | 항목 | 내용 |
 |---|---|
 | 형태 | Server RID와 lifecycle의 복합 identity |
 | .NET 표기 | `ZLinkClientServerServerDescriptorKey(ChannelName, ServerRid)`와 `ulong LifecycleGeneration` |
 | 공개 구성 | ChannelName, `RoutingId` Server RID와 lifecycle generation을 함께 사용한다. Endpoint는 identity가 아니다. |
-| 생성·관리 | Server runtime이 listener lifecycle 시작 시 확정하고 descriptor와 transport admission에 같은 값을 제공한다. |
+| 생성·관리 | Server runtime이 listener lifecycle 시작 시 확정하고 descriptor에 게시한다. |
 | 수명 | 해당 Server lifecycle 동안 유효하다. 재시작하면 endpoint가 같아도 새 lifecycle generation을 사용한다. |
 
 <a id="reply-token"></a>

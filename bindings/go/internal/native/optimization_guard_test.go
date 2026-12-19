@@ -48,7 +48,7 @@ func TestHotPathCgoArgumentsNeedNoPointerCheck(t *testing.T) {
 		}
 		return string(body)
 	}
-	receive := read("socket_multipart_receive.go")
+	receive := read("received_slot.h")
 	start := strings.Index(receive, "typedef struct {\n    zlink_msg_t msg;")
 	end := strings.Index(receive, "} go_received_slot_t;")
 	if start < 0 || end < start {
@@ -70,7 +70,7 @@ func TestCompletionCleanupHasOneNativeCloseSite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Count(string(bodyBytes), "C.zlink_completion_close("); got != 1 {
+	if got := strings.Count(string(bodyBytes), "zlink_completion_close("); got != 1 {
 		t.Fatalf("native completion close call sites = %d, want 1 guarded site", got)
 	}
 }

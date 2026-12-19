@@ -214,10 +214,11 @@ admission을 받지 않을 때까지 기다린다. Core HWM으로 binding operat
 
 Pending admission은 caller가 지정한 Node RID, global Spot·Actor ID와 session binding
 token을 유지한다. 여러 MeshNode가 참여해 node와 Channel message를 주고받는 범위인
-[RouteMesh](../00-foundation/02-glossary.ko.md#routemesh)·ClientServer select-one Channel은 첫 binding operation을
+[RouteMesh](../00-foundation/02-glossary.ko.md#routemesh)의 select-one Channel은 첫 binding operation을
 시작하기 직전에 같은 [ChannelName](../00-foundation/02-glossary.ko.md#channelname)의 현재 eligible
 member 하나를 선택한다. Binding operation이 아직 시작되지 않은 route eligibility·
-source-local admission 확인 단계에서만 다른 eligible member를 선택할 수 있다.
+source-local admission 확인 단계에서만 다른 eligible member를 선택할 수 있다. ClientServer에는 이 단계가 없다.
+채널의 `DEALER`에 바로 제출하며, 선택과 대기와 우회는 Core가 한다([ClientServer §4](../02-channel-transport/03-client-server-channel.ko.md#4-weight와-target-선택)).
 
 Binding operation이 시작되면 선택한 target이 확정된다. HWM 대기 뒤의 재제출과
 완료는 binding이 소유하며 Framework는 용량을 이유로 target을 다시 선택하거나 binding operation을
@@ -229,8 +230,9 @@ operation을 시작하기 전에 아래 규칙으로 그 owner의 descriptor, �
 lifecycle request(Actor create·Join, session bind, relocation PREPARE)도 같다. 판정은 언어마다 logical request
 admission 한 곳에서 한다.
 
-- HELLO·ADMIT·REJECT는 handshake를 진행하는 제어 record이며 이 대기의 대상이 아니다. ClientServer는 기존
-  ClientServer ready(방향별 handshake 완료)를 연결 준비로 쓰고, 아래 선택 route 조건은 RouteMesh에 적용한다.
+- HELLO·ADMIT·REJECT는 handshake를 진행하는 제어 record이며 이 대기의 대상이 아니다. 이 규칙은 RouteMesh에
+  적용한다. ClientServer request는 연결 준비를 따로 확인하지 않고 제출하며, 보낼 수 있는 Server가 생길 때까지
+  Core의 대기 토큰으로 기다린다. 기다리는 동안의 deadline은 아래 [§10.1](#101-pending-entry와-deadline-인덱스)이 정한다.
 - 처음 대기에 들어갈 때 대상 intent의 `intent_id`와 `last_failure_id`를 기준값으로 보존한다. 기준값을 읽은 snapshot과
   변화 구독은 socket의 단일 관찰자가 같은 차례에 처리해 그 사이의 변경을 놓치지 않는다. 대기 중 대상 intent가
   없어지거나 `intent_id`가 바뀌거나 `last_failure_id`가 바뀌면 `Unavailable`로 끝낸다. 현재 snapshot에서 연결과
@@ -287,7 +289,7 @@ result로 만들지 않는다.
 
 **One-way send에는 시간 상한과 caller cancellation이 없다.** 대상은 RouteMesh node·Channel, Spot,
 Actor, ClientServer, bound session·session Actor relay의 send, commit된 Logical Multicast의 target별
-제출, STREAM send·reply다. Route resolve·ClientServer ready 대기처럼 binding operation을 시작하기 전
+제출, STREAM send·reply다. Route resolve처럼 binding operation을 시작하기 전
 단계도 같다. Pending send는 다음 셋 가운데 하나로만 끝난다.
 
 | 끝나는 사건 | 결과 |
@@ -469,6 +471,13 @@ binding 계약을 따르며, 그것을 위해 Framework pending을 deadline까�
 cancellation source)를 만들지 않는다. Route resolve, readiness 대기, admission(HWM) 대기도 같다 — 같은
 절대 deadline([§9](#9-request-completion--완료-경쟁과-timeout-budget))을 entry에서 읽고, 만료는 operation 소유자의
 deadline 인덱스가 확정한다.
+
+**ClientServer request는 보낸 뒤의 시간을 Core가 잰다.** Binding이 제출을 바로 수락하면(`OK`) 남은 시간을 넘겨받은
+Core의 request timeout 하나가 만료를 정하고, reply·timeout·연결 끊김 가운데 무엇이 먼저인지도 Core와 binding이
+한 번만 정한다. Framework는 이 request를 pending entry나 deadline 인덱스에 등록하지 않는다. `BACKPRESSURED`로
+기다리는 동안에는 Core의 시간이 흐르지 않으므로 그때만 entry를 등록하고, 수락되면 남은 시간으로 이어 간다.
+Caller cancellation은 binding의 취소를 쓴다. 한 target에 묶인 request이고 relocation을 거치지 않아서 이 절의
+나머지 규칙이 지키려는 것(`OperationId`로 여러 경로의 결과를 하나로 모으기)이 필요 없기 때문이다.
 
 **Entry를 소유할 mesh를 authority에서 알아내야 하는 호출은 mesh가 정해진 뒤 entry를 만들 수 있다.** 그 전의 authority
 조회와 대기도 request 진입 때 정한 같은 절대 deadline의 잔여 시간 안에서 끝낸다. 이 구간에는 entry가 없으므로 그

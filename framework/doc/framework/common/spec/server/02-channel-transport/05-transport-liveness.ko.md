@@ -25,8 +25,7 @@ Server 중 하나를 선택하는 연결은
 socket으로 event를 전달하는 기능은
 [Classic fanout](../00-foundation/02-glossary.ko.md#classic-fanout)이다.
 
-Framework는 세 연결 방식에 같은 시간 기준을 적용한다. 그러나 양방향 연결과 단방향
-fanout은 연결 상태를 확인하는 방법이 다르다.
+Framework는 세 연결 방식에 같은 시간 기준을 적용한다. 그러나 연결 상태를 확인하는 방법은 다르다.
 
 RouteMesh에서 양쪽 MeshNode가 모두 Object Client이고 어느 쪽에도 RouteMesh Channel Server
 membership이 없으면 peer connection을 사용하지 않는다([Channel topology §13](01-channel-topology.ko.md#13-검증-요구)의
@@ -36,7 +35,8 @@ Connection이 없으므로 이 pair에는 liveness probe와 deadline을 적용�
 
 | 연결 방식 | Framework가 연결 상태를 확인하는 방법 |
 |---|---|
-| RouteMesh·ClientServer | 상대에게 확인 요청을 보내고 같은 ID가 든 응답을 기다린다. |
+| RouteMesh | 상대에게 확인 요청을 보내고 같은 ID가 든 응답을 기다린다. |
+| ClientServer | 확인 message를 보내지 않는다. Core가 알리는 연결 끊김과 TCP keepalive를 쓴다([§3.1](#31-clientserver는-core의-연결-관리를-쓴다)). |
 | Classic fanout | Publisher가 단방향 확인 record를 보내고 subscriber가 마지막 수신 시각을 확인한다. |
 
 연결 상태 확인용 command, raw transport monitor와 timer는 application public API가
@@ -55,7 +55,7 @@ Framework는 마지막 정상 확인 뒤 connection을 유지할 수 있는 시�
 
 | 설정 | 고정값 | 적용 범위 |
 |---|---:|---|
-| 연결 확인 주기 | 5초 | Framework service runtime의 모든 RouteMesh, ClientServer와 Classic fanout connection |
+| 연결 확인 주기 | 5초 | Framework service runtime의 모든 RouteMesh와 Classic fanout connection. ClientServer는 TCP keepalive가 같은 주기로 확인한다 |
 | Peer deadline | 15초 | Connection 하나가 정상 확인 없이 유지될 수 있는 시간 |
 
 - **Mesh peer liveness 판단은 runtime 전체에서 하나의 구조가 소유한다.** 이 판단을
@@ -80,8 +80,9 @@ application option을 사용하지 않는다.
 Transport 연결, service handshake와 identity 확인을 모두 통과하여 message target으로
 사용할 수 있는 상태를 [ready](../00-foundation/02-glossary.ko.md#ready)라고 한다. Service ready의
 정의와 그 관찰 항목(§10)은 이 문서가 소유하며, topology·ClientServer·wire·MeshNode 문서는 ready를
-정의하지 않고 이 정의를 참조한다. RouteMesh와 ClientServer는 ready가 된 시점부터 15초 deadline을
-적용한다.
+정의하지 않고 이 정의를 참조한다. RouteMesh는 ready가 된 시점부터 15초 deadline을
+적용한다. ClientServer의 ready와 끊김은 [§3.1](#31-clientserver는-core의-연결-관리를-쓴다)이 정하며, 이 절의 나머지는
+RouteMesh에 적용한다.
 
 Manual RouteMesh에서 양쪽 모두 Object Client이고 RouteMesh Channel Server membership도
 없는 pair는 handshake admission에서 `NotRequired` terminal로 끝낸다. 이는 liveness
@@ -94,10 +95,8 @@ generation이 바뀌면 새 intent로 다시 확인할 수 있다. Public monito
 Framework는 admitted된 양쪽 peer에서 application message가 없어도 5초마다 다음 순서로 연결을 확인한다.
 연결을 시작한 쪽과 관계없이 각 peer는 admission 직후 상대에게 probe를 보내고 받은 probe에 ACK를 반환한다.
 
-RouteMesh는 ROUTER-ROUTER Application·[Completion connection](../00-foundation/02-glossary.ko.md#completion-connection)을 사용하고 ClientServer는
-DEALER-ROUTER single Application connection을 사용한다. Liveness probe와 ACK는 두 topology 모두
-application record이며 별도 completion control로 바꾸지 않는다. ClientServer에서는 앞선 DATA와
-HWM·PAUSED가 뒤의 liveness record도 늦출 수 있고, 이 문서의 15초 deadline이 그대로 적용된다.
+RouteMesh는 ROUTER-ROUTER Application·[Completion connection](../00-foundation/02-glossary.ko.md#completion-connection)을 사용한다.
+Liveness probe와 ACK는 application record이며 별도 completion control로 바꾸지 않는다.
 
 1. 아직 응답받지 못한 ID가 없으면 connection 안에서 0이 아닌 새 ID를 만든다.
 2. 해당 ID를 `livenessProbe`에 넣어 보낸다.
@@ -105,13 +104,13 @@ HWM·PAUSED가 뒤의 liveness record도 늦출 수 있고, 이 문서의 15초 
 4. Peer는 받은 ID를 `livenessAck`에 그대로 넣어 반환한다.
 5. 현재 connection이 기다리는 ID와 같은 첫 ACK가 그 ID를 제거한다.
 
-이 절에서 현재 admitted connection은 RouteMesh에서는 Core의 현재 선택 route에 admission된
-Application·Completion pair를, ClientServer에서는 현재 admission된 single connection을 뜻한다.
+이 절에서 현재 admitted connection은 Core의 현재 선택 route에 admission된
+Application·Completion pair를 뜻한다.
 Probe 대기 ID와 peer deadline은 이 단위마다 하나씩 유지하며, 아직 응답받지 못한 ID는 최대 하나다.
 Probe는 application traffic이 있어도 5초마다 그대로 보낸다.
 
 **현재 admitted connection에서 record를 받을 때마다 deadline을 다시 15초로 설정한다.** Record는
-probe·ACK, request·reply·error reply와 일반 application message를 모두 포함하고, RouteMesh에서는
+probe·ACK, request·reply·error reply와 일반 application message를 모두 포함하고,
 pair의 어느 lane에서 받은 record든 해당한다. Framework가 실제로 receive한 시점에 갱신하며,
 receive-flow `PAUSED`로 읽지 않은 record는 갱신하지 않는다. 그래서 application backpressure로 한
 lane을 읽지 못하는 동안에도 다른 수신이 이어지면 정상인 상대를 끊지 않는다.
@@ -120,7 +119,7 @@ lane을 읽지 못하는 동안에도 다른 수신이 이어지면 정상인 �
 |---|---|
 | 기다리는 ID와 같은 첫 ACK | 해당 ID를 제거하고 deadline을 다시 15초로 설정한다. |
 | 같은 ACK의 중복 수신, 이전 probe ID의 ACK | 대기 ID를 바꾸지 않고 deadline을 다시 15초로 설정한다. |
-| 다른 admitted pair·single connection 또는 이전 connection lifetime의 record | 현재 connection의 증거로 사용하지 않는다. |
+| 다른 admitted pair 또는 이전 connection lifetime의 record | 현재 connection의 증거로 사용하지 않는다. |
 | Request·reply·error reply·일반 application message | deadline을 다시 15초로 설정한다. |
 
 현재 admitted connection에서 15초 동안 아무 record도 받지 못하면 해당 connection을 not-ready로
@@ -133,8 +132,6 @@ lane을 읽지 못하는 동안에도 다른 수신이 이어지면 정상인 �
 - RouteMesh에서는 pair의 어느 lane에서든 record를 받으면 deadline이 갱신되므로, 다른 lane으로
   수신이 이어지는 동안 physical lane 하나의 silent 단절을 15초 안에 감지한다고 보장하지 않는다.
   Core가 lane disconnect를 감지하면 [ZMP §4.1](../../../../../../../core/doc/spec/core/protocol/01-zmp.ko.md#41-request-reply-lane)의 pair 종료 규칙을 따른다.
-- ClientServer에는 별도 Completion connection이 없으므로, `PAUSED`인 서버가 실제로 어떤 record도
-  받지 못하면 정상 client라도 마지막 수신 뒤 15초에 서버가 연결을 닫는다.
 
 Probe와 ACK는 Framework가 연결 상태만 확인하는 내부 신호다. 업무 payload나 metadata를
 포함하지 않는다. Application queue에 넣거나 handler를 실행하지 않는다.
@@ -153,6 +150,32 @@ sequenceDiagram
         A->>A: [local] not-ready로 전환, connection 닫기
     end
 ```
+
+### 3.1 ClientServer는 Core의 연결 관리를 쓴다
+
+ClientServer client는 채널마다 `DEALER` 하나로 여러 Server에 연결하며 특정 Server를 지정해 message를 보내지 않는다.
+그래서 Server마다 확인 message를 주고받지 않고, **연결을 맺고 끊고 다시 잇는 일을 모두 Core에 맡긴다.**
+
+| 일어난 일 | 알게 되는 방법 | 결과 |
+|---|---|---|
+| Server process 종료, 연결 reset | Core가 즉시 끊김을 안다. | 선택 후보에서 빠지고, 그 연결의 대기 request만 `Unavailable`로 끝난다. Core가 다시 연결한다. |
+| 전원 차단이나 망 단절처럼 끊김이 전달되지 않음 | TCP keepalive와 TCP 재전송 상한 | 15초 안팎에 운영체제가 연결을 끊고, 그 뒤는 위와 같다. |
+| Server가 수신을 멈췄거나 큐가 참 | Core의 receive-flow 상태와 HWM | 연결은 유지하고 여유 있는 다른 Server가 받는다. |
+| Process는 멈췄지만 운영체제는 응답함 | 따로 확인하지 않는다. | 이미 간 request는 자기 timeout으로 끝난다. 큐가 차면 Core가 건너뛴다. Automatic discovery에서는 owner lease가 만료되어 descriptor가 사라지면 연결을 끊는다. |
+
+Framework는 ClientServer의 Client와 Server socket 모두에 다음 [Core option](../../../../../../../core/doc/spec/core/socket/README.ko.md)을
+설정한다. 값은 §2의 5초와 15초에 맞춘 것이며 application이 바꿀 수 없다.
+
+| Core option | 값 | 뜻 |
+|---|---:|---|
+| `ZLINK_OPT_TCP_KEEPALIVE` | `1` | 연결 확인을 켠다. |
+| `ZLINK_OPT_TCP_KEEPALIVE_IDLE` | `5` | 5초 동안 오가는 것이 없으면 확인을 시작한다. |
+| `ZLINK_OPT_TCP_KEEPALIVE_INTVL` | `5` | 5초마다 다시 확인한다. |
+| `ZLINK_OPT_TCP_KEEPALIVE_CNT` | `2` | 두 번 답이 없으면 끊는다. |
+| `ZLINK_OPT_TCP_MAXRT` | `15000` | 보낸 것이 15초 동안 확인되지 않으면 끊는다. |
+
+운영체제가 지원하지 않는 항목은 그 운영체제의 기본 동작을 따른다. IPC와 inproc에는 적용되지 않는다.
+두 쪽이 모두 보낼 것이 없는 연결은 얼마든지 유지되며, 받은 것이 없다는 이유로 Framework가 연결을 닫지 않는다.
 
 ## 4. Classic fanout
 
@@ -249,7 +272,8 @@ Remote endpoint와 identity를 찾도록 Store에 게시하는 정보를
 
 | 연결 방식 | Ready가 되기 위한 조건 |
 |---|---|
-| RouteMesh·ClientServer | Transport 연결, service handshake, identity·generation 검증과 handler 준비를 모두 끝낸다. RouteMesh의 service handshake는 현재 Core 선택 route에서 상대의 ADMIT를 받아 그 route와 기대 identity·generation이 일치함을 확인했을 때 끝나며, HELLO 수신·local 등록·ADMIT 송신만으로는 끝나지 않는다. ClientServer handshake의 방향과 완료는 [wire protocol의 ClientServer 방향](06-wire-protocol.ko.md#clientserver-방향)을 따른다. Server membership 없는 RouteMesh Object Client pair는 ready 대상에서 제외한다. |
+| RouteMesh | Transport 연결, service handshake, identity·generation 검증과 handler 준비를 모두 끝낸다. RouteMesh의 service handshake는 현재 Core 선택 route에서 상대의 ADMIT를 받아 그 route와 기대 identity·generation이 일치함을 확인했을 때 끝나며, HELLO 수신·local 등록·ADMIT 송신만으로는 끝나지 않는다. Server membership 없는 RouteMesh Object Client pair는 ready 대상에서 제외한다. |
+| ClientServer | Core가 연결을 마쳤고 Server가 알린 weight가 0보다 크다([ClientServer §3.2](03-client-server-channel.ko.md#32-server-descriptor를-찾은-것만으로-ready가-되지는-않는다)). |
 | Classic fanout | Publisher별 SUB socket이 연결되고 descriptor 또는 manual endpoint 관계가 유효하며, 첫 정상 application record나 beacon을 받는다. |
 
 다음 조건을 확인하면 해당 connection을 ready target 목록에서 즉시 제거한다.
@@ -257,7 +281,8 @@ Remote endpoint와 identity를 찾도록 Store에 게시하는 정보를
 - 상대가 orderly close를 보냈다.
 - ClientServer·Fanout connection에서 transport 오류 또는 disconnect event를 받았다. RouteMesh의
   disconnect event는 snapshot을 다시 조회하는 계기이며, 판정은 아래 선택 route 조건으로 한다.
-- RouteMesh·ClientServer peer deadline을 넘겼다.
+- RouteMesh peer deadline을 넘겼다.
+- ClientServer Server의 weight가 `0`이 되었다. 연결은 유지한다.
 - Fanout publisher가 15초 동안 아무 record도 보내지 않았다.
 - Identity, 같은 RID를 사용한 서로 다른 process 실행을 구분하는
   [lifecycle generation](../00-foundation/02-glossary.ko.md#lifecycle-generation) 또는 security 확인에
@@ -315,7 +340,8 @@ Connection loss 뒤 request와 one-way message의 재제출 경계는
 소유한다. Framework는 기존 configuration 또는 현재 discovery descriptor intent를 유지하고
 Core의 선택 route 준비 뒤 service handshake와 identity를 다시 확인한다.
 
-- RouteMesh와 ClientServer는 service handshake와 identity 확인을 다시 수행한다.
+- RouteMesh는 service handshake와 identity 확인을 다시 수행한다.
+- ClientServer는 Core의 재연결이 끝나면 다시 후보가 된다. Framework가 더 하는 일은 없다.
 - Server membership 없는 RouteMesh Object Client pair의 `NotRequired` admission은 같은
   manual configuration generation에서는 다시 연결하지 않는다.
 - 이전 connection ID, reply route, session binding과 ready 상태를 재사용하지 않는다.
@@ -393,7 +419,7 @@ handler에 도달하는 값, connection·runtime snapshot이 보여주는 상태
 
 **양방향 확인**
 
-- RouteMesh·ClientServer가 5초마다 probe를 보낸다. Connection마다
+- RouteMesh가 5초마다 probe를 보낸다. Connection마다
   대기 ID는 하나이며 ACK 전에는 같은 ID만 다시 보낸다.
 - 현재 connection의 현재 ID와 같은 첫 ACK만 대기 ID를 제거한다. 현재 connection에서 받은
   모든 record가 deadline을 갱신하고, 다른 connection의 record는 갱신하지 않는다. Application
@@ -402,14 +428,17 @@ handler에 도달하는 값, connection·runtime snapshot이 보여주는 상태
   닫힌다. Orderly close와 transport 오류는 즉시 반영한다.
 - 현재 connection의 중복·이전 ID ACK는 deadline을 갱신하고 대기 ID는 그대로 둔다. 다른 peer·pair와
   이전 lifetime의 record는 대상 deadline을 갱신하지 않는다.
-- ClientServer 서버가 `PAUSED`이고 실제로 받는 record가 없으면 마지막 수신 뒤 15초에 서버가 연결을
-  닫는다.
 - Probe와 ACK는 application handler에 전달되지 않는다.
 - RouteMesh에서 한쪽 node의 Application connection이 `PAUSED`여도, 그 node가 같은 pair의
   Completion connection으로 reply를 받고 상대가 그 node의 request를 받으며 각 수신 간격이 15초
   미만이면 양쪽 모두 연결을 유지한다.
-- RouteMesh는 ROUTER-ROUTER 두 physical lane, ClientServer는 DEALER-ROUTER 한 physical lane을
-  사용하지만 probe와 ACK는 두 topology 모두 application record로 관찰되고 handler에 전달되지 않는다.
+
+**ClientServer**
+
+- 주고받는 업무 message가 없어도 연결이 유지되며, 그동안 Framework가 만든 message가 오가지 않는다.
+- Server 쪽 망을 끊으면 15초 안팎에 그 Server가 후보에서 빠지고, 그 연결의 대기 request만 `Unavailable`로 끝난다.
+- Server가 다시 뜨면 Framework의 추가 동작 없이 다시 후보가 된다.
+- `PAUSED`인 Server의 연결을 Framework가 닫지 않는다.
 
 **Fanout**
 
@@ -435,7 +464,7 @@ handler에 도달하는 값, connection·runtime snapshot이 보여주는 상태
 
 **Reconnect와 종료**
 
-- Reconnect는 service handshake와 identity 확인을 다시 수행하고 이전 connection의
+- RouteMesh의 reconnect는 service handshake와 identity 확인을 다시 수행하고 이전 connection의
   completion·binding·ready 상태를 재사용하지 않는다.
 - Automatic은 양쪽 모두 Object Client이고 RouteMesh Channel Server membership도 없는
   pair를 descriptor 단계에서 제외한다. Manual은 같은 조건의 pair를 ready 전에
