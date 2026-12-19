@@ -521,79 +521,161 @@ void raw_client_server_server_t::report_protocol_error (
     });
 }
 
+void raw_client_server_server_t::report_fenced_send_drop (
+  const dispatch_options_t *dispatch_options,
+  const messaging::envelope_header_t &context,
+  const framework_exception_t &failure) const noexcept
+{
+    if (!dispatch_options)
+        return;
+    detail::dispatch_error_reporter_t (*dispatch_options).report_lazy ([&] {
+        std::optional<std::string> packet_name;
+        std::optional<std::string> correlation_id;
+        if (!context.message_name.empty ())
+            packet_name = std::string (context.message_name);
+        if (!context.correlation_id.empty ())
+            correlation_id = std::string (context.correlation_id);
+        return message_dispatch_error_event_t{
+          dispatch_error_surface_t::channel,
+          dispatch_message_kind_t::send,
+          detail::dispatch_reason_from_error (&failure),
+          dispatch_error_action_t::drop,
+          std::move (packet_name),
+          _options.descriptor.channel_name,
+          std::nullopt,
+          std::nullopt,
+          std::nullopt,
+          std::nullopt,
+          std::move (correlation_id),
+          std::make_exception_ptr (failure)};
+    });
+}
+
+raw_client_server_server_t::validated_inbound_t
+raw_client_server_server_t::validate_inbound_record (
+  const zlink::received_t &received,
+  bool capture_flow,
+  const dispatch_options_t *dispatch_options) noexcept
+{
+    validated_inbound_t result;
+    const auto &channel_name = _options.descriptor.channel_name;
+    const bool has_reply_token = received.reply_token ().has_value ();
+    try {
+        if (!received.is_single_part ()) {
+            report_protocol_error (
+              dispatch_options, has_reply_token, false, std::nullopt,
+              std::make_exception_ptr (framework_exception_t (
+                framework_error_kind_t::protocol_error,
+                "ClientServer record must be a single part")));
+            return result;
+        }
+        result.wire = protocol::decode_record (received.first_part ());
+    }
+    catch (const framework_exception_t &) {
+        report_protocol_error (dispatch_options, has_reply_token, false, std::nullopt,
+                               std::current_exception ());
+        return result;
+    }
+    catch (...) {
+        report_protocol_error (dispatch_options, has_reply_token, false, std::nullopt,
+                               std::current_exception ());
+        return result;
+    }
+    if (result.wire.kind != record_kind_t::channel) {
+        report_protocol_error (
+          dispatch_options, has_reply_token, false, std::nullopt,
+          std::make_exception_ptr (framework_exception_t (
+            framework_error_kind_t::protocol_error,
+            "ClientServer does not accept non-channel records")));
+        return result;
+    }
+    std::optional<messaging::envelope_header_t> rejection_context;
+    auto decoded = messaging::envelope_codec_t{}.decode_header (result.wire.head, capture_flow,
+                                                                &rejection_context);
+    if (!decoded) {
+        const bool can_reply = has_reply_token && received.routing_id () && rejection_context
+                               && rejection_context->can_correlate_reply ();
+        report_protocol_error (dispatch_options, has_reply_token, can_reply, rejection_context,
+                               decoded.exception ());
+        if (can_reply) {
+            result.reply_context = std::move (rejection_context);
+            result.error_reply = *decoded.error ();
+        }
+        return result;
+    }
+    auto envelope = std::move (decoded.value ());
+    if (envelope.channel_name != channel_name) {
+        log_wrong_channel_message (envelope.channel_name, received.routing_id ());
+        if (has_reply_token && received.routing_id ()) {
+            result.reply_context = std::move (envelope);
+            result.error_reply.emplace (framework_error_kind_t::protocol_error,
+                                        "ClientServer received message for another channel");
+        }
+        return result;
+    }
+    // Spec 02-channel-messaging.ko.md:591-595:
+    // Reject invalid inbound message kinds (only request with reply_token or command without
+    // reply_token are valid ClientServer server inputs), recording ProtocolError once and replying
+    // ProtocolError when reply_token and valid correlation_id exist.
+    const bool valid_kind =
+      (envelope.kind == messaging::message_kind_t::request && has_reply_token)
+      || (envelope.kind == messaging::message_kind_t::command && !has_reply_token);
+    if (!valid_kind) {
+        const framework_exception_t invalid_kind (framework_error_kind_t::protocol_error,
+                                                  "ClientServer inbound message kind is invalid");
+        const bool can_reply =
+          has_reply_token && received.routing_id () && envelope.can_correlate_reply ();
+        report_protocol_error (dispatch_options, has_reply_token, can_reply, envelope,
+                               std::make_exception_ptr (invalid_kind));
+        if (can_reply) {
+            result.reply_context = std::move (envelope);
+            result.error_reply = invalid_kind;
+        }
+        return result;
+    }
+    // Spec 03-client-server-channel.ko.md:521-522:
+    // While fenced, arriving requests end with Rejected and one-way sends are dropped & recorded.
+    if (_fenced.load (std::memory_order_acquire)) {
+        const framework_exception_t fenced_error (
+          framework_error_kind_t::rejected, "ClientServer server is fenced after lease deadline");
+        if (has_reply_token && received.routing_id ()) {
+            result.reply_context = std::move (envelope);
+            result.error_reply = fenced_error;
+        } else {
+            report_fenced_send_drop (dispatch_options, envelope, fenced_error);
+        }
+        return result;
+    }
+    result.accepted = true;
+    result.header = std::move (envelope);
+    return result;
+}
+
 bool raw_client_server_server_t::accept_manual_inbound (
   zlink::received_t &received, const dispatch_options_t *dispatch_options)
 {
     const auto &channel_name = _options.descriptor.channel_name;
-    protocol::record_view_t wire;
-    try {
-        if (!received.is_single_part ()) {
-            report_protocol_error (
-              dispatch_options, received.reply_token ().has_value (), false, std::nullopt,
-              std::make_exception_ptr (framework_exception_t (
-                framework_error_kind_t::protocol_error,
-                "ClientServer record must be a single part")));
-            return false;
+    const bool capture_flow =
+      dispatch_options && detail::message_flow_tracer_t (*dispatch_options).flow_tracing ();
+    auto validated = validate_inbound_record (received, capture_flow, dispatch_options);
+    if (validated.accepted)
+        return true;
+    if (validated.error_reply && validated.reply_context && received.reply_token ()
+        && received.routing_id () && _router && _router->valid ()) {
+        try {
+            zlink::framework::detail::channel_reply_writer_t writer;
+            auto parts =
+              writer.reply_error_record (channel_name, *validated.reply_context,
+                                         *validated.error_reply);
+            auto wire_reply = parts[0];
+            _router->reply (*received.routing_id (), *received.reply_token ())
+              .message (wire_reply)
+              .submit ();
         }
-        wire = protocol::decode_record (received.first_part ());
-    }
-    catch (const framework_exception_t &) {
-        report_protocol_error (dispatch_options, received.reply_token ().has_value (), false,
-                               std::nullopt, std::current_exception ());
-        return false;
-    }
-    if (wire.kind != record_kind_t::channel) {
-        report_protocol_error (
-          dispatch_options, received.reply_token ().has_value (), false, std::nullopt,
-          std::make_exception_ptr (framework_exception_t (
-            framework_error_kind_t::protocol_error,
-            "ClientServer does not accept non-channel records")));
-        return false;
-    }
-    std::optional<messaging::envelope_header_t> rejection_context;
-    const auto header = messaging::envelope_codec_t{}.decode_header_view (
-      wire.head, false, &rejection_context);
-    if (!header) {
-        const bool can_reply = received.reply_token () && received.routing_id ()
-                               && rejection_context && rejection_context->can_correlate_reply ();
-        report_protocol_error (dispatch_options, received.reply_token ().has_value (), can_reply,
-                               rejection_context, header.exception ());
-        if (can_reply && _router && _router->valid ()) {
-            try {
-                zlink::framework::detail::channel_reply_writer_t writer;
-                auto parts = writer.reply_error_record (channel_name, *rejection_context,
-                                                        *header.error ());
-                auto wire_reply = parts[0];
-                _router->reply (*received.routing_id (), *received.reply_token ())
-                  .message (wire_reply)
-                  .submit ();
-            }
-            catch (...) {
-            }
+        catch (...) {
         }
-        return false;
     }
-    const auto &envelope = header.value ();
-    if (envelope.channel_name != channel_name) {
-        log_wrong_channel_message (envelope.channel_name, received.routing_id ());
-        if (received.reply_token () && received.routing_id () && _router && _router->valid ()) {
-            try {
-                const framework_exception_t mismatch (
-                  framework_error_kind_t::protocol_error,
-                  "ClientServer received message for another channel");
-                zlink::framework::detail::channel_reply_writer_t writer;
-                auto parts = writer.reply_error_record (channel_name, envelope, mismatch);
-                auto wire_reply = parts[0];
-                _router->reply (*received.routing_id (), *received.reply_token ())
-                  .message (wire_reply)
-                  .submit ();
-            }
-            catch (...) {
-            }
-        }
-        return false;
-    }
-    return true;
+    return false;
 }
 
 task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
@@ -615,87 +697,29 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
     }
     if (budget != nullptr) {
         std::size_t bytes = 0;
-        for (const auto &part : received->parts ())
-            bytes += part.size ();
+        if (received->is_single_part ())
+            bytes = received->first_part ().size ();
+        else
+            for (const auto &part : received->parts ())
+                bytes += part.size ();
         budget->account (bytes);
     }
-    std::optional<result_t<messaging::envelope_header_t>> application_header;
-    std::optional<messaging::envelope_header_t> rejection_context;
-    protocol::record_view_t wire;
-    try {
-        wire = protocol::decode_record (received->parts ());
-    }
-    catch (const framework_exception_t &) {
-        report_protocol_error (dispatch_options, received->reply_token ().has_value (), false,
-                               std::nullopt, std::current_exception ());
-        co_return client_server_pump_result_t::protocol_error;
-    }
-    if (wire.kind != record_kind_t::channel) {
-        report_protocol_error (
-          dispatch_options, received->reply_token ().has_value (), false, std::nullopt,
-          std::make_exception_ptr (framework_exception_t (
-            framework_error_kind_t::protocol_error,
-            "ClientServer does not accept non-channel records")));
-        co_return client_server_pump_result_t::protocol_error;
-    }
-    application_header.emplace (messaging::envelope_codec_t{}.decode_header (
-      wire.head,
-      dispatch_options && detail::message_flow_tracer_t (*dispatch_options).flow_tracing (),
-      &rejection_context));
-    if (*application_header) {
-        const auto &envelope = application_header->value ();
-        if (envelope.channel_name != channel_name) {
-            if (application_records && !application_records->empty ())
-                (void) co_await enqueue_application_records (*application_records, dispatch_options);
-            log_wrong_channel_message (envelope.channel_name, received->routing_id ());
-            if (received->reply_token ()) {
-                auto rejected = mesh::service_mailbox_record_t::from_received (
-                  channel_name, mesh::service_mailbox_domain_t::application, std::move (*received));
-                rejected.envelope_header = std::move (application_header->value ());
-                const framework_exception_t mismatch (
-                  framework_error_kind_t::protocol_error,
-                  "ClientServer received message for another channel");
-                (void) co_await reply (rejected, mismatch);
-            }
-            co_return client_server_pump_result_t::protocol_error;
-        }
-        if ((envelope.kind == messaging::message_kind_t::request && received->reply_token ())
-            || envelope.kind == messaging::message_kind_t::command) {
-            if (_fenced.load (std::memory_order_acquire)) {
-                if (application_records && !application_records->empty ())
-                    (void) co_await enqueue_application_records (*application_records,
-                                                                 dispatch_options);
-                if (received->reply_token ()) {
-                    auto rejected = mesh::service_mailbox_record_t::from_received (
-                      channel_name, mesh::service_mailbox_domain_t::application,
-                      std::move (*received));
-                    rejected.envelope_header = std::move (application_header->value ());
-                    const framework_exception_t fenced_error (
-                      framework_error_kind_t::unavailable,
-                      "ClientServer server is fenced after lease deadline");
-                    (void) co_await reply (rejected, fenced_error);
-                }
-                co_return client_server_pump_result_t::protocol_error;
-            }
-            protocol::retain_record_fields (received->parts (), wire, true);
-            co_return co_await enqueue_application_record (
-              std::move (*received), std::move (application_header->value ()),
-              std::move (application_permit), application_records, dispatch_options);
-        }
+    const bool capture_flow =
+      dispatch_options && detail::message_flow_tracer_t (*dispatch_options).flow_tracing ();
+    auto validated = validate_inbound_record (*received, capture_flow, dispatch_options);
+    if (validated.accepted) {
+        protocol::retain_record_fields (received->parts (), validated.wire, true);
+        co_return co_await enqueue_application_record (
+          std::move (*received), std::move (*validated.header), std::move (application_permit),
+          application_records, dispatch_options);
     }
     if (application_records && !application_records->empty ())
         (void) co_await enqueue_application_records (*application_records, dispatch_options);
-    if (!*application_header) {
+    if (validated.error_reply && validated.reply_context && received->reply_token ()) {
         auto rejected = mesh::service_mailbox_record_t::from_received (
           channel_name, mesh::service_mailbox_domain_t::application, std::move (*received));
-        const bool can_reply =
-          rejected.reply_token () && rejection_context && rejection_context->can_correlate_reply ();
-        report_protocol_error (dispatch_options, rejected.reply_token ().has_value (), can_reply,
-                               rejection_context, application_header->exception ());
-        if (can_reply) {
-            rejected.envelope_header = std::move (*rejection_context);
-            (void) co_await reply (rejected, *application_header->error ());
-        }
+        rejected.envelope_header = std::move (*validated.reply_context);
+        (void) co_await reply (rejected, *validated.error_reply);
     }
     co_return client_server_pump_result_t::protocol_error;
 }
@@ -1209,7 +1233,8 @@ raw_client_server_client_t::snapshot_targets_task ()
     });
 }
 
-task_t<client_server_pump_result_t> raw_client_server_client_t::pump_one ()
+task_t<client_server_pump_result_t>
+raw_client_server_client_t::pump_one (const dispatch_options_t *dispatch_options)
 {
     const auto port = std::atomic_load_explicit (&_port, std::memory_order_acquire);
     if (!port)
@@ -1222,8 +1247,28 @@ task_t<client_server_pump_result_t> raw_client_server_client_t::pump_one ()
         _last_pump_bytes = bytes;
         return true;
     });
-    // Spec 03-client-server-channel.ko.md §2: ClientServer servers may only send
-    // request replies; any non-reply message reaching DEALER recv is a protocol error.
+    // Spec 03-client-server-channel.ko.md §2 & 02-channel-messaging.ko.md:605-606:
+    // ClientServer servers may only send request replies; any non-reply message reaching
+    // DEALER recv is dropped and recorded as ProtocolError.
+    if (dispatch_options) {
+        detail::dispatch_error_reporter_t (*dispatch_options).report_lazy ([&] {
+            return message_dispatch_error_event_t{
+              dispatch_error_surface_t::channel,
+              dispatch_message_kind_t::send,
+              dispatch_error_reason_t::invalid_frame,
+              dispatch_error_action_t::drop,
+              std::nullopt,
+              _options.channel_name,
+              std::nullopt,
+              std::nullopt,
+              std::nullopt,
+              std::nullopt,
+              std::nullopt,
+              std::make_exception_ptr (framework_exception_t (
+                framework_error_kind_t::protocol_error,
+                "ClientServer client received unexpected non-reply message"))};
+        });
+    }
     co_return client_server_pump_result_t::protocol_error;
 }
 

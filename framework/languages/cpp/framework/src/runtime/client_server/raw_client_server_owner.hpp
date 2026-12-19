@@ -148,6 +148,15 @@ class raw_client_server_server_t
                         const framework_exception_t &error);
 
   private:
+    struct validated_inbound_t
+    {
+        bool accepted = false;
+        protocol::record_view_t wire{};
+        std::optional<messaging::envelope_header_t> header;
+        std::optional<messaging::envelope_header_t> reply_context;
+        std::optional<framework_exception_t> error_reply;
+    };
+
     protocol::client_server_server_admission_t
     revise_descriptor_owned (std::optional<mesh::service_node_state_t> state,
                              std::optional<std::uint32_t> weight);
@@ -161,6 +170,12 @@ class raw_client_server_server_t
                                 bool replied,
                                 const std::optional<messaging::envelope_header_t> &context,
                                 std::exception_ptr failure) const noexcept;
+    void report_fenced_send_drop (const dispatch_options_t *dispatch_options,
+                                  const messaging::envelope_header_t &context,
+                                  const framework_exception_t &failure) const noexcept;
+    validated_inbound_t validate_inbound_record (const zlink::received_t &received,
+                                                 bool capture_flow,
+                                                 const dispatch_options_t *dispatch_options) noexcept;
     task_t<client_server_pump_result_t> enqueue_application_record (
       detail::backend::raw_received_t received,
       messaging::envelope_header_t envelope,
@@ -256,7 +271,8 @@ class raw_client_server_client_t
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     void drop_monitor_events_for_tests ();
 #endif
-    task_t<client_server_pump_result_t> pump_one ();
+    task_t<client_server_pump_result_t>
+    pump_one (const dispatch_options_t *dispatch_options = nullptr);
     task_t<std::size_t> last_pump_bytes_task () const;
 
     task_t<zlink::submit_result_t> send (const protocol::application_payload_t &payload,

@@ -66,12 +66,13 @@ framework_runtime_state_t current_state (const location_runtime_t &locations)
                                  : framework_runtime_state_t::serving;
 }
 
-task_t<bool> pump_client_transport (std::shared_ptr<raw_client_server_client_t> client)
+task_t<bool> pump_client_transport (std::shared_ptr<raw_client_server_client_t> client,
+                                    const dispatch_options_t *dispatch_options)
 {
     bool progressed = (co_await client->drain_monitor_events ()) != 0;
     receive_batch_budget_t budget;
     while (budget.can_receive ()) {
-        const auto result = co_await client->pump_one ();
+        const auto result = co_await client->pump_one (dispatch_options);
         if (result == client_server_pump_result_t::no_data
             || result == client_server_pump_result_t::backpressured)
             break;
@@ -588,8 +589,8 @@ task_t<void> client_server_location_runtime_t::pump ()
             }
             if (!channel.pump_task && channel.client) {
                 auto state = std::make_shared<pump_task_state_t> ();
-                state->task =
-                  std::make_shared<task_t<bool>> (pump_client_transport (channel.client));
+                state->task = std::make_shared<task_t<bool>> (pump_client_transport (
+                  channel.client, &_channel_runtime.dispatch_options_ref ()));
                 channel.pump_task = state;
                 observe_pump (state);
             }
