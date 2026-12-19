@@ -284,18 +284,14 @@ struct service_mailbox_record_t
         record.before_application_handler = std::move (before_application_handler);
         return record;
     }
-    static service_mailbox_record_t from_received (std::string owner,
-                                                   service_mailbox_domain_t domain,
-                                                   zlink::received_t received,
-                                                   bool copy_source_routing_id = true)
+    static service_mailbox_record_t
+    from_received (std::string owner, service_mailbox_domain_t domain, zlink::received_t received)
     {
         service_mailbox_record_t record{};
         record.owner = std::move (owner);
         record.domain = domain;
         record._received = std::move (received);
-        // The native routing id travels with the received frame; the byte copy is for records
-        // that outlive it.
-        if (copy_source_routing_id && record._received.routing_id ())
+        if (record._received.routing_id ())
             record.source_routing_id = record._received.routing_id ()->to_bytes ();
         return record;
     }
