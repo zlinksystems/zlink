@@ -1615,4 +1615,176 @@ public sealed class SingleDealerServerTests
                 await hosted.StopAsync(CancellationToken.None);
         }
     }
+
+    private sealed class CasPausingClientServerStore(ZLinkInMemoryLocationStore inner)
+        : ZLinkLocationStoreTestDouble
+    {
+        private int _pauseNextServingRenew;
+        private int _version;
+        private int _concurrentUpdateObserved;
+        private int _activeUpdates;
+        private readonly TaskCompletionSource _servingEntered = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly TaskCompletionSource _servingRelease = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        public Task ServingEntered => _servingEntered.Task;
+        public bool ConcurrentUpdateObserved => Volatile.Read(ref _concurrentUpdateObserved) != 0;
+
+        public void PauseNextServingRenew() => Volatile.Write(ref _pauseNextServingRenew, 1);
+
+        public void ReleaseServing() => _servingRelease.TrySetResult();
+
+        public override ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
+            string ownerId,
+            TimeSpan leaseTtl,
+            CancellationToken cancellationToken = default
+        ) => inner.ClaimOwnerLeaseAsync(ownerId, leaseTtl, cancellationToken);
+
+        public override ValueTask<ZLinkOwnerLeaseReadResult> ReadOwnerLeaseAsync(
+            string ownerId,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadOwnerLeaseAsync(ownerId, cancellationToken);
+
+        public override ValueTask<ZLinkOwnerLeaseRenewResult> RenewOwnerLeaseAsync(
+            ZLinkLocationOwnerToken token,
+            TimeSpan leaseTtl,
+            CancellationToken cancellationToken = default
+        ) => inner.RenewOwnerLeaseAsync(token, leaseTtl, cancellationToken);
+
+        public override ValueTask<ZLinkOwnerLeaseReleaseResult> ReleaseOwnerLeaseAsync(
+            ZLinkLocationOwnerToken token,
+            CancellationToken cancellationToken = default
+        ) => inner.ReleaseOwnerLeaseAsync(token, cancellationToken);
+
+        public override async ValueTask<ZLinkLocationWriteResult> UpdateClientServerAsync(
+            ZLinkClientServerServerDescriptor descriptor,
+            ZLinkLocationWriteIntent intent,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var observedVersion = Volatile.Read(ref _version);
+            if (Interlocked.Increment(ref _activeUpdates) > 1)
+                Volatile.Write(ref _concurrentUpdateObserved, 1);
+            try
+            {
+                if (
+                    intent == ZLinkLocationWriteIntent.Renew
+                    && descriptor.State == ZLinkFrameworkRuntimeState.Serving
+                    && Interlocked.Exchange(ref _pauseNextServingRenew, 0) == 1
+                )
+                {
+                    _servingEntered.TrySetResult();
+                    await _servingRelease.Task.ConfigureAwait(false);
+                }
+
+                // Enforce single-version CAS like ZLinkProviderLocationRepository: if a concurrent
+                // write advanced the row version while this update was in flight, reject as conflict.
+                if (Interlocked.CompareExchange(ref _version, observedVersion + 1, observedVersion)
+                    != observedVersion)
+                    return ZLinkLocationWriteResult.RejectedConflict;
+
+                return await inner
+                    .UpdateClientServerAsync(descriptor, intent, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeUpdates);
+            }
+        }
+
+        public override ValueTask<ZLinkLocationWriteStatus> RemoveClientServerAsync(
+            ZLinkClientServerServerDescriptorKey key,
+            ZLinkLocationOwnerToken owner,
+            CancellationToken cancellationToken = default
+        ) => inner.RemoveClientServerAsync(key, owner, cancellationToken);
+
+        public override ValueTask<ZLinkLocationPage<ZLinkClientServerServerDescriptor>> ListClientServersAsync(
+            string channelName,
+            ZLinkPageRequest page,
+            CancellationToken cancellationToken = default
+        ) => inner.ListClientServersAsync(channelName, page, cancellationToken);
+    }
+
+    [Fact]
+    public async Task DrainingPublication_SerializesBehindInFlightServingPublication_AndNeverGetsLost()
+    {
+        var backing = new ZLinkInMemoryLocationStore();
+        var store = new CasPausingClientServerStore(backing);
+        var locationOptions = new ZLinkLocationOptions
+        {
+            OwnerLeaseTtl = TimeSpan.FromSeconds(10),
+            OwnerLeaseFencingMargin = TimeSpan.FromSeconds(2),
+            OwnerLeaseRenewInterval = TimeSpan.FromSeconds(2),
+            OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(5),
+        };
+        await using var locationRuntime = new ZLinkLocationRuntime(locationOptions, store);
+        await using var discovery = new ZLinkClientServerDiscovery(
+            store,
+            locationRuntime,
+            locationOptions,
+            leases: null
+        );
+
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .SetAdvertiseHost("127.0.0.1")
+                .SetWeight(100)
+                .AddRequestHandler<PingHandler, PingRequest, PingReply>();
+        });
+        await using var provider = services.BuildServiceProvider();
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        await runtime.StartAsync(CancellationToken.None);
+        await locationRuntime.StartAsync(RoutingId.From("owner-drain-order"));
+
+        try
+        {
+            var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
+            var identity = (
+                await state.RunStateAsync(() =>
+                    state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]
+                )
+            ).ClientServerServer!;
+
+            await discovery.StartAsync(state, CancellationToken.None);
+
+            // Start an in-flight Serving weight publication and pause it inside UpdateClientServerAsync.
+            store.PauseNextServingRenew();
+            await identity.SetWeightAsync(250);
+            discovery.SetLocalWeight("work", 250);
+            await store.ServingEntered.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Start Draining publication while the Serving write is still in flight.
+            var drainTask = discovery.MarkDrainingAsync(CancellationToken.None).AsTask();
+            await Task.Delay(50);
+
+            // Release the in-flight Serving write; Draining must serialize behind it rather than
+            // colliding on CAS or being overwritten by Serving.
+            store.ReleaseServing();
+            var published = await drainTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(published);
+            Assert.False(store.ConcurrentUpdateObserved);
+
+            var page = await backing.ListClientServersAsync("work", new ZLinkPageRequest(10));
+            var stored = Assert.Single(page.Items);
+            Assert.Equal(ZLinkFrameworkRuntimeState.Draining, stored.State);
+            Assert.Equal(0, stored.Weight);
+            Assert.Equal(3UL, stored.DescriptorRevision);
+        }
+        finally
+        {
+            store.ReleaseServing();
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
 }
