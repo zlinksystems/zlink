@@ -69,11 +69,6 @@ final class ComparisonContractPeer {
                 HeldRequest first = receiveData(router, Duration.ofSeconds(2));
                 assertTrue(first != null, "did not receive first request");
                 sendEcho(router, first, "999");
-                // Keep reading like the real target: the source closes after its queued requests leave.
-                long deadline = System.nanoTime() + Duration.ofSeconds(8).toNanos();
-                while (source.isAlive() && System.nanoTime() < deadline) {
-                    receiveAny(router, Duration.ofMillis(50));
-                }
                 ProcessOutcome outcome = source.awaitExit();
                 assertNotEquals(0, outcome.exitCode, "wrong-sequence reply should fail source");
                 assertTrue(
@@ -302,6 +297,8 @@ final class ComparisonContractPeer {
         ProcessOutcome awaitExit() throws Exception {
             boolean exited = process.waitFor(8, TimeUnit.SECONDS);
             if (!exited) {
+                var dump = new ProcessBuilder("jstack", "-l", Long.toString(process.pid())).redirectErrorStream(true).start();
+                System.out.println("STUCK SOURCE\n" + new String(dump.getInputStream().readAllBytes(), StandardCharsets.UTF_8));
                 process.destroyForcibly();
                 process.waitFor(2, TimeUnit.SECONDS);
                 fail("source process did not exit within timeout");
