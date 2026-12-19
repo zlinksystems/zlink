@@ -362,8 +362,9 @@ test('M5 & S2: sending before start fails InvalidOperation, after dispose fails 
   const client = new framework.DefaultZLinkRouteClient(
     registration,
     host.routeTransport,
-    host.admission,
-    host.channelTransport
+    host.spotRouterChannelIdForMesh,
+    host.channelTransport,
+    host.admission
   );
   // Before start -> InvalidOperation.
   await assert.rejects(
@@ -735,8 +736,9 @@ test('M8: switching same-process Server local endpoint to manual disconnects old
   const liveClient = new framework.DefaultZLinkRouteClient(
     liveReg,
     host.routeTransport,
-    host.admission,
-    host.channelTransport
+    host.spotRouterChannelIdForMesh,
+    host.channelTransport,
+    host.admission
   );
   class Echo {
     constructor(n) {
@@ -773,12 +775,13 @@ test('M8: switching same-process Server local endpoint to manual disconnects old
 test('M9: publishDrainingServers waits for in-flight publishServers and publishes Draining at latest revision+1', async () => {
   const store = new framework.ZLinkInMemoryLocationStore();
   const stores = {
+    locationStore: store,
     ownerLeaseStore: store,
-    meshNodeStore: store,
-    spotLocationStore: store,
-    actorLocationStore: store,
-    clientServerStore: store,
-    fanoutStore: store
+    peerStore: store,
+    spotStore: store,
+    actorStore: store,
+    routeStore: store,
+    clientServerStore: store
   };
   const locationRuntime = new framework.ZLinkLocationRuntime({
     stores,
