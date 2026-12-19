@@ -230,14 +230,6 @@ final class ZLinkJavaSocketSupport {
     }
 
     static ZLinkBackendReceived fromReceived(Received received) {
-        boolean hasReplyToken = received.replyToken().isPresent();
-        return new ZLinkBackendReceived(
-                received.getRoutingId(),
-                Optional.empty(),
-                Optional.empty(),
-                systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView
-                        .received(received),
-                hasReplyToken ? replyParts -> submitReply(received.reply(), replyParts) : null,
-                () -> {});
+        return ZLinkBackendReceived.fromReceived(received);
     }
 }

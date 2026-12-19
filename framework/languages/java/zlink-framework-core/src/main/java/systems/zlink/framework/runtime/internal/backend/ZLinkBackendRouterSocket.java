@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.backend;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.sockets.ReceiveFlowState;
 
 import java.time.Duration;
@@ -32,7 +33,7 @@ public interface ZLinkBackendRouterSocket
         return "";
     }
 
-    ZLinkBackendReceived recv(ZLinkBackendRecvMode mode);
+    boolean recv(Received target, ZLinkBackendRecvMode mode);
 
     CompletionStage<Void> send(RoutingId routingId, List<Message> parts);
 

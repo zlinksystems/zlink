@@ -91,7 +91,9 @@ final class ZLinkJavaSocketReceiveOwnerTest {
                     executor.submit(
                             () -> {
                                 receiveOwner.set(Thread.currentThread());
-                                assertNotNull(router.recv(ZLinkBackendRecvMode.BLOCK));
+                                try (Received received = new Received()) {
+                                    assertTrue(router.recv(received, ZLinkBackendRecvMode.BLOCK));
+                                }
                             });
             awaitReceiveEntry(receiveOwner, ZLinkJavaRouterSocket.class);
             Future<?> topology = executor.submit(() -> router.connect(additionalEndpoint));
@@ -122,7 +124,9 @@ final class ZLinkJavaSocketReceiveOwnerTest {
                     executor.submit(
                             () -> {
                                 receiveOwner.set(Thread.currentThread());
-                                assertNotNull(router.recv(ZLinkBackendRecvMode.BLOCK));
+                                try (Received received = new Received()) {
+                                    assertTrue(router.recv(received, ZLinkBackendRecvMode.BLOCK));
+                                }
                             });
             awaitReceiveEntry(receiveOwner, ZLinkJavaRouterSocket.class);
             Future<?> flow =

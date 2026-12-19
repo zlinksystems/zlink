@@ -1,8 +1,10 @@
 package systems.zlink.framework.runtime.channels;
 
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 
 import java.util.HashMap;
@@ -128,6 +130,31 @@ final class ZLinkChannelDispatchRegistry {
 
     ZLinkSerialExecutionQueue internalQueue(String channelName) {
         return internalQueues.get(channelName);
+    }
+
+    boolean enqueueClientServer(
+            ZLinkApplicationExecutionScheduler.Owner owner,
+            Received received,
+            ZLinkApplicationJobQueue.Permit permit,
+            java.util.function.Function<
+                            ZLinkApplicationExecutionScheduler.ChannelRecord, CompletionStage<Void>>
+                    operation) {
+        var claim = handlerDrains.tryClaim("channels");
+        if (claim == null) {
+            return false;
+        }
+        boolean accepted = false;
+        try {
+            var record =
+                    new ZLinkApplicationExecutionScheduler.ChannelRecord(
+                            received, permit, claim, scheduler.executor(), operation);
+            accepted = owner.offerClientServer(record);
+            return accepted;
+        } finally {
+            if (!accepted) {
+                claim.close();
+            }
+        }
     }
 
     CompletionStage<Void> enqueueChannel(

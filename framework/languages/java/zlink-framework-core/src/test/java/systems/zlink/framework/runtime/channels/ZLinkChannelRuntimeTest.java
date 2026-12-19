@@ -3035,8 +3035,8 @@ final class ZLinkChannelRuntimeTest {
         public void disconnect(String endpoint) {}
 
         @Override
-        public ZLinkBackendReceived recv(ZLinkBackendRecvMode mode) {
-            return inbound.poll();
+        public boolean recv(systems.zlink.contracts.messaging.Received target, ZLinkBackendRecvMode mode) {
+            return ZLinkTestReceived.populate(target, inbound.poll(), this);
         }
 
         @Override

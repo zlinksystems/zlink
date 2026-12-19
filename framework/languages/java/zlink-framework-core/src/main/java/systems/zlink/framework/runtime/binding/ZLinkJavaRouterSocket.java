@@ -114,22 +114,9 @@ final class ZLinkJavaRouterSocket implements ZLinkBackendRouterSocket, ZLinkJava
     }
 
     @Override
-    public ZLinkBackendReceived recv(ZLinkBackendRecvMode mode) {
-        Received result = new Received();
-        boolean transferred = false;
-        try {
-            if (!ZLinkJavaSocketSupport.recvOrNoData(
-                    () -> socket.recv(result, ZLinkJavaSocketSupport.map(mode)))) {
-                return null;
-            }
-            ZLinkBackendReceived received = ZLinkJavaSocketSupport.fromReceived(result);
-            transferred = true;
-            return received;
-        } finally {
-            if (!transferred) {
-                result.close();
-            }
-        }
+    public boolean recv(Received target, ZLinkBackendRecvMode mode) {
+        return ZLinkJavaSocketSupport.recvOrNoData(
+                () -> socket.recv(target, ZLinkJavaSocketSupport.map(mode)));
     }
 
     @Override

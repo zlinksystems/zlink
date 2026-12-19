@@ -1794,15 +1794,30 @@ public final class ZLinkChannelRuntime
         var serverPeers = sockets.clientServerServerPeersForChannel(channelName);
         receiveLoops.startRequest(
                 router,
-                received -> {
-                    ZLinkRecordCodec.Ranges ranges;
-                    try {
-                        ranges = ZLinkRecordCodec.messages(received.parts());
-                    } catch (IllegalArgumentException malformed) {
-                        try (received) {
+                (received, permit) -> {
+                    if (!received.isSinglePart()) {
+                        reportReceiveFailure(
+                                ZLinkDispatchErrorSurface.CHANNEL,
+                                received.replyToken().isPresent()
+                                        ? ZLinkDispatchMessageKind.REQUEST
+                                        : ZLinkDispatchMessageKind.SEND,
+                                channelName,
+                                new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                                        "record must contain exactly one Core part"));
+                        return false;
+                    }
+                    int kind = ZLinkRecordCodec.peekKind(received.singlePartOrThrow().dataBuffer());
+                    if (kind == ZLinkRecordCodec.SERVICE) {
+                        ZLinkRecordCodec.Ranges ranges;
+                        try {
+                            ranges =
+                                    ZLinkRecordCodec.decode(
+                                            received.singlePartOrThrow().dataBuffer());
+                        } catch (IllegalArgumentException malformed) {
                             reportReceiveFailure(
                                     ZLinkDispatchErrorSurface.CHANNEL,
-                                    received.isRequest()
+                                    received.replyToken().isPresent()
                                             ? ZLinkDispatchMessageKind.REQUEST
                                             : ZLinkDispatchMessageKind.SEND,
                                     channelName,
@@ -1810,16 +1825,26 @@ public final class ZLinkChannelRuntime
                                             ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                                             malformed.getMessage(),
                                             malformed));
+                            return false;
                         }
-                        return;
-                    }
-                    if (ranges.kind() == ZLinkRecordCodec.SERVICE) {
                         sockets.handleClientServerControl(
                                 channelName, router, received, serverPeers, ranges);
-                    } else {
-                        sockets.recordClientServerApplication(serverPeers, received);
-                        messageDispatcher.dispatchRequest(channelName, router, received, ranges);
+                        return false;
                     }
+                    if (kind != ZLinkRecordCodec.CHANNEL) {
+                        reportReceiveFailure(
+                                ZLinkDispatchErrorSurface.CHANNEL,
+                                received.replyToken().isPresent()
+                                        ? ZLinkDispatchMessageKind.REQUEST
+                                        : ZLinkDispatchMessageKind.SEND,
+                                channelName,
+                                new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                                        "unknown record kind " + kind));
+                        return false;
+                    }
+                    sockets.recordClientServerApplication(serverPeers, received);
+                    return messageDispatcher.dispatchClientServerRaw(channelName, received, permit);
                 },
                 error ->
                         reportReceiveFailure(

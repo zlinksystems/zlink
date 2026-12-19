@@ -12,10 +12,11 @@ import java.util.concurrent.CompletableFuture;
  * ZLinkApplicationJobQueue}.
  */
 public final class ZLinkApplicationJobContext {
-    private static final ThreadLocal<State> CURRENT = new ThreadLocal<>();
+    private static final ThreadLocal<Object> CURRENT = new ThreadLocal<>();
     // Restores an empty context; shared because it captures nothing. It stores null instead of
     // removing the entry: a later get() on this thread then finds the slot and allocates nothing.
     private static final Scope CLEAR = () -> CURRENT.set(null);
+    private static final Scope NOOP = () -> {};
 
     private ZLinkApplicationJobContext() {}
 
@@ -25,10 +26,25 @@ public final class ZLinkApplicationJobContext {
                 new State(Objects.requireNonNull(permit, "permit"), new QueuedOwnership(permit)));
     }
 
+    /** Enters a pre-owned permit carried directly by a record without allocating State/ownership. */
+    public static Scope enterDirectPermit(DirectPermit directPermit) {
+        Objects.requireNonNull(directPermit, "directPermit");
+        if (directPermit.currentPermit() == null) {
+            return NOOP;
+        }
+        return enter((Object) directPermit);
+    }
+
     /** Returns the reservation currently carried by this Framework turn. */
     public static Optional<ZLinkApplicationJobQueue.Permit> current() {
-        State state = CURRENT.get();
-        return state == null ? Optional.empty() : Optional.ofNullable(state.permit);
+        Object current = CURRENT.get();
+        if (current instanceof State state) {
+            return Optional.ofNullable(state.permit);
+        }
+        if (current instanceof DirectPermit direct) {
+            return Optional.ofNullable(direct.currentPermit());
+        }
+        return Optional.empty();
     }
 
     /**
@@ -37,8 +53,10 @@ public final class ZLinkApplicationJobContext {
      * transfer it to a second job.
      */
     public static boolean hasTransferableQueuedOwnership() {
-        State state = CURRENT.get();
-        return state != null && state.ownership != null && state.ownership.canHandoff();
+        Object current = CURRENT.get();
+        return current instanceof State state
+                && state.ownership != null
+                && state.ownership.canHandoff();
     }
 
     /**
@@ -54,21 +72,21 @@ public final class ZLinkApplicationJobContext {
 
     /** Transfers queued ownership without entering the host permit owner. */
     public static QueuedOwnership transferQueuedOwnership() {
-        State state = CURRENT.get();
-        if (state == null || state.ownership == null) return null;
+        Object current = CURRENT.get();
+        if (!(current instanceof State state) || state.ownership == null) return null;
         return state.ownership.handoff();
     }
 
     /** Re-enters a permit already owned by a queued Framework job. */
     public static Scope enterQueued(QueuedOwnership ownership) {
         return ownership == null
-                ? () -> {}
+                ? NOOP
                 : enter(new State(ownership.currentPermit(), ownership));
     }
 
     /** Test/direct-invocation bridge for a permit already marked queued. */
     public static Scope enterQueued(ZLinkApplicationJobQueue.Permit permit) {
-        return permit == null ? () -> {} : enter(new State(permit, new QueuedOwnership(permit)));
+        return permit == null ? NOOP : enter(new State(permit, new QueuedOwnership(permit)));
     }
 
     /**
@@ -76,18 +94,27 @@ public final class ZLinkApplicationJobContext {
      * stays in this context but no longer moves to another job.
      */
     public static void beforeFirstApplicationInstruction() {
-        State state = CURRENT.get();
-        if (state != null) {
+        Object current = CURRENT.get();
+        if (current instanceof State state) {
             QueuedOwnership ownership = state.ownership;
             state.ownership = null;
             if (ownership != null) ownership.close();
+        } else if (current instanceof DirectPermit direct) {
+            direct.releasePermit();
         }
     }
 
-    private static Scope enter(State next) {
-        State previous = CURRENT.get();
+    private static Scope enter(Object next) {
+        Object previous = CURRENT.get();
         CURRENT.set(next);
         return previous == null ? CLEAR : () -> CURRENT.set(previous);
+    }
+
+    /** Direct permit carrier embedded in a queued record to avoid State/QueuedOwnership objects. */
+    public interface DirectPermit {
+        ZLinkApplicationJobQueue.Permit currentPermit();
+
+        void releasePermit();
     }
 
     @FunctionalInterface

@@ -74,22 +74,29 @@ final class ZLinkChannelRouteDispatcher {
                         received.parts().isEmpty()
                                 ? null
                                 : received.parts().getFirst().toUtf8String();
-                if (received.routingId().isPresent() && received.isRequest()) {
+                ZLinkChannelEnvelope.Header replyHeader =
+                        ZLinkChannelEnvelope.replyableHeader(invalidFlow);
+                if (received.routingId().isPresent()
+                        && received.isRequest()
+                        && replyHeader != null) {
                     errors.replyError(
                             router,
                             received,
                             ZLinkDispatchErrorSurface.ROUTE_MESH_CHANNEL,
                             ZLinkDispatchMessageKind.REQUEST,
-                            ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED,
+                            ZLinkDispatchErrorReason.INVALID_FRAME,
                             packetName,
                             channelName,
                             received.routingId().orElseThrow().toString(),
+                            replyHeader,
                             invalidFlow);
                 } else {
                     errors.report(
                             ZLinkDispatchErrorSurface.ROUTE_MESH_CHANNEL,
-                            ZLinkDispatchMessageKind.SEND,
-                            ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED,
+                            received.isRequest()
+                                    ? ZLinkDispatchMessageKind.REQUEST
+                                    : ZLinkDispatchMessageKind.SEND,
+                            ZLinkDispatchErrorReason.INVALID_FRAME,
                             ZLinkDispatchErrorAction.DROP,
                             packetName,
                             channelName,
@@ -116,9 +123,13 @@ final class ZLinkChannelRouteDispatcher {
             try {
                 packet = ZLinkChannelEnvelope.decodeDispatchPacket(received.parts(), envelope);
             } catch (systems.zlink.framework.errors.ZLinkFrameworkException invalidEnvelope) {
-                //  A frame that cannot be parsed and validated as ChannelHeader is a protocol
-                // error.
-                if (received.routingId().isPresent() && received.isRequest()) {
+                //  Spec 02-channel-messaging §8 reply-route-remains, 06-wire-protocol:191:
+                //  reply only when ChannelHeader parses and carries a valid correlation_id.
+                ZLinkChannelEnvelope.Header replyHeader =
+                        ZLinkChannelEnvelope.replyableHeader(invalidEnvelope);
+                if (received.routingId().isPresent()
+                        && received.isRequest()
+                        && replyHeader != null) {
                     errors.replyError(
                             router,
                             received,
@@ -128,11 +139,14 @@ final class ZLinkChannelRouteDispatcher {
                             null,
                             channelName,
                             received.routingId().orElseThrow().toString(),
+                            replyHeader,
                             invalidEnvelope);
                 } else {
                     errors.report(
                             ZLinkDispatchErrorSurface.ROUTE_MESH_CHANNEL,
-                            ZLinkDispatchMessageKind.SEND,
+                            received.isRequest()
+                                    ? ZLinkDispatchMessageKind.REQUEST
+                                    : ZLinkDispatchMessageKind.SEND,
                             ZLinkDispatchErrorReason.INVALID_FRAME,
                             ZLinkDispatchErrorAction.DROP,
                             null,

@@ -736,6 +736,13 @@ public final class ZLinkChannelEnvelope {
         return new ZLinkFrameworkException(ZLinkFrameworkErrorKind.PROTOCOL_ERROR, message, cause);
     }
 
+    /** Returns the validated correlation header for an error reply, or null if uncorrelatable. */
+    public static Header replyableHeader(Throwable failure) {
+        return failure instanceof HeaderDecodeException decoded && decoded.header() != null
+                ? decoded.header()
+                : null;
+    }
+
     public static final class HeaderDecodeException extends ZLinkFrameworkException {
         private final Header header;
 

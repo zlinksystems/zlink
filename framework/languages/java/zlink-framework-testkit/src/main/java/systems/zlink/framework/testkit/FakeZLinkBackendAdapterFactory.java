@@ -5,6 +5,7 @@ import systems.zlink.contracts.errors.ConfigResult;
 import systems.zlink.contracts.errors.ZlinkConfigException;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
@@ -945,8 +946,14 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         }
 
         @Override
-        public ZLinkBackendReceived recv(ZLinkBackendRecvMode mode) {
-            return received.pollFirst();
+        public boolean recv(Received target, ZLinkBackendRecvMode mode) {
+            ZLinkBackendReceived next = received.pollFirst();
+            if (next == null) {
+                return false;
+            }
+            next.close();
+            throw new UnsupportedOperationException(
+                    "FakeRouterSocket cannot populate a binding Received without a real socket");
         }
 
         @Override

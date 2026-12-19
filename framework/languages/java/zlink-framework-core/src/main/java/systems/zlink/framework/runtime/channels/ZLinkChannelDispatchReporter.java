@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.channels;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
@@ -44,6 +45,19 @@ final class ZLinkChannelDispatchReporter {
                 router,
                 received,
                 encodeReply(surface, replyParts(header, reply, channelNames, names, codecs)));
+    }
+
+    void replyRegisteredPayloadAndClose(
+            Received received,
+            ZLinkChannelEnvelope.Header header,
+            ZLinkFrameworkMultipartView reply,
+            ZLinkChannelEnvelope.PreparedNames channelNames,
+            ZLinkChannelEnvelope.PreparedNames names,
+            ZLinkDispatchErrorSurface surface) {
+        replyRawMessageAndClose(
+                received,
+                encodeReplyMessage(
+                        surface, replyParts(header, reply, channelNames, names, codecs)));
     }
 
     static void onAdmissionRejected(
@@ -180,6 +194,37 @@ final class ZLinkChannelDispatchReporter {
                                 errorText(reason, packetName, cause),
                                 java.util.Map.of()));
         replyRawAndClose(received, reply);
+        report(
+                surface,
+                kind,
+                reason,
+                ZLinkDispatchErrorAction.REPLY_ERROR,
+                packetName,
+                channelName,
+                sourceRid,
+                cause);
+    }
+
+    void replyError(
+            Received received,
+            ZLinkDispatchErrorSurface surface,
+            ZLinkDispatchMessageKind kind,
+            ZLinkDispatchErrorReason reason,
+            String packetName,
+            String channelName,
+            String sourceRid,
+            systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.Header requestHeader,
+            Throwable error) {
+        Throwable cause = unwrap(error);
+        Message reply =
+                encodeReplyMessage(
+                        surface,
+                        ZLinkFrameworkErrorReply.create(
+                                requestHeader,
+                                frameworkErrorKind(error),
+                                errorText(reason, packetName, cause),
+                                java.util.Map.of()));
+        replyRawMessageAndClose(received, reply);
         report(
                 surface,
                 kind,
@@ -348,6 +393,22 @@ final class ZLinkChannelDispatchReporter {
         return surface == ZLinkDispatchErrorSurface.CHANNEL
                 ? ZLinkRecordCodec.channelMessage(logicalParts)
                 : logicalParts;
+    }
+
+    private static Message encodeReplyMessage(
+            ZLinkDispatchErrorSurface surface, List<Message> logicalParts) {
+        if (surface == ZLinkDispatchErrorSurface.CHANNEL) {
+            return ZLinkRecordCodec.channelRecordMessage(logicalParts);
+        }
+        return logicalParts.getFirst();
+    }
+
+    static void replyRawMessageAndClose(Received received, Message reply) {
+        try {
+            received.reply().message(reply).submit();
+        } finally {
+            reply.close();
+        }
     }
 
     private static void replyPartsAndClose(

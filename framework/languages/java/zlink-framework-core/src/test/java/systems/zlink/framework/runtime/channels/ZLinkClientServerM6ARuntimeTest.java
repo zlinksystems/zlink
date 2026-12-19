@@ -19,6 +19,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.locations.ZLinkLocationPage;
@@ -1638,8 +1639,8 @@ final class ZLinkClientServerM6ARuntimeTest {
         public void setPeerWeight(int weight) {}
 
         @Override
-        public ZLinkBackendReceived recv(ZLinkBackendRecvMode mode) {
-            return null;
+        public boolean recv(Received target, ZLinkBackendRecvMode mode) {
+            return false;
         }
 
         @Override

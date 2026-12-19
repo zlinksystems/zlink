@@ -49,6 +49,14 @@ public final class ZLinkRecordCodec {
         if (count != 1) throw invalid("record must contain exactly one Core part");
     }
 
+    /** Reads only the 1-byte physical record kind without allocating slices or parsing headers. */
+    public static int peekKind(ByteBuffer record) {
+        if (record == null || !record.hasRemaining()) {
+            return -1;
+        }
+        return Byte.toUnsignedInt(record.get(record.position()));
+    }
+
     public static Ranges decode(ByteBuffer record) {
         ByteBuffer input = record.slice().order(ByteOrder.BIG_ENDIAN);
         if (input.remaining() < PREFIX_BYTES) throw invalid("record prefix is truncated");
@@ -85,17 +93,17 @@ public final class ZLinkRecordCodec {
     }
 
     public static List<Message> channelMessage(List<Message> logicalParts) {
+        return List.of(channelRecordMessage(logicalParts));
+    }
+
+    public static Message channelRecordMessage(List<Message> logicalParts) {
         try {
-            return List.of(
-                    message(
-                            CHANNEL,
-                            ZLinkFrameworkMultipartView.partSize(logicalParts, 0),
-                            target ->
-                                    ZLinkFrameworkMultipartView.writePart(logicalParts, 0, target),
-                            ZLinkFrameworkMultipartView.partSize(logicalParts, 1),
-                            target ->
-                                    ZLinkFrameworkMultipartView.writePart(
-                                            logicalParts, 1, target)));
+            return message(
+                    CHANNEL,
+                    ZLinkFrameworkMultipartView.partSize(logicalParts, 0),
+                    target -> ZLinkFrameworkMultipartView.writePart(logicalParts, 0, target),
+                    ZLinkFrameworkMultipartView.partSize(logicalParts, 1),
+                    target -> ZLinkFrameworkMultipartView.writePart(logicalParts, 1, target));
         } finally {
             ZLinkFrameworkMultipartView.closeAll(logicalParts);
         }
