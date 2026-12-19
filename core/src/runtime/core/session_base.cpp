@@ -824,8 +824,8 @@ void zlink::session_base_t::process_conn_failed ()
     // Endpoint registration belongs to the original connect URI. A resolved
     // address can name another live intent on this socket (e.g. localhost
     // alongside 127.0.0.1), so it cannot identify the intent being terminated.
-    std::string *ep = new std::string (
-      _addr->protocol + "://" + _addr->address);
+    std::string *ep = new std::string ();
+    _addr->to_string (*ep);
     send_term_endpoint (_socket, ep,
                         options.connection_attempt ? options.connection_attempt->row.intent_id : 0);
 }
