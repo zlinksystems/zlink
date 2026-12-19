@@ -21,7 +21,8 @@ internal sealed class ZLinkHandlerDispatcher(
         object? message,
         IZLinkMessageContext context,
         ZLinkHandlerDispatchKind dispatchKind,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        string? serverRid = null
     )
     {
         return DispatchCoreAsync(
@@ -31,7 +32,8 @@ internal sealed class ZLinkHandlerDispatcher(
             message,
             context,
             dispatchKind,
-            cancellationToken
+            cancellationToken,
+            serverRid: serverRid
         );
     }
 
@@ -64,7 +66,8 @@ internal sealed class ZLinkHandlerDispatcher(
         IZLinkMessageContext context,
         ZLinkHandlerDispatchKind dispatchKind,
         CancellationToken cancellationToken,
-        Action? handlerStarted = null
+        Action? handlerStarted = null,
+        string? serverRid = null
     ) =>
         registration.Filters.Count == 0
             ? InvokeUnfilteredAsync(
@@ -75,7 +78,8 @@ internal sealed class ZLinkHandlerDispatcher(
                 context,
                 dispatchKind,
                 cancellationToken,
-                handlerStarted
+                handlerStarted,
+                serverRid
             )
             : InvokeFilteredAsync(
                 handlerType,
@@ -85,7 +89,8 @@ internal sealed class ZLinkHandlerDispatcher(
                 context,
                 dispatchKind,
                 cancellationToken,
-                handlerStarted
+                handlerStarted,
+                serverRid
             );
 
     private async ValueTask<ZLinkHandlerDispatchResult> InvokeUnfilteredAsync(
@@ -96,7 +101,8 @@ internal sealed class ZLinkHandlerDispatcher(
         IZLinkMessageContext context,
         ZLinkHandlerDispatchKind dispatchKind,
         CancellationToken cancellationToken,
-        Action? handlerStarted = null
+        Action? handlerStarted = null,
+        string? serverRid = null
     )
     {
         await using var scope = scopeFactory.CreateAsyncScope();
@@ -126,7 +132,8 @@ internal sealed class ZLinkHandlerDispatcher(
                     context.PacketName,
                     context.ChannelName,
                     context.ContentType,
-                    context.CorrelationId
+                    context.CorrelationId,
+                    serverRid: serverRid
                 ).Trace(_channelDispatchErrors, ZLinkMessageFlowOutcome.Dispatched);
             }
             handlerStarted?.Invoke();
@@ -152,7 +159,8 @@ internal sealed class ZLinkHandlerDispatcher(
         IZLinkMessageContext context,
         ZLinkHandlerDispatchKind dispatchKind,
         CancellationToken cancellationToken,
-        Action? handlerStarted = null
+        Action? handlerStarted = null,
+        string? serverRid = null
     )
     {
         await using var scope = scopeFactory.CreateAsyncScope();
@@ -185,7 +193,8 @@ internal sealed class ZLinkHandlerDispatcher(
                         filterContext.PacketName,
                         filterContext.ChannelName,
                         filterContext.ContentType,
-                        filterContext.CorrelationId
+                        filterContext.CorrelationId,
+                        serverRid: serverRid
                     ).Trace(_channelDispatchErrors, ZLinkMessageFlowOutcome.Dispatched);
                 }
                 handlerStarted?.Invoke();

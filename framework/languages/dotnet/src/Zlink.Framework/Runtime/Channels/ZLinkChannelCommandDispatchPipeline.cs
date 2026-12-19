@@ -94,7 +94,8 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
                                 message,
                                 context,
                                 ZLinkHandlerDispatchKind.ChannelSend,
-                                cancellationToken
+                                cancellationToken,
+                                serverRid: serverRid
                             )
                             .ConfigureAwait(false)
                     ).HandlerInvoked
@@ -193,7 +194,8 @@ internal sealed class ZLinkChannelCommandDispatchPipeline(
                             message,
                             context,
                             ZLinkHandlerDispatchKind.ChannelSend,
-                            cancellationToken
+                            cancellationToken,
+                            serverRid: serverRid
                         )
                         .ConfigureAwait(false)
                 ).HandlerInvoked
