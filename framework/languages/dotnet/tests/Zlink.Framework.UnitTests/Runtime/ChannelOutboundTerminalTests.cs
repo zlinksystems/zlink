@@ -239,7 +239,7 @@ public sealed class ChannelOutboundTerminalTests
             }
         }
 
-        //  One-way send: one `sent`, no correlation, ClientServer target recorded.
+        //  One-way send: one `sent`, no correlation, ClientServer client record omits server_rid (Core selects Server).
         var sendSent = Assert.Single(
             FlowActivities(activities, nameof(TerminalEchoSend))
                 .Where(activity => Equals(activity.GetTagItem("phase"), "sent"))
@@ -248,7 +248,7 @@ public sealed class ChannelOutboundTerminalTests
         Assert.Equal("send", sendSent.GetTagItem("message_kind"));
         Assert.Equal("client_server", sendSent.GetTagItem("channel_route_kind"));
         Assert.Equal("term-work", sendSent.GetTagItem("channel_name"));
-        Assert.NotNull(sendSent.GetTagItem("server_rid"));
+        Assert.Null(sendSent.GetTagItem("server_rid"));
         Assert.Null(sendSent.GetTagItem("correlation_id"));
 
         //  Request: one `sent` and exactly one `reply_received` terminal, both
@@ -262,7 +262,7 @@ public sealed class ChannelOutboundTerminalTests
         );
         Assert.Equal("request", requestSent.GetTagItem("message_kind"));
         Assert.Equal("client_server", requestSent.GetTagItem("channel_route_kind"));
-        Assert.NotNull(requestSent.GetTagItem("server_rid"));
+        Assert.Null(requestSent.GetTagItem("server_rid"));
         Assert.NotNull(requestSent.GetTagItem("correlation_id"));
         Assert.Equal("request", terminal.GetTagItem("message_kind"));
         Assert.Equal("succeeded", terminal.GetTagItem("outcome"));
