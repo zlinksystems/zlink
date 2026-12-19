@@ -71,6 +71,60 @@ void zlink::pair_t::xwrite_activated (pipe_t *)
     //  There's nothing to do here.
 }
 
+int zlink::pair_t::xselect_routed_submit_pipe (pipe_t **pipe_out_,
+                                               bool request_only_)
+{
+    if (!pipe_out_) {
+        errno = EFAULT;
+        return -1;
+    }
+    //  PAIR has no request admission; only the single attached pipe is a target.
+    *pipe_out_ = request_only_ ? NULL : _pipe;
+    return 0;
+}
+
+int zlink::pair_t::xsend_selected_pipe (
+  pipe_t *pipe_, msg_t *msg_, int flags_, bool request_only_,
+  pipe_message_admission_t *admission_out_, pipe_write_observer_fn observer_,
+  void *observer_userdata_, pipe_write_mode_t write_mode_)
+{
+    LIBZLINK_UNUSED (flags_);
+    LIBZLINK_UNUSED (observer_userdata_);
+    if (admission_out_)
+        *admission_out_ = pipe_message_admission_invalid;
+    if (!pipe_ || pipe_ != _pipe || request_only_) {
+        errno = EAGAIN;
+        return -1;
+    }
+#ifdef ZLINK_BUILD_TESTS
+    //  Preserve the per-frame test interception contract by falling back to
+    //  xsend whenever a test has installed its gate hook.
+    if (g_pair_xsend_gate_hook.load (std::memory_order_acquire))
+        return xsend (msg_, admission_out_, write_mode_);
+#endif
+    //  A part of a multipart record or an observed write keeps the general
+    //  PAIR path, which owns rollback of an unfinished record.
+    if (observer_ || (msg_->flags () & msg_t::more) != 0)
+        return xsend (msg_, admission_out_, write_mode_);
+    //  One complete message: uses the same single-message write as DEALER
+    //  (lb_t::sendpipe_to), admitting against the same byte HWM and flushing
+    //  to wake a sleeping reader. A refusal leaves msg_ untouched for fallback.
+    pipe_message_admission_t admission = pipe_message_admission_invalid;
+    if (!_pipe->write_single_message_and_flush_no_recursive_hwm_check (
+          msg_, &admission)) {
+        if (admission_out_)
+            *admission_out_ = admission;
+        if (admission != pipe_message_admission_too_large)
+            errno = EAGAIN;
+        return -1;
+    }
+    const int rc = msg_->init ();
+    errno_assert (rc == 0);
+    if (admission_out_)
+        *admission_out_ = pipe_message_admission_ready;
+    return 0;
+}
+
 int zlink::pair_t::xsend (
   msg_t *msg_, pipe_message_admission_t *admission_out_,
   pipe_write_mode_t write_mode_)
