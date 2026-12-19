@@ -457,20 +457,32 @@ void test_mixed_remainder_reaches_first_new_id_in_reverse_policy_order ()
     fixture.compare_extension (pair, 56 * kib, 56 * kib + 1, budget);
 }
 
-void test_unplanned_older_id_falls_back ()
+//  Connections complete out of ID order. The remainder still goes out in that
+//  order, so the attaching pair ranks after the two directions below it and
+//  before the two above it. Saturated directions take no remainder and no rank.
+void test_unplanned_older_id_extends_at_its_own_rank ()
 {
-    registry_plan_fixture_t fixture (ZLINK_AUTO_HWM_PROFILE_COMPACT, 200 * kib);
-    physical_queue_endpoint_policy_t older[2];
-    fixture.create_pair (older, auto_hwm_role_stream, auto_hwm_role_stream);
-    physical_queue_endpoint_policy_t newer[2];
-    fixture.create_pair (newer, auto_hwm_role_routed, auto_hwm_role_routed);
-    fixture.full_recalculation (newer);
-    TEST_ASSERT_EQUAL_UINT64 (2, fixture.plan.active_directional_queue_count);
-    TEST_ASSERT_FALSE (fixture.registry.extend_application_plan (&fixture.plan, older, 2));
-
-    fixture.full_recalculation (older);
-    TEST_ASSERT_EQUAL_UINT64 (4, fixture.plan.active_directional_queue_count);
-    TEST_ASSERT_EQUAL_UINT64 (200 * kib, fixture.plan.total_planned_hwm_bytes);
+    const auto_hwm_role_t newer_roles[] = {auto_hwm_role_routed, auto_hwm_role_stream};
+    for (size_t i = 0; i != 2; ++i) {
+        const uint64_t unsaturated = i == 0 ? 6 : 4;
+        for (uint64_t remainder = 0; remainder != unsaturated; ++remainder) {
+            const uint64_t saturated_bytes = i == 0 ? 0 : 2 * 32 * kib;
+            const uint64_t budget = saturated_bytes + unsaturated * 56 * kib + remainder;
+            registry_plan_fixture_t fixture (ZLINK_AUTO_HWM_PROFILE_COMPACT, budget);
+            physical_queue_endpoint_policy_t oldest[2];
+            fixture.create_pair (oldest, auto_hwm_role_routed, auto_hwm_role_routed);
+            physical_queue_endpoint_policy_t older[2];
+            fixture.create_pair (older, auto_hwm_role_routed, auto_hwm_role_routed);
+            physical_queue_endpoint_policy_t newer[2];
+            fixture.create_pair (newer, newer_roles[i], newer_roles[i]);
+            fixture.full_recalculation (oldest);
+            fixture.full_recalculation (newer);
+            TEST_ASSERT_EQUAL_UINT64 (4, fixture.plan.active_directional_queue_count);
+            fixture.compare_extension (older, 56 * kib + (remainder > 2 ? 1 : 0),
+                                       56 * kib + (remainder > 3 ? 1 : 0), budget);
+            TEST_ASSERT_FALSE (fixture.registry.extend_application_plan (&fixture.plan, older, 2));
+        }
+    }
 }
 
 void test_weighted_remainder_skips_entry_that_cannot_take_one_byte_per_queue ()
@@ -1005,6 +1017,44 @@ void test_validated_reentry_serves_a_pending_request ()
     check_validated_reentry (ZLINK_SOCKET_ROUTER, true);
 }
 
+//  A listener admits connections in the order their handshakes finish, not in
+//  the order their pipes were created. The late one still extends the plan:
+//  the gap the first attach left open stays open until the debounce.
+void test_connections_attaching_out_of_id_order_extend_the_plan ()
+{
+    void *ctx = get_test_context ();
+    configure (ctx, 1024 * kib + 3, long_debounce_ms);
+    void *anchor = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealers[] = {test_context_socket (ZLINK_SOCKET_DEALER),
+                       test_context_socket (ZLINK_SOCKET_DEALER)};
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                           zlink_connect (anchor, "inproc://auto-hwm-out-of-order-anchor"));
+    settle (ctx);
+    contract_socket_pair_t early (router, dealers[0], 1, 1, false, ZLINK_HWM_BYTES_DFLT);
+    contract_socket_pair_t late (router, dealers[1], 2, 1, false, ZLINK_HWM_BYTES_DFLT);
+    contract_socket_pair_t *const order[] = {&late, &early};
+    const uint64_t before = read_auto_hwm_budget_snapshot (ctx).budget_generation;
+    for (size_t i = 0; i != 2; ++i) {
+        contract_socket_pair_t::bind_pipe (order[i]->cores[0], order[i]->application[0]);
+        const zlink_auto_hwm_budget_snapshot_t attached = read_auto_hwm_budget_snapshot (ctx);
+        TEST_ASSERT_EQUAL_UINT64 (before + i + 1, attached.budget_generation);
+        TEST_ASSERT_GREATER_THAN_UINT64 (attached.total_planned_hwm_bytes,
+                                         attached.total_applied_hwm_bytes);
+    }
+    const zlink_auto_hwm_budget_snapshot_t attached = read_auto_hwm_budget_snapshot (ctx);
+    settle (ctx);
+    assert_plan_equal (attached, read_auto_hwm_budget_snapshot (ctx), true, "out of ID order");
+    for (size_t i = 0; i != 2; ++i)
+        contract_socket_pair_t::bind_pipe (order[i]->cores[1], order[i]->application[1]);
+    early.pump ();
+    late.pump ();
+    test_context_socket_close_zero_linger (dealers[1]);
+    test_context_socket_close_zero_linger (dealers[0]);
+    test_context_socket_close_zero_linger (router);
+    test_context_socket_close_zero_linger (anchor);
+}
+
 int main ()
 {
     setup_test_environment ();
@@ -1019,7 +1069,7 @@ int main ()
     RUN_TEST (test_mixed_extension_uses_balanced_ingress_maximum);
     RUN_TEST (test_single_role_remainder_reaches_first_new_id);
     RUN_TEST (test_mixed_remainder_reaches_first_new_id_in_reverse_policy_order);
-    RUN_TEST (test_unplanned_older_id_falls_back);
+    RUN_TEST (test_unplanned_older_id_extends_at_its_own_rank);
     RUN_TEST (test_weighted_remainder_skips_entry_that_cannot_take_one_byte_per_queue);
     RUN_TEST (test_mixed_attach_with_zero_debounce_converges_immediately);
     RUN_TEST (test_completed_inproc_pair_falls_back_to_full_recalculation);
@@ -1036,5 +1086,6 @@ int main ()
     RUN_TEST (test_router_validated_reentry_records_no_plan);
     RUN_TEST (test_dealer_validated_reentry_records_no_plan);
     RUN_TEST (test_validated_reentry_serves_a_pending_request);
+    RUN_TEST (test_connections_attaching_out_of_id_order_extend_the_plan);
     return UNITY_END ();
 }

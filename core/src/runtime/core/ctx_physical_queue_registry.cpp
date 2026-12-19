@@ -132,7 +132,8 @@ struct stored_endpoint_policy_t
 
 struct physical_queue_record_t
 {
-    physical_queue_record_t (uint64_t queue_id_, uint64_t hwm_,
+    physical_queue_record_t (uint64_t queue_id_,
+                             uint64_t hwm_,
                              physical_queue_lane_t lane_,
                              uint64_t minimum_reservation_bytes_) :
         queue_id (queue_id_),
@@ -146,7 +147,8 @@ struct physical_queue_record_t
         committed_accounted_bytes (0),
         completion_pending_message_count (0),
         application_writer (NULL),
-        application_reader (NULL)
+        application_reader (NULL),
+        planned (false)
     {
     }
 
@@ -166,6 +168,9 @@ struct physical_queue_record_t
     pipe_t *application_reader;
     stored_endpoint_policy_t writer_policy;
     stored_endpoint_policy_t reader_policy;
+    //  Whether the recorded context plan counts this direction. Protected by
+    //  ctx_physical_queue_registry_t::_sync like the policies it is based on.
+    bool planned;
 };
 
 namespace
@@ -888,15 +893,16 @@ void zlink::ctx_physical_queue_registry_t::plan_application_queues (
     context_->active_directional_queue_count = queue_plans.size ();
 
     uint64_t total_applied = 0;
-    uint64_t max_queue_id = 0;
     {
         scoped_lock_t lock (_sync);
+        for (std::map<uint64_t, physical_queue_handle_t>::const_iterator it = _directions.begin ();
+             it != _directions.end (); ++it)
+            it->second->planned = false;
         for (size_t i = 0; i != queue_plans.size (); ++i) {
             physical_queue_record_t *direction = planned_inputs[i]->queue.get ();
             const uint64_t target = queue_plans[i].sndhwm;
             update_hwm_target (planned_inputs[i]->queue, target);
-            if (direction->queue_id > max_queue_id)
-                max_queue_id = direction->queue_id;
+            direction->planned = true;
             uint64_t applied = direction->applied_hwm.load (
               std::memory_order_acquire);
             if (applied == 0) {
@@ -910,7 +916,6 @@ void zlink::ctx_physical_queue_registry_t::plan_application_queues (
     context_->total_applied_hwm_bytes = total_applied;
     if (context_->aggregate_overflow)
         context_->budget_insufficient = true;
-    context_->max_planned_queue_id = max_queue_id;
 }
 
 bool zlink::ctx_physical_queue_registry_t::extend_application_plan (
@@ -953,8 +958,8 @@ bool zlink::ctx_physical_queue_registry_t::extend_application_plan (
             || policy.queue->lane.load (std::memory_order_acquire)
                  != physical_queue_lane_application)
             return false;
-        //  Only a full pass can establish membership within the old ID range.
-        if (policy.queue->queue_id <= context_->max_planned_queue_id)
+        //  A direction the plan already counts cannot be added to it again.
+        if (policy.queue->planned)
             return false;
 
         physical_queue_record_t *const record = policy.queue.get ();
@@ -1000,12 +1005,28 @@ bool zlink::ctx_physical_queue_registry_t::extend_application_plan (
         if (distribution.base_hwm[i] < distribution.maximum_hwm[i])
             older_unsaturated += context_->application_auto_counts[i];
     }
+    if (policy_count_ == 2 && extensions[1].queue->queue_id < extensions[0].queue->queue_id)
+        std::swap (extensions[0], extensions[1]);
+    //  The remainder goes out in queue ID order, and connections attach only
+    //  roughly in that order. Planned directions with a higher ID rank after
+    //  the new ones, whose own two IDs are adjacent.
+    if (distribution.remainder != 0) {
+        for (std::map<uint64_t, physical_queue_handle_t>::const_reverse_iterator it =
+               _directions.rbegin ();
+             it != _directions.rend () && it->first > extensions[0].queue->queue_id; ++it) {
+            if (!it->second->planned)
+                continue;
+            resolved_direction_t resolved;
+            resolve_direction (context_->profile, *it->second, &resolved);
+            if (!resolved.finite_manual_seen && resolved.auto_seen
+                && distribution.base_hwm[resolved.role] < distribution.maximum_hwm[resolved.role])
+                --older_unsaturated;
+        }
+    }
     //  The first new unsaturated ID has rank older_unsaturated. The next
     //  starts one byte later only if the preceding new ID was unsaturated.
     uint64_t remaining = distribution.remainder
                          - std::min (distribution.remainder, older_unsaturated);
-    if (policy_count_ == 2 && extensions[1].queue->queue_id < extensions[0].queue->queue_id)
-        std::swap (extensions[0], extensions[1]);
 
     //  Only attaching directions receive their new targets here. The
     //  debounced full pass later updates the existing directions.
@@ -1023,12 +1044,13 @@ bool zlink::ctx_physical_queue_registry_t::extend_application_plan (
         }
         plan.total_applied_hwm_bytes = add_snapshot_value (
           plan.total_applied_hwm_bytes, applied, &overflow);
-        plan.max_planned_queue_id = extension.queue->queue_id;
     }
     //  The full pass rebuilds the aggregates if the applied total overflowed.
     if (overflow)
         return false;
 
+    for (size_t i = 0; i != policy_count_; ++i)
+        extensions[i].queue->planned = true;
     *context_ = plan;
     return true;
 }
