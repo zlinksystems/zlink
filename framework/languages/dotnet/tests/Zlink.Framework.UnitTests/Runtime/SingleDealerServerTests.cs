@@ -1453,14 +1453,14 @@ public sealed class SingleDealerServerTests
         await clientRuntime.StartAsync(CancellationToken.None);
         var route = client.GetRequiredService<IZLinkRouteClient>();
 
-        // Connect a raw ROUTER peer before drain so we can deliver a post-drain request
-        // directly to the draining server ROUTER even after its PeerWeight becomes 0.
+        // Connect a raw DEALER peer before drain so we can deliver a post-drain request
+        // directly to the draining server ROUTER (simulating spec 03 §6:485 wire-latency arrival).
         await using var rawCtx = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
-        await using var postDrainRouter = rawCtx.CreateRouterSocket();
-        postDrainRouter.SetRoutingId(RoutingId.From("post-drain-peer"));
-        postDrainRouter.Options.Linger = TimeSpan.Zero;
-        using var rawMonitor = postDrainRouter.MonitorOpen(SocketEvent.ConnectionReady);
-        postDrainRouter.Connect(endpoint);
+        await using var postDrainDealer = rawCtx.CreateDealerSocket();
+        postDrainDealer.SetRoutingId(RoutingId.From("post-drain-peer"));
+        postDrainDealer.Options.Linger = TimeSpan.Zero;
+        using var rawMonitor = postDrainDealer.MonitorOpen(SocketEvent.ConnectionReady);
+        postDrainDealer.Connect(endpoint);
         var readyDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
         var rawConnected = false;
         while (DateTime.UtcNow < readyDeadline)
@@ -1475,7 +1475,7 @@ public sealed class SingleDealerServerTests
         }
         Assert.True(rawConnected);
 
-        await using var rawPoller = ZLinkBackendSocketPoller.Create(postDrainRouter);
+        await using var rawPoller = ZLinkBackendSocketPoller.Create(postDrainDealer);
         using var rawPollCts = new CancellationTokenSource();
         var rawPump = Task.Run(async () =>
         {
@@ -1537,7 +1537,10 @@ public sealed class SingleDealerServerTests
             Assert.True(identity.IsDraining);
             Assert.Equal(0, serverRouter.Options.PeerWeight);
 
-            // 4. Deliver a post-drain request directly to the draining server ROUTER.
+            // 4. Deliver a post-drain request to the still-draining server ROUTER (simulating
+            // a request sent before PeerWeight=0 propagated across the wire; identity.IsDraining
+            // remains true).
+            serverRouter.Options.PeerWeight = 100;
             var postDrainHeader = new ZLinkEnvelopeHeader(
                 ZLinkMessageKind.Request,
                 "work",
@@ -1555,8 +1558,8 @@ public sealed class SingleDealerServerTests
                 typeof(PingRequest),
                 serverRuntime.Registration.Codecs
             );
-            var postDrainReplyTask = postDrainRouter
-                .Request(identity.ServerRid)
+            var postDrainReplyTask = postDrainDealer
+                .Request()
                 .Message(postDrainMsg)
                 .Timeout(TimeSpan.FromSeconds(10))
                 .Async()
@@ -1569,6 +1572,9 @@ public sealed class SingleDealerServerTests
                 && DateTime.UtcNow < postDrainQueueDeadline
             )
                 await Task.Delay(5);
+            Assert.True(
+                state.ApplicationJobQueue.GetStatus().QueuedApplicationJobs >= queuedCount + 1
+            );
 
             // 5. Release initial blockers; queued:0 holds inside handler to prove drain waits for queued work.
             Assert.False(stopTask.IsCompleted);
