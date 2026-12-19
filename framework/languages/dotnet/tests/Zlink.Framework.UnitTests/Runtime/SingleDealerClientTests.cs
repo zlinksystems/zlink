@@ -1228,14 +1228,20 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task ReceiveLoop_SurvivesStateChangedSubscriberException_AndObservesSubsequentTransitions()
     {
-        var serverEndpoint = NextLoopbackEndpoint();
+        var port = NextFreePort();
+        var serverEndpoint = $"tcp://127.0.0.1:{port}";
         var serverServices = new ServiceCollection();
+        serverServices.AddSingleton(new NamedTag("srv"));
         serverServices.AddZLinkFramework(options =>
-            options.AddClientServerChannel("work").Server().Bind(serverEndpoint)
-        );
-        serverServices.AddSingleton<IZLinkRequestHandler<EchoReq, EchoRep>>(
-            new EchoHandler("srv")
-        );
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(port)
+                .SetBindHost("127.0.0.1")
+                .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
+        });
         await using var server = serverServices.BuildServiceProvider();
         var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
 
@@ -1295,18 +1301,22 @@ public sealed class SingleDealerClientTests
     public async Task TwoManualEndpointsForSameProcessServer_DeduplicateToFirstRegistered_AndMigrateOnRemoval()
     {
         var port = NextFreePort();
-        var boundEndpoint = $"tcp://127.0.0.1:{port}";
         var firstManual = $"tcp://127.0.0.1:{port}";
         var secondManual = $"tcp://localhost:{port}";
 
         var services = new ServiceCollection();
+        services.AddSingleton(new NamedTag("local"));
         services.AddZLinkFramework(options =>
         {
+            options.DisableImplicitHandlerAutoRegistration();
             var channel = options.AddClientServerChannel("work");
-            channel.Server().Bind(boundEndpoint);
+            channel
+                .Server()
+                .Listen(port)
+                .SetBindHost("127.0.0.1")
+                .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
             channel.Client().Connect(firstManual).Connect(secondManual);
         });
-        services.AddSingleton<IZLinkRequestHandler<EchoReq, EchoRep>>(new EchoHandler("local"));
         await using var provider = services.BuildServiceProvider();
         var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
         await runtime.StartAsync(CancellationToken.None);
@@ -1427,12 +1437,17 @@ public sealed class SingleDealerClientTests
         var failingManual = $"tcp://localhost:{port}";
 
         var serverServices = new ServiceCollection();
+        serverServices.AddSingleton(new NamedTag("srv"));
         serverServices.AddZLinkFramework(options =>
-            options.AddClientServerChannel("work").Server().Bind(boundEndpoint)
-        );
-        serverServices.AddSingleton<IZLinkRequestHandler<EchoReq, EchoRep>>(
-            new EchoHandler("srv")
-        );
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(port)
+                .SetBindHost("127.0.0.1")
+                .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
+        });
         await using var server = serverServices.BuildServiceProvider();
         var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
         await serverRuntime.StartAsync(CancellationToken.None);
@@ -1502,17 +1517,23 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task DisconnectedAutomaticTarget_PrefersNewDescriptorRidOverStaleMonitorRid()
     {
-        var serverEndpoint = NextLoopbackEndpoint();
+        var port = NextFreePort();
+        var serverEndpoint = $"tcp://127.0.0.1:{port}";
         var oldRid = RoutingId.From(Guid.NewGuid());
         var newRid = RoutingId.From(Guid.NewGuid());
 
         var serverServices = new ServiceCollection();
+        serverServices.AddSingleton(new NamedTag("srv"));
         serverServices.AddZLinkFramework(options =>
-            options.AddClientServerChannel("work").Server().Bind(serverEndpoint)
-        );
-        serverServices.AddSingleton<IZLinkRequestHandler<EchoReq, EchoRep>>(
-            new EchoHandler("srv")
-        );
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(port)
+                .SetBindHost("127.0.0.1")
+                .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
+        });
         await using var server = serverServices.BuildServiceProvider();
         var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
         await serverRuntime.StartAsync(CancellationToken.None);
@@ -1585,21 +1606,23 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task InFlightImmediateRequest_InterruptedByClientShutdown_FailsWithShuttingDown()
     {
-        var serverEndpoint = NextLoopbackEndpoint();
-        var serverEntered = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        var releaseServer = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
+        var port = NextFreePort();
+        var serverEndpoint = $"tcp://127.0.0.1:{port}";
+        var gate = new HoldGate();
 
         var serverServices = new ServiceCollection();
+        serverServices.AddSingleton(new NamedTag("srv"));
+        serverServices.AddSingleton(gate);
         serverServices.AddZLinkFramework(options =>
-            options.AddClientServerChannel("work").Server().Bind(serverEndpoint)
-        );
-        serverServices.AddSingleton<IZLinkRequestHandler<EchoReq, EchoRep>>(
-            new GateEchoHandler(serverEntered, releaseServer)
-        );
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(port)
+                .SetBindHost("127.0.0.1")
+                .AddRequestHandler<HeldEchoHandler, EchoReq, EchoRep>();
+        });
         await using var server = serverServices.BuildServiceProvider();
         var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
 
@@ -1624,7 +1647,7 @@ public sealed class SingleDealerClientTests
                 .Async<EchoRep>()
                 .AsTask();
 
-            await serverEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
             // Stop the client runtime while the immediate request is waiting for its reply.
             await clientRuntime.StopAsync(CancellationToken.None);
@@ -1636,25 +1659,8 @@ public sealed class SingleDealerClientTests
         }
         finally
         {
-            releaseServer.TrySetResult();
+            gate.Release();
             await serverRuntime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    private sealed class GateEchoHandler(
-        TaskCompletionSource entered,
-        TaskCompletionSource release
-    ) : IZLinkRequestHandler<EchoReq, EchoRep>
-    {
-        public async ValueTask<EchoRep> HandleAsync(
-            EchoReq request,
-            IZLinkMessageContext context,
-            CancellationToken cancellationToken
-        )
-        {
-            entered.TrySetResult();
-            await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            return new EchoRep(request.Value);
         }
     }
 
@@ -1776,6 +1782,15 @@ public sealed class SingleDealerClientTests
 
         public ValueTask DisposeAsync() => inner.DisposeAsync();
     }
+
+    private static int NextFreePort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    private static string NextLoopbackEndpoint() => $"tcp://127.0.0.1:{NextFreePort()}";
 
     private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
     {

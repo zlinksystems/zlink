@@ -406,9 +406,22 @@ public sealed partial class ClientServerChannelRuntimeTests(
                     Message.From(protoHeader.ToByteArray()),
                     Message.From(System.Text.Encoding.UTF8.GetBytes("{\"value\":\"invalid\"}"))
                 );
+                Message invalidRecord;
+                try
+                {
+                    invalidRecord = ZLinkRecordCodec.Encode(ZLinkRecordKind.Channel, invalidParts);
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(invalidParts);
+                }
                 var rejected = await clientRuntime
                     .GetClientServerClientRuntime("work")
-                    .RequestAsync(invalidParts, TimeSpan.FromSeconds(2), CancellationToken.None);
+                    .RequestRecordAsync(
+                        invalidRecord,
+                        TimeSpan.FromSeconds(2),
+                        CancellationToken.None
+                    );
                 try
                 {
                     var errorHeader = ZLinkEnvelopeCodec.DecodeHeader(
@@ -510,7 +523,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         );
 
         var request = client
-            .RequestAsync([], TimeSpan.FromSeconds(1), CancellationToken.None)
+            .RequestRecordAsync(new Message(0), TimeSpan.FromSeconds(1), CancellationToken.None)
             .AsTask();
         time.AdvanceWall(TimeSpan.FromSeconds(wallJumpSeconds));
         Assert.False(request.IsCompleted);
