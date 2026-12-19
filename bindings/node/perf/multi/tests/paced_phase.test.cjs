@@ -526,6 +526,7 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
         applyContextPolicy() {},
         applySocketPolicy() {},
         emitMultiSocketHwmDetail() {},
+        measurementPayload: (parts) => parts[0],
         pollEvents() {},
         connectClients: async () => {},
         waitPollerOne(_poller, _events, waitMs) {
@@ -569,20 +570,13 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
     mock['./perf_multi_measurement'] = loadRunner(
       '../../../dist-tools/perf/multi/perf_multi_measurement', mock, 'module.exports', logger
     );
-    const oldPartCount = process.env.PERF_PART_COUNT;
-    process.env.PERF_PART_COUNT = '1';
-    try {
-      await loadRunner(
-        '../../../dist-tools/perf/multi/perf_multi_socket_reqrep', mock,
-        `runSocketReqRepClient({
-          options: ${JSON.stringify(options)}, pattern: 'DEALER_ROUTER_REQREP', routerClient: false
-        })`,
-        logger
-      );
-    } finally {
-      if (oldPartCount === undefined) delete process.env.PERF_PART_COUNT;
-      else process.env.PERF_PART_COUNT = oldPartCount;
-    }
+    await loadRunner(
+      '../../../dist-tools/perf/multi/perf_multi_socket_reqrep', mock,
+      `runSocketReqRepClient({
+        options: ${JSON.stringify(options)}, pattern: 'DEALER_ROUTER_REQREP', routerClient: false
+      })`,
+      logger
+    );
 
     assert.deepEqual(activeSendsPerPoll, [[0, 1]]);
     if (delayReceive) {
@@ -747,7 +741,11 @@ async function checkReplyBackpressure(nativeErrno) {
       if (!requests.length) return false;
       message.id = requests.shift();
       message.routingId = binding.RoutingId.from(Buffer.from([message.id === 3 ? 2 : 1]));
-      message.parts = [{}, { data: () => Buffer.alloc(0) }];
+      // The C runner reads only the tail's size; data() would build a Buffer per request.
+      message.parts = [{}, {
+        size: () => 0,
+        data: () => assert.fail('the empty tail check must not read the payload')
+      }];
       message.replyToken = {};
       return true;
     }
@@ -783,6 +781,8 @@ async function checkReplyBackpressure(nativeErrno) {
     },
     '../common/perf_tls': { configureTlsServer() {} },
     './perf_multi_runtime': {
+      measurementPayload:
+        require('../../../dist-tools/perf/multi/perf_multi_runtime').measurementPayload,
       POLLIN: 1, pollEvents: () => [1],
       applyContextPolicy() {}, applySocketPolicy() {}, emitMultiSocketHwmDetail() {},
       waitPollerOne() {
