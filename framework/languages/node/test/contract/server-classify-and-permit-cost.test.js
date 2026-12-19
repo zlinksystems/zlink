@@ -24,9 +24,6 @@ const {
 const CHANNEL_KIND_REQUEST = 1;
 const CHANNEL_KIND_COMMAND = 3;
 const recordEnvelope = require('../../packages/framework/dist/runtime/foundation/record-envelope');
-const {
-  encodeClientServerLivenessProbe
-} = require('../../packages/framework/dist/runtime/channels/client-server-service-wire');
 const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
 const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist/contracts');
 
@@ -167,7 +164,7 @@ test('0x01 control record goes to infrastructure handler while malformed 0x02 re
   const queue = new ApplicationJobQueue(
     resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 32n }, () => 1n)
   );
-  const probeBuf = encodeClientServerLivenessProbe(7n);
+  const probeBuf = Buffer.from([0x01, 0, 0, 0, 1, 0x07]);
   const controlRec = makeFakeRecord([ZLinkBufferMessage.from(probeBuf)], 'client-1', 'tok-ctrl');
 
   // Construct a malformed 0x02 record with valid protobuf head carrying correlationId but invalid kind=99

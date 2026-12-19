@@ -20,7 +20,8 @@ export class ZLinkNodeEventLoopPoller {
     socket: Socket,
     pollCompletion: boolean,
     readableHandler: (receiveReady: boolean, routeReady: boolean, connectReady: boolean) => void,
-    pollRoute = false
+    pollRoute = false,
+    pollConnect = false
   ) {
     this.readableHandler = readableHandler;
     try {
@@ -30,6 +31,7 @@ export class ZLinkNodeEventLoopPoller {
       // handler, whose owner is the socket's one route observer.
       if (pollRoute)
         pollEvents.push(zlink.PollEventFlag.PollRoute, zlink.PollEventFlag.PollConnect);
+      else if (pollConnect) pollEvents.push(zlink.PollEventFlag.PollConnect);
       this.poller.add(socket as BaseSocket, pollEvents, 0);
       socket.setReadableHandler(this.onReady);
     } catch (error) {

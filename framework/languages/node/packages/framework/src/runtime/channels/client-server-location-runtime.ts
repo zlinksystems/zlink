@@ -1,5 +1,4 @@
 import { scheduleDeadline } from '../execution/deadline-timer';
-import { routingIdsEqual } from '../routing-id';
 import { ZLINK_DEFAULT_PUBLIC_WEIGHT } from '../../contracts/Configuration/RegistrationBuilderPolicy';
 import {
   ZLinkFrameworkRuntimeState,
@@ -13,41 +12,24 @@ import {
   type ZLinkLocationOptionOverrides
 } from '../../contracts/Locations/Options';
 import { ZLINK_PROVIDER_MAX_PAGE_SIZE } from '../../contracts/Locations/Stores';
-import type { ZLinkBackendDealerSocket } from '../backend/contracts';
-import { isBackendRequestTimeoutError } from '../backend/runtime-values';
 import { type ZLinkFrameworkRegistration, ZLinkConfigurationException } from '../configuration';
-
 import { ZLinkStateLane } from '../execution/state-lane';
 import type { ZLinkLocationRuntime, ZLinkLocationRuntimeStores } from '../locations';
 import type { ZLinkClientServerLocationStore } from '../locations/internal-store-contracts';
-import {
-  toClientServerDiscoveryDescriptor,
-  ZLinkChannelSocketRegistry
-} from './channel-socket-registry';
-import {
-  DEFAULT_CLIENT_SERVER_MESSAGE_LIMIT,
-  requestClientServerAdmission,
-  type ZLinkClientServerAdmission
-} from './client-server-service-wire';
-
-interface ActiveClientServerTarget {
-  descriptor: ZLinkClientServerServerDescriptor;
-  readonly connectionId: string;
-  dealer?: ZLinkBackendDealerSocket;
-  state: 'pending' | 'ready';
-  handshakeInFlight: boolean;
-}
+import type { ZLinkChannelSocketRegistry } from './channel-socket-registry';
 
 /**
  * Owns the dedicated ClientServer discovery domain. It never converts these
- * descriptors into RouteMesh peer rows.
+ * descriptors into RouteMesh peer rows. Server endpoints are published to
+ * Location Store; client channels reconcile their single DEALER socket's
+ * automatic endpoint set from live descriptors (even when manual endpoints
+ * are also configured).
  */
 export class ZLinkClientServerLocationRuntime {
   private readonly lane = new ZLinkStateLane();
   private readonly options: Required<ZLinkLocationOptionOverrides>;
   private readonly store: ZLinkClientServerLocationStore;
   private readonly localDescriptors = new Map<string, ZLinkClientServerServerDescriptor>();
-  private readonly connections = new Map<string, ActiveClientServerTarget>();
   private controller?: AbortController;
   private timer?: ReturnType<typeof scheduleDeadline>;
   private unsubscribeOwnerAdmission?: () => void;
@@ -143,15 +125,16 @@ export class ZLinkClientServerLocationRuntime {
     this.unsubscribeOwnerAdmission?.();
     this.unsubscribeOwnerAdmission = undefined;
     if (timer !== undefined) timer.cancel();
-    await this.disconnectClients();
+    for (const [channelName, channel] of this.registration.channels) {
+      if (channel.client !== undefined) {
+        this.sockets.clearAutomaticClientServerDescriptors?.(channelName);
+      }
+    }
     await this.drainAndRemoveServers(signal);
   }
 
   activeTargets(channelName: string): readonly ZLinkClientServerServerDescriptor[] {
-    return [...this.connections.values()]
-      .filter((target) => target.state === 'ready')
-      .map((target) => target.descriptor)
-      .filter((descriptor) => descriptor.channelName === channelName);
+    return this.sockets.clientServerAutomaticDescriptors?.(channelName) ?? [];
   }
 
   async reclaimOwnerRows(signal?: AbortSignal): Promise<void> {
@@ -245,49 +228,15 @@ export class ZLinkClientServerLocationRuntime {
 
   private async reconcileClients(signal?: AbortSignal): Promise<void> {
     for (const [channelName, channel] of this.registration.channels) {
-      if (channel.client === undefined || (channel.client.manualConnections?.length ?? 0) > 0) {
+      if (channel.client === undefined) {
         continue;
       }
+      // Spec 03-client-server-channel.ko.md §3.1: Manual connections never skip
+      // automatic Location Store discovery; both feed the same single DEALER.
       const rows = await this.listLiveServers(channelName, signal);
-      const desired = new Map(
-        rows.map((descriptor) => [clientServerConnectionId(descriptor), descriptor])
+      this.sockets.replaceAutomaticClientServerDescriptors?.(channelName, rows, (error) =>
+        this.locationRuntime.reportDiscoveryFailure(error)
       );
-      const desiredStableKeys = new Set(rows.map(clientServerStableKey));
-      for (const [connectionId, descriptor] of desired) {
-        const current = await this.lane.run(() => this.connections.get(connectionId));
-        if (current === undefined) {
-          await this.openConnection(descriptor, connectionId);
-          continue;
-        }
-        if (!sameDescriptor(current.descriptor, descriptor)) {
-          if (current.state === 'ready') {
-            const updated = this.sockets.admitClientServerConnection(
-              toClientServerDiscoveryDescriptor(descriptor, DEFAULT_CLIENT_SERVER_MESSAGE_LIMIT),
-              connectionId
-            );
-            if (updated) {
-              await this.lane.run(() => {
-                if (this.connections.get(connectionId) === current) current.descriptor = descriptor;
-              });
-            }
-          } else {
-            await this.lane.run(() => {
-              if (this.connections.get(connectionId) === current) current.descriptor = descriptor;
-            });
-          }
-        }
-      }
-      const connections = await this.lane.run(() => [...this.connections]);
-      for (const [connectionId, current] of connections) {
-        if (current.descriptor.channelName !== channelName || desired.has(connectionId)) continue;
-        if (
-          desiredStableKeys.has(clientServerStableKey(current.descriptor)) &&
-          current.state === 'ready'
-        ) {
-          continue;
-        }
-        await this.closeConnection(connectionId);
-      }
     }
   }
 
@@ -325,169 +274,6 @@ export class ZLinkClientServerLocationRuntime {
       }
     }
     return live;
-  }
-
-  private async disconnectClients(): Promise<void> {
-    const connectionIds = await this.lane.run(() => [...this.connections.keys()]);
-    await Promise.allSettled(
-      connectionIds.map((connectionId) => this.closeConnection(connectionId))
-    );
-  }
-
-  private async openConnection(
-    descriptor: ZLinkClientServerServerDescriptor,
-    connectionId: string
-  ): Promise<void> {
-    const target: ActiveClientServerTarget = {
-      descriptor,
-      connectionId,
-      state: 'pending',
-      handshakeInFlight: false
-    };
-    await this.lane.run(() => this.connections.set(connectionId, target));
-    try {
-      target.dealer = this.sockets.openClientServerConnection(
-        descriptor.channelName,
-        connectionId,
-        descriptor.endpoint,
-        {
-          onTransportReady: (routingId, endpoint) => {
-            void this.handleTransportReady(connectionId, routingId, endpoint).catch((error) =>
-              this.locationRuntime.reportDiscoveryFailure(error)
-            );
-          },
-          onTerminated: () => {
-            void this.handleConnectionTerminated(connectionId);
-          }
-        }
-      );
-    } catch (error) {
-      await this.lane.run(() => {
-        if (this.connections.get(connectionId) === target) this.connections.delete(connectionId);
-      });
-      throw error;
-    }
-  }
-
-  private async handleTransportReady(
-    connectionId: string,
-    _routingId: string,
-    _endpoint: string
-  ): Promise<void> {
-    const current = await this.lane.run(() => {
-      const target = this.connections.get(connectionId);
-      if (target === undefined || target.state === 'ready' || target.handshakeInFlight)
-        return undefined;
-      const dealer = target.dealer;
-      if (dealer === undefined) return undefined;
-      target.handshakeInFlight = true;
-      return { target, dealer };
-    });
-    if (current === undefined) {
-      return;
-    }
-    let retryAdmission = false;
-    try {
-      const admission = await requestClientServerAdmission(
-        current.dealer,
-        current.target.descriptor.channelName,
-        current.target.descriptor.securityIdentity,
-        this.options.ownerLeaseRenewTimeoutMs
-      );
-      const admittedDescriptor = await this.lane.run(() => {
-        if (this.connections.get(connectionId) !== current.target) return undefined;
-        requireMatchingAdmission(current.target.descriptor, admission);
-        const descriptor = {
-          ...current.target.descriptor,
-          descriptorRevision: admission.descriptorRevision,
-          weight: admission.weight,
-          state: admission.state
-        };
-        current.target.descriptor = descriptor;
-        return descriptor;
-      });
-      if (admittedDescriptor === undefined) return;
-      if (
-        !this.sockets.admitClientServerConnection(
-          toClientServerDiscoveryDescriptor(
-            admittedDescriptor,
-            admission.normalizedEffectiveMaxMessageBytes
-          ),
-          connectionId
-        )
-      ) {
-        throw new ZLinkConfigurationException(
-          `ClientServer '${current.target.descriptor.channelName}' admission was stale.`
-        );
-      }
-      await this.lane.run(() => {
-        if (this.connections.get(connectionId) === current.target) current.target.state = 'ready';
-      });
-      await this.removeSupersededConnections(current.target);
-    } catch (error) {
-      const isCurrent = await this.lane.run(
-        () => this.connections.get(connectionId) === current.target
-      );
-      if (!isCurrent) return;
-      if (error instanceof ZLinkConfigurationException) {
-        current.target.dealer = undefined;
-        await this.sockets.closeClientServerConnection(connectionId);
-      }
-      if (isBackendRequestTimeoutError(error)) {
-        retryAdmission = true;
-        return;
-      }
-      throw error;
-    } finally {
-      const shouldRetry = await this.lane.run(() => {
-        if (this.connections.get(connectionId) !== current.target) return false;
-        current.target.handshakeInFlight = false;
-        return retryAdmission;
-      });
-      if (shouldRetry) {
-        void this.handleTransportReady(connectionId, _routingId, _endpoint).catch((error) =>
-          this.locationRuntime.reportDiscoveryFailure(error)
-        );
-      }
-    }
-  }
-
-  private async removeSupersededConnections(admitted: ActiveClientServerTarget): Promise<void> {
-    const stableKey = clientServerStableKey(admitted.descriptor);
-    const connections = await this.lane.run(() => [...this.connections.values()]);
-    const superseded = connections
-      .filter(
-        (current) =>
-          current.connectionId !== admitted.connectionId &&
-          clientServerStableKey(current.descriptor) === stableKey
-      )
-      .map((current) => current.connectionId);
-    for (const connectionId of superseded) {
-      await this.closeConnection(connectionId);
-    }
-  }
-
-  private async handleConnectionTerminated(connectionId: string): Promise<void> {
-    await this.lane.run(() => {
-      const current = this.connections.get(connectionId);
-      if (current === undefined) return;
-      // Replacing the logical attempt fences its late reply while Core retains the socket intent.
-      this.connections.set(connectionId, {
-        ...current,
-        state: 'pending',
-        handshakeInFlight: false
-      });
-    });
-  }
-
-  private async closeConnection(connectionId: string): Promise<void> {
-    const current = await this.lane.run(() => {
-      const target = this.connections.get(connectionId);
-      if (target !== undefined) this.connections.delete(connectionId);
-      return target;
-    });
-    if (current === undefined) return;
-    await this.sockets.closeClientServerConnection(connectionId);
   }
 
   private async drainAndRemoveServers(signal?: AbortSignal): Promise<void> {
@@ -548,50 +334,5 @@ export class ZLinkClientServerLocationRuntime {
         .finally(() => this.schedule());
     }, this.options.pollingIntervalMs);
     this.timer.unref();
-  }
-}
-
-function clientServerStableKey(descriptor: ZLinkClientServerServerDescriptor): string {
-  return `${descriptor.channelName}\0${String(descriptor.serverRid)}`;
-}
-
-function clientServerConnectionId(descriptor: ZLinkClientServerServerDescriptor): string {
-  const channelName = descriptor.channelName;
-  const serverRid = String(descriptor.serverRid);
-  return `${channelName.length}:${channelName}:${serverRid.length}:${serverRid}:${descriptor.lifecycleGeneration}`;
-}
-
-function sameDescriptor(
-  left: ZLinkClientServerServerDescriptor,
-  right: ZLinkClientServerServerDescriptor
-): boolean {
-  return (
-    left.lifecycleGeneration === right.lifecycleGeneration &&
-    left.descriptorRevision === right.descriptorRevision &&
-    left.endpoint === right.endpoint &&
-    left.weight === right.weight &&
-    left.state === right.state &&
-    left.ownerId === right.ownerId &&
-    left.leaseGeneration === right.leaseGeneration
-  );
-}
-
-function requireMatchingAdmission(
-  expected: ZLinkClientServerServerDescriptor,
-  actual: ZLinkClientServerAdmission
-): void {
-  if (
-    actual.channelName !== expected.channelName ||
-    !routingIdsEqual(actual.serverRid, expected.serverRid) ||
-    actual.lifecycleGeneration !== expected.lifecycleGeneration ||
-    actual.descriptorRevision !== expected.descriptorRevision ||
-    actual.weight !== expected.weight ||
-    actual.state !== expected.state ||
-    actual.securityIdentity !== expected.securityIdentity ||
-    actual.advertisedEndpoint !== expected.endpoint
-  ) {
-    throw new ZLinkConfigurationException(
-      `ClientServer '${expected.channelName}' admission does not match its descriptor.`
-    );
   }
 }

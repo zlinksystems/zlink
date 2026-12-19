@@ -623,15 +623,22 @@ export interface ZLinkBackendSocket extends ZLinkBackendObject {
   dispose(): Promise<void>;
 }
 
+export interface ZLinkBackendConnectionAttempt {
+  readonly endpoint: string;
+  readonly state: number;
+  readonly intentId?: bigint;
+}
+
 export interface ZLinkBackendConnectableSocket extends ZLinkBackendSocket {
   connect(endpoint: string): void;
   disconnect(endpoint: string): void;
+  connectionAttemptsSnapshot?(): readonly ZLinkBackendConnectionAttempt[];
 }
 
 export interface ZLinkBackendDealerSocket extends ZLinkBackendConnectableSocket {
-  receiveAdmission?: import('../../foundation/service-liveness-registry').ServiceLivenessConnection;
   allocateRecord(byteLength: number): Message;
   setRoutingId(routingId: RoutingId): void;
+  setEventLoopHandler?(handler: (receiveReady: boolean, connectReady: boolean) => void): void;
   peerWeight: number;
   sendHighWaterMark: number;
   receiveHighWaterMark: number;

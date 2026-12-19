@@ -1033,65 +1033,6 @@ test('public weights preserve boundaries, descriptor revisions, ratios, and capa
   );
 });
 
-test('ClientServer selection uses overflow-safe weights and excludes zero-weight revisions', () => {
-  const discovery = new ServiceDiscoveryRegistry();
-  const add = (serverRoutingId: string, weight: number, descriptorRevision = 1n) =>
-    discovery.admitClientServer(
-      {
-        channelName: 'orders',
-        serverRoutingId,
-        lifecycleGeneration: 1n,
-        descriptorRevision,
-        weight,
-        state: 'serving',
-        securityIdentity: 'default',
-        effectiveMaxMessageBytes: 1024,
-        advertisedEndpoint: `tcp://${serverRoutingId}:7001`
-      },
-      `${serverRoutingId}-${descriptorRevision}`
-    );
-  assert.equal(add('low', 100), true);
-  assert.equal(add('high', 300), true);
-
-  const counts = new Map<string, number>();
-  for (let index = 0; index < 400; index++) {
-    const selected = discovery.selectClientServer('orders')!.serverRoutingId;
-    counts.set(selected, (counts.get(selected) ?? 0) + 1);
-  }
-  assert.deepEqual(Object.fromEntries(counts), { high: 300, low: 100 });
-  assert.equal(add('high', 0, 2n), true);
-  assert.equal(discovery.selectClientServer('orders')?.serverRoutingId, 'low');
-  assert.throws(() => add('invalid-negative', -1), /0\.\.10000/);
-  assert.throws(() => add('invalid-high', 10_001), /0\.\.10000/);
-});
-
-test('ClientServer keeps a known target observable while its transport is disconnected', () => {
-  const discovery = new ServiceDiscoveryRegistry();
-  const descriptor = {
-    channelName: 'orders',
-    serverRoutingId: 'server-a',
-    lifecycleGeneration: 1n,
-    descriptorRevision: 1n,
-    weight: 100,
-    state: 'serving' as const,
-    securityIdentity: 'default',
-    effectiveMaxMessageBytes: 1024,
-    advertisedEndpoint: 'tcp://server-a:7001'
-  };
-
-  assert.equal(discovery.admitClientServer(descriptor, 'connection-a'), true);
-  assert.equal(discovery.markClientServerDisconnected('orders', 'server-a', 'connection-a'), true);
-  assert.equal(discovery.selectClientServer('orders'), undefined);
-  assert.equal(discovery.clientServerDescriptors('orders')[0]?.state, 'disconnected');
-
-  assert.equal(
-    discovery.admitClientServer({ ...descriptor, state: 'serving' }, 'connection-b'),
-    true
-  );
-  assert.equal(discovery.selectClientServer('orders')?.serverRoutingId, 'server-a');
-  assert.equal(discovery.markClientServerDisconnected('orders', 'server-a', 'connection-a'), false);
-});
-
 test('runtime weight changes increment the local descriptor revision and preserve public bounds', async () => {
   const runtime = rawServiceRuntime({
     descriptor: {
@@ -1553,46 +1494,8 @@ test('liveness uses 5s/15s defaults, reuses outstanding probes, and fences old c
   assert.deepEqual(liveness.tick(25_002).timedOutNodes, ['peer']);
 });
 
-test('ClientServer selection and classic fanout discovery use dedicated descriptor sets', () => {
+test('classic fanout discovery uses its dedicated descriptor set', () => {
   const discovery = new ServiceDiscoveryRegistry();
-  assert.equal(
-    discovery.admitClientServer(
-      {
-        channelName: 'orders',
-        serverRoutingId: 'server-a',
-        lifecycleGeneration: 1n,
-        descriptorRevision: 1n,
-        weight: 100,
-        state: 'serving',
-        securityIdentity: 'default',
-        effectiveMaxMessageBytes: 1024,
-        advertisedEndpoint: 'tcp://server-a:7001'
-      },
-      'connection-a'
-    ),
-    true
-  );
-  assert.equal(discovery.selectClientServer('orders')?.serverRoutingId, 'server-a');
-  assert.equal(discovery.removeClientServer('orders', 'server-a', 'old-connection'), false);
-  assert.equal(
-    discovery.admitClientServer(
-      {
-        channelName: 'orders',
-        serverRoutingId: 'server-a',
-        lifecycleGeneration: 1n,
-        descriptorRevision: 1n,
-        weight: 100,
-        state: 'serving',
-        securityIdentity: 'default',
-        effectiveMaxMessageBytes: 1024,
-        advertisedEndpoint: 'tcp://server-a:7001'
-      },
-      'connection-b'
-    ),
-    true
-  );
-  assert.equal(discovery.removeClientServer('orders', 'server-a', 'connection-a'), false);
-
   assert.equal(
     discovery.admitFanoutPublisher(
       {
@@ -1611,6 +1514,9 @@ test('ClientServer selection and classic fanout discovery use dedicated descript
     discovery.fanoutEndpoints('events').map((value) => value.publisherRoutingId),
     ['publisher-a']
   );
+  assert.equal(discovery.removeFanoutPublisher('events', 'publisher-a', 'old-fanout'), false);
+  assert.equal(discovery.removeFanoutPublisher('events', 'publisher-a', 'fanout-a'), true);
+  assert.deepEqual(discovery.fanoutEndpoints('events'), []);
 });
 
 test('security identity mismatch reject does not mark a peer NotRequired', async () => {

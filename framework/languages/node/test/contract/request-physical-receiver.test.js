@@ -120,11 +120,8 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
           };
           const outbound = new ZLinkChannelOutboundOperations(
             {
-              async awaitClientDealerForOutbound() {
+              clientDealerForOutbound() {
                 return socket;
-              },
-              selectedClientServerRid() {
-                return 'server';
               }
             },
             registry,
@@ -272,60 +269,6 @@ for (const boundary of ['direct', 'socket', 'ClientServer']) {
       }
     }
   }
-}
-
-for (const terminal of ['deadline', 'shutdown']) {
-  test(`ClientServer readiness/${terminal}/submit0`, async (t) => {
-    let now = 0;
-    t.mock.method(performance, 'now', () => now);
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    const runtime = new RequestRuntime();
-    let submits = 0,
-      aborted = 0;
-    const waiting = deferred();
-    const cause = new Error('shutdown');
-    const outbound = new ZLinkChannelOutboundOperations(
-      {
-        awaitClientDealerForOutbound(_channel, signal) {
-          signal.addEventListener(
-            'abort',
-            () => {
-              aborted++;
-              waiting.reject(signal.reason);
-            },
-            { once: true }
-          );
-          return waiting.promise;
-        },
-        selectedClientServerRid() {
-          submits++;
-          return 'unexpected';
-        }
-      },
-      undefined,
-      {
-        flowCreationEnabled() {
-          return false;
-        },
-        beginOutbound() {}
-      },
-      runtime
-    );
-    const caller = observe(outbound.request('channel', 'request', {}, 50));
-    if (terminal === 'deadline') {
-      now += 50;
-      t.mock.timers.tick(50);
-    } else runtime.close(cause);
-    const result = await caller;
-    await barrier();
-    assert.equal(submits, 0);
-    assert.equal(aborted, 1);
-    assert.equal(runtime.registry.size, 0);
-    if (terminal === 'deadline')
-      assert.equal(result.error.kind, framework.ZLinkFrameworkErrorKind.DeadlineExceeded);
-    else assert.equal(result.error, cause);
-    runtime.close();
-  });
 }
 
 for (const cancelled of [false, true]) {
@@ -541,7 +484,7 @@ test('ClientServer pre-aborted custom reason keeps identity and records one term
   let readiness = 0;
   const outbound = new ZLinkChannelOutboundOperations(
     {
-      awaitClientDealerForOutbound() {
+      clientDealerForOutbound() {
         readiness++;
         throw new Error('must not start readiness');
       }
@@ -669,11 +612,8 @@ test('ClientServer rejected caller is not reinjected into physical receiver', as
   };
   const outbound = new ZLinkChannelOutboundOperations(
     {
-      async awaitClientDealerForOutbound() {
+      clientDealerForOutbound() {
         return socket;
-      },
-      selectedClientServerRid() {
-        return 'server';
       }
     },
     undefined,
@@ -2167,11 +2107,8 @@ for (const throwing of [false, true]) {
     });
     const outbound = new ZLinkChannelOutboundOperations(
       {
-        async awaitClientDealerForOutbound() {
+        clientDealerForOutbound() {
           return socket;
-        },
-        selectedClientServerRid() {
-          return 'server';
         }
       },
       undefined,

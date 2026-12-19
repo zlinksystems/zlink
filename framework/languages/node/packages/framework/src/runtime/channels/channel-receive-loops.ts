@@ -344,7 +344,6 @@ export class ZLinkChannelReceiveLoop {
     private readonly roundRobin?: ZLinkReceiveRoundRobinCoordinator,
     private readonly applicationDispatchQueue = new ChannelDispatchQueue(),
     private readonly receivedAtClock: () => Date = () => new Date(),
-    private readonly recordApplicationActivity?: (routingId: unknown) => void,
     private readonly beforeRecv?: () => void
   ) {
     this.receiveOwner = roundRobin?.register() ?? Symbol('channel-receive-owner');
@@ -426,7 +425,6 @@ export class ZLinkChannelReceiveLoop {
                 received.close();
                 break;
               } else {
-                this.recordApplicationActivity?.(received.routingId);
                 applicationJobPermit.markApplicationQueued();
                 queued = true;
                 this.pending.enter();

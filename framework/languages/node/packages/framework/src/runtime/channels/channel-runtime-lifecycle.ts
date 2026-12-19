@@ -597,19 +597,12 @@ export class ZLinkChannelRuntimeLifecycle {
           this.options.sockets.clientServerPeerAddress(channelName, routingId)
       });
       const spotRouteBridge = this.createSpotRouteBridgeForRouter(channelName, router);
-      const serverPeers = this.options.sockets.clientServerServerPeersForChannel(channelName);
       const loop = new ZLinkChannelReceiveLoop(
         channelName,
         router,
         dispatcher,
         spotRouteBridge,
-        (received, socket) =>
-          this.options.sockets.tryHandleClientServerControl(
-            channelName,
-            received,
-            socket,
-            serverPeers
-          ),
+        undefined,
         this.options.adapter.createReadablePoller(router),
         this.options.applicationJobQueue,
         (error) =>
@@ -617,8 +610,6 @@ export class ZLinkChannelRuntimeLifecycle {
         this.receiveRoundRobin,
         undefined,
         undefined,
-        (routingId) =>
-          this.options.sockets.recordClientServerPeerActivity(channelName, routingId, serverPeers),
         () => this.options.sockets.drainClientServerRouterMonitor(channelName)
       );
       this.channelReceiveLoops.push(loop);

@@ -215,7 +215,6 @@ test('ZLinkChannelReceiveLoop drains router monitor before router.recv', async (
     undefined,
     undefined,
     undefined,
-    undefined,
     () => order.push('drain-monitor')
   );
   await loop.run(controller.signal);

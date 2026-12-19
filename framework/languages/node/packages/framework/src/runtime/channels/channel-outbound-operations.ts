@@ -6,8 +6,11 @@ import {
   internalFrameworkErrorKind,
   requestResultToPublicErrorKind
 } from '../framework-errors-internal';
-import { waitRequestReply, remainingRequestTimeout } from '../messaging/request-deadline';
-import { isZLinkBackendResultError } from '../backend/runtime-values';
+import { remainingRequestTimeout } from '../messaging/request-deadline';
+import {
+  RequestResult,
+  isZLinkBackendResultError
+} from '../backend/runtime-values';
 import type { Message } from '../../contracts/Common/Message';
 import {
   ZLinkSubmitStatus,
@@ -73,10 +76,7 @@ export class ZLinkChannelOutboundOperations {
     message: unknown,
     metadata: ReadonlyMap<string, string> = EMPTY_OUTBOUND_METADATA
   ): Promise<ZLinkSubmitResult> {
-    const dealer = await this.sockets.awaitClientDealerForOutbound(channelName);
-    if (dealer === undefined) {
-      return { status: ZLinkSubmitStatus.Shutdown };
-    }
+    const dealer = this.sockets.clientDealerForOutbound(channelName);
     const parts = encodeChannelEnvelopeParts(
       ZLinkChannelMessageKind.Command,
       channelName,
@@ -107,11 +107,7 @@ export class ZLinkChannelOutboundOperations {
       }
       throw error;
     }
-    this.traceSend(
-      channelName,
-      packetName,
-      this.sockets.selectedClientServerRid(channelName, dealer)
-    );
+    this.traceSend(channelName, packetName, undefined);
     return { status: ZLinkSubmitStatus.Submitted };
   }
 
@@ -166,14 +162,13 @@ export class ZLinkChannelOutboundOperations {
     existing?: PendingOperation<unknown>
   ): Promise<TReply> {
     let correlationId: string | undefined;
-    let selectedServerRid: string | undefined;
     const traceTerminal = (result: ZLinkRuntimeMessageFlowResult): void => {
       this.dispatchServices.beginOutbound(ZLinkMessageFlowOutcome.ReplyReceived, result)?.trace({
         surface: ZLinkDispatchErrorSurface.Channel,
         messageKind: ZLinkDispatchMessageKind.Request,
         channelName,
         channelRouteKind: 'client_server',
-        serverRid: selectedServerRid,
+        serverRid: undefined,
         packetName,
         correlationId,
         result
@@ -198,63 +193,45 @@ export class ZLinkChannelOutboundOperations {
             }
           );
 
-          void (async () => {
-            const requestOperation = operation;
-            const deadlineMs = requestOperation.deadlineMs;
-            const deadlineUnixMs = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
-            const readyWait = new AbortController();
-            const readySignal =
-              signal === undefined ? readyWait.signal : AbortSignal.any([signal, readyWait.signal]);
-            const dealer = await waitRequestReply(
-              this.sockets.awaitClientDealerForOutbound(channelName, readySignal),
-              `Channel request '${channelName}'`,
+          const requestOperation = operation;
+          const deadlineMs = requestOperation.deadlineMs;
+          const deadlineUnixMs = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
+          const dealer = this.sockets.clientDealerForOutbound(channelName);
+          correlationId = newChannelCorrelationId();
+          const parts = encodeChannelEnvelopePartsAtDeadline(
+            ZLinkChannelMessageKind.Request,
+            channelName,
+            packetName,
+            request,
+            deadlineUnixMs,
+            undefined,
+            this.codecs,
+            correlationId,
+            this.dispatchServices.flowCreationEnabled(),
+            metadata,
+            dealer.allocateRecord
+          ) as readonly Message[];
+          this.dispatchServices.beginOutbound(ZLinkMessageFlowOutcome.Sent)?.trace({
+            surface: ZLinkDispatchErrorSurface.Channel,
+            messageKind: ZLinkDispatchMessageKind.Request,
+            channelName,
+            channelRouteKind: 'client_server',
+            serverRid: undefined,
+            packetName,
+            correlationId
+          });
+          try {
+            dealer.request(
+              parts,
+              remainingRequestTimeout(`Channel request '${channelName}'`, deadlineMs),
+              onAdmitted,
               requestOperation,
-              () => readyWait.abort()
+              receiver
             );
-            if (dealer === undefined) {
-              throw createInternalFrameworkException(
-                ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
-                `Channel '${channelName}' has no ready ClientServer server before its admission deadline.`
-              );
-            }
-            const serverRid = this.sockets.selectedClientServerRid(channelName, dealer);
-            selectedServerRid = serverRid;
-            correlationId = newChannelCorrelationId();
-            const parts = encodeChannelEnvelopePartsAtDeadline(
-              ZLinkChannelMessageKind.Request,
-              channelName,
-              packetName,
-              request,
-              deadlineUnixMs,
-              undefined,
-              this.codecs,
-              correlationId,
-              this.dispatchServices.flowCreationEnabled(),
-              metadata,
-              dealer.allocateRecord
-            ) as readonly Message[];
-            this.dispatchServices.beginOutbound(ZLinkMessageFlowOutcome.Sent)?.trace({
-              surface: ZLinkDispatchErrorSurface.Channel,
-              messageKind: ZLinkDispatchMessageKind.Request,
-              channelName,
-              channelRouteKind: 'client_server',
-              serverRid,
-              packetName,
-              correlationId
-            });
-            try {
-              dealer.request(
-                parts,
-                remainingRequestTimeout(`Channel request '${channelName}'`, deadlineMs),
-                onAdmitted,
-                requestOperation,
-                receiver
-              );
-            } catch (error) {
-              closeMessages(parts);
-              throw error;
-            }
-          })().catch((error) => receiver.operationFailed(operation.id, error, undefined));
+          } catch (error) {
+            closeMessages(parts);
+            throw error;
+          }
         },
         (raw) => {
           const replyParts = raw as readonly Message[];
@@ -276,8 +253,14 @@ export class ZLinkChannelOutboundOperations {
               error.operation === 'request'
                 ? error.result
                 : submitToRequestResult(error.result, error.phase, error.nativeErrno);
+            // Spec 03-client-server-channel.ko.md:505,563: an in-flight ClientServer
+            // request whose selected Server disconnects finishes with Unavailable.
+            const publicKind =
+              terminal === RequestResult.NotFound
+                ? ZLinkFrameworkErrorKind.Unavailable
+                : requestResultToPublicErrorKind(terminal);
             return new ZLinkFrameworkException(
-              requestResultToPublicErrorKind(terminal),
+              publicKind,
               `Channel '${channelName}' request failed with result ${error.result}.`,
               error
             );

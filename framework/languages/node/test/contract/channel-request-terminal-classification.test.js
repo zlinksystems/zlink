@@ -505,11 +505,8 @@ test('ClientServer send and request map EMSGSIZE submit failure to Rejected', as
     }
   };
   const sockets = {
-    async awaitClientDealerForOutbound() {
+    clientDealerForOutbound() {
       return dealer;
-    },
-    selectedClientServerRid() {
-      return 'server-1';
     }
   };
   const outbound = new ZLinkChannelOutboundOperations(

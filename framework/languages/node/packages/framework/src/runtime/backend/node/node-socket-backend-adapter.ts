@@ -75,7 +75,8 @@ class NodeBackendReceivedRecord {
 
 export function wrapSocket<T extends { close(): void }>(
   nativeInstance: T,
-  pollCompletion?: boolean
+  pollCompletion?: boolean,
+  pollConnect = false
 ): T & ZLinkBackendObject {
   const socket = nativeInstance as T & {
     options?: {
@@ -105,7 +106,13 @@ export function wrapSocket<T extends { close(): void }>(
   const eventLoopPoller =
     pollCompletion === undefined
       ? undefined
-      : new ZLinkNodeEventLoopPoller(nativeInstance as unknown as Socket, pollCompletion, () => {});
+      : new ZLinkNodeEventLoopPoller(
+          nativeInstance as unknown as Socket,
+          pollCompletion,
+          () => {},
+          false,
+          pollConnect
+        );
   const requests = new RequestRuntime();
   let reusableReceived: InstanceType<ZLinkBindingModule['Received']> | undefined;
   const closeReusableReceived = (): void => {
@@ -153,8 +160,27 @@ export function wrapSocket<T extends { close(): void }>(
   const adapter = {
     nativeInstance,
     ...(hasRequest ? { allocateRecord: allocateNativeRecordMessage } : {}),
-    receiveAdmission: undefined as
-      import('../../foundation/service-liveness-registry').ServiceLivenessConnection | undefined,
+    setEventLoopHandler(handler: (receiveReady: boolean, connectReady: boolean) => void): void {
+      eventLoopPoller?.setReadableHandler((receiveReady, _routeReady, connectReady) => {
+        handler(receiveReady, connectReady);
+      });
+    },
+    connectionAttemptsSnapshot(): readonly {
+      readonly endpoint: string;
+      readonly state: number;
+      readonly intentId?: bigint;
+    }[] {
+      const snapshotFn = (
+        nativeInstance as T & {
+          connectionAttemptsSnapshot?: () => readonly {
+            readonly endpoint: string;
+            readonly state: number;
+            readonly intentId?: bigint;
+          }[];
+        }
+      ).connectionAttemptsSnapshot;
+      return typeof snapshotFn === 'function' ? snapshotFn.call(nativeInstance) : [];
+    },
     async dispose(): Promise<void> {
       requests.close();
       eventLoopPoller?.dispose();
@@ -381,7 +407,7 @@ export function wrapSocket<T extends { close(): void }>(
           (nativeInstance as T & { request(): ZLinkBindingRequestOperation }).request(),
           payload,
           timeoutMs,
-          adapter.receiveAdmission?.recordReceived,
+          undefined,
           onAdmitted,
           requestOperation,
           receiver

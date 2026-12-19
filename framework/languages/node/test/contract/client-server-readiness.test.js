@@ -36,7 +36,7 @@ for (const weight of [100, 0]) {
         : framework.ZLinkTopologyState.Degraded);
       assert.equal(status.isReady, weight > 0);
       assert.equal(runtime.isReady('work'), weight > 0);
-      assert.equal(status.readyTargetCount, weight > 0 ? 1 : 0);
+      assert.equal(status.readyTargetCount, 1);
       assert.equal(status.targets.length, 1);
       assert.equal(status.targets[0].weight, weight);
       assert.equal(status.targets[0].state, framework.ZLinkPeerState.Ready);

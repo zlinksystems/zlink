@@ -246,7 +246,12 @@ export function bindingRequestReply(
           receiver.operationFailed(pending.id, error, undefined);
         }
       },
-      (error) => receiver.operationFailed(pending.id, error, undefined)
+      (error) =>
+        receiver.operationFailed(
+          pending.id,
+          translateBindingResultError(error, 'completion'),
+          undefined
+        )
     );
   } else {
     try {

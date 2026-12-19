@@ -187,6 +187,14 @@ export class ZLinkChannelRuntimeManager {
     return this.sockets.channelRouter(channelName);
   }
 
+  clientServerServerWeight(channelName: string): number {
+    return this.sockets.clientServerServerWeight(channelName);
+  }
+
+  setClientServerServerWeight(channelName: string, weight: number): void {
+    this.sockets.setClientServerServerWeight(channelName, weight);
+  }
+
   routeMeshSocket(routerChannelId: string): ZLinkBackendRouterSocket {
     return this.sockets.routeRouter(routerChannelId);
   }

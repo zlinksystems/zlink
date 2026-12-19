@@ -99,11 +99,8 @@ test('ClientServer closes allocated native message once and reports timeout once
 
   const outbound = new ZLinkChannelOutboundOperations(
     {
-      async awaitClientDealerForOutbound() {
+      clientDealerForOutbound() {
         return socket;
-      },
-      selectedClientServerRid() {
-        return 'server';
       }
     },
     { serializers: new Map() },

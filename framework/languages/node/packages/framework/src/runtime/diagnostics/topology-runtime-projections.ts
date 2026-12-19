@@ -24,10 +24,13 @@ import {
   topologyRuntimeIsReady,
   topologyObservationIsTerminal
 } from '../foundation/runtime-state-projections';
-import type {
-  ClientServerDescriptor,
-  FanoutPublisherDescriptor
-} from '../foundation/service-discovery-registry';
+import type { FanoutPublisherDescriptor } from '../foundation/service-discovery-registry';
+
+export interface ClientServerTargetProjection {
+  readonly serverRoutingId: string;
+  readonly weight: number;
+  readonly state: 'preparing' | 'serving' | 'retiring' | 'stopped' | 'error' | 'disconnected';
+}
 
 export { RuntimeEventQueue } from './runtime-observation-queue';
 
@@ -195,11 +198,17 @@ export class ZLinkClientServerRuntimeProjection implements ZLinkClientServerRunt
     const targets = topology.descriptors.map((descriptor) =>
       peerStatusForAvailability(descriptor, ZLinkTopologyReason.NoReadyTarget)
     );
+    // Spec 01-runtime-monitoring.ko.md:275-279:
+    // readyTargetCount includes weight=0 ready targets; IsReady requires host===Serving
+    // and at least one ready target with weight > 0 (for server-only, its own server).
     const readyTargetCount = targets.filter(
+      (target) => target.state === ZLinkPeerState.Ready
+    ).length;
+    const positiveWeightReadyCount = targets.filter(
       (target) => target.state === ZLinkPeerState.Ready && target.weight > 0
     ).length;
     const hostState = this.hostState();
-    const isReady = topologyRuntimeIsReady(hostState, readyTargetCount);
+    const isReady = topologyRuntimeIsReady(hostState, positiveWeightReadyCount);
     return {
       channelName,
       localRole: topology.localRole,
@@ -297,7 +306,7 @@ export class ZLinkFanoutRuntimeProjection implements ZLinkFanoutRuntime {
 }
 
 function peerStatusForAvailability(
-  descriptor: Pick<ClientServerDescriptor, 'serverRoutingId' | 'weight' | 'state'>,
+  descriptor: ClientServerTargetProjection,
   unavailableReason: ZLinkTopologyReason.NoReadyTarget
 ): ZLinkClientServerTargetStatus;
 function peerStatusForAvailability(
@@ -306,7 +315,7 @@ function peerStatusForAvailability(
 ): ZLinkPeerStatus;
 function peerStatusForAvailability(
   descriptor:
-    | Pick<ClientServerDescriptor, 'serverRoutingId' | 'weight' | 'state'>
+    | ClientServerTargetProjection
     | Pick<FanoutPublisherDescriptor, 'publisherRoutingId' | 'state'>,
   noReadyReason: ZLinkTopologyReason.NoReadyTarget | ZLinkTopologyReason.NoReadyPeer
 ): ZLinkClientServerTargetStatus | ZLinkPeerStatus {

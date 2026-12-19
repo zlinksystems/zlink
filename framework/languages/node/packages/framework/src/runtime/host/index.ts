@@ -1917,7 +1917,9 @@ export class ZLinkFrameworkRuntimeHost
         this.shutdownOperation === undefined
           ? undefined
           : {
-              wallTime: this.runtimeDeadline!,
+              wallTime:
+                this.runtimeDeadline ??
+                new Date(Date.now() + Math.max(0, Math.ceil(this.shutdownDeadline!.at - performance.now()))),
               signal: this.shutdownDeadline!.controller.signal
             },
       shutdownSignal: this.shutdownDeadline!.controller.signal,

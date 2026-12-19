@@ -700,11 +700,11 @@ test('channel request completion owner records one terminal for failure, cancell
     {
       expected: 'failed',
       sockets: {
-        async awaitClientDealerForOutbound() {
-          return undefined;
-        },
-        hasKnownClientServerTargets() {
-          return false;
+        clientDealerForOutbound() {
+          throw new framework.ZLinkFrameworkException(
+            framework.ZLinkFrameworkErrorKind.Unavailable,
+            'no ready target'
+          );
         }
       }
     },
@@ -712,39 +712,30 @@ test('channel request completion owner records one terminal for failure, cancell
       expected: 'cancelled',
       signal: AbortSignal.abort(new Error('cancelled')),
       sockets: {
-        async awaitClientDealerForOutbound() {
-          throw new Error('must not await');
-        },
-        hasKnownClientServerTargets() {
-          return false;
+        clientDealerForOutbound() {
+          throw new Error('must not request');
         }
       }
     },
     {
       expected: 'failed',
       sockets: {
-        async awaitClientDealerForOutbound() {
+        clientDealerForOutbound() {
           throw new framework.ZLinkFrameworkException(
             framework.ZLinkFrameworkErrorKind.DeadlineExceeded,
             'request deadline'
           );
-        },
-        hasKnownClientServerTargets() {
-          return true;
         }
       }
     },
     {
       expected: 'shutdown',
       sockets: {
-        async awaitClientDealerForOutbound() {
+        clientDealerForOutbound() {
           throw new framework.ZLinkFrameworkException(
             framework.ZLinkFrameworkErrorKind.ShuttingDown,
             'runtime shutdown'
           );
-        },
-        hasKnownClientServerTargets() {
-          return false;
         }
       }
     }
@@ -790,14 +781,8 @@ test('channel request completion owner records success and in-flight cancellatio
   };
   const success = new ZLinkChannelOutboundOperations(
     {
-      async awaitClientDealerForOutbound() {
+      clientDealerForOutbound() {
         return successDealer;
-      },
-      hasKnownClientServerTargets() {
-        return true;
-      },
-      selectedClientServerRid() {
-        return 'server-1';
       }
     },
     undefined,
@@ -833,14 +818,8 @@ test('channel request completion owner records success and in-flight cancellatio
   };
   const pending = new ZLinkChannelOutboundOperations(
     {
-      async awaitClientDealerForOutbound() {
+      clientDealerForOutbound() {
         return pendingDealer;
-      },
-      hasKnownClientServerTargets() {
-        return true;
-      },
-      selectedClientServerRid() {
-        return 'server-2';
       }
     },
     undefined,
