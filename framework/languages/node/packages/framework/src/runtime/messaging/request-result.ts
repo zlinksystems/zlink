@@ -150,6 +150,14 @@ export function createZLinkRequest<TReply>(
       pending = result.operation.promise;
     } else pending = result.pending.then(onValue, onFailure);
   } catch (error) {
+    if (early.admitted) {
+      const reply = deliverReply?.(Promise.reject(error)) ?? Promise.reject(error);
+      return Object.defineProperty(
+        reply,
+        'admitted',
+        COMPLETED_ADMISSION_PROPERTY
+      ) as ZLinkRequest<TReply>;
+    }
     admission ??= new RequestAdmission();
     admission.fail(error);
     pending = Promise.reject(error);
