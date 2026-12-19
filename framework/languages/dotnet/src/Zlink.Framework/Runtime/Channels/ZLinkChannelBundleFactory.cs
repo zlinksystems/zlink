@@ -50,6 +50,7 @@ internal sealed class ZLinkChannelBundleFactory(ZLinkFrameworkRegistration regis
                 ),
                 actualEndpoint
             );
+            await identity.AttachRouterAsync(router).ConfigureAwait(false);
             bundle = new ZLinkChannelRuntimeBundle(
                 router,
                 localRid: serverRid,

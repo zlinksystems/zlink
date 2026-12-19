@@ -1220,25 +1220,29 @@ public sealed class SingleDealerServerTests
                 100,
                 router.Options.LastEndpoint!
             );
+            // 1) In-flight request sent just before weight 0 reaches client, arriving during
+            // drain (queue still open) -> Rejected.
+            var drainReplyTask = SendRawRequestAsync(dealer, registration.Codecs, "corr-drain");
+            var closedReplyTask = SendRawRequestAsync(dealer, registration.Codecs, "corr-closed");
+            using var recDrain = Received.Create();
+            using var recClosed = Received.Create();
+            var d = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (!router.Recv(recDrain, RecvFlags.DontWait) && DateTime.UtcNow < d)
+                await Task.Delay(5);
+            while (!router.Recv(recClosed, RecvFlags.DontWait) && DateTime.UtcNow < d)
+                await Task.Delay(5);
+
             await identity.AttachRouterAsync(router);
             await identity.MarkDrainingAsync();
 
-            // 1) Arriving during drain (queue still open) -> Rejected.
-            var drainReplyTask = SendRawRequestAsync(dealer, registration.Codecs, "corr-drain");
-            using (var rec = Received.Create())
-            {
-                var d = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-                while (!router.Recv(rec, RecvFlags.DontWait) && DateTime.UtcNow < d)
-                    await Task.Delay(5);
-                await dispatcher.DispatchAsync(
-                    "work",
-                    router,
-                    rec,
-                    gate,
-                    CancellationToken.None,
-                    identity: identity
-                );
-            }
+            await dispatcher.DispatchAsync(
+                "work",
+                router,
+                recDrain,
+                gate,
+                CancellationToken.None,
+                identity: identity
+            );
             var drainReply = await drainReplyTask.WaitAsync(TimeSpan.FromSeconds(5));
             try
             {
@@ -1259,14 +1263,7 @@ public sealed class SingleDealerServerTests
             }
 
             // 2) Rejected after the dispatch queue has closed -> ShuttingDown.
-            var closedReplyTask = SendRawRequestAsync(dealer, registration.Codecs, "corr-closed");
-            using (var rec = Received.Create())
-            {
-                var d = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-                while (!router.Recv(rec, RecvFlags.DontWait) && DateTime.UtcNow < d)
-                    await Task.Delay(5);
-                dispatcher.RejectQueueClosed("work", router, rec, gate);
-            }
+            dispatcher.RejectQueueClosed("work", router, recClosed, gate);
             var closedReply = await closedReplyTask.WaitAsync(TimeSpan.FromSeconds(5));
             try
             {

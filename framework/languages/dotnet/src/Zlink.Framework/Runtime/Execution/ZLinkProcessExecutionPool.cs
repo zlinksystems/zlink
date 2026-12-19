@@ -698,6 +698,7 @@ internal sealed class ZLinkProcessExecutionPool
                 registration.Applied = mask;
             }
         }
+        Monitor.PulseAll(_gate);
         if (source.Closing)
         {
             _sources.Remove(source);
@@ -789,6 +790,29 @@ internal sealed class ZLinkProcessExecutionPool
 
         internal void Add(ISocketMonitor monitor, PollEventFlags events, nuint slot) =>
             AddCore(monitor, events, slot);
+
+        internal void WaitRegistered()
+        {
+            lock (pool._gate)
+            {
+                while (!Closing && Failure is null && !AllRegisteredUnderLock())
+                {
+                    pool._dirty.Add(this);
+                    pool.WakeUnderLock();
+                    Monitor.Wait(pool._gate, 50);
+                }
+                if (Failure is { } failure)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+            }
+        }
+
+        private bool AllRegisteredUnderLock()
+        {
+            foreach (var item in Registrations)
+                if (!item.Registered)
+                    return false;
+            return true;
+        }
 
         private void AddCore(object target, PollEventFlags events, nuint slot)
         {
@@ -948,6 +972,7 @@ internal sealed class ZLinkProcessExecutionPool
                 Closing = true;
                 pool._dirty.Add(this);
                 pool.WakeUnderLock();
+                Monitor.PulseAll(pool._gate);
             }
             try
             {

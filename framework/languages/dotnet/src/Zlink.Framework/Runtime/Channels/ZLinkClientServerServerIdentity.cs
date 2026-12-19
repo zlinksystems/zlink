@@ -88,10 +88,18 @@ internal sealed class ZLinkClientServerServerIdentity(
             Interlocked.Or(ref _workState, FencedBit);
         else
             Interlocked.And(ref _workState, ~FencedBit);
-        _ = _lane.TryPost(
-            static state => state.Identity.ApplyFencedOnLane(state.Fenced),
-            (Identity: this, Fenced: !open)
-        );
+        // Spec 06-state-ownership-and-lanes: OwnerAdmissionChanged may be raised from
+        // ZLinkLocationRuntime's state lane; dispatch to this identity's lane without
+        // nesting two state lanes synchronously.
+        using (ExecutionContext.SuppressFlow())
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(
+                static identity =>
+                    identity._lane.TryPost(static id => id.SyncFencedOnLane(), identity),
+                this,
+                preferLocal: false
+            );
+        }
     }
 
     internal ValueTask<Snapshot> ReadAsync() => _lane.RunAsync(ReadOnLane);
@@ -195,12 +203,9 @@ internal sealed class ZLinkClientServerServerIdentity(
         return ReadOnLane();
     }
 
-    private void ApplyFencedOnLane(bool fenced)
+    private void SyncFencedOnLane()
     {
-        if (fenced)
-            Interlocked.Or(ref _workState, FencedBit);
-        else
-            Interlocked.And(ref _workState, ~FencedBit);
+        var fenced = (Volatile.Read(ref _workState) & FencedBit) != 0;
         if (_fenced == fenced)
             return;
         _fenced = fenced;

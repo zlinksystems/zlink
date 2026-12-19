@@ -205,7 +205,11 @@ internal static class ZLinkEnvelopeCodec
         object? body,
         Type? bodyType,
         ZLinkCodecRegistryBuilder? codecs
-    ) => [EncodeChannelRecordMessage(header, body, bodyType, codecs)];
+    )
+    {
+        var message = EncodeChannelRecordMessage(header, body, bodyType, codecs);
+        return [message];
+    }
 
     internal static Message EncodeChannelRecordMessage(
         ZLinkEnvelopeHeader header,

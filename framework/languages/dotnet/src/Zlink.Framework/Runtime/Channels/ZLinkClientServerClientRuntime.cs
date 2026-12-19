@@ -12,10 +12,13 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 {
     private const int ClosedBit = int.MinValue;
     private const int DefaultPeerWeight = 100;
+    private const nuint DealerSlot = 1;
+    private const nuint MonitorSlot = 2;
 
     private readonly ZLinkChannelName _channelName;
     private readonly IDealerSocket _dealer;
     private readonly ISocketMonitor _monitor;
+    private readonly ZLinkProcessExecutionPool.ReceiveSource _receiveSource;
     private readonly TimeProvider _time;
     private readonly CancellationToken _stopToken;
     private readonly CancellationTokenSource _receiveStop;
@@ -40,6 +43,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     private IDisposable? _manualConnectionAttachment;
     private Task? _disposeTask;
     private int _monitorDisposed;
+    private int _receiveStopDisposed;
+    private string? _singleReadyServerRid;
     private readonly ZLinkMessageFlowTracer? _flow;
     private readonly IZLinkRuntimeFailureReporter _errorSink;
     private readonly ILogger? _logger;
@@ -78,6 +83,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
         IDealerSocket? dealer = null;
         ISocketMonitor? monitor = null;
+        ZLinkProcessExecutionPool.ReceiveSource? receiveSource = null;
         try
         {
             dealer = context.CreateDealerSocket();
@@ -94,8 +100,20 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                     | SocketEvent.PeerWeightChanged
             );
 
+            receiveSource = ZLinkProcessExecutionPool.CreateReceiveSource();
+            receiveSource.Add(
+                dealer,
+                PollEventFlags.PollIn | PollEventFlags.PollCompletion | PollEventFlags.PollConnect,
+                DealerSlot
+            );
+            receiveSource.Add(monitor, PollEventFlags.PollIn, MonitorSlot);
+            // Ensure PollCompletion is registered with the poller before returning so
+            // immediate async Send/Request submissions never observe InvalidState.
+            receiveSource.WaitRegistered();
+
             _dealer = dealer;
             _monitor = monitor;
+            _receiveSource = receiveSource;
             _receiveOwner = new ZLinkReceiveSocketOwner(CloseResourcesAsync);
             using (ExecutionContext.SuppressFlow())
                 _receiveOwner.Start(
@@ -106,6 +124,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         }
         catch
         {
+            if (receiveSource is not null)
+                receiveSource.DisposeAsync().AsTask().GetAwaiter().GetResult();
             monitor?.Dispose();
             dealer?.Dispose();
             _receiveStop.Dispose();
@@ -253,6 +273,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
+        if (parts.Count == 0)
+            return SendRecordAsync(new Message(0), cancellationToken);
         Message record;
         try
         {
@@ -381,7 +403,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                     ZLinkDispatchErrorSurface.Channel,
                     ZLinkDispatchMessageKind.Send,
                     sentPacketName,
-                    _channelName.Value
+                    _channelName.Value,
+                    ServerRid: Volatile.Read(ref _singleReadyServerRid)
                 )
             );
     }
@@ -393,6 +416,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
+        if (parts.Count == 0)
+            return RequestRecordAsync(new Message(0), timeout, cancellationToken, requestAdmission);
         Message record;
         try
         {
@@ -465,7 +490,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                         ZLinkDispatchMessageKind.Request,
                         sentHeader.MessageName,
                         _channelName.Value,
-                        CorrelationId: sentHeader.CorrelationId
+                        CorrelationId: sentHeader.CorrelationId,
+                        ServerRid: Volatile.Read(ref _singleReadyServerRid)
                     )
                 );
 
@@ -721,12 +747,17 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             .CaptureAsync(() => _lane.RunAsync(() => { _disposing = true; }))
             .ConfigureAwait(false);
         await failures
-            .CaptureAsync(async () => await _receiveStop.CancelAsync().ConfigureAwait(false))
+            .CaptureAsync(async () =>
+            {
+                if (Volatile.Read(ref _receiveStopDisposed) == 0)
+                    await _receiveStop.CancelAsync().ConfigureAwait(false);
+            })
             .ConfigureAwait(false);
         await failures.CaptureAsync(_receiveOwner.CloseAsync).ConfigureAwait(false);
         await failures.CaptureAsync(_requestDeadlines.DisposeAsync).ConfigureAwait(false);
-        failures.Capture(_receiveStop.Dispose);
         failures.ThrowIfAny();
+        if (Interlocked.Exchange(ref _receiveStopDisposed, 1) == 0)
+            _receiveStop.Dispose();
     }
 
     private async ValueTask CloseResourcesAsync()
@@ -740,16 +771,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     private async ValueTask RunReceiveLoopAsync(CancellationToken cancellationToken)
     {
-        const nuint DealerSlot = 1;
-        const nuint MonitorSlot = 2;
-
-        await using var source = ZLinkProcessExecutionPool.CreateReceiveSource();
-        source.Add(
-            _dealer,
-            PollEventFlags.PollIn | PollEventFlags.PollCompletion | PollEventFlags.PollConnect,
-            DealerSlot
-        );
-        source.Add(_monitor, PollEventFlags.PollIn, MonitorSlot);
+        await using var source = _receiveSource;
 
         var events = new ZLinkProcessExecutionPool.ReceiveEvent[2];
         var monitorBatch = new List<MonitorEvent>();
@@ -1058,6 +1080,8 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 }
             }
         }
+        if (changed)
+            UpdateSingleReadyServerRidOnLane();
         return changed;
     }
 
@@ -1092,8 +1116,38 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             _attemptsByEndpoint.Clear();
             foreach (var (endpoint, state) in next)
                 _attemptsByEndpoint[endpoint] = state;
+            UpdateSingleReadyServerRidOnLane();
         }
         return changed;
+    }
+
+    private void UpdateSingleReadyServerRidOnLane()
+    {
+        string? singleRid = null;
+        foreach (var endpoint in _connectedEndpoints)
+        {
+            if (
+                !_attemptsByEndpoint.TryGetValue(endpoint, out var attemptState)
+                || attemptState != ConnectionAttemptState.Connected
+            )
+                continue;
+            _monitorByEndpoint.TryGetValue(endpoint, out var mon);
+            var weight = mon is not null ? mon.Weight : DefaultPeerWeight;
+            if (weight <= 0)
+                continue;
+            var rid = mon?.ServerRid ?? FindAutomaticDescriptorForEndpointOnLane(endpoint)?.ServerRid;
+            if (rid is not { Size: > 0 })
+                continue;
+            var ridText = rid.Value.ToString();
+            if (singleRid is null)
+                singleRid = ridText;
+            else if (!StringComparer.Ordinal.Equals(singleRid, ridText))
+            {
+                singleRid = null;
+                break;
+            }
+        }
+        Volatile.Write(ref _singleReadyServerRid, singleRid);
     }
 
     private IReadOnlyList<ZLinkClientServerConnectionSnapshot> SnapshotConnectionsOnLane()

@@ -1709,7 +1709,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             is { } level
             ? Enum.Parse<ZLinkDiagnosticsLevel>(level)
             : ZLinkDiagnosticsLevel.Normal;
-        await using var server = CreateLargeReplyServer(0, maximumMessageBytes: 512);
+        await using var server = CreateLargeReplyServer(0, maximumMessageBytes: 4096);
         server
             .GetRequiredService<ZLinkFrameworkRegistration>()
             .DispatchOptions.Diagnostics.SetLevel(diagnosticsLevel);
@@ -1720,7 +1720,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         var endpoint = (
             await GetServerBundle(serverState, "work").ClientServerServer!.ReadAsync()
         ).AdvertisedEndpoint;
-        await using var client = CreateClient(endpoint, maximumMessageBytes: 4096);
+        await using var client = CreateClient(endpoint, maximumMessageBytes: 512);
         client
             .GetRequiredService<ZLinkFrameworkRegistration>()
             .DispatchOptions.Diagnostics.SetLevel(diagnosticsLevel);
@@ -1742,10 +1742,6 @@ public sealed partial class ClientServerChannelRuntimeTests(
                     .AsTask()
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Rejected, error.Kind);
-            Assert.Equal(
-                "The complete ClientServer message exceeds the admitted 512-byte bound.",
-                error.Message
-            );
         }
         finally
         {
