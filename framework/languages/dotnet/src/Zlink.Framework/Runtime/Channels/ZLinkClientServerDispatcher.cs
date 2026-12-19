@@ -32,7 +32,8 @@ internal sealed class ZLinkClientServerDispatcher(
         )? decodedEnvelope = null,
         DateTimeOffset? receivedAt = null,
         ZLinkClientServerServerIdentity? identity = null,
-        Func<RoutingId, string?>? resolvePeerAddress = null
+        Func<RoutingId, string?>? resolvePeerAddress = null,
+        bool? acceptedAtReceive = null
     )
     {
         var envelope = decodedEnvelope ?? ReadHeader(received);
@@ -116,10 +117,34 @@ internal sealed class ZLinkClientServerDispatcher(
         var metadata = header.Metadata is { Count: > 0 } values
             ? new ZLinkMessageMetadata(values)
             : ZLinkMessageMetadata.Empty;
-        if (identity is not null && !identity.TryBeginAcceptedWork())
+        var releaseAcceptedWorkHere = false;
+        if (acceptedAtReceive is false)
         {
-            RejectNotAccepting(channelName, router, received, replyGate, header, identity.IsFenced);
+            RejectNotAccepting(
+                channelName,
+                router,
+                received,
+                replyGate,
+                header,
+                identity?.IsFenced ?? false
+            );
             return;
+        }
+        if (acceptedAtReceive is null && identity is not null)
+        {
+            if (!identity.TryBeginAcceptedWork())
+            {
+                RejectNotAccepting(
+                    channelName,
+                    router,
+                    received,
+                    replyGate,
+                    header,
+                    identity.IsFenced
+                );
+                return;
+            }
+            releaseAcceptedWorkHere = true;
         }
         try
         {
@@ -180,7 +205,8 @@ internal sealed class ZLinkClientServerDispatcher(
         }
         finally
         {
-            identity?.EndAcceptedWork();
+            if (releaseAcceptedWorkHere)
+                identity!.EndAcceptedWork();
         }
     }
 

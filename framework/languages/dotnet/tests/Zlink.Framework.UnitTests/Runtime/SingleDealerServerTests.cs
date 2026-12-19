@@ -11,6 +11,7 @@ using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
@@ -1346,5 +1347,272 @@ public sealed class SingleDealerServerTests
         await waitTask.WaitAsync(TimeSpan.FromSeconds(2));
 
         identity.EndAcceptedWork();
+    }
+
+    public sealed class QueuedDrainGate(int blockerCount)
+    {
+        private int _enteredBlockers;
+        private readonly ManualResetEventSlim _blockerRelease = new(false);
+        private readonly TaskCompletionSource _allBlockersEntered = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly TaskCompletionSource _queuedGateEntered = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly TaskCompletionSource _queuedGateRelease = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        public Task AllBlockersEntered => _allBlockersEntered.Task;
+        public Task QueuedGateEntered => _queuedGateEntered.Task;
+
+        public void EnterBlocker()
+        {
+            if (Interlocked.Increment(ref _enteredBlockers) == blockerCount)
+                _allBlockersEntered.TrySetResult();
+            _blockerRelease.Wait(TimeSpan.FromSeconds(15));
+        }
+
+        public Task HoldQueuedAsync()
+        {
+            _queuedGateEntered.TrySetResult();
+            return _queuedGateRelease.Task;
+        }
+
+        public void ReleaseBlockers() => _blockerRelease.Set();
+
+        public void ReleaseQueued() => _queuedGateRelease.TrySetResult();
+
+        public void ReleaseAll()
+        {
+            _blockerRelease.Set();
+            _queuedGateRelease.TrySetResult();
+        }
+    }
+
+    public sealed class QueuedDrainPingHandler(QueuedDrainGate gate)
+        : IZLinkRequestHandler<PingRequest, PingReply>
+    {
+        public async ValueTask<PingReply> HandleAsync(
+            PingRequest request,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            if (request.Value.StartsWith("block:", StringComparison.Ordinal))
+                gate.EnterBlocker();
+            else if (request.Value == "queued:0")
+                await gate.HoldQueuedAsync().ConfigureAwait(false);
+            return new PingReply(request.Value);
+        }
+    }
+
+    [Fact]
+    public async Task QueuedRequestsReceivedBeforeDrain_FinishAndHoldDrain_WhilePostDrainRequestIsRejected()
+    {
+        var workerCount = ZLinkProcessExecutionPool.ApplicationWorkerCount;
+        const int queuedCount = 4;
+        var gate = new QueuedDrainGate(workerCount);
+        var serverServices = new ServiceCollection();
+        serverServices.AddSingleton(gate);
+        serverServices.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .SetWeight(200)
+                .AddRequestHandler<QueuedDrainPingHandler, PingRequest, PingReply>();
+        });
+
+        await using var server = serverServices.BuildServiceProvider();
+        var hosted = server
+            .GetServices<IHostedService>()
+            .Single(static s => s is ZLinkFrameworkHostedService);
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        await hosted.StartAsync(CancellationToken.None);
+
+        var endpoint = serverRuntime
+            .GetListenerStatus(ZLinkListenerKind.ClientServer, "work")
+            .Endpoint!;
+        var state = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
+        var bundle = await state.RunStateAsync(() =>
+            state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]
+        );
+        var serverRouter = Assert.IsAssignableFrom<IRouterSocket>(bundle.Socket);
+        var identity = bundle.ClientServerServer!;
+
+        var clientServices = new ServiceCollection();
+        clientServices.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Client().Connect(endpoint)
+        );
+        await using var client = clientServices.BuildServiceProvider();
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+        await clientRuntime.StartAsync(CancellationToken.None);
+        var route = client.GetRequiredService<IZLinkRouteClient>();
+
+        // Connect a raw ROUTER peer before drain so we can deliver a post-drain request
+        // directly to the draining server ROUTER even after its PeerWeight becomes 0.
+        await using var rawCtx = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var postDrainRouter = rawCtx.CreateRouterSocket();
+        postDrainRouter.SetRoutingId(RoutingId.From("post-drain-peer"));
+        postDrainRouter.Options.Linger = TimeSpan.Zero;
+        using var rawMonitor = postDrainRouter.MonitorOpen(SocketEvent.ConnectionReady);
+        postDrainRouter.Connect(endpoint);
+        var readyDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var rawConnected = false;
+        while (DateTime.UtcNow < readyDeadline)
+        {
+            var evt = rawMonitor.Recv(RecvFlags.DontWait);
+            if (evt is { Event: MonitorEventType.ConnectionReady })
+            {
+                rawConnected = true;
+                break;
+            }
+            await Task.Delay(5);
+        }
+        Assert.True(rawConnected);
+
+        await using var rawPoller = ZLinkBackendSocketPoller.Create(postDrainRouter);
+        using var rawPollCts = new CancellationTokenSource();
+        var rawPump = Task.Run(async () =>
+        {
+            while (!rawPollCts.IsCancellationRequested)
+            {
+                try
+                {
+                    await rawPoller
+                        .WaitAsync(TimeSpan.FromMilliseconds(50), rawPollCts.Token)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        });
+
+        Task? stopTask = null;
+        try
+        {
+            // 1. Occupy all application worker turns so subsequent received requests remain in the queue.
+            var blockerTasks = new Task<PingReply>[workerCount];
+            for (var i = 0; i < workerCount; i++)
+                blockerTasks[i] = route
+                    .RequestToChannel("work", new PingRequest($"block:{i}"))
+                    .Timeout(TimeSpan.FromSeconds(15))
+                    .Async<PingReply>()
+                    .AsTask();
+            await gate.AllBlockersEntered.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // 2. Send requests that are received by router.Recv and sit in the dispatch queue.
+            var queuedTasks = new Task<PingReply>[queuedCount];
+            for (var i = 0; i < queuedCount; i++)
+                queuedTasks[i] = route
+                    .RequestToChannel("work", new PingRequest($"queued:{i}"))
+                    .Timeout(TimeSpan.FromSeconds(15))
+                    .Async<PingReply>()
+                    .AsTask();
+
+            var queueDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (
+                state.ApplicationJobQueue.SnapshotStatus().QueuedApplicationJobs < queuedCount
+                && DateTime.UtcNow < queueDeadline
+            )
+                await Task.Delay(5);
+            Assert.True(
+                state.ApplicationJobQueue.SnapshotStatus().QueuedApplicationJobs >= queuedCount
+            );
+
+            // 3. Begin drain while those requests are still queued.
+            stopTask = hosted.StopAsync(CancellationToken.None);
+            var drainDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (
+                (!identity.IsDraining || serverRouter.Options.PeerWeight != 0)
+                && DateTime.UtcNow < drainDeadline
+            )
+                await Task.Delay(5);
+            Assert.True(identity.IsDraining);
+            Assert.Equal(0, serverRouter.Options.PeerWeight);
+
+            // 4. Deliver a post-drain request directly to the draining server ROUTER.
+            var postDrainHeader = new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Request,
+                "work",
+                nameof(PingRequest),
+                ZLinkEnvelopeCodec.DefaultContentType,
+                "post-drain-corr",
+                null,
+                null,
+                null,
+                null
+            );
+            using var postDrainMsg = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
+                postDrainHeader,
+                new PingRequest("post-drain"),
+                typeof(PingRequest),
+                serverRuntime.Registration.Codecs
+            );
+            var postDrainReplyTask = postDrainRouter
+                .Request()
+                .To(identity.ServerRid)
+                .Message(postDrainMsg)
+                .Timeout(TimeSpan.FromSeconds(10))
+                .Async()
+                .Reply;
+
+            var postDrainQueueDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (
+                state.ApplicationJobQueue.SnapshotStatus().QueuedApplicationJobs
+                    < queuedCount + 1
+                && DateTime.UtcNow < postDrainQueueDeadline
+            )
+                await Task.Delay(5);
+
+            // 5. Release initial blockers; queued:0 holds inside handler to prove drain waits for queued work.
+            Assert.False(stopTask.IsCompleted);
+            gate.ReleaseBlockers();
+            await Task.WhenAll(blockerTasks).WaitAsync(TimeSpan.FromSeconds(10));
+            await gate.QueuedGateEntered.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(stopTask.IsCompleted);
+
+            // 6. Release queued:0; all pre-drain queued requests succeed and post-drain is Rejected.
+            gate.ReleaseQueued();
+            var queuedReplies = await Task.WhenAll(queuedTasks).WaitAsync(TimeSpan.FromSeconds(10));
+            for (var i = 0; i < queuedCount; i++)
+                Assert.Equal($"queued:{i}", queuedReplies[i].Value);
+
+            var postDrainReply = await postDrainReplyTask.WaitAsync(TimeSpan.FromSeconds(5));
+            try
+            {
+                var err = Assert.Throws<ZLinkFrameworkException>(() =>
+                    ZLinkClientCallCodec.DecodeChannelRecordReplyAndDispose<PingReply>(
+                        postDrainReply,
+                        "empty",
+                        "failed",
+                        serverRuntime.Registration.Codecs
+                    )
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.Rejected, err.Kind);
+            }
+            catch
+            {
+                ZLinkMessageParts.DisposeAll(postDrainReply);
+                throw;
+            }
+
+            await stopTask.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            gate.ReleaseAll();
+            await rawPollCts.CancelAsync();
+            await rawPump;
+            await clientRuntime.StopAsync(CancellationToken.None);
+            if (stopTask is null)
+                await hosted.StopAsync(CancellationToken.None);
+        }
     }
 }
