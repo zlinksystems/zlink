@@ -583,7 +583,7 @@ raw_client_server_server_t::validated_inbound_t
 raw_client_server_server_t::validate_inbound_record (
   zlink::received_t &received,
   bool capture_flow,
-  const dispatch_options_t *dispatch_options) noexcept
+  const dispatch_options_t *dispatch_options)
 {
     validated_inbound_t result;
     const auto &channel_name = _options.descriptor.channel_name;

@@ -704,6 +704,9 @@ task_t<void> client_server_location_runtime_t::pump ()
                 current = server.pump_task;
             }
             if (const auto completed = take_completed (current)) {
+                if (!*completed)
+                    _channel_runtime.runtime_failures ()->report_diagnostic (
+                      completed->exception ());
                 std::lock_guard dispatch_lock (_server_progress_mutex);
                 if (server.pump_task == current)
                     server.pump_task.reset ();

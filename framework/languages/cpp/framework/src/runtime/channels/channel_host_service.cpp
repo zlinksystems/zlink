@@ -272,7 +272,9 @@ class channel_host_service_t::server_loop_t
             }
             catch (...) {
                 mailbox.end_application_receive_turn ();
-                throw;
+                _receive_turn.reset ();
+                _runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
+                continue;
             }
             return true;
         }

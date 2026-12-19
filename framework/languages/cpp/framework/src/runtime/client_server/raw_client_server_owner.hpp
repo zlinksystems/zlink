@@ -183,7 +183,7 @@ class raw_client_server_server_t
                                     const framework_exception_t &failure) const noexcept;
     validated_inbound_t validate_inbound_record (zlink::received_t &received,
                                                  bool capture_flow,
-                                                 const dispatch_options_t *dispatch_options) noexcept;
+                                                 const dispatch_options_t *dispatch_options);
     task_t<client_server_pump_result_t> enqueue_application_record (
       detail::backend::raw_received_t received,
       messaging::envelope_header_t envelope,
