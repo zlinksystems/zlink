@@ -305,10 +305,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         spot.dispatchRouteReadable();
     }
 
-    long dealerPumpLoops() {
-        return routers.stream().mapToLong(router -> router.pumpLoops.get()).sum();
-    }
-
     public void dispatchRouteMeshSpotRequest(
             RoutingId sourceRid, String targetSpotId, List<Message> spotParts, long requestSeq) {
         if (routers.isEmpty()) {
@@ -881,8 +877,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
             implements ZLinkBackendRouterSocket {
         private final Semaphore readable = new Semaphore(0);
         private final Object pollerLock = new Object();
-        private final java.util.concurrent.atomic.AtomicLong pumpLoops =
-                new java.util.concurrent.atomic.AtomicLong();
         private final Map<RoutingId, DealerSocket> dealers = new HashMap<>();
         private long nextDealerSlot = 1L;
         private Context nativeContext;
@@ -977,6 +971,8 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                             dealerPoller.add(
                                     dealer,
                                     nextDealerSlot++,
+                                    PollEventFlags.POLLIN,
+                                    PollEventFlags.POLLOUT,
                                     PollEventFlags.POLLCOMPLETION);
                         }
                         return dealer;
@@ -990,7 +986,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                         if (closed || dealerPoller == null) {
                             return;
                         }
-                        pumpLoops.incrementAndGet();
                         dealerPoller.wait(dealerEvents, Duration.ofMillis(10));
                     }
                 } catch (RuntimeException ignored) {

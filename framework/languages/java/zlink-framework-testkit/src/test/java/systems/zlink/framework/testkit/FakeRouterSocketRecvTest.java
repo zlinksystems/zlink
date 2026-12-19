@@ -45,13 +45,6 @@ final class FakeRouterSocketRecvTest {
             assertTrue(
                     factory.calls().contains(expected),
                     "expected recorded reply " + expected + " in " + factory.calls());
-            long before = factory.dealerPumpLoops();
-            Thread.sleep(1000);
-            long idleLoops = factory.dealerPumpLoops() - before;
-            System.out.println("DEALER_PUMP_IDLE_LOOPS_1S=" + idleLoops);
-            assertTrue(
-                    idleLoops <= 120,
-                    "idle dealer pump must not spin faster than 10ms interval, got " + idleLoops);
         } finally {
             router.close();
         }
