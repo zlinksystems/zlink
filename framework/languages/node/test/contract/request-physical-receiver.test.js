@@ -1891,13 +1891,39 @@ for (const throwing of [false, true]) {
         failure,
         codecs = 0;
       try {
+        if (source === 'submit') {
+          assert.throws(
+            () =>
+              runtime.observe(
+                1000,
+                (value, physical) => {
+                  entry = value;
+                  receiver = physical;
+                  throw reason;
+                },
+                (value) => {
+                  codecs++;
+                  return value;
+                },
+                () => {
+                  calls++;
+                  if (throwing) throw mapped;
+                  return 'fallback';
+                }
+              ),
+            (error) => error === reason
+          );
+          assert.equal(calls, 0);
+          assert.equal(codecs, 0);
+          assert.equal(runtime.registry.size, 0);
+          return;
+        }
         const caller = observe(
           runtime.observe(
             1000,
             (value, physical) => {
               entry = value;
               receiver = physical;
-              if (source === 'submit') throw reason;
             },
             (value) => {
               codecs++;
@@ -1911,7 +1937,7 @@ for (const throwing of [false, true]) {
             }
           )
         );
-        if (source === 'receiver') receiver.operationFailed(entry.id, reason, undefined);
+        receiver.operationFailed(entry.id, reason, undefined);
         const result = await caller;
         assert.equal(failure, reason);
         assert.equal(calls, 1);

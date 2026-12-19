@@ -249,19 +249,40 @@ test('raw router and dealer requests preserve the binding failure phase', async 
     host.close();
     context.close();
   });
-  for (const request of [
-    () => new Promise((resolve, reject) => router.request('target', [Buffer.from('request')], 1000, resolve, reject)),
-    () => dealer.request([Buffer.from('request')], 1000)
+  for (const callRequest of [
+    (onReply, onFailed) =>
+      router.request('target', [Buffer.from('request')], 1000, onReply, onFailed),
+    (onReply, onFailed) => {
+      dealer.request([Buffer.from('request')], 1000).then(onReply, onFailed);
+    }
   ]) {
     for (const [nextPhase, expected] of [
       ['submit', RequestResult.NotConnected],
       ['completion', RequestResult.NotConnected]
     ]) {
       phase = nextPhase;
-      const error = await request().then(
-        () => null,
-        (failure) => failure
-      );
+      let error = null;
+      if (nextPhase === 'submit') {
+        let notified = false;
+        try {
+          callRequest(
+            () => {
+              notified = true;
+            },
+            () => {
+              notified = true;
+            }
+          );
+        } catch (failure) {
+          error = failure;
+        }
+        assert.ok(error !== null, 'pre-submit failure must throw synchronously');
+        assert.equal(notified, false, 'callbacks must not be notified on pre-submit failure');
+      } else {
+        error = await new Promise((resolve) => {
+          callRequest(() => resolve(null), resolve);
+        });
+      }
       assert.equal(requestFailureResult(error).terminalResult, expected);
     }
   }

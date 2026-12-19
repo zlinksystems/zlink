@@ -385,6 +385,15 @@ export class OperationRegistry<T, Context = unknown> {
     return this.fail(id, new OperationCancelledError(id, message));
   }
 
+  /** Removes a pending entry without notifying its observer or caller (pre-submit failure). */
+  discard(id: bigint): void {
+    const entry = this.take(id);
+    if (entry === undefined) return;
+    entry.failureDispatcher = undefined;
+    entry.observer = undefined;
+    entry.context = undefined;
+  }
+
   isPending(id: bigint): boolean {
     return this.pendingEntry(id) !== undefined;
   }

@@ -235,22 +235,13 @@ export class ZLinkChannelOutboundOperations {
               packetName,
               correlationId
             });
-            const requestReceiver = {
-              operationCompleted: receiver.operationCompleted.bind(receiver),
-              operationFailed: (id: bigint, error: unknown, kind: unknown) => {
-                if (isZLinkBackendResultError(error) && error.phase === 'submit') {
-                  closeMessages(parts);
-                }
-                receiver.operationFailed(id, error, kind);
-              }
-            };
             try {
               dealer.request(
                 parts,
                 remainingRequestTimeout(`Channel request '${channelName}'`, deadlineMs),
                 onAdmitted,
                 requestOperation,
-                requestReceiver
+                receiver
               );
             } catch (error) {
               closeMessages(parts);

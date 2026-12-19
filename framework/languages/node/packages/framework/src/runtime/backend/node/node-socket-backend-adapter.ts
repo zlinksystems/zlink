@@ -67,21 +67,29 @@ export function wrapSocket<T extends { close(): void }>(
     receiver: OperationObserver<unknown, unknown> | undefined
   ): Promise<readonly unknown[]> => {
     const pending = requests.begin(timeoutMs, undefined, requestOperation);
-    submitBindingRequest(
-      operation,
-      payload,
-      timeoutMs,
-      recordReceived,
-      onAdmitted,
-      pending,
-      receiver ?? {
+    if (receiver !== undefined) {
+      submitBindingRequest(
+        operation,
+        payload,
+        timeoutMs,
+        recordReceived,
+        onAdmitted,
+        pending,
+        receiver
+      );
+      return pending.promise as Promise<readonly unknown[]>;
+    }
+    try {
+      submitBindingRequest(operation, payload, timeoutMs, recordReceived, onAdmitted, pending, {
         operationCompleted: (_id, parts) => {
           if (!pending.reply(parts))
             closeBindingReply(parts as readonly import('@zlink-systems/zlink').Message[]);
         },
         operationFailed: (_id, error) => pending.replyFailure(error)
-      }
-    );
+      });
+    } catch (error) {
+      pending.replyFailure(error);
+    }
     return pending.promise as Promise<readonly unknown[]>;
   };
   const adapter = {

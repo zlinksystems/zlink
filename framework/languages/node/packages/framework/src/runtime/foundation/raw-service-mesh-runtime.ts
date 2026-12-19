@@ -987,14 +987,6 @@ export class RawServiceMeshRuntime {
             receiver.operationCompleted(existing?.id ?? 0n, fields, undefined);
           },
           (error) => {
-            if (
-              existing === undefined &&
-              wire !== undefined &&
-              isZLinkBackendResultError(error) &&
-              error.phase === 'submit'
-            ) {
-              closeWire(wire);
-            }
             receiver.operationFailed(existing?.id ?? 0n, error, undefined);
           },
           this.topology.admittedPeer(targetNodeRoutingId)?.liveness?.recordReceived,
@@ -1019,9 +1011,6 @@ export class RawServiceMeshRuntime {
         timeoutMs,
         replyFields,
         (error) => {
-          if (wire !== undefined && isZLinkBackendResultError(error) && error.phase === 'submit') {
-            closeWire(wire);
-          }
           throw error;
         },
         admission?.recordReceived,

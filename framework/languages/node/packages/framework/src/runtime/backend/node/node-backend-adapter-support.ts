@@ -193,6 +193,7 @@ export function submitBindingRequest(
   pending: PendingOperation<unknown>,
   receiver: import('../../foundation/operation-registry').OperationObserver<unknown, unknown>
 ): void {
+  let submission: import('@zlink-systems/zlink').RequestSubmission;
   try {
     let current: ZLinkBindingRequestSubmitOperation | undefined;
     if (Array.isArray(payload)) {
@@ -210,17 +211,11 @@ export function submitBindingRequest(
         Math.min(timeoutMs, remainingRequestTimeout('Request', pending.deadlineMs) ?? timeoutMs)
       );
     }
-    let submission: import('@zlink-systems/zlink').RequestSubmission;
-    try {
-      submission = current.submit();
-    } catch (error) {
-      receiver.operationFailed(pending.id, translateBindingResultError(error, 'submit'), undefined);
-      return;
-    }
-    bindingRequestReply(submission, receiver, pending, recordReceived, onAdmitted);
+    submission = current.submit();
   } catch (error) {
-    receiver.operationFailed(pending.id, translateBindingResultError(error, 'submit'), undefined);
+    throw translateBindingResultError(error, 'submit');
   }
+  bindingRequestReply(submission, receiver, pending, recordReceived, onAdmitted);
 }
 
 export function bindingRequestReply(
