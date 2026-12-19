@@ -118,7 +118,7 @@ def result_from_artifacts(args, command, source_artifact, target_artifact, sourc
     submitted = observation.get("submitted")
     if type(submitted) is not int or submitted < observation["completed"]:
         raise ValueError("artifact submitted count is invalid")
-    peak_limit = submitted if args.language == "cpp" and args.mode == "request" else args.concurrency
+    peak_limit = submitted if args.mode == "request" else args.concurrency
     peak = observation.get("peakInFlight")
     if type(peak) is not int or not 0 < peak <= peak_limit:
         raise ValueError(f"artifact peakInFlight is outside the range 1..{peak_limit}")
