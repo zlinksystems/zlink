@@ -23,18 +23,26 @@ internal sealed class ZLinkChannelReceiveLoop(
     )
     {
         await using var receivePoller = ZLinkBackendSocketPoller.Create(router);
-        var applicationDispatch =
-            new ZLinkChannelApplicationDispatchQueue<ClientServerDispatchWork>(
-                $"client-server-application:{channelName}",
-                errorSink,
-                cancellationToken,
-                forceStopToken,
-                DispatchClientServerAsync,
-                RejectClientServerDispatch
-            );
+        var receiveStoragePool = new ZLinkReceivedStoragePool();
+        ZLinkChannelApplicationDispatchQueue<ClientServerDispatchWork> applicationDispatch = null!;
+        ClientServerChannelDispatchContext dispatchContext = null!;
+        applicationDispatch = new ZLinkChannelApplicationDispatchQueue<ClientServerDispatchWork>(
+            $"client-server-application:{channelName}",
+            errorSink,
+            cancellationToken,
+            forceStopToken,
+            (work, token) => dispatchContext.DispatchAsync(work, token),
+            work => dispatchContext.Reject(work)
+        );
+        dispatchContext = new ClientServerChannelDispatchContext(
+            clientServerDispatcher,
+            channelName,
+            router,
+            receiveStoragePool,
+            applicationDispatch.ReplyGate
+        );
         try
         {
-            var receiveStoragePool = new ZLinkReceivedStoragePool();
             await identity.AttachRouterAsync(router).ConfigureAwait(false);
             try
             {
@@ -64,6 +72,7 @@ internal sealed class ZLinkChannelReceiveLoop(
                             )
                             .ConfigureAwait(false);
                         var startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                        var receivedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
                         var records = 0;
                         long bytes = 0;
                         while (reservation.Count != 0 && !cancellationToken.IsCancellationRequested)
@@ -78,17 +87,23 @@ internal sealed class ZLinkChannelReceiveLoop(
                                 received = receiveStoragePool.Rent();
                                 if (!router.Recv(received, RecvFlags.DontWait))
                                     break;
-                                var receivedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
                                 admission = reservation.Claim()!;
                                 records++;
                                 bytes = checked(
-                                    bytes + ZLinkReceiveBatchBudget.MeasureParts(received.Parts)
+                                    bytes
+                                        + (
+                                            received.IsSinglePart
+                                                ? Math.Max(received.FirstPart().Size, 0)
+                                                : ZLinkReceiveBatchBudget.MeasureParts(
+                                                    received.Parts
+                                                )
+                                        )
                                 );
 
                                 if (
                                     received.ReplyToken is null
-                                    && received.Parts.Count == 1
-                                    && received.Parts[0].Size == 0
+                                    && received.IsSinglePart
+                                    && received.FirstPart().Size == 0
                                 )
                                     continue;
                                 if (received.RoutingId is not { } applicationSource)
@@ -102,9 +117,16 @@ internal sealed class ZLinkChannelReceiveLoop(
                                 var admittedMaximumMessageBytes = admitted.MaximumMessageBytes;
                                 var withinApplicationBound =
                                     admitted.Found
-                                    && ZLinkClientServerMessageBound.Fits(
-                                        received.Parts,
-                                        admittedMaximumMessageBytes
+                                    && (
+                                        received.IsSinglePart
+                                            ? ZLinkClientServerMessageBound.Fits(
+                                                received.FirstPart(),
+                                                admittedMaximumMessageBytes
+                                            )
+                                            : ZLinkClientServerMessageBound.Fits(
+                                                received.Parts,
+                                                admittedMaximumMessageBytes
+                                            )
                                     );
                                 var envelope = withinApplicationBound
                                     ? clientServerDispatcher.ReadHeader(received.Parts)
@@ -151,11 +173,7 @@ internal sealed class ZLinkChannelReceiveLoop(
                                 _ = await applicationDispatch
                                     .PostAsync(
                                         new ClientServerDispatchWork(
-                                            channelName,
-                                            router,
                                             owned,
-                                            receiveStoragePool,
-                                            applicationDispatch.ReplyGate,
                                             admittedMaximumMessageBytes,
                                             admission,
                                             envelope,
@@ -215,42 +233,51 @@ internal sealed class ZLinkChannelReceiveLoop(
         }
     }
 
-    private void RejectClientServerDispatch(ClientServerDispatchWork work)
-    {
-        try
-        {
-            work.ReceiveStoragePool.Return(work.Received);
-        }
-        finally
-        {
-            work.Admission.Dispose();
-        }
-    }
-
-    private async ValueTask DispatchClientServerAsync(
-        ClientServerDispatchWork work,
-        CancellationToken cancellationToken
+    private sealed class ClientServerChannelDispatchContext(
+        ZLinkClientServerDispatcher dispatcher,
+        string channelName,
+        IRouterSocket router,
+        ZLinkReceivedStoragePool receiveStoragePool,
+        ZLinkChannelReplyGate replyGate
     )
     {
-        try
+        internal void Reject(ClientServerDispatchWork work)
         {
-            using var invocation = ZLinkApplicationJobQueueInvocation.Enter(work.Admission);
-            await clientServerDispatcher
-                .DispatchAsync(
-                    work.ChannelName,
-                    work.Router,
-                    work.Received,
-                    work.ReplyGate,
-                    work.MaximumMessageBytes,
-                    cancellationToken,
-                    work.Envelope,
-                    work.ReceivedAt
-                )
-                .ConfigureAwait(false);
+            try
+            {
+                receiveStoragePool.Return(work.Received);
+            }
+            finally
+            {
+                work.Admission.Dispose();
+            }
         }
-        finally
+
+        internal async ValueTask DispatchAsync(
+            ClientServerDispatchWork work,
+            CancellationToken cancellationToken
+        )
         {
-            work.ReceiveStoragePool.Return(work.Received);
+            try
+            {
+                using var invocation = ZLinkApplicationJobQueueInvocation.Enter(work.Admission);
+                await dispatcher
+                    .DispatchAsync(
+                        channelName,
+                        router,
+                        work.Received,
+                        replyGate,
+                        work.MaximumMessageBytes,
+                        cancellationToken,
+                        work.Envelope,
+                        work.ReceivedAt
+                    )
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                receiveStoragePool.Return(work.Received);
+            }
         }
     }
 
@@ -590,11 +617,7 @@ internal sealed class ZLinkChannelReceiveLoop(
         ) != 0;
 
     private readonly record struct ClientServerDispatchWork(
-        string ChannelName,
-        IRouterSocket Router,
         Received Received,
-        ZLinkReceivedStoragePool ReceiveStoragePool,
-        ZLinkChannelReplyGate ReplyGate,
         uint MaximumMessageBytes,
         ZLinkApplicationJobQueueLease Admission,
         (

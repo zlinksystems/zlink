@@ -1119,7 +1119,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 ZLinkClientServerControlProtocol.NormalizeMaximumMessageBytes(
                     socketConfig.MaxMessageSize
                 );
-            Socket.SetRoutingId(RoutingId.From($"csc-{Guid.NewGuid():N}"));
+            Socket.SetRoutingId(RoutingId.From(Guid.NewGuid()));
             ZLinkChannelBundleFactory.ApplySocketConfig(Socket.Options, socketConfig);
             Socket.Options.Probe = false;
             _monitor = monitoring.OpenSocketMonitor(Socket);
