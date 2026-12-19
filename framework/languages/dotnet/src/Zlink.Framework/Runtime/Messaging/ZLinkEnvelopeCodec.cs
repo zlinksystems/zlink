@@ -193,6 +193,13 @@ internal static class ZLinkEnvelopeCodec
         return record.AsChannelPayload();
     }
 
+    internal static ZLinkMultipartPayloadView DecodeChannelRecord(Message part)
+    {
+        if (!ZLinkRecordCodec.TryRead(part, ZLinkRecordKind.Channel, out var record))
+            throw MissingHeader();
+        return record.AsChannelPayload();
+    }
+
     internal static IReadOnlyList<Message> EncodeChannelRecord(
         ZLinkEnvelopeHeader header,
         object? body,

@@ -43,6 +43,12 @@ internal sealed class ZLinkChannelReceiveLoop(
         );
         try
         {
+            var pendingBatch = new List<ClientServerDispatchWork>(
+                ZLinkReceiveBatchBudget.MaximumRecords
+            );
+            var pendingLeases = new List<ZLinkApplicationJobQueueLease>(
+                ZLinkReceiveBatchBudget.MaximumRecords
+            );
             await identity.AttachRouterAsync(router).ConfigureAwait(false);
             try
             {
@@ -73,144 +79,181 @@ internal sealed class ZLinkChannelReceiveLoop(
                             .ConfigureAwait(false);
                         var startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
                         var receivedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
+                        var flowCaptureEnabled = clientServerDispatcher.FlowCaptureEnabled;
                         var records = 0;
                         long bytes = 0;
-                        while (reservation.Count != 0 && !cancellationToken.IsCancellationRequested)
+                        var batchFlushed = false;
+                        try
                         {
-                            if (ZLinkReceiveBatchBudget.IsExhausted(records, bytes, startedAt))
-                                break;
-                            await receivePoller.ResumeAsync().ConfigureAwait(false);
-                            Received? received = null;
-                            ZLinkApplicationJobQueueLease? admission = null;
-                            try
+                            while (
+                                reservation.Count != 0 && !cancellationToken.IsCancellationRequested
+                            )
                             {
-                                received = receiveStoragePool.Rent();
-                                if (!router.Recv(received, RecvFlags.DontWait))
+                                if (ZLinkReceiveBatchBudget.IsExhausted(records, bytes, startedAt))
                                     break;
-                                admission = reservation.Claim()!;
-                                records++;
-                                bytes = checked(
-                                    bytes
-                                        + (
-                                            received.IsSinglePart
-                                                ? Math.Max(received.FirstPart().Size, 0)
-                                                : ZLinkReceiveBatchBudget.MeasureParts(
-                                                    received.Parts
-                                                )
-                                        )
-                                );
-
-                                if (
-                                    received.ReplyToken is null
-                                    && received.IsSinglePart
-                                    && received.FirstPart().Size == 0
-                                )
-                                    continue;
-                                if (received.RoutingId is not { } applicationSource)
-                                    continue;
-                                var admitted = await identity
-                                    .ObserveReceivedRecordAsync(
-                                        applicationSource,
-                                        received.RouteGeneration
-                                    )
-                                    .ConfigureAwait(false);
-                                var admittedMaximumMessageBytes = admitted.MaximumMessageBytes;
-                                var withinApplicationBound =
-                                    admitted.Found
-                                    && (
-                                        received.IsSinglePart
-                                            ? ZLinkClientServerMessageBound.Fits(
-                                                received.FirstPart(),
-                                                admittedMaximumMessageBytes
-                                            )
-                                            : ZLinkClientServerMessageBound.Fits(
-                                                received.Parts,
-                                                admittedMaximumMessageBytes
+                                await receivePoller.ResumeAsync().ConfigureAwait(false);
+                                Received? received = null;
+                                ZLinkApplicationJobQueueLease? admission = null;
+                                try
+                                {
+                                    received = receiveStoragePool.Rent();
+                                    if (!router.Recv(received, RecvFlags.DontWait))
+                                        break;
+                                    admission = reservation.Claim()!;
+                                    records++;
+                                    var isSinglePart = received.IsSinglePart;
+                                    var firstPart = isSinglePart ? received.FirstPart() : null;
+                                    bytes = checked(
+                                        bytes
+                                            + (
+                                                isSinglePart
+                                                    ? Math.Max(firstPart!.Size, 0)
+                                                    : ZLinkReceiveBatchBudget.MeasureParts(
+                                                        received.Parts
+                                                    )
                                             )
                                     );
-                                var envelope = withinApplicationBound
-                                    ? clientServerDispatcher.ReadHeader(received.Parts)
-                                    : default;
-                                if (envelope.Header is null)
-                                {
-                                    var validControl =
-                                        ZLinkClientServerControlProtocol.TryDecodeRecord(
-                                            received.Parts,
-                                            out var control
+
+                                    if (
+                                        received.ReplyToken is null
+                                        && isSinglePart
+                                        && firstPart!.Size == 0
+                                    )
+                                        continue;
+                                    if (received.RoutingId is not { } applicationSource)
+                                        continue;
+                                    var admitted = await identity
+                                        .ObserveReceivedRecordAsync(
+                                            applicationSource,
+                                            received.RouteGeneration
+                                        )
+                                        .ConfigureAwait(false);
+                                    var admittedMaximumMessageBytes = admitted.MaximumMessageBytes;
+                                    var withinApplicationBound =
+                                        admitted.Found
+                                        && (
+                                            isSinglePart
+                                                ? ZLinkClientServerMessageBound.Fits(
+                                                    firstPart!,
+                                                    admittedMaximumMessageBytes
+                                                )
+                                                : ZLinkClientServerMessageBound.Fits(
+                                                    received.Parts,
+                                                    admittedMaximumMessageBytes
+                                                )
                                         );
-                                    if (validControl || control?.Hello is not null)
+                                    if (isSinglePart)
                                     {
-                                        ReplyClientServerControl(
+                                        var span = firstPart!.AsReadOnlySpan();
+                                        if (
+                                            span.Length >= ZLinkRecordCodec.PrefixSize
+                                            && span[0] == (byte)ZLinkRecordKind.Service
+                                        )
+                                        {
+                                            var validControl =
+                                                ZLinkClientServerControlProtocol.TryDecodeRecord(
+                                                    received.Parts,
+                                                    out var control
+                                                );
+                                            if (validControl || control?.Hello is not null)
+                                            {
+                                                ReplyClientServerControl(
+                                                    router,
+                                                    received,
+                                                    validControl ? control : null,
+                                                    identity,
+                                                    errorSink,
+                                                    cancellationToken
+                                                );
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                    if (!admitted.Found)
+                                        continue;
+                                    if (!withinApplicationBound)
+                                    {
+                                        clientServerDispatcher.RejectMessageTooLarge(
+                                            channelName,
                                             router,
                                             received,
-                                            validControl ? control : null,
-                                            identity,
-                                            errorSink,
-                                            cancellationToken
+                                            applicationDispatch.ReplyGate,
+                                            admittedMaximumMessageBytes
                                         );
                                         continue;
                                     }
-                                }
-                                if (!admitted.Found)
-                                    continue;
-                                if (!withinApplicationBound)
-                                {
-                                    clientServerDispatcher.RejectMessageTooLarge(
-                                        channelName,
-                                        router,
-                                        received,
-                                        applicationDispatch.ReplyGate,
-                                        admittedMaximumMessageBytes
-                                    );
-                                    continue;
-                                }
-                                var owned = received;
-                                clientServerDispatcher.TraceAdmission(
-                                    envelope.Header,
-                                    channelName,
-                                    admission
-                                );
-                                _ = await applicationDispatch
-                                    .PostAsync(
+                                    (
+                                        ZLinkEnvelopeHeader? Header,
+                                        ZLinkEnvelopeProtocolException? Error,
+                                        ZLinkMultipartPayloadView Payload
+                                    )? envelope = null;
+                                    if (flowCaptureEnabled)
+                                    {
+                                        var traced = clientServerDispatcher.ReadHeader(received);
+                                        if (traced.Header is not null)
+                                            clientServerDispatcher.TraceReceived(
+                                                traced.Header,
+                                                channelName
+                                            );
+                                        envelope = traced;
+                                    }
+                                    pendingBatch.Add(
                                         new ClientServerDispatchWork(
-                                            owned,
+                                            received,
                                             admittedMaximumMessageBytes,
                                             admission,
                                             envelope,
                                             receivedAt
-                                        ),
-                                        cancellationToken
-                                    )
-                                    .ConfigureAwait(false);
-                                // PostAsync either handed ownership to the queue or ran the
-                                // rejection callback. Keep the storage local until that result is
-                                // known so a pre-handoff exception is returned by this loop's
-                                // finally block.
-                                received = null;
-                                admission = null;
+                                        )
+                                    );
+                                    pendingLeases.Add(admission);
+                                    // Ownership moved to pendingBatch; flush submits it after
+                                    // MarkQueuedBatch runs, or finally rejects any unsubmitted entry.
+                                    received = null;
+                                    admission = null;
+                                }
+                                catch (Exception) when (cancellationToken.IsCancellationRequested)
+                                {
+                                    throw;
+                                }
+                                catch (ObjectDisposedException)
+                                {
+                                    return;
+                                }
+                                catch (Exception exception)
+                                {
+                                    errorSink.ReportRuntimeTaskException(
+                                        $"client-server-dispatch:{channelName}",
+                                        exception
+                                    );
+                                    break;
+                                }
+                                finally
+                                {
+                                    if (received is { } storage)
+                                        receiveStoragePool.Return(storage);
+                                    admission?.Dispose();
+                                }
                             }
-                            catch (Exception) when (cancellationToken.IsCancellationRequested)
-                            {
-                                throw;
-                            }
-                            catch (ObjectDisposedException)
-                            {
-                                return;
-                            }
-                            catch (Exception exception)
-                            {
-                                errorSink.ReportRuntimeTaskException(
-                                    $"client-server-dispatch:{channelName}",
-                                    exception
-                                );
-                                break;
-                            }
-                            finally
-                            {
-                                if (received is { } storage)
-                                    receiveStoragePool.Return(storage);
-                                admission?.Dispose();
-                            }
+                            batchFlushed = true;
+                            await FlushClientServerBatchAsync(
+                                    applicationJobQueue,
+                                    applicationDispatch,
+                                    dispatchContext,
+                                    channelName,
+                                    flowCaptureEnabled,
+                                    pendingBatch,
+                                    pendingLeases,
+                                    cancellationToken
+                                )
+                                .ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            if (!batchFlushed)
+                                RejectPendingClientServerBatch(pendingBatch, dispatchContext);
+                            pendingBatch.Clear();
+                            pendingLeases.Clear();
                         }
                     }
                     finally
@@ -231,6 +274,67 @@ internal sealed class ZLinkChannelReceiveLoop(
             // (client-server channel section 6, step 4).
             await applicationDispatch.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    private async ValueTask FlushClientServerBatchAsync(
+        ZLinkApplicationJobQueue applicationJobQueue,
+        ZLinkChannelApplicationDispatchQueue<ClientServerDispatchWork> applicationDispatch,
+        ClientServerChannelDispatchContext dispatchContext,
+        string channelName,
+        bool flowCaptureEnabled,
+        List<ClientServerDispatchWork> pendingBatch,
+        List<ZLinkApplicationJobQueueLease> pendingLeases,
+        CancellationToken cancellationToken
+    )
+    {
+        if (pendingBatch.Count == 0)
+            return;
+        var nextIndex = 0;
+        try
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return;
+            // Transition all reserved permits in this batch to queued before any item is
+            // visible to workers or signaled.
+            applicationJobQueue.MarkQueuedBatch(pendingLeases);
+            if (flowCaptureEnabled)
+            {
+                for (var index = 0; index < pendingBatch.Count; index++)
+                {
+                    if (pendingBatch[index].Envelope?.Header is { } header)
+                        clientServerDispatcher.TraceAdmitted(header, channelName);
+                }
+            }
+            while (nextIndex < pendingBatch.Count)
+            {
+                var work = pendingBatch[nextIndex++];
+                try
+                {
+                    _ = await applicationDispatch
+                        .PostAsync(work, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    dispatchContext.Reject(work);
+                    throw;
+                }
+            }
+        }
+        finally
+        {
+            for (; nextIndex < pendingBatch.Count; nextIndex++)
+                dispatchContext.Reject(pendingBatch[nextIndex]);
+        }
+    }
+
+    private static void RejectPendingClientServerBatch(
+        List<ClientServerDispatchWork> pendingBatch,
+        ClientServerChannelDispatchContext dispatchContext
+    )
+    {
+        for (var index = 0; index < pendingBatch.Count; index++)
+            dispatchContext.Reject(pendingBatch[index]);
     }
 
     private sealed class ClientServerChannelDispatchContext(
@@ -624,7 +728,7 @@ internal sealed class ZLinkChannelReceiveLoop(
             ZLinkEnvelopeHeader? Header,
             ZLinkEnvelopeProtocolException? Error,
             ZLinkMultipartPayloadView Payload
-        ) Envelope,
+        )? Envelope,
         DateTimeOffset ReceivedAt
     );
 

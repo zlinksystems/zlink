@@ -40,10 +40,21 @@ internal static class ZLinkRecordCodec
         out ZLinkRecordView view
     )
     {
-        view = default;
         if (parts.Count != 1)
+        {
+            view = default;
             return false;
-        var message = parts[0];
+        }
+        return TryRead(parts[0], expected, out view);
+    }
+
+    internal static bool TryRead(
+        Message message,
+        ZLinkRecordKind expected,
+        out ZLinkRecordView view
+    )
+    {
+        view = default;
         var bytes = message.AsReadOnlySpan();
         if (bytes.Length < PrefixSize || bytes[0] != (byte)expected)
             return false;

@@ -8,6 +8,8 @@ internal sealed class ZLinkClientServerDispatcher(
     ZLinkDispatchErrorReporter? dispatchErrors = null
 )
 {
+    internal bool FlowCaptureEnabled => flowCaptureEnabled();
+
     public async ValueTask DispatchAsync(
         string channelName,
         IRouterSocket router,
@@ -23,7 +25,7 @@ internal sealed class ZLinkClientServerDispatcher(
         DateTimeOffset? receivedAt = null
     )
     {
-        var envelope = decodedEnvelope ?? ReadHeader(received.Parts);
+        var envelope = decodedEnvelope ?? ReadHeader(received);
         ZLinkEnvelopeHeader header;
         try
         {
@@ -138,6 +140,25 @@ internal sealed class ZLinkClientServerDispatcher(
         ZLinkEnvelopeHeader? Header,
         ZLinkEnvelopeProtocolException? Error,
         ZLinkMultipartPayloadView Payload
+    ) ReadHeader(Received received)
+    {
+        try
+        {
+            var payload = received.IsSinglePart
+                ? ZLinkEnvelopeCodec.DecodeChannelRecord(received.FirstPart())
+                : ZLinkEnvelopeCodec.DecodeChannelRecord(received.Parts);
+            return (ZLinkEnvelopeCodec.DecodeHeader(payload, flowCaptureEnabled()), null, payload);
+        }
+        catch (ZLinkEnvelopeProtocolException error)
+        {
+            return (null, error, default);
+        }
+    }
+
+    internal (
+        ZLinkEnvelopeHeader? Header,
+        ZLinkEnvelopeProtocolException? Error,
+        ZLinkMultipartPayloadView Payload
     ) ReadHeader(IReadOnlyList<Message> parts)
     {
         try
@@ -151,10 +172,22 @@ internal sealed class ZLinkClientServerDispatcher(
         }
     }
 
-    internal void TraceAdmission(
+    internal void TraceReceived(ZLinkEnvelopeHeader? header, string channelName) =>
+        TraceFlowStep(header, channelName, ZLinkMessageFlowOutcome.Received, updateHeaderFlow: true);
+
+    internal void TraceAdmitted(ZLinkEnvelopeHeader? header, string channelName) =>
+        TraceFlowStep(
+            header,
+            channelName,
+            ZLinkMessageFlowOutcome.Admitted,
+            updateHeaderFlow: false
+        );
+
+    private void TraceFlowStep(
         ZLinkEnvelopeHeader? header,
         string channelName,
-        ZLinkApplicationJobQueueLease admission
+        ZLinkMessageFlowOutcome outcome,
+        bool updateHeaderFlow
     )
     {
         if (
@@ -169,11 +202,13 @@ internal sealed class ZLinkClientServerDispatcher(
             flowCaptureEnabled(),
             ZLinkFlowOrigin.Inbound
         );
-        if (ZLinkFlowContext.Current is { } current)
+        if (updateHeaderFlow && ZLinkFlowContext.Current is { } current)
         {
             header.FlowId = current.FlowId;
             header.FlowOrigin = current.Origin;
         }
+        if (dispatchErrors is null)
+            return;
         var scope = new ZLinkDispatchFlowScope(
             ZLinkDispatchErrorSurface.Channel,
             flowCaptureEnabled(),
@@ -185,11 +220,7 @@ internal sealed class ZLinkClientServerDispatcher(
             header.ContentType,
             header.CorrelationId
         );
-        if (dispatchErrors is not null)
-            scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Received);
-        admission.MarkQueued();
-        if (dispatchErrors is not null)
-            scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Admitted);
+        scope.Trace(dispatchErrors, outcome);
     }
 
     private void ReplyProtocolError(
