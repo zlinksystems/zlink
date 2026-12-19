@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"runtime"
 	"testing"
+	"time"
 
 	zlink "zlink.systems/zlink"
 )
@@ -153,5 +154,97 @@ func TestReceiveReusesPartsAcrossCgoAttempts(t *testing.T) {
 	}
 	if live.Data() != nil || live.Size() != 0 || !bytes.Equal(snapshot, inline) {
 		t.Fatal("miss left a live view or changed the Bytes snapshot")
+	}
+}
+
+func TestRequestReplyCgoBudget(t *testing.T) {
+	ctx := newContext(t)
+	defer ctx.Close()
+	router, err := ctx.RouterSocket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer router.Close()
+	dealer, err := ctx.DealerSocket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dealer.Close()
+	poller, err := zlink.NewPoller()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer poller.Close()
+	if err := poller.AddSocket(dealer, zlink.PollCompletion, 1); err != nil {
+		t.Fatal(err)
+	}
+	endpoint := inprocEndpoint("request-reply-cgo")
+	if err := router.Bind(endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := dealer.Connect(endpoint); err != nil {
+		t.Fatal(err)
+	}
+
+	wait, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var received zlink.Received
+	defer received.Close()
+	events := make([]zlink.PollEvent, 1)
+	inline := []byte("inline reply")
+	external := bytes.Repeat([]byte{0x5a}, 256)
+	for _, payloads := range [][][]byte{
+		{inline, external},
+		{nil, inline, external, nil, inline, external, nil, inline, external},
+		{external, inline},
+	} {
+		beforeSubmit := runtime.NumCgoCall()
+		sub, err := dealer.Request().Bytes(inline).Bytes(nil).Submit(wait)
+		submitCalls := runtime.NumCgoCall() - beforeSubmit
+		if err != nil || sub.Result() != zlink.SubmitOK {
+			t.Fatalf("request submission = %v, %v", sub, err)
+		}
+
+		if ok, err := router.Recv(&received, zlink.RecvFlagsNone); !ok || err != nil {
+			t.Fatalf("receive request = %v, %v", ok, err)
+		}
+		token, ok := received.ReplyToken()
+		if !ok {
+			t.Fatal("missing reply token")
+		}
+		reply := router.Reply(received.RoutingID(), token)
+		response := reply.Message(newMessage(t, string(payloads[0])))
+		for _, payload := range payloads[1:] {
+			response = response.Message(newMessage(t, string(payload)))
+		}
+		if err := response.Submit(wait); err != nil {
+			t.Fatal(err)
+		}
+
+		beforeCompletion := runtime.NumCgoCall()
+		if n, err := poller.Wait(events, 5*time.Second); n != 1 || err != nil || events[0].Revents != zlink.PollCompletion {
+			t.Fatalf("completion poll = %d, %v, %v", n, err, events)
+		}
+		parts, err := sub.Reply(wait)
+		if err != nil || len(parts) != len(payloads) {
+			zlink.MultipartClose(parts)
+			t.Fatalf("reply = %d parts, %v", len(parts), err)
+		}
+		for i, part := range parts {
+			if !bytes.Equal(part.Data(), payloads[i]) {
+				zlink.MultipartClose(parts)
+				t.Fatalf("reply part %d has unexpected payload", i)
+			}
+		}
+		zlink.MultipartClose(parts)
+
+		// Exclude the readiness wait and the final NO_DATA probe from the
+		// fixed per-request boundary. The server runs outside both intervals.
+		calls := submitCalls + runtime.NumCgoCall() - beforeCompletion - 2
+		want := int64(3 + len(payloads)) // submit, record receive, transfer, part closes
+		t.Logf("cgo/request (%d parts) = %d, want %d", len(payloads), calls, want)
+		if calls != want {
+			t.Errorf("cgo/request (%d parts) = %d, want %d", len(payloads), calls, want)
+		}
 	}
 }
