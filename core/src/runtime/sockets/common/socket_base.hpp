@@ -590,6 +590,7 @@ class socket_base_t : public own_t,
       uint64_t record_bytes_ = 0);
     bool has_send_writable_wait () const;
     bool has_send_credit_wait () const;
+    bool has_send_correlation_wait () const;
     // The recheck points of the WRITABLE wake budget (05-polling §3): once the
     // caller that took woken records finds the completion queue empty (a
     // NO_DATA receive, a blocking receive or a poller about to wait), and an
@@ -932,6 +933,8 @@ class socket_base_t : public own_t,
     // ROUTER and STREAM override this for one logical RID.
     virtual uint64_t xsend_writable_target_room (
       const zlink_routing_id_t *target_rid_or_null_);
+    virtual uint64_t xsend_writable_request_pipe_room (pipe_t *pipe_);
+    virtual void xwake_send_writable_correlation_other_pipes ();
     // Whether the logical target can ever become writable. A ROUTER/STREAM
     // RID without a route fails immediately instead of holding a token.
     virtual bool xsend_writable_target_known (
@@ -990,6 +993,14 @@ class socket_base_t : public own_t,
                                      pipe_write_observer_fn observer_,
                                      void *observer_userdata_,
                                      pipe_write_mode_t write_mode_ = pipe_write_incremental);
+    //  DONTWAIT unrouted complete-record REQUEST admission (DEALER): shares
+    //  lb_t's weighted selection, writability/request-limit skip and
+    //  commit-on-write path with ordinary send.
+    virtual int xsend_request_record (zlink_msg_t *parts_,
+                                      size_t part_count_,
+                                      pipe_message_admission_t *admission_out_,
+                                      pipe_write_observer_fn observer_,
+                                      void *observer_userdata_);
     virtual int xsend_configured_endpoint (
       const std::string &endpoint_, zlink::msg_t *msg_, int flags_,
       bool request_only_,
@@ -1133,6 +1144,7 @@ class socket_base_t : public own_t,
     // state says a retry is worthwhile. Passing a pipe derives the routed key;
     // PAIR/DEALER use their socket-wide candidate target.
     void notify_send_writable (pipe_t *pipe_);
+    void publish_send_writable_correlation_other_pipe (const pipe_t *pipe_, uint64_t room_bytes_);
     void flush_deferred_peer_controls ();
     void mark_deferred_peer_controls ();
     // A route ended: retire writable tokens and wake blocking submitters.

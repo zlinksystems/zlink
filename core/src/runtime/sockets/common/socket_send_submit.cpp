@@ -12,6 +12,7 @@
 #include "utils/err.hpp"
 #include "utils/routing_id.hpp"
 
+#include <limits>
 #include <optional>
 
 namespace
@@ -604,8 +605,35 @@ int zlink::socket_base_t::send_completion_submit_blocking (
       parts_, part_count_, NULL, transient_routed_target, wait);
 }
 
+namespace
+{
+// The request record and its correlation are committed. Release the
+// admission before consuming multipart sources: the originals keep every user
+// payload alive while the pipe owns its shallow attempt, and a last-reference
+// callback can re-enter this socket. The single-part attempt already moved
+// its caller-owned input directly.
+void finish_request_admission_fast (zlink_msg_t *parts_,
+                                    size_t part_count_,
+                                    zlink::pipe_write_observer_fn admission_observer_,
+                                    void *admission_observer_userdata_,
+                                    std::optional<zlink::socket_public_send_scope_t> &send_scope_)
+{
+    release_sync_to_dispatch_request_command (admission_observer_, admission_observer_userdata_,
+                                              *send_scope_, false);
+#ifdef ZLINK_BUILD_TESTS
+    if (part_count_ > 1)
+        invoke_request_multipart_before_source_consume_test_hook ();
+#endif
+    send_scope_.reset ();
+    if (part_count_ > 1)
+        consume_caller_parts (parts_, part_count_);
+    errno = 0;
+}
+}
+
 int zlink::socket_base_t::request_admission_submit (
-  zlink_msg_t *parts_, size_t part_count_,
+  zlink_msg_t *parts_,
+  size_t part_count_,
   const zlink_routing_id_t *target_rid_or_null_,
   pipe_write_observer_fn admission_observer_,
   void *admission_observer_userdata_,
@@ -613,6 +641,50 @@ int zlink::socket_base_t::request_admission_submit (
 {
     if (!parts_ || part_count_ == 0 || !send_scope_) {
         errno = EFAULT;
+        return -1;
+    }
+
+    if (options.type == ZLINK_CORE_SOCKET_DEALER && !target_rid_or_null_) {
+        zlink_assert (send_scope_->acquired ());
+        if (unlikely (_ctx_terminated)) {
+            errno = ETERM;
+            return -1;
+        }
+        for (size_t i = 0; i != part_count_; ++i) {
+            const msg_t *const msg = reinterpret_cast<const msg_t *> (&parts_[i]);
+            if (unlikely (!msg->check ())) {
+                errno = EFAULT;
+                return -1;
+            }
+            if (unlikely (msg->size ()
+                          > static_cast<size_t> (std::numeric_limits<uint32_t>::max ()))) {
+                errno = EMSGSIZE;
+                return -1;
+            }
+        }
+        if (process_submit_commands () != 0)
+            return -1;
+        if (unlikely (_ctx_terminated)) {
+            errno = ETERM;
+            return -1;
+        }
+
+        pipe_message_admission_t admission = pipe_message_admission_invalid;
+        if (xsend_request_record (parts_, part_count_, &admission, admission_observer_,
+                                  admission_observer_userdata_)
+            == 0) {
+            clear_public_send_recovery_state ();
+            finish_request_admission_fast (parts_, part_count_, admission_observer_,
+                                           admission_observer_userdata_, send_scope_);
+            return 0;
+        }
+        const int failure_errno = errno;
+        if (failure_errno == EAGAIN || failure_errno == ENOTCONN || failure_errno == ECONNREFUSED
+            || failure_errno == EHOSTUNREACH) {
+            errno = EAGAIN;
+            return -1;
+        }
+        errno = failure_errno;
         return -1;
     }
 
@@ -631,32 +703,6 @@ int zlink::socket_base_t::request_admission_submit (
     // contract at the public API boundary.
     errno = EAGAIN;
     return -1;
-}
-
-namespace
-{
-// The request record and its correlation are committed. Release the
-// admission before consuming multipart sources: the originals keep every user
-// payload alive while the pipe owns its shallow attempt, and a last-reference
-// callback can re-enter this socket. The single-part attempt already moved
-// its caller-owned input directly.
-void finish_request_admission_fast (
-  zlink_msg_t *parts_, size_t part_count_,
-  zlink::pipe_write_observer_fn admission_observer_,
-  void *admission_observer_userdata_,
-  std::optional<zlink::socket_public_send_scope_t> &send_scope_)
-{
-    release_sync_to_dispatch_request_command (
-      admission_observer_, admission_observer_userdata_, *send_scope_, false);
-#ifdef ZLINK_BUILD_TESTS
-    if (part_count_ > 1)
-        invoke_request_multipart_before_source_consume_test_hook ();
-#endif
-    send_scope_.reset ();
-    if (part_count_ > 1)
-        consume_caller_parts (parts_, part_count_);
-    errno = 0;
-}
 }
 
 zlink::socket_base_t::request_admission_fast_result_t

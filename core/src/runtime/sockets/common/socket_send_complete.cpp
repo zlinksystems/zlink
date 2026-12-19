@@ -105,12 +105,28 @@ bool zlink::socket_base_t::has_send_credit_wait () const
       const_cast<socket_completion::queue_state_t *> (&completion_runtime ()));
 }
 
+bool zlink::socket_base_t::has_send_correlation_wait () const
+{
+    return socket_completion::has_correlation_writable_wait (
+      const_cast<socket_completion::queue_state_t *> (&completion_runtime ()));
+}
+
 uint64_t zlink::socket_base_t::xsend_writable_target_room (
   const zlink_routing_id_t *target_rid_or_null_)
 {
     if (target_rid_or_null_)
         return 0;
     return xhas_out () ? UINT64_MAX : 0;
+}
+
+uint64_t zlink::socket_base_t::xsend_writable_request_pipe_room (pipe_t *pipe_)
+{
+    LIBZLINK_UNUSED (pipe_);
+    return 0;
+}
+
+void zlink::socket_base_t::xwake_send_writable_correlation_other_pipes ()
+{
 }
 
 bool zlink::socket_base_t::xsend_writable_target_known (
@@ -171,9 +187,12 @@ void zlink::socket_base_t::recheck_send_writable_after_receive ()
     const int saved_errno = errno;
     socket_public_send_scope_t scope (lifecycle_coordinator (), true);
     if (scope.acquired ()) {
-        for (size_t i = 0; i != targets.size (); ++i)
-            wake_send_writable_by_room (targets[i].size != 0 ? &targets[i]
-                                                             : NULL);
+        for (size_t i = 0; i != targets.size (); ++i) {
+            wake_send_writable_by_room (targets[i].size != 0 ? &targets[i] : NULL);
+            if (options.type == ZLINK_CORE_SOCKET_DEALER && targets[i].size == 0
+                && has_send_correlation_wait ())
+                xwake_send_writable_correlation_other_pipes ();
+        }
         // A route key may outlive its pipe; read it through a waiting token's
         // retained reference, and skip it when no token waits on it.
         for (size_t i = 0; i != routes.size (); ++i) {
@@ -221,13 +240,28 @@ void zlink::socket_base_t::publish_send_writable_correlation (pipe_t *pipe_)
     errno = saved_errno;
 }
 
+void zlink::socket_base_t::publish_send_writable_correlation_other_pipe (const pipe_t *pipe_,
+                                                                         uint64_t room_bytes_)
+{
+    const int saved_errno = errno;
+    const int published = socket_completion::publish_correlation_waiters_for_other_pipe (
+      &completion_runtime (), pipe_, room_bytes_);
+    if (published > 0)
+        notify_send_writable_completion ();
+    errno = saved_errno;
+}
+
 void zlink::socket_base_t::notify_send_writable (pipe_t *pipe_)
 {
-    // Pipe credit wakes credit waiters only.
-    if (!has_send_credit_wait ())
+    const int type = options.type;
+    const bool has_credit = has_send_credit_wait ();
+    const bool has_dealer_correlation =
+      type == ZLINK_CORE_SOCKET_DEALER && pipe_ && has_send_correlation_wait ();
+    // Pipe credit wakes credit waiters; on DEALER, an eligible ROUTER pipe
+    // outside a correlation waiter's refused set can also admit it.
+    if (!has_credit && !has_dealer_correlation)
         return;
 
-    const int type = options.type;
     if (type == ZLINK_CORE_SOCKET_PAIR) {
         // PAIR activation commands intentionally avoid the socket-wide send
         // lock. The callback owns a lifetime reference to this exact pipe, so
@@ -250,7 +284,13 @@ void zlink::socket_base_t::notify_send_writable (pipe_t *pipe_)
         target = &target_rid;
     }
 
-    wake_send_writable_by_room (target);
+    if (has_credit)
+        wake_send_writable_by_room (target);
+    if (has_dealer_correlation) {
+        const uint64_t room = xsend_writable_request_pipe_room (pipe_);
+        if (room != 0)
+            publish_send_writable_correlation_other_pipe (pipe_, room);
+    }
 }
 
 int zlink::socket_base_t::register_send_writable_wait_after_failure (
