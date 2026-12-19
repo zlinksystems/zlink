@@ -69,6 +69,10 @@ zlink::mailbox_t::~mailbox_t ()
 zlink::fd_t zlink::mailbox_t::get_fd () const
 {
     _primary_signaler_required.store (true, std::memory_order_release);
+    //  Orders _primary_signaler_required publication before a descriptor
+    //  poller's readiness check, pairing with the seq_cst fence in
+    //  signal_pollers().
+    std::atomic_thread_fence (std::memory_order_seq_cst);
     return _signaler.get_fd ();
 }
 
@@ -470,6 +474,10 @@ int zlink::mailbox_t::add_signaler (signaler_t *signaler_)
         return -1;
     }
     _sync.unlock ();
+    //  Orders _signaler_count publication before the poller's subsequent
+    //  readiness check in socket_base_t::get_events_internal(), pairing with
+    //  the seq_cst fence in signal_pollers().
+    std::atomic_thread_fence (std::memory_order_seq_cst);
     return 0;
 }
 
@@ -502,8 +510,14 @@ bool zlink::mailbox_t::acquire_poller_notification ()
           | (primary ? poller_notification_primary : observed & poller_notification_primary);
         if (_poller_notifications.compare_exchange_weak (
               observed, desired, std::memory_order_acq_rel,
-              std::memory_order_acquire))
+              std::memory_order_acquire)) {
+            //  Orders _primary_signaler_required publication before the
+            //  poller's subsequent readiness check in
+            //  socket_base_t::get_events_internal(), pairing with the seq_cst
+            //  fence in signal_pollers().
+            std::atomic_thread_fence (std::memory_order_seq_cst);
             return primary;
+        }
     }
 }
 
@@ -541,10 +555,23 @@ bool zlink::mailbox_t::has_primary_poller_notification () const
 
 void zlink::mailbox_t::signal_pollers (bool primary_poller_drain_)
 {
-    //  With no registered secondary signaler and no descriptor consumer there
-    //  is nobody to notify. A poller publishes _primary_signaler_required
-    //  before registering (acquire_poller_notification) and samples readiness
-    //  after registering; _signaler_count is updated under _sync.
+    //  Dekker pair with poller registration (acquire_poller_notification,
+    //  add_signaler, get_fd) under C++17 [atomics.fences]:
+    //  - Command owner (socket_base_lifecycle.cpp:598 process_command ->
+    //    socket_base_lifecycle.cpp:619 signal_pollers): mutates socket
+    //    readiness state (fq/lb/pipe inbound & outbound state via
+    //    read_activated/write_activated/attach_pipe, count-1 completion queue
+    //    at socket_base_api.cpp:1703, route/connect events read by
+    //    socket_base_t::get_events_internal at socket_base_api.cpp:931-945)
+    //    -> fence(seq_cst) -> load _signaler_count and
+    //    _primary_signaler_required.
+    //  - Poller (socket_poller.cpp:277,309,322; mailbox.cpp:69): stores
+    //    _primary_signaler_required or _signaler_count -> fence(seq_cst) ->
+    //    samples readiness in socket_base_t::get_events_internal().
+    //  Without seq_cst fences on both sides, store-load reordering (including
+    //  via the x86 store buffer) allows signal_pollers() to observe no poller
+    //  and return early while the poller observes stale readiness and sleeps.
+    std::atomic_thread_fence (std::memory_order_seq_cst);
     if (_signaler_count.load (std::memory_order_acquire) == 0
         && !_primary_signaler_required.load (std::memory_order_acquire))
         return;
