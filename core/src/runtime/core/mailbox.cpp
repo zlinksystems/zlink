@@ -81,10 +81,16 @@ void zlink::mailbox_t::send (const command_t &cmd_) noexcept
     test_poller_phase (poller_test_phase_t::mailbox_flushed, _signaler.get_fd ());
 #endif
     //  A command can join an already-active receiver without producing a
-    //  primary signal. Observers register without _sync; the seq_cst fence
-    //  orders this command's publication before the observer check, and an
-    //  observer registers (seq_cst) before its own drain, so it either sees
-    //  this command in the drain or sees the epoch move.
+    //  primary signal. Dekker pair with begin_command_wait_observation() under
+    //  C++17 [atomics.fences]:
+    //  - Sender: _cpipe.flush() (acq_rel CAS) -> fence(seq_cst) -> load
+    //    _command_wait_observers.
+    //  - Observer: fetch_add(_command_wait_observers, seq_cst) ->
+    //    fence(seq_cst) -> load _command_wait_epoch -> drain _cpipe.
+    //  In the single total order S of seq_cst operations, either this fence
+    //  precedes the observer's fence (so the observer's drain sees this
+    //  command) or the observer's fence precedes this fence (so this load sees
+    //  observers != 0 and increments _command_wait_epoch).
     std::atomic_thread_fence (std::memory_order_seq_cst);
     const uint32_t waiters =
       _command_waiters.load (std::memory_order_relaxed);
@@ -253,7 +259,18 @@ bool zlink::mailbox_t::activate_if_command_pending (
 
 uint64_t zlink::mailbox_t::begin_command_wait_observation ()
 {
+    //  Dekker pair with send()/signal() under C++17 [atomics.fences]:
+    //  - Sender: publish command/state -> fence(seq_cst) -> load
+    //    _command_wait_observers.
+    //  - Observer: fetch_add(_command_wait_observers, seq_cst) ->
+    //    fence(seq_cst) -> load _command_wait_epoch -> drain _cpipe
+    //    (ypipe_t::check_read uses acq_rel CAS, not seq_cst).
+    //  Without this seq_cst fence, the observer's later non-seq_cst drain load
+    //  is not ordered after the sender's fence in S (e.g. ARM64 LDAPR), which
+    //  would let send() observe observers == 0 while the observer's drain
+    //  misses the published command and parks.
     _command_wait_observers.fetch_add (1, std::memory_order_seq_cst);
+    std::atomic_thread_fence (std::memory_order_seq_cst);
     return _command_wait_epoch.load (std::memory_order_seq_cst);
 }
 
