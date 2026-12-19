@@ -845,11 +845,14 @@ internal sealed class ZLinkProcessExecutionPool
 
         internal void Modify(IZlinkSocket socket, PollEventFlags events)
         {
+            var target = socket is IZLinkUnderlyingSocket wrapped
+                ? wrapped.UnderlyingSocket
+                : socket;
             lock (pool._gate)
             {
                 Registration? registration = null;
                 foreach (var item in Registrations)
-                    if (ReferenceEquals(item.Target, socket))
+                    if (ReferenceEquals(item.Target, target))
                     {
                         registration = item;
                         break;
@@ -858,7 +861,7 @@ internal sealed class ZLinkProcessExecutionPool
                     throw new InvalidOperationException("The receive socket is not registered.");
                 if (ReferenceEquals(_receiving, pool) && registration.Registered)
                 {
-                    pool._poller.Modify(socket, events);
+                    pool._poller.Modify(target, events);
                     registration.Applied = events;
                 }
                 registration.Events = events;
