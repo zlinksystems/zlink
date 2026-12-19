@@ -293,11 +293,9 @@ client_server_location_runtime_t::build_snapshot (snapshot_source_t source) cons
                          target.endpoint.empty () ? std::string ("unknown") : target.endpoint));
         const auto state =
           descriptor ? descriptor->state : framework_runtime_state_t::serving;
-        // Once connected, reflect Core DEALER's actual peer weight (default 100 until
-        // ZLINK_EVENT_PEER_WEIGHT_CHANGED arrives) so monitoring matches Core routing.
-        const int weight = target.weight.has_value ()
-                             ? *target.weight
-                             : (target.ready ? 100 : (descriptor ? descriptor->weight : 100));
+        // Spec 06-observability/01-runtime-monitoring.ko.md:255-256:
+        // Target weight defaults to 100 until Core notifies ZLINK_EVENT_PEER_WEIGHT_CHANGED.
+        const int weight = target.weight.value_or (100);
         const auto peer = detail::project_topology_peer (
           node_rid, state, target.ready, target.connecting, topology_reason_t::no_ready_target);
         result.targets.push_back (
