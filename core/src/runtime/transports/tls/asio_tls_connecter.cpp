@@ -372,12 +372,7 @@ void zlink::asio_tls_connecter_t::create_engine (fd_t fd_, const std::string &lo
     if (local_endpoint.compare (0, 6, "tcp://") == 0)
         local_endpoint.replace (0, 6, "tls://");
 
-    std::string remote_endpoint = _endpoint_str;
-    if (remote_endpoint.compare (0, 6, "tcp://") == 0)
-        remote_endpoint.replace (0, 6, "tls://");
-
-    endpoint_uri_pair_t endpoint_pair (local_endpoint, remote_endpoint,
-                                       endpoint_type_connect);
+    endpoint_uri_pair_t endpoint_pair (local_endpoint, _endpoint_str, endpoint_type_connect);
     endpoint_pair.connection_id = _attempt_endpoint_pair.connection_id.load ();
 
     if (!_ssl_context) {
