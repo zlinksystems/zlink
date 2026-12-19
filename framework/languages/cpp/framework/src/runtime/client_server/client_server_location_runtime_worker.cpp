@@ -178,6 +178,7 @@ struct client_server_location_runtime_t::transport_role_t final : offload_execut
     std::shared_ptr<task_t<void>> pending_reconcile;
     std::vector<std::shared_ptr<worker_request_t>> serving;
     std::optional<std::chrono::steady_clock::time_point> next_worker_deadline;
+    std::optional<bool> last_lease_usable;
 };
 
 void client_server_location_runtime_t::start_transport ()
@@ -199,6 +200,21 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
     for (;;) {
         // Reconcile can await registration while the worker remains the poller owner.
         run_transport_turns (role);
+        // Spec 03-client-server-channel.ko.md:512-523 (S6):
+        // Enforce fencing deadline independently of hung Store calls (reconcile/publish).
+        if (_locations && !_servers.empty () && !_stopping.load (std::memory_order_acquire)) {
+            const bool usable = _locations->owner_lease_usable ();
+            if (!role.last_lease_usable || *role.last_lease_usable != usable) {
+                role.last_lease_usable = usable;
+                for (const auto &[_, server] : _servers) {
+                    if (const auto raw = server->owner.lock ()) {
+                        auto task = raw->set_fenced_task (!usable);
+                        detail::observe_task_terminal (
+                          task, [wake = _wake_timer] (const result_t<void> &) { wake->signal (); });
+                    }
+                }
+            }
+        }
         if (pending_maintenance && pending_maintenance->await_ready ()) {
             auto completed = std::move (pending_maintenance);
             const auto &result = detail::task_result_access_t::read (*completed);
@@ -318,6 +334,20 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
                          : next_reconcile;
         if (next_worker_deadline && (!pending || *next_worker_deadline > after_pump))
             wake_at = std::min (wake_at, *next_worker_deadline);
+        // Always bound the poller wait by the active fencing deadline even while a Store
+        // publish or reconcile task is pending, so fencing fires on time if the Store hangs.
+        if (_locations && !_servers.empty () && !_stopping.load (std::memory_order_acquire)
+            && role.last_lease_usable.value_or (true)) {
+            if (const auto fence_at = _locations->owner_lease_observation ()) {
+                if (*fence_at <= after_pump) {
+                    if (!_locations->owner_lease_usable ())
+                        continue;
+                    wake_at = std::min (wake_at, after_pump + std::chrono::milliseconds (1));
+                } else {
+                    wake_at = std::min (wake_at, *fence_at);
+                }
+            }
+        }
         if (wake_at <= after_pump || !_transport_poller)
             continue;
         try {
