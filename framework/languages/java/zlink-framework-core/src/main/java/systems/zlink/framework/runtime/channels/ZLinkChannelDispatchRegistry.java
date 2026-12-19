@@ -139,20 +139,24 @@ final class ZLinkChannelDispatchRegistry {
             java.util.function.Function<
                             ZLinkApplicationExecutionScheduler.ChannelRecord, CompletionStage<Void>>
                     operation) {
-        var claim = handlerDrains.tryClaim("channels");
-        if (claim == null) {
+        if (!handlerDrains.tryAcquire("channels")) {
             return false;
         }
         boolean accepted = false;
         try {
             var record =
                     new ZLinkApplicationExecutionScheduler.ChannelRecord(
-                            received, permit, claim, scheduler.executor(), operation);
+                            received,
+                            permit,
+                            handlerDrains,
+                            "channels",
+                            scheduler.executor(),
+                            operation);
             accepted = owner.offerClientServer(record);
             return accepted;
         } finally {
             if (!accepted) {
-                claim.close();
+                handlerDrains.release("channels");
             }
         }
     }

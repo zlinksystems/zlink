@@ -13,8 +13,6 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
@@ -81,33 +79,33 @@ final class ZLinkApplicationExecutionScheduler {
         }
 
         boolean offerClientServer(ChannelRecord record) {
-            List<Slot> wake;
+            Slot wake;
             synchronized (ZLinkApplicationExecutionScheduler.this) {
                 if (closingAdmissionSealed) return false;
                 if (pending.isEmpty()) ready.addLast(this);
                 pending.addLast(record);
-                wake = reserveLocked();
+                wake = reserveOneLocked();
             }
             ZLinkApplicationJobQueue.Permit permit = record.currentPermit();
             if (permit != null) permit.queued();
-            submit(wake);
+            if (wake != null) wake.submit();
             return true;
         }
 
         private Record offer(
                 Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
             Record record;
-            List<Slot> wake;
+            Slot wake;
             synchronized (ZLinkApplicationExecutionScheduler.this) {
                 if (closingAdmissionSealed) return null;
                 record = new Record(operation, executor);
                 if (pending.isEmpty()) ready.addLast(this);
                 pending.addLast(record);
-                wake = reserveLocked();
+                wake = reserveOneLocked();
             }
             if (record.ownership != null) record.ownership.settleAdmission();
             if (admission != null) admission.complete(null);
-            submit(wake);
+            if (wake != null) wake.submit();
             return record;
         }
 
@@ -127,19 +125,11 @@ final class ZLinkApplicationExecutionScheduler {
         return record;
     }
 
-    private List<Slot> reserveLocked() {
-        if (ready.isEmpty() || idle.isEmpty()) return List.of();
-        var wake = new ArrayList<Slot>();
-        do {
-            Slot slot = idle.removeFirst();
-            slot.record = takeLocked();
-            wake.add(slot);
-        } while (!ready.isEmpty() && !idle.isEmpty());
-        return wake;
-    }
-
-    private void submit(List<Slot> wake) {
-        for (Slot slot : wake) slot.submit();
+    private Slot reserveOneLocked() {
+        if (ready.isEmpty() || idle.isEmpty()) return null;
+        Slot slot = idle.removeFirst();
+        slot.record = takeLocked();
+        return slot;
     }
 
     private final class Slot implements Runnable {
@@ -203,14 +193,14 @@ final class ZLinkApplicationExecutionScheduler {
         void finish(Throwable failure);
     }
 
-    /** Direct ClientServer record owning Received, Permit, and drain claim without wrapping. */
+    /** Direct ClientServer record owning Received, Permit, and lock-free drain release. */
     static final class ChannelRecord
             implements ScheduledRecord,
                     ZLinkSuspendInvocationContext.ApplicationTurn,
                     ZLinkApplicationJobContext.DirectPermit {
         private static final VarHandle RECEIVED;
         private static final VarHandle PERMIT;
-        private static final VarHandle CLAIM;
+        private static final VarHandle DRAINS;
 
         static {
             try {
@@ -221,11 +211,9 @@ final class ZLinkApplicationExecutionScheduler {
                                 ChannelRecord.class,
                                 "permit",
                                 ZLinkApplicationJobQueue.Permit.class);
-                CLAIM =
+                DRAINS =
                         lookup.findVarHandle(
-                                ChannelRecord.class,
-                                "claim",
-                                ZLinkMeshDrainCoordinator.Claim.class);
+                                ChannelRecord.class, "drains", ZLinkMeshDrainCoordinator.class);
             } catch (ReflectiveOperationException failure) {
                 throw new ExceptionInInitializerError(failure);
             }
@@ -233,20 +221,23 @@ final class ZLinkApplicationExecutionScheduler {
 
         private final Function<ChannelRecord, CompletionStage<Void>> operation;
         private final Executor executor;
+        private final String drainMesh;
         private volatile Received received;
         private volatile ZLinkApplicationJobQueue.Permit permit;
-        private volatile ZLinkMeshDrainCoordinator.Claim claim;
+        private volatile ZLinkMeshDrainCoordinator drains;
         private ZLinkFlowContext.State flow;
 
         ChannelRecord(
                 Received received,
                 ZLinkApplicationJobQueue.Permit permit,
-                ZLinkMeshDrainCoordinator.Claim claim,
+                ZLinkMeshDrainCoordinator drains,
+                String drainMesh,
                 Executor executor,
                 Function<ChannelRecord, CompletionStage<Void>> operation) {
             this.received = received;
             this.permit = permit;
-            this.claim = claim;
+            this.drains = drains;
+            this.drainMesh = drainMesh;
             this.executor = executor;
             this.operation = operation;
         }
@@ -300,10 +291,10 @@ final class ZLinkApplicationExecutionScheduler {
                         current.close();
                     }
                 } finally {
-                    ZLinkMeshDrainCoordinator.Claim currentClaim =
-                            (ZLinkMeshDrainCoordinator.Claim) CLAIM.getAndSet(this, null);
-                    if (currentClaim != null) {
-                        currentClaim.close();
+                    ZLinkMeshDrainCoordinator currentDrains =
+                            (ZLinkMeshDrainCoordinator) DRAINS.getAndSet(this, null);
+                    if (currentDrains != null) {
+                        currentDrains.release(drainMesh);
                     }
                 }
             }
