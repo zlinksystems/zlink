@@ -47,6 +47,7 @@ zlink::mailbox_t::mailbox_t () :
     _command_waiters = 0;
     _command_wait_observers = 0;
     _command_wait_signal_pending = false;
+    _signaler_count.store (0, std::memory_order_release);
     _primary_signaler_required.store (false, std::memory_order_release);
     _poller_notifications.store (0, std::memory_order_release);
 }
@@ -437,6 +438,8 @@ int zlink::mailbox_t::add_signaler (signaler_t *signaler_)
     _sync.lock ();
     try {
         _signalers.push_back (signaler_);
+        _signaler_count.store (static_cast<uint32_t> (_signalers.size ()),
+                               std::memory_order_release);
     }
     catch (const std::bad_alloc &) {
         _sync.unlock ();
@@ -452,8 +455,11 @@ void zlink::mailbox_t::remove_signaler (signaler_t *signaler_)
     _sync.lock ();
     const std::vector<signaler_t *>::iterator end = _signalers.end ();
     const std::vector<signaler_t *>::iterator it = std::find (_signalers.begin (), end, signaler_);
-    if (it != end)
+    if (it != end) {
         _signalers.erase (it);
+        _signaler_count.store (static_cast<uint32_t> (_signalers.size ()),
+                               std::memory_order_release);
+    }
     _sync.unlock ();
 }
 
@@ -512,6 +518,13 @@ bool zlink::mailbox_t::has_primary_poller_notification () const
 
 void zlink::mailbox_t::signal_pollers (bool primary_poller_drain_)
 {
+    //  With no registered secondary signaler and no descriptor consumer there
+    //  is nobody to notify. A poller publishes _primary_signaler_required
+    //  before registering (acquire_poller_notification) and samples readiness
+    //  after registering; _signaler_count is updated under _sync.
+    if (_signaler_count.load (std::memory_order_acquire) == 0
+        && !_primary_signaler_required.load (std::memory_order_acquire))
+        return;
     _sync.lock ();
     signal_registered_pollers_unlocked ();
     if (!primary_poller_drain_
@@ -532,5 +545,6 @@ void zlink::mailbox_t::clear_signalers ()
 {
     _sync.lock ();
     _signalers.clear ();
+    _signaler_count.store (0, std::memory_order_release);
     _sync.unlock ();
 }

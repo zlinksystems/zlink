@@ -149,6 +149,9 @@ class mailbox_t ZLINK_FINAL : public i_mailbox
 
     //  Signalers for ZLINK_INTERNAL_OPT_FD support
     std::vector<signaler_t *> _signalers;
+    //  Mirrors _signalers.size(), written only under _sync so signal_pollers()
+    //  can skip _sync when no poller is registered.
+    std::atomic<uint32_t> _signaler_count;
     mutable std::atomic<bool> _primary_signaler_required;
     //  The high bit records whether the current registration epoch still has
     //  its primary poller; the remaining bits hold all descriptor-poller refs.
