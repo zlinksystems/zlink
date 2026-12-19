@@ -598,8 +598,18 @@ export class ZLinkChannelSocketRegistry {
       attachEndpointConnections(clientConfig, {
         connect: (endpoint) => {
           if (clientChannel.closing) return;
-          clientChannel.manualEndpoints.add(normalizeEndpoint(endpoint));
-          this.reconcileClientServerEndpoints(clientChannel, true);
+          const normalized = normalizeEndpoint(endpoint);
+          const hadEndpoint = clientChannel.manualEndpoints.has(normalized);
+          clientChannel.manualEndpoints.add(normalized);
+          try {
+            this.reconcileClientServerEndpoints(clientChannel, true);
+          } catch (error) {
+            if (!hadEndpoint) {
+              clientChannel.manualEndpoints.delete(normalized);
+              this.reconcileClientServerEndpoints(clientChannel, false);
+            }
+            throw error;
+          }
         },
         disconnect: (endpoint) => {
           if (clientChannel.closing) return;
@@ -608,10 +618,24 @@ export class ZLinkChannelSocketRegistry {
         }
       });
       if (endpoints.length > 0) {
+        const added: string[] = [];
         for (const endpoint of endpoints) {
-          clientChannel.manualEndpoints.add(normalizeEndpoint(endpoint));
+          const normalized = normalizeEndpoint(endpoint);
+          if (!clientChannel.manualEndpoints.has(normalized)) {
+            clientChannel.manualEndpoints.add(normalized);
+            added.push(normalized);
+          }
         }
-        this.reconcileClientServerEndpoints(clientChannel, true);
+        try {
+          this.reconcileClientServerEndpoints(clientChannel, true);
+        } catch (error) {
+          for (const normalized of added) {
+            if (!clientChannel.connectedEndpoints.has(normalized)) {
+              clientChannel.manualEndpoints.delete(normalized);
+            }
+          }
+          throw error;
+        }
       }
     }
   }
