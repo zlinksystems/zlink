@@ -4,6 +4,7 @@
 #include "runtime/client_server/raw_client_server_owner.hpp"
 #include "runtime/client_server/client_server_failure_mapper.hpp"
 #include "runtime/diagnostics/diagnostic_stderr.hpp"
+#include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/application_job_receive_flow.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
@@ -518,14 +519,38 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
                     peer->second->record_received (now);
                 return true;
             });
-            if (admitted && rejected.reply_token ()) {
-                if (rejection_context)
-                    rejected.envelope_header = std::move (*rejection_context);
-                else {
-                    rejected.envelope_header.channel_name = channel_name;
-                    rejected.envelope_header.content_type =
-                      messaging::envelope_codec_t::default_content_type;
-                }
+            const bool can_reply =
+              admitted && rejected.reply_token () && rejection_context
+              && rejection_context->can_correlate_reply ();
+            if (dispatch_options) {
+                detail::dispatch_error_reporter_t (*dispatch_options).report_lazy ([&] {
+                    std::optional<std::string> packet_name;
+                    std::optional<std::string> correlation_id;
+                    if (rejection_context) {
+                        if (!rejection_context->message_name.empty ())
+                            packet_name = std::string (rejection_context->message_name);
+                        if (!rejection_context->correlation_id.empty ())
+                            correlation_id = std::string (rejection_context->correlation_id);
+                    }
+                    return message_dispatch_error_event_t{
+                      dispatch_error_surface_t::channel,
+                      rejected.reply_token () ? dispatch_message_kind_t::request
+                                              : dispatch_message_kind_t::send,
+                      dispatch_error_reason_t::invalid_frame,
+                      can_reply ? dispatch_error_action_t::reply_error
+                                : dispatch_error_action_t::drop,
+                      std::move (packet_name),
+                      channel_name,
+                      std::nullopt,
+                      std::nullopt,
+                      std::nullopt,
+                      std::nullopt,
+                      std::move (correlation_id),
+                      application_header->exception ()};
+                });
+            }
+            if (can_reply) {
+                rejected.envelope_header = std::move (*rejection_context);
                 (void) co_await reply (rejected, *application_header->error ());
             }
         }
