@@ -1090,10 +1090,10 @@ TEST_F (late_actor_fixture_t, LateSuccessDecodesWithOwnedCodecAfterPublicTimeout
     fw::detail::backend::raw_request_completion_t completion{zlink::request_result_t::ok, {}};
     completion.parts.push_back (
       wire::encode_service_application_record (application, [&] (std::size_t payload_size) {
-          return wire::encode_route_mesh_reply (
+          return zlink::message_t::from (wire::encode_route_mesh_reply (
             wire::service_command_t::kActorRequest,
             {17, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
-            &application, payload_size);
+            &application, payload_size));
       }));
     rt::mesh::raw_mesh_node_owner_test_access_t::deliver (
       registry, operation.id,
