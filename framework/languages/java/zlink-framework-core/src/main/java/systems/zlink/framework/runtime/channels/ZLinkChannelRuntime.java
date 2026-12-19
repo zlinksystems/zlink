@@ -1625,8 +1625,17 @@ public final class ZLinkChannelRuntime
         return completion;
     }
 
+    public void markClientServerDraining() {
+        sockets.markClientServerDraining();
+    }
+
+    public CompletionStage<Void> awaitClientServerQuiescence() {
+        return dispatchRegistry.awaitQuiescence();
+    }
+
     private void closeCore(Long deadline)
             throws InterruptedException, TimeoutException, ExecutionException {
+        markClientServerDraining();
         beginClose();
         // Location stop removes native connections, so settle their liveness callers first.
         timeoutExecutor.shutdownNow();
@@ -1634,6 +1643,14 @@ public final class ZLinkChannelRuntime
         boolean terminatedWithinDeadline = awaitTerminated(timeoutExecutor, deadline);
         terminatedWithinDeadline &= awaitTerminated(infrastructureExecutor, deadline);
         try {
+            // Spec 03-client-server-channel §6: wait for accepted handlers and replies to finish
+            // before removing Store descriptors.
+            Throwable quiescenceFailure = null;
+            try {
+                awaitWithinDeadline(dispatchRegistry.awaitQuiescence(), deadline);
+            } catch (InterruptedException | TimeoutException | ExecutionException failure) {
+                quiescenceFailure = failure;
+            }
             CompletionStage<Void> clientServerStop = CompletableFuture.completedFuture(null);
             if (clientServerLocationRuntime != null) {
                 clientServerStop = clientServerLocationRuntime.stop();
@@ -1647,7 +1664,15 @@ public final class ZLinkChannelRuntime
             }
             awaitInfrastructureSettlement("ClientServer location", clientServerStop, deadline);
             awaitInfrastructureSettlement("fanout location", fanoutStop, deadline);
-            awaitWithinDeadline(dispatchRegistry.awaitQuiescence(), deadline);
+            if (quiescenceFailure instanceof InterruptedException interrupted) {
+                throw interrupted;
+            }
+            if (quiescenceFailure instanceof TimeoutException timeout) {
+                throw timeout;
+            }
+            if (quiescenceFailure instanceof ExecutionException execution) {
+                throw execution;
+            }
         } finally {
             receiveLoops.close();
             receiveLoops.awaitTermination();

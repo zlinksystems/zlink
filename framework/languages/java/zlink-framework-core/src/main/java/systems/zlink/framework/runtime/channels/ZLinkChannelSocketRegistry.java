@@ -228,6 +228,12 @@ final class ZLinkChannelSocketRegistry {
         return clientServerServers.get(channelName);
     }
 
+    void markClientServerDraining() {
+        for (ZLinkClientServerServerState serverState : List.copyOf(clientServerServers.values())) {
+            serverState.markDraining();
+        }
+    }
+
     void registerPublisher(
             String channelName, RoutingId routingId, ZLinkBackendPublisherSocket socket) {
         inTopologyTurn(
