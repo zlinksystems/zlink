@@ -1179,6 +1179,7 @@ std::size_t raw_client_server_client_t::drain_monitor_events_owned ()
                 if (obs.connection_id != 0 && event->connection_id != 0
                     && obs.connection_id != event->connection_id) {
                     obs.weight.reset ();
+                    obs.server_rid.reset ();
                 }
                 if (event->connection_id != 0)
                     obs.connection_id = event->connection_id;
@@ -1196,6 +1197,14 @@ std::size_t raw_client_server_client_t::drain_monitor_events_owned ()
                 }
             } else if (event->event == zlink::monitor_event::peer_weight_changed) {
                 auto &obs = _peer_observations[ep];
+                if (obs.connection_id != 0 && event->connection_id != 0
+                    && event->connection_id < obs.connection_id) {
+                    continue;
+                }
+                if (obs.connection_id != 0 && event->connection_id != 0
+                    && event->connection_id > obs.connection_id) {
+                    obs.server_rid.reset ();
+                }
                 if (event->connection_id != 0)
                     obs.connection_id = event->connection_id;
                 obs.weight = static_cast<int> (event->value);

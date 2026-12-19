@@ -203,6 +203,8 @@ class client_server_location_runtime_t final : public client_server_runtime_t
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     std::shared_ptr<raw_client_server_server_t>
     server_owner_for_tests (const std::string &channel_name) const;
+    std::shared_ptr<raw_client_server_client_t>
+    client_owner_for_tests (const std::string &channel_name) const;
     std::function<void ()> _after_claim_hook_for_tests;
 #endif
     std::shared_ptr<offload_executor_t> _transport_workers;

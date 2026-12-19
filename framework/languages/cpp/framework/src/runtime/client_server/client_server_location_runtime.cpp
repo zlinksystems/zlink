@@ -279,7 +279,7 @@ client_server_location_runtime_t::build_snapshot (snapshot_source_t source) cons
         if (const auto by_ep = source.descriptors_by_endpoint.find (target.endpoint);
             by_ep != source.descriptors_by_endpoint.end ()) {
             descriptor = &by_ep->second;
-        } else if (target.server_rid) {
+        } else if (target.ready && target.server_rid) {
             for (const auto &[_, candidate] : source.descriptors_by_endpoint) {
                 if (candidate.server_rid == *target.server_rid) {
                     descriptor = &candidate;
@@ -287,12 +287,21 @@ client_server_location_runtime_t::build_snapshot (snapshot_source_t source) cons
                 }
             }
         }
-        // Spec 06-observability/01-runtime-monitoring.ko.md:278-279:
-        // Omit manual targets that have never connected (RID unknown) rather than
-        // synthesizing a node_rid from the endpoint string.
-        std::optional<zlink::routing_id_t> node_rid = target.server_rid;
-        if (!node_rid && descriptor)
-            node_rid = descriptor->server_rid;
+        // Spec 06-observability/01-runtime-monitoring.ko.md:278-279 & 03-client-server-channel.ko.md §7:
+        // - Omit manual targets that have never connected (RID unknown).
+        // - Never pair a stale pre-restart RID with a restarted Server's new descriptor/generation:
+        //   when not ready, a live Store descriptor's server_rid supersedes a stale cached RID;
+        //   when ready, only attach descriptor state when its server_rid matches the connected RID.
+        std::optional<zlink::routing_id_t> node_rid;
+        if (target.ready) {
+            node_rid = target.server_rid ? target.server_rid
+                                         : (descriptor ? std::optional{descriptor->server_rid}
+                                                       : std::nullopt);
+            if (descriptor && node_rid && descriptor->server_rid != *node_rid)
+                descriptor = nullptr;
+        } else {
+            node_rid = descriptor ? std::optional{descriptor->server_rid} : target.server_rid;
+        }
         if (!node_rid)
             continue;
         const auto state =
@@ -1015,6 +1024,17 @@ client_server_location_runtime_t::server_owner_for_tests (const std::string &cha
       .run_checked ([this, &channel_name] () -> std::shared_ptr<raw_client_server_server_t> {
           const auto found = _servers.find (channel_name);
           return found == _servers.end () ? nullptr : found->second->owner.lock ();
+      })
+      .get ();
+}
+
+std::shared_ptr<raw_client_server_client_t>
+client_server_location_runtime_t::client_owner_for_tests (const std::string &channel_name) const
+{
+    return _lane
+      .run_checked ([this, &channel_name] () -> std::shared_ptr<raw_client_server_client_t> {
+          const auto found = _clients.find (channel_name);
+          return found == _clients.end () ? nullptr : found->second->client;
       })
       .get ();
 }
