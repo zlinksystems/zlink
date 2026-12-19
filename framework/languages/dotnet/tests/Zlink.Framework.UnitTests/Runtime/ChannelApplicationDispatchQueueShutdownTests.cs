@@ -222,4 +222,84 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         await terminal.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await rejected.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
+
+    [Fact]
+    public async Task ChannelReplyGate_ConcurrentReplyAndClose_NeverHangsOrRunsAfterClose()
+    {
+        for (var round = 0; round < 500; round++)
+        {
+            var gate = new ZLinkChannelReplyGate();
+            var active = 0;
+            var entered = 0;
+            var finished = 0;
+            var ranAfterCloseReturned = 0;
+            var closeReturned = 0;
+            var firstReplyEntered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            using var releaseHeldReply = new ManualResetEventSlim(false);
+            using var closeStarted = new ManualResetEventSlim(false);
+
+            var held = Task.Run(() =>
+                gate.TryInvoke(() =>
+                {
+                    Interlocked.Increment(ref entered);
+                    Interlocked.Increment(ref active);
+                    firstReplyEntered.TrySetResult();
+                    releaseHeldReply.Wait(TimeSpan.FromSeconds(5));
+                    Interlocked.Decrement(ref active);
+                    Interlocked.Increment(ref finished);
+                    if (Volatile.Read(ref closeReturned) != 0)
+                        Interlocked.Exchange(ref ranAfterCloseReturned, 1);
+                })
+            );
+            await firstReplyEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var workers = Enumerable
+                .Range(0, 4)
+                .Select(_ =>
+                    Task.Run(() =>
+                    {
+                        closeStarted.Wait(TimeSpan.FromSeconds(5));
+                        for (var i = 0; i < 64; i++)
+                        {
+                            gate.TryInvoke(() =>
+                            {
+                                Interlocked.Increment(ref entered);
+                                Interlocked.Increment(ref active);
+                                Thread.SpinWait(10);
+                                Interlocked.Decrement(ref active);
+                                Interlocked.Increment(ref finished);
+                                if (Volatile.Read(ref closeReturned) != 0)
+                                    Interlocked.Exchange(ref ranAfterCloseReturned, 1);
+                            });
+                        }
+                    })
+                )
+                .ToArray();
+
+            var closeTask = Task.Run(async () =>
+            {
+                closeStarted.Set();
+                await gate.CloseAsync();
+                Volatile.Write(ref closeReturned, 1);
+            });
+
+            // CloseAsync must wait until the in-flight held reply finishes.
+            await Task.Yield();
+            Assert.False(closeTask.IsCompleted);
+            Assert.Equal(0, Volatile.Read(ref closeReturned));
+
+            releaseHeldReply.Set();
+            await Task.WhenAll(workers.Append(held).Append(closeTask))
+                .WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Equal(0, Volatile.Read(ref active));
+            Assert.Equal(Volatile.Read(ref entered), Volatile.Read(ref finished));
+            Assert.Equal(0, Volatile.Read(ref ranAfterCloseReturned));
+            Assert.False(
+                gate.TryInvoke(() => Assert.Fail("Reply executed after CloseAsync returned."))
+            );
+        }
+    }
 }

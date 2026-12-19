@@ -806,20 +806,28 @@ public sealed class SerialExecutorTests
     }
 
     [Fact]
-    public void ChannelReplyGateAllocatesOnlyItsStateLaneTurns()
+    public void ChannelReplyGateUsesNoStateLaneOrHeapAllocation()
     {
         var gate = new ZLinkChannelReplyGate();
-        var baseline = new ZLinkStateLane();
         Action reply = static () => { };
         gate.TryInvoke(reply);
-        void Baseline()
+        var laneEntries = 0;
+        ZLinkStateLane.WorkObserver.Value = (stage, _) =>
         {
-            baseline.RunAsync(static value => value, true).GetAwaiter().GetResult();
-            baseline.RunAsync(static value => value, true).GetAwaiter().GetResult();
+            if (stage == "lane-entry")
+                laneEntries++;
+        };
+        try
+        {
+            for (var index = 0; index < 1000; index++)
+                Assert.True(gate.TryInvoke(reply));
         }
-        Baseline();
-        var laneStorage = PerCallAllocation.MinWindow(Baseline, 1000);
-        Assert.Equal(laneStorage, PerCallAllocation.MinWindow(() => gate.TryInvoke(reply), 1000));
+        finally
+        {
+            ZLinkStateLane.WorkObserver.Value = null;
+        }
+        Assert.Equal(0, laneEntries);
+        Assert.Equal(0, PerCallAllocation.MinWindow(() => gate.TryInvoke(reply), 1000));
     }
 
     [Fact]

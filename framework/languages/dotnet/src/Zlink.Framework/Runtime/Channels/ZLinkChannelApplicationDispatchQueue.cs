@@ -1,7 +1,6 @@
 using System.Threading.Channels;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Messaging;
-using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 using ThreadChannels = System.Threading.Channels;
 
 namespace Zlink.Framework.Runtime.Channels;
@@ -201,20 +200,30 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
 
 internal sealed class ZLinkChannelReplyGate
 {
-    private readonly ZLinkStateLane _lane = new();
-    private bool _open = true;
-    private int _activeReplies;
+    private const int ClosedBit = int.MinValue;
+    private int _state;
     private TaskCompletionSource? _repliesDrained;
 
     internal ValueTask<bool> TryInvokeAsync(Action reply) =>
         reply is null
             ? ValueTask.FromException<bool>(new ArgumentNullException(nameof(reply)))
-            : TryInvokeAsync(static callback => callback(), reply);
+            : ValueTask.FromResult(TryInvoke(static callback => callback(), reply));
 
-    internal async ValueTask<bool> TryInvokeAsync<TState>(Action<TState> reply, TState state)
+    internal ValueTask<bool> TryInvokeAsync<TState>(Action<TState> reply, TState state) =>
+        reply is null
+            ? ValueTask.FromException<bool>(new ArgumentNullException(nameof(reply)))
+            : ValueTask.FromResult(TryInvoke(reply, state));
+
+    internal bool TryInvoke(Action reply)
     {
         ArgumentNullException.ThrowIfNull(reply);
-        if (!await _lane.RunAsync(static self => self.BeginReply(), this).ConfigureAwait(false))
+        return TryInvoke(static callback => callback(), reply);
+    }
+
+    internal bool TryInvoke<TState>(Action<TState> reply, TState state)
+    {
+        ArgumentNullException.ThrowIfNull(reply);
+        if (!TryBeginReply())
             return false;
         try
         {
@@ -222,56 +231,48 @@ internal sealed class ZLinkChannelReplyGate
         }
         finally
         {
-            var completed = await _lane
-                .RunAsync(static self => self.CompleteReply(), this)
-                .ConfigureAwait(false);
-            completed?.TrySetResult();
+            EndReply();
         }
         return true;
     }
 
-    internal async ValueTask CloseAsync()
+    internal ValueTask CloseAsync()
     {
-        var wait = await _lane
-            .RunAsync(() =>
-            {
-                _open = false;
-                if (_activeReplies == 0)
-                    return (Task?)null;
-                _repliesDrained ??= new TaskCompletionSource(
-                    TaskCreationOptions.RunContinuationsAsynchronously
-                );
-                return _repliesDrained.Task;
-            })
-            .ConfigureAwait(false);
-        if (wait is not null)
-            await wait.ConfigureAwait(false);
+        var drained = EnsureDrainedSource();
+        // Full fence via Interlocked.Or guarantees _repliesDrained is visible
+        // to any concurrent EndReply that observes ClosedBit.
+        var previous = Interlocked.Or(ref _state, ClosedBit);
+        if ((previous & ~ClosedBit) == 0)
+            return ValueTask.CompletedTask;
+        return new ValueTask(drained.Task);
     }
 
-    private bool BeginReply()
+    private bool TryBeginReply()
     {
-        if (!_open)
-            return false;
-        _activeReplies++;
-        return true;
-    }
-
-    private TaskCompletionSource? CompleteReply()
-    {
-        _activeReplies--;
-        if (_activeReplies == 0)
+        var current = Volatile.Read(ref _state);
+        while (true)
         {
-            var completed = _repliesDrained;
-            _repliesDrained = null;
-            return completed;
+            if ((current & ClosedBit) != 0)
+                return false;
+            var observed = Interlocked.CompareExchange(ref _state, checked(current + 1), current);
+            if (observed == current)
+                return true;
+            current = observed;
         }
-        return null;
     }
 
-    internal bool TryInvoke(Action reply) => AwaitStateLane(TryInvokeAsync(reply));
+    private void EndReply()
+    {
+        if (Interlocked.Decrement(ref _state) == ClosedBit)
+            Volatile.Read(ref _repliesDrained)?.TrySetResult();
+    }
 
-    internal bool TryInvoke<TState>(Action<TState> reply, TState state) =>
-        AwaitStateLane(TryInvokeAsync(reply, state));
-
-    internal void Close() => AwaitStateLane(CloseAsync());
+    private TaskCompletionSource EnsureDrainedSource()
+    {
+        var existing = Volatile.Read(ref _repliesDrained);
+        if (existing is not null)
+            return existing;
+        var created = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return Interlocked.CompareExchange(ref _repliesDrained, created, null) ?? created;
+    }
 }
