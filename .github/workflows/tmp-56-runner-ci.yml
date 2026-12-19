@@ -420,6 +420,17 @@ jobs:
         shell: bash
         run: git rev-parse HEAD
 
+      # This branch moved wire.lock for C++ only; its .NET product code still equals main.
+      - name: Use the wire module of main for .NET
+        shell: bash
+        run: |
+          printf '%s\n' \
+            'repo=zlinksystems/zlink-wire' \
+            'tag=v0.1.16' \
+            'commit=2ceb5f4b4e750e8f6bd41ce987b8a7133dede373' \
+            'sha256=d90be3187b8420ca4a049546c02eba7f062e8a8ce6fd1a4ba64b3cc6d3d965ea' \
+            > framework/wire.lock
+
       - name: Fetch zlink-wire
         run: bash scripts/wire/fetch-wire.sh
 
