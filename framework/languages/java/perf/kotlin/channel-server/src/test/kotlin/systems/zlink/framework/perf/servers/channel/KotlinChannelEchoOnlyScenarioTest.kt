@@ -1,0 +1,386 @@
+package systems.zlink.framework.perf.servers.channel
+
+import java.time.Duration
+import java.time.Instant
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Flow
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.LockSupport
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import systems.zlink.contracts.core.RoutingId
+import systems.zlink.framework.channels.ZLinkRequestCall
+import systems.zlink.framework.channels.ZLinkRequestStage
+import systems.zlink.framework.channels.ZLinkRouteClient
+import systems.zlink.framework.channels.ZLinkSendCall
+import systems.zlink.framework.monitoring.ZLinkClientServerRole
+import systems.zlink.framework.monitoring.ZLinkClientServerRuntime
+import systems.zlink.framework.monitoring.ZLinkClientServerStatus
+import systems.zlink.framework.monitoring.ZLinkObservedStatus
+import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
+import systems.zlink.framework.monitoring.ZLinkTopologyState
+import systems.zlink.framework.perf.DecimalText
+import systems.zlink.framework.perf.Measurement
+import systems.zlink.framework.perf.ObjectsReadiness
+import systems.zlink.framework.perf.PerfClock
+import systems.zlink.framework.perf.PerfEchoReply
+import systems.zlink.framework.perf.PerfEchoRequest
+import systems.zlink.framework.perf.PerfTriggerRequest
+import systems.zlink.framework.perf.ResetRequest
+import systems.zlink.framework.perf.RoleConfig
+import systems.zlink.framework.spots.ZLinkSpotRequestCall
+import systems.zlink.framework.spots.ZLinkSpotSendCall
+
+class KotlinChannelEchoOnlyScenarioTest {
+    @Test
+    fun comparisonOutOfOrderRepliesValidateCapturedIdentity() {
+        val config = comparisonConfig(0.5)
+        val measurement = Measurement(config, true)
+        val client = FakeRouteClient()
+        val scenario = createScenario(config, measurement, client)
+        scenario.prepare().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        val firstAdmitted = CompletableFuture<Void>()
+        val secondAdmitted = CompletableFuture<Void>()
+        val firstReply = CompletableFuture<PerfEchoReply>()
+        val secondReply = CompletableFuture<PerfEchoReply>()
+        val firstIssued = CountDownLatch(1)
+        val secondIssued = CountDownLatch(1)
+        client.onSubmit = { callIndex, _ ->
+            if (callIndex == 1) {
+                firstIssued.countDown()
+                TestRequestStage(firstAdmitted, firstReply)
+            } else {
+                secondIssued.countDown()
+                TestRequestStage(secondAdmitted, secondReply)
+            }
+        }
+
+        assertTrue(measurement.start(trigger(measurement, "warmup", "0"), scenario::run).accepted())
+        try {
+            assertTrue(firstIssued.await(2, TimeUnit.SECONDS), "first request was not issued")
+            firstAdmitted.complete(null)
+            assertTrue(
+                secondIssued.await(200, TimeUnit.MILLISECONDS),
+                "comparison stream waited for reply before issuing second request",
+            )
+            val first = client.captured[1]
+            val second = client.captured[2]
+            // Complete out of order after the reused DTO has already moved to the second sequence.
+            secondReply.complete(replyFor(second, second.sequence, second.correlationId))
+            firstReply.complete(replyFor(first, first.sequence, first.correlationId))
+            // The second admission stays pending, so the stream issues nothing more in the window.
+            waitUntilPast(measurement.endTicks())
+        } finally {
+            firstAdmitted.complete(null)
+            secondAdmitted.complete(null)
+            if (client.captured.size > 1) {
+                val first = client.captured[1]
+                firstReply.complete(replyFor(first, first.sequence, first.correlationId))
+            }
+            if (client.captured.size > 2) {
+                val second = client.captured[2]
+                secondReply.complete(replyFor(second, second.sequence, second.correlationId))
+            }
+            measurement.phaseTask().get(5, TimeUnit.SECONDS)
+        }
+
+        val snapshot = measurement.snapshot(null)
+        assertFalse(measurement.hasErrors()) { "unexpected errors: ${measurement.errorEvidence()}" }
+        assertEquals("2", snapshot.metrics["messages.completed"])
+        assertEquals("0", snapshot.metrics["messages.failed"])
+    }
+
+    @Test
+    fun comparisonWrongSequenceReplyCountsAsFailure() {
+        val config = comparisonConfig(0.5)
+        val measurement = Measurement(config, true)
+        val client = FakeRouteClient()
+        val scenario = createScenario(config, measurement, client)
+        scenario.prepare().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        val admitted = CompletableFuture<Void>()
+        val reply = CompletableFuture<PerfEchoReply>()
+        val issued = CountDownLatch(1)
+        client.onSubmit = { _, _ ->
+            issued.countDown()
+            TestRequestStage(admitted, reply)
+        }
+
+        assertTrue(measurement.start(trigger(measurement, "warmup", "0"), scenario::run).accepted())
+        try {
+            assertTrue(issued.await(2, TimeUnit.SECONDS), "first request was not issued")
+            val first = client.captured[1]
+            reply.complete(replyFor(first, "999", first.correlationId))
+            // The admission stays pending, so the stream issues nothing more in the window.
+            waitUntilPast(measurement.endTicks())
+        } finally {
+            admitted.complete(null)
+            if (!reply.isDone && client.captured.size > 1) {
+                val first = client.captured[1]
+                reply.complete(replyFor(first, "999", first.correlationId))
+            }
+            measurement.phaseTask().get(5, TimeUnit.SECONDS)
+        }
+
+        val snapshot = measurement.snapshot(null)
+        assertTrue(measurement.hasErrors(), "wrong-sequence reply was not counted as failure")
+        assertEquals("1", snapshot.metrics["messages.failed"])
+        assertEquals("0", snapshot.metrics["messages.completed"])
+    }
+
+    @Test
+    fun comparisonWarmupWaitsForRemainingRepliesBeforeReset() {
+        val config = comparisonConfig(0.05)
+        val measurement = Measurement(config, true)
+        val client = FakeRouteClient()
+        val scenario = createScenario(config, measurement, client)
+        scenario.prepare().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        val admitted = CompletableFuture<Void>()
+        val reply = CompletableFuture<PerfEchoReply>()
+        val issued = CountDownLatch(1)
+        client.onSubmit = { _, _ ->
+            issued.countDown()
+            TestRequestStage(admitted, reply)
+        }
+
+        assertTrue(measurement.start(trigger(measurement, "warmup", "0"), scenario::run).accepted())
+        try {
+            assertTrue(issued.await(2, TimeUnit.SECONDS), "warmup request was not issued")
+            waitUntilPast(measurement.endTicks())
+            assertFalse(
+                measurement.phaseTask().isDone,
+                "warmup finished while an echo reply was still pending",
+            )
+            assertFalse(
+                measurement
+                    .reset(
+                        ResetRequest(measurement.config().runId(), measurement.config().cellId(), "1"),
+                        null,
+                    )
+                    .ok(),
+                "reset succeeded while warmup reply was still pending",
+            )
+        } finally {
+            admitted.complete(null)
+            if (client.captured.size > 1) {
+                val first = client.captured[1]
+                reply.complete(replyFor(first, first.sequence, first.correlationId))
+            }
+            measurement.phaseTask().get(5, TimeUnit.SECONDS)
+        }
+
+        assertTrue(
+            measurement
+                .reset(
+                    ResetRequest(measurement.config().runId(), measurement.config().cellId(), "1"),
+                    null,
+                )
+                .ok()
+        )
+    }
+
+    private fun waitUntilPast(endTicks: Long) {
+        while (true) {
+            val remaining = endTicks - PerfClock.now()
+            if (remaining <= 0) return
+            LockSupport.parkNanos(remaining)
+        }
+    }
+
+    private fun comparisonConfig(seconds: Double) =
+        RoleConfig(
+            "run",
+            "stream-clientserver-comparison/1024/test",
+            "a".repeat(64),
+            "kotlin",
+            "channel",
+            0,
+            "stream-clientserver-comparison",
+            "request",
+            "ordinary",
+            "clientserver",
+            "ch",
+            null,
+            emptyMap(),
+            "tcp://127.0.0.1:1",
+            "",
+            "",
+            true,
+            "None",
+            true,
+            null,
+            emptyList(),
+            emptyList(),
+            null,
+            null,
+            null,
+            "Immediate",
+            RoleConfig.Workload(1024, seconds, seconds, null, 1, 1, null, 5000, 5000, 5000, 5000),
+            null,
+            emptyMap(),
+        )
+
+    private fun trigger(measurement: Measurement, phase: String, seq: String) =
+        PerfTriggerRequest(measurement.config().runId(), measurement.config().cellId(), seq, phase)
+
+    private fun createScenario(
+        config: RoleConfig,
+        measurement: Measurement,
+        client: FakeRouteClient,
+    ): KotlinChannelEchoOnlyScenario {
+        val runtime =
+            object : ZLinkClientServerRuntime {
+                override fun snapshot(channelName: String) =
+                    ZLinkClientServerStatus(
+                        channelName,
+                        ZLinkClientServerRole.CLIENT,
+                        ZLinkTopologyState.READY,
+                        true,
+                        1,
+                        emptyList(),
+                        1L,
+                        Instant.EPOCH,
+                    )
+
+                override fun observe(
+                    channelName: String,
+                    capacity: Int,
+                ): Flow.Publisher<ZLinkObservedStatus<ZLinkClientServerStatus>> =
+                    Flow.Publisher { _ -> }
+
+                override fun isReady(channelName: String) = true
+            }
+        val mesh =
+            object : ZLinkRouteMeshRuntime {
+                override fun snapshot(meshName: String) = error("unused")
+
+                override fun observe(meshName: String, capacity: Int) = error("unused")
+
+                override fun isReady(meshName: String) = error("unused")
+            }
+        return KotlinChannelEchoOnlyScenario(
+            config,
+            measurement,
+            client,
+            mesh,
+            runtime,
+            ObjectsReadiness(false, "pending"),
+        )
+    }
+
+    private data class CapturedRequest(
+        val runId: String,
+        val cellId: String,
+        val resetSeq: String,
+        val phase: String,
+        val clientId: Int,
+        val sequence: String,
+        val correlationId: String,
+        val payload: String,
+    ) {
+        companion object {
+            fun from(request: PerfEchoRequest) =
+                CapturedRequest(
+                    request.runId(),
+                    request.cellId(),
+                    request.resetSeq(),
+                    request.phase(),
+                    request.clientId(),
+                    request.sequence(),
+                    request.correlationId(),
+                    request.payload(),
+                )
+        }
+    }
+
+    private class TestRequestStage<T>(
+        private val admitted: CompletableFuture<Void>,
+        reply: CompletableFuture<T>,
+    ) : CompletableFuture<T>(), ZLinkRequestStage<T> {
+        init {
+            reply.whenComplete { value, error ->
+                if (error == null) complete(value) else completeExceptionally(error)
+            }
+        }
+
+        override fun admitted(): CompletionStage<Void> = admitted
+    }
+
+    private class FakeRouteClient : ZLinkRouteClient {
+        val captured = CopyOnWriteArrayList<CapturedRequest>()
+        @Volatile var onSubmit: ((Int, CapturedRequest) -> TestRequestStage<PerfEchoReply>)? = null
+
+        override fun sendToChannel(channelName: String, message: Any): ZLinkSendCall =
+            error("unused")
+
+        override fun requestToChannel(channelName: String, request: Any): ZLinkRequestCall {
+            // Mirror ZLinkChannelCalls: snapshot the mutable DTO before submit returns.
+            val snapshot = CapturedRequest.from(request as PerfEchoRequest)
+            val index = captured.size
+            captured.add(snapshot)
+            return object : ZLinkRequestCall {
+                override fun timeout(timeout: Duration): ZLinkRequestCall = this
+
+                @Suppress("UNCHECKED_CAST")
+                override fun <TReply : Any> submit(
+                    replyType: Class<TReply>
+                ): ZLinkRequestStage<TReply> {
+                    if (index == 0) {
+                        return TestRequestStage(
+                            CompletableFuture.completedFuture(null),
+                            CompletableFuture.completedFuture(
+                                replyFor(snapshot, snapshot.sequence, snapshot.correlationId)
+                            ),
+                        )
+                            as ZLinkRequestStage<TReply>
+                    }
+                    return checkNotNull(onSubmit)(index, snapshot) as ZLinkRequestStage<TReply>
+                }
+
+                override fun <TReply : Any> yield(
+                    replyType: Class<TReply>
+                ): CompletionStage<TReply> = error("unused")
+            }
+        }
+
+        override fun sendToNode(
+            meshName: String,
+            target: RoutingId,
+            message: Any,
+        ): ZLinkSendCall = error("unused")
+
+        override fun sendToSpot(spotId: String, message: Any): ZLinkSpotSendCall = error("unused")
+
+        override fun requestToNode(
+            meshName: String,
+            target: RoutingId,
+            request: Any,
+        ): ZLinkRequestCall = error("unused")
+
+        override fun requestToSpot(spotId: String, request: Any): ZLinkSpotRequestCall =
+            error("unused")
+    }
+
+    companion object {
+        private fun replyFor(request: CapturedRequest, sequence: String, correlationId: String) =
+            PerfEchoReply(
+                request.runId,
+                request.cellId,
+                request.resetSeq,
+                request.phase,
+                request.clientId,
+                sequence,
+                correlationId,
+                DecimalText.of(PerfClock.now()),
+                PerfClock.DOMAIN,
+                request.payload,
+            )
+    }
+}

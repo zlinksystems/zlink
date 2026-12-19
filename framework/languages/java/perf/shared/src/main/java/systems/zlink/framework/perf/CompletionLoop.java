@@ -124,10 +124,11 @@ public final class CompletionLoop {
     }
 
     /**
-     * One issuing thread submits each free slot. A slot becomes free after its request echo
-     * validation or send admission (§11.4). Submissions may block on the Framework state lane, so
-     * they never run on the common pool that the reply path needs (10,000 blocked slots exhausted
-     * it on ws1, z56java).
+     * One issuing thread submits each free slot. A slot becomes free once its {@link
+     * Iteration#admitted()} terminates (success or failure), while {@code done} waits until every
+     * submitted {@link Iteration#stage()} completes (§4.3, §11.4). Submissions may block on the
+     * Framework state lane, so they never run on the common pool that the reply path needs (10,000
+     * blocked slots exhausted it on ws1, z56java).
      */
     private static <T> void runSlots(
             CompletableFuture<Void> done, int streams, IntFunction<Optional<Iteration<T>>> next) {
@@ -163,9 +164,14 @@ public final class CompletionLoop {
                                                         } catch (Throwable failure) {
                                                             done.completeExceptionally(failure);
                                                         } finally {
-                                                            free.add(slot);
                                                             settle.run();
                                                         }
+                                                    });
+                                    current.admitted()
+                                            .handle(
+                                                    (ignored, error) -> {
+                                                        free.add(slot);
+                                                        return null;
                                                     });
                                 }
                             } catch (Throwable failure) {
