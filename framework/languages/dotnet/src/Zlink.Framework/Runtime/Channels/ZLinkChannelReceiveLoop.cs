@@ -230,16 +230,34 @@ internal sealed class ZLinkChannelReceiveLoop(
                                 }
                             }
                             batchFlushed = true;
-                            FlushClientServerBatch(
-                                applicationJobQueue,
-                                applicationDispatch,
-                                dispatchContext,
-                                channelName,
-                                flowCaptureEnabled,
-                                pendingBatch,
-                                pendingLeases,
-                                cancellationToken
-                            );
+                            try
+                            {
+                                FlushClientServerBatch(
+                                    applicationJobQueue,
+                                    applicationDispatch,
+                                    dispatchContext,
+                                    channelName,
+                                    flowCaptureEnabled,
+                                    pendingBatch,
+                                    pendingLeases,
+                                    cancellationToken
+                                );
+                            }
+                            catch (Exception) when (cancellationToken.IsCancellationRequested)
+                            {
+                                throw;
+                            }
+                            catch (ObjectDisposedException)
+                            {
+                                return;
+                            }
+                            catch (Exception exception)
+                            {
+                                errorSink.ReportRuntimeTaskException(
+                                    $"client-server-dispatch:{channelName}",
+                                    exception
+                                );
+                            }
                         }
                         finally
                         {

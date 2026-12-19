@@ -563,6 +563,258 @@ public sealed class ChannelApplicationDispatchQueueShutdownTests
         Assert.Equal(0UL, status.QueuedApplicationJobs);
     }
 
+    [Fact]
+    public async Task ClientServer_ExceptionDuringBatchFlush_ReportsErrorReturnsPermitsAndKeepsReceiving()
+    {
+        using var context = Systems.Zlink.Zlink.CreateContext();
+        using var router = context.CreateRouterSocket();
+        var endpoint = $"inproc://flush-err-{Guid.NewGuid():N}";
+        router.Bind(endpoint);
+        using var dealer = context.CreateDealerSocket();
+        dealer.SetRoutingId(RoutingId.From(Guid.NewGuid()));
+        dealer.Connect(endpoint);
+        using var dealerPoller = Systems.Zlink.Zlink.CreatePoller();
+        dealerPoller.Add(dealer, PollEventFlags.PollIn | PollEventFlags.PollCompletion, 1);
+
+        using var helloMsg = ZLinkClientServerControlProtocol.EncodeHello(
+            new ZLinkClientServerControlProtocol.Hello("work", "plaintext", 1024 * 1024)
+        );
+        await dealer.Send().Message(helloMsg).Async().EnsureAcceptedAsync();
+        var helloDeadline = DateTime.UtcNow.AddSeconds(5);
+        RoutingId dealerRid;
+        ulong dealerGeneration;
+        while (true)
+        {
+            using var received = Received.Create();
+            if (router.Recv(received, RecvFlags.DontWait))
+            {
+                Assert.NotNull(received.RoutingId);
+                dealerRid = received.RoutingId.Value;
+                dealerGeneration = received.RouteGeneration;
+                break;
+            }
+            if (DateTime.UtcNow >= helloDeadline)
+                throw new TimeoutException("Did not receive ClientServer hello.");
+            await Task.Delay(5);
+        }
+
+        var errorSink = new AuditRuntimeFailureReporter();
+        var identity = new ZLinkClientServerServerIdentity(
+            "work",
+            RoutingId.From("flush-err-server"),
+            1,
+            "plaintext",
+            100,
+            1024 * 1024,
+            endpoint,
+            TimeProvider.System,
+            errorSink
+        );
+        await identity.AdmitPeerAsync(dealerRid, 1024 * 1024, dealerGeneration);
+
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .AddRequestHandler<SyncBlockingRequestHandler, BlockRequest, BlockReply>();
+        });
+        services.AddSingleton(new SyncBlockProbe());
+        await using var provider = services.BuildServiceProvider();
+        var registration = provider.GetRequiredService<ZLinkFrameworkRegistration>();
+        registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+        var handlerRegistry = provider.GetRequiredService<ZLinkHandlerRegistry>();
+        var handlerDispatcher = provider.GetRequiredService<ZLinkHandlerDispatcher>();
+        var dispatchErrors = new ZLinkDispatchErrorReporter(
+            registration.DispatchOptions,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance
+        );
+        var commandPipeline = new ZLinkChannelCommandDispatchPipeline(
+            null,
+            handlerRegistry,
+            handlerDispatcher,
+            static _ => new HashSet<string>(StringComparer.Ordinal),
+            dispatchErrors,
+            registration.Codecs
+        );
+        var requestPipeline = new ZLinkChannelRequestDispatchPipeline(
+            null,
+            handlerRegistry,
+            handlerDispatcher,
+            static _ => new HashSet<string>(StringComparer.Ordinal),
+            registration.Codecs,
+            dispatchErrors
+        );
+
+        var flowFailure = new InvalidOperationException("flow trace boom");
+        var flowChecks = 0;
+        var dispatcher = new ZLinkClientServerDispatcher(
+            commandPipeline,
+            requestPipeline,
+            registration.Codecs,
+            () =>
+            {
+                // Call 1: batch FlowCaptureEnabled, 2: ReadHeader, 3-4: TraceReceived,
+                // 5: TraceAdmitted inside FlushClientServerBatch.
+                if (Interlocked.Increment(ref flowChecks) == 5)
+                    throw flowFailure;
+                return true;
+            },
+            dispatchErrors
+        );
+        var jobQueue = new ZLinkApplicationJobQueue(
+            ZLinkApplicationJobQueueCapacityResolver.Resolve(
+                ZLinkApplicationJobQueueProfile.Balanced,
+                16,
+                1
+            )
+        );
+        using var stop = new CancellationTokenSource();
+        var receiveLoop = new ZLinkChannelReceiveLoop(null!, dispatcher);
+        var loopTask = receiveLoop
+            .RunClientServerLoop(
+                "work",
+                router,
+                identity,
+                jobQueue,
+                errorSink,
+                stop.Token,
+                CancellationToken.None
+            )
+            .AsTask();
+        try
+        {
+            await SendChannelRequestAsync(dealer, "corr-1", new BlockRequest(1, Hold: false));
+            var failureDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (errorSink.Failures.IsEmpty && DateTime.UtcNow < failureDeadline)
+                await Task.Delay(5);
+            Assert.Contains(flowFailure, errorSink.Failures);
+
+            // The server receive loop must remain alive after the flush exception
+            // and reply to the next request on the same channel.
+            var replyParts = await SendChannelRequestWithReplyAsync(
+                dealer,
+                dealerPoller,
+                "corr-2",
+                new BlockRequest(2, Hold: false),
+                TimeSpan.FromSeconds(5)
+            );
+            try
+            {
+                var view = ZLinkEnvelopeCodec.DecodeChannelRecord(replyParts);
+                var header = ZLinkEnvelopeCodec.DecodeHeader(view, validateFlow: false);
+                Assert.Equal(ZLinkMessageKind.Response, header.Kind);
+                Assert.Equal("corr-2", header.CorrelationId);
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(replyParts);
+            }
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await loopTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        var status = jobQueue.GetStatus();
+        Assert.Equal(0UL, status.PermitsInUse);
+        Assert.Equal(0UL, status.ReservedSupplyPermits);
+        Assert.Equal(0UL, status.QueuedApplicationJobs);
+    }
+
+    private static async Task SendChannelRequestAsync(
+        IDealerSocket dealer,
+        string correlationId,
+        BlockRequest body
+    )
+    {
+        var header = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Request,
+            "work",
+            nameof(BlockRequest),
+            ZLinkEnvelopeCodec.DefaultContentType,
+            correlationId,
+            null,
+            null,
+            null,
+            null
+        );
+        var encoded = ZLinkEnvelopeCodec.EncodeChannelRecord(
+            header,
+            body,
+            typeof(BlockRequest),
+            null
+        );
+        try
+        {
+            await dealer.Send().Message(encoded[0]).Async().EnsureAcceptedAsync();
+        }
+        finally
+        {
+            ZLinkMessageParts.DisposeAll(encoded);
+        }
+    }
+
+    private static async Task<IReadOnlyList<Message>> SendChannelRequestWithReplyAsync(
+        IDealerSocket dealer,
+        IPoller poller,
+        string correlationId,
+        BlockRequest body,
+        TimeSpan timeout
+    )
+    {
+        var header = new ZLinkEnvelopeHeader(
+            ZLinkMessageKind.Request,
+            "work",
+            nameof(BlockRequest),
+            ZLinkEnvelopeCodec.DefaultContentType,
+            correlationId,
+            null,
+            null,
+            null,
+            null
+        );
+        var encoded = ZLinkEnvelopeCodec.EncodeChannelRecord(
+            header,
+            body,
+            typeof(BlockRequest),
+            null
+        );
+        try
+        {
+            var replyTask = dealer.Request().Message(encoded[0]).Timeout(timeout).Async().Reply;
+            var events = new PollEvent[4];
+            var deadline = DateTime.UtcNow + timeout;
+            while (!replyTask.IsCompleted)
+            {
+                var count = poller.Wait(events, TimeSpan.FromMilliseconds(5));
+                for (var i = 0; i < count; i++)
+                {
+                    if ((events[i].Revents & PollEventFlags.PollIn) != 0)
+                    {
+                        using var extra = Received.Create();
+                        while (dealer.Recv(extra, RecvFlags.DontWait))
+                            extra.Dispose();
+                    }
+                }
+                if (DateTime.UtcNow >= deadline)
+                    throw new TimeoutException(
+                        "Did not receive ClientServer reply after flush exception."
+                    );
+                if (count == 0)
+                    await Task.Yield();
+            }
+            return await replyTask;
+        }
+        finally
+        {
+            ZLinkMessageParts.DisposeAll(encoded);
+        }
+    }
+
     private sealed record BlockRequest(int Id, bool Hold);
 
     private sealed record BlockReply(int Id);
