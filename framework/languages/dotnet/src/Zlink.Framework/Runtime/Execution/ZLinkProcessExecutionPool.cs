@@ -262,13 +262,20 @@ internal sealed class ZLinkProcessExecutionPool
         Func<ApplicationTurn, ValueTask> turn,
         Action<Exception> report,
         Func<IPoller>? factory = null,
-        int maximumConcurrentTurns = 1
+        int maximumConcurrentTurns = 1,
+        Func<bool>? hasMoreWork = null
     )
     {
         var pool = Acquire(factory);
         lock (pool._gate)
         {
-            var source = new ApplicationSource(pool, turn, report, maximumConcurrentTurns);
+            var source = new ApplicationSource(
+                pool,
+                turn,
+                report,
+                maximumConcurrentTurns,
+                hasMoreWork
+            );
             pool._applications.Add(source);
             if (pool._failure is not null)
                 source.FailUnderLock();
@@ -442,8 +449,12 @@ internal sealed class ZLinkProcessExecutionPool
             var application = entry.Value;
             if (application.Running >= application.MaximumConcurrentTurns)
                 continue;
-            _ready.Remove(entry);
             application.Running++;
+            if (--application._pendingSignals <= 0)
+            {
+                application._pendingSignals = 0;
+                _ready.Remove(entry);
+            }
             return application;
         }
         return null;
@@ -979,7 +990,8 @@ internal sealed class ZLinkProcessExecutionPool
         ZLinkProcessExecutionPool pool,
         Func<ApplicationTurn, ValueTask> turn,
         Action<Exception> report,
-        int maximumConcurrentTurns
+        int maximumConcurrentTurns,
+        Func<bool>? hasMoreWork = null
     ) : IAsyncDisposable
     {
 #if DEBUG
@@ -993,6 +1005,7 @@ internal sealed class ZLinkProcessExecutionPool
         internal Task Completion => _drained.Task;
         private bool _closing;
         internal int Running;
+        internal int _pendingSignals;
         private int _retained;
         private Exception? _failure;
         private Task? _dispose;
@@ -1032,8 +1045,30 @@ internal sealed class ZLinkProcessExecutionPool
                     return;
                 if (ReadyEntry.List is not null)
                     return;
+                _pendingSignals = 1;
                 ReadyEntry.Value = this;
                 pool._ready.AddLast(ReadyEntry);
+                pool.DispatchApplicationsUnderLock();
+            }
+        }
+
+        // Signals up to count concurrent turns (capped at MaximumConcurrentTurns)
+        // under a single lock acquisition so a multi-worker batch can wake
+        // additional workers without per-record Signal() calls.
+        internal void Signal(int count)
+        {
+            if (count <= 0)
+                return;
+            lock (pool._gate)
+            {
+                if (_closing)
+                    return;
+                _pendingSignals = Math.Min(MaximumConcurrentTurns, _pendingSignals + count);
+                if (ReadyEntry.List is null)
+                {
+                    ReadyEntry.Value = this;
+                    pool._ready.AddLast(ReadyEntry);
+                }
                 pool.DispatchApplicationsUnderLock();
             }
         }
@@ -1136,6 +1171,21 @@ internal sealed class ZLinkProcessExecutionPool
         internal void CompleteUnderLock()
         {
             Running--;
+            if (hasMoreWork is not null)
+            {
+                if (!hasMoreWork())
+                {
+                    _pendingSignals = 0;
+                    if (ReadyEntry.List is not null)
+                        pool._ready.Remove(ReadyEntry);
+                }
+                else if (ReadyEntry.List is null && !_closing)
+                {
+                    _pendingSignals = Math.Max(_pendingSignals, 1);
+                    ReadyEntry.Value = this;
+                    pool._ready.AddLast(ReadyEntry);
+                }
+            }
             CompleteDrainedUnderLock();
             pool.DispatchApplicationsUnderLock();
             if (ReadyEntry.List is not null)

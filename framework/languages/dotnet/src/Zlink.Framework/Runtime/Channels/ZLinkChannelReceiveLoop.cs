@@ -32,7 +32,8 @@ internal sealed class ZLinkChannelReceiveLoop(
             cancellationToken,
             forceStopToken,
             (work, token) => dispatchContext.DispatchAsync(work, token),
-            work => dispatchContext.Reject(work)
+            work => dispatchContext.Reject(work),
+            maximumConcurrentTurns: Execution.ZLinkProcessExecutionPool.ApplicationWorkerCount
         );
         dispatchContext = new ClientServerChannelDispatchContext(
             clientServerDispatcher,
@@ -236,17 +237,16 @@ internal sealed class ZLinkChannelReceiveLoop(
                                 }
                             }
                             batchFlushed = true;
-                            await FlushClientServerBatchAsync(
-                                    applicationJobQueue,
-                                    applicationDispatch,
-                                    dispatchContext,
-                                    channelName,
-                                    flowCaptureEnabled,
-                                    pendingBatch,
-                                    pendingLeases,
-                                    cancellationToken
-                                )
-                                .ConfigureAwait(false);
+                            FlushClientServerBatch(
+                                applicationJobQueue,
+                                applicationDispatch,
+                                dispatchContext,
+                                channelName,
+                                flowCaptureEnabled,
+                                pendingBatch,
+                                pendingLeases,
+                                cancellationToken
+                            );
                         }
                         finally
                         {
@@ -276,7 +276,7 @@ internal sealed class ZLinkChannelReceiveLoop(
         }
     }
 
-    private async ValueTask FlushClientServerBatchAsync(
+    private void FlushClientServerBatch(
         ZLinkApplicationJobQueue applicationJobQueue,
         ZLinkChannelApplicationDispatchQueue<ClientServerDispatchWork> applicationDispatch,
         ClientServerChannelDispatchContext dispatchContext,
@@ -290,6 +290,7 @@ internal sealed class ZLinkChannelReceiveLoop(
         if (pendingBatch.Count == 0)
             return;
         var nextIndex = 0;
+        var enqueued = 0;
         try
         {
             if (cancellationToken.IsCancellationRequested)
@@ -308,23 +309,16 @@ internal sealed class ZLinkChannelReceiveLoop(
             while (nextIndex < pendingBatch.Count)
             {
                 var work = pendingBatch[nextIndex++];
-                try
-                {
-                    _ = await applicationDispatch
-                        .PostAsync(work, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                catch
-                {
-                    dispatchContext.Reject(work);
-                    throw;
-                }
+                if (applicationDispatch.TryEnqueue(work, cancellationToken, deferSignal: true))
+                    enqueued++;
             }
         }
         finally
         {
             for (; nextIndex < pendingBatch.Count; nextIndex++)
                 dispatchContext.Reject(pendingBatch[nextIndex]);
+            if (enqueued > 0)
+                applicationDispatch.FlushSignals(enqueued);
         }
     }
 
@@ -638,18 +632,16 @@ internal sealed class ZLinkChannelReceiveLoop(
                             var envelope = dispatcher.ReadHeader(topicMessage.Parts);
                             if (envelope.Header is not null)
                                 admission.MarkQueued();
-                            _ = await applicationDispatch
-                                .PostAsync(
-                                    new FanoutDispatchWork(
-                                        channelName,
-                                        topicMessage,
-                                        topicMessagePool,
-                                        admission,
-                                        envelope
-                                    ),
-                                    cancellationToken
-                                )
-                                .ConfigureAwait(false);
+                            _ = applicationDispatch.TryEnqueue(
+                                new FanoutDispatchWork(
+                                    channelName,
+                                    topicMessage,
+                                    topicMessagePool,
+                                    admission,
+                                    envelope
+                                ),
+                                cancellationToken
+                            );
                             topicMessage = null;
                             admission = null;
                             topicMessage = topicMessagePool.Rent();

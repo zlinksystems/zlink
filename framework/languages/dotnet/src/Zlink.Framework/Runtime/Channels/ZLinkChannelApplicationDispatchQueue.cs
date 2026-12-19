@@ -7,16 +7,7 @@ namespace Zlink.Framework.Runtime.Channels;
 
 internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDisposable
 {
-    private readonly Channel<DispatchWork<TWork>> _queue = ThreadChannels.Channel.CreateUnbounded<
-        DispatchWork<TWork>
-    >(
-        new UnboundedChannelOptions
-        {
-            SingleReader = true,
-            SingleWriter = false,
-            AllowSynchronousContinuations = false,
-        }
-    );
+    private readonly Channel<TWork> _queue;
     private readonly IZLinkRuntimeFailureReporter _errorSink;
     private readonly CancellationTokenSource _stop;
     private readonly string _name;
@@ -35,43 +26,59 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
         CancellationToken laneCancellationToken,
         CancellationToken disposeDeadline,
         Func<TWork, CancellationToken, ValueTask> dispatch,
-        Action<TWork> reject
+        Action<TWork> reject,
+        int maximumConcurrentTurns = 1
     )
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumConcurrentTurns);
         _name = name;
         _disposeDeadline = disposeDeadline;
         _errorSink = errorSink;
         _dispatch = dispatch ?? throw new ArgumentNullException(nameof(dispatch));
         _reject = reject ?? throw new ArgumentNullException(nameof(reject));
+        _queue = ThreadChannels.Channel.CreateUnbounded<TWork>(
+            new UnboundedChannelOptions
+            {
+                SingleReader = maximumConcurrentTurns == 1,
+                SingleWriter = false,
+                AllowSynchronousContinuations = false,
+            }
+        );
         _stop = CancellationTokenSource.CreateLinkedTokenSource(laneCancellationToken);
         // The queue is built inside state-lane turns (fanout subscriber registration). Its worker
         // runs application handlers, so it must not inherit that turn's lane ownership
         // (06-state-ownership-and-lanes §6 type 2).
         _applicationSource = ZLinkProcessExecutionPool.CreateApplicationSource(
             _ => RunTurnAsync(_stop.Token),
-            Report
+            Report,
+            maximumConcurrentTurns: maximumConcurrentTurns,
+            hasMoreWork: () => _queue.Reader.TryPeek(out _)
         );
         _worker = _applicationSource.Completion;
     }
 
-    internal ValueTask<bool> PostAsync(TWork payload, CancellationToken cancellationToken)
+    internal bool TryEnqueue(
+        TWork work,
+        CancellationToken cancellationToken,
+        bool deferSignal = false
+    )
     {
-        var work = new DispatchWork<TWork>(payload);
-        if (Volatile.Read(ref _stopped) != 0)
+        if (
+            Volatile.Read(ref _stopped) != 0
+            || cancellationToken.IsCancellationRequested
+            || !_queue.Writer.TryWrite(work)
+        )
         {
             Reject(work);
-            return ValueTask.FromResult(false);
+            return false;
         }
 
-        if (cancellationToken.IsCancellationRequested || !_queue.Writer.TryWrite(work))
-        {
-            Reject(work);
-            return ValueTask.FromResult(false);
-        }
-
-        _applicationSource.Signal();
-        return ValueTask.FromResult(true);
+        if (!deferSignal)
+            _applicationSource.Signal();
+        return true;
     }
+
+    internal void FlushSignals(int count) => _applicationSource.Signal(count);
 
     public async ValueTask DisposeAsync()
     {
@@ -112,6 +119,12 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
 
     private ValueTask RunTurnAsync(CancellationToken cancellationToken)
     {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            while (_queue.Reader.TryRead(out var pending))
+                Reject(pending);
+            return ValueTask.CompletedTask;
+        }
         for (
             var count = 0;
             count < ZLinkReceiveBatchBudget.MaximumRecords && _queue.Reader.TryRead(out var work);
@@ -121,11 +134,13 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
             if (cancellationToken.IsCancellationRequested)
             {
                 Reject(work);
-                continue;
+                while (_queue.Reader.TryRead(out var pending))
+                    Reject(pending);
+                break;
             }
             try
             {
-                var result = _dispatch(work.Payload, cancellationToken);
+                var result = _dispatch(work, cancellationToken);
                 if (!result.IsCompleted)
                     _applicationSource.Retain(CompleteDispatchAsync(result, cancellationToken));
                 else
@@ -137,8 +152,6 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
                 Report(exception);
             }
         }
-        if (_queue.Reader.TryPeek(out _))
-            _applicationSource.Signal();
         return ValueTask.CompletedTask;
     }
 
@@ -169,11 +182,11 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
         failures.ThrowIfAny();
     }
 
-    private void Reject(DispatchWork<TWork> work)
+    private void Reject(TWork work)
     {
         try
         {
-            _reject(work.Payload);
+            _reject(work);
         }
         catch (Exception exception)
         {
@@ -194,8 +207,6 @@ internal sealed class ZLinkChannelApplicationDispatchQueue<TWork> : IAsyncDispos
                 : new AggregateException(exception, reportingFailure);
         }
     }
-
-    private readonly record struct DispatchWork<TPayload>(TPayload Payload);
 }
 
 internal sealed class ZLinkChannelReplyGate
