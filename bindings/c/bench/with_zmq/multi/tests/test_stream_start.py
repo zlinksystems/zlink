@@ -14,6 +14,26 @@ comparison = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(comparison)
 
 
+class QueueLimitTests(unittest.TestCase):
+    @patch.object(comparison, "run_single_test")
+    def test_measured_limits_must_match_probe(self, run):
+        limits = {"server": [128, 256], "client": [256, 128]}
+
+        def measure(*args, **kwargs):
+            kwargs["limits"].update(limits, server=[129, 256])
+            return {"parsed": {"tcp|64|throughput": 100.0}}
+
+        run.side_effect = measure
+        self.assertEqual(
+            comparison.collect_data(
+                "zlink", "MULTI_DEALER_DEALER", 1, ["tcp"], 0,
+                msg_sizes=[64], limits=limits, announce=False, show_progress=False,
+            ),
+            ({}, [("MULTI_DEALER_DEALER", "zlink", "tcp", 64, "applied_hwm_changed")]),
+        )
+        self.assertEqual(limits["server"], [128, 256])
+
+
 @unittest.skipIf(os.name == "nt", "requires a platform with selectable subprocess pipes")
 class StreamStartTests(unittest.TestCase):
     def test_control_records_after_debug_output_in_same_pipe_write(self):

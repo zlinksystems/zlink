@@ -20,6 +20,7 @@ SCRIPT_DIR = os.path.abspath(os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "..", "common"))
 from bench_profile import (
     DEFAULT_MSG_SIZES,
+    measurement_order,
     RESULT_METRICS,
     print_cell,
     print_completion,
@@ -725,6 +726,11 @@ def main() -> int:
         libzmq_lib_dir = os.environ.get("BENCH_LIBZMQ_LIB_DIR", "")
 
     args = parse_args()
+    try:
+        order = measurement_order("libzmq")
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     if args.runs < 1:
         print("Error: --runs must be >= 1", file=sys.stderr)
@@ -850,6 +856,7 @@ def main() -> int:
             args, patterns, transports, msg_sizes, build_dir
         )
         print("\n## Effective Options (start)")
+        print(f"- first: {order[0]}")
         for key, value in option_items:
             print(f"- {key}: {value}")
 
@@ -857,54 +864,21 @@ def main() -> int:
 
         for std_bin, zlk_bin, pattern_name in comparisons:
             print(f"\n## PATTERN: {pattern_name}")
-
+            binaries = {"libzmq": std_bin, "zlink": zlk_bin}
             for tr in transports:
-                std_fail: List[Tuple[str, str, str, int, str]] = []
-                zlk_fail: List[Tuple[str, str, str, int, str]] = []
                 print_transport_header(tr)
-                announced_std = False
-                announced_zlk = False
-
-                for sz in msg_sizes:
-                    std_partial, std_partial_fail = collect_data(
-                        build_dir,
-                        std_bin,
-                        "libzmq",
-                        pattern_name,
-                        args.runs,
-                        [tr],
-                        [sz],
-                        base_env,
-                        libzmq_lib_dir,
-                        zlink_lib_dir,
-                        announce=not announced_std,
-                        show_progress=False,
-                    )
-                    announced_std = True
-                    std_fail.extend(std_partial_fail)
-
-                    zlk_partial, zlk_partial_fail = collect_data(
-                        build_dir,
-                        zlk_bin,
-                        "zlink",
-                        pattern_name,
-                        args.runs,
-                        [tr],
-                        [sz],
-                        base_env,
-                        libzmq_lib_dir,
-                        zlink_lib_dir,
-                        announce=not announced_zlk,
-                        show_progress=False,
-                    )
-                    announced_zlk = True
-                    zlk_fail.extend(zlk_partial_fail)
-
-                    result_lines += print_cell(pattern_name, tr, sz, "libzmq", std_partial, std_fail)
-                    result_lines += print_cell(pattern_name, tr, sz, "zlink", zlk_partial, zlk_fail)
-
-                all_failures.extend(std_fail)
-                all_failures.extend(zlk_fail)
+                for index, sz in enumerate(msg_sizes):
+                    cells = {}
+                    for lib in order:
+                        data, failures = collect_data(
+                            build_dir, binaries[lib], lib, pattern_name,
+                            args.runs, [tr], [sz], base_env, libzmq_lib_dir,
+                            zlink_lib_dir, announce=index == 0, show_progress=False,
+                        )
+                        cells[lib] = (data, failures)
+                        all_failures.extend(failures)
+                    for lib in ("libzmq", "zlink"):
+                        result_lines += print_cell(pattern_name, tr, sz, lib, *cells[lib])
 
         any_failure = print_completion(
             2 * len(comparisons) * len(transports) * len(msg_sizes), all_failures, result_lines

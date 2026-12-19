@@ -18,6 +18,7 @@ SCRIPT_DIR = os.path.abspath(os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "..", "common"))
 from bench_profile import (
     DEFAULT_MSG_SIZES,
+    measurement_order,
     RESULT_METRICS,
     display_pattern,
     print_cell,
@@ -556,6 +557,11 @@ def capture_limits(line, source, limits):
         limits[source] = [int(fields[key]) for key in ("sndhwm", "rcvhwm")]
 
 
+def have_limits(limits, is_stream):
+    roles = ("server", "backlog") if is_stream else ("server", "client")
+    return all(role in limits for role in roles)
+
+
 def run_split_server_client_test(
     server_binary_path,
     client_binary_path,
@@ -571,6 +577,7 @@ def run_split_server_client_test(
     metric_cb=None,
     env_override=None,
     limits=None,
+    probe_limits=False,
 ):
     env = dict(env_override) if env_override is not None else get_env_for_lib(lib_name)
     parsed = {}
@@ -717,6 +724,8 @@ def run_split_server_client_test(
                     outcome["error"] = special_status(line)
                     return outcome
                 capture_limits(line, source, limits)
+                if probe_limits and have_limits(limits, is_stream):
+                    return outcome
                 if perf_runner.forward_multi_phase(line, source, pattern, server_proc, proc, expected_sizes):
                     continue
                 if source == "server" and is_stream:
@@ -861,6 +870,7 @@ def run_single_test(
     limits=None,
     progress_cb=None,
     metric_cb=None,
+    probe_limits=False,
 ):
     lib_name = canonical_lib_name(lib_name)
     env = get_env_for_lib(lib_name)
@@ -904,6 +914,7 @@ def run_single_test(
         metric_cb=metric_cb,
         env_override=env,
         limits=limits,
+        probe_limits=probe_limits,
     )
 
 
@@ -978,12 +989,13 @@ def collect_data(
                         )
                         live_metrics.pop(size, None)
 
+                observed = {} if lib_name == "zlink" and limits is not None else limits
                 run_outcome = run_single_test(
                     lib_name,
                     tr,
                     pattern_name,
                     sizes=[sz],
-                    limits=limits,
+                    limits=observed,
                     progress_cb=on_size_done,
                     metric_cb=on_metric,
                 )
@@ -991,6 +1003,11 @@ def collect_data(
                 rc = run_outcome.get("returncode", 0)
                 timed_out = bool(run_outcome.get("timed_out", False))
                 run_error = run_outcome.get("error", "")
+                if lib_name == "zlink" and limits is not None and not timed_out and not run_error:
+                    if observed != limits:
+                        print(f"HWM_MISMATCH,{pattern_name},{tr},{sz},expected={limits},observed={observed}")
+                        failures.append((pattern_name, lib_name, tr, sz, "applied_hwm_changed"))
+                        return {}, failures
                 missing = [key for key in expected_keys if key not in results]
 
                 if timed_out:
@@ -1307,6 +1324,11 @@ def main():
         refresh_std_cache,
         std_cache_file,
     ) = parse_args()
+    try:
+        order = measurement_order("zlink")
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     default_build_dir = os.path.join(ROOT_DIR, "bindings", "c", "build-bench-zmq")
     if IS_WINDOWS:
         default_build_dir = os.path.join(default_build_dir, "windows-x64")
@@ -1441,6 +1463,7 @@ def main():
         else:
             print("")
         print("## Effective Options (start)")
+        print(f"- first: {order[0]}")
         for key, value in (
             ("clients", os.environ.get("PERF_MULTI_CLIENTS", "100")),
             ("duration_seconds", os.environ.get("PERF_MULTI_DURATION_SECONDS", "5")),
@@ -1503,40 +1526,42 @@ def main():
             total += 2 * len(MSG_SIZES)
             for sz in MSG_SIZES:
                 limits = {}
-                zlk_partial, zlk_partial_fail = collect_data(
-                    "zlink",
-                    p_name,
-                    num_runs,
-                    [tr],
-                    run_cooldown_ms,
-                    msg_sizes=[sz],
-                    limits=limits,
-                    announce=False,
-                    show_progress=False,
-                    allow_no_data=False,
-                )
-                zlk_data.update(zlk_partial)
-                zlk_fail.extend(zlk_partial_fail)
-
+                probe = run_single_test("zlink", tr, p_name, sizes=[sz],
+                                        limits=limits, probe_limits=True)
                 cell = f"{tr}|{sz}"
-                applied[cell] = limits
-                if not std_from_cache or cached_limits.get(cell) != limits:
+                if probe["timed_out"] or probe["error"] or probe["returncode"] != 0:
+                    reason = probe["error"] or "hwm_probe_failed"
+                elif not have_limits(limits, p_name == "MULTI_STREAM"):
+                    reason = "missing_applied_hwm"
+                else:
+                    reason = ""
+                print(f"HWM_PROBE,{p_name},{tr},{sz},{limits},{reason}")
+                if not reason:
+                    applied[cell] = limits
+                use_cached = std_from_cache and cached_limits.get(cell) == limits and not reason
+                if not use_cached:
                     for metric in RESULT_METRICS:
                         std_data.pop(f"{cell}|{metric}", None)
-                    std_partial, std_partial_fail = collect_data(
-                        "libzmq",
-                        p_name,
-                        num_runs,
-                        [tr],
-                        run_cooldown_ms,
-                        msg_sizes=[sz],
-                        limits=limits,
-                        announce=False,
-                        show_progress=False,
-                        allow_no_data=False,
-                    )
-                    std_data.update(std_partial)
-                    std_fail.extend(std_partial_fail)
+
+                data = {"libzmq": std_data, "zlink": zlk_data}
+                failures = {"libzmq": std_fail, "zlink": zlk_fail}
+                for lib in order:
+                    if reason:
+                        failures[lib].append((p_name, lib, tr, sz, reason))
+                    elif lib != "libzmq" or not use_cached:
+                        partial, partial_fail = collect_data(
+                            lib, p_name, num_runs, [tr], run_cooldown_ms,
+                            msg_sizes=[sz], limits=limits,
+                            announce=False, show_progress=False,
+                        )
+                        data[lib].update(partial)
+                        failures[lib].extend(partial_fail)
+
+                if any(f[:4] == (p_name, "zlink", tr, sz) and f[4] == "applied_hwm_changed"
+                       for f in zlk_fail):
+                    for metric in RESULT_METRICS:
+                        std_data.pop(f"{cell}|{metric}", None)
+                    std_fail.append((p_name, "libzmq", tr, sz, "applied_hwm_changed"))
 
                 result_lines += print_cell(p_name, tr, sz, "libzmq", std_data, std_fail)
                 result_lines += print_cell(p_name, tr, sz, "zlink", zlk_data, zlk_fail)

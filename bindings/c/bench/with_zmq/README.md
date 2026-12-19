@@ -206,3 +206,9 @@ libzmq의 방향별 메시지 한도는 `max(1, min(INT_MAX, floor(B / R)))`다.
 C perf와 같은 RESULT 필드 순서를 사용하며 두 번째 필드에 `libzmq` 또는
 `zlink`를 기록한다. 표에는 라이브러리 열을 붙인다. 처리량은 단방향
 `msg/s` 또는 왕복 `ops/s`, 대역폭은 `MB/s`, 지연 시간은 `ms`다.
+
+Set `BENCH_FIRST=zlink` or `BENCH_FIRST=libzmq` before running either suite to
+choose which library runs first in each cell. Single defaults to libzmq first.
+Multi defaults to zlink first and probes the applied zlink queue limits in a
+separate launch before each cell. Multi rejects both results if the zlink limits
+change between the probe and a measured run.

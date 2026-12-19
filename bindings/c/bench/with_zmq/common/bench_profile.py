@@ -1,9 +1,18 @@
 """Default message sizes shared by the single and multi comparison runners."""
 
+import os
+
 DEFAULT_MSG_SIZES = (64, 256, 1024, 4096, 16384, 65536)
 
 
 RESULT_METRICS = ("throughput", "bandwidth", "latency", "latency_p95", "latency_p99")
+
+
+def measurement_order(default):
+    first = os.environ.get("BENCH_FIRST", default)
+    if first not in ("zlink", "libzmq"):
+        raise ValueError("BENCH_FIRST must be zlink or libzmq")
+    return (first, "zlink" if first == "libzmq" else "libzmq")
 
 
 def display_pattern(pattern):
