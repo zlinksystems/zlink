@@ -7054,15 +7054,25 @@ function fakeChannelAdapter({ dealer, router }) {
 }
 
 function readyPoller() {
+  let ready = true;
   return {
     wait() {
-      return true;
+      return ready;
     },
     waitForReadable() {
-      return new Promise((resolve) => setImmediate(() => resolve(true)));
+      return new Promise((resolve) =>
+        setImmediate(() => {
+          ready = true;
+          resolve(true);
+        })
+      );
     },
-    markDrained() {},
-    dispose() {}
+    markDrained() {
+      ready = false;
+    },
+    dispose() {
+      ready = false;
+    }
   };
 }
 
@@ -7150,6 +7160,9 @@ function fakeMessagePart(part) {
   return {
     data() {
       return payload;
+    },
+    size() {
+      return payload.byteLength;
     },
     close() {}
   };
