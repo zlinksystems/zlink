@@ -315,6 +315,9 @@ bool service_mailbox_t::try_enqueue_for_owner (const std::string &owner,
     // A queued original carries no claim credit; take mints it.
     record.transferred = {};
     const auto retained = retained_bytes (record);
+    // Allocate the list node before locking. Admission and publication still
+    // share the mailbox lock, and a rejected caller keeps its original.
+    records_t node (1);
     std::unique_lock lock (_state->mutex);
     auto &target = domain (record.domain);
     if (_state->closed) {
@@ -335,7 +338,9 @@ bool service_mailbox_t::try_enqueue_for_owner (const std::string &owner,
         _state->application_prepare (record);
     if (admitted)
         admitted ();
-    const auto inserted = queue.records.insert (queue.records.end (), std::move (record));
+    const auto inserted = node.begin ();
+    *inserted = std::move (record);
+    queue.records.splice (queue.records.end (), node);
     if (queue.unclaimed == queue.records.end ())
         queue.unclaimed = inserted;
     ++target.messages;
