@@ -79,12 +79,12 @@ def check_phase_boundary(monkeypatch, inject_delay, reqrep, *, check_timeouts=Fa
             if first_active is not None and PHASE_ACTIVE not in stalled:
                 stalled.add(PHASE_ACTIVE)
                 time.sleep(0.3)
-            if paced_routes and PHASE_LATENCY not in stalled:
-                stalled.add(PHASE_LATENCY)
-                time.sleep(0.3)
         request = receive(*args, **kwargs)
         if request is not None:
             phase, _, _ = metric_header(request.parts[0].data, size, run_id)
+            if check_timeouts and phase == PHASE_LATENCY and PHASE_LATENCY not in stalled:
+                stalled.add(PHASE_LATENCY)
+                time.sleep(0.3)
             route = bytes(request.routing_id)
             if phase == PHASE_ACTIVE and route in paced_routes:
                 late_active.append(route)

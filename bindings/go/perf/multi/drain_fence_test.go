@@ -42,10 +42,6 @@ func observeDrainServer(server *zlink.RouterSocket, route zlink.RoutingID, stop 
 			stalledActive = true
 			time.Sleep(300 * time.Millisecond)
 		}
-		if observation.checkTimeouts && !stalledPaced && observation.paced.Load() {
-			stalledPaced = true
-			time.Sleep(300 * time.Millisecond)
-		}
 		ok, err := server.Recv(&received, zlink.RecvFlagsDontWait)
 		if err != nil {
 			return err
@@ -72,6 +68,10 @@ func observeDrainServer(server *zlink.RouterSocket, route zlink.RoutingID, stop 
 			}
 		case 4: // C measurement phase_drain_fence
 			observation.fences++
+		}
+		if observation.checkTimeouts && !stalledPaced && header.Phase == perfcommon.PhaseLatency {
+			stalledPaced = true
+			time.Sleep(300 * time.Millisecond)
 		}
 		err = echo(&received)
 		_ = received.Close()
