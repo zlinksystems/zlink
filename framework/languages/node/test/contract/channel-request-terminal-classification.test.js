@@ -425,7 +425,7 @@ for (const [phase, expectedStatus, expectedKind] of [
   });
 }
 
-test('EMSGSIZE submit rejection maps to Rejected while other InvalidArgument stays InvalidOperation', async () => {
+test('EMSGSIZE detection is scoped to ClientServer while generic submit classification keeps InvalidOperation', async () => {
   const {
     constants: {
       errno: { EMSGSIZE, EINVAL }
@@ -434,18 +434,17 @@ test('EMSGSIZE submit rejection maps to Rejected while other InvalidArgument sta
   const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
   const {
     classifySubmitResult,
+    isMessageSizeExceededSubmitFailure,
     submitToRequestResult
   } = require('../../packages/framework/dist/runtime/messaging/submission-result');
   const {
     requestFailureResult
   } = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
 
+  assert.equal(isMessageSizeExceededSubmitFailure(SubmitResult.InvalidArgument, EMSGSIZE), true);
+  assert.equal(isMessageSizeExceededSubmitFailure(SubmitResult.InvalidArgument, EINVAL), false);
   assert.equal(
-    submitToRequestResult(SubmitResult.InvalidArgument, 'submit', EMSGSIZE),
-    RequestResult.Rejected
-  );
-  assert.equal(
-    submitToRequestResult(SubmitResult.InvalidArgument, 'submit', EINVAL),
+    submitToRequestResult(SubmitResult.InvalidArgument, 'submit'),
     RequestResult.InvalidArgument
   );
 
@@ -455,12 +454,12 @@ test('EMSGSIZE submit rejection maps to Rejected while other InvalidArgument sta
     EMSGSIZE,
     { phase: 'submit' }
   );
-  assert.equal(requestFailureResult(oversizedCause).terminalResult, RequestResult.Rejected);
+  assert.equal(requestFailureResult(oversizedCause).terminalResult, RequestResult.InvalidArgument);
   assert.throws(
-    () => classifySubmitResult(SubmitResult.InvalidArgument, 'One-way send', 'submit', oversizedCause),
+    () => classifySubmitResult(SubmitResult.InvalidArgument, 'STREAM submit', 'submit', oversizedCause),
     (error) =>
       error instanceof framework.ZLinkFrameworkException &&
-      error.kind === framework.ZLinkFrameworkErrorKind.Rejected
+      error.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
   );
 
   const invalidCause = new ZLinkBackendResultError(

@@ -13,6 +13,7 @@ import type { Message } from '../../contracts/Common/Message';
 import {
   ZLinkSubmitStatus,
   classifySubmitResult,
+  isMessageSizeExceededSubmitFailure,
   submitToRequestResult,
   submittedResult,
   type ZLinkSubmitResult
@@ -119,13 +120,7 @@ export class ZLinkChannelOutboundOperations {
         submission = dealer.submitSend(payload);
       } catch (error) {
         if (isZLinkBackendResultError(error) && error.operation === 'submit') {
-          return classifySubmitResult(
-            error.result,
-            'One-way send',
-            error.phase,
-            error,
-            error.nativeErrno
-          );
+          return classifyClientServerSubmitFailure(error, 'One-way send');
         }
         throw error;
       }
@@ -143,13 +138,7 @@ export class ZLinkChannelOutboundOperations {
         },
         (error: unknown) => {
           if (isZLinkBackendResultError(error) && error.operation === 'submit') {
-            return classifySubmitResult(
-              error.result,
-              'One-way send',
-              error.phase,
-              error,
-              error.nativeErrno
-            );
+            return classifyClientServerSubmitFailure(error, 'One-way send');
           }
           throw error;
         }
@@ -168,13 +157,7 @@ export class ZLinkChannelOutboundOperations {
       await dealer.send(payload);
     } catch (error) {
       if (isZLinkBackendResultError(error) && error.operation === 'submit') {
-        return classifySubmitResult(
-          error.result,
-          'One-way send',
-          error.phase,
-          error,
-          error.nativeErrno
-        );
+        return classifyClientServerSubmitFailure(error, 'One-way send');
       }
       throw error;
     }
@@ -942,6 +925,20 @@ export function isRemoteChannelErrorReply(error: unknown): boolean {
   );
 }
 
+function classifyClientServerSubmitFailure(
+  error: import('../backend/runtime-values').ZLinkBackendResultError,
+  operation: string
+): ZLinkSubmitResult {
+  if (isMessageSizeExceededSubmitFailure(error.result, error.nativeErrno)) {
+    throw new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.Rejected,
+      `${operation} failed because the message exceeded the receiver max message size.`,
+      error
+    );
+  }
+  return classifySubmitResult(error.result, operation, error.phase, error);
+}
+
 function mapClientServerRequestError(
   channelName: string,
   error: unknown,
@@ -952,7 +949,9 @@ function mapClientServerRequestError(
     const terminal =
       translated.operation === 'request'
         ? translated.result
-        : submitToRequestResult(translated.result, translated.phase, translated.nativeErrno);
+        : isMessageSizeExceededSubmitFailure(translated.result, translated.nativeErrno)
+          ? RequestResult.Rejected
+          : submitToRequestResult(translated.result, translated.phase);
     // Spec 03-client-server-channel.ko.md:505,563: an in-flight ClientServer
     // request whose selected Server disconnects finishes with Unavailable.
     const publicKind =

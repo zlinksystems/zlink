@@ -5,7 +5,7 @@ import {
   requestResultToPublicErrorKind
 } from '../framework-errors-internal';
 import { ZLinkFrameworkException } from '../../contracts';
-import { RequestResult, SubmitResult, isZLinkBackendResultError } from '../backend/runtime-values';
+import { RequestResult, SubmitResult } from '../backend/runtime-values';
 
 const EMSGSIZE_ERRNO = osConstants.errno.EMSGSIZE;
 
@@ -30,14 +30,7 @@ export const submittedResult: ZLinkSubmitResult = Object.freeze({
 });
 
 /** Projects typed submit failure; capacity refusal has no admission wait token. */
-export function submitToRequestResult(
-  result: number,
-  phase: 'submit' | 'completion',
-  nativeErrno?: number
-): number {
-  if (isMessageSizeExceededSubmitFailure(result, nativeErrno)) {
-    return RequestResult.Rejected;
-  }
+export function submitToRequestResult(result: number, phase: 'submit' | 'completion'): number {
   switch (result) {
     case SubmitResult.Ok:
       return RequestResult.Ok;
@@ -68,12 +61,9 @@ export function classifySubmitResult(
   result: number,
   operation: string,
   phase: 'submit' | 'completion' = 'submit',
-  cause?: unknown,
-  nativeErrno?: number
+  cause?: unknown
 ): ZLinkSubmitResult {
-  const effectiveErrno =
-    nativeErrno ?? (isZLinkBackendResultError(cause) ? cause.nativeErrno : undefined);
-  const terminal = submitToRequestResult(result, phase, effectiveErrno);
+  const terminal = submitToRequestResult(result, phase);
   switch (terminal) {
     case RequestResult.Ok:
       return submittedResult;
