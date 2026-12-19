@@ -4013,14 +4013,17 @@ TEST (ClientServerSingleDealer, DrainRejectsNewRequestAndSendWhileCompletingInfl
                              fw::runtime::mesh::service_mailbox_domain_t::application));
             const std::string owner = "f5-drain";
             ASSERT_TRUE (server.mailbox ().begin_application_drain (owner));
+            std::optional<fw::runtime::mesh::service_mailbox_record_t> record;
             auto claim = server.mailbox ().try_claim_owner (
-              fw::runtime::mesh::service_mailbox_domain_t::application, owner, 8, 1024 * 1024);
+              fw::runtime::mesh::service_mailbox_domain_t::application, owner, 8, 1024 * 1024,
+              [&] (const auto &c) {
+                  record.emplace (std::move (*c->records.front ()));
+              });
             ASSERT_NE (nullptr, claim);
-            ASSERT_EQ (1u, claim->records.size ());
-            const auto &record = *claim->records.front ();
-            EXPECT_EQ ("f5-pre-1", record.envelope_header.correlation_id);
+            ASSERT_TRUE (record.has_value ());
+            EXPECT_EQ ("f5-pre-1", record->envelope_header.correlation_id);
             ASSERT_TRUE (server
-                           .reply (record, zlink::message_t::from (R"({"seq":1,"server":"store-ok"})"),
+                           .reply (*record, zlink::message_t::from (R"({"seq":1,"server":"store-ok"})"),
                                    "application/json")
                            .result ()
                            .value ());
