@@ -58,24 +58,6 @@ export class ChannelDispatchQueue {
     }
   }
 
-  trackPromise(promise: Promise<unknown>, reportError?: ChannelDispatchErrorReporter): void {
-    this.activeAsyncCount += 1;
-    const onDone = (): void => {
-      this.activeAsyncCount -= 1;
-      this.resolveIdleIfEmpty();
-    };
-    const onError = (error: unknown): void => {
-      this.activeAsyncCount -= 1;
-      reportDispatchFailure(reportError, error);
-      this.resolveIdleIfEmpty();
-    };
-    promise.then(onDone, onError);
-  }
-
-  reportImmediateError(error: unknown, reportError?: ChannelDispatchErrorReporter): void {
-    reportDispatchFailure(reportError, error);
-  }
-
   waitForIdle(): Promise<void> {
     if (this.queuedCount === 0 && this.activeAsyncCount === 0) {
       return COMPLETED_IDLE;
