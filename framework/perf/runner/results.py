@@ -251,8 +251,31 @@ def fanout_aggregate(cell: Path, config: dict, originals: dict, owners: list[str
     return per_subscriber
 
 
+def _cell_status(issues: list[dict]) -> str:
+    return (
+        "unsupported" if any(issue["code"] == "PublicContractMismatch" for issue in issues) else
+        "invalid" if any(
+            issue["code"] in ("InvalidSetup", "SchemaMismatch", "OwnedProcessFailure")
+            for issue in issues
+        ) else "failed" if issues else "valid"
+    )
+
+
+def _process_provenance(name: str, value: dict, binding: dict | None,
+                        loaded_core_hashes: dict[str, list[str]] | None) -> dict:
+    provenance = {}
+    if "gc" in value["provenance"]:
+        provenance["gc"] = value["provenance"]["gc"]
+    if binding is not None and loaded_core_hashes is not None:
+        hashes = sorted(set(loaded_core_hashes.get(name.removesuffix(".json"), [])))
+        if hashes:
+            provenance["loadedCoreSha256"] = hashes[0] if len(hashes) == 1 else hashes
+    return {"provenance": provenance} if provenance else {}
+
+
 def aggregate(cell: Path, config: dict, client_files: list[str], server_files: list[str], issues: list[dict], owners: list[str],
-              aggregation: str = "echo", binding: dict | None = None) -> dict:
+              aggregation: str = "echo", binding: dict | None = None,
+              loaded_core_hashes: dict[str, list[str]] | None = None) -> dict:
     originals = {}
     templates = {}
     for name in client_files + server_files:
@@ -358,13 +381,7 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
                                                    "A single primary owner window is not available.")
     if not ps:
         reasons["/aggregation/fanoutDeliveryRateMethod"] = null_reason("NOT_APPLICABLE", "Request baseline has no fanout.")
-    status = (
-        "unsupported" if any(issue["code"] == "PublicContractMismatch" for issue in issues) else
-        "invalid" if any(
-            issue["code"] in ("InvalidSetup", "SchemaMismatch", "OwnedProcessFailure")
-            for issue in issues
-        ) else "failed" if issues else "valid"
-    )
+    status = _cell_status(issues)
     if not issues and not u64(metrics.get("messages.publishedInWindow" if ps else "messages.completed", "0")):
         status = "invalid"
         issues.append({"code": "ZeroDenominator" if ps else "NoCompletedEcho",
@@ -382,7 +399,7 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
         "processes": [{"sourceFile": name, "pid": value["provenance"]["pid"], "clock": value["clock"],
                        "resources": {key: value["metrics"][key] for key in value["metrics"] if key.startswith(("process.", "gc."))},
                        "publicStatusFile": name,
-                       **({"provenance": {"gc": value["provenance"]["gc"]}} if "gc" in value["provenance"] else {}),
+                       **_process_provenance(name, value, binding, loaded_core_hashes),
                        **({"nodeRuntime": value["provenance"]["nodeRuntime"]}
                           if "nodeRuntime" in value["provenance"] else {}),
                        **({"fanoutDelivery": delivery[name]} if name in delivery else {})}
@@ -403,7 +420,7 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
     if binding is not None:
         summary["bindingComparison"] = result["bindingComparison"]
     write_json(cell / "summary.json", summary)
-    head = f"{config['scenario']} payload={config['workload']['payloadSize']} topology={config['topology']} status={status} baselineEligible={result['baselineEligible']}"
+    head = f"{config['scenario']} payload={config['workload']['payloadSize']} topology={config['topology']} status={result['status']} baselineEligible={result['baselineEligible']}"
     tail = (f"publishOps/s={metrics.get('fanout.publishOpsPerSec')} deliveryOps/s={metrics.get('fanout.deliveryOpsPerSec')} deliveryRatio={metrics.get('fanout.deliveryRatio')}" if ps else
             f"KOPS={metrics.get('throughput.kops')} p50/p95/p99={metrics.get('latency.p50Ms')}/{metrics.get('latency.p95Ms')}/{metrics.get('latency.p99Ms')} ms")
     comparison_text = (f" bindingRatio={result['bindingComparison']['ratio']} meets95Percent={result['bindingComparison']['meets95Percent']}"
@@ -418,6 +435,66 @@ BINDING_HWM_MINIMUMS = {
     "sourceAppliedHwmBytes": 0,
     "targetAppliedHwmBytes": 0,
 }
+
+# When saturated, each stream has one call awaiting admission; request also waits for replies so it
+# reaches or exceeds the stream count, while send falls slightly below due to the gap before the next call.
+QUEUE_SATURATION_FRACTION = {
+    "send": 0.95,
+    "request": 1.0,
+}
+
+
+def _finite_nonnegative(value: object) -> int | float | None:
+    if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+        return value
+    return None
+
+
+def _provenance_text(value: object) -> str | None:
+    """One comparable and printable form of a provenance value; None when a process did not report it."""
+    if not value:
+        return None
+    return value if isinstance(value, str) else json.dumps(value, sort_keys=True)
+
+
+def _check_matching_provenance(
+    result: dict,
+    binding_values: dict[str, object],
+    role_key: str,
+    code_prefix: str,
+    label: str,
+    source_file: str,
+) -> tuple[dict, dict | None]:
+    processes = {entry["sourceFile"]: entry for entry in result.get("processes", ())}
+    framework_values = {
+        role_file.removesuffix(".json"): (
+            processes[role_file].get("provenance", {}).get(role_key)
+            if role_file in processes
+            else None
+        )
+        for role_file in result.get("servers", ())
+    }
+    texts = {
+        **{f"binding.{name}": _provenance_text(value) for name, value in binding_values.items()},
+        **{f"framework.{name}": _provenance_text(value) for name, value in framework_values.items()},
+    }
+    missing = not framework_values or None in texts.values()
+    matched = not missing and len(set(texts.values())) == 1
+    check = {
+        "matched": matched,
+        "binding": dict(binding_values),
+        "frameworkRoles": framework_values,
+    }
+    if matched:
+        return check, None
+    parts = [f"{owner}={text or 'missing'}" for owner, text in texts.items()]
+    if not framework_values:
+        parts.append("framework=missing")
+    return check, {
+        "code": code_prefix + ("Missing" if missing else "Mismatch"),
+        "message": f"{label} {'missing' if missing else 'differs'}: " + " ".join(parts),
+        "sourceFile": source_file,
+    }
 
 
 def read_binding_result(path: Path, language: str, mode: str, workload: dict) -> dict:
@@ -440,6 +517,9 @@ def read_binding_result(path: Path, language: str, mode: str, workload: dict) ->
     rate = value.get("operationsPerSecond")
     if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
         raise ValueError("binding result operationsPerSecond must be finite and positive")
+    metrics = value.get("metrics")
+    if _finite_nonnegative(metrics.get("load.inflight.mean") if isinstance(metrics, dict) else None) is None:
+        raise ValueError("binding result requires finite nonnegative metrics['load.inflight.mean']")
     for key, minimum in BINDING_HWM_MINIMUMS.items():
         if type(value.get(key)) is not int or value[key] < minimum:
             raise ValueError(f"binding result {key} must be an integer >= {minimum}")
@@ -460,22 +540,85 @@ def read_binding_result(path: Path, language: str, mode: str, workload: dict) ->
 
 
 def attach_binding_comparison(result: dict, binding: dict) -> dict:
-    """Keep the two original rates and the 95% calculation in the cell result."""
+    """Keep the two original rates, saturation/Core/GC checks, and the 95% calculation in the cell result."""
     baseline = binding["observation"]
+    provenance = baseline["provenance"]
+    reasons = result.setdefault("reasons", [])
+    new_issues = []
+    core_check, core_issue = _check_matching_provenance(
+        result,
+        {"source": provenance["source"]["loadedCoreSha256"],
+         "target": provenance["target"]["loadedCoreSha256"]},
+        "loadedCoreSha256", "CoreHash", "Loaded Core SHA-256", "loaded-artifacts.json",
+    )
+    if core_issue is not None:
+        new_issues.append(core_issue)
+    gc_check = None
+    if baseline["language"] == "dotnet":
+        gc_check, gc_issue = _check_matching_provenance(
+            result, {"source": provenance["source"].get("gc")},
+            "gc", "GcMode", ".NET GC mode", "result.json",
+        )
+        if gc_issue is not None:
+            new_issues.append(gc_issue)
+    if new_issues:
+        reasons.extend(new_issues)
+        result["status"] = _cell_status(reasons)
+        result["baselineEligible"] = False
+
     framework_rate = result["metrics"].get("throughput.kops")
-    ratio = (framework_rate * 1000 / baseline["operationsPerSecond"]
-             if result["status"] == "valid" and result["baselineEligible"]
-             and type(framework_rate) in (int, float) else None)
+    framework_ops = (framework_rate * 1000
+                     if result["status"] == "valid"
+                     and type(framework_rate) in (int, float) and math.isfinite(framework_rate)
+                     else None)
+    mode = baseline["mode"]
+    concurrency = baseline["concurrency"]
+    min_fraction = QUEUE_SATURATION_FRACTION[mode]
+    threshold = concurrency * min_fraction
+    binding_mean = baseline["metrics"]["load.inflight.mean"]
+    framework_mean = _finite_nonnegative(result["metrics"].get("load.inflight.mean"))
+    binding_saturated = binding_mean >= threshold
+    framework_saturated = None if framework_mean is None else framework_mean >= threshold
+    both_saturated = binding_saturated and framework_saturated is True
+
+    if result["status"] != "valid":
+        ratio_null_reason = "FRAMEWORK_NOT_VALID"
+    elif not result["baselineEligible"]:
+        ratio_null_reason = "NOT_BASELINE_ELIGIBLE"
+    elif framework_mean is None:
+        ratio_null_reason = "FRAMEWORK_INFLIGHT_MEAN_MISSING"
+    elif not both_saturated:
+        ratio_null_reason = "QUEUE_NOT_SATURATED"
+    else:
+        ratio_null_reason = None
+
+    ratio = (framework_ops / baseline["operationsPerSecond"]
+             if ratio_null_reason is None and framework_ops is not None else None)
     comparison = {"binding": {"transport": baseline["transport"], "operationsPerSecond": baseline["operationsPerSecond"],
-                               "unit": baseline["unit"], "provenance": baseline["provenance"],
+                               "unit": baseline["unit"], "provenance": provenance,
                                "inputSha256": binding["inputSha256"]},
                   "framework": {"topology": "clientserver",
-                                "operationsPerSecond": framework_rate * 1000 if ratio is not None else None,
+                                "operationsPerSecond": framework_ops,
                                 "unit": "operations/s", "resultFile": "result.json"},
                   "ratio": ratio, "meets95Percent": ratio >= 0.95 if ratio is not None else None,
+                  "ratioNullReason": ratio_null_reason,
+                  "queueSaturation": {
+                      "mode": mode,
+                      "concurrency": concurrency,
+                      "minFraction": min_fraction,
+                      "threshold": threshold,
+                      "bindingMeanInflight": binding_mean,
+                      "frameworkMeanInflight": framework_mean,
+                      "bindingSaturated": binding_saturated,
+                      "frameworkSaturated": framework_saturated,
+                      "saturated": both_saturated,
+                  },
+                  "coreVerification": core_check,
                   "completionBoundary": baseline["completionBoundary"],
                   "conditions": {key: baseline[key] for key in
                                  ("language", "mode", "payloadSize", "concurrency", "warmupSeconds", "durationSeconds")}}
+    if gc_check is not None:
+        comparison["gcComparison"] = gc_check
     comparison["binding"].update({key: baseline[key] for key in BINDING_HWM_MINIMUMS})
     result["bindingComparison"] = comparison
     return result
