@@ -15,8 +15,11 @@ internal sealed class ZLinkClientServerDispatcher(
         ZLinkChannelReplyGate replyGate,
         uint maximumMessageBytes,
         CancellationToken cancellationToken,
-        (ZLinkEnvelopeHeader? Header, ZLinkEnvelopeProtocolException? Error)? decodedEnvelope =
-            null,
+        (
+            ZLinkEnvelopeHeader? Header,
+            ZLinkEnvelopeProtocolException? Error,
+            ZLinkMultipartPayloadView Payload
+        )? decodedEnvelope = null,
         DateTimeOffset? receivedAt = null
     )
     {
@@ -48,6 +51,8 @@ internal sealed class ZLinkClientServerDispatcher(
             return;
         }
 
+        var payload = envelope.Payload;
+
         // Spec 27 §5: the ClientServer handler context preserves the inbound
         // flow pair, so downstream calls reuse it and the reply encoder finds
         // it in the ambient context. Off suppresses installation entirely (§4).
@@ -66,7 +71,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 await commandPipeline
                     .DispatchAsync(
                         channelName,
-                        received.Parts,
+                        payload,
                         header,
                         cancellationToken,
                         metadata,
@@ -78,7 +83,7 @@ internal sealed class ZLinkClientServerDispatcher(
                 await requestPipeline
                     .DispatchAsync(
                         channelName,
-                        received.Parts,
+                        payload,
                         header,
                         (Self: this, replyGate, router, received, header, maximumMessageBytes),
                         static (s, replyHeader, reply, replyType) =>
@@ -129,17 +134,20 @@ internal sealed class ZLinkClientServerDispatcher(
         }
     }
 
-    internal (ZLinkEnvelopeHeader? Header, ZLinkEnvelopeProtocolException? Error) ReadHeader(
-        IReadOnlyList<Message> parts
-    )
+    internal (
+        ZLinkEnvelopeHeader? Header,
+        ZLinkEnvelopeProtocolException? Error,
+        ZLinkMultipartPayloadView Payload
+    ) ReadHeader(IReadOnlyList<Message> parts)
     {
         try
         {
-            return (ZLinkEnvelopeCodec.DecodeHeader(parts, flowCaptureEnabled()), null);
+            var payload = ZLinkEnvelopeCodec.DecodeChannelRecord(parts);
+            return (ZLinkEnvelopeCodec.DecodeHeader(payload, flowCaptureEnabled()), null, payload);
         }
         catch (ZLinkEnvelopeProtocolException error)
         {
-            return (null, error);
+            return (null, error, default);
         }
     }
 
@@ -248,7 +256,10 @@ internal sealed class ZLinkClientServerDispatcher(
     {
         try
         {
-            var request = ZLinkEnvelopeCodec.DecodeHeader(received.Parts, flowCaptureEnabled());
+            var request = ZLinkEnvelopeCodec.DecodeHeader(
+                ZLinkEnvelopeCodec.DecodeChannelRecord(received.Parts),
+                flowCaptureEnabled()
+            );
             if (
                 request.Kind != ZLinkMessageKind.Request
                 || !StringComparer.Ordinal.Equals(request.ChannelName, channelName)
@@ -298,11 +309,16 @@ internal sealed class ZLinkClientServerDispatcher(
                 if (received.ReplyToken is null)
                     return;
 
-                var reply = ZLinkEnvelopeCodec.EncodeParts(replyHeader, body, bodyType, codecs);
+                var reply = ZLinkEnvelopeCodec.EncodeChannelRecord(
+                    replyHeader,
+                    body,
+                    bodyType,
+                    codecs
+                );
                 if (!ZLinkClientServerMessageBound.Fits(reply, maximumMessageBytes))
                 {
                     ZLinkMessageParts.DisposeAll(reply);
-                    reply = ZLinkEnvelopeCodec.EncodeParts(
+                    reply = ZLinkEnvelopeCodec.EncodeChannelRecord(
                         ZLinkChannelReplyWriter.CreateErrorHeader(
                             requestHeader.ChannelName,
                             requestHeader,

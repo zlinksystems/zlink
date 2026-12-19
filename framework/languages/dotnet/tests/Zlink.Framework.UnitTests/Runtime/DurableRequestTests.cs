@@ -71,7 +71,7 @@ public sealed class DurableRequestTests
         Assert.DoesNotContain(".RequestAsync(", ordinary);
         var admission = ordinary.IndexOf(".AdmitAsync(", StringComparison.Ordinal);
         var submit = ordinary.IndexOf(
-            "var physical = SubmitNativeWireAsync(",
+            "var physical = SubmitServiceSegmentsAsync(",
             StringComparison.Ordinal
         );
         var observe = ordinary.IndexOf(

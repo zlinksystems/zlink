@@ -60,6 +60,18 @@ internal static class ZLinkClientCallCodec
         );
     }
 
+    internal static IReadOnlyList<Message> EncodeClientServerRecord<TMessage>(
+        ZLinkEnvelopeHeader header,
+        TMessage message,
+        ZLinkCodecRegistryBuilder? codecs
+    ) =>
+        ZLinkEnvelopeCodec.EncodeChannelRecord(
+            header,
+            message,
+            ZLinkClientCallTypeCache<TMessage>.Resolve(message),
+            codecs
+        );
+
     public static TReply DecodeEnvelopeReplyAndDispose<TReply>(
         IReadOnlyList<Message> reply,
         string emptyMessage,

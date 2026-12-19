@@ -40,6 +40,11 @@ internal sealed class ZLinkSpotOutboundEndpoint(
 
     /// <summary>Trace-only route-kind probe for the spot-context channel call
     /// builders (spec 26 §3.1 `channel_route_kind`).</summary>
+    internal IReadOnlyList<Message> EncodeChannelCall<TMessage>(
+        ZLinkEnvelopeHeader header,
+        TMessage message
+    ) => runtime.EncodeChannelCall(header, message);
+
     internal bool IsClientServerClientChannel(string channelName) =>
         runtime.IsClientServerClientChannel(channelName);
 

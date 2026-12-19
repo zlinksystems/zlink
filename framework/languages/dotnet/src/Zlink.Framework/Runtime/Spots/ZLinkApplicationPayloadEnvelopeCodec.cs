@@ -163,7 +163,7 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         return size;
     }
 
-    private static long GetMultipartPayloadLength(IReadOnlyList<ReadOnlyMemory<byte>> parts)
+    internal static long GetMultipartPayloadLength(IReadOnlyList<ReadOnlyMemory<byte>> parts)
     {
         EnsureParts(parts);
         long size = sizeof(uint);
@@ -237,7 +237,7 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         );
     }
 
-    private static void WriteMultipartPayload(
+    internal static void WriteMultipartPayload(
         Span<byte> result,
         int offset,
         IReadOnlyList<Message> parts
@@ -255,7 +255,7 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         }
     }
 
-    private static void WriteMultipartPayload(
+    internal static void WriteMultipartPayload(
         Span<byte> result,
         int offset,
         IReadOnlyList<ReadOnlyMemory<byte>> parts
@@ -347,12 +347,26 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         return true;
     }
 
-    internal static bool TryDecodeMultipartView(Message frame, out ZLinkMultipartPayloadView parts)
+    internal static bool TryDecodeMultipartView(
+        Message frame,
+        out ZLinkMultipartPayloadView parts
+    ) => TryDecodeMultipartView(frame, 0, out parts);
+
+    internal static bool TryDecodeMultipartView(
+        ZLinkRecordView record,
+        out ZLinkMultipartPayloadView parts
+    ) => TryDecodeMultipartView(record.Message, record.PayloadOffset, out parts);
+
+    private static bool TryDecodeMultipartView(
+        Message frame,
+        int offset,
+        out ZLinkMultipartPayloadView parts
+    )
     {
         parts = default;
         if (
             !TryReadMultipartRanges(
-                frame.AsReadOnlySpan(),
+                frame.AsReadOnlySpan()[offset..],
                 out var count,
                 out var first,
                 out var second,
@@ -360,7 +374,7 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
             )
         )
             return false;
-        parts = new ZLinkMultipartPayloadView(frame, count, first, second, ranges);
+        parts = new ZLinkMultipartPayloadView(frame, count, first, second, ranges, offset);
         return true;
     }
 

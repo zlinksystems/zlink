@@ -1,4 +1,5 @@
 using Google.Protobuf;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -9,9 +10,13 @@ namespace Zlink.Framework.UnitTests;
 public sealed partial class StatefulServiceRuntimeTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RouteMeshRejectsIncompatibleHelloOnItsSourceRoute(bool incompatibleVersion)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RouteMeshRejectsIncompatibleHelloOnItsSourceRoute(
+        bool incompatibleVersion,
+        bool includesPayload
+    )
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var owner = NewNode(context, "reject-owner");
@@ -37,18 +42,39 @@ public sealed partial class StatefulServiceRuntimeTests
             incompatible.Hello.WireMajor = 1;
             header = incompatible.ToByteArray();
         }
-        using var hello = Message.From(header);
+        using var hello = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            header,
+            includesPayload ? new byte[] { 1 } : []
+        );
+        using var monitor = owner.OpenMonitor();
         await peer.Send().Message(hello).Async().EnsureAcceptedAsync();
+
+        if (includesPayload)
+        {
+            await WaitUntilAsync(() => monitor.Status().ProtocolErrors != 0);
+            var barrier = ZLinkServiceWireCodec.EncodeRouteAdmission(
+                WireCommand.Hello,
+                "other-mesh",
+                "inproc://reject-peer",
+                7,
+                2,
+                new Dictionary<string, uint>(),
+                objectRole: (byte)ZLinkMeshNodeObjectRole.Server
+            );
+            using var next = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, barrier);
+            await peer.Send().Message(next).Async().EnsureAcceptedAsync();
+        }
 
         using var response = Received.Create();
         await WaitUntilAsync(() => peer.Recv(response, RecvFlags.DontWait));
         Assert.Equal(ReceivedMessageType.Raw, response.MessageType);
         var record = Pb.ServiceRecord.Parser.ParseFrom(
-            Assert.Single(response.Parts).AsReadOnlySpan()
+            RawMeshPeerAdmission.ServiceHead(response.Parts)
         );
         Assert.Equal(WireCommand.Reject, record.CommandCase);
         Assert.Equal(
-            incompatibleVersion
+            incompatibleVersion && !includesPayload
                 ? Pb.RejectReason.ProtocolVersionUnsupported
                 : Pb.RejectReason.TopologyMismatch,
             record.Reject.Reason
@@ -128,7 +154,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 new Dictionary<string, uint>(),
                 objectRole: (byte)ZLinkMeshNodeObjectRole.Server
             );
-        using (var hello = Message.From(Hello(2)))
+        using (var hello = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, Hello(2)))
             await peer.Send().Message(hello).Async().EnsureAcceptedAsync();
         using var admission = await RawMeshPeerAdmission.CompleteAsync(
             peer,
@@ -141,7 +167,7 @@ public sealed partial class StatefulServiceRuntimeTests
 
         if (staleHello)
         {
-            using var stale = Message.From(Hello(1));
+            using var stale = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, Hello(1));
             await peer.Send().Message(stale).Async().EnsureAcceptedAsync();
             using var response = Received.Create();
             Pb.ServiceRecord? rejection = null;
@@ -150,7 +176,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 if (!peer.Recv(response, RecvFlags.DontWait))
                     return false;
                 var record = Pb.ServiceRecord.Parser.ParseFrom(
-                    Assert.Single(response.Parts).AsReadOnlySpan()
+                    RawMeshPeerAdmission.ServiceHead(response.Parts)
                 );
                 if (record.CommandCase != WireCommand.Reject)
                     return false;
@@ -163,7 +189,8 @@ public sealed partial class StatefulServiceRuntimeTests
         }
 
         using var monitor = owner.OpenMonitor();
-        using var reject = Message.From(
+        using var reject = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
             new Pb.ServiceRecord
             {
                 Reject = new Pb.Reject { Reason = Pb.RejectReason.DescriptorRevisionStale },
@@ -197,7 +224,8 @@ public sealed partial class StatefulServiceRuntimeTests
         peer.SetRoutingId(sourceRid);
         peer.Connect(Assert.IsType<string>(owner.Status().LocalEndpoint));
         const string endpoint = "inproc://actor-generation-peer";
-        using var hello = Message.From(
+        using var hello = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
             ZLinkServiceWireCodec.EncodeRouteAdmission(
                 WireCommand.Hello,
                 "mesh",
@@ -225,7 +253,12 @@ public sealed partial class StatefulServiceRuntimeTests
                 payload.Size
             )
         );
-        await peer.Send().Message(head).Message(payload).Async().EnsureAcceptedAsync();
+        using var record = ZLinkRecordCodec.Encode(
+            ZLinkRecordKind.Service,
+            head.AsReadOnlySpan(),
+            payload.AsReadOnlySpan()
+        );
+        await peer.Send().Message(record).Async().EnsureAcceptedAsync();
         using var ready = new MeshReadyBatch();
         await WaitUntilAsync(() =>
         {

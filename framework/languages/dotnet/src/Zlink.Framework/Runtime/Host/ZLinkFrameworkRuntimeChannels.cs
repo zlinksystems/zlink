@@ -47,7 +47,9 @@ internal sealed partial class ZLinkFrameworkRuntime
                 ZLinkMessageParts.DisposeAll(parts);
                 throw;
             }
-            return await clientRuntime.SendAsync(parts, cancellationToken).ConfigureAwait(false);
+            return await clientRuntime
+                .SendRecordAsync(parts[0], cancellationToken)
+                .ConfigureAwait(false);
         }
 
         ZLinkSpotNodeRuntime nodeRuntime;
@@ -134,9 +136,29 @@ internal sealed partial class ZLinkFrameworkRuntime
                 throw;
             }
             var reply = await clientRuntime
-                .RequestAsync(parts, timeout, cancellationToken, requestAdmission: requestAdmission)
+                .RequestRecordAsync(parts, timeout, cancellationToken, requestAdmission)
                 .ConfigureAwait(false);
-            return new ZLinkBackendRouteReceived(reply, null, null, null, null);
+            try
+            {
+                var payload = ZLinkEnvelopeCodec.DecodeChannelRecord(reply);
+                return new ZLinkBackendRouteReceived(
+                    reply,
+                    null,
+                    null,
+                    null,
+                    null,
+                    applicationPayloadView: payload
+                );
+            }
+            catch (ZLinkEnvelopeProtocolException error)
+            {
+                ZLinkMessageParts.DisposeAll(reply);
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.ProtocolError,
+                    error.Message,
+                    innerException: error
+                );
+            }
         }
 
         ZLinkSpotNodeRuntime nodeRuntime;
@@ -190,20 +212,27 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
     }
 
-    /// <summary>Trace-only route-kind probe: a channel registered for ClientServer
-    /// auto-connect records `surface=channel` (client_server); every other channel
-    /// records the RouteMesh channel surface. Never throws, unlike the dispatch-path
-    /// check that requires a local Client role.</summary>
+    internal IReadOnlyList<Message> EncodeChannelCall<TMessage>(
+        ZLinkEnvelopeHeader header,
+        TMessage message
+    ) =>
+        IsClientServerClientChannel(header.ChannelName)
+            ? ZLinkClientCallCodec.EncodeClientServerRecord(header, message, Registration.Codecs)
+            : ZLinkClientCallCodec.EncodeEnvelopeParts(header, message, Registration.Codecs);
+
     internal bool IsClientServerClientChannel(string channelName) =>
+        FindClientServerChannel(channelName) is not null;
+
+    private ZLinkChannelRegistration? FindClientServerChannel(string channelName) =>
         Registration.Channels.TryGetValue(channelName, out var channel)
-        && channel.AutoConnectType == ZLinkLocationAutoConnectType.ClientServer;
+        && channel.AutoConnectType == ZLinkLocationAutoConnectType.ClientServer
+            ? channel
+            : null;
 
     private bool UsesClientServerClientPath(string channelName)
     {
-        if (
-            !Registration.Channels.TryGetValue(channelName, out var channel)
-            || channel.AutoConnectType != ZLinkLocationAutoConnectType.ClientServer
-        )
+        var channel = FindClientServerChannel(channelName);
+        if (channel is null)
             return false;
         if (channel.HasClientServerClient)
             return true;

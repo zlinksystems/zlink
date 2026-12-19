@@ -468,10 +468,8 @@ internal sealed class ZLinkCurrentSpotSendCall<TMessage>(
         var cancellationToken = CancellationToken.None;
         _submission.Claim();
         cancellationToken.ThrowIfCancellationRequested();
-        var metadata = ZLinkCallMetadata.EncodeChannel(
-            _metadata,
-            activation.OutboundEndpoint.IsClientServerClientChannel(channelName)
-        );
+        var clientServer = activation.OutboundEndpoint.IsClientServerClientChannel(channelName);
+        var metadata = ZLinkCallMetadata.EncodeChannel(_metadata, clientServer);
         var header = ZLinkClientCallCodec.CreateEnvelope(
             activation.TimeProvider,
             ZLinkMessageKind.Command,
@@ -479,7 +477,7 @@ internal sealed class ZLinkCurrentSpotSendCall<TMessage>(
             ZLinkMessageNameResolver.ResolveFromMessage(message),
             metadata: metadata.Header
         );
-        var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(header, message, activation.Codecs);
+        var parts = activation.OutboundEndpoint.EncodeChannelCall(header, message);
         var result = await activation
             .OutboundEndpoint.SendToChannelAsync(
                 channelName,
@@ -548,10 +546,11 @@ internal sealed class ZLinkCurrentSpotRequestCall<TMessage>(
         var packetName = ZLinkMessageNameResolver.ResolveFromMessage(request);
         //  Same spec 26 §2.2 terminal ownership as ZLinkChannelRequestCall: the
         //  spot-context channel request records its one `reply_received` here.
+        var clientServer = activation.OutboundEndpoint.IsClientServerClientChannel(channelName);
         var terminal = activation.Flow.CaptureEnabled
             ? new ZLinkChannelRequestTerminalTrace(
                 activation.Flow,
-                activation.OutboundEndpoint.IsClientServerClientChannel(channelName)
+                clientServer
                     ? ZLinkDispatchErrorSurface.Channel
                     : ZLinkDispatchErrorSurface.RouteMeshChannel,
                 packetName,
@@ -560,10 +559,7 @@ internal sealed class ZLinkCurrentSpotRequestCall<TMessage>(
             : null;
         try
         {
-            var metadata = ZLinkCallMetadata.EncodeChannel(
-                _metadata,
-                activation.OutboundEndpoint.IsClientServerClientChannel(channelName)
-            );
+            var metadata = ZLinkCallMetadata.EncodeChannel(_metadata, clientServer);
             var header = ZLinkClientCallCodec.CreateEnvelope(
                 activation.TimeProvider,
                 ZLinkMessageKind.Request,
@@ -573,11 +569,8 @@ internal sealed class ZLinkCurrentSpotRequestCall<TMessage>(
                 metadata: metadata.Header
             );
             terminal?.SetCorrelation(header.CorrelationId);
-            var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
-                header,
-                request,
-                activation.Codecs
-            );
+            var parts = activation.OutboundEndpoint.EncodeChannelCall(header, request);
+
             var reply = await activation.OutboundEndpoint.RequestToChannelAsync(
                 channelName,
                 parts,

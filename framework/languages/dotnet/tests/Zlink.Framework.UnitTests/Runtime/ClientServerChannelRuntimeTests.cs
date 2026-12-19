@@ -567,7 +567,9 @@ public sealed partial class ClientServerChannelRuntimeTests(
                     .RequestAsync(invalidParts, TimeSpan.FromSeconds(2), CancellationToken.None);
                 try
                 {
-                    var errorHeader = ZLinkEnvelopeCodec.DecodeHeader(rejected);
+                    var errorHeader = ZLinkEnvelopeCodec.DecodeHeader(
+                        ZLinkEnvelopeCodec.DecodeChannelRecord(rejected)
+                    );
                     var error = Assert.IsType<ZLinkFrameworkException>(
                         ZLinkEnvelopeErrorMapper.CreateException(errorHeader, "metadata rejected")
                     );
@@ -1936,7 +1938,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
 
                 await transport.SendAsync(Parts(sendHead, bound), CancellationToken.None);
                 Assert.Equal(
-                    new string('x', bound - sendHead.Length - 12),
+                    new string('x', bound - sendHead.Length - 12 - ZLinkRecordCodec.PrefixSize),
                     await probe.Received.Task.WaitAsync(timeout)
                 );
                 return;
@@ -1966,13 +1968,18 @@ public sealed partial class ClientServerChannelRuntimeTests(
                 {
                     Assert.Equal(
                         ZLinkMessageKind.Response,
-                        ZLinkEnvelopeCodec.DecodeHeader(accepted).Kind
+                        ZLinkEnvelopeCodec
+                            .DecodeHeader(ZLinkEnvelopeCodec.DecodeChannelRecord(accepted))
+                            .Kind
                     );
-                    Assert.Equal(2, accepted.Count);
+                    Assert.Single(accepted);
                     Assert.True(
-                        accepted[1]
-                            .AsReadOnlyMemory()
-                            .Span.SequenceEqual(JsonBody(bound - requestHead.Length))
+                        ZLinkEnvelopeCodec
+                            .DecodeChannelRecord(accepted)
+                            .GetSpan(1)
+                            .SequenceEqual(
+                                JsonBody(bound - requestHead.Length - ZLinkRecordCodec.PrefixSize)
+                            )
                     );
                 }
                 finally
@@ -1985,17 +1992,20 @@ public sealed partial class ClientServerChannelRuntimeTests(
             // Submit on the same admitted socket so the server sees the oversized request.
             var socket = transport._connections.Values.Single().Socket;
             var oversized = Parts(requestHead, bound + 1);
+            using var oversizedRecord = ZLinkRecordCodec.Encode(ZLinkRecordKind.Channel, oversized);
             try
             {
                 var rejected = await socket
                     .Request()
-                    .Messages(oversized)
+                    .Message(oversizedRecord)
                     .Timeout(timeout)
                     .Async(CancellationToken.None)
                     .Reply;
                 try
                 {
-                    var header = ZLinkEnvelopeCodec.DecodeHeader(rejected);
+                    var header = ZLinkEnvelopeCodec.DecodeHeader(
+                        ZLinkEnvelopeCodec.DecodeChannelRecord(rejected)
+                    );
                     Assert.Equal(ZLinkMessageKind.Error, header.Kind);
                     Assert.Equal("boundary", header.CorrelationId);
                     var error = Assert.IsType<ZLinkFrameworkException>(
@@ -2022,7 +2032,10 @@ public sealed partial class ClientServerChannelRuntimeTests(
         }
 
         static Message[] Parts(byte[] head, int size) =>
-            [Message.From(head), Message.From(JsonBody(size - head.Length))];
+            [
+                Message.From(head),
+                Message.From(JsonBody(size - head.Length - ZLinkRecordCodec.PrefixSize)),
+            ];
 
         static byte[] JsonBody(int size)
         {
@@ -3604,18 +3617,23 @@ public sealed partial class ClientServerChannelRuntimeTests(
     }
 
     [Theory]
-    [InlineData("")]
-    [InlineData("5A4D010500000000000000000B")]
-    [InlineData("2A")]
-    [InlineData("2A0208")]
-    [InlineData("2A020800")]
-    [InlineData("0A1E0801121A12180A160A140A04776F726B10021A0764656661756C74208020")]
-    public void ClientServerControlProtocol_RejectsMalformedOrLegacyRecords(string hex)
+    [InlineData("", false)]
+    [InlineData("5A4D010500000000000000000B", true)]
+    [InlineData("2A", false)]
+    [InlineData("2A0208", false)]
+    [InlineData("2A020800", false)]
+    [InlineData("0A1E0801121A12180A160A140A04776F726B10021A0764656661756C74208020", false)]
+    public void ClientServerControlProtocol_RejectsMalformedOrLegacyRecords(string hex, bool legacy)
     {
         var bytes = Convert.FromHexString(hex);
-        using var head = Message.From(bytes);
+        using var head = legacy
+            ? Message.From(bytes)
+            : ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, bytes);
         Assert.False(ZLinkClientServerControlProtocol.TryDecodeRecord([head], out _));
-        Assert.Equal(bytes, head.AsReadOnlySpan().ToArray());
+        Assert.Equal(
+            bytes,
+            legacy ? head.ToArray() : RawMeshPeerAdmission.ServiceHead([head]).ToArray()
+        );
         Assert.False(ZLinkClientServerControlProtocol.TryDecodeRecord([], out _));
     }
 
@@ -3657,7 +3675,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             encoded.Flush();
             Assert.Equal(length, output.Position);
         }
-        using var head = Message.From(bytes);
+        using var head = ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, bytes);
         IReadOnlyList<Message> parts = [head];
         const int iterations = 1000;
         var matches = 0;
@@ -3676,7 +3694,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
         );
 
         Assert.Equal(iterations, matches);
-        Assert.True(head.AsReadOnlySpan().SequenceEqual(bytes));
+        Assert.True(RawMeshPeerAdmission.ServiceHead(parts).SequenceEqual(bytes));
         Assert.False(ZLinkClientServerControlProtocol.TryDecodeRecord([], out _));
         var limit = expected ? ValidControlAllocationLimit : InvalidControlAllocationLimit;
         Assert.InRange(allocated, 0, (long)limit * iterations);
@@ -3689,9 +3707,15 @@ public sealed partial class ClientServerChannelRuntimeTests(
     {
         // Independent protobuf vectors. The invalid variants keep framing intact
         // and omit the required nonzero semantics.
-        using var probe = Message.From(Convert.FromHexString(valid ? "2A02080B" : "2A020800"));
-        using var ack = Message.From(Convert.FromHexString(valid ? "3202080B" : "32020800"));
-        using var reject = Message.From(Convert.FromHexString(valid ? "1A020802" : "1A020800"));
+        using var probe = Message.From(
+            Convert.FromHexString(valid ? "01000000042A02080B" : "01000000042A020800")
+        );
+        using var ack = Message.From(
+            Convert.FromHexString(valid ? "01000000043202080B" : "010000000432020800")
+        );
+        using var reject = Message.From(
+            Convert.FromHexString(valid ? "01000000041A020802" : "01000000041A020800")
+        );
         IReadOnlyList<Message> probes = [probe];
         IReadOnlyList<Message> acks = [ack];
         IReadOnlyList<Message> rejects = [reject];
@@ -3749,7 +3773,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
             new ZLinkClientServerControlProtocol.Hello("work", "plaintext", 4096)
         );
         Assert.Equal(
-            "0A1E0802121A12180A160A140A04776F726B10021A0764656661756C74208020",
+            "01000000200A1E0802121A12180A160A140A04776F726B10021A0764656661756C74208020",
             Convert.ToHexString(hello.AsReadOnlyMemory().Span)
         );
         Assert.True(ClientServerControlProbe.TryDecodeHello([hello], out var decodedHello));
@@ -3801,19 +3825,19 @@ public sealed partial class ClientServerChannelRuntimeTests(
         Assert.Equal(ZLinkFrameworkRuntimeState.Draining, decodedUpdate.State);
 
         using var probe = ZLinkClientServerControlProtocol.EncodeLivenessProbe(11);
-        Assert.Equal("2A02080B", Convert.ToHexString(probe.AsReadOnlyMemory().Span));
+        Assert.Equal("01000000042A02080B", Convert.ToHexString(probe.AsReadOnlyMemory().Span));
         Assert.True(ClientServerControlProbe.TryDecodeLivenessProbe([probe], out var probeId));
         Assert.Equal(11UL, probeId);
 
         using var ack = ZLinkClientServerControlProtocol.EncodeLivenessAck(11);
-        Assert.Equal("3202080B", Convert.ToHexString(ack.AsReadOnlyMemory().Span));
+        Assert.Equal("01000000043202080B", Convert.ToHexString(ack.AsReadOnlyMemory().Span));
         Assert.True(ClientServerControlProbe.TryDecodeLivenessAck([ack], out var ackId));
         Assert.Equal(11UL, ackId);
 
         using var reject = ZLinkClientServerControlProtocol.EncodeReject(
             Pb.RejectReason.ProtocolVersionUnsupported
         );
-        Assert.Equal("1A020802", Convert.ToHexString(reject.AsReadOnlyMemory().Span));
+        Assert.Equal("01000000041A020802", Convert.ToHexString(reject.AsReadOnlyMemory().Span));
         Assert.True(ClientServerControlProbe.TryDecodeReject([reject], out var reason));
         Assert.Equal(Pb.RejectReason.ProtocolVersionUnsupported, reason);
     }

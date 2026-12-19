@@ -153,10 +153,8 @@ internal sealed class ZLinkChannelSendCall<TMessage>(
 
     private IReadOnlyList<Message> EncodePayloadParts(out Pb.MetadataFrame? metadata)
     {
-        var selected = ZLinkCallMetadata.EncodeChannel(
-            _metadata,
-            runtime.IsClientServerClientChannel(channelName)
-        );
+        var clientServer = runtime.IsClientServerClientChannel(channelName);
+        var selected = ZLinkCallMetadata.EncodeChannel(_metadata, clientServer);
         var header = ZLinkClientCallCodec.CreateEnvelope(
             runtime.Registration.TimeProvider,
             ZLinkMessageKind.Command,
@@ -166,11 +164,7 @@ internal sealed class ZLinkChannelSendCall<TMessage>(
             encoding: prefix
         );
         metadata = selected.Frame;
-        return ZLinkClientCallCodec.EncodeEnvelopeParts(
-            header,
-            message,
-            runtime.Registration.Codecs
-        );
+        return runtime.EncodeChannelCall(header, message);
     }
 }
 
@@ -229,10 +223,11 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
         _submission.ClaimRequest(runtime);
         var packetName = ZLinkMessageNameResolver.ResolveFromMessage(request);
         var timeout = _timeout ?? runtime.Registration.ResolveChannelRequestTimeout(channelName);
+        var clientServer = runtime.IsClientServerClientChannel(channelName);
         var terminal = runtime.Flow.CaptureEnabled
             ? new ZLinkChannelRequestTerminalTrace(
                 runtime.Flow,
-                runtime.IsClientServerClientChannel(channelName)
+                clientServer
                     ? ZLinkDispatchErrorSurface.Channel
                     : ZLinkDispatchErrorSurface.RouteMeshChannel,
                 packetName,
@@ -243,7 +238,7 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
         {
             var (headerMetadata, metadata) = ZLinkCallMetadata.EncodeChannel(
                 _metadata,
-                runtime.IsClientServerClientChannel(channelName)
+                clientServer
             );
             var header = ZLinkClientCallCodec.CreateEnvelope(
                 runtime.Registration.TimeProvider,
@@ -255,11 +250,8 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
                 encoding: prefix
             );
             terminal?.SetCorrelation(header.CorrelationId);
-            var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
-                header,
-                request,
-                runtime.Registration.Codecs
-            );
+            var parts = runtime.EncodeChannelCall(header, request);
+
             var reply = await runtime
                 .RequestToChannelAsync(
                     channelName,

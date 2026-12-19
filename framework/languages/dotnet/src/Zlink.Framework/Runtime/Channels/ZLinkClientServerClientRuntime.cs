@@ -157,6 +157,33 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
+        try
+        {
+            return await SendCoreAsync(parts, EncodeSegments, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            ZLinkMessageParts.DisposeAll(parts);
+        }
+    }
+
+    internal async ValueTask<ZLinkOneWaySubmitResult> SendRecordAsync(
+        Message record,
+        CancellationToken cancellationToken
+    )
+    {
+        using var owner = record;
+        return await SendCoreAsync(record, static message => message.Copy(), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async ValueTask<ZLinkOneWaySubmitResult> SendCoreAsync<T>(
+        T source,
+        Func<T, Message> createRecord,
+        CancellationToken cancellationToken
+    )
+    {
         ReadyWaitResult readiness;
         try
         {
@@ -165,18 +192,16 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         catch (OperationCanceledException)
             when (cancellationToken.IsCancellationRequested || _stopToken.IsCancellationRequested)
         {
-            ZLinkMessageParts.DisposeAll(parts);
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
         }
         var target = readiness.Target;
         if (target is null)
         {
-            ZLinkMessageParts.DisposeAll(parts);
             return new ZLinkOneWaySubmitResult(readiness.Status);
         }
-        if (!ZLinkClientServerMessageBound.Fits(parts, target.AdmittedMaximumMessageBytes))
+        using var record = createRecord(source);
+        if (!ZLinkClientServerMessageBound.Fits(record, target.AdmittedMaximumMessageBytes))
         {
-            ZLinkMessageParts.DisposeAll(parts);
             throw ZLinkClientServerMessageBound.CreateExceededException(
                 target.AdmittedMaximumMessageBytes
             );
@@ -185,13 +210,13 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         // parts; emit `sent` only after the local transport accepts them.
         var sentPacketName =
             _flow?.Enabled(ZLinkMessageFlowOutcome.Sent) == true
-                ? ZLinkFrameworkRuntime.TryReadEnvelopePacketName(parts)
+                ? TryReadRecordHeader([record])?.MessageName
                 : null;
         try
         {
             await target
                 .Socket.Send()
-                .Messages(parts)
+                .Message(record)
                 .Async()
                 .EnsureAcceptedAsync()
                 .ConfigureAwait(false);
@@ -231,14 +256,50 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         {
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
         }
-        finally
+    }
+
+    internal ValueTask<IReadOnlyList<Message>> RequestAsync(
+        IReadOnlyList<Message> parts,
+        TimeSpan timeout,
+        CancellationToken cancellationToken,
+        ZLinkRequestAdmission? requestAdmission = null
+    ) => RequestAsync(parts, EncodeSegments, timeout, cancellationToken, requestAdmission);
+
+    internal ValueTask<IReadOnlyList<Message>> RequestRecordAsync(
+        IReadOnlyList<Message> record,
+        TimeSpan timeout,
+        CancellationToken cancellationToken,
+        ZLinkRequestAdmission? requestAdmission
+    ) =>
+        RequestAsync(
+            record,
+            static parts => parts[0].Copy(),
+            timeout,
+            cancellationToken,
+            requestAdmission
+        );
+
+    private static Message EncodeSegments(IReadOnlyList<Message> parts) =>
+        ZLinkRecordCodec.Encode(ZLinkRecordKind.Channel, parts);
+
+    private static ZLinkEnvelopeHeader? TryReadRecordHeader(IReadOnlyList<Message> record)
+    {
+        try
         {
-            ZLinkMessageParts.DisposeAll(parts);
+            return ZLinkEnvelopeCodec.DecodeHeader(
+                ZLinkEnvelopeCodec.DecodeChannelRecord(record),
+                validateFlow: false
+            );
+        }
+        catch (ZLinkEnvelopeProtocolException)
+        {
+            return null;
         }
     }
 
-    internal async ValueTask<IReadOnlyList<Message>> RequestAsync(
+    private async ValueTask<IReadOnlyList<Message>> RequestAsync(
         IReadOnlyList<Message> parts,
+        Func<IReadOnlyList<Message>, Message> createRecord,
         TimeSpan timeout,
         CancellationToken cancellationToken,
         ZLinkRequestAdmission? requestAdmission = null
@@ -253,6 +314,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                     (entry, completion) =>
                         RequestCoreAsync(
                             parts,
+                            createRecord,
                             entry,
                             completion,
                             cancellationToken,
@@ -275,6 +337,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 
     private async Task<IReadOnlyList<Message>> RequestCoreAsync(
         IReadOnlyList<Message> parts,
+        Func<IReadOnlyList<Message>, Message> createRecord,
         ZLinkRequestDeadlineIndex.Entry entry,
         Task<IReadOnlyList<Message>> completion,
         CancellationToken cancellationToken,
@@ -294,7 +357,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 );
                 throw new InvalidOperationException("A failed ready wait was accepted.");
             }
-            if (!ZLinkClientServerMessageBound.Fits(parts, target.AdmittedMaximumMessageBytes))
+            if (!entry.IsPending || entry.Remaining <= TimeSpan.Zero)
+                return await completion.ConfigureAwait(false);
+            using var record = createRecord(parts);
+            if (!ZLinkClientServerMessageBound.Fits(record, target.AdmittedMaximumMessageBytes))
             {
                 throw ZLinkClientServerMessageBound.CreateExceededException(
                     target.AdmittedMaximumMessageBytes
@@ -302,7 +368,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             }
             if (
                 _flow?.Enabled(ZLinkMessageFlowOutcome.Sent) == true
-                && ZLinkFrameworkRuntime.TryReadEnvelopeHeaderForTrace(parts) is { } sentHeader
+                && TryReadRecordHeader([record]) is { } sentHeader
             )
                 _flow.Trace(
                     new ZLinkMessageFlowEvent(
@@ -323,7 +389,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                         Target: target,
                         Admission: requestAdmission,
                         ChannelName: _channelName,
-                        Parts: parts,
+                        Record: record,
                         Timeout: entry.Remaining,
                         Token: cancellationToken
                     ),
@@ -331,7 +397,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                         ZLinkRequestSubmissionOutcome.SubmitAndAwaitReplyAsync(
                             state
                                 .Target.Socket.Request()
-                                .Messages(state.Parts)
+                                .Message(state.Record)
                                 .Timeout(state.Timeout),
                             state.Timeout,
                             state.Token,

@@ -263,11 +263,12 @@ public sealed class RequestSerialCostTests(ITestOutputHelper output)
                 ZLinkServiceWireCodec.TryDecodeInstanceSpotReply(
                     parts,
                     out _,
+                    out var record,
                     Zlink.Framework.Runtime.Protocol.ServiceWireV1.MeshOperationKind.NodeRequest
                 )
             );
             Assert.True(
-                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(parts[1], out var view)
+                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(record, out var view)
             );
             var received = new ZLinkBackendRouteReceived(
                 parts,
@@ -286,21 +287,22 @@ public sealed class RequestSerialCostTests(ITestOutputHelper output)
         {
             using var header = Message.From(Array.Empty<byte>());
             using var payload = Message.From(body);
-            var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([
+            using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([
                 header,
                 payload,
             ]);
             return
             [
-                Message.From(
+                ZLinkRecordCodec.Encode(
+                    ZLinkRecordKind.Service,
                     ZLinkServiceWireCodec.EncodeInstanceSpotReply(
                         correlation,
                         RequestResult.Ok,
                         0,
                         packed.Size
-                    )
+                    ),
+                    packed.AsReadOnlySpan()
                 ),
-                packed,
             ];
         }
     }

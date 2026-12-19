@@ -75,25 +75,12 @@ internal static class ZLinkClientServerControlProtocol
 
     private static Message Encode(Pb.ServiceRecord record)
     {
-        if (
-            ServiceWireValidator.Validate(record, new ValidatorContext { FrameCount = 1 }) is
-            { } error
-        )
+        if (ServiceWireValidator.Validate(record, new ValidatorContext()) is { } error)
             throw new ArgumentException(
                 $"Invalid ClientServer control record at {error.Field} ({error.Rule})."
             );
 
-        var encoded = Message.Allocate(record.CalculateSize());
-        try
-        {
-            record.WriteTo(encoded.AsSpan());
-            return encoded;
-        }
-        catch
-        {
-            encoded.Dispose();
-            throw;
-        }
+        return ZLinkRecordCodec.Encode(ZLinkRecordKind.Service, record);
     }
 
     private static Pb.ServiceAdmission ToWireAdmission(Admission value) =>
@@ -137,13 +124,13 @@ internal static class ZLinkClientServerControlProtocol
     {
         record = null;
         if (
-            parts.Count == 0
-            || parts[0].Size is 0 or > ServiceWireValidator.BOUNDS.descriptorEnvelopeBytes
+            !ZLinkRecordCodec.TryRead(parts, ZLinkRecordKind.Service, out var frame)
+            || frame.HeadLength > ServiceWireValidator.BOUNDS.descriptorEnvelopeBytes
+            || frame.PayloadLength != 0
         )
             return false;
         return ZLinkServiceWireCodec.TryDecodeServiceRecord(
-            parts[0].AsReadOnlySpan(),
-            parts.Count,
+            frame.Head,
             out record,
             out _,
             discardUnknownFields: true

@@ -597,7 +597,11 @@ internal sealed class ZLinkChannelReceiveLoop(
         ZLinkChannelReplyGate ReplyGate,
         uint MaximumMessageBytes,
         ZLinkApplicationJobQueueLease Admission,
-        (ZLinkEnvelopeHeader? Header, ZLinkEnvelopeProtocolException? Error) Envelope,
+        (
+            ZLinkEnvelopeHeader? Header,
+            ZLinkEnvelopeProtocolException? Error,
+            ZLinkMultipartPayloadView Payload
+        ) Envelope,
         DateTimeOffset ReceivedAt
     );
 
