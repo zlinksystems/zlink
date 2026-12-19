@@ -98,6 +98,36 @@ class HarnessContractTest {
     }
 
     @Test
+    void comparisonRequestMatchesFixedJsonLiteral() {
+        var serializer = new systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer();
+        String[] expected = {
+            "{\"runId\":\"run\",\"cellId\":\"cell\",\"resetSeq\":\"0\",\"phase\":\"warmup\",\"clientId\":3,\"sequence\":\"7\",\"correlationId\":\"cell/warmup/3/7\",\"sentTicks\":\"101\",\"clockDomainId\":\"clock\",\"returnSpotId\":null,\"returnChannel\":null,\"payload\":\"AQID\"}",
+            "{\"runId\":\"run\",\"cellId\":\"cell\",\"resetSeq\":\"1\",\"phase\":\"measured\",\"clientId\":3,\"sequence\":\"8\",\"correlationId\":\"cell/measured/3/8\",\"sentTicks\":\"202\",\"clockDomainId\":\"clock\",\"returnSpotId\":null,\"returnChannel\":null,\"payload\":\"AQID\"}"
+        };
+        var reused =
+                new PerfEchoRequest(
+                        "run",
+                        "cell",
+                        "0",
+                        "warmup",
+                        3,
+                        "0",
+                        "cell/warmup/3/0",
+                        "0",
+                        "clock",
+                        null,
+                        null,
+                        "AQID");
+        String[] phases = {"warmup", "measured"};
+        for (int i = 0; i < phases.length; i++) {
+            reused.updatePhase(phases[i], Integer.toString(i));
+            reused.updateOperation(7L + i, 101L * (i + 1));
+            var actual = serializer.serialize(reused).bytes();
+            assertEquals(expected[i], new String(actual, java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
     void comparisonSendSubmitsEveryStreamWhileAdmissionsArePending() throws Exception {
         var config = config("java", 0, null, 1, 1, "stream-clientserver-comparison", "send");
         var issued = new java.util.concurrent.CountDownLatch(2);

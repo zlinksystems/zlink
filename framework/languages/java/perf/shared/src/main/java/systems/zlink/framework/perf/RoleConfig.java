@@ -38,7 +38,7 @@ public record RoleConfig(
         DiagnosticsConfig diagnostics,
         Map<String, Object> provenance) {
 
-    /** Comparison slots advance after request validation or send admission (§11.4). */
+    /** Comparison slots advance after admission (§4.3, §11.4). */
     public boolean useComparisonSlots() {
         return "stream-clientserver-comparison".equals(scenario);
     }
