@@ -53,6 +53,13 @@ struct offload_executor_test_access_t
         return executor._stopping;
     }
     static void wake_workers (offload_executor_t &executor) { executor.wake_workers (); }
+    static void wake_assigned_workers (offload_executor_t &executor)
+    {
+        std::lock_guard lock (executor._mutex);
+        for (const auto &worker : executor._workers)
+            if (worker->assignment)
+                worker->ready.notify_one ();
+    }
 };
 }
 
@@ -397,6 +404,51 @@ void a_receiving_role_wakes_no_worker_for_its_continuations ()
 }
 #endif
 
+#ifdef ZLINK_TEST_WRAP_NOTIFY_ONE
+// A pause inside another one ends while the role still waits. The worker that arrives then still
+// brings the next one before it runs a blocking item.
+void an_inner_pause_leaves_the_outer_one_in_force ()
+{
+    rt::offload_executor_t executor (4);
+    await ([&] { return rt::offload_executor_test_access_t::idle (executor) == 4; });
+    std::promise<void> release;
+    const auto released = release.get_future ().share ();
+    std::atomic_int completed{0};
+    std::atomic_bool first_started{false};
+    auto role = std::make_shared<waiting_role_t> (executor);
+    role->rotations = {[&, raw = role.get ()] {
+                           {
+                               const rt::offload_executor_t::receive_pause_t pause (executor, *raw);
+                           }
+                           raw->turns.emplace_back ([&, released] {
+                               first_started = true;
+                               assert (released.wait_for (10s) == std::future_status::ready);
+                           });
+                           raw->turns.emplace_back ([released] {
+                               assert (released.wait_for (10s) == std::future_status::ready);
+                           });
+                           for (int index = 0; index != 64; ++index)
+                               raw->turns.emplace_back ([&] { ++completed; });
+                       },
+                       [&, released, raw = role.get ()] {
+                           await ([&] { return first_started.load (); });
+                           // Hold the wake of the outer pause until the inner one has ended.
+                           suppress_notify_one.store (true);
+                           const rt::offload_executor_t::receive_pause_t outer (executor, *raw);
+                           {
+                               const rt::offload_executor_t::receive_pause_t inner (executor, *raw);
+                           }
+                           suppress_notify_one.store (false);
+                           rt::offload_executor_test_access_t::wake_assigned_workers (executor);
+                           assert (released.wait_for (10s) == std::future_status::ready);
+                       }};
+    assert (executor.start_role (role));
+    await ([&] { return completed.load () == 64; });
+    release.set_value ();
+    executor.drain ();
+}
+#endif
+
 // The role's next wait, or its end, releases the items behind blocked continuations.
 void a_waiting_role_leaves_no_continuation_behind_a_blocked_one (bool role_ends)
 {
@@ -721,6 +773,7 @@ int main ()
     deferred_wake_scope_defers_worker_wakes_until_it_ends ();
     a_batch_wakes_one_worker_at_a_time ();
     a_receiving_role_wakes_no_worker_for_its_continuations ();
+    an_inner_pause_leaves_the_outer_one_in_force ();
 #endif
     a_waiting_role_leaves_no_continuation_behind_a_blocked_one (false);
     a_waiting_role_leaves_no_continuation_behind_a_blocked_one (true);

@@ -38,9 +38,17 @@ class offload_executor_t
 
       private:
         friend class offload_executor_t;
+        // A role is unannounced until its first receive_pause_t.
+        enum class receive_state_t
+        {
+            unannounced,
+            receiving,
+            paused
+        };
         // Shared with the batches the role handed over, which may outlive it.
         // Written by the thread holding the role, under the pool mutex.
-        std::shared_ptr<bool> _receiving = std::make_shared<bool> (false);
+        std::shared_ptr<receive_state_t> _receive_state =
+          std::make_shared<receive_state_t> (receive_state_t::unannounced);
     };
 
     // Surrounds whatever may hold a receive role: its blocking wait and calls
@@ -48,7 +56,8 @@ class offload_executor_t
     // without outside help, so no idle worker is woken for the continuations it
     // handed over. Each rotation end brings one worker to the unclaimed items,
     // by handoff or by a wake, and so does entering a pause. The batches of a
-    // role that never uses this scope always have a worker on its way.
+    // role that never uses this scope always have a worker on its way. Scopes
+    // nest: the role receives again when the outermost one ends.
     class receive_pause_t
     {
       public:
@@ -60,6 +69,7 @@ class offload_executor_t
       private:
         offload_executor_t &_executor;
         role_t &_role;
+        const role_t::receive_state_t _entered;
     };
 
     template <typename Work> static void run_application_turn (Work &&work) noexcept
@@ -169,8 +179,9 @@ class offload_executor_t
     // holds the others.
     struct native_batch_t
     {
-        native_batch_t (turns_t &&work, std::shared_ptr<const bool> receiving_) :
-            items (std::move (work)), receiving (std::move (receiving_))
+        native_batch_t (turns_t &&work,
+                        std::shared_ptr<const role_t::receive_state_t> receive_state_) :
+            items (std::move (work)), receive_state (std::move (receive_state_))
         {
         }
         std::size_t unclaimed () const noexcept
@@ -184,7 +195,7 @@ class offload_executor_t
         // Protected by the pool mutex.
         std::size_t assigned = 0;
         // Empty for a batch that no receive role handed over.
-        std::shared_ptr<const bool> receiving;
+        std::shared_ptr<const role_t::receive_state_t> receive_state;
     };
     using work_t = std::variant<std::function<void ()>,
                                 std::function<void (std::stop_token)>,
@@ -217,8 +228,9 @@ class offload_executor_t
     void drop_exhausted_batches_locked () noexcept;
     std::deque<work_item_t>::iterator next_assignable_locked (bool rotating = false) noexcept;
     void begin_batch_locked (worker_t &worker) noexcept;
-    void pause_receiving (role_t &role);
-    void push_batch_locked (turns_t &work, std::shared_ptr<const bool> receiving = {});
+    role_t::receive_state_t pause_receiving (role_t &role);
+    void push_batch_locked (turns_t &work,
+                            std::shared_ptr<const role_t::receive_state_t> receive_state = {});
     void dispatch_pending ();
     void wake_workers ();
     std::shared_ptr<worker_t> try_handoff (worker_t &worker);

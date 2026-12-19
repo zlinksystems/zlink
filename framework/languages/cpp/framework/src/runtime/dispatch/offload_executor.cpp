@@ -134,27 +134,31 @@ void run_native_batch (offload_executor_t::turns_t &items,
 
 offload_executor_t::receive_pause_t::receive_pause_t (offload_executor_t &executor,
                                                       role_t &role) noexcept :
-    _executor (executor), _role (role)
+    _executor (executor), _role (role), _entered (executor.pause_receiving (role))
 {
-    _executor.pause_receiving (_role);
 }
 
 offload_executor_t::receive_pause_t::~receive_pause_t ()
 {
+    if (_entered == role_t::receive_state_t::paused)
+        return;
     std::lock_guard lock (_executor._mutex);
-    *_role._receiving = true;
+    *_role._receive_state = role_t::receive_state_t::receiving;
 }
 
-void offload_executor_t::pause_receiving (role_t &role)
+offload_executor_t::role_t::receive_state_t offload_executor_t::pause_receiving (role_t &role)
 {
-    // Only the thread holding the role writes the flag.
-    if (!*role._receiving)
-        return;
+    // Only the thread holding the role writes the state.
+    const auto entered = *role._receive_state;
+    if (entered == role_t::receive_state_t::paused)
+        return entered;
     {
         std::lock_guard lock (_mutex);
-        *role._receiving = false;
+        *role._receive_state = role_t::receive_state_t::paused;
     }
-    dispatch_pending ();
+    if (entered == role_t::receive_state_t::receiving)
+        dispatch_pending ();
+    return entered;
 }
 
 bool offload_executor_t::try_submit_native (std::function<void ()> work)
@@ -188,12 +192,14 @@ bool offload_executor_t::try_submit_native_batch (turns_t &work)
     return true;
 }
 
-void offload_executor_t::push_batch_locked (turns_t &work, std::shared_ptr<const bool> receiving)
+void offload_executor_t::push_batch_locked (
+  turns_t &work, std::shared_ptr<const role_t::receive_state_t> receive_state)
 {
     if (!idle_workers_exceed_locked (_queue.size ()) && _live_workers < _max_worker_count)
         start_worker_locked ();
-    _queue.push_back (work_item_t{
-      std::make_shared<native_batch_t> (std::move (work), std::move (receiving)), std::nullopt});
+    _queue.push_back (
+      work_item_t{std::make_shared<native_batch_t> (std::move (work), std::move (receive_state)),
+                  std::nullopt});
     work.clear ();
 }
 
@@ -501,7 +507,8 @@ offload_executor_t::next_assignable_locked (bool rotating) noexcept
             return true;
         // The role that handed the batch over ends its rotation or pauses soon
         // and then looks here itself.
-        if (rotating && (*batch)->receiving && *(*batch)->receiving)
+        if (rotating && (*batch)->receive_state
+            && *(*batch)->receive_state == role_t::receive_state_t::receiving)
             return false;
         // Workers do not return to the idle set of a stopping pool, so each
         // of them takes an item first.
@@ -599,7 +606,7 @@ std::shared_ptr<offload_executor_t::worker_t> offload_executor_t::try_handoff (w
             return nullptr;
         // Publish the whole rotation under this lock. Each continuation stays
         // separately claimable by any worker of the pool (§4.4).
-        push_batch_locked (*turns, role->_receiving);
+        push_batch_locked (*turns, role->_receive_state);
         // Without an idle worker the receiver keeps its role and busy workers
         // take the queued continuations when their current item returns.
         if (!_idle_head)
@@ -613,7 +620,7 @@ offload_executor_t::assign_after_rotation (const role_t &role)
 {
     // Without a handoff no worker joined the batches in this rotation, and the
     // role may not pause for long. One more worker passes a blocked item.
-    if (!*role._receiving)
+    if (*role._receive_state != role_t::receive_state_t::receiving)
         return nullptr;
     std::lock_guard lock (_mutex);
     return assign_worker_locked (nullptr, true);
