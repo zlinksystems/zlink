@@ -12,6 +12,9 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include <charconv>
 #include <cstddef>
 #include <limits>
@@ -504,11 +507,33 @@ constexpr std::array<char, N + 4> key_prefix (std::string_view name, char lead)
     return text;
 }
 
-// Word at a time through the shared primitive; the tail runs byte by byte so a
-// short string never pays for a variable-length copy.
-inline std::size_t plain_run (const char *text, std::size_t size)
+#if defined(__SSE2__)
+// Bit i is set when byte i of the 16 bytes at text needs more than a copy: a control byte, a quote,
+// a backslash, or a non-ASCII byte (signed bytes below 0x20 include 0x80..0xFF).
+inline unsigned special_mask16 (const char *text) noexcept
+{
+    const __m128i block = _mm_loadu_si128 (reinterpret_cast<const __m128i *> (text));
+    const __m128i special =
+      _mm_or_si128 (_mm_or_si128 (_mm_cmplt_epi8 (block, _mm_set1_epi8 (0x20)),
+                                  _mm_cmpeq_epi8 (block, _mm_set1_epi8 ('"'))),
+                    _mm_cmpeq_epi8 (block, _mm_set1_epi8 ('\\')));
+    return static_cast<unsigned> (_mm_movemask_epi8 (special));
+}
+#endif
+
+// Sixteen bytes at a time where SSE2 exists, then word at a time through the shared primitive;
+// the tail runs byte by byte so a short string never pays for a variable-length copy.
+template <bool UseSimd = true> inline std::size_t plain_run (const char *text, std::size_t size)
 {
     std::size_t index = 0;
+#if defined(__SSE2__)
+    if constexpr (UseSimd) {
+        for (; size - index >= 16; index += 16) {
+            if (const auto mask = special_mask16 (text + index))
+                return index + static_cast<std::size_t> (std::countr_zero (mask));
+        }
+    }
+#endif
     for (; size - index >= 8; index += 8) {
         std::uint64_t word;
         std::memcpy (&word, text + index, sizeof word);
@@ -526,13 +551,14 @@ inline std::size_t plain_run (const char *text, std::size_t size)
 
 // One traversal validates the UTF-8 and sizes the escapes, so the write that
 // follows extends the output exactly once.
+template <bool UseSimd = true>
 inline bool measure_escapes (std::string_view value, std::size_t &extra)
 {
     const char *const text = value.data ();
     const std::size_t size = value.size ();
     extra = 0;
     for (std::size_t index = 0; index < size;) {
-        index += plain_run (text + index, size - index);
+        index += plain_run<UseSimd> (text + index, size - index);
         if (index == size)
             break;
         const auto lead = static_cast<unsigned char> (text[index++]);
@@ -548,14 +574,58 @@ inline bool measure_escapes (std::string_view value, std::size_t &extra)
     return true;
 }
 
-template <typename Output>
+template <typename Output, bool UseSimd = true>
 bool write_string (std::string_view value, Output &out, std::string *error)
 {
-    std::size_t extra;
-    if (!measure_escapes (value, extra))
-        return fail (error, "invalid UTF-8 string");
     const char *const text = value.data ();
     const std::size_t size = value.size ();
+    const auto start = out.size ();
+    if (out.capacity () - start >= size + 2) {
+        auto *destination = extend (out, size + 2);
+        *destination++ = '"';
+        std::size_t index = 0;
+        bool plain = true;
+#if defined(__SSE2__)
+        if constexpr (UseSimd) {
+            for (; size - index >= 16; index += 16) {
+                if (special_mask16 (text + index) != 0) {
+                    plain = false;
+                    break;
+                }
+                _mm_storeu_si128 (
+                  reinterpret_cast<__m128i *> (destination + index),
+                  _mm_loadu_si128 (reinterpret_cast<const __m128i *> (text + index)));
+            }
+        }
+#endif
+        for (; plain && size - index >= 8; index += 8) {
+            std::uint64_t word;
+            std::memcpy (&word, text + index, sizeof word);
+            if (plain_ascii_prefix (word) != 8) {
+                plain = false;
+                break;
+            }
+            std::memcpy (destination + index, &word, sizeof word);
+        }
+        if (plain) {
+            for (; index < size; ++index) {
+                const auto byte = static_cast<unsigned char> (text[index]);
+                if (byte < 0x20 || byte >= 0x80 || byte == '"' || byte == '\\') {
+                    plain = false;
+                    break;
+                }
+                destination[index] = text[index];
+            }
+        }
+        if (plain) {
+            destination[size] = '"';
+            return true;
+        }
+        out.resize (start);
+    }
+    std::size_t extra;
+    if (!measure_escapes<UseSimd> (value, extra))
+        return fail (error, "invalid UTF-8 string");
     auto *destination = extend (out, size + extra + 2);
     *destination++ = '"';
     if (extra == 0) {
@@ -566,7 +636,7 @@ bool write_string (std::string_view value, Output &out, std::string *error)
         constexpr char hex[] = "0123456789abcdef";
         std::size_t copied = 0;
         for (std::size_t index = 0; index < size;) {
-            index += plain_run (text + index, size - index);
+            index += plain_run<UseSimd> (text + index, size - index);
             if (index == size)
                 break;
             const auto byte = static_cast<unsigned char> (text[index]);
@@ -615,6 +685,46 @@ bool write_string (std::string_view value, Output &out, std::string *error)
     }
     *destination = '"';
     return true;
+}
+
+template <typename T> std::size_t estimate_encoded_size (const T &value) noexcept
+{
+    if constexpr (std::is_same_v<T, nlohmann::json>)
+        return 64;
+    else if constexpr (optional_type<T>::value)
+        return value ? estimate_encoded_size (*value) : 4;
+    else if constexpr (std::is_same_v<T, std::string>)
+        return value.size () + 2;
+    else if constexpr (std::is_same_v<T, bool>)
+        return 5;
+    else if constexpr (std::is_integral_v<T>)
+        return sizeof (T) == 8 ? 22 : 12;
+    else if constexpr (std::is_floating_point_v<T>)
+        return 24;
+    else if constexpr (std::is_enum_v<T>)
+        return 24;
+    else if constexpr (std::is_same_v<T, std::vector<std::byte>>)
+        return (value.size () + 2) / 3 * 4 + 2;
+    else if constexpr (vector_type<T>::value) {
+        std::size_t total = 2 + value.size ();
+        for (const auto &element : value)
+            total += estimate_encoded_size (element);
+        return total;
+    } else if constexpr (map_type<T>::value) {
+        std::size_t total = 2;
+        for (const auto &[key, element] : value)
+            total += key.size () + 4 + estimate_encoded_size (element);
+        return total;
+    } else {
+        using layout = dto_layout<T>;
+        std::size_t total = 2;
+        [&]<std::size_t... I> (std::index_sequence<I...>) {
+            ((total += std::get<I> (layout::fields).name.size () + 4
+                       + estimate_encoded_size (value.*(std::get<I> (layout::fields).member))),
+             ...);
+        }(std::make_index_sequence<layout::count>{});
+        return total;
+    }
 }
 
 template <typename T, typename Output>
@@ -758,6 +868,7 @@ class typed_sax final
         std::vector<std::uint64_t> extra_seen;
         std::string_view field_name;
         std::size_t next_element = 0;
+        std::size_t next_key_pos = 0;
 
         std::uint64_t &seen_word (std::size_t index)
         {
@@ -864,7 +975,18 @@ class typed_sax final
     template <typename T> static bool dto_key (frame &parent, std::string_view key)
     {
         using layout = dto_layout<T>;
-        const auto index = layout::find (key);
+        std::size_t index = layout::count;
+        if (parent.next_key_pos < layout::count) {
+            const auto candidate = layout::order[parent.next_key_pos];
+            const auto expected = layout::names[candidate];
+            if (expected.size () == key.size ()
+                && std::memcmp (expected.data (), key.data (), key.size ()) == 0) {
+                index = candidate;
+                ++parent.next_key_pos;
+            }
+        }
+        if (index == layout::count)
+            index = layout::find (key);
         parent.next = {nullptr, &skip_value};
         parent.field_name = index == layout::count ? std::string_view{} : layout::names[index];
         if (!remember_key (parent, key,
@@ -1058,16 +1180,27 @@ class typed_sax final
 };
 
 template <typename T>
+bool try_encode (const T &value, std::string &out, std::string *error = nullptr)
+{
+    static_assert (validate_type<T> ());
+    out.clear ();
+    if constexpr (std::is_arithmetic_v<T>) {
+        return write_value (value, out, error);
+    }
+    const std::size_t estimated =
+      std::is_same_v<T, std::vector<std::byte>>
+        ? estimate_encoded_size (value)
+        : std::max (initial_output_capacity, estimate_encoded_size (value));
+    if (out.capacity () < estimated)
+        out.reserve (estimated);
+    return write_value (value, out, error);
+}
+template <typename T>
 std::optional<std::string> try_encode (const T &value, std::string *error = nullptr)
 {
     static_assert (validate_type<T> ());
     std::string out;
-    // A top-level byte array has a known RFC 4648 length, so one allocation holds it.
-    if constexpr (std::is_same_v<T, std::vector<std::byte>>)
-        out.reserve ((value.size () + 2) / 3 * 4 + 2);
-    else
-        out.reserve (initial_output_capacity);
-    if (!write_value (value, out, error))
+    if (!try_encode (value, out, error))
         return std::nullopt;
     return out;
 }

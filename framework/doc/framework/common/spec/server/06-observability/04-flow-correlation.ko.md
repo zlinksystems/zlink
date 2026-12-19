@@ -34,7 +34,8 @@ sampling은 [03. Message flow tracing](03-message-flow-tracing.ko.md)이 정의�
 | `correlation_id` | Request 하나와 그 response 또는 error 하나 | Request를 시작한 Framework runtime | Request가 terminal 완료될 때까지 |
 | `flow_id` | 같은 원인에서 파생된 여러 message와 fan-out branch | 그 흐름의 첫 작업을 처리하는 Framework runtime | 관련 branch에 전파할 작업이 끝날 때까지 |
 
-Framework는 `correlation_id`만 사용하여 reply를 현재 대기 중인 request와 연결한다.
+Framework는 `correlation_id`만 사용하여 reply를 현재 대기 중인 request와 연결한다. ClientServer에서는 Core가 둘을
+연결하고 이 값은 관측에만 쓴다([ClientServer §5](../02-channel-transport/03-client-server-channel.ko.md#5-send-request와-reply)).
 `flow_id`는 관측을 위한 값이며 message 중복 제거, idempotency와 현재 owner 검증에
 사용하지 않는다.
 

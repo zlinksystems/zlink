@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "runtime/protocol/record_envelope.hpp"
 #include "../support/telemetry_observation.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
@@ -262,14 +263,9 @@ TEST (ChannelHostReplyAdmission, MissingRouteReportsOneTerminalAndReleasesOrdina
     header.correlation_id = "reply-admission-correlation";
     auto request_parts = zlink::framework::runtime::messaging::envelope_codec_t{}.encode_parts (
       header, request_t{41}, serializers);
-    zlink::message_t request_header = request_parts[0];
-    zlink::message_t request_body = request_parts[1];
-    auto pending_request = source.request (server_rid)
-                             .message (request_header)
-                             .message (request_body)
-                             .timeout (5s)
-                             .async ()
-                             .reply;
+    auto record = zlink::framework::runtime::protocol::encode_record_parts (
+      zlink::framework::runtime::protocol::record_kind_t::channel, request_parts.items ());
+    auto pending_request = source.request (server_rid).message (record).timeout (5s).async ().reply;
 
     ASSERT_TRUE (handler.wait_until_entered (2s));
     EXPECT_EQ (0u, context->core_hwm_budget_snapshot ().outstanding_application_lease_count ());
@@ -404,17 +400,12 @@ TEST_P (ChannelMessageFlow, ClientServerRequestAndSendRecordAllReceiverStages)
     header.correlation_id = "reply-admission-correlation";
     auto request_parts = zlink::framework::runtime::messaging::envelope_codec_t{}.encode_parts (
       header, request_t{41}, serializers);
-    zlink::message_t request_header = request_parts[0];
-    zlink::message_t request_body = request_parts[1];
+    auto record = zlink::framework::runtime::protocol::encode_record_parts (
+      zlink::framework::runtime::protocol::record_kind_t::channel, request_parts.items ());
     if (request) {
-        (void) source.request (server_rid)
-          .message (request_header)
-          .message (request_body)
-          .timeout (5s)
-          .async ();
+        (void) source.request (server_rid).message (record).timeout (5s).async ();
     } else {
-        std::move (source.send (server_rid).message (request_header).message (request_body))
-          .submit ();
+        std::move (source.send (server_rid).message (record)).submit ();
     }
 
     ASSERT_TRUE (handler.wait_until_entered (2s));

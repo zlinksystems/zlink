@@ -393,8 +393,9 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
     auto peer = options ("decode-source", 401).descriptor;
     peer.advertised_endpoint = remote.options ().last_endpoint ();
     ASSERT_TRUE (port
-                   .send (bytes ("decode-target"), {protocol::encode_route_mesh_admission (
-                                                     protocol::service_command_t::kAdmit, peer)})
+                   .send (bytes ("decode-target"),
+                          {protocol::encode_control_record (protocol::encode_route_mesh_admission (
+                            protocol::service_command_t::kAdmit, peer))})
                    .result ()
                    .value ());
     ASSERT_TRUE (pump_until ({&target}, [&] {
@@ -429,7 +430,8 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
         }
         const auto encoded = record.SerializeAsString ();
         std::vector<std::uint8_t> head (encoded.begin (), encoded.end ());
-        auto request = port.request (bytes ("decode-target"), {head}, 2s);
+        auto request =
+          port.request (bytes ("decode-target"), {protocol::encode_control_record (head)}, 2s);
         bool rejected = false;
         ASSERT_TRUE (pump_until ({}, [&] {
             (void) target.observe_routes ();
@@ -444,9 +446,10 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
         const auto &completion = request.result ().value ();
         ASSERT_EQ (zlink::request_result_t::ok, completion.terminal);
         ASSERT_EQ (1u, completion.parts.size ());
-        const auto reply_head = protocol::message_bytes (completion.parts.front ());
+        const auto reply_head = protocol::record_octets (
+          protocol::decode_record (completion.parts, protocol::record_kind_t::service).head);
         const auto reply =
-          protocol::decode_route_mesh_reply (command, largest_correlation, reply_head, 1, {});
+          protocol::decode_route_mesh_reply (command, largest_correlation, reply_head, {});
         EXPECT_EQ (largest_correlation, reply.correlation);
         EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR, reply.terminal_result);
         EXPECT_EQ (wire_pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR, reply.failure_code);
@@ -454,7 +457,8 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
           0u, target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application));
 
         head.pop_back ();
-        auto truncated = port.request (bytes ("decode-target"), {head}, 20ms);
+        auto truncated =
+          port.request (bytes ("decode-target"), {protocol::encode_control_record (head)}, 20ms);
         rejected = false;
         ASSERT_TRUE (pump_until ({}, [&] {
             (void) target.observe_routes ();
@@ -472,8 +476,9 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
     pb::ServiceRecord record;
     record.mutable_node_request ()->set_correlation (UINT64_MAX);
     const auto out_of_range = record.SerializeAsString ();
-    auto unusable =
-      port.request (bytes ("decode-target"), {{out_of_range.begin (), out_of_range.end ()}}, 20ms);
+    auto unusable = port.request (
+      bytes ("decode-target"),
+      {protocol::encode_control_record ({out_of_range.begin (), out_of_range.end ()})}, 20ms);
     bool unusable_rejected = false;
     ASSERT_TRUE (pump_until ({}, [&] {
         (void) target.observe_routes ();
@@ -489,7 +494,9 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
     record.mutable_node_request ()->set_correlation (largest_correlation);
     const auto encoded = record.SerializeAsString ();
     const std::vector<std::uint8_t> one_way (encoded.begin (), encoded.end ());
-    ASSERT_TRUE (port.send (bytes ("decode-target"), {one_way}).result ().value ());
+    ASSERT_TRUE (port.send (bytes ("decode-target"), {protocol::encode_control_record (one_way)})
+                   .result ()
+                   .value ());
     bool rejected = false;
     ASSERT_TRUE (pump_until ({}, [&] {
         (void) target.observe_routes ();
@@ -544,22 +551,23 @@ TEST_P (CppFrameworkHelloExchange, RetainsFirstDescriptorUntilAdmit)
     ASSERT_TRUE (receive ());
     ASSERT_EQ (1u, received->parts ().size ());
     const auto first = received->parts ().front ().to_bytes ();
-    EXPECT_EQ (protocol::encode_route_mesh_admission (protocol::service_command_t::kHello,
-                                                      source.topology ().local_descriptor ()),
+    EXPECT_EQ (protocol::encode_control_record (protocol::encode_route_mesh_admission (
+                 protocol::service_command_t::kHello, source.topology ().local_descriptor ())),
                first);
     auto descriptor = options ("hello-target", 201).descriptor;
     descriptor.advertised_endpoint = remote.options ().last_endpoint ();
     const auto receive_remote_hello = [&] {
         ASSERT_TRUE (
           port
-            .send (bytes ("hello-source"), {protocol::encode_route_mesh_admission (
-                                             protocol::service_command_t::kHello, descriptor)})
+            .send (bytes ("hello-source"),
+                   {protocol::encode_control_record (protocol::encode_route_mesh_admission (
+                     protocol::service_command_t::kHello, descriptor))})
             .result ()
             .value ());
         ASSERT_TRUE (receive ());
-        EXPECT_EQ (
-          protocol::encode_route_mesh_admission (protocol::service_command_t::kAdmit, initial),
-          received->parts ().front ().to_bytes ());
+        EXPECT_EQ (protocol::encode_control_record (protocol::encode_route_mesh_admission (
+                     protocol::service_command_t::kAdmit, initial)),
+                   received->parts ().front ().to_bytes ());
         ASSERT_TRUE (source.topology ().peer (descriptor.node_routing_id));
         EXPECT_FALSE (source.topology ().peer (descriptor.node_routing_id)->ready);
     };
@@ -582,25 +590,27 @@ TEST_P (CppFrameworkHelloExchange, RetainsFirstDescriptorUntilAdmit)
     if (GetParam () != remote_hello_t::none) {
         ASSERT_EQ (1u, tick.probes.size ());
         ASSERT_TRUE (receive ());
-        EXPECT_EQ (protocol::encode_liveness (protocol::service_command_t::kLivenessProbe,
-                                              tick.probes.front ().probe_id),
+        EXPECT_EQ (protocol::encode_control_record (protocol::encode_liveness (
+                     protocol::service_command_t::kLivenessProbe, tick.probes.front ().probe_id)),
                    received->parts ().front ().to_bytes ());
-        ASSERT_TRUE (port
-                       .send (bytes ("hello-source"),
-                              {protocol::encode_liveness (protocol::service_command_t::kLivenessAck,
-                                                          tick.probes.front ().probe_id)})
-                       .result ()
-                       .value ());
+        ASSERT_TRUE (
+          port
+            .send (bytes ("hello-source"),
+                   {protocol::encode_control_record (protocol::encode_liveness (
+                     protocol::service_command_t::kLivenessAck, tick.probes.front ().probe_id))})
+            .result ()
+            .value ());
     }
 
-    ASSERT_TRUE (
-      port
-        .send (bytes ("hello-source"), {protocol::encode_route_mesh_admission (
-                                         protocol::service_command_t::kAdmit, descriptor)})
-        .result ()
-        .value ());
+    ASSERT_TRUE (port
+                   .send (bytes ("hello-source"),
+                          {protocol::encode_control_record (protocol::encode_route_mesh_admission (
+                            protocol::service_command_t::kAdmit, descriptor))})
+                   .result ()
+                   .value ());
     ASSERT_TRUE (receive ());
-    EXPECT_EQ (protocol::encode_route_mesh_admission (protocol::service_command_t::kUpdate, latest),
+    EXPECT_EQ (protocol::encode_control_record (protocol::encode_route_mesh_admission (
+                 protocol::service_command_t::kUpdate, latest)),
                received->parts ().front ().to_bytes ());
     port.close ();
     remote.close ();

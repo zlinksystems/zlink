@@ -36,16 +36,21 @@ class server_owner_registry_t final : public std::enable_shared_from_this<server
            raw_client_server_server_options_t options = {},
            offload_executor_t *executor = nullptr);
     void publish_started (const raw_client_server_server_t &owner);
-    void finish_stop (const std::string &channel_name);
+    void finish_stop (
+      const std::string &channel_name,
+      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
+    void bind_started_listener (std::function<void (const std::string &)> notify);
 
     listener_status_registry_t::client_server_descriptor_ptr_t
     published (const std::string &channel_name) const;
+    std::optional<std::string> bound_endpoint (const std::string &channel_name) const;
 
   private:
     struct entry_t
     {
         std::unique_ptr<zlink::poller_t> manual_poller;
         std::shared_ptr<raw_client_server_server_t> owner;
+        std::string bound_endpoint;
     };
 
     message_bus_t _bus;
@@ -53,8 +58,9 @@ class server_owner_registry_t final : public std::enable_shared_from_this<server
     std::map<std::string, std::string> _advertise_hosts;
     std::shared_ptr<listener_status_registry_t> _listeners;
     // Keep a channel registered through native close, including a failed close.
-    std::mutex _owners_mutex;
+    mutable std::mutex _owners_mutex;
     std::map<std::string, entry_t> _owners;
+    std::function<void (const std::string &)> _started_listener;
 };
 
 } // namespace zlink::framework::runtime::client_server

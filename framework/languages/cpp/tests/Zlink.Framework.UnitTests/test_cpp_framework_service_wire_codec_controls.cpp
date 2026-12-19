@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/service_record_codec.hpp"
 #include "../support/reply_failure_fixture.hpp"
 #include "../support/frozen_record_fixture.hpp"
 #include "../support/service_control_fixture.hpp"
@@ -21,6 +22,7 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
 {
     std::size_t canonical_count = 0;
     std::size_t reject_count = 0;
+    std::size_t empty_payload_count = 0;
     for (const auto *name :
          {"bound-session-replaced-v2.json", "bound-session-close-v2.json",
           "session-relocation-barrier-v2.json", "reply-relay-v2.json", "relocation-control-v2.json",
@@ -28,7 +30,8 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
         const auto fixture = load_service_golden (name);
         for (const auto &test : fixture.at ("canonical")) {
             assert (test.at ("message") == "ServiceRecord");
-            const auto frames = golden_frames (test);
+            auto frames = golden_frames (test);
+            frames.reserve (2);
             const auto &bytes = frames.front ();
             using record_t = zlink::framework::service::v1::ServiceRecord;
             record_t parsed;
@@ -38,9 +41,18 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
             ++canonical_count;
             auto payload = frames.size () == 2 ? std::optional{zlink::message_t::from (frames[1])}
                                                : std::nullopt;
-            parsed = read_ingress_head (bytes, frames.size (),
-                                        control_has_reply_token (parsed.command_case ()),
+            parsed = read_ingress_head (bytes, control_has_reply_token (parsed.command_case ()),
                                         payload ? std::optional{payload->size ()} : std::nullopt);
+            if (test.at ("name") == "relocationDataDescriptorWithZeroTrailingBytes") {
+                const auto encoded = protocol::service_wire_parts (frames);
+                const auto view =
+                  protocol::decode_record (encoded, protocol::record_kind_t::service);
+                assert (view.payload.empty ());
+                assert (protocol::service_record_has_payload (parsed));
+                payload.emplace ();
+                frames.emplace_back ();
+                ++empty_payload_count;
+            }
             if (only == protocol::service_command_t::kRelocationPrepare) {
                 const auto prepare = std::get<protocol::relocation_prepare_t> (
                   protocol::relocation_service_record (parsed, bytes));
@@ -51,7 +63,7 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
                     expect_wire_rejection (
                       [&] {
                           const auto head = zlink::message_t::from (malformed.SerializeAsString ());
-                          return read_ingress_head (protocol::message_bytes (head), 1, true);
+                          return read_ingress_head (protocol::message_bytes (head), true);
                       },
                       "deadlineUnixMs");
                 }
@@ -67,7 +79,7 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
                 expect_wire_rejection (
                   [&] {
                       const auto head = zlink::message_t::from (malformed.SerializeAsString ());
-                      return read_ingress_head (protocol::message_bytes (head), 1, false);
+                      return read_ingress_head (protocol::message_bytes (head), false);
                   },
                   "targetNodeGeneration");
             }
@@ -155,10 +167,9 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
                                              : row.at ("rule").get<std::string> ();
             expect_wire_rejection (
               [&] {
-                  return read_ingress_head (frames.front (), frames.size (),
-                                            control_has_reply_token (parsed.command_case ()),
-                                            frames.size () == 2 ? std::optional{frames[1].size ()}
-                                                                : std::nullopt);
+                  return read_ingress_head (
+                    frames.front (), control_has_reply_token (parsed.command_case ()),
+                    frames.size () == 2 ? std::optional{frames[1].size ()} : std::nullopt);
               },
               reason);
             ++reject_count;
@@ -168,8 +179,9 @@ void verify_service_control_goldens (std::optional<protocol::service_command_t> 
         assert (canonical_count == 1);
         return;
     }
-    assert (canonical_count == 22);
-    assert (reject_count == 26);
+    assert (canonical_count == 23);
+    assert (reject_count == 25);
+    assert (empty_payload_count == 1);
 
     namespace wire = protocol::service_wire;
     const auto zljr = load_fixture (ZLINK_ZLJR_GOLDEN_PATH);
@@ -325,7 +337,7 @@ void verify_session_owner_identity_contract ()
         return std::pair{
           protocol::same_session_owner_identity (
             protocol::read_bound_session_replaced (
-              read_ingress_head (protocol::encode_bound_session_replaced (replacement), 1, false)
+              read_ingress_head (protocol::encode_bound_session_replaced (replacement), false)
                 .bound_session_replaced ())
               .retired_session,
             local),

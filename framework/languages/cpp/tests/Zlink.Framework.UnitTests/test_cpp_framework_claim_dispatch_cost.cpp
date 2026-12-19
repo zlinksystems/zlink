@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "runtime/protocol/service_record_codec.hpp"
 #include "../support/stateful_ingress_fixture.hpp"
 #include "allocation_counter.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
@@ -724,7 +725,9 @@ void verify_multicast_admission (bool has_target)
     auto frames = mesh::raw_mesh_node_owner_t::prepare_logical_multicast (
       "c", "topic", "source",
       protocol::application_payload_t::from_parts ({zlink::message_t::from ("payload")}), {});
-    std::vector<zlink::message_t> parts{std::move (frames[0]), std::move (frames[1])};
+    std::vector<zlink::message_t> parts;
+    parts.push_back (std::move (frames));
+    protocol::retain_service_reply_fields (parts);
     auto original =
       mesh::service_mailbox_record_t::from_parts (owner, domain, std::move (parts), request_source);
     original.service_channel = "c";

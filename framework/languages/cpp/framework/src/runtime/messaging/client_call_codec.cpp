@@ -125,4 +125,22 @@ envelope_header_t client_call_codec_t::create_envelope (message_kind_t kind,
       .source = std::move (source)};
 }
 
+envelope_header_t client_call_codec_t::create_envelope_view (message_kind_t kind,
+                                                             std::string_view channel_name,
+                                                             std::string_view message_name,
+                                                             std::chrono::milliseconds timeout,
+                                                             std::string_view content_type) const
+{
+    return envelope_header_t{
+      .kind = kind,
+      .channel_name = header_text_t::view (channel_name),
+      .message_name = header_text_t::view (message_name),
+      .content_type = header_text_t::view (content_type),
+      .correlation_id = kind == message_kind_t::request ? next_correlation_id () : std::string{},
+      .deadline = timeout.count () > 0
+                    ? std::optional<header_text_t>{header_text_t (
+                        deadline_bytes (std::chrono::system_clock::now () + timeout))}
+                    : std::nullopt};
+}
+
 } // namespace zlink::framework::runtime::messaging

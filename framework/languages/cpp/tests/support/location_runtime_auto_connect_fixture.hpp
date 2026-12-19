@@ -52,7 +52,7 @@ struct client_server_location_runtime_test_access_t
 {
     static bool stop_requested (const client_server_location_runtime_t &runtime)
     {
-        return runtime._stop->stop_requested ();
+        return runtime._stopping.load (std::memory_order_acquire);
     }
 };
 } // namespace client_server

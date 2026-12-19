@@ -981,10 +981,12 @@ int main ()
              != std::string::npos
         && app_runtime.find ("propagation_bound") == std::string::npos,
       "E2E-CP-43", "drain must publish Draining rows and descriptor without a propagation wait");
-    gate.require (client_server_location_runtime.find ("descriptor.state") != std::string::npos
-                    && client_server_location_runtime.find ("!= framework_runtime_state_t::serving")
-                         != std::string::npos,
-                  "E2E-CP-43", "draining channel peers remain eligible for new requests");
+    /* Spec 03-client-server-channel.ko.md §4.2, §6: ClientServer drain publishes
+     * Draining descriptor and sets ZLINK_ROUTER_OPT_WEIGHT = 0 (publish_draining)
+     * so Core stops selecting the draining server while preserving in-flight replies. */
+    gate.require (client_server_location_runtime.find ("publish_draining ()") != std::string::npos,
+                  "E2E-CP-43",
+                  "draining channel server must immediately publish weight 0 to Core");
 
     /* E2E-CP-44 — status reports the runtime heartbeat transition and real timestamps. */
     gate.require (store_location_resolvers.find ("(void) _store->list_owner_leases ()")
@@ -1345,7 +1347,7 @@ int main ()
       "CPP-WIRE-006", "RouteMesh binding replies bypass the generated rejection-message bound");
     gate.require (
       codec_has ("void read_route_mesh_ingress (",
-                 "validate_service_record (record, frames, payload_bytes)")
+                 "validate_service_record (record, payload_bytes)")
         && codec_has ("void validate_service_record (", "service_wire::validate (record, context)")
         && generated_has ("const pb::ServiceRecord& m,", "validate(m.instance_spot(), c)")
         && generated_has ("const pb::InstanceSpot& m,", "validate(m.metadata(), c)")
@@ -1368,11 +1370,13 @@ int main ()
       "CPP-WIRE-006", "C++ service codec still redefines schema terminal or bound knowledge");
 
     /* CPP-CONTRACT-ROLE-001 — a missing local Client role is a local
-     * configuration error, distinct from a configured Client with no target. */
+     * configuration error, distinct from a configured Client with no target.
+     * Single-DEALER ClientServer enforces this in channel_outbound_exchange.cpp
+     * without duplicating a second copy inside client_server_location_runtime.cpp. */
     gate.require (
-      client_server_location_runtime.find ("framework_error_kind_t::not_configured")
+      channel_outbound_exchange.find ("framework_error_kind_t::not_configured")
           != std::string::npos
-        && client_server_location_runtime.find (
+        && channel_outbound_exchange.find (
              "ClientServer Client role is not registered for this channel")
              != std::string::npos,
       "CPP-CONTRACT-ROLE-001",

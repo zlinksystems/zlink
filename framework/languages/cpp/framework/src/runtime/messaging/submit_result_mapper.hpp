@@ -4,9 +4,11 @@
 #include <zlink/framework/contracts/errors/error.hpp>
 #include "runtime/messaging/request_failure_mapper.hpp"
 
+#include <zlink/Contracts/Errors/errors.hpp>
 #include <zlink/Contracts/Messaging/request_result.hpp>
 #include <zlink/Contracts/Sockets/results.hpp>
 
+#include <cerrno>
 #include <string>
 #include <utility>
 
@@ -99,6 +101,37 @@ inline framework_exception_t map_channel_submit_result_exception (zlink::submit_
                                                 std::move (message));
     }
     return map_submit_result_exception (result, std::move (message));
+}
+
+inline bool is_submit_message_too_large (const zlink::submit_error_t &error) noexcept
+{
+    return error.result () == zlink::submit_result_t::invalid_argument
+           && error.internal_errno () == EMSGSIZE;
+}
+
+inline zlink::request_result_t
+map_submit_error_request_result (const zlink::submit_error_t &error,
+                                 bool completion_failure) noexcept
+{
+    if (is_submit_message_too_large (error))
+        return zlink::request_result_t::rejected;
+    return map_submit_request_result (error.result (), completion_failure);
+}
+
+inline framework_exception_t map_submit_error_exception (const zlink::submit_error_t &error,
+                                                         std::string message)
+{
+    if (is_submit_message_too_large (error))
+        return framework_exception_t (framework_error_kind_t::rejected, std::move (message));
+    return map_submit_result_exception (error.result (), std::move (message));
+}
+
+inline framework_exception_t
+map_channel_submit_error_exception (const zlink::submit_error_t &error, std::string message)
+{
+    if (is_submit_message_too_large (error))
+        return framework_exception_t (framework_error_kind_t::rejected, std::move (message));
+    return map_channel_submit_result_exception (error.result (), std::move (message));
 }
 
 } // namespace zlink::framework::runtime::messaging

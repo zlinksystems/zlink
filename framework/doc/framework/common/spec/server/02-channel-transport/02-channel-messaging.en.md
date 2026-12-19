@@ -115,9 +115,10 @@ selection first, but can finish already-accepted work within a set time. This st
 blocking new work and cleaning up existing work — is called draining.
 
 1. Finds one send path registered for ChannelName in the current process.
-2. On a RouteMesh path, only Server membership for the same ChannelName is used as
-   candidates.
-3. On a ClientServer path, only ready servers for that ChannelName are used as
+2. On a ClientServer path, submits straight to that channel's `DEALER` socket. Core picks
+   the Server, and steps 3 to 5 below don't apply
+   ([ClientServer §4](03-client-server-channel.en.md#4-weight-and-target-selection)).
+3. On a RouteMesh path, only Server membership for the same ChannelName is used as
    candidates.
 4. Excludes targets with weight 0 and [draining targets](../00-foundation/02-glossary.en.md#drain).
 5. Picks one ready target with weight greater than 0, reflecting the
@@ -132,14 +133,18 @@ ratio is about `1:3`.
 <a id="weighted-round-robin-selection-order"></a>
 ### Weighted Round-Robin Selection Order
 
+This procedure applies to a RouteMesh path. RouteMesh carries several ChannelNames over one
+`ROUTER` and sends to a named target RID, so Core can't pick per ChannelName. ClientServer has
+a separate `DEALER` for each channel and uses
+[the same procedure](../../../../../../../core/doc/spec/core/socket/06-dealer.en.md#3-outbound-peer-selection) in Core.
+
 The framework keeps one accumulator per candidate and picks a target via the
 following procedure. The accumulator starts at `0`.
 
 1. Adds each candidate's own weight to its accumulator.
 2. Picks the candidate with the largest accumulator. On a tie, picks the one earlier
-   in **ascending candidate identifier order**. The identifier differs by topology —
-   a RouteMesh path uses [NodeRid](../00-foundation/02-glossary.en.md#meshnode); a ClientServer
-   path uses Server RID. The identifier's byte sequence is compared as unsigned
+   in **ascending candidate identifier order**. The identifier is
+   [NodeRid](../00-foundation/02-glossary.en.md#meshnode). The identifier's byte sequence is compared as unsigned
    values from the beginning, and if one is a prefix of the other, the shorter one
    comes first. Using a different value pointing at the same target — like
    connection path or registration source — as the identifier causes the order to
@@ -155,24 +160,19 @@ This procedure keeps the long-run ratio while **preventing consecutive selection
 from piling onto one candidate.** With two candidates A and B at weight `100` and
 `300`, four consecutive calls give `B, A, B, B` (assuming A's identifier comes
 first) — not a pile-up like `A, B, B, B`. Candidates with equal weight are selected
-alternately, so this also satisfies the rotation requirement of
-[ClientServer Channel](../00-foundation/02-glossary.en.md#clientserver-channel) — the one-way
-service boundary in which the Client starts a send/request and the Server handles handler
-execution and reply — as defined in
-[ClientServer Channel](03-client-server-channel.en.md).
+alternately.
 
 The same candidate list and accumulator state always produce the same order. The
 application can rely on this reproducibility.
 
 A ClientServer's local Server is a candidate on equal footing with a remote Server.
-A local Server only enters the candidate set once its listener bind and ClientServer
-service admission finish (making it ready), its weight is greater than 0, and it
-isn't draining. The framework doesn't pick the local Server first, or exclude it
+The channel's `DEALER` also connects to the local Server's endpoint, and Core doesn't
+tell the two apart. The framework doesn't pick the local Server first, or exclude it
 from candidates, just because it's in the same process.
 
 Even if the local Server is selected, its handler isn't called directly. The actual
 ClientServer record is sent from the Client `DEALER` to the Server `ROUTER`. A
-local-transport bypass path that skips codec, admission, HWM, timeout, correlation,
+local-transport bypass path that skips codec, HWM, timeout, correlation,
 and reply handling isn't provided.
 
 This local-candidate rule only applies to a ClientServer path. On a RouteMesh path,
@@ -190,39 +190,40 @@ ClientServer path.
 
 <a id="clientserver-ready-wait"></a>
 The two paths also handle the "no candidate yet" case differently. RouteMesh doesn't wait,
-as above. If there's no ready target, ClientServer waits until a ready target appears. A send's
+as above. If there's no ready target, ClientServer waits until a ready target appears. The same
+holds when every connected Server has weight `0`. Core's
+[wait token](../../../../../../../core/doc/spec/core/socket/README.en.md#whole-message-send-and-pending-admission) and the binding's
+resubmission do the waiting, and the framework keeps no waiting list. A send's
 wait termination is defined by [Submit and completion §7](../01-execution/01-submit-and-completion.en.md#7-one-way-send-wait-termination-and-classic-fanout-send-timeout), and a request's by the remaining
 request timeout ([Submit and completion §9](../01-execution/01-submit-and-completion.en.md#9-request-completion--the-completion-race-and-timeout-budget)).
 The result of both paths follows [the Framework API channel selection result](../00-foundation/06-framework-api.en.md#channel-selection-result).
-Framework startup doesn't wait for local ClientServer admission to complete.
+Framework startup doesn't wait for the local ClientServer connection to complete.
 
 The two paths are handled differently because the meaning of "no candidate" differs.
 On RouteMesh, no candidate means no peer has published Server membership for that
 ChannelName, and waiting doesn't make one appear. On ClientServer, the local Server
-already exists in the same process's configuration — only its admission hasn't
+already exists in the same process's configuration — only its connection hasn't
 finished yet. Failing immediately in this window would give the application a
 no-target result on a call right after startup, even though the configuration is
-correct. This wait doesn't trigger admission — it only waits for admission already
-in progress to finish, and applies equally to remote ClientServer candidates
-regardless of local status.
+correct. The same applies to a remote Server.
 
 ```mermaid
 sequenceDiagram
     participant Caller
     participant Index as Process Channel index
     participant Selector as Target selector
-    participant Transport as Selected send route
+    participant Transport as Send route
     participant Target as Selected server
 
     Caller->>Index: submit ChannelName and message
     Index->>Index: check the registered send path
     alt RouteMesh path
         Index->>Selector: pass the ready Server candidates for the same ChannelName
+        Selector->>Selector: exclude weight 0 and draining targets
+        Selector->>Transport: submit the message to the selected target
     else ClientServer path
-        Index->>Selector: pass the ready server candidates for the same ChannelName
+        Index->>Transport: submit the message to the channel's DEALER (Core picks)
     end
-    Selector->>Selector: exclude weight 0 and draining targets
-    Selector->>Transport: submit the message to the selected target
     Transport-->>Index: source-local queue acceptance complete
     Index-->>Caller: complete normally with no return data
     Transport->>Target: deliver the message
@@ -234,6 +235,8 @@ The completion boundary is defined by
 The framework does not return the selected RID or server identity as an application result.
 
 ### The Candidate List and Selection Order Are Prepared in Advance Whenever State Changes
+
+This section applies to the candidate list and selection order of a RouteMesh path.
 
 - **The candidate list is rebuilt only when peer state changes; the call path only
   reads it.** If every call scanned all peers to check weight and drain conditions,
@@ -280,41 +283,33 @@ The framework does not return the selected RID or server identity as an applicat
     candidate list and the selection order are prepared together ahead of time,
     and a call only reads them.
 
-### Framework Picks the Target and Core Manages the Connection
+### One Side Picks the Target on Each Path
 
-Both the MeshNode (RouteMesh) path and the ChannelName select-one path have the
-framework pick the target. RouteMesh picks a logical node and sends directly to
-that NodeRid; ChannelName select-one picks one of the candidate servers and submits
-over that server's dedicated connection. In both paths, the target is decided
-first, and the message is sent over a connection that already exists, leaving the
-underlying transport no target choice at that moment.
+**The framework doesn't rebuild what Core already does.** On both paths Core manages the connections.
 
-The manual connection fallback, used only for a channel where a ClientServer
-transport isn't registered, is different. This path advertises all candidate
-endpoints to a single socket and submits without specifying a target, so the
-actual selection is made by Core's load balancer.
+| Path | Who picks the target | Why |
+|---|---|---|
+| RouteMesh | The framework picks a logical node and names its NodeRid. | A `ROUTER` only sends to a named RID and doesn't know ChannelNames. |
+| ClientServer | Core's `DEALER` picks. | Each channel has one socket, and any Server may receive the message. |
+
+On a path that uses a `DEALER`, no message is addressed to a particular Server, whether it is a
+business message or a check message.
 
 - **The framework doesn't manage the connection set belonging to one socket in
-  Core's place.** If the framework only passes the candidate endpoints and each
-  candidate's weight to Core, Core decides when to connect to each endpoint, when
+  Core's place.** If the Client's framework tells Core the candidate endpoints and each
+  Server sets its own weight in Core, Core decides when to connect to each endpoint, when
   to reconnect after a connection drops, and which of the currently-existing
   connections to send a message over. If the framework crosses this boundary and
   tries to also pick the target, it takes on connection lifetime, reconnect
-  backoff, and HWM and operation completion along with it. Even changing the
-  structure to create one socket per candidate so the framework picks — which
-  outwardly still satisfies "the framework picks" — comes at the cost of
-  socket/fd/monitor resources growing in proportion to candidate count, and of the
-  framework taking on connection lifetime and reconnection.
+  backoff, and HWM and operation completion along with it. A structure that creates
+  one socket per candidate so the framework picks isn't used either. Socket, fd, and
+  monitor resources grow in proportion to candidate count, and when the picked Server
+  is blocked the message can't move to another Server that has room.
 - **Connection order can't be used to steer Core's choice.** Even if the candidate
   list is rotated so the computed winner comes first, the moment the receiving
   side puts that order into its own set, the order information is lost. Core
   doesn't promise connection order, so this approach can't enforce the selection
   result.
-
-For the manual connection fallback path to meet this contract, Core's load
-balancer would need to produce the same order as the
-[Weighted Round-Robin Selection Order](#weighted-round-robin-selection-order) — the
-framework can't complete this path's selection procedure on its own.
 
 ## 4. An Unregistered ChannelName
 
@@ -668,7 +663,7 @@ the envelope header [parses as a `ChannelHeader`](03-client-server-channel.en.md
 If another header field is invalid in that case, the request completes with an error reply. If this condition
 is not met, no reply is built and the failure is recorded once in runtime observability information.
 
-For a ChannelName call, the framework selects one Server member. A member in a
+For a ChannelName call, the framework selects one Server on RouteMesh and Core selects it on ClientServer. A member in a
 draining state — finishing existing work while stopping new-work acceptance — is
 excluded from this selection candidate set, so it doesn't receive a new ChannelName
 message.
@@ -678,9 +673,8 @@ RID. Even if the specified node is draining, the framework doesn't switch to a
 different RID. Whether this call succeeds is decided by the specified node's
 connection and acceptance state.
 
-ClientServer uses a separate client transport, so a server message that doesn't
-match a request a client submitted is recorded as `ProtocolError` and isn't
-delivered to an application handler.
+ClientServer uses a separate client transport, so a message from a server that isn't a
+reply is recorded as `ProtocolError` and isn't delivered to an application handler.
 
 Each service runtime converts a transport-specific error into a common framework
 result. A transport library's internal result isn't directly exposed on the
@@ -785,7 +779,7 @@ Observability information must distinguish the following values.
 | ChannelName | Indicates which logical Channel call this is. |
 | Send-path kind | Indicates whether RouteMesh or ClientServer path was used. |
 | MeshName | Indicates the physical mesh, when a RouteMesh path was used. |
-| Source and target RID, or [server identity](../00-foundation/02-glossary.en.md#server-identity) | Identifies the node the message actually moved to. |
+| Source and target RID, or [server identity](../00-foundation/02-glossary.en.md#server-identity) | Identifies the node the message actually moved to. On ClientServer, Core picks the Server, so the client's send record has no target, and the record of the Server that received the message holds the server identity. `flow_id` and `correlation_id` link the two records. |
 | Selection result and send-path acceptance | Observes target selection and source-local queue admission, distinguished from each other. |
 | Handler delivery result | Indicates the result of delivery to the target queue and handler. |
 | Drain state | Indicates why a target was excluded from new selection. |
@@ -809,9 +803,10 @@ contract test.
 - An unregistered ChannelName isn't automatically delivered via a different path.
 - ChannelName select-one reflects weight, ready, and drain state together.
 - RouteMesh's Node direct and ChannelName use the same MeshNode ROUTER.
-- ClientServer Channel uses a separate client transport.
+- ClientServer Channel uses a separate client transport, and its selection is checked by
+  [ClientServer §9](03-client-server-channel.en.md#9-verification-requirements).
 - Targets and handler scopes of different MeshNames aren't mixed.
-- Candidates with equal weight are selected alternately across consecutive calls.
+- On RouteMesh, candidates with equal weight are selected alternately across consecutive calls.
 - With two candidates at weight `100` and `300`, four consecutive calls select in
   the order `B, A, B, B` (when the candidate with the smaller identifier is A).
 - The same candidate list and the same selector state always produce the same

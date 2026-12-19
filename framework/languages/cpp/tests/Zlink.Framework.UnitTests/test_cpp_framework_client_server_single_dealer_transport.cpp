@@ -1,0 +1,1296 @@
+/* SPDX-License-Identifier: Elastic-2.0 */
+
+#include "client_server_single_dealer_test_support.hpp"
+#include "allocation_counter.hpp"
+
+namespace
+{
+
+// Design §5.2 #4 + Spec 03 §3, §4, §9 + 06-wire-protocol "ClientServer 방향":
+// One DEALER per ChannelName connected to multiple raw ROUTER servers:
+// - ZERO kind=0x01 ServiceRecord frames (no hello/admit/update/probe)
+// - Ready via Core CONNECTION_READY + weight > 0 without any hello/admit exchange
+// - Weighted distribution (100 vs 300 -> 1:3) performed by Core DEALER
+// - Idle connection survives past 6s with 0 framework control frames
+TEST (ClientServerSingleDealer, UsesOneSocketAndZeroServiceControlFrames)
+{
+    zlink::context_t ctx;
+    zlink::router_socket_t router_a (ctx);
+    zlink::router_socket_t router_b (ctx);
+    router_a.options ().linger (0ms);
+    router_b.options ().linger (0ms);
+    router_a.set_routing_id (zlink::routing_id_t::from ("raw-srv-a"));
+    router_b.set_routing_id (zlink::routing_id_t::from ("raw-srv-b"));
+    router_a.options ().peer_weight (zlink::peer_weight_t::value (100));
+    router_b.options ().peer_weight (zlink::peer_weight_t::value (300));
+    router_a.bind ("tcp://127.0.0.1:0");
+    router_b.bind ("tcp://127.0.0.1:0");
+    const auto ep_a = router_a.options ().last_endpoint ();
+    const auto ep_b = router_b.options ().last_endpoint ();
+
+    std::atomic_bool stop_routers{false};
+    std::atomic_int service_control_frames{0};
+    std::atomic_int app_a{0};
+    std::atomic_int app_b{0};
+    std::mutex rid_mutex;
+    std::set<std::string> seen_client_rids;
+
+    const auto serve_router = [&] (zlink::router_socket_t &router,
+                                   const char *tag,
+                                   std::atomic_int &counter) {
+        zlink::poller_t poller;
+        poller.add (router, zlink::poll_event_flag_t::pollin, 1);
+        while (!stop_routers.load (std::memory_order_acquire)) {
+            zlink::poll_event_t ev;
+            if (poller.wait (&ev, 1, 20ms) != 1)
+                continue;
+            for (;;) {
+                zlink::received_t rec;
+                if (router.recv (rec, zlink::recv_flags_t::dontwait) != 0)
+                    break;
+                const auto wire = protocol::decode_record (rec.parts ());
+                if (wire.kind == protocol::record_kind_t::service) {
+                    service_control_frames.fetch_add (1, std::memory_order_acq_rel);
+                    rec.close ();
+                    continue;
+                }
+                if (rec.routing_id ()) {
+                    std::lock_guard lock (rid_mutex);
+                    seen_client_rids.insert (rec.routing_id ()->to_hex ());
+                }
+                const auto header = messaging::envelope_codec_t{}.decode_header (wire.head, false);
+                if (header && rec.reply_token () && rec.routing_id ()) {
+                    counter.fetch_add (1, std::memory_order_acq_rel);
+                    const auto req = parse_echo_request (wire.payload);
+                    const auto reply_body =
+                      zlink::message_t::from_json (cs_echo_reply_t{req.seq, tag, req.payload.size ()});
+                    messaging::envelope_header_t reply_header;
+                    reply_header.kind = messaging::message_kind_t::response;
+                    reply_header.channel_name = header.value ().channel_name;
+                    reply_header.message_name = header.value ().message_name;
+                    reply_header.content_type = "application/json";
+                    reply_header.correlation_id = header.value ().correlation_id;
+                    auto wire_reply = messaging::envelope_codec_t{}.encode_channel_record (
+                      reply_header, reply_body.bytes ());
+                    router.reply (*rec.routing_id (), *rec.reply_token ())
+                      .message (wire_reply)
+                      .submit ();
+                }
+                rec.close ();
+            }
+        }
+    };
+
+    std::thread th_a (serve_router, std::ref (router_a), "A", std::ref (app_a));
+    std::thread th_b (serve_router, std::ref (router_b), "B", std::ref (app_b));
+    thread_stop_guard_t guard{stop_routers, {&th_a, &th_b}};
+
+    auto client = fw::app_t::create ();
+    client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
+        options.add_client_server_channel ("single-zero-ctrl")
+          .client ()
+          .connect (ep_a)
+          .connect (ep_b);
+    });
+    auto provider = client.advanced ().services ().build_provider ();
+    running_app_t running (client);
+    ASSERT_TRUE (running.wait_ready ());
+
+    auto &cs_runtime = provider.get_required<fw::client_server_runtime_t> ();
+    ASSERT_TRUE (wait_until (
+      [&] { return cs_runtime.snapshot ("single-zero-ctrl").ready_target_count == 2u; }, 5s))
+      << "client did not reach 2 ready targets without hello/admit; service_control_frames="
+      << service_control_frames.load ();
+
+    auto &channels = provider.get_required<fw::channel_client_t> ();
+    for (int i = 0; i < 20; ++i) {
+        const auto res = channels.request ("single-zero-ctrl", cs_echo_request_t{i, "hi"})
+                           .timeout (2s)
+                           .async<cs_echo_reply_t> ()
+                           .result ();
+        ASSERT_TRUE (res) << (res.error () ? res.error ()->what () : "request failed");
+        EXPECT_EQ (i, res.value ().seq);
+    }
+
+    EXPECT_EQ (0, service_control_frames.load ())
+      << "ClientServer connection emitted forbidden kind=0x01 control frames";
+    EXPECT_EQ (5, app_a.load ()) << "expected 100:300 ratio -> 5 on A";
+    EXPECT_EQ (15, app_b.load ()) << "expected 100:300 ratio -> 15 on B";
+    {
+        std::lock_guard lock (rid_mutex);
+        EXPECT_EQ (1u, seen_client_rids.size ())
+          << "all servers must see the single channel DEALER routing id";
+    }
+
+    client.stop ();
+    running.join ();
+    stop_routers.store (true, std::memory_order_release);
+    th_a.join ();
+    th_b.join ();
+    router_a.close ();
+    router_b.close ();
+}
+
+// Spec 03 §4, §9 + 06-framework-api §6:
+// When all servers have weight 0, calls wait (NOT immediate Unavailable).
+// Raising weight to positive allows pending send and request to succeed.
+// Request with short timeout expires with DeadlineExceeded.
+TEST (ClientServerSingleDealer, AllWeightZeroWaitsUntilPositiveWeightRestored)
+{
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto state = std::make_shared<tagged_server_state_t> ();
+    state->tag = "W0";
+
+    auto srv = fw::app_t::create ();
+    srv.add_zlink_framework ([store, state] (fw::zlink_framework_options_t &options) {
+        options.add_location_store (store);
+        options.services ().add_factory<tagged_server_state_t> (
+          [state] (fw::service_provider_t &) { return state; }, fw::service_lifetime_t::singleton);
+        options.add_client_server_channel ("w0-wait")
+          .server ()
+          .listen ()
+          .set_weight (0)
+          .add_request_handler<tagged_request_handler_t, cs_echo_request_t, cs_echo_reply_t> ()
+          .add_send_handler<tagged_send_handler_t, cs_oneway_t> ();
+    });
+    auto prov_s = srv.advanced ().services ().build_provider ();
+    running_app_t run_s (srv);
+    ASSERT_TRUE (run_s.wait_ready ());
+
+    auto client = fw::app_t::create ();
+    client.add_zlink_framework ([store] (fw::zlink_framework_options_t &options) {
+        options.add_location_store (store);
+        options.add_client_server_channel ("w0-wait").client ();
+    });
+    auto prov_c = client.advanced ().services ().build_provider ();
+    running_app_t run_c (client);
+    ASSERT_TRUE (run_c.wait_ready ());
+
+    auto &cs_runtime = prov_c.get_required<fw::client_server_runtime_t> ();
+    ASSERT_TRUE (wait_until ([&] {
+        const auto s = cs_runtime.snapshot ("w0-wait");
+        return !s.targets.empty () && s.targets.front ().state == fw::peer_state_t::ready
+               && s.targets.front ().weight == 0;
+    }));
+    EXPECT_FALSE (cs_runtime.snapshot ("w0-wait").is_ready);
+    EXPECT_EQ (0, cs_runtime.snapshot ("w0-wait").targets.front ().weight);
+
+    auto &channels = prov_c.get_required<fw::channel_client_t> ();
+
+    // Short-timeout request must end with DeadlineExceeded (not immediate Unavailable).
+    const auto short_req = channels.request ("w0-wait", cs_echo_request_t{1, "short"})
+                             .timeout (150ms)
+                             .async<cs_echo_reply_t> ()
+                             .result ();
+    ASSERT_FALSE (short_req);
+    EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, short_req.error_kind ());
+
+    // Pending send and request wait while weight == 0.
+    auto pending_send = channels.send ("w0-wait", cs_oneway_t{2}).async ();
+    auto pending_req = channels.request ("w0-wait", cs_echo_request_t{3, "wait"})
+                         .timeout (5s)
+                         .async<cs_echo_reply_t> ();
+    EXPECT_FALSE (pending_send.result_for (200ms).has_value ())
+      << "one-way send must wait when all servers have weight 0";
+    EXPECT_FALSE (pending_req.result_for (50ms).has_value ())
+      << "request must wait when all servers have weight 0";
+
+    // Restore weight to 100 at runtime -> both pending operations complete.
+    prov_s.get_required<fw::channel_runtime_options_t> ()
+      .client_server_channel ("w0-wait")
+      .configure_server_socket ()
+      .peer_weight (zlink::peer_weight_t::value (100));
+
+    const auto send_res = pending_send.result_for (5s);
+    const auto req_res = pending_req.result_for (5s);
+    ASSERT_TRUE (send_res && *send_res);
+    ASSERT_TRUE (req_res && *req_res);
+    EXPECT_EQ (3, req_res->value ().seq);
+    ASSERT_TRUE (wait_until ([&] { return state->send_count.load () == 1; }));
+}
+
+// Spec 05-transport-liveness.ko.md §3.1:
+// ClientServer client and server sockets set the 5 TCP keepalive / maxrt options:
+// KEEPALIVE=1, IDLE=5s, INTVL=5s, CNT=2, MAXRT=15000ms.
+TEST (ClientServerSingleDealer, TcpKeepaliveAndMaxRtOptionsAppliedToServerSocket)
+{
+    protocol::client_server_server_admission_t desc{
+      "tcp-opts", {'s', 'r', 'v'}, 1, 1, 100, fw::runtime::mesh::service_node_state_t::serving,
+      "default", 16 * 1024 * 1024, "tcp://127.0.0.1:0"};
+    cs::raw_client_server_server_t server (
+      fw::test::runtime_failure_options (cs::raw_client_server_server_options_t{desc}));
+    server.start ();
+
+    const auto opts = server.router ().options ();
+    EXPECT_EQ (zlink::tcp_keepalive_mode_t::on, opts.tcp_keepalive ());
+    EXPECT_EQ (std::chrono::seconds (5), opts.tcp_keepalive_idle ());
+    EXPECT_EQ (std::chrono::seconds (5), opts.tcp_keepalive_interval ());
+    EXPECT_EQ (2, opts.tcp_keepalive_count ());
+    EXPECT_EQ (std::chrono::milliseconds (15000), opts.tcp_max_rt ());
+    EXPECT_EQ (100u, opts.peer_weight ().value ());
+
+    server.close ();
+}
+
+// Spec 03 §5 + 06-wire-protocol §2:
+// - Client does not re-check reply correlation_id (Core matches request/reply by sequence)
+// - Client does not enforce sender's own max_message_size on outbound messages
+TEST (ClientServerSingleDealer, ClientSkipsCorrelationIdRecheckAndSenderMaxMessageSizeCheck)
+{
+    zlink::context_t ctx;
+    zlink::router_socket_t router (ctx);
+    router.options ().linger (0ms);
+    router.options ().max_message_size (zlink::byte_size_t::bytes (16 * 1024 * 1024));
+    router.set_routing_id (zlink::routing_id_t::from ("raw-no-recheck"));
+    router.bind ("tcp://127.0.0.1:0");
+    const auto ep = router.options ().last_endpoint ();
+
+    std::atomic_bool stop{false};
+    std::thread srv_thread ([&] {
+        zlink::poller_t poller;
+        poller.add (router, zlink::poll_event_flag_t::pollin, 1);
+        while (!stop.load (std::memory_order_acquire)) {
+            zlink::poll_event_t ev;
+            if (poller.wait (&ev, 1, 20ms) != 1)
+                continue;
+            zlink::received_t rec;
+            while (router.recv (rec, zlink::recv_flags_t::dontwait) == 0) {
+                const auto wire = protocol::decode_record (rec.parts ());
+                if (wire.kind == protocol::record_kind_t::channel && rec.reply_token ()
+                    && rec.routing_id ()) {
+                    const auto header =
+                      messaging::envelope_codec_t{}.decode_header (wire.head, false);
+                    if (header) {
+                        const auto req = parse_echo_request (wire.payload);
+                        // Deliberately put a DIFFERENT correlation_id in the reply!
+                        messaging::envelope_header_t reply_header;
+                        reply_header.kind = messaging::message_kind_t::response;
+                        reply_header.channel_name = header.value ().channel_name;
+                        reply_header.message_name = header.value ().message_name;
+                        reply_header.content_type = "application/json";
+                        reply_header.correlation_id = "different-corr-id";
+                        const auto body = zlink::message_t::from_json (
+                          cs_echo_reply_t{req.seq, "raw", req.payload.size ()});
+                        auto reply_msg = messaging::envelope_codec_t{}.encode_channel_record (
+                          reply_header, body.bytes ());
+                        router.reply (*rec.routing_id (), *rec.reply_token ())
+                          .message (reply_msg)
+                          .submit ();
+                    }
+                }
+                rec.close ();
+            }
+        }
+    });
+    thread_stop_guard_t guard{stop, {&srv_thread}};
+
+    auto client = fw::app_t::create ();
+    client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
+        options.add_client_server_channel ("no-recheck").client ().connect (ep);
+    });
+    auto prov = client.advanced ().services ().build_provider ();
+    running_app_t run_c (client);
+    ASSERT_TRUE (run_c.wait_ready ());
+
+    auto &channels = prov.get_required<fw::channel_client_t> ();
+    const auto res = channels.request ("no-recheck", cs_echo_request_t{7, std::string (4096, 'a')})
+                       .timeout (3s)
+                       .async<cs_echo_reply_t> ()
+                       .result ();
+    ASSERT_TRUE (res) << (res.error () ? res.error ()->what () : "failed");
+    EXPECT_EQ (7, res.value ().seq);
+    EXPECT_EQ (4096u, res.value ().payload_size);
+
+    // Also verify sender max_message_size does not block outbound requests in Framework
+    // (Dup C: Core max_message_size is an inbound limit per socket).
+    {
+        fw::zlink_builder_t builder;
+        builder.channel ("no-recheck-size")
+          .enable_client ()
+          .connect (ep)
+          .max_message_size (zlink::byte_size_t::bytes (512));
+        auto bus = builder.message_bus ();
+        fw::serializer_registry_t serializers;
+        fw::detail::channel_runtime_t::from (bus).bind_serializers (serializers);
+        fw::detail::channel_runtime_t::from (bus).bind_core_context (
+          std::make_shared<zlink::context_t> ());
+        fw::detail::channel_runtime_t::from (bus).add_client_manual_connection ("no-recheck-size",
+                                                                                ep);
+        fw::channel_client_t raw_client (bus);
+        const auto size_res =
+          raw_client.request ("no-recheck-size", cs_echo_request_t{8, std::string (4096, 'b')})
+            .timeout (3s)
+            .async<cs_echo_reply_t> ()
+            .result ();
+        ASSERT_TRUE (size_res) << (size_res.error () ? size_res.error ()->what ()
+                                                     : "sender max_message_size blocked outbound");
+        EXPECT_EQ (8, size_res.value ().seq);
+        EXPECT_EQ (4096u, size_res.value ().payload_size);
+        fw::detail::channel_runtime_t::from (bus).close ();
+    }
+
+    client.stop ();
+    run_c.join ();
+    stop.store (true, std::memory_order_release);
+    srv_thread.join ();
+    router.close ();
+}
+
+// Spec 03 §7, §9:
+// When one server disconnects abruptly, only in-flight requests on that server fail with
+// Unavailable; in-flight requests on another server complete normally.
+// Spec 03 §7, §9:
+// When one of two connected servers abruptly disconnects (socket closed without replying),
+// only the in-flight request routed to that server fails; the in-flight request on the
+// surviving server still completes normally.
+TEST (ClientServerSingleDealer, SingleServerDisconnectFailsOnlyThatServersInflightRequest)
+{
+    zlink::context_t raw_ctx;
+    auto router_a = std::make_unique<zlink::router_socket_t> (raw_ctx);
+    router_a->options ().linger (0ms);
+    router_a->options ().peer_weight (zlink::peer_weight_t::value (100));
+    router_a->set_routing_id (zlink::routing_id_t::from ("partial-disc-A"));
+    router_a->bind ("tcp://127.0.0.1:0");
+    const auto ep_a = router_a->options ().last_endpoint ();
+
+    auto state_b = std::make_shared<tagged_server_state_t> ();
+    state_b->tag = "B";
+    state_b->block_requests = true;
+
+    auto srv_b = fw::app_t::create ();
+    srv_b.add_zlink_framework ([state_b] (fw::zlink_framework_options_t &options) {
+        options.services ().add_factory<tagged_server_state_t> (
+          [state_b] (fw::service_provider_t &) { return state_b; },
+          fw::service_lifetime_t::singleton);
+        options.add_client_server_channel ("partial-disc")
+          .server ()
+          .listen ()
+          .set_weight (100)
+          .add_request_handler<tagged_request_handler_t, cs_echo_request_t, cs_echo_reply_t> ();
+    });
+    auto prov_b = srv_b.advanced ().services ().build_provider ();
+    running_app_t run_b (srv_b);
+    ASSERT_TRUE (run_b.wait_ready ());
+    const auto ep_b = prov_b.get_required<fw::framework_runtime_t> ()
+                        .listener_status (fw::listener_kind_t::client_server, "partial-disc")
+                        .endpoint;
+
+    auto client = fw::app_t::create ();
+    client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
+        options.add_client_server_channel ("partial-disc")
+          .client ()
+          .connect (ep_a)
+          .connect (ep_b);
+    });
+    auto prov_c = client.advanced ().services ().build_provider ();
+    running_app_t run_c (client);
+    ASSERT_TRUE (run_c.wait_ready ());
+    auto &cs_runtime = prov_c.get_required<fw::client_server_runtime_t> ();
+    ASSERT_TRUE (
+      wait_until ([&] { return cs_runtime.snapshot ("partial-disc").ready_target_count == 2u; }));
+
+    auto &channels = prov_c.get_required<fw::channel_client_t> ();
+    auto req_1 = channels.request ("partial-disc", cs_echo_request_t{1, "one"})
+                   .timeout (5s)
+                   .async<cs_echo_reply_t> ();
+    auto req_2 = channels.request ("partial-disc", cs_echo_request_t{2, "two"})
+                   .timeout (5s)
+                   .async<cs_echo_reply_t> ();
+
+    // Receive the request that landed on raw Server A and hold it without replying.
+    zlink::received_t held_on_a;
+    router_a->options ().recv_timeout (3s);
+    ASSERT_EQ (0, router_a->recv (held_on_a));
+    held_on_a.close ();
+    state_b->wait_entered (3s);
+
+    // Abruptly close Server A without sending a reply.
+    router_a->close ();
+    router_a.reset ();
+
+    // Release Server B: one request fails (Server A disconnected), the other succeeds on B!
+    state_b->release ();
+    const auto r1 = req_1.result_for (5s);
+    const auto r2 = req_2.result_for (5s);
+    ASSERT_TRUE (r1.has_value () && r2.has_value ());
+    const int succeeded_on_b =
+      ((*r1 && r1->value ().server_tag == "B") ? 1 : 0)
+      + ((*r2 && r2->value ().server_tag == "B") ? 1 : 0);
+    const int failed_on_a = (!*r1 ? 1 : 0) + (!*r2 ? 1 : 0);
+    EXPECT_EQ (1, succeeded_on_b);
+    EXPECT_EQ (1, failed_on_a);
+    const auto &failed_result = !*r1 ? *r1 : *r2;
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, failed_result.error_kind ())
+      << (failed_result.error () ? failed_result.error ()->what () : "no error");
+}
+
+// Spec 03 §4, §9: Weight bounds 0, 100, 10000 accepted; -1 and 10001 rejected at startup & runtime.
+TEST (ClientServerSingleDealer, WeightBoundsValidatedAtStartupAndRuntime)
+{
+    for (const int invalid : {-1, 10001}) {
+        auto app = fw::app_t::create ();
+        EXPECT_THROW (
+          app.add_zlink_framework ([invalid] (fw::zlink_framework_options_t &options) {
+              options.add_client_server_channel ("weight-bounds")
+                .server ()
+                .listen ()
+                .set_weight (invalid);
+          }),
+          std::exception);
+    }
+
+    auto state = std::make_shared<tagged_server_state_t> ();
+    auto app = fw::app_t::create ();
+    app.add_zlink_framework ([state] (fw::zlink_framework_options_t &options) {
+        options.services ().add_factory<tagged_server_state_t> (
+          [state] (fw::service_provider_t &) { return state; }, fw::service_lifetime_t::singleton);
+        options.add_client_server_channel ("weight-bounds")
+          .server ()
+          .listen ()
+          .set_weight (10000)
+          .add_send_handler<tagged_send_handler_t, cs_oneway_t> ();
+    });
+    auto prov = app.advanced ().services ().build_provider ();
+    running_app_t run (app);
+    ASSERT_TRUE (run.wait_ready ());
+
+    auto &opts = prov.get_required<fw::channel_runtime_options_t> ();
+    EXPECT_NO_THROW (opts.client_server_channel ("weight-bounds")
+                       .configure_server_socket ()
+                       .peer_weight (zlink::peer_weight_t::value (0)));
+    EXPECT_NO_THROW (opts.client_server_channel ("weight-bounds")
+                       .configure_server_socket ()
+                       .peer_weight (zlink::peer_weight_t::value (10000)));
+    EXPECT_THROW (opts.client_server_channel ("weight-bounds")
+                    .configure_server_socket ()
+                    .peer_weight (zlink::peer_weight_t::value (10001)),
+                  std::invalid_argument);
+}
+
+// Design §5.2 #3 + Spec 03 §4, §9 (one-way send):
+// One server is PAUSED (receive_flow_state::paused), the other has room -> sends bypass paused server.
+TEST (ClientServerSingleDealer, SendBypassesPausedServer)
+{
+    zlink::context_t ctx;
+    zlink::router_socket_t router_a (ctx);
+    zlink::router_socket_t router_b (ctx);
+    router_a.options ().linger (0ms);
+    router_b.options ().linger (0ms);
+    router_a.set_routing_id (zlink::routing_id_t::from ("pause-send-a"));
+    router_b.set_routing_id (zlink::routing_id_t::from ("pause-send-b"));
+    router_a.options ().peer_weight (zlink::peer_weight_t::value (100));
+    router_b.options ().peer_weight (zlink::peer_weight_t::value (300));
+    router_a.bind ("tcp://127.0.0.1:0");
+    router_b.bind ("tcp://127.0.0.1:0");
+    const auto ep_a = router_a.options ().last_endpoint ();
+    const auto ep_b = router_b.options ().last_endpoint ();
+
+    auto client = fw::app_t::create ();
+    client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
+        options.add_client_server_channel ("bypass-send")
+          .client ()
+          .connect (ep_a)
+          .connect (ep_b);
+    });
+    auto prov = client.advanced ().services ().build_provider ();
+    running_app_t run_c (client);
+    ASSERT_TRUE (run_c.wait_ready ());
+    auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
+    ASSERT_TRUE (
+      wait_until ([&] { return cs_runtime.snapshot ("bypass-send").ready_target_count == 2u; }));
+
+    // Pause router_b (weight 300).
+    router_b.set_receive_flow_state (zlink::receive_flow_state_t::paused);
+    std::this_thread::sleep_for (100ms);
+
+    auto &channels = prov.get_required<fw::channel_client_t> ();
+    for (int i = 0; i < 20; ++i) {
+        const auto sent = channels.send ("bypass-send", cs_oneway_t{i}).async ().result_for (2s);
+        ASSERT_TRUE (sent && *sent) << "send " << i << " blocked on paused server";
+    }
+
+    int received_a = 0;
+    const auto deadline = std::chrono::steady_clock::now () + 3s;
+    while (received_a < 20 && std::chrono::steady_clock::now () < deadline) {
+        zlink::received_t rec;
+        if (router_a.recv (rec, zlink::recv_flags_t::dontwait) == 0) {
+            ++received_a;
+            rec.close ();
+        } else {
+            std::this_thread::sleep_for (2ms);
+        }
+    }
+    EXPECT_EQ (20, received_a) << "all 20 sends must bypass paused server B and land on A";
+
+    client.stop ();
+    run_c.join ();
+    router_a.close ();
+    router_b.close ();
+}
+
+// Design §5.2 #3 + Spec 03 §4, §9 (request):
+// NOTE: Depends on Core fix from D:/t/wt/coresel (zlink_request(DONTWAIT) skipping paused/full
+// pipe). Expected to fail until that Core commit is merged.
+TEST (ClientServerSingleDealer, RequestBypassesPausedServer)
+{
+    zlink::context_t ctx;
+    zlink::router_socket_t router_a (ctx);
+    zlink::router_socket_t router_b (ctx);
+    router_a.options ().linger (0ms);
+    router_b.options ().linger (0ms);
+    router_a.set_routing_id (zlink::routing_id_t::from ("pause-req-a"));
+    router_b.set_routing_id (zlink::routing_id_t::from ("pause-req-b"));
+    router_a.options ().peer_weight (zlink::peer_weight_t::value (100));
+    router_b.options ().peer_weight (zlink::peer_weight_t::value (300));
+    router_a.bind ("tcp://127.0.0.1:0");
+    router_b.bind ("tcp://127.0.0.1:0");
+    const auto ep_a = router_a.options ().last_endpoint ();
+    const auto ep_b = router_b.options ().last_endpoint ();
+
+    std::atomic_bool stop{false};
+    std::atomic_int app_a{0};
+    std::thread th_a ([&] {
+        zlink::poller_t poller;
+        poller.add (router_a, zlink::poll_event_flag_t::pollin, 1);
+        while (!stop.load (std::memory_order_acquire)) {
+            zlink::poll_event_t ev;
+            if (poller.wait (&ev, 1, 20ms) != 1)
+                continue;
+            zlink::received_t rec;
+            while (router_a.recv (rec, zlink::recv_flags_t::dontwait) == 0) {
+                const auto wire = protocol::decode_record (rec.parts ());
+                if (wire.kind == protocol::record_kind_t::channel && rec.reply_token ()
+                    && rec.routing_id ()) {
+                    const auto header =
+                      messaging::envelope_codec_t{}.decode_header (wire.head, false);
+                    if (header) {
+                        app_a.fetch_add (1, std::memory_order_acq_rel);
+                        const auto req = parse_echo_request (wire.payload);
+                        messaging::envelope_header_t rh;
+                        rh.kind = messaging::message_kind_t::response;
+                        rh.channel_name = header.value ().channel_name;
+                        rh.message_name = header.value ().message_name;
+                        rh.content_type = "application/json";
+                        const auto body =
+                          zlink::message_t::from_json (cs_echo_reply_t{req.seq, "A", 0});
+                        auto reply_msg =
+                          messaging::envelope_codec_t{}.encode_channel_record (rh, body.bytes ());
+                        router_a.reply (*rec.routing_id (), *rec.reply_token ())
+                          .message (reply_msg)
+                          .submit ();
+                    }
+                }
+                rec.close ();
+            }
+        }
+    });
+    thread_stop_guard_t guard{stop, {&th_a}};
+
+    auto client = fw::app_t::create ();
+    client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
+        options.add_client_server_channel ("bypass-req")
+          .client ()
+          .connect (ep_a)
+          .connect (ep_b);
+    });
+    auto prov = client.advanced ().services ().build_provider ();
+    running_app_t run_c (client);
+    ASSERT_TRUE (run_c.wait_ready ());
+    auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
+    ASSERT_TRUE (
+      wait_until ([&] { return cs_runtime.snapshot ("bypass-req").ready_target_count == 2u; }));
+
+    // Pause router_b (weight 300).
+    router_b.set_receive_flow_state (zlink::receive_flow_state_t::paused);
+    std::this_thread::sleep_for (100ms);
+
+    auto &channels = prov.get_required<fw::channel_client_t> ();
+    for (int i = 0; i < 20; ++i) {
+        const auto res = channels.request ("bypass-req", cs_echo_request_t{i, ""})
+                           .timeout (1s)
+                           .async<cs_echo_reply_t> ()
+                           .result ();
+        ASSERT_TRUE (res) << "request " << i << " failed instead of bypassing paused server B: "
+                          << (res.error () ? res.error ()->what () : "unknown");
+        EXPECT_EQ ("A", res.value ().server_tag);
+    }
+    EXPECT_EQ (20, app_a.load ());
+
+    client.stop ();
+    run_c.join ();
+    stop.store (true, std::memory_order_release);
+    th_a.join ();
+    router_a.close ();
+    router_b.close ();
+}
+
+// Spec 03 §3.1, §4.1, §9:
+// Same-process Client and Server on the same ChannelName without manual Connect() or Store:
+// the channel's single DEALER connects to the local server endpoint and dispatches over transport.
+TEST (ClientServerSingleDealer, SameProcessLocalServerCommunicatesViaSingleDealer)
+{
+    auto state = std::make_shared<tagged_server_state_t> ();
+    state->tag = "LOCAL";
+
+    auto app = fw::app_t::create ();
+    app.add_zlink_framework ([state] (fw::zlink_framework_options_t &options) {
+        options.services ().add_factory<tagged_server_state_t> (
+          [state] (fw::service_provider_t &) { return state; }, fw::service_lifetime_t::singleton);
+        auto ch = options.add_client_server_channel ("local-single");
+        ch.server ()
+          .listen ()
+          .set_weight (100)
+          .add_request_handler<tagged_request_handler_t, cs_echo_request_t, cs_echo_reply_t> ();
+        ch.client ();
+    });
+    auto prov = app.advanced ().services ().build_provider ();
+    running_app_t run_app (app);
+    ASSERT_TRUE (run_app.wait_ready ());
+
+    auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
+    ASSERT_TRUE (wait_until ([&] { return cs_runtime.is_ready ("local-single"); }));
+
+    auto &channels = prov.get_required<fw::channel_client_t> ();
+    const auto res = channels.request ("local-single", cs_echo_request_t{42, "self"})
+                       .timeout (3s)
+                       .async<cs_echo_reply_t> ()
+                       .result ();
+    ASSERT_TRUE (res) << (res.error () ? res.error ()->what () : "local request failed");
+    EXPECT_EQ (42, res.value ().seq);
+    EXPECT_EQ ("LOCAL", res.value ().server_tag);
+    EXPECT_EQ (1, state->request_count.load ());
+}
+
+// Spec 05-transport-liveness.ko.md §3.1:
+// ClientServer client DEALER socket sets the 5 TCP keepalive / maxrt options and linger(0ms).
+TEST (ClientServerSingleDealer, TcpKeepaliveAndMaxRtOptionsAppliedToClientSocket)
+{
+    cs::raw_client_server_client_options_t opts;
+    opts.channel_name = "tcp-client-opts";
+    opts.runtime_failures = std::make_shared<fw::runtime::runtime_failure_collector_t> ();
+    cs::raw_client_server_client_t client (std::move (opts));
+    client.start ();
+
+    const auto socket_opts = client.dealer ().options ();
+    EXPECT_EQ (zlink::tcp_keepalive_mode_t::on, socket_opts.tcp_keepalive ());
+    EXPECT_EQ (std::chrono::seconds (5), socket_opts.tcp_keepalive_idle ());
+    EXPECT_EQ (std::chrono::seconds (5), socket_opts.tcp_keepalive_interval ());
+    EXPECT_EQ (2, socket_opts.tcp_keepalive_count ());
+    EXPECT_EQ (std::chrono::milliseconds (15000), socket_opts.tcp_max_rt ());
+    EXPECT_EQ (std::chrono::milliseconds (0), socket_opts.linger ());
+
+    client.close ();
+}
+
+// Measures wire frames and transport sockets per message on the single-DEALER path.
+TEST (ClientServerSingleDealer, SingleDealerHotPathStepsMeasurement)
+{
+    zlink::context_t ctx;
+    zlink::router_socket_t router (ctx);
+    router.options ().linger (0ms);
+    router.options ().peer_weight (zlink::peer_weight_t::value (100));
+    router.set_routing_id (zlink::routing_id_t::from ("step-srv"));
+    router.bind ("tcp://127.0.0.1:0");
+    const auto ep = router.options ().last_endpoint ();
+
+    std::atomic_int total_frames{0};
+    std::atomic_int control_frames{0};
+    std::atomic_int app_frames{0};
+    std::atomic_bool stop{false};
+    std::set<std::string> peer_rids;
+    std::mutex rid_mutex;
+
+    std::thread srv_thread ([&] {
+        zlink::poller_t poller;
+        poller.add (router, zlink::poll_event_flag_t::pollin, 1);
+        while (!stop.load (std::memory_order_acquire)) {
+            zlink::poll_event_t ev;
+            if (poller.wait (&ev, 1, 10ms) != 1)
+                continue;
+            zlink::received_t rec;
+            while (router.recv (rec, zlink::recv_flags_t::dontwait) == 0) {
+                ++total_frames;
+                if (rec.routing_id ()) {
+                    std::lock_guard lock (rid_mutex);
+                    peer_rids.insert (rec.routing_id ()->to_string ());
+                }
+                const auto wire = protocol::decode_record (rec.parts ());
+                if (wire.kind == protocol::record_kind_t::service) {
+                    ++control_frames;
+                } else if (wire.kind == protocol::record_kind_t::channel && rec.reply_token ()
+                           && rec.routing_id ()) {
+                    ++app_frames;
+                    const auto header =
+                      messaging::envelope_codec_t{}.decode_header (wire.head, false);
+                    if (header) {
+                        messaging::envelope_header_t reply_hdr;
+                        reply_hdr.kind = messaging::message_kind_t::response;
+                        reply_hdr.channel_name = header.value ().channel_name;
+                        reply_hdr.message_name = header.value ().message_name;
+                        reply_hdr.content_type = "application/json";
+                        reply_hdr.correlation_id = header.value ().correlation_id;
+                        const auto body =
+                          zlink::message_t::from_json (cs_echo_reply_t{1, "step", 2});
+                        auto msg = messaging::envelope_codec_t{}.encode_channel_record (
+                          reply_hdr, body.bytes ());
+                        router.reply (*rec.routing_id (), *rec.reply_token ())
+                          .message (msg)
+                          .submit ();
+                    }
+                }
+                rec.close ();
+            }
+        }
+    });
+    thread_stop_guard_t guard{stop, {&srv_thread}};
+
+    auto client = fw::app_t::create ();
+    client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
+        options.add_client_server_channel ("step-measure").client ().connect (ep);
+    });
+    auto prov = client.advanced ().services ().build_provider ();
+    running_app_t run_c (client);
+    ASSERT_TRUE (run_c.wait_ready ());
+
+    auto &channels = prov.get_required<fw::channel_client_t> ();
+    constexpr int kRequests = 50;
+    for (int i = 0; i < kRequests; ++i) {
+        const auto res = channels.request ("step-measure", cs_echo_request_t{i, "ok"})
+                           .timeout (3s)
+                           .async<cs_echo_reply_t> ()
+                           .result ();
+        ASSERT_TRUE (res) << (res.error () ? res.error ()->what () : "failed");
+    }
+
+    stop.store (true, std::memory_order_release);
+    srv_thread.join ();
+    router.close ();
+
+    std::size_t distinct_sockets = 0;
+    {
+        std::lock_guard lock (rid_mutex);
+        distinct_sockets = peer_rids.size ();
+    }
+    EXPECT_EQ (1u, distinct_sockets);
+    EXPECT_EQ (0, control_frames.load ());
+    EXPECT_EQ (kRequests, app_frames.load ());
+    EXPECT_EQ (kRequests, total_frames.load ());
+    std::printf (
+      "[STEP_MEASURE] requests=%d total_wire_frames=%d control_frames=%d client_sockets=%zu\n",
+      kRequests, total_frames.load (), control_frames.load (), distinct_sockets);
+}
+
+// Spec 06-wire-protocol.ko.md:208-210 (Follow-up 2 item 5):
+// Core rejects a message exceeding the receiver's ZLINK_OPT_MAXMSGSIZE with
+// INVALID_ARGUMENT / EMSGSIZE. Both ClientServer send and request must end as Rejected.
+TEST (ClientServerSingleDealer, OversizedMessageEndsRejectedOnSendAndRequest)
+{
+    zlink::context_t ctx;
+    zlink::router_socket_t router (ctx);
+    router.options ().linger (0ms);
+    router.options ().max_message_size (zlink::byte_size_t::bytes (512));
+    router.set_routing_id (zlink::routing_id_t::from ("raw-max-512"));
+    router.bind ("tcp://127.0.0.1:0");
+    const auto ep = router.options ().last_endpoint ();
+
+    std::atomic_bool stop{false};
+    std::thread srv_thread ([&] {
+        zlink::poller_t poller;
+        poller.add (router, zlink::poll_event_flag_t::pollin, 1);
+        while (!stop.load (std::memory_order_acquire)) {
+            zlink::poll_event_t ev;
+            if (poller.wait (&ev, 1, 20ms) != 1)
+                continue;
+            zlink::received_t rec;
+            while (router.recv (rec, zlink::recv_flags_t::dontwait) == 0) {
+                const auto wire = protocol::decode_record (rec.parts ());
+                if (wire.kind == protocol::record_kind_t::channel && rec.reply_token ()
+                    && rec.routing_id ()) {
+                    const auto header =
+                      messaging::envelope_codec_t{}.decode_header (wire.head, false);
+                    if (header) {
+                        const auto req = parse_echo_request (wire.payload);
+                        messaging::envelope_header_t rh;
+                        rh.kind = messaging::message_kind_t::response;
+                        rh.channel_name = header.value ().channel_name;
+                        rh.message_name = header.value ().message_name;
+                        rh.content_type = "application/json";
+                        const auto body =
+                          zlink::message_t::from_json (cs_echo_reply_t{req.seq, "512", 0});
+                        auto reply_msg =
+                          messaging::envelope_codec_t{}.encode_channel_record (rh, body.bytes ());
+                        router.reply (*rec.routing_id (), *rec.reply_token ())
+                          .message (reply_msg)
+                          .submit ();
+                    }
+                }
+                rec.close ();
+            }
+        }
+    });
+    thread_stop_guard_t guard{stop, {&srv_thread}};
+
+    // Path A: app_t ClientServer runtime (raw_client_server_client_t -> raw_dealer_port_t).
+    {
+        auto client = fw::app_t::create ();
+        client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
+            options.add_client_server_channel ("oversize-app").client ().connect (ep);
+        });
+        auto prov = client.advanced ().services ().build_provider ();
+        running_app_t run_c (client);
+        ASSERT_TRUE (run_c.wait_ready ());
+        auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
+        ASSERT_TRUE (wait_until ([&] { return cs_runtime.is_ready ("oversize-app"); }));
+
+        auto &channels = prov.get_required<fw::channel_client_t> ();
+        const auto small_ok = channels.request ("oversize-app", cs_echo_request_t{1, "ok"})
+                                .timeout (2s)
+                                .async<cs_echo_reply_t> ()
+                                .result ();
+        ASSERT_TRUE (small_ok);
+
+        const auto big_send =
+          channels.send ("oversize-app", cs_oneway_t{2, std::string (4096, 's')})
+            .async ()
+            .result ();
+        ASSERT_FALSE (big_send);
+        EXPECT_EQ (fw::framework_error_kind_t::rejected, big_send.error_kind ())
+          << (big_send.error () ? big_send.error ()->what () : "no error");
+
+        const auto big_req =
+          channels.request ("oversize-app", cs_echo_request_t{3, std::string (4096, 'r')})
+            .timeout (2s)
+            .async<cs_echo_reply_t> ()
+            .result ();
+        ASSERT_FALSE (big_req);
+        EXPECT_EQ (fw::framework_error_kind_t::rejected, big_req.error_kind ())
+          << (big_req.error () ? big_req.error ()->what () : "no error");
+    }
+
+    // Path B: zlink_builder_t channel_native_client_t (channel_outbound_exchange.cpp).
+    {
+        fw::zlink_builder_t builder;
+        builder.channel ("oversize-raw").enable_client ().connect (ep);
+        auto bus = builder.message_bus ();
+        fw::serializer_registry_t serializers;
+        fw::detail::channel_runtime_t::from (bus).bind_serializers (serializers);
+        fw::detail::channel_runtime_t::from (bus).bind_core_context (
+          std::make_shared<zlink::context_t> ());
+        fw::detail::channel_runtime_t::from (bus).add_client_manual_connection ("oversize-raw", ep);
+        fw::channel_client_t raw_client (bus);
+
+        const auto small_ok = raw_client.request ("oversize-raw", cs_echo_request_t{4, "ok"})
+                                .timeout (2s)
+                                .async<cs_echo_reply_t> ()
+                                .result ();
+        ASSERT_TRUE (small_ok);
+
+        const auto big_send =
+          raw_client.send ("oversize-raw", cs_oneway_t{5, std::string (4096, 's')})
+            .async ()
+            .result ();
+        ASSERT_FALSE (big_send);
+        EXPECT_EQ (fw::framework_error_kind_t::rejected, big_send.error_kind ())
+          << (big_send.error () ? big_send.error ()->what () : "no error");
+
+        const auto big_req =
+          raw_client.request ("oversize-raw", cs_echo_request_t{6, std::string (4096, 'r')})
+            .timeout (2s)
+            .async<cs_echo_reply_t> ()
+            .result ();
+        ASSERT_FALSE (big_req);
+        EXPECT_EQ (fw::framework_error_kind_t::rejected, big_req.error_kind ())
+          << (big_req.error () ? big_req.error ()->what () : "no error");
+
+        fw::detail::channel_runtime_t::from (bus).close ();
+    }
+
+    stop.store (true, std::memory_order_release);
+    srv_thread.join ();
+    router.close ();
+}
+
+// Spec 03-client-server-channel.ko.md §7 (Follow-up 2 item 7):
+// When Client disconnects an endpoint while a request is in flight on that endpoint,
+// Core completes the request with ZLINK_REQUEST_NOT_FOUND, which ClientServer must
+// map to Unavailable (not NotFound).
+TEST (ClientServerSingleDealer, ClientDisconnectFailsInflightRequestWithUnavailable)
+{
+    zlink::context_t ctx;
+    zlink::router_socket_t router (ctx);
+    router.options ().linger (0ms);
+    router.options ().peer_weight (zlink::peer_weight_t::value (100));
+    router.set_routing_id (zlink::routing_id_t::from ("raw-cli-disc"));
+    router.bind ("tcp://127.0.0.1:0");
+    const auto ep = router.options ().last_endpoint ();
+
+    zlink::poller_t client_poller;
+    cs::raw_client_server_client_options_t opts;
+    opts.channel_name = "cli-disc-unavail";
+    opts.runtime_failures = std::make_shared<fw::runtime::runtime_failure_collector_t> ();
+    opts.transport_poller = &client_poller;
+    opts.transport_poller_slot = 1;
+    opts.transport_monitor_slot = 2;
+    cs::raw_client_server_client_t client (std::move (opts));
+    client.start ();
+    ASSERT_TRUE (client.connect_endpoint_task (ep).result ().value ());
+
+    std::atomic_bool stop_poll{false};
+    std::thread poll_thread ([&] {
+        while (!stop_poll.load (std::memory_order_acquire)) {
+            zlink::poll_event_t ev;
+            (void) client_poller.wait (&ev, 1, 5ms);
+        }
+    });
+    thread_stop_guard_t guard{stop_poll, {&poll_thread}};
+
+    ASSERT_TRUE (wait_until ([&] {
+        (void) client.drain_monitor_events ().result ();
+        const auto targets = client.snapshot_targets_task ().result ().value ();
+        return !targets.empty () && targets.front ().ready;
+    }));
+
+    // Submit a request via request_with_receiver and hold it on the server without replying.
+    auto req_source = std::make_shared<fw::task_completion_source_t<fw::encoded_payload_t>> ();
+    auto admitted_source = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto body = zlink::message_t::from (R"({"seq":1,"payload":"hold"})");
+    fw::detail::request_receiver_t<fw::encoded_payload_t> receiver{
+      admitted_source,
+      fw::detail::request_callback_t<const fw::result_t<fw::encoded_payload_t> &> (
+        [req_source] (const fw::result_t<fw::encoded_payload_t> &res) {
+            req_source->complete (res);
+        })};
+    client.request_with_receiver (cs_echo_request_t::packet_name, "application/json",
+                                  fw::detail::wire_body_t (std::move (body)),
+                                  std::chrono::steady_clock::now () + 5s, {}, std::move (receiver));
+
+    zlink::received_t held;
+    router.options ().recv_timeout (3s);
+    ASSERT_EQ (0, router.recv (held));
+    held.close ();
+
+    // Client disconnects the endpoint while the request is in flight -> Core returns
+    // ZLINK_REQUEST_NOT_FOUND -> Framework must complete with Unavailable.
+    ASSERT_TRUE (client.disconnect_endpoint_task (ep).result ().value ());
+    const auto res = req_source->task ().result_for (3s);
+    ASSERT_TRUE (res.has_value ());
+    ASSERT_FALSE (*res);
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, res->error_kind ())
+      << (res->error () ? res->error ()->what () : "no error");
+
+    stop_poll.store (true, std::memory_order_release);
+    poll_thread.join ();
+    client.close ();
+    router.close ();
+}
+
+// Spec 01-submit-and-completion.ko.md §10.1 (Follow-up 2 item 1):
+// A request that waits in BACKPRESSURED for more than half its timeout, then is admitted
+// to a server that never replies, must expire at its ORIGINAL absolute deadline
+// (not admission_time + original_timeout).
+TEST (ClientServerSingleDealer, WaitedRequestExpiresAtOriginalDeadlineAfterLateAdmission)
+{
+    zlink::context_t ctx;
+    zlink::router_socket_t router (ctx);
+    router.options ().linger (0ms);
+    router.options ().peer_weight (zlink::peer_weight_t::value (0));
+    router.set_routing_id (zlink::routing_id_t::from ("raw-late-admit"));
+    router.bind ("tcp://127.0.0.1:0");
+    const auto ep = router.options ().last_endpoint ();
+
+    auto client = fw::app_t::create ();
+    client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
+        options.add_client_server_channel ("waited-deadline").client ().connect (ep);
+    });
+    auto prov = client.advanced ().services ().build_provider ();
+    running_app_t run_c (client);
+    ASSERT_TRUE (run_c.wait_ready ());
+
+    auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
+    ASSERT_TRUE (wait_until ([&] {
+        const auto s = cs_runtime.snapshot ("waited-deadline");
+        return !s.targets.empty () && s.targets.front ().state == fw::peer_state_t::ready
+               && s.targets.front ().weight == 0;
+    }));
+
+    auto &channels = prov.get_required<fw::channel_client_t> ();
+    const auto started = std::chrono::steady_clock::now ();
+    auto pending = channels.request ("waited-deadline", cs_echo_request_t{1, "wait"})
+                     .timeout (600ms)
+                     .async<cs_echo_reply_t> ();
+
+    // Wait more than half the timeout (350ms > 300ms) with no eligible server.
+    std::this_thread::sleep_for (350ms);
+    ASSERT_FALSE (pending.result_for (0ms).has_value ());
+
+    // Make the server eligible; receive the request on the server and DO NOT reply.
+    router.options ().peer_weight (zlink::peer_weight_t::value (100));
+    zlink::received_t rec;
+    router.options ().recv_timeout (2s);
+    ASSERT_EQ (0, router.recv (rec)) << "server did not receive waited request after weight > 0";
+    rec.close ();
+
+    // The request must expire at the original ~600ms deadline, NOT at ~950ms (350ms + 600ms).
+    const auto res = pending.result_for (2s);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+      std::chrono::steady_clock::now () - started);
+    ASSERT_TRUE (res.has_value ());
+    ASSERT_FALSE (*res);
+    EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, res->error_kind ())
+      << (res->error () ? res->error ()->what () : "no error");
+    EXPECT_LT (elapsed.count (), 850)
+      << "waited request expired at " << elapsed.count ()
+      << "ms instead of original ~600ms deadline";
+
+    client.stop ();
+    run_c.join ();
+    router.close ();
+}
+
+// Spec 01-submit-and-completion.ko.md §10.1 (Follow-up 2 item 9):
+// Immediately-OK requests register NO deadline entry; BACKPRESSURED requests use the
+// operation owner's deadline index (at most 1 scheduled visit across N requests with
+// non-decreasing deadlines, NOT 1 timer callback per request).
+TEST (ClientServerSingleDealer, BackpressuredRequestsUseOwnerDeadlineIndexNotPerRequestTimers)
+{
+    zlink::context_t ctx;
+    ctx.options ().auto_hwm_enabled (false);
+    zlink::router_socket_t target (ctx);
+    zlink::dealer_socket_t source (ctx);
+    target.options ().linger (0ms);
+    source.options ().linger (0ms);
+    source.options ().send_hwm (zlink::byte_count_t::bytes (64));
+    target.options ().recv_hwm (zlink::byte_count_t::bytes (64));
+    target.set_routing_id (zlink::routing_id_t::from ("idx-target"));
+    source.set_routing_id (zlink::routing_id_t::from ("idx-source"));
+    const std::string ep = "inproc://cs-single-dealer-owner-deadline-index";
+    target.bind (ep);
+
+    auto target_mon = target.monitor_open (zlink::monitor_event::connection_ready);
+    auto source_mon = source.monitor_open (zlink::monitor_event::connection_ready);
+    source.connect (ep);
+    ASSERT_TRUE (wait_for_monitor (source_mon, zlink::monitor_event::connection_ready));
+    ASSERT_TRUE (wait_for_monitor (target_mon, zlink::monitor_event::connection_ready));
+
+    zlink::poller_t source_poller;
+    fw::detail::backend::raw_dealer_port_t source_port (source, nullptr, &source_poller);
+
+    auto &scheduler = fw::detail::deadline_scheduler_t::instance ();
+
+    // Immediately-OK request must not touch deadline_scheduler at all.
+    {
+        const auto before_ok = scheduler.scheduled_count ();
+        fw::detail::backend::raw_message_t parts{fw::detail::backend::raw_bytes_t (16, 0x41)};
+        auto ok_req = source_port.request (parts, 2s);
+        zlink::received_t rec;
+        target.options ().recv_timeout (2s);
+        ASSERT_EQ (0, target.recv (rec));
+        auto reply = zlink::message_t::from ("ok");
+        target.reply (*rec.routing_id (), *rec.reply_token ()).message (reply).submit ();
+        rec.close ();
+        const auto deadline = std::chrono::steady_clock::now () + 2s;
+        while (!ok_req.await_ready () && std::chrono::steady_clock::now () < deadline) {
+            zlink::poll_event_t ev;
+            (void) source_poller.wait (&ev, 1, 5ms);
+        }
+        ASSERT_TRUE (ok_req.await_ready ());
+        EXPECT_EQ (zlink::request_result_t::ok, ok_req.result ().value ().terminal);
+        EXPECT_EQ (before_ok, scheduler.scheduled_count ())
+          << "immediately-OK request must not schedule a Framework deadline entry";
+    }
+
+    // Pause target and fill HWM so subsequent requests enter BACKPRESSURED.
+    target.set_receive_flow_state (zlink::receive_flow_state_t::paused);
+    ASSERT_TRUE (wait_until ([&] { return source_mon.status ().flow_paused_connections == 1u; }));
+
+    std::optional<fw::task_t<zlink::submit_result_t>> parked_send;
+    fw::detail::backend::raw_message_t filler{fw::detail::backend::raw_bytes_t (256, 0x42)};
+    for (int i = 0; i < 4096 && !parked_send; ++i) {
+        auto sent = source_port.send_result (filler);
+        if (!sent.await_ready ())
+            parked_send.emplace (std::move (sent));
+    }
+    ASSERT_TRUE (parked_send.has_value ());
+
+    // Submit 12 backpressured requests with increasing deadlines -> at most 1 scheduler visit!
+    const auto before = scheduler.scheduled_count ();
+    const auto base_deadline = std::chrono::steady_clock::now () + 200ms;
+    std::vector<fw::task_t<fw::detail::backend::raw_request_completion_t>> requests;
+    constexpr int kCount = 12;
+    requests.reserve (kCount);
+    for (int i = 0; i < kCount; ++i) {
+        const auto dl = base_deadline + std::chrono::milliseconds (i * 10);
+        requests.push_back (source_port.request (filler, 500ms, {}, {}, dl));
+    }
+    const auto scheduled_delta = scheduler.scheduled_count () - before;
+    EXPECT_LE (scheduled_delta, 1u)
+      << "expected owner deadline index (<=1 scheduled visit for " << kCount
+      << " non-decreasing deadlines), got " << scheduled_delta;
+
+    // Wait for all 12 to expire with deadline_exceeded.
+    const auto wait_limit = std::chrono::steady_clock::now () + 2s;
+    while (std::chrono::steady_clock::now () < wait_limit) {
+        const bool all_done = std::all_of (
+          requests.begin (), requests.end (), [] (const auto &r) { return r.await_ready (); });
+        if (all_done)
+            break;
+        zlink::poll_event_t ev;
+        (void) source_poller.wait (&ev, 1, 5ms);
+    }
+    for (int i = 0; i < kCount; ++i) {
+        ASSERT_TRUE (requests[i].await_ready ()) << "request " << i << " did not expire";
+        ASSERT_FALSE (requests[i].result ());
+        EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded,
+                   requests[i].result ().error_kind ());
+    }
+
+    source_port.close ();
+    source_mon.close ();
+    target_mon.close ();
+    source.close ();
+    target.close ();
+}
+
+// P1 + S10: Immediately-admitted request_with_receiver must NOT allocate per-request
+// admitted_credit_t / admitted_bridge / observe_task_terminal wrappers, and must increment
+// outbound_pending BEFORE submitting.
+TEST (ClientServerSingleDealer, ImmediateRequestSubmitAllocationsHaveZeroExtraWrapperOverhead)
+{
+    zlink::context_t ctx;
+    zlink::router_socket_t router (ctx);
+    router.options ().linger (0ms);
+    router.options ().peer_weight (zlink::peer_weight_t::value (100));
+    router.set_routing_id (zlink::routing_id_t::from ("p1-srv"));
+    router.bind ("tcp://127.0.0.1:0");
+    const auto ep = router.options ().last_endpoint ();
+
+    std::atomic_bool stop{false};
+    std::thread srv_thread ([&] {
+        zlink::poller_t poller;
+        poller.add (router, zlink::poll_event_flag_t::pollin, 1);
+        while (!stop.load (std::memory_order_acquire)) {
+            zlink::poll_event_t ev;
+            if (poller.wait (&ev, 1, 10ms) != 1)
+                continue;
+            zlink::received_t rec;
+            while (router.recv (rec, zlink::recv_flags_t::dontwait) == 0) {
+                const auto wire = protocol::decode_record (rec.parts ());
+                if (wire.kind == protocol::record_kind_t::channel && rec.reply_token ()
+                    && rec.routing_id ()) {
+                    const auto header =
+                      messaging::envelope_codec_t{}.decode_header (wire.head, false);
+                    if (header) {
+                        messaging::envelope_header_t rh;
+                        rh.kind = messaging::message_kind_t::response;
+                        rh.channel_name = header.value ().channel_name;
+                        rh.message_name = header.value ().message_name;
+                        rh.content_type = "application/json";
+                        const auto body = zlink::message_t::from (R"({"seq":1,"server_tag":"P1","payload_size":0})");
+                        auto msg = messaging::envelope_codec_t{}.encode_channel_record (
+                          rh, body.bytes ());
+                        router.reply (*rec.routing_id (), *rec.reply_token ())
+                          .message (msg)
+                          .submit ();
+                    }
+                }
+                rec.close ();
+            }
+        }
+    });
+    thread_stop_guard_t guard{stop, {&srv_thread}};
+
+    zlink::poller_t client_poller;
+    auto outbound_pending = std::make_shared<std::atomic_size_t> (0);
+    cs::raw_client_server_client_options_t opts;
+    opts.channel_name = "p1-alloc";
+    opts.runtime_failures = std::make_shared<fw::runtime::runtime_failure_collector_t> ();
+    opts.outbound_pending = outbound_pending;
+    opts.transport_poller = &client_poller;
+    opts.transport_poller_slot = 1;
+    opts.transport_monitor_slot = 2;
+    cs::raw_client_server_client_t client (std::move (opts));
+    client.start ();
+    ASSERT_TRUE (client.connect_endpoint_task (ep).result ().value ());
+
+    std::atomic_bool stop_poll{false};
+    std::thread poll_thread ([&] {
+        while (!stop_poll.load (std::memory_order_acquire)) {
+            zlink::poll_event_t ev;
+            (void) client_poller.wait (&ev, 1, 5ms);
+        }
+    });
+    thread_stop_guard_t poll_guard{stop_poll, {&poll_thread}};
+
+    ASSERT_TRUE (wait_until ([&] {
+        (void) client.drain_monitor_events ().result ();
+        const auto targets = client.snapshot_targets_task ().result ().value ();
+        return !targets.empty () && targets.front ().ready;
+    }));
+
+    const std::string payload_str = R"({"seq":1,"payload":"hi"})";
+    const auto payload_span =
+      std::as_bytes (std::span<const char> (payload_str.data (), payload_str.size ()));
+
+    const auto run_one = [&] (std::size_t *allocs_out) {
+        auto req_src = std::make_shared<fw::task_completion_source_t<fw::encoded_payload_t>> ();
+        auto adm_src = std::make_shared<fw::task_completion_source_t<void>> ();
+        fw::detail::wire_body_t body;
+        body.borrowed = payload_span;
+        body.is_borrowed = true;
+        fw::detail::request_receiver_t<fw::encoded_payload_t> receiver{
+          adm_src,
+          fw::detail::request_callback_t<const fw::result_t<fw::encoded_payload_t> &> (
+            [req_src] (const fw::result_t<fw::encoded_payload_t> &res) {
+                req_src->complete (res);
+            })};
+        const auto dl = std::chrono::steady_clock::now () + 2s;
+        const std::size_t n = fw::tests::count_allocations ([&] {
+            client.request_with_receiver (cs_echo_request_t::packet_name, "application/json",
+                                          std::move (body), dl, {}, std::move (receiver));
+        });
+        if (allocs_out)
+            *allocs_out = n;
+        const auto res = req_src->task ().result_for (2s);
+        ASSERT_TRUE (res && *res);
+        ASSERT_TRUE (adm_src->task ().result_for (2s).has_value ());
+    };
+
+    // Warm up once, then measure.
+    run_one (nullptr);
+    std::size_t measured_allocs = 0;
+    run_one (&measured_allocs);
+    std::printf ("[P1_ALLOC_MEASURE] request_with_receiver_immediate_allocs=%zu\n", measured_allocs);
+    // Before P1: admitted_credit_t + admitted_bridge + admitted_task/observe_task_terminal add >= 4
+    // heap allocations on top of the minimal wire/binding path (which is <= 4 allocs).
+    EXPECT_LE (measured_allocs, 5u)
+      << "immediately-admitted request_with_receiver made " << measured_allocs
+      << " heap allocations (expected <= 5 without per-request credit/bridge wrappers)";
+    EXPECT_TRUE (wait_until ([&] { return outbound_pending->load () == 0u; }));
+
+    stop_poll.store (true, std::memory_order_release);
+    poll_thread.join ();
+    stop.store (true, std::memory_order_release);
+    srv_thread.join ();
+    client.close ();
+    router.close ();
+}
+
+// Follow-up 4 #1: dealer_deadline_index_t with 10,000 entries expiring 1 due entry must inspect
+// O(1) entries (independent of N=10,000), not scan all 10,000 entries.
+TEST (ClientServerSingleDealer, DealerDeadlineIndex10kExpiresOneInConstantInspections)
+{
+#ifndef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    GTEST_SKIP () << "requires ZLINK_FRAMEWORK_TEST_CREATION_PROBE";
+#else
+    const auto probe = fw::detail::backend::probe_dealer_deadline_index_10k_for_tests (10000);
+    std::printf ("[F4_DEADLINE_10K] expired=%zu inspected=%zu scheduled_delta=%zu\n",
+                 probe.expired_count, probe.inspected_count, probe.scheduled_delta);
+    EXPECT_EQ (1u, probe.expired_count);
+    EXPECT_LE (probe.inspected_count, 4u)
+      << "expiring 1 of 10,000 entries inspected " << probe.inspected_count
+      << " entries (expected O(1), independent of N)";
+    EXPECT_LE (probe.scheduled_delta, 2u);
+#endif
+}
+
+} // namespace

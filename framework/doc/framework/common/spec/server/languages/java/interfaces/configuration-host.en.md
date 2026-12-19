@@ -390,7 +390,7 @@ helper, aren't provided.
 
 `ApplicationVersion` is a deployment sequence number in range
 `0..Long.MAX_VALUE`. A negative value is rejected in startup validation.
-The 5-second periodic probe and the 15-second peer
+The RouteMesh 5-second periodic probe and the 15-second peer
 [deadline](../../../00-foundation/02-glossary.en.md#deadline) are the JVM service runtime's
 fixed liveness profile. [Transport liveness §3](../../../02-channel-transport/05-transport-liveness.en.md#3-routemesh-and-clientserver) owns how the
 deadline is refreshed.

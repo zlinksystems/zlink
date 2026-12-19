@@ -224,7 +224,7 @@ class raw_mesh_node_owner_t
     task_t<zlink::submit_result_t>
     send_to_node_result (std::span<const std::uint8_t> target_routing_id,
                          protocol::application_payload_t application_payload);
-    static std::array<zlink::message_t, 2>
+    static zlink::message_t
     prepare_logical_multicast (const std::string &channel_name,
                                const std::string &topic,
                                const std::string &source_spot_id,
@@ -232,7 +232,7 @@ class raw_mesh_node_owner_t
                                const std::map<std::string, std::string> &metadata);
     task_t<zlink::submit_result_t>
     send_logical_multicast (const std::vector<std::uint8_t> &target_routing_id,
-                            const std::array<zlink::message_t, 2> &prepared);
+                            const zlink::message_t &prepared);
     task_t<bool> request_to_node (std::span<const std::uint8_t> target_routing_id,
                                   const protocol::application_payload_t &application_payload,
                                   std::chrono::milliseconds timeout,
@@ -369,11 +369,11 @@ class raw_mesh_node_owner_t
       physical_receiver_t receiver = {},
       std::shared_ptr<foundation::operation_registry_t> registered = {},
       std::optional<foundation::operation_registry_t::clock_t::time_point> deadline = {});
-    task_t<zlink::submit_result_t> send_bound_session_result (
-      const std::vector<std::uint8_t> &session_owner_routing_id,
-      protocol::bound_session_send_t record,
-      std::variant<protocol::application_payload_t, zlink::message_t> application_payload,
-      detail::backend::raw_send_stage_trace_t trace = {});
+    task_t<zlink::submit_result_t>
+    send_bound_session_result (const std::vector<std::uint8_t> &session_owner_routing_id,
+                               protocol::bound_session_send_t record,
+                               protocol::application_payload_t application_payload,
+                               detail::backend::raw_send_stage_trace_t trace = {});
     task_t<bool>
     request_bound_session_bind (const std::vector<std::uint8_t> &actor_owner_routing_id,
                                 protocol::bound_session_bind_t record,
@@ -645,13 +645,13 @@ class raw_mesh_node_owner_t
                               detail::backend::raw_send_stage_trace_t trace);
     using application_send_header_t =
       std::function<zlink::message_t (const protocol::application_payload_t &, std::size_t)>;
-    task_t<zlink::submit_result_t> send_with_header_result (
-      std::span<const std::uint8_t> target_routing_id,
-      std::variant<zlink::message_t, application_send_header_t> header,
-      std::variant<protocol::application_payload_t, zlink::message_t> payload,
-      detail::backend::raw_send_stage_trace_t trace = {},
-      bool target_claimed = false,
-      std::uint64_t target_lifecycle_generation = 0);
+    task_t<zlink::submit_result_t>
+    send_with_header_result (std::span<const std::uint8_t> target_routing_id,
+                             application_send_header_t header,
+                             protocol::application_payload_t payload,
+                             detail::backend::raw_send_stage_trace_t trace = {},
+                             bool target_claimed = false,
+                             std::uint64_t target_lifecycle_generation = 0);
     task_t<bool> send_header_only (const std::vector<std::uint8_t> &target_routing_id,
                                    std::vector<std::uint8_t> header);
     task_t<bool> send_control (std::vector<std::uint8_t> target_routing_id,

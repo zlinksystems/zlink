@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include <zlink/Contracts/Sockets/socket_options.hpp>
 #include <zlink/framework/contracts/channels/channel.hpp>
 
 namespace zlink::framework::detail
@@ -26,6 +27,18 @@ void apply_common_channel_socket_options (SocketT &socket,
     if (capability.max_message_size) {
         options.max_message_size (*capability.max_message_size);
     }
+}
+
+// Spec 05-transport-liveness.ko.md §3.1: ClientServer client and server sockets
+// delegate TCP liveness detection to Core's five TCP keepalive/maxrt options.
+template <typename SocketT> void apply_client_server_tcp_liveness_options (SocketT &socket)
+{
+    auto options = socket.options ();
+    options.tcp_keepalive (zlink::tcp_keepalive_mode_t::on);
+    options.tcp_keepalive_idle (std::chrono::seconds (5));
+    options.tcp_keepalive_interval (std::chrono::seconds (5));
+    options.tcp_keepalive_count (2);
+    options.tcp_max_rt (std::chrono::milliseconds (15000));
 }
 
 template <typename SocketT>
