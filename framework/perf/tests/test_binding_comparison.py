@@ -218,6 +218,11 @@ class BindingComparisonTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, error):
                 self.result(**changes)
 
+    def test_cpp_request_peak_may_exceed_stream_count(self):
+        self.result("request", source={"peakInFlight": 25})
+        with self.assertRaisesRegex(ValueError, "peakInFlight"):
+            self.result("request", source={"peakInFlight": 26})
+
     def test_runtime_files_are_checked_against_build(self):
         self.assertEqual(driver.read_build_provenance(self.args()), self.build)
         self.binary.write_bytes(b"changed binding")
