@@ -150,8 +150,8 @@ test('ClientServer server ordinary receive refreshes only its peer and expires a
   const beforeReceive = performance.now();
   const { encodeChannelEnvelopeParts, decodeChannelHeader } =
     require('../../packages/framework/dist/runtime/channels/channel-envelope');
-  const parts = encodeChannelEnvelopeParts(3, 'orders', 'notice', { text: 'ordinary-message' }, undefined, undefined, undefined, undefined, false, undefined, 'record')
-    .map((part) => Message.from(part));
+  const parts = encodeChannelEnvelopeParts(3, 'orders', 'notice', { text: 'ordinary-message' }, undefined, undefined, undefined, undefined, false, undefined, require('./helpers/framework-record').allocateRecordBuffer)
+    .map((part) => Message.from(part.data()));
   try {
     assert.equal(
       sockets.tryHandleClientServerControl(
@@ -218,8 +218,8 @@ test('ClientServer server receive from another routing id does not refresh this 
   peers.get('other').liveness.deadlineMs = beforeReceive + 1_000;
   const { encodeChannelEnvelopeParts, decodeChannelHeader } =
     require('../../packages/framework/dist/runtime/channels/channel-envelope');
-  const parts = encodeChannelEnvelopeParts(3, 'orders', 'notice', { text: 'ordinary-message' }, undefined, undefined, undefined, undefined, false, undefined, 'record')
-    .map((part) => Message.from(part));
+  const parts = encodeChannelEnvelopeParts(3, 'orders', 'notice', { text: 'ordinary-message' }, undefined, undefined, undefined, undefined, false, undefined, require('./helpers/framework-record').allocateRecordBuffer)
+    .map((part) => Message.from(part.data()));
   try {
     assert.equal(
       sockets.tryHandleClientServerControl(

@@ -5,6 +5,7 @@ import { ZLINK_DEFAULT_PUBLIC_WEIGHT } from '../../../contracts/Configuration/Re
 import type { Socket } from '@zlink-systems/zlink';
 import type { ZLinkBackendObject } from '../contracts';
 import {
+  allocateNativeRecordMessage,
   closeBindingHandle,
   isContextTerminatedError,
   isRouteRecvRetryable,
@@ -85,6 +86,7 @@ export function wrapSocket<T extends { close(): void }>(
   };
   const adapter = {
     nativeInstance,
+    ...(hasRequest ? { allocateRecord: allocateNativeRecordMessage } : {}),
     receiveAdmission: undefined as
       import('../../foundation/service-liveness-registry').ServiceLivenessConnection | undefined,
     async dispose(): Promise<void> {

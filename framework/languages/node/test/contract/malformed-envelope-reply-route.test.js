@@ -1,4 +1,4 @@
-const { channelRecord, channelFields } = require('./helpers/framework-record');
+const { allocateRecordBuffer, channelRecord, channelFields } = require('./helpers/framework-record');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
@@ -45,7 +45,7 @@ for (const [id, request, header, action] of rows) {
             submit: () => { replies.push(replyParts); return { admitted: Promise.resolve() }; }
           };
           await dispatcher.dispatch({ parts, routingId: 'source', replyToken: transportRequest ? {} : null },
-            { reply: () => operation });
+            { allocateRecord: allocateRecordBuffer, reply: () => operation });
         }
         const expectReply = action === 'reply_error' && id !== 'correlation-control';
         assert.equal(replies.length, expectReply ? 1 : 0);

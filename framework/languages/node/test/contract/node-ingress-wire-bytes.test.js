@@ -1,4 +1,4 @@
-const { channelFields } = require('./helpers/framework-record');
+const { allocateRecordBuffer, channelFields, recordBytes } = require('./helpers/framework-record');
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 'use strict';
 
@@ -116,7 +116,7 @@ for (const size of [1024, 4096]) {
 
 test('ingress wire golden: channel request header ordering and binary body with tracing Off', () => {
   const body = Buffer.from('00ff80', 'hex');
-  const parts = envelope.encodeChannelEnvelopePartsAtDeadline(1, 'echo', 'Echo', body, deadline, undefined, undefined, correlation, false, undefined, 'record');
+  const parts = envelope.encodeChannelEnvelopePartsAtDeadline(1, 'echo', 'Echo', body, deadline, undefined, undefined, correlation, false, undefined, allocateRecordBuffer);
   try {
     const [head, payload] = channelFields(parts);
     assert.deepEqual(head, requestHeader);
@@ -132,7 +132,7 @@ test('ingress wire golden: channel request header ordering and binary body with 
 test('ingress wire golden: traced request, reply, error, and metadata retain the existing field layout', () => {
   const parts = runWithFlow(flow, () => envelope.encodeChannelEnvelopePartsAtDeadline(
     1, 'echo', 'Echo', Buffer.from('00ff80', 'hex'), deadline,
-    undefined, undefined, correlation, true, new Map([['trace', '가']]), 'record'
+    undefined, undefined, correlation, true, new Map([['trace', '가']]), allocateRecordBuffer
   ));
   let reply;
   let error;
@@ -143,10 +143,10 @@ test('ingress wire golden: traced request, reply, error, and metadata retain the
     const header = envelope.decodeChannelHeader(messageParts(parts), true, true);
     assert.equal(header.flowOrigin, 'Application');
     assert.equal(header.metadata.trace, '가');
-    reply = envelope.encodeChannelReplyParts(header, Buffer.from('80ff00', 'hex'), undefined, 'record');
+    reply = envelope.encodeChannelReplyParts(header, Buffer.from('80ff00', 'hex'), undefined, allocateRecordBuffer);
     assert.deepEqual(channelFields(reply)[0], Buffer.from('080212046563686f1a044563686f22186170706c69636174696f6e2f6f637465742d73747265616d2a2030303131323233333434353536363737383839396161626263636464656566664a2430313939323137362d303030302d373030302d383030302d3030303030303030303030315003', 'hex'));
     assert.deepEqual(channelFields(reply)[1], Buffer.from('80ff00', 'hex'));
-    error = envelope.encodeChannelErrorReplyParts(header, new Error('bad "value"'), undefined, 'record');
+    error = envelope.encodeChannelErrorReplyParts(header, new Error('bad "value"'), undefined, allocateRecordBuffer);
     assert.deepEqual(channelFields(error)[0], Buffer.from('080512046563686f1a044563686f22106170706c69636174696f6e2f6a736f6e2a2030303131323233333434353536363737383839396161626263636464656566663a10696e7465726e616c5f6661696c757265420b626164202276616c7565224a2430313939323137362d303030302d373030302d383030302d3030303030303030303030315003', 'hex'));
     assert.deepEqual(channelFields(error)[1], Buffer.from('null'));
   } finally {

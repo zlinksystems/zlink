@@ -21,22 +21,58 @@ export function materializeRecordPayload(payload: Uint8Array | RecordPayloadWrit
   return bytes;
 }
 
-export function encodeRecord(
-  kind: RecordKind,
-  head: Uint8Array,
-  payload?: Uint8Array | string | RecordPayloadWriter
-): Buffer {
+export type RecordPayload = Uint8Array | string | RecordPayloadWriter;
+
+export interface RecordMessage {
+  data(): Buffer;
+  close(): void;
+}
+
+export type RecordMessageAllocator<T extends RecordMessage = RecordMessage> = (
+  byteLength: number
+) => T;
+
+export function recordByteLength(head: Uint8Array, payload?: RecordPayload): number {
   const payloadLength =
     typeof payload === 'string' ? Buffer.byteLength(payload) : (payload?.byteLength ?? 0);
-  const bodyOffset = PREFIX_BYTES + head.byteLength;
-  const bytes = Buffer.allocUnsafe(bodyOffset + payloadLength);
-  bytes[0] = kind;
-  bytes.writeUInt32BE(head.byteLength, 1);
-  bytes.set(head, PREFIX_BYTES);
+  return PREFIX_BYTES + head.byteLength + payloadLength;
+}
+
+export function writeRecord(
+  bytes: Buffer,
+  kind: RecordKind,
+  head: Uint8Array,
+  payload?: RecordPayload,
+  offset = 0
+): Buffer {
+  const bodyOffset = offset + PREFIX_BYTES + head.byteLength;
+  bytes[offset] = kind;
+  bytes.writeUInt32BE(head.byteLength, offset + 1);
+  bytes.set(head, offset + PREFIX_BYTES);
   if (typeof payload === 'string') bytes.write(payload, bodyOffset, 'utf8');
   else if (payload instanceof Uint8Array) bytes.set(payload, bodyOffset);
   else payload?.writeTo(bytes, bodyOffset);
   return bytes;
+}
+
+export function encodeRecord(kind: RecordKind, head: Uint8Array, payload?: RecordPayload): Buffer {
+  return writeRecord(Buffer.allocUnsafe(recordByteLength(head, payload)), kind, head, payload);
+}
+
+export function encodeRecordMessage<T extends RecordMessage>(
+  allocate: RecordMessageAllocator<T>,
+  kind: RecordKind,
+  head: Uint8Array,
+  payload?: RecordPayload
+): T {
+  const message = allocate(recordByteLength(head, payload));
+  try {
+    writeRecord(message.data(), kind, head, payload);
+    return message;
+  } catch (error) {
+    message.close();
+    throw error;
+  }
 }
 
 export function decodeRecord<T extends Uint8Array | { data(): Uint8Array }>(

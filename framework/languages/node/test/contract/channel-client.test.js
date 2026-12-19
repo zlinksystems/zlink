@@ -1,4 +1,4 @@
-const { channelRecord, channelFields, serviceRecord, serviceHead } = require('./helpers/framework-record');
+const { allocateRecordBuffer, channelRecord, channelFields, serviceRecord, serviceHead } = require('./helpers/framework-record');
 const { observeDiagnosticSubmissions } = require('./helpers/diagnostic-submissions.cjs');
 const { createMeshHost } = require('./fixtures/mesh-host');
 const {
@@ -5546,7 +5546,11 @@ test('ZLinkChannelRequestDispatcher invokes request handler and replies through 
       .timeout(1000)
       .submit();
     const received = await recvRouterMessage(router);
-    await dispatcher.dispatch(received, router);
+    const dispatchRouter = {
+      allocateRecord: (byteLength) => zlink.Message.allocate(byteLength),
+      reply: router.reply.bind(router)
+    };
+    await dispatcher.dispatch(received, dispatchRouter);
 
     const reply = await withTimeout(replyPromise, 1000, 'framework dispatcher reply');
     assert.equal(reply, 'tenant-42');
@@ -5557,7 +5561,7 @@ test('ZLinkChannelRequestDispatcher invokes request handler and replies through 
       .metadata('tenant-id', 'tenant-42')
       .submit();
     const sent = await recvRouterMessage(router);
-    await dispatcher.dispatch(sent, router);
+    await dispatcher.dispatch(sent, dispatchRouter);
     assert.equal(sendMetadata, 'tenant-42');
     sent.close();
   } finally {
@@ -5706,6 +5710,7 @@ test('ZLinkChannelRequestDispatcher replies error and reports provider record fo
     { value: 'request' }
   ).map(fakeMessagePart);
   const router = {
+    allocateRecord: allocateRecordBuffer,
     reply() {
       return captureMultipart(replies);
     }
@@ -5789,6 +5794,7 @@ test('ZLinkChannelRequestDispatcher rejects filter short circuit without seriali
       replyToken: {}
     },
     {
+      allocateRecord: allocateRecordBuffer,
       reply() {
         return captureMultipart(replies);
       }
@@ -5917,6 +5923,7 @@ test('DERR-006 ZLinkChannelRequestDispatcher replies error and reports provider 
         errorMessage: null
       }), Buffer.from('{')]).map(fakeMessagePart);
   const router = {
+    allocateRecord: allocateRecordBuffer,
     reply() {
       return captureMultipart(replies);
     }
@@ -5999,6 +6006,7 @@ test('ZLinkChannelRequestDispatcher submits error replies directly to the comple
     sendHandlers: new Map()
   });
   const router = {
+    allocateRecord: allocateRecordBuffer,
     attempts: 0,
     routingId: undefined,
     replyToken: undefined,
@@ -7067,6 +7075,7 @@ function fakeBackpressuredDealer() {
     sendAttempts: 0,
     requestAttempts: 0,
     sentParts: undefined,
+    allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
     replyParts: undefined,
     setChannelName(channelName) {
       this.channelName = channelName;
@@ -7135,7 +7144,9 @@ function fakeRouteRouter(options = {}) {
 }
 
 function fakeMessagePart(part) {
-  const payload = Buffer.from(part);
+  const payload = Buffer.from(
+    part instanceof Uint8Array || typeof part === 'string' ? part : part.data()
+  );
   return {
     data() {
       return payload;

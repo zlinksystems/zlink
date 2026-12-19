@@ -15,6 +15,7 @@ const {
   encodeChannelEnvelopePartsAtDeadline
 } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
 const { decodeRecord } = require('../../packages/framework/dist/runtime/foundation/record-envelope');
+const { allocateRecordBuffer, recordBytes } = require('./helpers/framework-record');
 const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
 
 function record(kind, head, payload = Buffer.alloc(0)) {
@@ -58,7 +59,7 @@ test('RouteMesh sends one Core part for an application ServiceRecord', async () 
       payloadDescriptor: { packetName: 'Echo', contentType: 'application/octet-stream' }
     });
     assert.equal(await fixture.runtime.sendService('peer', [head, payload]), true);
-    assert.deepEqual(submitted, [record(1, head, payload)]);
+    assert.deepEqual(submitted.map(recordBytes), [record(1, head, payload)]);
   } finally {
     fixture.runtime.close();
   }
@@ -82,7 +83,7 @@ test('packed channel multipart writes once into the submitted ServiceRecord', as
     assert.equal(await fixture.runtime.sendService('peer', [head, writer]), true);
     const { payload } = decodeRecord(submitted, 1);
     const retained = parts[0];
-    assert.equal(retained.buffer, submitted[0].buffer);
+    assert.equal(retained.buffer, recordBytes(submitted[0]).buffer);
     assert.equal(retained.byteOffset, payload.byteOffset);
     assert.deepEqual(retained, payload);
   } finally {
@@ -97,10 +98,10 @@ test('ChannelHeader carries payload bytes, including zero bytes, in the same par
     [{ body: '한글' }, Buffer.from('{"body":"한글"}')]
   ]) {
     const parts = encodeChannelEnvelopePartsAtDeadline(
-      1, 'echo', 'Echo', payload, undefined, undefined, undefined, undefined, false, undefined, 'record'
+      1, 'echo', 'Echo', payload, undefined, undefined, undefined, undefined, false, undefined, allocateRecordBuffer
     );
     assert.equal(parts.length, 1);
-    const wire = parts[0];
+    const wire = parts[0].data();
     assert.equal(wire[0], 2);
     assert.deepEqual(wire.subarray(5 + wire.readUInt32BE(1)), expected);
     const decoded = decodeChannelEnvelope([ZLinkBufferMessage.fromOwned(wire)], undefined, true, true);

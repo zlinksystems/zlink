@@ -1,4 +1,9 @@
-import { decodeRecord, encodeRecord, RecordKind } from '../foundation/record-envelope';
+import {
+  decodeRecord,
+  encodeRecordMessage,
+  RecordKind,
+  type RecordMessageAllocator
+} from '../foundation/record-envelope';
 import { JSON_CONTENT_TYPE } from '../foundation/service-wire-constants';
 export { JSON_CONTENT_TYPE } from '../foundation/service-wire-constants';
 import { applicationMetadataInvalid } from '../foundation/service-metadata-codec';
@@ -54,6 +59,8 @@ import {
   resolveMessageTypeForDecode,
   type ZLinkHandlerMessageType
 } from '../../contracts/Common/HandlerMessageType';
+
+type ChannelRecordTarget = boolean | RecordMessageAllocator;
 
 interface ChannelHeaderWriter {
   readonly buf: Uint8Array;
@@ -175,7 +182,7 @@ export function encodeChannelEnvelopeParts(
   correlationId?: string,
   createFlow = true,
   metadata: ReadonlyMap<string, string> = EMPTY_OUTBOUND_METADATA,
-  forService: boolean | 'record' = false
+  forService: ChannelRecordTarget = false
 ): readonly MessageLike[] {
   return encodeChannelEnvelopePartsAtDeadline(
     kind,
@@ -209,7 +216,7 @@ export function encodeChannelEnvelopePartsAtDeadline(
   correlationId?: string,
   createFlow = true,
   metadata: ReadonlyMap<string, string> = EMPTY_OUTBOUND_METADATA,
-  forService: boolean | 'record' = false
+  forService: ChannelRecordTarget = false
 ): readonly MessageLike[] {
   if (
     deadlineUnixMs !== undefined &&
@@ -263,7 +270,7 @@ export function encodeChannelReplyParts(
   request: ZLinkChannelEnvelopeHeader,
   payload: unknown,
   codecs?: ZLinkChannelEnvelopeCodecRegistry,
-  forService: boolean | 'record' = false
+  forService: ChannelRecordTarget = false
 ): readonly MessageLike[] {
   const replyName = admissionQueueReplyName(request.messageName) ?? request.messageName;
   return encodePayload(
@@ -340,7 +347,7 @@ export function encodeChannelErrorReplyParts(
   request: ZLinkChannelEnvelopeHeader,
   error: unknown,
   metadata: Readonly<Record<string, string>> = EMPTY_APPLICATION_METADATA,
-  forService: boolean | 'record' = false
+  forService: ChannelRecordTarget = false
 ): readonly MessageLike[] {
   const errorCode = channelErrorCodeName(
     error instanceof ZLinkFrameworkException ? error.kind : ZLinkFrameworkErrorKind.InternalFailure
@@ -545,7 +552,7 @@ function encodePayload(
   topic: string | undefined,
   createFlow: boolean,
   metadata: ReadonlyMap<string, string>,
-  forService: boolean | 'record' = false,
+  forService: ChannelRecordTarget = false,
   request?: ZLinkChannelEnvelopeHeader
 ): readonly MessageLike[] {
   let declaredType;
@@ -635,7 +642,7 @@ function writeChannelParts(
   flowId: string | undefined,
   flowOrigin: ZLinkFlowOrigin | undefined,
   payload: MessageLike,
-  forService: boolean | 'record'
+  forService: ChannelRecordTarget
 ): readonly MessageLike[] {
   const sortedMetadata =
     metadata === EMPTY_APPLICATION_METADATA
@@ -670,13 +677,14 @@ function writeChannelParts(
     if (payloadView !== undefined) {
       return encodeChannelMultipartApplicationPayload(writer.buf, writer.pos, payloadView);
     }
-    if (forService === 'record') {
+    if (typeof forService === 'function') {
       return [
-        encodeRecord(
+        encodeRecordMessage(
+          forService,
           RecordKind.Channel,
           writer.buf.subarray(0, writer.pos),
           isMessage(payload) ? payload.data() : payload
-        )
+        ) as MessageLike
       ];
     }
     const bytes = writer.finish();

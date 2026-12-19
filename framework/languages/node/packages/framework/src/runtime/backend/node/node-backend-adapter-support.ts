@@ -178,6 +178,12 @@ export function submitBindingSyncSend(
   }
 }
 
+export function allocateNativeRecordMessage(
+  byteLength: number
+): import('@zlink-systems/zlink').Message {
+  return zlink.Message.allocate(byteLength);
+}
+
 export function submitBindingRequest(
   operation: ZLinkBindingRequestOperation,
   payload: unknown,
@@ -204,9 +210,16 @@ export function submitBindingRequest(
         Math.min(timeoutMs, remainingRequestTimeout('Request', pending.deadlineMs) ?? timeoutMs)
       );
     }
-    bindingRequestReply(current.submit(), receiver, pending, recordReceived, onAdmitted);
+    let submission: import('@zlink-systems/zlink').RequestSubmission;
+    try {
+      submission = current.submit();
+    } catch (error) {
+      receiver.operationFailed(pending.id, translateBindingResultError(error, 'submit'), undefined);
+      return;
+    }
+    bindingRequestReply(submission, receiver, pending, recordReceived, onAdmitted);
   } catch (error) {
-    receiver.operationFailed(pending.id, translateBindingResultError(error), undefined);
+    receiver.operationFailed(pending.id, translateBindingResultError(error, 'submit'), undefined);
   }
 }
 
@@ -292,7 +305,7 @@ export function toNativeRoutingId(routingId: unknown): unknown {
   return typeof toHex === 'function' ? zlink.RoutingId.fromHex(toHex.call(routingId)) : routingId;
 }
 
-function toNativeMessageLike(message: unknown): unknown {
+export function toNativeMessageLike(message: unknown): unknown {
   if (
     message instanceof zlink.Message ||
     Buffer.isBuffer(message) ||

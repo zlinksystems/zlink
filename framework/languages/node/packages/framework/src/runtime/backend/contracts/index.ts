@@ -621,6 +621,7 @@ export interface ZLinkBackendConnectableSocket extends ZLinkBackendSocket {
 
 export interface ZLinkBackendDealerSocket extends ZLinkBackendConnectableSocket {
   receiveAdmission?: import('../../foundation/service-liveness-registry').ServiceLivenessConnection;
+  allocateRecord(byteLength: number): Message;
   setRoutingId(routingId: RoutingId): void;
   peerWeight: number;
   sendHighWaterMark: number;
@@ -666,6 +667,7 @@ export interface ZLinkBackendRequestOperation {
 }
 
 export interface ZLinkBackendRouterSocket extends ZLinkBackendConnectableSocket {
+  allocateRecord(byteLength: number): Message;
   setReceiveFlowState(state: ReceiveFlowState): void;
   /** Enables the native probe handshake for manually configured routes. */
   setProbe(enabled: boolean): void;

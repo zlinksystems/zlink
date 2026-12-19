@@ -1,4 +1,4 @@
-const { channelRecord } = require('./helpers/framework-record');
+const { allocateRecordBuffer, channelRecord } = require('./helpers/framework-record');
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { parseServiceWireMessage, decodeServiceWireFields } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
@@ -662,6 +662,7 @@ test('ClientServer rejected caller is not reinjected into physical receiver', as
   );
   const cause = new Error('physical');
   const socket = {
+    allocateRecord: allocateRecordBuffer,
     request(_parts, _timeout, _admitted, entry, receiver) {
       receiver.operationFailed(entry.id, cause, undefined);
     }
@@ -1489,7 +1490,7 @@ for (const publicResult of ['submit', 'yield']) {
             correlationId: '0123456789abcdef0123456789abcdef'
           },
           { answer: 42 }
-        , undefined, 'record').map((value) => zlink.Message.from(value));
+        , undefined, allocateRecordBuffer).map((value) => zlink.Message.from(value.data()));
         const closes = parts.map(() => 0);
         const originalClose = parts.map((part) => part.close);
         const originalData = parts[0].data;
@@ -1664,7 +1665,7 @@ for (const publicResult of ['create', 'map']) {
           correlationId: '0123456789abcdef0123456789abcdef'
         },
         { answer: 42 }
-      , undefined, 'record').map((value) => zlink.Message.from(value));
+      , undefined, allocateRecordBuffer).map((value) => zlink.Message.from(value.data()));
       const data = parts[0].data;
       const close = parts.map((part) => part.close);
       const closes = parts.map(() => 0);
@@ -2013,7 +2014,7 @@ for (const boundary of ['source', 'codec']) {
           correlationId: '0123456789abcdef0123456789abcdef'
         },
         { answer: 42 }
-      , undefined, 'record').map((value) => zlink.Message.from(value));
+      , undefined, allocateRecordBuffer).map((value) => zlink.Message.from(value.data()));
       const data = parts[0].data;
       const close = parts.map((part) => part.close),
         closes = [0];
@@ -2169,7 +2170,7 @@ for (const throwing of [false, true]) {
         correlationId: '0123456789abcdef0123456789abcdef'
       },
       { answer: 42 }
-    , undefined, 'record').map((value) => zlink.Message.from(value));
+    , undefined, allocateRecordBuffer).map((value) => zlink.Message.from(value.data()));
     const close = parts.map((part) => part.close),
       closes = [0];
     parts.forEach((part, index) => {

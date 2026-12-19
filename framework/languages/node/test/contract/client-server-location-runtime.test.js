@@ -1,4 +1,4 @@
-const { serviceRecord, serviceHead } = require('./helpers/framework-record');
+const { allocateRecordBuffer, serviceRecord, serviceHead } = require('./helpers/framework-record');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const {
   mapZLinkRequestReply,
@@ -1759,8 +1759,8 @@ test('ClientServer admits HELLO and dispatches the separate ChannelHeader record
   let reply;
   const pushedFrames = [];
   const application = channelEnvelope
-    .encodeChannelEnvelopeParts(3, 'orders', 'notice', { value: 'application' }, undefined, undefined, undefined, undefined, false, undefined, 'record')
-    .map((part) => zlink.Message.from(part));
+    .encodeChannelEnvelopeParts(3, 'orders', 'notice', { value: 'application' }, undefined, undefined, undefined, undefined, false, undefined, allocateRecordBuffer)
+    .map((part) => zlink.Message.from(part.data()));
   const received = [[hello], application].map((parts) => ({
     parts,
     replyToken: parts === application ? null : {},
@@ -2472,13 +2472,13 @@ test('ClientServer readiness reduces the outbound request budget without moving 
   let submittedTimeoutMs;
   dealer.request = physicalRequest(async (parts, timeoutMs) => {
     submittedTimeoutMs = timeoutMs;
-    const messages = parts.map((part) => zlink.Message.from(part));
+    const messages = parts.map((part) => zlink.Message.from(part.data()));
     try {
       const header = channelEnvelope.decodeChannelHeader(messages, true, true);
       assert.equal(header.deadline, new Date(1050).toISOString());
       return channelEnvelope
-        .encodeChannelReplyParts(header, { found: true }, undefined, 'record')
-        .map((part) => zlink.Message.from(part));
+        .encodeChannelReplyParts(header, { found: true }, undefined, allocateRecordBuffer)
+        .map((part) => zlink.Message.from(part.data()));
     } finally {
       channelEnvelope.closeMessages(messages);
     }
@@ -2742,6 +2742,7 @@ function automaticClientServerSockets() {
 function fakeDealer(id) {
   return {
     id,
+    allocateRecord: allocateRecordBuffer,
     nativeInstance: {},
     peerWeight: 100,
     sendHighWaterMark: 0,
@@ -2969,13 +2970,13 @@ test('ClientServer readiness and HWM admission retain one logical request entry'
   assert.equal(register.mock.callCount(), 1);
   assert.equal(entry.isPending(), true);
   releaseAdmission();
-  const messages = parts.map((part) => zlink.Message.from(part));
+  const messages = parts.map((part) => zlink.Message.from(part.data()));
   try {
     const header = channelEnvelope.decodeChannelHeader(messages, true, true);
     releaseReply(
       channelEnvelope
-        .encodeChannelReplyParts(header, { found: true }, undefined, 'record')
-        .map((part) => zlink.Message.from(part))
+        .encodeChannelReplyParts(header, { found: true }, undefined, allocateRecordBuffer)
+        .map((part) => zlink.Message.from(part.data()))
     );
   } finally {
     channelEnvelope.closeMessages(messages);

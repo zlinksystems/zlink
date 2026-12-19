@@ -15,12 +15,16 @@ import {
   ZLinkDispatchMessageKind
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import type { Message } from '../../contracts/Common/Message';
-import { SubmitResult } from '../backend/runtime-values';
+import {
+  SubmitResult,
+  type ZLinkBackendMessageLike as MessageLike
+} from '../backend/runtime-values';
 import { ReceiveKind, type ReceiveRecord } from '../foundation/service-runtime-contracts';
 import { ZLinkConfigurationException, type ZLinkRouteChannelOptions } from '../configuration';
 import type { ZLinkBackendSpotRouteBridge } from '../backend/contracts';
 import type { ZLinkRuntimeMetrics } from '../diagnostics';
 import {
+  closeMessages,
   decodeChannelEnvelope,
   encodeChannelErrorReplyParts,
   encodeChannelReplyParts,
@@ -149,6 +153,7 @@ export class ZLinkChannelRequestDispatcher {
       send?: () => ZLinkMultipartOperation<ZLinkMultipartAsyncSubmitOperation>;
     },
     router: {
+      allocateRecord(byteLength: number): Message;
       reply(routingId: unknown, replyToken: unknown): ZLinkMultipartReplyOperation;
     },
     signal?: AbortSignal,
@@ -177,19 +182,15 @@ export class ZLinkChannelRequestDispatcher {
         writeProtocolError:
           replyToken === null
             ? undefined
-            : (protocolError) =>
-                this.submitReply(
-                  appendParts(
-                    router.reply(received.routingId, replyToken),
-                    encodeChannelErrorReplyParts(
-                      malformedProtocolErrorRequestHeader(this.options.channelName, info),
-                      protocolError,
-                      undefined,
-                      'record'
-                    )
-                  ),
-                  signal
-                )
+            : (protocolError) => {
+                const parts = encodeChannelErrorReplyParts(
+                  malformedProtocolErrorRequestHeader(this.options.channelName, info),
+                  protocolError,
+                  undefined,
+                  router.allocateRecord
+                );
+                return this.submitReplyParts(router, received.routingId, replyToken, parts, signal);
+              }
       });
       return;
     }
@@ -260,22 +261,24 @@ export class ZLinkChannelRequestDispatcher {
       context,
       signal,
       missingHandlerMessage: `No channel request handler is registered for '${this.options.channelName}:${packetName}'.`,
-      writeReply: (reply) =>
-        this.submitReply(
-          appendParts(
-            router.reply(received.routingId, replyToken),
-            encodeChannelReplyParts(envelope.header, reply, this.options.codecs, 'record')
-          ),
-          signal
-        ),
-      writeError: (error) =>
-        this.submitReply(
-          appendParts(
-            router.reply(received.routingId, replyToken),
-            encodeChannelErrorReplyParts(envelope.header, error, undefined, 'record')
-          ),
-          signal
-        )
+      writeReply: (reply) => {
+        const parts = encodeChannelReplyParts(
+          envelope.header,
+          reply,
+          this.options.codecs,
+          router.allocateRecord
+        );
+        return this.submitReplyParts(router, received.routingId, replyToken, parts, signal);
+      },
+      writeError: (error) => {
+        const parts = encodeChannelErrorReplyParts(
+          envelope.header,
+          error,
+          undefined,
+          router.allocateRecord
+        );
+        return this.submitReplyParts(router, received.routingId, replyToken, parts, signal);
+      }
     });
   }
 
@@ -358,6 +361,21 @@ export class ZLinkChannelRequestDispatcher {
       ),
       admit
     );
+  }
+
+  private submitReplyParts(
+    router: { reply(routingId: unknown, replyToken: unknown): ZLinkMultipartReplyOperation },
+    routingId: unknown,
+    replyToken: unknown,
+    parts: readonly MessageLike[],
+    signal?: AbortSignal
+  ): Promise<void> {
+    try {
+      return this.submitReply(appendParts(router.reply(routingId, replyToken), parts), signal);
+    } catch (error) {
+      closeMessages(parts);
+      throw error;
+    }
   }
 
   private submitReply(
