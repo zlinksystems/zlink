@@ -12,6 +12,12 @@ import java.util.List;
 final class ZLinkTestReceived {
     private ZLinkTestReceived() {}
 
+    static Received fromBackend(ZLinkBackendReceived source) {
+        Received target = new Received();
+        populate(target, source, null);
+        return target;
+    }
+
     static boolean populate(Received target, ZLinkBackendReceived source) {
         return populate(target, source, null);
     }

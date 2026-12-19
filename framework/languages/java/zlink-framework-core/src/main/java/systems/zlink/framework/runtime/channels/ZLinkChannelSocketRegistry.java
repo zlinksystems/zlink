@@ -1235,37 +1235,10 @@ final class ZLinkChannelSocketRegistry {
                                 channelName, ignored -> new ConcurrentHashMap<>()));
     }
 
-    boolean tryHandleClientServerControl(
-            String channelName, ZLinkBackendRouterSocket router, ZLinkBackendReceived received) {
-        ZLinkRecordCodec.Ranges ranges;
-        try {
-            ranges = ZLinkRecordCodec.messages(received.parts());
-        } catch (IllegalArgumentException malformed) {
-            received.close();
-            return true;
-        }
-        var peers = clientServerServerPeersForChannel(channelName);
-        if (ranges.kind() == ZLinkRecordCodec.CHANNEL) {
-            recordClientServerApplication(peers, received);
-            return false;
-        }
-        handleClientServerControl(channelName, router, received, peers, ranges);
-        return true;
-    }
-
-    void recordClientServerApplication(
-            Map<RoutingId, ClientServerServerPeer> peers, ZLinkBackendReceived received) {
-        recordClientServerApplication(peers, received.routingId().orElse(null));
-    }
-
     void recordClientServerApplication(
             Map<RoutingId, ClientServerServerPeer> peers, Received received) {
         if (peers.isEmpty()) return;
-        recordClientServerApplication(peers, received.getRoutingId().orElse(null));
-    }
-
-    private void recordClientServerApplication(
-            Map<RoutingId, ClientServerServerPeer> peers, RoutingId source) {
+        RoutingId source = received.getRoutingId().orElse(null);
         var peer = source == null ? null : peers.get(source);
         if (peer != null) peer.liveness.recordReceived(System.nanoTime());
     }
@@ -1278,76 +1251,28 @@ final class ZLinkChannelSocketRegistry {
             ZLinkRecordCodec.Ranges ranges) {
         RoutingId source = received.getRoutingId().orElse(null);
         boolean isRequest = received.replyToken().isPresent();
-        try {
-            byte[] reply =
-                    processClientServerControl(channelName, router, peers, ranges, source, isRequest);
-            if (reply != null && isRequest) {
-                ZLinkChannelDispatchReporter.replyRawMessageAndClose(received, Message.from(reply));
-            } else if (reply != null && source != null) {
-                try {
-                    router.disconnectPeer(source);
-                } catch (RuntimeException failure) {
-                    LOGGER.log(
-                            Level.WARNING, "rejected ClientServer peer disconnect failed", failure);
-                }
-            }
-        } finally {
-            received.close();
-        }
-    }
-
-    void handleClientServerControl(
-            String channelName,
-            ZLinkBackendRouterSocket router,
-            ZLinkBackendReceived received,
-            Map<RoutingId, ClientServerServerPeer> peers,
-            ZLinkRecordCodec.Ranges ranges) {
-        RoutingId source = received.routingId().orElse(null);
-        boolean isRequest = received.isRequest();
-        try {
-            byte[] reply =
-                    processClientServerControl(channelName, router, peers, ranges, source, isRequest);
-            if (reply != null && isRequest) {
-                ZLinkChannelDispatchReporter.replyAndClose(router, received, Message.from(reply));
-            } else if (reply != null && source != null) {
-                try {
-                    router.disconnectPeer(source);
-                } catch (RuntimeException failure) {
-                    LOGGER.log(
-                            Level.WARNING, "rejected ClientServer peer disconnect failed", failure);
-                }
-            }
-        } finally {
-            received.close();
-        }
-    }
-
-    private byte[] processClientServerControl(
-            String channelName,
-            ZLinkBackendRouterSocket router,
-            Map<RoutingId, ClientServerServerPeer> peers,
-            ZLinkRecordCodec.Ranges ranges,
-            RoutingId source,
-            boolean isRequest) {
         ClientServerServerPeer peer = source == null ? null : peers.get(source);
         byte[] reply = null;
         try {
-            ZLinkClientServerServiceWire.Control control =
-                    ZLinkClientServerServiceWire.decodeServerInbound(ranges, isRequest);
-            if (peer != null) peer.liveness.recordReceived(System.nanoTime());
-            if (control instanceof ZLinkClientServerServiceWire.LivenessAck ack && source != null) {
-                acceptClientServerServerAck(peer, ack.probeId());
-                return null;
-            }
-            if (control instanceof ZLinkClientServerServiceWire.LivenessProbe probe
-                    && source != null) {
-                try (Message message =
-                        Message.from(
-                                ZLinkClientServerServiceWire.encodeLivenessAck(probe.probeId()))) {
-                    router.send(source, List.of(message));
+            try {
+                ZLinkClientServerServiceWire.Control control =
+                        ZLinkClientServerServiceWire.decodeServerInbound(ranges, isRequest);
+                if (peer != null) peer.liveness.recordReceived(System.nanoTime());
+                if (control instanceof ZLinkClientServerServiceWire.LivenessAck ack
+                        && source != null) {
+                    acceptClientServerServerAck(peer, ack.probeId());
+                    return;
                 }
-                return null;
-            } else {
+                if (control instanceof ZLinkClientServerServiceWire.LivenessProbe probe
+                        && source != null) {
+                    try (Message message =
+                            Message.from(
+                                    ZLinkClientServerServiceWire.encodeLivenessAck(
+                                            probe.probeId()))) {
+                        router.send(source, List.of(message));
+                    }
+                    return;
+                }
                 ZLinkClientServerServerDescriptor descriptor =
                         inStateLane(() -> clientServerServerDescriptors.get(channelName));
                 if (!(control instanceof ZLinkClientServerServiceWire.Hello hello)
@@ -1365,25 +1290,36 @@ final class ZLinkChannelSocketRegistry {
                         admitClientServerServerPeer(channelName, source, router);
                     }
                 }
+            } catch (ZLinkClientServerServiceWire.UnexpectedTransfer failure) {
+                LOGGER.log(Level.WARNING, failure.getMessage());
+            } catch (ZLinkClientServerServiceWire.MissingCommand failure) {
+                LOGGER.log(Level.WARNING, failure.getMessage());
+            } catch (ZLinkClientServerServiceWire.UnsupportedVersion failure) {
+                if (isRequest) {
+                    reply =
+                            ZLinkClientServerServiceWire.encodeReject(
+                                    RejectReason.REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED);
+                }
+            } catch (IllegalArgumentException failure) {
+                if (isRequest) {
+                    reply =
+                            ZLinkClientServerServiceWire.encodeReject(
+                                    RejectReason.REJECT_REASON_INVALID_DESCRIPTOR);
+                }
             }
-        } catch (ZLinkClientServerServiceWire.UnexpectedTransfer failure) {
-            LOGGER.log(Level.WARNING, failure.getMessage());
-        } catch (ZLinkClientServerServiceWire.MissingCommand failure) {
-            LOGGER.log(Level.WARNING, failure.getMessage());
-        } catch (ZLinkClientServerServiceWire.UnsupportedVersion failure) {
-            if (isRequest) {
-                reply =
-                        ZLinkClientServerServiceWire.encodeReject(
-                                RejectReason.REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED);
+            if (reply != null && isRequest) {
+                ZLinkChannelDispatchReporter.replyRawMessageAndClose(received, Message.from(reply));
+            } else if (reply != null && source != null) {
+                try {
+                    router.disconnectPeer(source);
+                } catch (RuntimeException failure) {
+                    LOGGER.log(
+                            Level.WARNING, "rejected ClientServer peer disconnect failed", failure);
+                }
             }
-        } catch (IllegalArgumentException failure) {
-            if (isRequest) {
-                reply =
-                        ZLinkClientServerServiceWire.encodeReject(
-                                RejectReason.REJECT_REASON_INVALID_DESCRIPTOR);
-            }
+        } finally {
+            received.close();
         }
-        return reply;
     }
 
     void tickClientServerLiveness(long nowNanos) {

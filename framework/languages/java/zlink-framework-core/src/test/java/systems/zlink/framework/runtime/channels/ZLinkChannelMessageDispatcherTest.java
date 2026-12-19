@@ -682,7 +682,8 @@ final class ZLinkChannelMessageDispatcherTest {
                 if (route) {
                     mesh.dispatch("orders", null, received);
                 } else {
-                    client.dispatchRequest("orders", null, received);
+                    client.dispatchClientServerRaw(
+                            "orders", ZLinkTestReceived.fromBackend(received), null);
                 }
                 assertEquals(
                         ZLinkFrameworkErrorKind.SHUTTING_DOWN, rejected.get(2, TimeUnit.SECONDS));
@@ -954,7 +955,12 @@ final class ZLinkChannelMessageDispatcherTest {
         if (route) {
             mesh.dispatch(channel, null, received);
         } else {
-            client.dispatchRequest(channel, null, received);
+            var permit =
+                    systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext
+                            .current()
+                            .orElse(null);
+            client.dispatchClientServerRaw(
+                    channel, ZLinkTestReceived.fromBackend(received), permit);
         }
     }
 
@@ -1071,7 +1077,8 @@ final class ZLinkChannelMessageDispatcherTest {
                             errors.flow());
             ZLinkBackendReceived received = receivedWithFailingReply("orders");
 
-            dispatcher.dispatchRequest("orders", null, received);
+            dispatcher.dispatchClientServerRaw(
+                    "orders", ZLinkTestReceived.fromBackend(received), null);
 
             assertReplyPathMissingWithoutReplied(traces, dispatchError);
         } finally {

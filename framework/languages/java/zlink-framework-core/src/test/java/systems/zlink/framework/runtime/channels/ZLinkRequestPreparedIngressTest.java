@@ -139,6 +139,7 @@ final class ZLinkRequestPreparedIngressTest {
                             Message.closeAll(reply);
                         });
         if (reject) registry.sealClosingAdmission();
+        systems.zlink.contracts.messaging.Received rawReceived = null;
         if (route) {
             new ZLinkChannelRouteDispatcher(
                             new ZLinkChannelSocketRegistry(),
@@ -150,19 +151,32 @@ final class ZLinkRequestPreparedIngressTest {
                             ignored -> null)
                     .dispatch("orders", null, received);
         } else {
+            rawReceived = ZLinkTestReceived.fromBackend(received);
             new ZLinkChannelMessageDispatcher(registry, invoker, errors, reporter.flow())
-                    .dispatchRequest("orders", null, received);
+                    .dispatchClientServerRaw("orders", rawReceived, null);
         }
         try {
             if (!reject) {
-                assertEquals(0, parts.closes, "the queued record owns the frame");
+                if (route) {
+                    assertEquals(0, parts.closes, "the queued record owns the frame");
+                } else {
+                    org.junit.jupiter.api.Assertions.assertFalse(
+                            systems.zlink.contracts.messaging.ReceivedTesting.isClosed(rawReceived),
+                            "the queued record owns the frame");
+                }
                 assertEquals(0, codec.decodes, "decode requires the record execution right");
             }
             workers.drain();
             if (!reject) {
                 assertEquals(1, codec.decodes);
                 assertEquals(1, handlerCalls.get());
-                assertEquals(0, parts.closes, "a suspended handler still owns its frame");
+                if (route) {
+                    assertEquals(0, parts.closes, "a suspended handler still owns its frame");
+                } else {
+                    org.junit.jupiter.api.Assertions.assertFalse(
+                            systems.zlink.contracts.messaging.ReceivedTesting.isClosed(rawReceived),
+                            "a suspended handler still owns its frame");
+                }
                 assertEquals(
                         "request",
                         route
@@ -188,7 +202,13 @@ final class ZLinkRequestPreparedIngressTest {
                 workers.drain();
             }
             assertEquals(1, replies.get());
-            assertEquals(1, parts.closes, "one terminal cleanup for the original frame");
+            if (route) {
+                assertEquals(1, parts.closes, "one terminal cleanup for the original frame");
+            } else {
+                org.junit.jupiter.api.Assertions.assertTrue(
+                        systems.zlink.contracts.messaging.ReceivedTesting.isClosed(rawReceived),
+                        "one terminal cleanup for the original frame");
+            }
         } finally {
             pending.complete("reply");
             workers.drain();

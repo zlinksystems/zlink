@@ -148,7 +148,10 @@ final class ZLinkClientServerMetadataTest {
                                                                     }
                                                                     : null,
                                                             () -> {});
-                                            dispatcher.dispatchRequest("work", null, received);
+                                            dispatcher.dispatchClientServerRaw(
+                                                    "work",
+                                                    ZLinkTestReceived.fromBackend(received),
+                                                    null);
                                             return request
                                                     ? reply
                                                     : CompletableFuture.completedFuture(null);
@@ -230,7 +233,8 @@ final class ZLinkClientServerMetadataTest {
                                                                     .header()
                                                                     .errorCode())),
                                     () -> {});
-                    dispatcher.dispatchRequest("work", null, invalid);
+                    dispatcher.dispatchClientServerRaw(
+                            "work", ZLinkTestReceived.fromBackend(invalid), null);
                     assertEquals(
                             systems.zlink.framework.errors.ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                             rejected.get(2, TimeUnit.SECONDS));

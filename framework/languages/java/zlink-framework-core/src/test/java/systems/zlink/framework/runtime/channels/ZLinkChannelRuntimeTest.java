@@ -190,34 +190,36 @@ final class ZLinkChannelRuntimeTest {
                                 List.of()),
                         new ZLinkChannelDispatchReporter(errors, null),
                         errors.flow());
-        dispatcher.dispatchRequest(
+        dispatcher.dispatchClientServerRaw(
                 "orders",
-                null,
-                new ZLinkBackendReceived(
-                        ZLinkBackendRequestResult.OK,
-                        Optional.of(RoutingId.from("client")),
-                        Optional.empty(),
-                        Optional.of(7L),
-                        ZLinkChannelEnvelope.encodeRecord(
-                                ZLinkChannelEnvelope.create(
-                                        ZLinkChannelEnvelope.KIND_REQUEST,
-                                        "orders",
-                                        "Request",
-                                        ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
-                                        null,
-                                        Map.of(),
-                                        null),
-                                Message.from("first")),
-                        parts -> {
-                            replies.incrementAndGet();
-                            reply.complete(
-                                    java.nio.charset.StandardCharsets.UTF_8
-                                            .decode(
-                                                    ZLinkChannelEnvelope.decodeRecord(parts, false)
-                                                            .payload())
-                                            .toString());
-                        },
-                        () -> {}));
+                ZLinkTestReceived.fromBackend(
+                        new ZLinkBackendReceived(
+                                ZLinkBackendRequestResult.OK,
+                                Optional.of(RoutingId.from("client")),
+                                Optional.empty(),
+                                Optional.of(7L),
+                                ZLinkChannelEnvelope.encodeRecord(
+                                        ZLinkChannelEnvelope.create(
+                                                ZLinkChannelEnvelope.KIND_REQUEST,
+                                                "orders",
+                                                "Request",
+                                                ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                                                null,
+                                                Map.of(),
+                                                null),
+                                        Message.from("first")),
+                                parts -> {
+                                    replies.incrementAndGet();
+                                    reply.complete(
+                                            java.nio.charset.StandardCharsets.UTF_8
+                                                    .decode(
+                                                            ZLinkChannelEnvelope.decodeRecord(
+                                                                            parts, false)
+                                                                    .payload())
+                                                    .toString());
+                                },
+                                () -> {})),
+                null);
         closeHandlerEntered.get(2, TimeUnit.SECONDS);
 
         CompletableFuture<Void> closing = CompletableFuture.runAsync(runtime::close);

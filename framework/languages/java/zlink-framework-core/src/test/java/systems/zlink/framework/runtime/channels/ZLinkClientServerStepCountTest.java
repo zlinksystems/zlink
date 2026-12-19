@@ -130,7 +130,8 @@ public final class ZLinkClientServerStepCountTest {
                         sendWire,
                         null,
                         () -> Message.closeAll(sendWire));
-        sendDispatcher.dispatchRequest("orders", null, sendReceived);
+        var sendRec = ZLinkTestReceived.fromBackend(sendReceived);
+        sendDispatcher.dispatchClientServerRaw("orders", sendRec, null);
         workers.drain();
         assertEquals(1, sendSerializer.serializeCalls.get(), "send serialize count");
         assertEquals(1, sendSerializer.deserializeCalls.get(), "send deserialize count");
@@ -184,7 +185,8 @@ public final class ZLinkClientServerStepCountTest {
                                             SamplePayload.class));
                         },
                         () -> Message.closeAll(reqWire));
-        reqDispatcher.dispatchRequest("orders", null, reqReceived);
+        var reqRec = ZLinkTestReceived.fromBackend(reqReceived);
+        reqDispatcher.dispatchClientServerRaw("orders", reqRec, null);
         workers.drain();
         assertEquals(1, replyPartCount.get(), "ClientServer reply must use 1 Core part");
         assertEquals(SAMPLE_1K, decodedReply.get());
@@ -219,7 +221,8 @@ public final class ZLinkClientServerStepCountTest {
         try {
             var options = new ZLinkDispatchOptionsRegistration();
             options.messageFlow(ZLinkMessageFlowLogMode.NORMAL);
-            var registry = new ZLinkChannelDispatchRegistry(Runnable::run, Runnable::run, 1);
+            var workers = new ZLinkManualDispatchExecutor();
+            var registry = new ZLinkChannelDispatchRegistry(workers, workers, 1);
             registry.registerClientServer("orders", Map.of(), Map.of());
             var errors =
                     new ZLinkDispatchErrorReporter(
@@ -232,14 +235,14 @@ public final class ZLinkClientServerStepCountTest {
                                     new ZLinkJsonMessageSerializer(),
                                     new ZLinkCodecRegistration(),
                                     ZLinkHandlerActivator.reflection(),
-                                    Runnable::run,
+                                    workers,
                                     List.of()),
                             reporter,
                             errors.flow());
 
             // Case A1: unparseable protobuf head -> no reply, exactly 1 invalid_frame/drop log.
             byte[] corruptHead = new byte[] {(byte) 0xFF, (byte) 0xFF};
-            assertDroppedOnceWithoutReply(dispatcher, corruptHead, records);
+            assertDroppedOnceWithoutReply(dispatcher, workers, corruptHead, records);
 
             // Case A2: parseable head with invalid correlation_id (empty, non-ASCII, NUL, >64B)
             // -> no reply, exactly 1 invalid_frame/drop log each.
@@ -253,7 +256,7 @@ public final class ZLinkClientServerStepCountTest {
                                 .setCorrelationId(badCorrelation)
                                 .build()
                                 .toByteArray();
-                assertDroppedOnceWithoutReply(dispatcher, badHead, records);
+                assertDroppedOnceWithoutReply(dispatcher, workers, badHead, records);
             }
 
             // Case B: parseable head with valid correlation_id and another invalid field (kind=0)
@@ -303,7 +306,9 @@ public final class ZLinkClientServerStepCountTest {
                                 closeCount.incrementAndGet();
                                 message.close();
                             });
-            dispatcher.dispatchRequest("orders", null, received);
+            var rawReceived = ZLinkTestReceived.fromBackend(received);
+            dispatcher.dispatchClientServerRaw("orders", rawReceived, null);
+            workers.drain();
             ZLinkTelemetryTestFence.awaitIdle();
 
             assertEquals(1, replyPartCount.get(), "valid correlation must receive 1-part reply");
@@ -311,7 +316,9 @@ public final class ZLinkClientServerStepCountTest {
             assertEquals("protocol_error", replyErrorCode.get());
             assertEquals("corr-valid", replyCorrelation.get());
             assertEquals("null", replyBody.get(), "error reply body must be JSON null");
-            assertEquals(1, closeCount.get(), "received must be closed once");
+            assertTrue(
+                    systems.zlink.contracts.messaging.ReceivedTesting.isClosed(rawReceived),
+                    "received must be closed");
             assertEquals(
                     1,
                     records.stream()
@@ -329,6 +336,7 @@ public final class ZLinkClientServerStepCountTest {
 
     private static void assertDroppedOnceWithoutReply(
             ZLinkChannelMessageDispatcher dispatcher,
+            ZLinkManualDispatchExecutor workers,
             byte[] head,
             CopyOnWriteArrayList<String> records) {
         records.clear();
@@ -353,11 +361,15 @@ public final class ZLinkClientServerStepCountTest {
                             closeCount.incrementAndGet();
                             corrupt.close();
                         });
-        dispatcher.dispatchRequest("orders", null, received);
+        var rawCorrupt = ZLinkTestReceived.fromBackend(received);
+        dispatcher.dispatchClientServerRaw("orders", rawCorrupt, null);
+        workers.drain();
         ZLinkTelemetryTestFence.awaitIdle();
 
         assertEquals(0, replyCount.get(), "uncorrelatable header must not send a reply");
-        assertEquals(1, closeCount.get(), "received must be closed once");
+        assertTrue(
+                systems.zlink.contracts.messaging.ReceivedTesting.isClosed(rawCorrupt),
+                "received must be closed");
         assertEquals(
                 1,
                 records.stream()
@@ -422,10 +434,12 @@ public final class ZLinkClientServerStepCountTest {
                             csClosed.incrementAndGet();
                             Message.closeAll(csWire);
                         });
-        org.junit.jupiter.api.Assertions.assertThrows(
-                IllegalStateException.class,
-                () -> csDispatcher.dispatchRequest("orders", null, csReceived));
-        assertEquals(1, csClosed.get(), "ClientServer dispatchSend must close received once");
+        var rawCs = ZLinkTestReceived.fromBackend(csReceived);
+        assertTrue(csDispatcher.dispatchClientServerRaw("orders", rawCs, null));
+        workers.drain();
+        assertTrue(
+                systems.zlink.contracts.messaging.ReceivedTesting.isClosed(rawCs),
+                "ClientServer dispatchClientServerRaw must close received on lookup exception");
 
         // RouteMesh send: exception in handler lookup inside dispatchSend still closes once.
         var routeClosed = new AtomicInteger();
@@ -780,17 +794,18 @@ public final class ZLinkClientServerStepCountTest {
             byte[] bodyBytes,
             RoutingId rid) {
         List<Message> csWire = ZLinkChannelEnvelope.encodeRecord(csHeader, Message.from(bodyBytes));
-        csDispatcher.dispatchRequest(
+        csDispatcher.dispatchClientServerRaw(
                 "orders",
-                null,
-                new ZLinkBackendReceived(
-                        ZLinkBackendRequestResult.OK,
-                        Optional.of(rid),
-                        Optional.empty(),
-                        Optional.empty(),
-                        csWire,
-                        null,
-                        () -> Message.closeAll(csWire)));
+                ZLinkTestReceived.fromBackend(
+                        new ZLinkBackendReceived(
+                                ZLinkBackendRequestResult.OK,
+                                Optional.of(rid),
+                                Optional.empty(),
+                                Optional.empty(),
+                                csWire,
+                                null,
+                                () -> Message.closeAll(csWire))),
+                null);
         List<Message> routeParts =
                 ZLinkChannelEnvelope.encode(routeHeader, Message.from(bodyBytes));
         routeDispatcher.dispatch(

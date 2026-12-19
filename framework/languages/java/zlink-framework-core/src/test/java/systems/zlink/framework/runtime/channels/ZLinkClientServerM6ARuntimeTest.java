@@ -38,6 +38,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitor;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
 import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapter;
+import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptorKey;
@@ -581,7 +582,7 @@ final class ZLinkClientServerM6ARuntimeTest {
                         },
                         () -> {});
 
-        assertTrue(sockets.tryHandleClientServerControl("orders", router(), received));
+        assertTrue(dispatchControl(sockets, "orders", router(), received));
         assertEquals(1, reply.size());
         try (Message response = reply.get(0)) {
             ZLinkClientServerServiceWire.Admit admit =
@@ -615,7 +616,7 @@ final class ZLinkClientServerM6ARuntimeTest {
                         },
                         () -> {});
 
-        assertTrue(sockets.tryHandleClientServerControl("orders", router, received));
+        assertTrue(dispatchControl(sockets, "orders", router, received));
         assertTrue(router.disconnected.isEmpty());
         assertEquals(1, reply.size());
         try (Message response = reply.get(0)) {
@@ -642,7 +643,7 @@ final class ZLinkClientServerM6ARuntimeTest {
                         parts -> replies.add(parts.getFirst().toByteArray()),
                         () -> {});
 
-        assertTrue(sockets.tryHandleClientServerControl("orders", router, request));
+        assertTrue(dispatchControl(sockets, "orders", router, request));
         assertTrue(replies.isEmpty());
         assertTrue(router.sent.isEmpty());
         assertTrue(router.disconnected.isEmpty());
@@ -653,7 +654,7 @@ final class ZLinkClientServerM6ARuntimeTest {
                         Optional.empty(),
                         Optional.empty(),
                         List.of(Message.from(probe)));
-        assertTrue(sockets.tryHandleClientServerControl("orders", router, send));
+        assertTrue(dispatchControl(sockets, "orders", router, send));
         assertEquals(1, router.sent.size());
         assertArrayEquals(
                 ZLinkClientServerServiceWire.encodeLivenessAck(91), router.sent.getFirst());
@@ -683,7 +684,7 @@ final class ZLinkClientServerM6ARuntimeTest {
                         Optional.empty(),
                         List.of(Message.from(hello)));
 
-        assertTrue(sockets.tryHandleClientServerControl("orders", router, received));
+        assertTrue(dispatchControl(sockets, "orders", router, received));
         assertFalse(sockets.clientServerServerPeersForChannel("orders").containsKey(source));
         assertTrue(router.sent.isEmpty());
     }
@@ -700,7 +701,8 @@ final class ZLinkClientServerM6ARuntimeTest {
                         ZLinkClientServerServiceWire.encodeHello(
                                 new ZLinkClientServerServiceWire.Hello("orders", "default", 4096)));
         assertTrue(
-                sockets.tryHandleClientServerControl(
+                dispatchControl(
+                        sockets,
                         "orders",
                         router,
                         new ZLinkBackendReceived(
@@ -737,7 +739,7 @@ final class ZLinkClientServerM6ARuntimeTest {
                         Optional.of(1L),
                         List.of(hello),
                         parts -> {});
-        assertTrue(sockets.tryHandleClientServerControl("orders", router, received));
+        assertTrue(dispatchControl(sockets, "orders", router, received));
 
         long base = System.nanoTime();
         sockets.tickClientServerLiveness(base + TimeUnit.SECONDS.toNanos(6));
@@ -750,7 +752,8 @@ final class ZLinkClientServerM6ARuntimeTest {
         assertEquals(probe.probeId(), retry.probeId());
         Message wrongAck =
                 Message.from(ZLinkClientServerServiceWire.encodeLivenessAck(probe.probeId()));
-        sockets.tryHandleClientServerControl(
+        dispatchControl(
+                sockets,
                 "orders",
                 router,
                 new ZLinkBackendReceived(
@@ -778,7 +781,8 @@ final class ZLinkClientServerM6ARuntimeTest {
                                     new ZLinkClientServerServiceWire.Hello(
                                             "orders", "default", 4096)));
             assertTrue(
-                    sockets.tryHandleClientServerControl(
+                    dispatchControl(
+                            sockets,
                             "orders",
                             router,
                             new ZLinkBackendReceived(
@@ -804,7 +808,7 @@ final class ZLinkClientServerM6ARuntimeTest {
                                         java.util.Map.of(),
                                         null),
                                 Message.from("ordinary-message")))) {
-            assertFalse(sockets.tryHandleClientServerControl("orders", router, received));
+            assertFalse(dispatchControl(sockets, "orders", router, received));
         }
         long afterReceive = System.nanoTime();
         sockets.tickClientServerLiveness(beforeReceive + TimeUnit.SECONDS.toNanos(15));
@@ -1312,6 +1316,29 @@ final class ZLinkClientServerM6ARuntimeTest {
         synchronized ZLinkClientServerServerDescriptor current() {
             return current;
         }
+    }
+
+    private static boolean dispatchControl(
+            ZLinkChannelSocketRegistry sockets,
+            String channelName,
+            ZLinkBackendRouterSocket router,
+            ZLinkBackendReceived source) {
+        Received received = ZLinkTestReceived.fromBackend(source);
+        ZLinkRecordCodec.Ranges ranges;
+        try {
+            ranges = ZLinkRecordCodec.decode(received.singlePartOrThrow().dataBuffer());
+        } catch (IllegalArgumentException malformed) {
+            received.close();
+            return true;
+        }
+        var peers = sockets.clientServerServerPeersForChannel(channelName);
+        if (ranges.kind() == ZLinkRecordCodec.CHANNEL) {
+            sockets.recordClientServerApplication(peers, received);
+            received.close();
+            return false;
+        }
+        sockets.handleClientServerControl(channelName, router, received, peers, ranges);
+        return true;
     }
 
     private static ZLinkBackendRouterSocket router() {
