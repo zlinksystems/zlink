@@ -695,7 +695,7 @@ task_t<void> client_server_location_runtime_t::request_transport_turn (std::func
     co_await result;
 }
 
-void client_server_location_runtime_t::run_transport_turns ()
+void client_server_location_runtime_t::run_transport_turns (offload_executor_t::role_t &role)
 {
     for (;;) {
         std::shared_ptr<worker_request_t> request;
@@ -709,6 +709,8 @@ void client_server_location_runtime_t::run_transport_turns ()
             request = std::move (*found);
             _worker_requests.erase (found);
         }
+        // The waiting reconcile may resume here and call the application's Store.
+        const offload_executor_t::receive_pause_t pause (*_transport_workers, role);
         auto result = [&] {
             try {
                 request->transport_turn ();

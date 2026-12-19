@@ -117,7 +117,7 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     request_publication (location_write_intent_t intent = location_write_intent_t::renew) noexcept;
     task_t<bool> request_publication_task (location_write_intent_t intent);
     task_t<void> request_transport_turn (std::function<void ()> work);
-    void run_transport_turns ();
+    void run_transport_turns (offload_executor_t::role_t &role);
     task_t<bool> publish_servers_task (location_write_intent_t intent);
     task_t<void> pump ();
     task_t<worker_lane_snapshot_t> run_worker_turn ();

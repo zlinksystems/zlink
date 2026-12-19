@@ -35,6 +35,31 @@ class offload_executor_t
         virtual bool publish () { return false; }
         virtual turns_t *completions () { return nullptr; }
         virtual void dispatch_remaining () {}
+
+      private:
+        friend class offload_executor_t;
+        // Shared with the batches the role handed over, which may outlive it.
+        // Written by the thread holding the role, under the pool mutex.
+        std::shared_ptr<bool> _receiving = std::make_shared<bool> (false);
+    };
+
+    // Surrounds whatever may hold a receive role: its blocking wait and calls
+    // into application code. Outside such a pause the role ends its rotations
+    // without outside help, so no idle worker is woken for the continuations it
+    // handed over. Each rotation end brings one worker to the unclaimed items,
+    // by handoff or by a wake, and so does entering a pause. The batches of a
+    // role that never uses this scope always have a worker on its way.
+    class receive_pause_t
+    {
+      public:
+        receive_pause_t (offload_executor_t &executor, role_t &role) noexcept;
+        ~receive_pause_t ();
+        receive_pause_t (const receive_pause_t &) = delete;
+        receive_pause_t &operator= (const receive_pause_t &) = delete;
+
+      private:
+        offload_executor_t &_executor;
+        role_t &_role;
     };
 
     template <typename Work> static void run_application_turn (Work &&work) noexcept
@@ -138,9 +163,16 @@ class offload_executor_t
     static thread_local const offload_executor_t *_current_worker_executor;
     // A receive rotation's continuations. Workers claim items with one atomic
     // increment each; the queue lock is taken per claimer, not per item.
+    // While items are unclaimed, either the role that handed the batch over is
+    // between its pauses or one idle worker is on its way: an arriving worker
+    // wakes the next one before it runs an item. A blocked continuation never
+    // holds the others.
     struct native_batch_t
     {
-        explicit native_batch_t (turns_t &&work) : items (std::move (work)) {}
+        native_batch_t (turns_t &&work, std::shared_ptr<const bool> receiving_) :
+            items (std::move (work)), receiving (std::move (receiving_))
+        {
+        }
         std::size_t unclaimed () const noexcept
         {
             const auto claimed = next.load (std::memory_order_relaxed);
@@ -148,7 +180,11 @@ class offload_executor_t
         }
         turns_t items;
         std::atomic<std::size_t> next{0};
-        std::size_t assigned = 0; // Protected by the pool mutex.
+        // Workers that were woken for the batch and have not arrived yet.
+        // Protected by the pool mutex.
+        std::size_t assigned = 0;
+        // Empty for a batch that no receive role handed over.
+        std::shared_ptr<const bool> receiving;
     };
     using work_t = std::variant<std::function<void ()>,
                                 std::function<void (std::stop_token)>,
@@ -176,11 +212,13 @@ class offload_executor_t
     bool idle_workers_exceed_locked (std::size_t count) const noexcept;
     void add_idle_locked (worker_t &worker) noexcept;
     void remove_idle_locked (worker_t &worker) noexcept;
-    std::shared_ptr<worker_t> assign_worker_locked (worker_t *current);
+    std::shared_ptr<worker_t> assign_worker_locked (worker_t *current, bool rotation_ended = false);
+    std::shared_ptr<worker_t> assign_after_rotation (const role_t &role);
     void drop_exhausted_batches_locked () noexcept;
-    std::deque<work_item_t>::iterator next_assignable_locked () noexcept;
+    std::deque<work_item_t>::iterator next_assignable_locked (bool rotating = false) noexcept;
     void begin_batch_locked (worker_t &worker) noexcept;
-    void push_batch_locked (turns_t &work);
+    void pause_receiving (role_t &role);
+    void push_batch_locked (turns_t &work, std::shared_ptr<const bool> receiving = {});
     void dispatch_pending ();
     void wake_workers ();
     std::shared_ptr<worker_t> try_handoff (worker_t &worker);

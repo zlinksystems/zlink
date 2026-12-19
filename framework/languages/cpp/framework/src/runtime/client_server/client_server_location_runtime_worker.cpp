@@ -197,7 +197,7 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
     auto &next_worker_deadline = role.next_worker_deadline;
     for (;;) {
         // Reconcile can await registration while the worker remains the poller owner.
-        run_transport_turns ();
+        run_transport_turns (role);
         if (pending_maintenance && pending_maintenance->await_ready ()) {
             auto completed = std::move (pending_maintenance);
             const auto &result = detail::task_result_access_t::read (*completed);
@@ -208,12 +208,15 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
             if (!reconcile_after_publish) {
                 // Completion may resume the coordinator and enqueue its next
                 // request, so it must run outside the request-queue mutex.
+                const offload_executor_t::receive_pause_t pause (*_transport_workers, role);
                 for (const auto &request : serving)
                     request->completion.complete (result_t<bool>::success (published));
                 serving.clear ();
                 _server_progress_changed.notify_all ();
             }
             if (reconcile_after_publish && result && !_stopping.load (std::memory_order_acquire)) {
+                // The application's Location Store may hold this thread.
+                const offload_executor_t::receive_pause_t pause (*_transport_workers, role);
                 pending_reconcile = std::make_shared<task_t<void>> (
                   reconcile_task ([this] (std::function<void ()> work) {
                       return request_transport_turn (std::move (work));
@@ -261,6 +264,8 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
                                })
                     ? location_write_intent_t::new_claim
                     : location_write_intent_t::renew;
+                // The application's Location Store may hold this thread.
+                const offload_executor_t::receive_pause_t pause (*_transport_workers, role);
                 pending_maintenance =
                   std::make_shared<task_t<bool>> (publish_servers_task (intent));
                 detail::observe_task_terminal (
@@ -318,8 +323,14 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
             transport_completion_scope_t collect (role.turns);
             detail::backend::received_activity_t activity;
             zlink::poll_event_t readiness;
-            const auto count = _transport_poller->wait (
-              &readiness, 1, std::chrono::ceil<std::chrono::milliseconds> (wake_at - after_pump));
+            auto count =
+              _transport_poller->wait (&readiness, 1, std::chrono::milliseconds::zero ());
+            if (count == 0) {
+                const offload_executor_t::receive_pause_t pause (*_transport_workers, role);
+                count = _transport_poller->wait (
+                  &readiness, 1,
+                  std::chrono::ceil<std::chrono::milliseconds> (wake_at - after_pump));
+            }
             if (count == 1 && _wake_timer->is_event (readiness)) {
                 _wake_timer->consume ();
                 // Input received during a turn still needs a subsequent turn.
