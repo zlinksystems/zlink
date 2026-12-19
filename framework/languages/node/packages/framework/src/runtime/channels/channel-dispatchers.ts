@@ -254,7 +254,8 @@ export class ZLinkChannelRequestDispatcher {
         received.replyToken,
         router,
         signal,
-        `Channel server '${this.options.channelName}' received a message for channel '${envelope.header.channelName}'.`
+        `Channel server '${this.options.channelName}' received a message for channel '${envelope.header.channelName}'.`,
+        false
       );
       return;
     }
@@ -516,7 +517,8 @@ export class ZLinkChannelRequestDispatcher {
       reply(routingId: unknown, replyToken: unknown): ZLinkMultipartReplyOperation;
     },
     signal: AbortSignal | undefined,
-    message: string
+    message: string,
+    reportDispatchError = true
   ): void {
     const protocolError = new ZLinkFrameworkException(
       ZLinkFrameworkErrorKind.ProtocolError,
@@ -541,49 +543,55 @@ export class ZLinkChannelRequestDispatcher {
       );
       try {
         this.submitReplyParts(router, routingId, replyToken, errorParts, signal);
-        this.options.dispatchErrors.report({
-          surface: ZLinkDispatchErrorSurface.Channel,
-          messageKind,
-          reason: ZLinkRuntimeDispatchErrorReason.InvalidFrame,
-          action: ZLinkRuntimeDispatchErrorAction.ReplyError,
-          channelName: this.options.channelName,
-          channelRouteKind: 'client_server',
-          packetName,
-          correlationId,
-          flowId: header.flowId,
-          flowOrigin: header.flowOrigin,
-          error: protocolError
-        });
+        if (reportDispatchError) {
+          this.options.dispatchErrors.report({
+            surface: ZLinkDispatchErrorSurface.Channel,
+            messageKind,
+            reason: ZLinkRuntimeDispatchErrorReason.InvalidFrame,
+            action: ZLinkRuntimeDispatchErrorAction.ReplyError,
+            channelName: this.options.channelName,
+            channelRouteKind: 'client_server',
+            packetName,
+            correlationId,
+            flowId: header.flowId,
+            flowOrigin: header.flowOrigin,
+            error: protocolError
+          });
+        }
       } catch (replyError) {
-        this.options.dispatchErrors.report({
-          surface: ZLinkDispatchErrorSurface.Channel,
-          messageKind,
-          reason: ZLinkRuntimeDispatchErrorReason.ReplyPathMissing,
-          action: ZLinkRuntimeDispatchErrorAction.Drop,
-          channelName: this.options.channelName,
-          channelRouteKind: 'client_server',
-          packetName,
-          correlationId,
-          flowId: header.flowId,
-          flowOrigin: header.flowOrigin,
-          error: replyError
-        });
+        if (reportDispatchError) {
+          this.options.dispatchErrors.report({
+            surface: ZLinkDispatchErrorSurface.Channel,
+            messageKind,
+            reason: ZLinkRuntimeDispatchErrorReason.ReplyPathMissing,
+            action: ZLinkRuntimeDispatchErrorAction.Drop,
+            channelName: this.options.channelName,
+            channelRouteKind: 'client_server',
+            packetName,
+            correlationId,
+            flowId: header.flowId,
+            flowOrigin: header.flowOrigin,
+            error: replyError
+          });
+        }
       }
       return;
     }
-    this.options.dispatchErrors.report({
-      surface: ZLinkDispatchErrorSurface.Channel,
-      messageKind,
-      reason: ZLinkRuntimeDispatchErrorReason.InvalidFrame,
-      action: ZLinkRuntimeDispatchErrorAction.Drop,
-      channelName: this.options.channelName,
-      channelRouteKind: 'client_server',
-      packetName,
-      correlationId,
-      flowId: header.flowId,
-      flowOrigin: header.flowOrigin,
-      error: protocolError
-    });
+    if (reportDispatchError) {
+      this.options.dispatchErrors.report({
+        surface: ZLinkDispatchErrorSurface.Channel,
+        messageKind,
+        reason: ZLinkRuntimeDispatchErrorReason.InvalidFrame,
+        action: ZLinkRuntimeDispatchErrorAction.Drop,
+        channelName: this.options.channelName,
+        channelRouteKind: 'client_server',
+        packetName,
+        correlationId,
+        flowId: header.flowId,
+        flowOrigin: header.flowOrigin,
+        error: protocolError
+      });
+    }
   }
 
   submitReplyParts(

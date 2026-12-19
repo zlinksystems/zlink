@@ -158,6 +158,7 @@ test('Wrong-channel request and send skip handlers, log every message with 4 fie
     (entry) => entry.eventName === 'zlink.runtime.client_server.wrong_channel'
   );
   assert.equal(wrongChannelLogs.length, 3, 'every wrong-channel message must be logged without dedup');
+  assert.equal(reported.length, 0, 'wrong-channel must not double-log via dispatchErrors.report');
   for (const entry of wrongChannelLogs) {
     assert.equal(entry.severityNumber, SeverityNumber.ERROR);
     assert.equal(entry.severityText, 'ERROR');
