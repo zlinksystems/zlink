@@ -12,6 +12,7 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
 {
     private const int ClosedBit = int.MinValue;
     private const int DefaultPeerWeight = 100;
+    private const int MaxUnsolicitedDrainPerPoll = 64;
     private const nuint DealerSlot = 1;
     private const nuint MonitorSlot = 2;
 
@@ -895,10 +896,12 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
     }
 
     // Spec 02-channel-messaging §8: any unsolicited non-reply DATA on a Client DEALER
-    // is a ProtocolError; log/record it and keep the connection open.
+    // is a ProtocolError; log/record every message and keep the connection open.
+    // PM review S4: bound per-poll drain so a flooding peer cannot starve completions
+    // or monitor processing on the receive loop.
     private void DrainUnsolicitedDealerData(Received storage)
     {
-        while (true)
+        for (var drained = 0; drained < MaxUnsolicitedDrainPerPoll; drained++)
         {
             bool received;
             try
