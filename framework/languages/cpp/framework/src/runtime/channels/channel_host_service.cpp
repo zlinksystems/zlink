@@ -22,6 +22,7 @@
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/fanout/fanout_subscription.hpp"
 #include "runtime/handlers/handler_registry_runtime.hpp"
+#include "runtime/messaging/submit_result_mapper.hpp"
 
 #include <zlink/Contracts/Core/context.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
@@ -465,7 +466,7 @@ class channel_host_service_t::server_loop_t
                 try {
                     if (result) {
                         if (result.value ().size () != 0 && routing_id && reply_token)
-                            reply (*routing_id, *reply_token, result.value ());
+                            reply (*routing_id, *reply_token, result.value (), &parts);
                     } else {
                         failure = result.exception ();
                     }
@@ -532,11 +533,57 @@ class channel_host_service_t::server_loop_t
 
     void reply (const zlink::routing_id_t &routing_id,
                 const zlink::reply_token_t &reply_token,
-                const messaging::message_parts_t &parts)
+                const messaging::message_parts_t &parts,
+                const messaging::message_parts_t *request_parts = nullptr,
+                const messaging::envelope_header_t *request_header = nullptr)
     {
         try {
             auto wire = parts[0];
             _source->router ().reply (routing_id, reply_token).message (wire).submit ();
+        }
+        catch (const zlink::submit_error_t &submit_error) {
+            // Spec 06-wire-protocol.ko.md:211-212: when a Server reply exceeds Client's
+            // max_message_size (EMSGSIZE), reply Rejected so the Client does not wait for timeout.
+            if (messaging::is_submit_message_too_large (submit_error)) {
+                std::optional<messaging::envelope_header_t> decoded_storage;
+                const messaging::envelope_header_t *header = request_header;
+                if (!header && request_parts) {
+                    if (auto decoded =
+                          messaging::envelope_codec_t{}.decode_header (*request_parts, false)) {
+                        decoded_storage.emplace (std::move (decoded.value ()));
+                        header = &*decoded_storage;
+                    }
+                }
+                if (header) {
+                    try {
+                        detail::channel_reply_writer_t writer;
+                        const framework_exception_t rejected (
+                          framework_error_kind_t::rejected,
+                          "ClientServer reply exceeds client max_message_size");
+                        auto err_parts = writer.reply_error_record (_channel_name, *header, rejected);
+                        auto err_wire = err_parts[0];
+                        _source->router ().reply (routing_id, reply_token).message (err_wire).submit ();
+                        return;
+                    }
+                    catch (...) {
+                    }
+                }
+            }
+            const auto error = std::current_exception ();
+            detail::dispatch_error_reporter_t (_runtime.dispatch_options_ref ()).report_lazy ([&] {
+                return message_dispatch_error_event_t{dispatch_error_surface_t::channel,
+                                                      dispatch_message_kind_t::response,
+                                                      dispatch_error_reason_t::unexpected_reply,
+                                                      dispatch_error_action_t::drop,
+                                                      std::nullopt,
+                                                      _channel_name,
+                                                      std::nullopt,
+                                                      std::nullopt,
+                                                      std::nullopt,
+                                                      std::nullopt,
+                                                      std::nullopt,
+                                                      error};
+            });
         }
         catch (...) {
             const auto error = std::current_exception ();

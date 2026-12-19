@@ -538,20 +538,30 @@ bool raw_route_port_t::reply (const zlink::routing_id_t &source,
                               const zlink::reply_token_t &token,
                               std::vector<zlink::message_t> messages)
 {
+    return reply_with_outcome (source, token, std::move (messages))
+           == raw_reply_outcome_t::delivered;
+}
+
+raw_reply_outcome_t raw_route_port_t::reply_with_outcome (const zlink::routing_id_t &source,
+                                                          const zlink::reply_token_t &token,
+                                                          std::vector<zlink::message_t> messages)
+{
     if (messages.empty ())
         throw std::invalid_argument ("raw route reply requires request context and message parts");
     std::lock_guard lock (*_socket_mutex);
     if (_socket == nullptr)
-        return false;
+        return raw_reply_outcome_t::failed;
     auto operation = std::move (_socket->reply (source, token)).message (messages[0]);
     for (std::size_t index = 1; index < messages.size (); ++index)
         operation = std::move (operation).message (messages[index]);
     try {
         std::move (operation).submit ();
-        return true;
+        return raw_reply_outcome_t::delivered;
     }
-    catch (const zlink::submit_error_t &) {
-        return false;
+    catch (const zlink::submit_error_t &error) {
+        if (runtime::messaging::is_submit_message_too_large (error))
+            return raw_reply_outcome_t::message_too_large;
+        return raw_reply_outcome_t::failed;
     }
 }
 

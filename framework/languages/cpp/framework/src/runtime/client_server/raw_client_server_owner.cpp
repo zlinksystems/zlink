@@ -882,8 +882,16 @@ task_t<bool> raw_client_server_server_t::reply (const mesh::service_mailbox_reco
     header.content_type = std::move (content_type);
     std::vector<zlink::message_t> parts;
     parts.push_back (messaging::envelope_codec_t{}.encode_channel_record (header, body.bytes ()));
-    const auto delivered =
-      port->reply (request.source_rid (), *request.reply_token (), std::move (parts));
+    const auto outcome =
+      port->reply_with_outcome (request.source_rid (), *request.reply_token (), std::move (parts));
+    if (outcome == detail::backend::raw_reply_outcome_t::message_too_large) {
+        // Spec 06-wire-protocol.ko.md:211-212: when a Server reply exceeds Client's
+        // max_message_size (EMSGSIZE), reply Rejected so the Client does not wait for timeout.
+        const framework_exception_t rejected (
+          framework_error_kind_t::rejected, "ClientServer reply exceeds client max_message_size");
+        co_return co_await reply (request, rejected);
+    }
+    const bool delivered = outcome == detail::backend::raw_reply_outcome_t::delivered;
     trace_client_server_lazy ("server-reply", [&] {
         return "channel=" + request_header.channel_name + " packet=" + request_header.message_name
                + " client=" + routing_id_label (request.source_routing_id) + " reply_token="
