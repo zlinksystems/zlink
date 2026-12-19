@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.channels;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
@@ -599,6 +600,29 @@ final class ZLinkChannelMessageDispatcher {
                                                 null,
                                                 0L);
                                     } catch (RuntimeException | Error replyFailure) {
+                                        if (isMessageTooLarge(replyFailure)
+                                                && packet.header().canCorrelateReply()) {
+                                            try {
+                                                errors.replyError(
+                                                        received,
+                                                        ZLinkDispatchErrorSurface.CHANNEL,
+                                                        ZLinkDispatchMessageKind.REQUEST,
+                                                        ZLinkDispatchErrorReason
+                                                                .PAYLOAD_ENCODE_FAILED,
+                                                        packetName,
+                                                        channelName,
+                                                        sourceRid,
+                                                        packet.header(),
+                                                        new ZLinkFrameworkException(
+                                                                ZLinkFrameworkErrorKind.REJECTED,
+                                                                "server reply exceeded maximum"
+                                                                        + " message size",
+                                                                replyFailure));
+                                                return null;
+                                            } catch (RuntimeException | Error errorReplyFailure) {
+                                                replyFailure.addSuppressed(errorReplyFailure);
+                                            }
+                                        }
                                         errors.report(
                                                 ZLinkDispatchErrorSurface.CHANNEL,
                                                 ZLinkDispatchMessageKind.REQUEST,
@@ -606,7 +630,7 @@ final class ZLinkChannelMessageDispatcher {
                                                 ZLinkDispatchErrorAction.DROP,
                                                 packetName,
                                                 channelName,
-                                                null,
+                                                sourceRid,
                                                 replyFailure);
                                     }
                                 }
@@ -728,6 +752,17 @@ final class ZLinkChannelMessageDispatcher {
             flowScope.close();
             received.parts().forEach(Message::close);
         }
+    }
+
+    private static boolean isMessageTooLarge(Throwable failure) {
+        Throwable current = failure;
+        while (current != null) {
+            if (current instanceof ZlinkSubmitException submit && submit.isMessageTooLarge()) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     private static <T> CompletionStage<T> invokeStarted(Supplier<CompletionStage<T>> invocation) {

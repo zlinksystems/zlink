@@ -340,6 +340,50 @@ class ZLinkClientServerProtocolTest {
         }
     }
 
+    @Test
+    void oversizedServerReplySendsRejectedErrorReplyToClient() throws Exception {
+        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
+        options.addClientServerChannel("orders")
+                .server()
+                .setBindHost("127.0.0.1")
+                .addRequestHandler(LargeReplyHandler.class, Ping.class, Pong.class)
+                .listen();
+
+        var backendFactory = new ZLinkJavaBackendAdapterFactory();
+        var adapterOptions = new ZLinkBackendAdapterOptions(Duration.ofSeconds(5));
+        try (ZLinkChannelRuntime runtime =
+                        new ZLinkChannelRuntime(
+                                backendFactory.createChannelAdapter(adapterOptions),
+                                options.registration(),
+                                new ZLinkJsonMessageSerializer(),
+                                type ->
+                                        type == LargeReplyHandler.class
+                                                ? new LargeReplyHandler()
+                                                : null);
+                Context rawCtx = Zlink.createContext();
+                DealerSocket dealer = rawCtx.createDealerSocket();
+                SocketMonitor monitor = dealer.monitorOpen(MonitorEventType.CONNECTION_READY);
+                AutoCloseable dealerPoller = startDealerPoller(dealer)) {
+            String endpoint =
+                    runtime.listenerEndpoint(ZLinkListenerKind.CLIENT_SERVER, "orders");
+            dealer.options().linger(Duration.ZERO);
+            // Small client maxMessageSize forces Core to reject the 4096-byte reply with EMSGSIZE.
+            dealer.options().maxMessageSize(256);
+            dealer.setRoutingId(RoutingId.from(UUID.randomUUID()));
+            dealer.connect(endpoint);
+            awaitReady(monitor);
+
+            ZLinkChannelEnvelope.Header reply =
+                    sendRequest(
+                            dealer,
+                            "orders",
+                            ZLinkChannelEnvelope.KIND_REQUEST,
+                            Ping.class.getSimpleName());
+            ZLinkFrameworkException err = ZLinkFrameworkErrorReply.failure(reply);
+            assertNotNull(err, "expected REJECTED error reply instead of normal response");
+            assertEquals(ZLinkFrameworkErrorKind.REJECTED, err.kind());
+        }
+    }
 
     static void sendOneWay(
             DealerSocket dealer, String channelName, int kind, String messageName) {
@@ -460,6 +504,12 @@ class ZLinkClientServerProtocolTest {
         }
     }
 
+    public static final class LargeReplyHandler implements ZLinkRequestHandler<Ping, Pong> {
+        @Override
+        public CompletionStage<Pong> handle(Ping request, ZLinkMessageContext context) {
+            return CompletableFuture.completedFuture(new Pong("x".repeat(4096)));
+        }
+    }
 
     public static final class NoOpNoticeHandler implements ZLinkSendHandler<Notice> {
         @Override
