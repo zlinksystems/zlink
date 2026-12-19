@@ -1181,7 +1181,15 @@ class measurement_t
     bool _primary;
     payload_pattern_t _pattern;
     const std::uint64_t _instance_id;
-    mutable std::mutex _gate;
+    // Frequently written atomics: each on its own cache line to prevent false sharing.
+    alignas (64) std::atomic<std::uint64_t> _inflight{0};
+    alignas (64) std::atomic<std::uint64_t> _max_inflight{0};
+    alignas (64) std::atomic<std::uint64_t> _active_handlers{0};
+    // Read on every operation, written only at phase transitions / drain wait.
+    alignas (64) std::atomic<const phase_window_t *> _window{nullptr};
+    std::atomic<bool> _drain_waiting{false};
+    // Cold / phase-boundary state and locks, kept off every hot cache line above.
+    alignas (64) mutable std::mutex _gate;
     mutable std::mutex _error_gate;
     mutable std::condition_variable _phase_done;
     process_sampler_t _sampler;
@@ -1190,11 +1198,8 @@ class measurement_t
     std::unordered_map<std::string, std::uint64_t> _counts, _by_kind, _harness, _language;
     std::vector<json> _errors;
     json _public_state_samples = json::array ();
-    std::atomic<std::uint64_t> _inflight{0}, _max_inflight{0}, _active_handlers{0};
-    std::atomic<bool> _drain_waiting{false};
     std::uint64_t _connected = 0, _connection_failures = 0;
     std::deque<phase_window_t> _windows;
-    std::atomic<const phase_window_t *> _window{nullptr};
     std::optional<std::string> _start_unix, _end_unix;
     std::string _reset_seq = "0";
     std::atomic<bool> _final{false};
