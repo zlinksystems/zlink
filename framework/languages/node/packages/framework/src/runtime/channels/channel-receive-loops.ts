@@ -1,4 +1,4 @@
-import type { RoutingId } from '../../contracts';
+import type { RoutingId, ZLinkFrameworkErrorKind } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
 import {
   RECEIVE_BATCH_MESSAGE_LIMIT,
@@ -75,7 +75,8 @@ interface ZLinkChannelRequestDispatchLoop {
     },
     signal?: AbortSignal,
     decodedHeader?: ZLinkChannelEnvelopeHeader,
-    receivedAt?: Date
+    receivedAt?: Date,
+    arrivalRejectionKind?: ZLinkFrameworkErrorKind | null
   ): boolean | void | Promise<boolean | void>;
 }
 
@@ -245,12 +246,18 @@ class ChannelInboundDispatchItem implements ChannelDispatchItem {
     private readonly received: ZLinkChannelLoopReceived,
     private readonly signal: AbortSignal | undefined,
     private readonly receivedAt: Date,
+    private readonly arrivalRejectionKind: ZLinkFrameworkErrorKind | null,
     readonly permit: ApplicationJobQueuePermit,
     readonly reportError: ChannelDispatchErrorReporter | undefined
   ) {}
 
   run(): boolean | void | Promise<boolean | void> {
-    return this.loop.dispatchReceived(this.received, this.signal, this.receivedAt);
+    return this.loop.dispatchReceived(
+      this.received,
+      this.signal,
+      this.receivedAt,
+      this.arrivalRejectionKind
+    );
   }
 
   finish(consumed: boolean): void {
@@ -344,7 +351,8 @@ export class ZLinkChannelReceiveLoop {
     private readonly roundRobin?: ZLinkReceiveRoundRobinCoordinator,
     private readonly applicationDispatchQueue = new ChannelDispatchQueue(),
     private readonly receivedAtClock: () => Date = () => new Date(),
-    private readonly beforeRecv?: () => void
+    private readonly beforeRecv?: () => void,
+    private readonly inspectAdmission?: () => ZLinkFrameworkErrorKind | undefined
   ) {
     this.receiveOwner = roundRobin?.register() ?? Symbol('channel-receive-owner');
   }
@@ -412,6 +420,8 @@ export class ZLinkChannelReceiveLoop {
                 break;
               }
               const receivedAt = this.receivedAtClock();
+              const arrivalRejectionKind: ZLinkFrameworkErrorKind | null =
+                this.inspectAdmission?.() ?? null;
               const receivedBytes =
                 received.payload !== undefined
                   ? received.payload.byteLength
@@ -442,6 +452,7 @@ export class ZLinkChannelReceiveLoop {
                     received,
                     signal,
                     receivedAt,
+                    arrivalRejectionKind,
                     applicationJobPermit,
                     this.reportError
                   )
@@ -485,9 +496,17 @@ export class ZLinkChannelReceiveLoop {
   dispatchReceived(
     received: ZLinkChannelLoopReceived,
     signal: AbortSignal | undefined,
-    receivedAt: Date
+    receivedAt: Date,
+    arrivalRejectionKind?: ZLinkFrameworkErrorKind | null
   ): boolean | void | Promise<boolean | void> {
-    return this.dispatcher.dispatch(received, this.router, signal, undefined, receivedAt);
+    return this.dispatcher.dispatch(
+      received,
+      this.router,
+      signal,
+      undefined,
+      receivedAt,
+      arrivalRejectionKind
+    );
   }
 
   private classify(received: {

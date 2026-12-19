@@ -610,7 +610,11 @@ export class ZLinkChannelRuntimeLifecycle {
         this.receiveRoundRobin,
         undefined,
         undefined,
-        () => this.options.sockets.drainClientServerRouterMonitor(channelName)
+        () => this.options.sockets.drainClientServerRouterMonitor(channelName),
+        () =>
+          this.options.sockets.isClientServerServerAcceptingWork(channelName)
+            ? undefined
+            : this.options.sockets.clientServerServerRejectionKind()
       );
       this.channelReceiveLoops.push(loop);
       tasks.push(taskRunner.run(`channel:${channelName}`, (signal) => loop.run(signal)));

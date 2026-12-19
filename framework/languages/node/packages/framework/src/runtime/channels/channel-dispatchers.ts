@@ -174,7 +174,8 @@ export class ZLinkChannelRequestDispatcher {
     },
     signal?: AbortSignal,
     decodedHeader?: ZLinkChannelEnvelopeHeader,
-    receivedAt: Date = this.options.receivedAtClock?.() ?? new Date()
+    receivedAt: Date = this.options.receivedAtClock?.() ?? new Date(),
+    arrivalRejectionKind?: ZLinkFrameworkErrorKind | null
   ): boolean | void | Promise<boolean | void> {
     if (received.spotId !== null && received.spotId !== undefined) {
       if (received.send === undefined) {
@@ -257,8 +258,14 @@ export class ZLinkChannelRequestDispatcher {
       );
       return;
     }
-    if (this.options.isAcceptingWork !== undefined && !this.options.isAcceptingWork()) {
-      const kind = this.options.rejectionErrorKind?.() ?? ZLinkFrameworkErrorKind.Rejected;
+    const rejectionKind =
+      arrivalRejectionKind !== undefined
+        ? (arrivalRejectionKind ?? undefined)
+        : this.options.isAcceptingWork !== undefined && !this.options.isAcceptingWork()
+          ? (this.options.rejectionErrorKind?.() ?? ZLinkFrameworkErrorKind.Rejected)
+          : undefined;
+    if (rejectionKind !== undefined) {
+      const kind = rejectionKind;
       if (envelope.header.kind === ZLinkChannelMessageKind.Request) {
         const rejection = new ZLinkFrameworkException(
           kind,

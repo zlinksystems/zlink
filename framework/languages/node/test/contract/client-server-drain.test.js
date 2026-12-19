@@ -495,3 +495,232 @@ test('Arriving request during drain receives Rejected, and after server queue st
   }
   await sockets.dispose();
 });
+
+test('M1: requests already queued before drain/fencing complete normally while post-drain/fencing/stopped arrivals are rejected', async () => {
+  const {
+    ZLinkChannelReceiveLoop,
+    ChannelDispatchQueue
+  } = require('../../packages/framework/dist/runtime/channels/channel-receive-loops');
+  const {
+    ZLinkChannelSocketRegistry
+  } = require('../../packages/framework/dist/runtime/channels/channel-socket-registry');
+  const {
+    ApplicationJobQueue,
+    resolveApplicationJobQueueConfiguration
+  } = require('../../packages/framework/dist/runtime/host/application-job-queue');
+
+  const registration = framework.createFrameworkRegistration({
+    channels: {
+      orders: {
+        server: { bind: 'tcp://127.0.0.1:0', routingId: 'srv-m1', weight: 100 },
+        requestHandlers: [{ packetName: 'Work', handler: { handle: () => ({ ok: true }) } }]
+      }
+    }
+  });
+  const fakeRouter = {
+    nativeInstance: {},
+    lastEndpoint: 'tcp://127.0.0.1:9911',
+    peerWeight: 100,
+    lingerMs: 0,
+    bind() {},
+    setChannelName() {},
+    setRoutingId() {},
+    setReceiveFlowState() {},
+    async dispose() {}
+  };
+  const sockets = new ZLinkChannelSocketRegistry(
+    registration,
+    { createRouterSocket: () => fakeRouter },
+    {}
+  );
+  sockets.channelRouter('orders');
+
+  const firstStarted = deferred();
+  const releaseFirst = deferred();
+  const repliesByToken = new Map();
+  const executedIds = [];
+  const dispatcher = new ZLinkChannelRequestDispatcher({
+    channelName: 'orders',
+    dispatchErrors: new ZLinkDispatchErrorReporter(),
+    isAcceptingWork: () => sockets.isClientServerServerAcceptingWork('orders'),
+    rejectionErrorKind: () => sockets.clientServerServerRejectionKind(),
+    handlers: new Map([
+      [
+        'Work',
+        {
+          handler: {
+            async handle(payload) {
+              executedIds.push(payload.id);
+              if (payload.id === 1) {
+                // Requests 2 and 3 were already received and are still sitting in
+                // ChannelDispatchQueue when drain begins here.
+                sockets.beginClientServerServersDrain();
+                firstStarted.resolve();
+                await releaseFirst.promise;
+              }
+              return { handled: payload.id };
+            }
+          }
+        }
+      ]
+    ])
+  });
+
+  const inbound = [];
+  let waitResolver;
+  const pushRequest = (id) => {
+    const parts = encodeChannelEnvelopeParts(
+      1,
+      'orders',
+      'Work',
+      { id },
+      undefined,
+      undefined,
+      undefined,
+      `corr-m1-${id}`,
+      false,
+      undefined,
+      'record'
+    );
+    inbound.push({
+      parts: [],
+      payload: parts[0],
+      routingId: 'client-m1',
+      replyToken: `tok-${id}`,
+      close() {}
+    });
+    if (waitResolver !== undefined) {
+      const resolve = waitResolver;
+      waitResolver = undefined;
+      resolve(true);
+    }
+  };
+
+  let recvCount = 0;
+  const router = {
+    recv() {
+      if (inbound.length === 0) return null;
+      recvCount += 1;
+      return inbound.shift();
+    },
+    reply(_routingId, replyToken) {
+      const buffered = [];
+      return {
+        message(part) {
+          buffered.push(part);
+          return this;
+        },
+        submit() {
+          repliesByToken.set(replyToken, buffered);
+          return true;
+        }
+      };
+    }
+  };
+  const poller = {
+    wait() {
+      return inbound.length > 0;
+    },
+    async waitForReadable(signal) {
+      if (inbound.length > 0) return true;
+      if (signal?.aborted) return false;
+      return new Promise((resolve) => {
+        const onAbort = () => {
+          waitResolver = undefined;
+          resolve(false);
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        waitResolver = (value) => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve(value);
+        };
+      });
+    },
+    markDrained() {},
+    dispose() {}
+  };
+
+  const loop = new ZLinkChannelReceiveLoop(
+    'orders',
+    router,
+    dispatcher,
+    undefined,
+    undefined,
+    poller,
+    new ApplicationJobQueue(resolveApplicationJobQueueConfiguration({}, () => 1n)),
+    undefined,
+    undefined,
+    new ChannelDispatchQueue(),
+    undefined,
+    undefined,
+    () =>
+      sockets.isClientServerServerAcceptingWork('orders')
+        ? undefined
+        : sockets.clientServerServerRejectionKind()
+  );
+  const loopController = new AbortController();
+  const loopDone = loop.run(loopController.signal);
+
+  try {
+    // Receive 1, 2, 3 in one receive batch so all 3 are enqueued before dispatch starts.
+    // Handler 1 starts drain synchronously while 2 and 3 are still queued in ChannelDispatchQueue.
+    pushRequest(1);
+    pushRequest(2);
+    pushRequest(3);
+    await firstStarted.promise;
+    await waitUntil(() => recvCount >= 3);
+
+    // Request 4 arrives AFTER drain started.
+    pushRequest(4);
+    await waitUntil(() => recvCount >= 4);
+
+    // Mark queue stopped before 5 arrives.
+    sockets.markClientServerServersStopped();
+    pushRequest(5);
+    await waitUntil(() => recvCount >= 5);
+
+    // Unblock 1 -> 1, 2, 3 must ALL succeed; 4 must get Rejected; 5 must get ShuttingDown.
+    releaseFirst.resolve();
+    await waitUntil(() => repliesByToken.size === 5);
+
+    assert.deepEqual(executedIds, [1, 2, 3]);
+    for (const id of [1, 2, 3]) {
+      const parts = repliesByToken.get(`tok-${id}`);
+      try {
+        assert.deepEqual(decodeChannelReply(parts, undefined, undefined, undefined, true), {
+          handled: id
+        });
+      } finally {
+        closeMessages(parts);
+      }
+    }
+    const r4 = repliesByToken.get('tok-4');
+    try {
+      assert.throws(
+        () => decodeChannelReply(r4, undefined, undefined, undefined, true),
+        (err) =>
+          err instanceof framework.ZLinkFrameworkException &&
+          err.kind === framework.ZLinkFrameworkErrorKind.Rejected
+      );
+    } finally {
+      closeMessages(r4);
+    }
+    const r5 = repliesByToken.get('tok-5');
+    try {
+      assert.throws(
+        () => decodeChannelReply(r5, undefined, undefined, undefined, true),
+        (err) =>
+          err instanceof framework.ZLinkFrameworkException &&
+          err.kind === framework.ZLinkFrameworkErrorKind.ShuttingDown
+      );
+    } finally {
+      closeMessages(r5);
+    }
+  } finally {
+    releaseFirst.resolve();
+    loopController.abort();
+    await loop.stop();
+    await loopDone;
+    await sockets.dispose();
+  }
+});
