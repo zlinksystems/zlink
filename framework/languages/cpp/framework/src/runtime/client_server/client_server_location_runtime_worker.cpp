@@ -19,6 +19,7 @@
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 #include "runtime/transport/endpoint_notation.hpp"
+#include "runtime/transport/listener_identity.hpp"
 
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/Contracts/Eventing/poller.hpp>
@@ -524,9 +525,24 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
             channel.descriptors_by_endpoint = std::move (merged);
         }
         std::set<std::string> desired = channel.manual_endpoints;
-        for (const auto &[ep, _] : channel.descriptors_by_endpoint)
+        const auto local = _server_owners->published (channel.snapshot.name);
+        const auto local_bound = _server_owners->bound_endpoint (channel.snapshot.name);
+        const bool local_matched_by_manual =
+          local && local_bound
+          && std::any_of (channel.manual_endpoints.begin (), channel.manual_endpoints.end (),
+                          [&] (const std::string &manual_ep) {
+                              return transport::manual_matches_local_server (manual_ep,
+                                                                             *local_bound);
+                          });
+        std::optional<zlink::routing_id_t> local_rid;
+        if (local && !local->server_routing_id.empty ())
+            local_rid = zlink::routing_id_t::from (local->server_routing_id);
+        for (const auto &[ep, desc] : channel.descriptors_by_endpoint) {
+            if (local_matched_by_manual && local_rid && desc.server_rid == *local_rid)
+                continue;
             desired.insert (ep);
-        if (const auto local = _server_owners->published (channel.snapshot.name)) {
+        }
+        if (local && !local_matched_by_manual) {
             if (local->state != mesh::service_node_state_t::stopped
                 && local->state != mesh::service_node_state_t::error) {
                 const auto ep = transport::normalize_endpoint (local->advertised_endpoint);
@@ -710,6 +726,17 @@ client_server_location_runtime_t::run_worker_turn ()
         if (const auto local = _server_owners->published (channel->snapshot.name)) {
             if (local->state != mesh::service_node_state_t::stopped
                 && local->state != mesh::service_node_state_t::error) {
+                const auto local_bound = _server_owners->bound_endpoint (channel->snapshot.name);
+                const bool matched_by_manual =
+                  local_bound
+                  && std::any_of (channel->manual_endpoints.begin (),
+                                  channel->manual_endpoints.end (),
+                                  [&] (const std::string &manual_ep) {
+                                      return transport::manual_matches_local_server (manual_ep,
+                                                                                     *local_bound);
+                                  });
+                if (matched_by_manual)
+                    continue;
                 const auto ep = transport::normalize_endpoint (local->advertised_endpoint);
                 if (!ep.empty ()) {
                     try {

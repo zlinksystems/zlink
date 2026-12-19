@@ -122,6 +122,7 @@ class raw_client_server_server_t
     revise_descriptor_task (mesh::service_node_state_t state, std::uint32_t weight);
     void close (std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
     std::string endpoint () const;
+    std::string bound_endpoint () const;
     protocol::client_server_server_admission_t descriptor () const;
     mesh::service_mailbox_t &mailbox () noexcept;
 
@@ -191,6 +192,7 @@ class raw_client_server_server_t
     };
 
     raw_client_server_server_options_t _options;
+    std::string _bound_endpoint;
 
     mutable runtime::state_lane_t _lane;
     std::shared_ptr<std::mutex> _socket_mutex = std::make_shared<std::mutex> ();

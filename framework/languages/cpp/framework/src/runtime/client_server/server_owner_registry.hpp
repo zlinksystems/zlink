@@ -43,12 +43,14 @@ class server_owner_registry_t final : public std::enable_shared_from_this<server
 
     listener_status_registry_t::client_server_descriptor_ptr_t
     published (const std::string &channel_name) const;
+    std::optional<std::string> bound_endpoint (const std::string &channel_name) const;
 
   private:
     struct entry_t
     {
         std::unique_ptr<zlink::poller_t> manual_poller;
         std::shared_ptr<raw_client_server_server_t> owner;
+        std::string bound_endpoint;
     };
 
     message_bus_t _bus;

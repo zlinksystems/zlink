@@ -80,6 +80,7 @@ server_owner_registry_t::start (const channel_snapshot_t &channel,
         entry.owner = std::make_shared<raw_client_server_server_t> (
           std::move (options), runtime.core_context (), executor);
         entry.owner->start (manual ? &channel.server : nullptr);
+        entry.bound_endpoint = entry.owner->bound_endpoint ();
         return entry.owner;
     }
     catch (...) {
@@ -137,6 +138,16 @@ listener_status_registry_t::client_server_descriptor_ptr_t
 server_owner_registry_t::published (const std::string &channel_name) const
 {
     return _listeners->client_server_descriptor (channel_name);
+}
+
+std::optional<std::string>
+server_owner_registry_t::bound_endpoint (const std::string &channel_name) const
+{
+    std::lock_guard lock (_owners_mutex);
+    const auto found = _owners.find (channel_name);
+    if (found == _owners.end () || found->second.bound_endpoint.empty ())
+        return std::nullopt;
+    return found->second.bound_endpoint;
 }
 
 } // namespace zlink::framework::runtime::client_server

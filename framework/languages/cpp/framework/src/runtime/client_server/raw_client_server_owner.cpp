@@ -224,8 +224,10 @@ void raw_client_server_server_t::start (const channel_capability_snapshot_t *man
             _router->get_routing_id (rid);
             _options.descriptor.server_routing_id = rid.to_bytes ();
         }
+        const auto last_ep = _router->options ().last_endpoint ();
+        _bound_endpoint = transport::normalize_endpoint (last_ep);
         _options.descriptor.advertised_endpoint = transport::advertised_tcp_endpoint (
-          _router->options ().last_endpoint (), _options.advertise_host, "ClientServer");
+          last_ep, _options.advertise_host, "ClientServer");
         if (_options.descriptor.descriptor_revision == std::numeric_limits<std::uint64_t>::max ())
             throw std::overflow_error ("ClientServer descriptor revision is exhausted");
         ++_options.descriptor.descriptor_revision;
@@ -313,6 +315,11 @@ void raw_client_server_server_t::close (
 std::string raw_client_server_server_t::endpoint () const
 {
     return _lane.run_checked ([this] { return _options.descriptor.advertised_endpoint; }).get ();
+}
+
+std::string raw_client_server_server_t::bound_endpoint () const
+{
+    return _lane.run_checked ([this] { return _bound_endpoint; }).get ();
 }
 
 protocol::client_server_server_admission_t raw_client_server_server_t::descriptor () const
