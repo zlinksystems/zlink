@@ -18,6 +18,7 @@
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/dispatch/application_job_queue.hpp"
 #include "runtime/mesh/service_mailbox.hpp"
+#include "runtime/protocol/record_envelope.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 
 #include <atomic>
@@ -177,7 +178,7 @@ class raw_client_server_server_t
     void report_fenced_send_drop (const dispatch_options_t *dispatch_options,
                                   const messaging::envelope_header_t &context,
                                   const framework_exception_t &failure) const noexcept;
-    validated_inbound_t validate_inbound_record (const zlink::received_t &received,
+    validated_inbound_t validate_inbound_record (zlink::received_t &received,
                                                  bool capture_flow,
                                                  const dispatch_options_t *dispatch_options) noexcept;
     task_t<client_server_pump_result_t> enqueue_application_record (

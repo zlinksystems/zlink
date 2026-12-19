@@ -560,7 +560,7 @@ void raw_client_server_server_t::report_fenced_send_drop (
 
 raw_client_server_server_t::validated_inbound_t
 raw_client_server_server_t::validate_inbound_record (
-  const zlink::received_t &received,
+  zlink::received_t &received,
   bool capture_flow,
   const dispatch_options_t *dispatch_options) noexcept
 {
