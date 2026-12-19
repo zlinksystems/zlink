@@ -1166,7 +1166,7 @@ std::size_t raw_client_server_client_t::drain_monitor_events_owned ()
                        + " remote=" + event->remote_addr;
             });
             const auto ep = transport::normalize_endpoint (event->remote_addr);
-            if (ep.empty ())
+            if (ep.empty () || !_connected_endpoints.contains (ep))
                 continue;
             if (event->event == zlink::monitor_event::connection_ready) {
                 // Core emits an edge-less CONNECTION_READY on disconnect carrying the
