@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "framework/perf/runner"))
-from results import attach_binding_comparison, read_binding_result
+from results import aggregate, attach_binding_comparison, read_binding_result
 import runner
 
 TOOLS = ROOT / "bindings/perf/comparison"
@@ -132,7 +132,7 @@ class BindingComparisonTests(unittest.TestCase):
         build.assert_not_called()
         self.assertFalse(output.exists())
 
-    def result(self, mode="send", **changes):
+    def result(self, mode="send", language="cpp", **changes):
         source = self.folder / "source.json"
         target = self.folder / "target.json"
         observation = {
@@ -142,6 +142,7 @@ class BindingComparisonTests(unittest.TestCase):
             "sendHwmBytes": HWM_FIELDS["sourceSendHwmBytes"],
             "appliedHwmBytes": HWM_FIELDS["sourceAppliedHwmBytes"],
             "drainTimeoutMs": driver.drain_timeout_ms(), "peakInFlight": 2,
+            "metrics": {"load.inflight.mean": 2.0},
             "completionBoundary": "typed-echo" if mode == "request" else "send-admission",
         }
         metrics = {"peerMeasurementSeconds": 5.01, "peerCpuCores": 1.1,
@@ -152,7 +153,8 @@ class BindingComparisonTests(unittest.TestCase):
         source.write_text(json.dumps(observation | changes.get("source", {})))
         target.write_text(json.dumps(metrics | changes.get("target", {})))
         runtime = self.runtime()
-        return driver.result_from_artifacts(self.args(mode), ["comparison"], source, target, runtime, runtime)
+        return driver.result_from_artifacts(
+            self.args(mode, language=language), ["comparison"], source, target, runtime, runtime)
 
     def read(self, result):
         self.output.write_text(json.dumps(result))
@@ -222,6 +224,296 @@ class BindingComparisonTests(unittest.TestCase):
         self.result("request", source={"peakInFlight": 25})
         with self.assertRaisesRegex(ValueError, "peakInFlight"):
             self.result("request", source={"peakInFlight": 26})
+
+    def test_all_languages_request_peak_may_exceed_stream_count(self):
+        for language in ("cpp", "java", "kotlin", "dotnet", "node"):
+            with self.subTest(language=language):
+                self.result("request", language=language, source={"peakInFlight": 25})
+                with self.assertRaisesRegex(ValueError, "peakInFlight"):
+                    self.result("request", language=language, source={"peakInFlight": 26})
+                with self.assertRaisesRegex(ValueError, "peakInFlight"):
+                    self.result("send", language=language, source={"peakInFlight": 3})
+
+    def _comparison_inputs(self, language="cpp", mode="request", concurrency=100,
+                           binding_mean=100.0, framework_mean=100.0,
+                           core_sha="a" * 64, target_core_sha=None,
+                           framework_cores=None,
+                           binding_gc=None, target_gc=None, framework_gc=None,
+                           status="valid", baseline_eligible=True,
+                           framework_kops=0.96, binding_ops=1000.0):
+        source_prov = {
+            "sourceFile": "source.json",
+            "artifactSha256": "1" * 64,
+            "loadedCoreSha256": core_sha,
+            "loadedBindingSha256": "2" * 64,
+        }
+        if binding_gc is not None:
+            source_prov["gc"] = binding_gc
+        target_prov = {
+            "sourceFile": "target.json",
+            "artifactSha256": "3" * 64,
+            "loadedCoreSha256": core_sha if target_core_sha is None else target_core_sha,
+            "loadedBindingSha256": "2" * 64,
+        }
+        if target_gc is not None:
+            target_prov["gc"] = target_gc
+        observation = {
+            "transport": "DEALER-ROUTER",
+            "language": language,
+            "mode": mode,
+            "payloadSize": 1024,
+            "concurrency": concurrency,
+            "warmupSeconds": 2,
+            "durationSeconds": 5,
+            "completionBoundary": "typed-echo" if mode == "request" else "send-admission",
+            "unit": "operations/s",
+            "operationsPerSecond": binding_ops,
+            "metrics": {"load.inflight.mean": binding_mean},
+            **HWM_FIELDS,
+            "provenance": {"command": "comparison", "source": source_prov, "target": target_prov},
+        }
+        binding = {"observation": observation, "inputSha256": "4" * 64}
+        metrics = {"throughput.kops": framework_kops}
+        if framework_mean is not None:
+            metrics["load.inflight.mean"] = framework_mean
+        cores = (
+            {"server-channel-1.json": core_sha, "server-channel-0.json": core_sha}
+            if framework_cores is None
+            else framework_cores
+        )
+        processes = []
+        for role_file in ("server-channel-1.json", "server-channel-0.json"):
+            provenance = {}
+            if role_file in cores and cores[role_file] is not None:
+                provenance["loadedCoreSha256"] = cores[role_file]
+            if framework_gc is not None and framework_gc.get(role_file) is not None:
+                provenance["gc"] = framework_gc[role_file]
+            entry = {"sourceFile": role_file, "pid": 100}
+            if provenance:
+                entry["provenance"] = provenance
+            processes.append(entry)
+        result = {
+            "language": language,
+            "status": status,
+            "baselineEligible": baseline_eligible,
+            "reasons": [],
+            "servers": ["server-channel-1.json", "server-channel-0.json"],
+            "processes": processes,
+            "metrics": metrics,
+        }
+        return result, binding
+
+    def test_queue_saturation_boundaries(self):
+        cases = (
+            ("request", 100, 100.0, 100.0, True, True, True, None),
+            ("request", 100, 99.99, 100.0, False, True, False, "QUEUE_NOT_SATURATED"),
+            ("request", 100, 100.0, 99.99, True, False, False, "QUEUE_NOT_SATURATED"),
+            ("send", 100, 95.0, 95.0, True, True, True, None),
+            ("send", 100, 94.99, 95.0, False, True, False, "QUEUE_NOT_SATURATED"),
+            ("send", 100, 95.0, 94.99, True, False, False, "QUEUE_NOT_SATURATED"),
+        )
+        for mode, concurrency, b_mean, f_mean, b_sat, f_sat, both_sat, null_reason in cases:
+            with self.subTest(mode=mode, binding=b_mean, framework=f_mean):
+                result, binding = self._comparison_inputs(
+                    mode=mode, concurrency=concurrency, binding_mean=b_mean, framework_mean=f_mean)
+                attach_binding_comparison(result, binding)
+                comparison = result["bindingComparison"]
+                if both_sat:
+                    self.assertAlmostEqual(comparison["ratio"], 0.96)
+                    self.assertTrue(comparison["meets95Percent"])
+                else:
+                    self.assertIsNone(comparison["ratio"])
+                    self.assertIsNone(comparison["meets95Percent"])
+                saturation = comparison["queueSaturation"]
+                self.assertEqual(saturation["bindingMeanInflight"], b_mean)
+                self.assertEqual(saturation["frameworkMeanInflight"], f_mean)
+                self.assertIs(saturation["bindingSaturated"], b_sat)
+                self.assertIs(saturation["frameworkSaturated"], f_sat)
+                self.assertIs(saturation["saturated"], both_sat)
+                self.assertEqual(comparison["ratioNullReason"], null_reason)
+
+    def test_queue_saturation_one_sided_or_missing_preserves_rates(self):
+        cases = (
+            (100.0, 50.0, True, False, "QUEUE_NOT_SATURATED"),
+            (50.0, 100.0, False, True, "QUEUE_NOT_SATURATED"),
+            (50.0, 50.0, False, False, "QUEUE_NOT_SATURATED"),
+            (100.0, None, True, None, "FRAMEWORK_INFLIGHT_MEAN_MISSING"),
+        )
+        for b_mean, f_mean, b_sat, f_sat, expected_reason in cases:
+            with self.subTest(binding=b_mean, framework=f_mean):
+                result, binding = self._comparison_inputs(
+                    mode="request", concurrency=100, binding_mean=b_mean, framework_mean=f_mean)
+                attach_binding_comparison(result, binding)
+                comparison = result["bindingComparison"]
+                self.assertEqual(result["status"], "valid")
+                self.assertIsNone(comparison["ratio"])
+                self.assertIsNone(comparison["meets95Percent"])
+                self.assertEqual(comparison["binding"]["operationsPerSecond"], 1000.0)
+                self.assertEqual(comparison["framework"]["operationsPerSecond"], 960.0)
+                self.assertEqual(comparison["ratioNullReason"], expected_reason)
+                self.assertIs(comparison["queueSaturation"]["bindingSaturated"], b_sat)
+                self.assertIs(comparison["queueSaturation"]["frameworkSaturated"], f_sat)
+                self.assertFalse(comparison["queueSaturation"]["saturated"])
+        result, binding = self._comparison_inputs(baseline_eligible=False)
+        attach_binding_comparison(result, binding)
+        comparison = result["bindingComparison"]
+        self.assertIsNone(comparison["ratio"])
+        self.assertIsNone(comparison["meets95Percent"])
+        self.assertEqual(comparison["binding"]["operationsPerSecond"], 1000.0)
+        self.assertEqual(comparison["framework"]["operationsPerSecond"], 960.0)
+        self.assertEqual(comparison["ratioNullReason"], "NOT_BASELINE_ELIGIBLE")
+
+    def test_missing_framework_rate_names_its_reason(self):
+        result, binding = self._comparison_inputs(framework_kops=None)
+        attach_binding_comparison(result, binding)
+        comparison = result["bindingComparison"]
+        self.assertEqual(result["status"], "valid")
+        self.assertIsNone(comparison["ratio"])
+        self.assertEqual(comparison["ratioNullReason"], "FRAMEWORK_RATE_MISSING")
+
+    def test_both_roles_keep_their_gc_mode(self):
+        source_gc, target_gc = {"server": True}, {"server": False}
+        provenance = self.result(source={"gc": source_gc}, target={"gc": target_gc})["provenance"]
+        self.assertEqual(provenance["source"]["gc"], source_gc)
+        self.assertEqual(provenance["target"]["gc"], target_gc)
+
+    def test_binding_result_requires_inflight_mean(self):
+        for bad_metrics in (None, {}, {"load.inflight.mean": -1}, {"load.inflight.mean": True}):
+            with self.subTest(metrics=bad_metrics):
+                result = self.result("request")
+                if bad_metrics is None:
+                    result.pop("metrics", None)
+                else:
+                    result["metrics"] = bad_metrics
+                with self.assertRaisesRegex(ValueError, "load.inflight.mean"):
+                    self.read(result)
+
+    def test_core_hash_mismatch_or_missing_fails_cell(self):
+        same = "a" * 64
+        other = "b" * 64
+        mismatch_cases = (
+            (same, same, {"server-channel-1.json": same, "server-channel-0.json": other}, "CoreHashMismatch", other),
+            (same, other, {"server-channel-1.json": same, "server-channel-0.json": same}, "CoreHashMismatch", other),
+            (same, same, {"server-channel-1.json": [same, other], "server-channel-0.json": same}, "CoreHashMismatch", other),
+            (same, same, {"server-channel-1.json": same}, "CoreHashMissing", "framework.server-channel-0=missing"),
+            (same, same, {}, "CoreHashMissing", "missing"),
+        )
+        for src, tgt, fw_cores, code, needle in mismatch_cases:
+            with self.subTest(code=code, fw_cores=fw_cores, tgt=tgt):
+                result, binding = self._comparison_inputs(
+                    core_sha=src, target_core_sha=tgt, framework_cores=fw_cores)
+                attach_binding_comparison(result, binding)
+                self.assertEqual(result["status"], "failed")
+                self.assertFalse(result["baselineEligible"])
+                self.assertIsNone(result["bindingComparison"]["ratio"])
+                self.assertIsNone(result["bindingComparison"]["meets95Percent"])
+                self.assertFalse(result["bindingComparison"]["coreVerification"]["matched"])
+                issue = next(item for item in result["reasons"] if item["code"] == code)
+                self.assertIn("binding.source=" + src, issue["message"])
+                self.assertIn("binding.target=" + tgt, issue["message"])
+                self.assertIn(needle, issue["message"])
+
+        # Control-only client-0 may omit loadedCoreSha256; all server roles match.
+        result, binding = self._comparison_inputs(
+            core_sha=same,
+            framework_cores={"server-channel-1.json": same, "server-channel-0.json": same},
+        )
+        result["processes"].append({"sourceFile": "client-0.json", "pid": 101})
+        attach_binding_comparison(result, binding)
+        self.assertEqual(result["status"], "valid")
+        self.assertTrue(result["bindingComparison"]["coreVerification"]["matched"])
+        self.assertAlmostEqual(result["bindingComparison"]["ratio"], 0.96)
+
+    def test_dotnet_gc_mismatch_or_missing_fails_only_for_dotnet(self):
+        server_gc = {"server": True, "concurrent": "1", "latencyMode": "Interactive"}
+        workstation_gc = {"server": False, "concurrent": "1", "latencyMode": "Interactive"}
+        other_latency = {"server": True, "concurrent": "1", "latencyMode": "Batch"}
+        both_server = {"server-channel-1.json": server_gc, "server-channel-0.json": server_gc}
+
+        failing_cases = (
+            (workstation_gc, server_gc, both_server, "GcModeMismatch"),
+            (server_gc, workstation_gc, both_server, "GcModeMismatch"),
+            (other_latency, other_latency, both_server, "GcModeMismatch"),
+            (None, server_gc, both_server, "GcModeMissing"),
+            (server_gc, None, both_server, "GcModeMissing"),
+            (server_gc, server_gc, {"server-channel-1.json": server_gc, "server-channel-0.json": None}, "GcModeMissing"),
+            (server_gc, server_gc, {}, "GcModeMissing"),
+        )
+        for b_gc, t_gc, f_gc, code in failing_cases:
+            with self.subTest(binding_gc=b_gc, target_gc=t_gc, framework_gc=f_gc):
+                result, binding = self._comparison_inputs(
+                    language="dotnet", binding_gc=b_gc, target_gc=t_gc, framework_gc=f_gc)
+                attach_binding_comparison(result, binding)
+                self.assertEqual(result["status"], "failed")
+                self.assertFalse(result["baselineEligible"])
+                self.assertIsNone(result["bindingComparison"]["ratio"])
+                self.assertFalse(result["bindingComparison"]["gcComparison"]["matched"])
+                issue = next(item for item in result["reasons"] if item["code"] == code)
+                self.assertIn("binding.source=", issue["message"])
+                self.assertIn("binding.target=", issue["message"])
+                self.assertIn("framework.server-channel-0=", issue["message"])
+
+        result, binding = self._comparison_inputs(
+            language="dotnet", binding_gc=server_gc, target_gc=server_gc, framework_gc=both_server)
+        attach_binding_comparison(result, binding)
+        self.assertEqual(result["status"], "valid")
+        self.assertTrue(result["bindingComparison"]["gcComparison"]["matched"])
+        self.assertEqual(result["bindingComparison"]["gcComparison"]["binding"],
+                         {"source": server_gc, "target": server_gc})
+        self.assertEqual(result["bindingComparison"]["gcComparison"]["frameworkRoles"]["server-channel-0"], server_gc)
+        self.assertAlmostEqual(result["bindingComparison"]["ratio"], 0.96)
+
+        for language in ("cpp", "node", "java", "kotlin"):
+            with self.subTest(language=language):
+                result, binding = self._comparison_inputs(
+                    language=language, binding_gc=workstation_gc, framework_gc={})
+                attach_binding_comparison(result, binding)
+                self.assertEqual(result["status"], "valid")
+                self.assertNotIn("gcComparison", result["bindingComparison"])
+                self.assertAlmostEqual(result["bindingComparison"]["ratio"], 0.96)
+
+    def test_is_core_library_matches_core_soname(self):
+        from runner import is_core_library
+        self.assertTrue(is_core_library("/opt/zlink/libzlink.so"))
+        self.assertTrue(is_core_library("/opt/zlink/libzlink.so.0"))
+        self.assertFalse(is_core_library("/opt/zlink/libzlink_framework.so"))
+        self.assertFalse(is_core_library("/opt/zlink/Systems.Zlink.dll"))
+
+    def test_aggregate_sets_loaded_core_only_for_comparison_cells(self):
+        bounds = json.loads((ROOT / "framework/perf/schema/histogram-bounds.json").read_text())
+        config = {"language": "cpp", "runId": "r", "cellId": "c", "configHash": "h",
+                  "scenario": "stream-clientserver-comparison", "workload": {"payloadSize": 1024},
+                  "topology": "clientserver"}
+        metrics = {"messages.sent": "1", "messages.completed": "1", "messages.failed": "0",
+                   "messages.timeout": "0", "messages.cancelled": "0", "messages.inflightAtEnd": "0",
+                   "errors.byKind": {}, "errors.harness": {}, "errors.language": {},
+                   "throughput.messagesPerSec": 0.2, "throughput.megabytesPerSec": 0.001,
+                   "load.inflight.max": "8", "load.inflight.mean": 8.0}
+        for direction in ("request", "send", "reply", "event"):
+            metrics["applicationMessages." + direction] = "0"
+            metrics["applicationPayloadBytes." + direction] = "0"
+        histogram = {"unit": "ms", "ticksUnit": "ns", "bounds": bounds, "counts": ["1"] + ["0"] * (len(bounds) - 1),
+                     "overflow": "0", "count": "1", "sumNs": "1000", "maxNs": "1000",
+                     "percentileMethod": "nearest-rank-bucket-upper-bound-capped-by-max"}
+        original = {"schemaVersion": 2, "runId": "r", "cellId": "c", "configHash": "h",
+                    "role": "channel", "roleInstance": 0, "resetSeq": "1", "phase": "complete",
+                    "window": {"startTicks": "0", "endTicks": "5000000000", "measuredSeconds": 5},
+                    "metrics": metrics, "histograms": {"latencyMs": histogram},
+                    "nullReasons": {}, "provenance": {"pid": 100}, "clock": {}}
+        plain_dir = self.folder / "plain"
+        plain_dir.mkdir()
+        (plain_dir / "server-channel-0.json").write_text(json.dumps(original))
+        plain = aggregate(plain_dir, config, [], ["server-channel-0.json"], [], ["server-channel-0.json"],
+                          loaded_core_hashes={"server-channel-0": ["a" * 64]})
+        self.assertNotIn("provenance", plain["processes"][0])
+
+        cmp_dir = self.folder / "comparison"
+        cmp_dir.mkdir()
+        (cmp_dir / "server-channel-0.json").write_text(json.dumps(original))
+        result, binding = self._comparison_inputs(mode="request", concurrency=8, binding_mean=8.0, framework_mean=8.0)
+        compared = aggregate(cmp_dir, config, [], ["server-channel-0.json"], [], ["server-channel-0.json"],
+                             binding=binding, loaded_core_hashes={"server-channel-0": ["a" * 64]})
+        self.assertEqual(compared["processes"][0]["provenance"]["loadedCoreSha256"], "a" * 64)
 
     def test_runtime_files_are_checked_against_build(self):
         self.assertEqual(driver.read_build_provenance(self.args()), self.build)

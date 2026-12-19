@@ -131,6 +131,7 @@ internal static class RouterPeer
                         peerBytesReceived = bytes,
                         peerFramesPerSecond = measured / elapsed,
                         peerBytesPerSecond = bytes / elapsed,
+                        gc = Comparison.GcMode(),
                     }
                 );
                 return;

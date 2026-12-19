@@ -19,15 +19,20 @@ export class PayloadPattern {
       );
   }
 
-  static validateIdentity(request: PerfEchoRequest, reply: PerfEchoReply): void {
+  static validateIdentity(
+    request: PerfEchoRequest,
+    reply: PerfEchoReply,
+    sequence = request.sequence,
+    correlationId = request.correlationId
+  ): void {
     if (
       request.runId !== reply.runId ||
       request.cellId !== reply.cellId ||
       request.resetSeq !== reply.resetSeq ||
       request.phase !== reply.phase ||
       request.clientId !== reply.clientId ||
-      request.sequence !== reply.sequence ||
-      request.correlationId !== reply.correlationId ||
+      sequence !== reply.sequence ||
+      correlationId !== reply.correlationId ||
       !reply.clockDomainId
     )
       throw new PerfValidationException(

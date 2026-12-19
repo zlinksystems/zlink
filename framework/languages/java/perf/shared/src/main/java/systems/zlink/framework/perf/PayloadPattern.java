@@ -34,10 +34,18 @@ public final class PayloadPattern {
     }
 
     public static void validateIdentity(PerfEchoRequest request, PerfEchoReply reply) {
+        validateIdentity(request, reply, request.sequence(), request.correlationId());
+    }
+
+    public static void validateIdentity(
+            PerfEchoRequest request,
+            PerfEchoReply reply,
+            String sequence,
+            String correlationId) {
         if (!request.runId().equals(reply.runId()) || !request.cellId().equals(reply.cellId())
                 || !request.resetSeq().equals(reply.resetSeq()) || !request.phase().equals(reply.phase())
-                || request.clientId() != reply.clientId() || !request.sequence().equals(reply.sequence())
-                || !request.correlationId().equals(reply.correlationId())
+                || request.clientId() != reply.clientId() || !sequence.equals(reply.sequence())
+                || !correlationId.equals(reply.correlationId())
                 || reply.clockDomainId() == null || reply.clockDomainId().isEmpty()) {
             throw new PerfValidationException("IdentityMismatch", "Echo identity differs from the submitted operation.");
         }
