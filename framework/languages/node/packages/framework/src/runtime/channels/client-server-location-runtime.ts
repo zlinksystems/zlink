@@ -34,6 +34,7 @@ export class ZLinkClientServerLocationRuntime {
   private timer?: ReturnType<typeof scheduleDeadline>;
   private unsubscribeOwnerAdmission?: () => void;
   private draining = false;
+  private serverWriteChain: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly registration: ZLinkFrameworkRegistration,
@@ -86,28 +87,30 @@ export class ZLinkClientServerLocationRuntime {
       return current;
     });
     if (timer !== undefined) timer.cancel();
-    const owner = this.locationRuntime.currentOwnerToken;
-    if (owner === undefined) return;
-    const descriptors = await this.lane.run(() => [...this.localDescriptors]);
-    for (const [channelName, descriptor] of descriptors) {
-      if (descriptor.state === ZLinkFrameworkRuntimeState.Draining) continue;
-      const draining: ZLinkClientServerServerDescriptor = {
-        ...descriptor,
-        descriptorRevision: descriptor.descriptorRevision + 1n,
-        weight: 0,
-        state: ZLinkFrameworkRuntimeState.Draining
-      };
-      const result = await this.store.updateClientServer(
-        draining,
-        ZLinkLocationWriteIntent.Renew,
-        signal
-      );
-      if (result.status === ZLinkLocationWriteStatus.Stored) {
-        const published = { ...draining, updatedAt: result.updatedAt };
-        await this.lane.run(() => this.localDescriptors.set(channelName, published));
-        this.sockets.setClientServerServerDescriptor(published, channelName);
+    await this.serializeServerWrite(async () => {
+      const owner = this.locationRuntime.currentOwnerToken;
+      if (owner === undefined) return;
+      const descriptors = await this.lane.run(() => [...this.localDescriptors]);
+      for (const [channelName, descriptor] of descriptors) {
+        if (descriptor.state === ZLinkFrameworkRuntimeState.Draining) continue;
+        const draining: ZLinkClientServerServerDescriptor = {
+          ...descriptor,
+          descriptorRevision: descriptor.descriptorRevision + 1n,
+          weight: 0,
+          state: ZLinkFrameworkRuntimeState.Draining
+        };
+        const result = await this.store.updateClientServer(
+          draining,
+          ZLinkLocationWriteIntent.Renew,
+          signal
+        );
+        if (result.status === ZLinkLocationWriteStatus.Stored) {
+          const published = { ...draining, updatedAt: result.updatedAt };
+          await this.lane.run(() => this.localDescriptors.set(channelName, published));
+          this.sockets.setClientServerServerDescriptor(published, channelName);
+        }
       }
-    }
+    });
   }
 
   async removeDrainedServers(signal?: AbortSignal): Promise<void> {
@@ -138,92 +141,106 @@ export class ZLinkClientServerLocationRuntime {
   }
 
   async reclaimOwnerRows(signal?: AbortSignal): Promise<void> {
-    const owner = this.requireOwnerToken();
-    const descriptors = await this.lane.run(() => [...this.localDescriptors]);
-    for (const [channelName, current] of descriptors) {
-      if (current.ownerId === owner.ownerId && current.leaseGeneration === owner.leaseGeneration) {
-        continue;
-      }
-      const candidate = {
-        ...current,
-        ownerId: owner.ownerId,
-        leaseGeneration: owner.leaseGeneration
-      };
-      const result = await this.locationRuntime.writeDescriptor(
-        (writeSignal) =>
-          this.store.updateClientServer(candidate, ZLinkLocationWriteIntent.Takeover, writeSignal),
-        signal
-      );
-      if (result.status !== ZLinkLocationWriteStatus.Stored) {
-        throw new ZLinkConfigurationException(
-          `ClientServer server '${channelName}' descriptor recovery was fenced.`
-        );
-      }
-      const published = { ...candidate, updatedAt: result.updatedAt };
-      await this.lane.run(() => this.localDescriptors.set(channelName, published));
-      this.sockets.setClientServerServerDescriptor(published, channelName);
-    }
-  }
-
-  private async publishServers(signal?: AbortSignal): Promise<void> {
-    if (await this.lane.run(() => this.draining)) return;
-    const owner = this.requireOwnerToken();
-    for (const [channelName, channel] of this.registration.channels) {
-      if (channel.server === undefined) continue;
-      const current = await this.lane.run(() => this.localDescriptors.get(channelName));
-      if (current !== undefined) {
-        const runtimeWeight = this.sockets.clientServerServerWeight(channelName);
-        const candidate =
-          runtimeWeight === current.weight
-            ? current
-            : {
-                ...current,
-                descriptorRevision: current.descriptorRevision + 1n,
-                weight: runtimeWeight
-              };
+    await this.serializeServerWrite(async () => {
+      const owner = this.requireOwnerToken();
+      const descriptors = await this.lane.run(() => [...this.localDescriptors]);
+      for (const [channelName, current] of descriptors) {
+        if (current.ownerId === owner.ownerId && current.leaseGeneration === owner.leaseGeneration) {
+          continue;
+        }
+        const candidate = {
+          ...current,
+          ownerId: owner.ownerId,
+          leaseGeneration: owner.leaseGeneration
+        };
         const result = await this.locationRuntime.writeDescriptor(
           (writeSignal) =>
-            this.store.updateClientServer(candidate, ZLinkLocationWriteIntent.Renew, writeSignal),
+            this.store.updateClientServer(candidate, ZLinkLocationWriteIntent.Takeover, writeSignal),
           signal
         );
         if (result.status !== ZLinkLocationWriteStatus.Stored) {
           throw new ZLinkConfigurationException(
-            `ClientServer server '${channelName}' descriptor renewal was fenced.`
+            `ClientServer server '${channelName}' descriptor recovery was fenced.`
           );
         }
         const published = { ...candidate, updatedAt: result.updatedAt };
         await this.lane.run(() => this.localDescriptors.set(channelName, published));
         this.sockets.setClientServerServerDescriptor(published, channelName);
-        continue;
       }
-      const identity = this.sockets.clientServerServerIdentity(channelName);
-      const descriptor: ZLinkClientServerServerDescriptor = {
-        channelName,
-        serverRid: identity.serverRid,
-        lifecycleGeneration: identity.lifecycleGeneration,
-        descriptorRevision: 1n,
-        endpoint: identity.endpoint,
-        weight: channel.server.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT,
-        state: ZLinkFrameworkRuntimeState.Serving,
-        securityIdentity: 'default',
-        ownerId: owner.ownerId,
-        leaseGeneration: owner.leaseGeneration,
-        updatedAt: new Date(0)
-      };
-      const result = await this.locationRuntime.writeDescriptor(
-        (writeSignal) =>
-          this.store.updateClientServer(descriptor, ZLinkLocationWriteIntent.NewClaim, writeSignal),
-        signal
-      );
-      if (result.status !== ZLinkLocationWriteStatus.Stored) {
-        throw new ZLinkConfigurationException(
-          `ClientServer server '${channelName}' descriptor claim failed with '${result.status}'.`
+    });
+  }
+
+  private async publishServers(signal?: AbortSignal): Promise<void> {
+    await this.serializeServerWrite(async () => {
+      if (await this.lane.run(() => this.draining)) return;
+      const owner = this.requireOwnerToken();
+      for (const [channelName, channel] of this.registration.channels) {
+        if (channel.server === undefined) continue;
+        if (await this.lane.run(() => this.draining)) return;
+        const current = await this.lane.run(() => this.localDescriptors.get(channelName));
+        if (current !== undefined) {
+          const runtimeWeight = this.sockets.clientServerServerWeight(channelName);
+          const candidate =
+            runtimeWeight === current.weight
+              ? current
+              : {
+                  ...current,
+                  descriptorRevision: current.descriptorRevision + 1n,
+                  weight: runtimeWeight
+                };
+          const result = await this.locationRuntime.writeDescriptor(
+            (writeSignal) =>
+              this.store.updateClientServer(candidate, ZLinkLocationWriteIntent.Renew, writeSignal),
+            signal
+          );
+          if (result.status !== ZLinkLocationWriteStatus.Stored) {
+            throw new ZLinkConfigurationException(
+              `ClientServer server '${channelName}' descriptor renewal was fenced.`
+            );
+          }
+          const published = { ...candidate, updatedAt: result.updatedAt };
+          await this.lane.run(() => this.localDescriptors.set(channelName, published));
+          this.sockets.setClientServerServerDescriptor(published, channelName);
+          continue;
+        }
+        const identity = this.sockets.clientServerServerIdentity(channelName);
+        const descriptor: ZLinkClientServerServerDescriptor = {
+          channelName,
+          serverRid: identity.serverRid,
+          lifecycleGeneration: identity.lifecycleGeneration,
+          descriptorRevision: 1n,
+          endpoint: identity.endpoint,
+          weight: channel.server.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT,
+          state: ZLinkFrameworkRuntimeState.Serving,
+          securityIdentity: 'default',
+          ownerId: owner.ownerId,
+          leaseGeneration: owner.leaseGeneration,
+          updatedAt: new Date(0)
+        };
+        const result = await this.locationRuntime.writeDescriptor(
+          (writeSignal) =>
+            this.store.updateClientServer(descriptor, ZLinkLocationWriteIntent.NewClaim, writeSignal),
+          signal
         );
+        if (result.status !== ZLinkLocationWriteStatus.Stored) {
+          throw new ZLinkConfigurationException(
+            `ClientServer server '${channelName}' descriptor claim failed with '${result.status}'.`
+          );
+        }
+        const published = { ...descriptor, updatedAt: result.updatedAt };
+        await this.lane.run(() => this.localDescriptors.set(channelName, published));
+        this.sockets.setClientServerServerDescriptor(published, channelName);
       }
-      const published = { ...descriptor, updatedAt: result.updatedAt };
-      await this.lane.run(() => this.localDescriptors.set(channelName, published));
-      this.sockets.setClientServerServerDescriptor(published, channelName);
-    }
+    });
+  }
+
+  private serializeServerWrite<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.serverWriteChain.then(work, work);
+    this.serverWriteChain = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
   }
 
   private async reconcileClients(signal?: AbortSignal): Promise<void> {
@@ -277,41 +294,43 @@ export class ZLinkClientServerLocationRuntime {
   }
 
   private async drainAndRemoveServers(signal?: AbortSignal): Promise<void> {
-    const owner = this.locationRuntime.currentOwnerToken;
-    if (owner === undefined) return;
-    const descriptors = await this.lane.run(() => [...this.localDescriptors]);
-    for (const [channelName, descriptor] of descriptors) {
-      let removeAllowed = descriptor.state === ZLinkFrameworkRuntimeState.Draining;
-      if (!removeAllowed) {
-        const draining: ZLinkClientServerServerDescriptor = {
-          ...descriptor,
-          descriptorRevision: descriptor.descriptorRevision + 1n,
-          weight: 0,
-          state: ZLinkFrameworkRuntimeState.Draining
-        };
-        const result = await this.store.updateClientServer(
-          draining,
-          ZLinkLocationWriteIntent.Renew,
-          signal
-        );
-        if (result.status === ZLinkLocationWriteStatus.Stored) {
-          this.sockets.setClientServerServerDescriptor(draining, channelName);
-          removeAllowed = true;
+    await this.serializeServerWrite(async () => {
+      const owner = this.locationRuntime.currentOwnerToken;
+      if (owner === undefined) return;
+      const descriptors = await this.lane.run(() => [...this.localDescriptors]);
+      for (const [channelName, descriptor] of descriptors) {
+        let removeAllowed = descriptor.state === ZLinkFrameworkRuntimeState.Draining;
+        if (!removeAllowed) {
+          const draining: ZLinkClientServerServerDescriptor = {
+            ...descriptor,
+            descriptorRevision: descriptor.descriptorRevision + 1n,
+            weight: 0,
+            state: ZLinkFrameworkRuntimeState.Draining
+          };
+          const result = await this.store.updateClientServer(
+            draining,
+            ZLinkLocationWriteIntent.Renew,
+            signal
+          );
+          if (result.status === ZLinkLocationWriteStatus.Stored) {
+            this.sockets.setClientServerServerDescriptor(draining, channelName);
+            removeAllowed = true;
+          }
         }
+        if (removeAllowed) {
+          await this.store.removeClientServer(
+            {
+              channelName,
+              serverRid: descriptor.serverRid
+            },
+            owner,
+            signal
+          );
+        }
+        this.sockets.setClientServerServerDescriptor(undefined, channelName);
       }
-      if (removeAllowed) {
-        await this.store.removeClientServer(
-          {
-            channelName,
-            serverRid: descriptor.serverRid
-          },
-          owner,
-          signal
-        );
-      }
-      this.sockets.setClientServerServerDescriptor(undefined, channelName);
-    }
-    await this.lane.run(() => this.localDescriptors.clear());
+      await this.lane.run(() => this.localDescriptors.clear());
+    });
   }
 
   private requireOwnerToken(): ZLinkLocationOwnerToken {
