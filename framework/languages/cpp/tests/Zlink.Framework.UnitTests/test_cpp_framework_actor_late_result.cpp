@@ -7,6 +7,7 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/execution/serial_application_record.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
@@ -514,16 +515,16 @@ class late_actor_fixture_t : public testing::Test
             ~payload_t () { ++released; }
         };
         auto payload = new payload_t{
-          wire::encode_route_mesh_reply (
+          wire::encode_control_record (wire::encode_route_mesh_reply (
             wire::service_command_t::kActorRequest,
             {17, static_cast<std::uint32_t> (wire::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
-             static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE)}),
+             static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE)})),
           payload_releases};
-        auto header = zlink::advanced::external_message_t::from (
+        auto record = zlink::advanced::external_message_t::from (
           std::span<std::uint8_t> (payload->bytes),
           [] (void *, void *hint) { delete static_cast<payload_t *> (hint); }, payload);
         fw::detail::backend::raw_request_completion_t completion{zlink::request_result_t::ok, {}};
-        completion.parts.push_back (std::move (header));
+        completion.parts.push_back (std::move (record));
         rt::mesh::raw_mesh_node_owner_test_access_t::deliver (
           registry, operation.id,
           fw::result_t<fw::detail::backend::raw_request_completion_t>::success (
@@ -1086,13 +1087,14 @@ TEST_F (late_actor_fixture_t, LateSuccessDecodesWithOwnedCodecAfterPublicTimeout
     auto parts =
       fw::detail::encode_actor_reply (header, zlink::message_t::from (std::string ("\"late\"")));
     const auto application = wire::application_payload_t::from_parts (parts.items ());
-    auto payload = wire::encode_service_payload_frame (application);
     fw::detail::backend::raw_request_completion_t completion{zlink::request_result_t::ok, {}};
-    completion.parts.push_back (zlink::message_t::from (wire::encode_route_mesh_reply (
-      wire::service_command_t::kActorRequest,
-      {17, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
-      &application, payload.size ())));
-    completion.parts.push_back (std::move (payload));
+    completion.parts.push_back (
+      wire::encode_service_application_record (application, [&] (std::size_t payload_size) {
+          return wire::encode_route_mesh_reply (
+            wire::service_command_t::kActorRequest,
+            {17, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+            &application, payload_size);
+      }));
     rt::mesh::raw_mesh_node_owner_test_access_t::deliver (
       registry, operation.id,
       fw::result_t<fw::detail::backend::raw_request_completion_t>::success (std::move (completion)),
