@@ -14,6 +14,7 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -270,16 +271,139 @@ class measurement_t
         std::terminate ();
     }
 
-    bool phase_running () const
+    struct phase_window_t
     {
-        const auto phase = _phase.load (std::memory_order_relaxed);
-        return phase == phase_t::warmup || phase == phase_t::measured;
+        phase_t phase = phase_t::setup;
+        std::int64_t start = 0;
+        std::int64_t end = 0;
+        std::string reset_seq = "0";
+        bool running () const noexcept
+        {
+            return phase == phase_t::warmup || phase == phase_t::measured;
+        }
+    };
+
+    struct alignas (64) shard_t
+    {
+        std::mutex mutex;
+        std::uint64_t sent = 0;
+        std::uint64_t completed = 0;
+        __int128 inflight_area = 0;
+        std::array<std::uint64_t, static_cast<std::size_t> (direction_t::event) + 1> directional{};
+        histogram_t latency;
+
+        void clear ()
+        {
+            sent = 0;
+            completed = 0;
+            inflight_area = 0;
+            directional.fill (0);
+            latency.clear ();
+        }
+    };
+
+    // With _gate held, lock all shards in registration order. Writers lock only their own shard
+    // and never acquire _gate while holding a shard lock.
+    class shard_barrier_t
+    {
+      public:
+        explicit shard_barrier_t (const std::vector<std::unique_ptr<shard_t>> &shards) :
+            _shards (shards), _count (shards.size ())
+        {
+            for (std::size_t i = 0; i < _count; ++i)
+                _shards[i]->mutex.lock ();
+        }
+        ~shard_barrier_t ()
+        {
+            for (std::size_t i = _count; i > 0; --i)
+                _shards[i - 1]->mutex.unlock ();
+        }
+        shard_barrier_t (const shard_barrier_t &) = delete;
+        shard_barrier_t &operator= (const shard_barrier_t &) = delete;
+
+      private:
+        const std::vector<std::unique_ptr<shard_t>> &_shards;
+        std::size_t _count;
+    };
+
+    static std::uint64_t next_instance_id () noexcept
+    {
+        static std::atomic<std::uint64_t> next{1};
+        return next.fetch_add (1, std::memory_order_relaxed);
+    }
+
+    const phase_window_t &current_window () const noexcept
+    {
+        return *_window.load (std::memory_order_acquire);
+    }
+
+    void publish_window_locked (phase_t phase,
+                                std::int64_t start,
+                                std::int64_t end,
+                                std::string reset_seq)
+    {
+        _windows.push_back (phase_window_t{phase, start, end, std::move (reset_seq)});
+        _window.store (&_windows.back (), std::memory_order_release);
+    }
+
+    shard_t &local_shard ()
+    {
+        struct tls_entry_t
+        {
+            std::uint64_t id = 0;
+            shard_t *shard = nullptr;
+        };
+        static constexpr std::size_t cache_size = 4;
+        thread_local std::array<tls_entry_t, cache_size> cache{};
+        thread_local std::size_t evict_index = 0;
+        for (const auto &entry : cache) {
+            if (entry.id == _instance_id) [[likely]]
+                return *entry.shard;
+        }
+        shard_t *shard = register_local_shard ();
+        cache[evict_index] = {_instance_id, shard};
+        evict_index = (evict_index + 1) % cache_size;
+        return *shard;
+    }
+
+    shard_t *register_local_shard ()
+    {
+        const auto tid = std::this_thread::get_id ();
+        std::lock_guard lock (_gate);
+        if (const auto found = _thread_shards.find (tid); found != _thread_shards.end ())
+            return found->second;
+        auto owned = std::make_unique<shard_t> ();
+        auto *raw = owned.get ();
+        _shards.push_back (std::move (owned));
+        _thread_shards.emplace (tid, raw);
+        return raw;
+    }
+
+    void update_max_inflight (std::uint64_t pending) noexcept
+    {
+        auto peak = _max_inflight.load (std::memory_order_relaxed);
+        while (pending > peak
+               && !_max_inflight.compare_exchange_weak (peak, pending,
+                                                        std::memory_order_relaxed,
+                                                        std::memory_order_relaxed)) {
+        }
+    }
+
+    void notify_drained ()
+    {
+        std::lock_guard lock (_gate);
+        _phase_done.notify_all ();
     }
 
   public:
     measurement_t (role_config_t config, bool primary) :
-        _config (std::move (config)), _primary (primary), _pattern (_config.workload.payload_size)
+        _config (std::move (config)),
+        _primary (primary),
+        _pattern (_config.workload.payload_size),
+        _instance_id (next_instance_id ())
     {
+        _windows.push_back (phase_window_t{phase_t::setup, 0, 0, "0"});
+        _window.store (&_windows.back (), std::memory_order_release);
     }
     ~measurement_t ()
     {
@@ -291,29 +415,18 @@ class measurement_t
 
     const role_config_t &config () const noexcept { return _config; }
     const payload_pattern_t &pattern () const noexcept { return _pattern; }
-    std::string phase () const
-    {
-        std::lock_guard lock (_gate);
-        return phase_name (_phase.load (std::memory_order_relaxed));
-    }
-    bool in_setup () const { return _phase.load (std::memory_order_relaxed) == phase_t::setup; }
-    std::string reset_seq () const
-    {
-        std::lock_guard lock (_gate);
-        return _reset_seq;
-    }
-    std::int64_t end_ticks () const
-    {
-        std::lock_guard lock (_gate);
-        return _end;
-    }
+    std::string phase () const { return phase_name (current_window ().phase); }
+    bool in_setup () const { return current_window ().phase == phase_t::setup; }
+    std::string reset_seq () const { return current_window ().reset_seq; }
+    std::int64_t end_ticks () const { return current_window ().end; }
     std::int64_t call_deadline_ticks () const
     {
-        std::lock_guard lock (_gate);
-        return _start == 0
+        const auto &window = current_window ();
+        return window.start == 0
                  ? now_ticks ()
                      + static_cast<std::int64_t> (_config.workload.setup_timeout_ms) * 1'000'000
-                 : _end + static_cast<std::int64_t> (_config.workload.drain_timeout_ms) * 1'000'000;
+                 : window.end
+                     + static_cast<std::int64_t> (_config.workload.drain_timeout_ms) * 1'000'000;
     }
     std::chrono::milliseconds call_timeout (bool driver = false) const
     {
@@ -327,17 +440,17 @@ class measurement_t
     }
     bool can_issue () const
     {
-        std::lock_guard lock (_gate);
-        return phase_running () && now_ticks () < _end;
+        const auto &window = current_window ();
+        return window.running () && now_ticks () < window.end;
     }
     bool has_errors () const
     {
-        std::lock_guard lock (_gate);
+        std::lock_guard lock (_error_gate);
         return !_by_kind.empty () || !_harness.empty () || !_language.empty ();
     }
     json error_evidence () const
     {
-        std::lock_guard lock (_gate);
+        std::lock_guard lock (_error_gate);
         return json (_errors);
     }
     void set_setup_evidence (json evidence)
@@ -393,12 +506,12 @@ class measurement_t
 
     echo_request_t request (int stream, std::uint64_t sequence, bool probe = false) const
     {
-        const auto current_phase = phase ();
-        const bool warmup = probe || current_phase == "warmup";
+        const auto &window = current_window ();
+        const bool warmup = probe || window.phase == phase_t::warmup;
         echo_request_t out;
         out.run_id = _config.run_id;
         out.cell_id = _config.cell_id;
-        out.reset_seq = probe ? "0" : reset_seq ();
+        out.reset_seq = probe ? "0" : window.reset_seq;
         out.phase = warmup ? "warmup" : "measured";
         out.client_id = stream;
         out.sequence = dec (sequence);
@@ -461,15 +574,16 @@ class measurement_t
             again.state = "alreadyStarted";
             return again;
         }
-        if (!is_drained ()
-            || _phase.load (std::memory_order_relaxed)
-                 != (warmup ? phase_t::setup : phase_t::reset))
+        shard_barrier_t barrier (_shards);
+        const auto &current = current_window ();
+        if (!is_drained () || current.phase != (warmup ? phase_t::setup : phase_t::reset))
             return ack (trigger, false, "rejected", "Previous phase has not drained and reset.");
-        _phase.store (warmup ? phase_t::warmup : phase_t::measured, std::memory_order_relaxed);
-        _start = now_ticks ();
+        const auto start = now_ticks ();
         const double seconds =
           warmup ? _config.workload.warmup_seconds : _config.workload.duration_seconds;
-        _end = _start + static_cast<std::int64_t> (seconds * 1e9);
+        const auto end = start + static_cast<std::int64_t> (seconds * 1e9);
+        publish_window_locked (warmup ? phase_t::warmup : phase_t::measured, start, end,
+                               _reset_seq);
         _start_unix = unix_ms ();
         _sampler.start ();
         const auto reply = ack (trigger, true, "started", std::nullopt);
@@ -486,7 +600,7 @@ class measurement_t
     void wait_phase () const
     {
         std::unique_lock lock (_gate);
-        _phase_done.wait (lock, [this] { return !phase_running (); });
+        _phase_done.wait (lock, [this] { return !current_window ().running (); });
     }
 
     // {reply body, HTTP status}; a rejected reset changes nothing.
@@ -496,8 +610,11 @@ class measurement_t
     {
         const auto requested = parse_u64 (request.reset_seq);
         std::lock_guard lock (_gate);
+        shard_barrier_t barrier (_shards);
+        const auto &current = current_window ();
         const bool drained =
-          !phase_running () && (_start == 0 || now_ticks () >= _end) && is_drained ();
+          !current.running () && (current.start == 0 || now_ticks () >= current.end)
+          && is_drained ();
         if (request.run_id == _config.run_id && request.cell_id == _config.cell_id && _reset_ack
             && (*_reset_ack)["resetSeq"] == request.reset_seq && drained)
             return {*_reset_ack, 200};
@@ -506,10 +623,13 @@ class measurement_t
             reason = "Different run or cell.";
         else if (requested == 0 || requested <= parse_u64 (_reset_seq))
             reason = "resetSeq must advance.";
-        else if (!drained || in_setup ())
+        else if (!drained || current.phase == phase_t::setup)
             reason = "Warmup or measured operations have not drained.";
-        else if (!_by_kind.empty () || !_harness.empty () || !_language.empty ())
-            reason = "Previous phase failed.";
+        else {
+            std::lock_guard error_lock (_error_gate);
+            if (!_by_kind.empty () || !_harness.empty () || !_language.empty ())
+                reason = "Previous phase failed.";
+        }
         if (reason)
             return {{{"ok", false},
                      {"runId", request.run_id},
@@ -522,25 +642,24 @@ class measurement_t
                      {"reason", *reason},
                      {"nullReasons", json::object ()}},
                     409};
-        _counts.clear ();
-        _sent = _completed = 0;
-        _by_kind.clear ();
-        _harness.clear ();
-        _language.clear ();
-        _errors.clear ();
-        _directional.fill (0);
+        {
+            std::lock_guard error_lock (_error_gate);
+            _counts.clear ();
+            _by_kind.clear ();
+            _harness.clear ();
+            _language.clear ();
+            _errors.clear ();
+        }
+        for (const auto &shard : _shards)
+            shard->clear ();
         _public_state_samples = json::array ();
-        _latency = histogram_t ();
-        _max_inflight = 0;
-        _inflight_area = 0;
-        _last_inflight_change = 0;
-        _start = _end = 0;
+        _max_inflight.store (0, std::memory_order_relaxed);
         _start_unix.reset ();
         _end_unix.reset ();
         for (const auto &hook : _on_reset)
             hook ();
         _reset_seq = request.reset_seq;
-        _phase.store (phase_t::reset, std::memory_order_relaxed);
+        publish_window_locked (phase_t::reset, 0, 0, _reset_seq);
         const auto reset_at = unix_ms ();
         const auto epoch = reset_capacity ? reset_capacity () : std::nullopt;
         json reasons = json::object ();
@@ -562,63 +681,80 @@ class measurement_t
 
     bool begin_operation (std::int64_t &started, direction_t direction = direction_t::request)
     {
-        std::lock_guard lock (_gate);
+        auto &shard = local_shard ();
+        std::lock_guard lock (shard.mutex);
         started = now_ticks ();
-        if (!phase_running () || started >= _end)
+        const auto &window = current_window ();
+        if (!window.running () || started >= window.end)
             return false;
-        ++_sent;
-        advance_inflight_area (started);
-        ++_inflight;
-        _max_inflight = std::max (_max_inflight, _inflight);
-        ++_directional[static_cast<std::size_t> (direction)];
+        ++shard.sent;
+        const auto pending = _inflight.fetch_add (1, std::memory_order_seq_cst) + 1;
+        update_max_inflight (pending);
+        // Each started op contributes (end - started) until a terminal shortens it by (end - completed).
+        shard.inflight_area += static_cast<__int128> (window.end - started);
+        ++shard.directional[static_cast<std::size_t> (direction)];
         return true;
     }
 
-    std::int64_t start_ticks () const
-    {
-        std::lock_guard lock (_gate);
-        return _start;
-    }
+    std::int64_t start_ticks () const { return current_window ().start; }
 
     bool complete_operation (std::int64_t started,
                              std::exception_ptr error = nullptr,
                              std::optional<std::int64_t> completed_ticks = std::nullopt)
     {
         const auto completed = completed_ticks ? *completed_ticks : now_ticks ();
-        std::lock_guard lock (_gate);
-        if (_phase.load (std::memory_order_relaxed) == phase_t::complete)
-            return false;
-        advance_inflight_area (now_ticks ());
-        --_inflight;
-        if (is_drained ())
-            _phase_done.notify_all ();
-        if (completed >= _end)
-            return false;
-        if (!error) {
-            ++_completed;
-            _latency.record (completed - started);
-            return true;
+        bool notify = false;
+        bool counted = false;
+        {
+            auto &shard = local_shard ();
+            std::lock_guard lock (shard.mutex);
+            const auto &window = current_window ();
+            if (window.phase == phase_t::complete)
+                return false;
+            const auto prev = _inflight.fetch_sub (1, std::memory_order_seq_cst);
+            if (prev == 1 && _active_handlers.load (std::memory_order_seq_cst) == 0
+                && _drain_waiting.load (std::memory_order_seq_cst))
+                notify = true;
+            if (completed < window.end) {
+                shard.inflight_area -= static_cast<__int128> (window.end - completed);
+                if (!error) {
+                    ++shard.completed;
+                    shard.latency.record (completed - started);
+                    counted = true;
+                } else {
+                    std::lock_guard error_lock (_error_gate);
+                    record_error (error, true);
+                }
+            }
         }
-        record_error (error, true);
-        return false;
+        if (notify)
+            notify_drained ();
+        return counted;
     }
 
     void handler_enter ()
     {
-        std::lock_guard lock (_gate);
-        ++_active_handlers;
+        auto &shard = local_shard ();
+        std::lock_guard lock (shard.mutex);
+        _active_handlers.fetch_add (1, std::memory_order_seq_cst);
     }
     void handler_exit ()
     {
-        std::lock_guard lock (_gate);
-        --_active_handlers;
-        if (is_drained ())
-            _phase_done.notify_all ();
+        bool notify = false;
+        {
+            auto &shard = local_shard ();
+            std::lock_guard lock (shard.mutex);
+            const auto prev = _active_handlers.fetch_sub (1, std::memory_order_seq_cst);
+            if (prev == 1 && _inflight.load (std::memory_order_seq_cst) == 0
+                && _drain_waiting.load (std::memory_order_seq_cst))
+                notify = true;
+        }
+        if (notify)
+            notify_drained ();
     }
     int active_handlers () const
     {
-        std::lock_guard lock (_gate);
-        return _active_handlers;
+        return static_cast<int> (_active_handlers.load (std::memory_order_acquire));
     }
     void record_reply (const echo_request_t &request)
     {
@@ -627,20 +763,55 @@ class measurement_t
     // A public call this process starts (send) or a typed reply it returns, counted once inside its own window.
     void record_application_call (const echo_request_t &request, direction_t direction)
     {
-        std::lock_guard lock (_gate);
-        if (request.reset_seq == _reset_seq && _start != 0 && now_ticks () < _end
-            && request.phase == (_reset_seq == "0" ? "warmup" : "measured"))
-            ++_directional[static_cast<std::size_t> (direction)];
+        auto &shard = local_shard ();
+        std::lock_guard lock (shard.mutex);
+        const auto &window = current_window ();
+        if (request.reset_seq == window.reset_seq && window.start != 0 && now_ticks () < window.end
+            && request.phase == (window.reset_seq == "0" ? "warmup" : "measured"))
+            ++shard.directional[static_cast<std::size_t> (direction)];
     }
     void record_diagnostic (std::exception_ptr error)
     {
-        std::lock_guard lock (_gate);
+        std::lock_guard lock (_error_gate);
         record_error (error, false);
     }
 
     json snapshot (const json &public_status)
     {
         std::lock_guard lock (_gate);
+        std::uint64_t sent = 0, completed = 0;
+        __int128 inflight_area = 0;
+        std::array<std::uint64_t, static_cast<std::size_t> (direction_t::event) + 1> directional{};
+        histogram_t latency;
+        std::unordered_map<std::string, std::uint64_t> counts, by_kind, harness, language;
+        std::vector<json> errors;
+        phase_window_t window_copy;
+        std::uint64_t max_inflight = 0, inflight_now = 0, active_handlers_now = 0;
+        {
+            shard_barrier_t barrier (_shards);
+            window_copy = current_window ();
+            for (const auto &shard : _shards) {
+                sent += shard->sent;
+                completed += shard->completed;
+                inflight_area += shard->inflight_area;
+                for (std::size_t i = 0; i < directional.size (); ++i)
+                    directional[i] += shard->directional[i];
+                latency.merge (shard->latency);
+            }
+            max_inflight = _max_inflight.load (std::memory_order_relaxed);
+            inflight_now = _inflight.load (std::memory_order_relaxed);
+            active_handlers_now = _active_handlers.load (std::memory_order_relaxed);
+            std::lock_guard error_lock (_error_gate);
+            counts = _counts;
+            by_kind = _by_kind;
+            harness = _harness;
+            language = _language;
+            errors = _errors;
+        }
+        const auto error_count = [&] (const std::string &key) -> std::uint64_t {
+            const auto found = counts.find (key);
+            return found == counts.end () ? 0 : found->second;
+        };
         json metrics = json::object (), histograms = json::object (), runtime = json::object (),
              reasons = json::object ();
         baseline_nulls (metrics, histograms, reasons);
@@ -654,15 +825,18 @@ class measurement_t
         for (const std::string key : outcomes) {
             if (_primary)
                 metrics["messages." + key] =
-                  dec (key == "inflightAtEnd" ? _sent - _completed - count ("failed")
-                                                  - count ("timeout") - count ("cancelled")
-                                              : count (key));
+                  dec (key == "sent"          ? sent
+                       : key == "completed"   ? completed
+                       : key == "inflightAtEnd"
+                         ? sent - completed - error_count ("failed") - error_count ("timeout")
+                             - error_count ("cancelled")
+                         : error_count (key));
             else
                 null_metric ("messages." + key, "NOT_APPLICABLE",
                              "Echo outcomes belong to the source process.");
         }
         if (_primary) {
-            _latency.export_to ("latencyMs", "latency", metrics, histograms, reasons);
+            latency.export_to ("latencyMs", "latency", metrics, histograms, reasons);
         } else {
             for (const auto &suffix : latency_suffixes ())
                 null_metric (std::string ("latency.") + suffix, "NOT_APPLICABLE",
@@ -695,7 +869,7 @@ class measurement_t
                 metrics[name] =
                   dec (std::string (key) == "logicalStreams"
                          ? static_cast<std::uint64_t> (*_config.workload.logical_streams)
-                         : _max_inflight);
+                         : max_inflight);
             else
                 null_metric (name, "NOT_APPLICABLE",
                              "This process has no applicable source load observation.");
@@ -704,25 +878,29 @@ class measurement_t
         constexpr std::array directions{"request", "send", "reply", "event"};
         for (std::size_t i = 0; i < directions.size (); ++i) {
             const auto *direction = directions[i];
-            const auto value = _directional[i];
+            const auto value = directional[i];
             application_count += value;
             metrics[std::string ("applicationMessages.") + direction] = dec (value);
             metrics[std::string ("applicationPayloadBytes.") + direction] =
               dec (value * static_cast<std::uint64_t> (_config.workload.payload_size));
         }
         const std::optional<double> seconds =
-          _start == 0 ? std::nullopt : std::optional (static_cast<double> (_end - _start) / 1e9);
+          window_copy.start == 0
+            ? std::nullopt
+            : std::optional (static_cast<double> (window_copy.end - window_copy.start) / 1e9);
         if (_primary && seconds && *seconds > 0) {
-            const auto until = std::max (_start, std::min (now_ticks (), _end));
-            const auto remaining = until - std::max (_start, _last_inflight_change);
+            const auto until =
+              std::max (window_copy.start, std::min (now_ticks (), window_copy.end));
+            const auto area =
+              inflight_area - static_cast<__int128> (inflight_now) * (window_copy.end - until);
             metrics["load.inflight.mean"] =
-              (_inflight_area + static_cast<double> (_inflight) * remaining) / (_end - _start);
+              static_cast<double> (area) / static_cast<double> (window_copy.end - window_copy.start);
         } else
             null_metric ("load.inflight.mean", _primary ? "PHASE_NOT_STARTED" : "NOT_APPLICABLE",
                          _primary ? "No positive measurement window is available."
                                   : "This process has no applicable source load observation.");
         metrics["throughput.kops"] = _primary && seconds && *seconds > 0
-                                       ? json (static_cast<double> (_completed) / *seconds / 1000)
+                                       ? json (static_cast<double> (completed) / *seconds / 1000)
                                        : json (nullptr);
         metrics["throughput.messagesPerSec"] =
           seconds && *seconds > 0 ? json (static_cast<double> (application_count) / *seconds)
@@ -731,16 +909,16 @@ class measurement_t
           seconds && *seconds > 0 ? json (static_cast<double> (application_count)
                                           * _config.workload.payload_size / *seconds / 1048576)
                                   : json (nullptr);
-        metrics["errors.byKind"] = counts_json (_by_kind);
-        metrics["errors.harness"] = counts_json (_harness);
-        metrics["errors.language"] = counts_json (_language);
+        metrics["errors.byKind"] = counts_json (by_kind);
+        metrics["errors.harness"] = counts_json (harness);
+        metrics["errors.language"] = counts_json (language);
         for (const char *key :
              {"throughput.kops", "throughput.messagesPerSec", "throughput.megabytesPerSec"})
             if (metrics[key].is_null ())
                 reasons[std::string ("/metrics/") + key] =
-                  null_reason (_start == 0 ? "PHASE_NOT_STARTED" : "NOT_APPLICABLE",
+                  null_reason (window_copy.start == 0 ? "PHASE_NOT_STARTED" : "NOT_APPLICABLE",
                                "No applicable completed measurement window.");
-        if (_phase.load (std::memory_order_relaxed) == phase_t::complete)
+        if (window_copy.phase == phase_t::complete)
             _sampler.export_to (metrics, runtime, reasons);
         else
             for (const char *key : {"process.cpuPercent", "process.rssMb", "process.allocatedMb",
@@ -761,18 +939,18 @@ class measurement_t
         runtime["errors"] = {{"name", "firstErrors"},
                              {"unit", "observation"},
                              {"type", "array"},
-                             {"value", json (_errors)}};
-        runtime["activeHandlers"] = {
-          {"name", "application active handlers"},
-          {"unit", "count"},
-          {"type", "integer"},
-          {"value", dec (static_cast<std::uint64_t> (_active_handlers))}};
+                             {"value", json (errors)}};
+        runtime["activeHandlers"] = {{"name", "application active handlers"},
+                                     {"unit", "count"},
+                                     {"type", "integer"},
+                                     {"value", dec (active_handlers_now)}};
 
-        json window = {{"startedAtUnixMs", _start_unix ? json (*_start_unix) : json (nullptr)},
-                       {"endedAtUnixMs", _end_unix ? json (*_end_unix) : json (nullptr)},
-                       {"startTicks", _start == 0 ? json (nullptr) : json (dec (_start))},
-                       {"endTicks", _end == 0 ? json (nullptr) : json (dec (_end))},
-                       {"measuredSeconds", seconds ? json (*seconds) : json (nullptr)}};
+        json window = {
+          {"startedAtUnixMs", _start_unix ? json (*_start_unix) : json (nullptr)},
+          {"endedAtUnixMs", _end_unix ? json (*_end_unix) : json (nullptr)},
+          {"startTicks", window_copy.start == 0 ? json (nullptr) : json (dec (window_copy.start))},
+          {"endTicks", window_copy.end == 0 ? json (nullptr) : json (dec (window_copy.end))},
+          {"measuredSeconds", seconds ? json (*seconds) : json (nullptr)}};
         for (const auto &[key, value] : window.items ())
             if (value.is_null ())
                 reasons["/window/" + key] =
@@ -813,12 +991,12 @@ class measurement_t
         json snapshot = {{"schemaVersion", 2},
                          {"runId", _config.run_id},
                          {"cellId", _config.cell_id},
-                         {"resetSeq", _reset_seq},
+                         {"resetSeq", window_copy.reset_seq},
                          {"language", _config.language},
                          {"role", _config.role},
                          {"roleInstance", _config.role_instance},
                          {"configHash", _config.config_hash},
-                         {"phase", phase_name (_phase.load (std::memory_order_relaxed))},
+                         {"phase", phase_name (window_copy.phase)},
                          {"window", window},
                          {"clock", clock_metadata ()},
                          {"serializedMessageBytes", serialized},
@@ -864,8 +1042,9 @@ class measurement_t
         }
         if (_sample_public_state)
             add_public_state (_sample_public_state ());
+        const auto phase_end = current_window ().end;
         while (true) {
-            const auto remaining = _end - now_ticks ();
+            const auto remaining = phase_end - now_ticks ();
             if (remaining <= 0)
                 break;
             std::this_thread::sleep_for (
@@ -877,13 +1056,16 @@ class measurement_t
             if (!public_state.is_null ())
                 _public_state_samples.push_back (public_state);
         }
-        const bool warmup = _phase.load (std::memory_order_relaxed) == phase_t::warmup;
+        const bool warmup = current_window ().phase == phase_t::warmup;
         {
             std::lock_guard lock (_gate);
+            shard_barrier_t barrier (_shards);
             _sampler.end ();
             _end_unix = unix_ms ();
             if (!warmup) {
-                _phase.store (phase_t::complete, std::memory_order_relaxed);
+                const auto &current = current_window ();
+                publish_window_locked (phase_t::complete, current.start, current.end,
+                                       current.reset_seq);
                 _phase_done.notify_all ();
                 return;
             }
@@ -891,19 +1073,23 @@ class measurement_t
         // Setup requires every warmup callback to reach a terminal result before reset clears its counters.
         loops->wait_idle ();
         std::unique_lock lock (_gate);
-        _phase_done.wait (lock, [this] { return is_drained (); });
-        _phase.store (phase_t::complete, std::memory_order_relaxed);
+        _drain_waiting.store (true, std::memory_order_seq_cst);
+        _phase_done.wait (lock, [this] {
+            shard_barrier_t barrier (_shards);
+            return is_drained ();
+        });
+        _drain_waiting.store (false, std::memory_order_seq_cst);
+        shard_barrier_t barrier (_shards);
+        const auto &current = current_window ();
+        publish_window_locked (phase_t::complete, current.start, current.end, current.reset_seq);
         _phase_done.notify_all ();
     }
 
-    void advance_inflight_area (std::int64_t now)
+    bool is_drained () const
     {
-        const auto until = std::min (now, _end);
-        _inflight_area += static_cast<double> (_inflight) * (until - std::max (_start, _last_inflight_change));
-        _last_inflight_change = until;
+        return _inflight.load (std::memory_order_seq_cst) == 0
+               && _active_handlers.load (std::memory_order_seq_cst) == 0;
     }
-
-    bool is_drained () const { return _inflight == 0 && _active_handlers == 0; }
 
     void add_public_state (json state)
     {
@@ -912,15 +1098,6 @@ class measurement_t
             _public_state_samples.push_back (std::move (state));
     }
 
-    std::uint64_t count (const std::string &key) const
-    {
-        if (key == "sent")
-            return _sent;
-        if (key == "completed")
-            return _completed;
-        const auto found = _counts.find (key);
-        return found == _counts.end () ? 0 : found->second;
-    }
     static json counts_json (const std::unordered_map<std::string, std::uint64_t> &values)
     {
         json out = json::object ();
@@ -1003,23 +1180,23 @@ class measurement_t
     role_config_t _config;
     bool _primary;
     payload_pattern_t _pattern;
+    const std::uint64_t _instance_id;
     mutable std::mutex _gate;
+    mutable std::mutex _error_gate;
     mutable std::condition_variable _phase_done;
     process_sampler_t _sampler;
-    histogram_t _latency;
+    std::vector<std::unique_ptr<shard_t>> _shards;
+    std::unordered_map<std::thread::id, shard_t *> _thread_shards;
     std::unordered_map<std::string, std::uint64_t> _counts, _by_kind, _harness, _language;
-    std::array<std::uint64_t, static_cast<std::size_t> (direction_t::event) + 1> _directional{};
     std::vector<json> _errors;
     json _public_state_samples = json::array ();
-    double _inflight_area = 0;
-    std::int64_t _last_inflight_change = 0;
-    std::uint64_t _inflight = 0, _max_inflight = 0, _connected = 0, _connection_failures = 0;
-    int _active_handlers = 0;
-    std::int64_t _start = 0, _end = 0;
+    std::atomic<std::uint64_t> _inflight{0}, _max_inflight{0}, _active_handlers{0};
+    std::atomic<bool> _drain_waiting{false};
+    std::uint64_t _connected = 0, _connection_failures = 0;
+    std::deque<phase_window_t> _windows;
+    std::atomic<const phase_window_t *> _window{nullptr};
     std::optional<std::string> _start_unix, _end_unix;
-    std::atomic<phase_t> _phase{phase_t::setup};
     std::string _reset_seq = "0";
-    std::uint64_t _sent = 0, _completed = 0;
     std::atomic<bool> _final{false};
     std::atomic<bool> _send_probe_recorded{false};
     std::optional<json> _reset_ack;
