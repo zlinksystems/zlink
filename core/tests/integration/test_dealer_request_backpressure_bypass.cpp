@@ -450,8 +450,8 @@ struct two_router_fixture_t
     }
 };
 
-// (가-1) B가 PAUSED일 때 zlink_request(DONTWAIT) 100번이 모두 A로 즉시
-// 받아들여지고 헛 WRITABLE이 없다. B가 풀리면 비율이 100:300으로 돌아온다.
+// While B is PAUSED, 100 zlink_request (DONTWAIT) calls are all admitted by A at once and no
+// WRITABLE is emitted. After B resumes, the share returns to 100:300.
 void test_dealer_request_dontwait_bypasses_paused_router ()
 {
     two_router_fixture_t f;
@@ -492,7 +492,7 @@ void test_dealer_request_dontwait_bypasses_paused_router ()
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, rc);
         TEST_ASSERT_NOT_EQUAL (0, ids[i]);
     }
-    printf ("case_ga_paused: batch=%d backpressured=%d spurious_writable=%d\n", kBatch,
+    printf ("paused_b_batch: batch=%d backpressured=%d spurious_writable=%d\n", kBatch,
             backpressured, spurious_writable);
     fflush (stdout);
     TEST_ASSERT_EQUAL_INT_MESSAGE (
@@ -526,9 +526,9 @@ void test_dealer_request_dontwait_bypasses_paused_router ()
     f.close ();
 }
 
-// (가-2) B 쪽 송신 큐(HWM + TCP 버퍼 + B RCVHWM)가 완전히 찼을 때
-// zlink_request(DONTWAIT) 100번이 모두 A로 즉시 받아들여지고 헛 WRITABLE이
-// 없다. B가 풀리면 비율이 100:300으로 돌아온다.
+// While B's send path (SNDHWM + TCP buffers + B RCVHWM) is full, 100 zlink_request (DONTWAIT)
+// calls are all admitted by A at once and no WRITABLE is emitted. After B drains, the share
+// returns to 100:300.
 void test_dealer_request_dontwait_bypasses_hwm_full_router ()
 {
     two_router_fixture_t f;
@@ -602,7 +602,7 @@ void test_dealer_request_dontwait_bypasses_hwm_full_router ()
                 break;
             }
             if (wait_step == 29) {
-                printf ("case_ga_hwm_unsat: filled=%zu st_d.snd=%llu st_b.rcv=%llu\n", filled,
+                printf ("hwm_b_batch_unsat: filled=%zu st_d.snd=%llu st_b.rcv=%llu\n", filled,
                         static_cast<unsigned long long> (st_d.snd_bytes_in_flight),
                         static_cast<unsigned long long> (st_b.rcv_bytes_in_flight));
                 fflush (stdout);
@@ -660,7 +660,7 @@ void test_dealer_request_dontwait_bypasses_hwm_full_router ()
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, rc);
         TEST_ASSERT_NOT_EQUAL (0, ids[i]);
     }
-    printf ("case_ga_hwm: filled=%zu batch=%d backpressured=%d "
+    printf ("hwm_b_batch: filled=%zu batch=%d backpressured=%d "
             "spurious_writable=%d\n",
             filled, kBatch, backpressured, spurious_writable);
     fflush (stdout);
@@ -741,8 +741,8 @@ void test_dealer_request_dontwait_bypasses_hwm_full_router ()
     f.close ();
 }
 
-// (나) B에 답하지 않은 요청이 있는 채로 B의 weight를 0으로 바꾸면 새 요청은
-// 모두 A로 가고, B의 앞선 요청에는 답이 모두 온다.
+// With unanswered requests on B, setting its weight to 0 sends every new request to A, and all
+// earlier requests on B still get their replies.
 void test_dealer_request_weight_zero_drains_inflight_replies ()
 {
     two_router_fixture_t f;
@@ -840,8 +840,8 @@ void test_dealer_request_weight_zero_drains_inflight_replies ()
     f.close ();
 }
 
-// (다) A와 B에 답을 기다리는 요청이 있고 대기 토큰도 걸린 상태에서
-// zlink_disconnect(B)는 B의 요청만 끝내고 A의 요청과 대기 토큰은 그대로 둔다.
+// With requests pending on A and B and a parked wait token, zlink_disconnect (B) ends only the
+// requests on B; the requests on A and the wait token are unaffected.
 void test_dealer_disconnect_b_preserves_a_requests_and_wait_token ()
 {
     two_router_fixture_t f;
@@ -949,8 +949,9 @@ void test_dealer_disconnect_b_preserves_a_requests_and_wait_token ()
     f.close ();
 }
 
-// 요청 한도(request_full)로 막힌 pipe(B)를 단일/멀티파트 request 모두 건너뛰어
-// A로 바로 보내고, B의 대기 토큰이 A가 열릴 때 깨며, B가 응답하면 100:300 복귀.
+// Single and multipart requests both skip a pipe at its request limit (B) and go to A. A token
+// parked while both are blocked wakes when A opens, and the share returns to 100:300 after B
+// replies.
 void test_dealer_request_dontwait_bypasses_request_full_router ()
 {
     two_router_fixture_t f;
@@ -1035,8 +1036,8 @@ void test_dealer_request_dontwait_bypasses_request_full_router ()
     f.close ();
 }
 
-// 대기 중 새 ROUTER 연결이 붙을 때 credit_wait와 correlation_wait 모두
-// WRITABLE로 깨어나 새 ROUTER로 즉시 수락된다.
+// A ROUTER that connects while requests are parked wakes tokens blocked by HWM or PAUSE and
+// tokens blocked by the request limit; the retry is admitted by the new ROUTER.
 void test_dealer_request_dontwait_wait_wakes_on_new_router_connect ()
 {
     // Subcase A: credit wait (all current routers PAUSED) -> new router C.
@@ -1272,10 +1273,10 @@ void test_dealer_request_dontwait_wait_wakes_on_new_router_connect ()
     }
 }
 
-// 여러 thread가 동시에 zlink_request(DONTWAIT)를 낼 때:
-// (1) B PAUSED 동안 전부 A로 수락되고, B 복귀 뒤 4-thread 동시 제출에서도
-//     누적값 경합 없이 정확한 100:300 비율 유지
-// (2) 동시 대기 토큰 등록 뒤 WRITABLE이 등록 순서(FIFO)대로 빠짐없이 기상
+// Several threads call zlink_request (DONTWAIT) at once.
+// (1) While B is PAUSED all are admitted by A; after B returns, four threads submitting together
+//     keep the exact 100:300 share.
+// (2) Tokens registered concurrently all get WRITABLE, in registration order.
 void test_dealer_request_dontwait_multithread_ratio_and_writable_order ()
 {
     two_router_fixture_t f;
@@ -1819,10 +1820,9 @@ void wait_peer_weight_event (void *mon_, void *dealer_, void *peer_, const char 
     TEST_FAIL_MESSAGE ("timed out waiting for peer weight change event");
 }
 
-// 후속 1-(가): 쓰기 여유가 있는 DEALER peer가 함께 연결되어 있고 모든 ROUTER가
-// HWM으로 막혔을 때, 일반 zlink_send는 DEALER peer로 깨고 보내지지만
-// zlink_request(DONTWAIT)는 헛 WRITABLE → 거절을 되풀이하지 않고 ROUTER HWM이
-// 풀릴 때만 깨어난다.
+// Every ROUTER is HWM-full while a connected DEALER peer has write room. An ordinary zlink_send
+// wakes and goes to the DEALER peer, but a parked zlink_request (DONTWAIT) must not wake until a
+// ROUTER regains write room.
 void test_dealer_request_no_spurious_writable_from_dealer_peer ()
 {
     void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
@@ -1906,7 +1906,7 @@ void test_dealer_request_no_spurious_writable_from_dealer_peer ()
         assert_part_consumed (&part);
     }
     const int spurious = count_spurious_writable_within_ms (dealer, 150);
-    printf ("case_1ga_dealer_peer: filled_b=%zu spurious_writable=%d\n", filled_b, spurious);
+    printf ("hwm_with_dealer_peer: filled_b=%zu spurious_writable=%d\n", filled_b, spurious);
     fflush (stdout);
     TEST_ASSERT_EQUAL_INT_MESSAGE (
       0, spurious, "DEALER peer write room spuriously woke a parked zlink_request wait token");
@@ -1945,10 +1945,9 @@ void test_dealer_request_no_spurious_writable_from_dealer_peer ()
     test_context_socket_close_zero_linger (peer_dealer);
 }
 
-// 후속 1-(나): ROUTER A는 요청 수 한도(request_full, byte 여유 있음), ROUTER B는
-// HWM으로 막힌 상태에서 (1) 직접 대기 토큰과 (2) A가 weight=0인 동안 HWM으로
-// 박힌 뒤 A weight가 0→100으로 바뀐 대기 토큰 모두 A의 byte 여유로 헛 깨우기
-// 되지 않으며, A의 요청 한도가 풀리면 두 토큰 모두 정상 기상한다.
+// ROUTER A is at its request limit but has byte room; ROUTER B is HWM-full. Neither a token
+// refused by A directly, nor one parked while A had weight 0 and then seeing A go 0 -> 100, may
+// wake on A's byte room. Both wake when A's request limit clears.
 void test_dealer_request_no_spurious_writable_from_request_full_router ()
 {
     two_router_fixture_t f;
@@ -2025,7 +2024,7 @@ void test_dealer_request_no_spurious_writable_from_request_full_router ()
     f.wait_monitor_event (ZLINK_EVENT_PEER_WEIGHT_CHANGED, "A", true, kWeightA);
     const int spurious_after_weight = count_spurious_writable_within_ms (f.dealer, 150);
 
-    printf ("case_1na_reqfull_hwm: spurious_direct=%d spurious_after_weight=%d\n", spurious_direct,
+    printf ("request_full_and_hwm: spurious_direct=%d spurious_after_weight=%d\n", spurious_direct,
             spurious_after_weight);
     fflush (stdout);
     TEST_ASSERT_EQUAL_INT_MESSAGE (0, spurious_direct,
@@ -2078,9 +2077,8 @@ void test_dealer_request_no_spurious_writable_from_request_full_router ()
     f.close ();
 }
 
-// 후속 2-(모두 HWM 행): 2개 ROUTER(A, B)가 모두 HWM으로 막힌 상태에서
-// (1) weight 0->양수(C), (2) 새 ROUTER 연결(D), (3) 1개 ROUTER HWM 회복(A)
-// 세 사건이 각각 parked request 토큰을 깨우고 즉시 수락됨을 검증한다.
+// All candidates HWM-full: each of (1) a weight change from 0 (C), (2) a new ROUTER connection (D)
+// and (3) one ROUTER regaining write room (A) wakes the parked request, and its retry is admitted.
 void test_dealer_request_wake_matrix_all_hwm ()
 {
     void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
@@ -2317,10 +2315,9 @@ void test_dealer_request_wake_matrix_all_hwm ()
     test_context_socket_close_zero_linger (router_d);
 }
 
-// 후속 2-(섞임 행): ROUTER A는 요청 수 한도(request_full), ROUTER B는 HWM으로
-// 막힌 상태에서 (1) weight 0->양수(C), (2) 새 ROUTER 연결(D), (3-i) A 요청 한도
-// 회복, (3-ii) B HWM 회복 네 사건이 모두 parked request 토큰을 깨우고 즉시
-// 수락됨을 검증한다.
+// ROUTER A at its request limit and ROUTER B HWM-full: each of (1) a weight change from 0 (C),
+// (2) a new ROUTER connection (D), (3-i) A's request limit clearing and (3-ii) B regaining write
+// room wakes the parked request, and its retry is admitted.
 void test_dealer_request_wake_matrix_mixed_reqfull_and_hwm ()
 {
     two_router_fixture_t f;
@@ -2533,9 +2530,8 @@ void test_dealer_request_wake_matrix_mixed_reqfull_and_hwm ()
     f.close ();
 }
 
-// 후속 3: 2-part request가 B(weight 300)에서 part 0 수락 뒤 part 1에서 HWM으로
-// 막혀 롤백하고 A(weight 100)로 넘어갈 때, 되돌린 pipe B에 잔여 byte와 요청
-// 상관 계수(count/work)가 전혀 남지 않음을 검증한다.
+// A two-part request is accepted by B (weight 300) for part 0, hits HWM on part 1, rolls back and
+// moves to A (weight 100). No bytes and no request correlation (count or work) stay on B.
 void test_dealer_request_dontwait_multipart_hwm_mid_record_rollback ()
 {
     two_router_fixture_t f;
@@ -2585,7 +2581,7 @@ void test_dealer_request_dontwait_multipart_hwm_mid_record_rollback ()
     zlink_monitor_status_t st_before;
     memset (&st_before, 0, sizeof (st_before));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_status (g_monitor, &st_before));
-    printf ("case_3_mp_rollback_setup: filled_b=%zu drained_b=%zu in_flight_before=%llu\n",
+    printf ("multipart_rollback_setup: filled_b=%zu drained_b=%zu in_flight_before=%llu\n",
             filled_b, drained_b, static_cast<unsigned long long> (st_before.snd_bytes_in_flight));
     fflush (stdout);
     TEST_ASSERT_GREATER_THAN_UINT64_MESSAGE (
@@ -2705,7 +2701,7 @@ void test_dealer_request_dontwait_multipart_hwm_mid_record_rollback ()
     zlink_monitor_status_t st_post_probe;
     memset (&st_post_probe, 0, sizeof (st_post_probe));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_monitor_status (g_monitor, &st_post_probe));
-    printf ("case_3_mp_rollback: filled_b=%zu drained_b=%zu oversize_count=%llu\n", filled_b,
+    printf ("multipart_rollback: filled_b=%zu drained_b=%zu oversize_count=%llu\n", filled_b,
             drained_b,
             static_cast<unsigned long long> (st_post_probe.oversize_message_admission_count));
     fflush (stdout);
