@@ -2237,16 +2237,10 @@ static bool project_completion (
     args[7] = receiver;
     if (completion->kind == ZLINK_COMPLETION_REQUEST
         && completion->request_result == ZLINK_REQUEST_OK) {
-        napi_create_array_with_length (
-          env, completion->reply_part_count, &args[7]);
-        for (size_t index = 0; index < completion->reply_part_count; ++index) {
-            napi_value part = create_received_message_buffer (
-              env, &completion->reply_parts[index], allocator);
-            if (!part)
-                return false;
-            napi_set_element (
-              env, args[7], static_cast<uint32_t> (index), part);
-        }
+        args[7] = create_received_message_buffers (
+          env, completion->reply_parts, completion->reply_part_count, allocator);
+        if (!args[7])
+            return false;
     }
     return true;
 }
@@ -2713,7 +2707,7 @@ napi_value socket_publish (napi_env env, napi_callback_info info)
         if (is_array) {
             if (!build_msg_vector (env, argv[2], &parts))
                 return NULL;
-        } else if (payload_type == napi_object) {
+        } else if (payload_type == napi_object || payload_type == napi_external) {
             if (!init_msg_from_value (env, argv[2], &single_part,
                                       &contains_native_frame))
                 return NULL;
@@ -2782,7 +2776,7 @@ napi_value socket_try_publish (napi_env env, napi_callback_info info)
         if (is_array) {
             if (!build_msg_vector (env, argv[2], &parts))
                 return NULL;
-        } else if (payload_type == napi_object) {
+        } else if (payload_type == napi_object || payload_type == napi_external) {
             if (!init_msg_from_value (env, argv[2], &single_part,
                                       &contains_native_frame))
                 return NULL;

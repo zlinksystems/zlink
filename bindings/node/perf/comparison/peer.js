@@ -15,7 +15,7 @@ const {
 
 const RECEIVE_FOREVER = -1;
 
-function run(mode, size) {
+function run(mode, size, runId, cellId) {
   const context = createContext();
   const socket = zlink.createRouterSocket(context);
   socket.options.recvTimeout = RECEIVE_FOREVER;
@@ -23,10 +23,8 @@ function run(mode, size) {
   try {
     socket.bind("tcp://127.0.0.1:*");
     print({ endpoint: socket.options.lastEndpoint, ...runtime() });
-    const cellId = [mode, size].join("-");
     const pattern = payloadPattern(size);
     let phase = "warmup";
-    let runId;
     let streams;
     let barrier;
     let measureStart;
@@ -43,15 +41,14 @@ function run(mode, size) {
           throw new Error("invalid comparison barrier");
         if (
           command === "!start" &&
-          runId === undefined &&
-          first &&
+          streams === undefined &&
+          first === runId &&
           /^[1-9][0-9]*$/.test(second)
         ) {
-          runId = first;
           streams = Number(second);
           message.reply().message(Buffer.from("OK")).submit();
         } else if (
-          runId &&
+          streams !== undefined &&
           ((command === "!reset" && phase === "warmup") ||
             (command === "!stop" && phase === "measured")) &&
           /^\d+$/.test(first)
@@ -67,7 +64,10 @@ function run(mode, size) {
         }
       } else {
         const request = JSON.parse(body);
-        if (!runId || (message.replyToken !== null) !== (mode === "request"))
+        if (
+          streams === undefined ||
+          (message.replyToken !== null) !== (mode === "request")
+        )
           throw new Error("unexpected workload operation kind");
         validateRequest(request, runId, cellId, phase, streams, pattern);
         total++;
@@ -123,7 +123,8 @@ function run(mode, size) {
 
 try {
   const args = process.argv.slice(2);
-  if (args.length !== 2) throw new Error("expected target mode and size");
+  if (args.length !== 4 || !args[2].trim() || !args[3].trim())
+    throw new Error("expected target workload arguments with run and cell IDs");
   run(...args);
 } catch (error) {
   console.error(error);

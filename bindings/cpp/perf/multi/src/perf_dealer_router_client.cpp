@@ -252,11 +252,12 @@ class dealer_router_client_bench_t
             return -1;
         }
 
-        zlink::received_t reply;
+        auto &reply = _receive_record;
         const int rc = state.sock->recv (reply, zlink::recv_flags_t::dontwait);
         if (rc != 0)
             return -1;
 
+        const perf::multi::close_receive_record_t close_record{reply};
         if (reply.routing_id () || !perf::multi::measurement_parts_valid (reply.parts ())) {
             errno = EPROTO;
             return -1;
@@ -403,6 +404,7 @@ class dealer_router_client_bench_t
 
     phase_config_t _phase_cfg;
     bench_result_t _result;
+    zlink::received_t _receive_record;
 };
 
 } // namespace

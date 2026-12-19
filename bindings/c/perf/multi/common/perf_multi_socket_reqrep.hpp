@@ -625,8 +625,11 @@ inline bool run_measurement_window (const endpoint_config_t &config,
       std::chrono::steady_clock::now ()
       + std::chrono::duration_cast<std::chrono::steady_clock::duration> (
         std::chrono::duration<double> (duration_seconds));
+    // PERF_MULTI_REQREP_TIMEOUT_MS configures paced requests only.
     const uint32_t request_timeout_ms =
-      static_cast<uint32_t> (bench_timeout_ms_from_env ("PERF_MULTI_REQREP_TIMEOUT_MS", 200));
+      schedule
+        ? static_cast<uint32_t> (bench_timeout_ms_from_env ("PERF_MULTI_REQREP_TIMEOUT_MS", 200))
+        : perf_multi_measurement::phase_drain_limit_ms;
 
     while (std::chrono::steady_clock::now () < deadline && !state->fatal) {
         bool submitted = false;

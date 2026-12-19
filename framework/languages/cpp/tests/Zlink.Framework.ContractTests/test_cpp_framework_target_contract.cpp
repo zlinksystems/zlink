@@ -1116,15 +1116,21 @@ int main ()
 
     /* CPP-DISP-006 — close and idle-eviction admission share one seal decided
      * on the node owner; the unified Actor token carries that lease through
-     * handler terminal. */
+     * handler terminal. While the host drains, the same seal decision admits
+     * the session_disconnected termination barrier (Host relocation §15). */
     gate.require (
-      spot_runtime.find ("bool spot_context_state_t::admit_core (\n"
-                         "  bool claim, const instance_spot_retained_message_t *retained_record) "
-                         "noexcept")
+      spot_runtime.find ("bool spot_context_state_t::admit_core (bool claim,\n"
+                         "                                       const "
+                         "instance_spot_retained_message_t *retained_record,\n"
+                         "                                       std::string_view "
+                         "actor_request_packet_name) noexcept")
           != std::string::npos
-        && spot_runtime.find ("return state_sync (\n"
-                              "      [this, claim, retained_record] { return admit_core (claim, "
-                              "retained_record); });")
+        && spot_runtime.find ("return state_sync ([this, claim, retained_record, "
+                              "actor_request_packet_name] {\n"
+                              "        return admit_core (claim, retained_record, "
+                              "actor_request_packet_name);")
+             != std::string::npos
+        && spot_runtime.find ("!= runtime::protocol::session_disconnected_packet_name")
              != std::string::npos
         && spot_runtime_ingress_internal.find ("class actor_dispatch_admission_token_t final")
              != std::string::npos

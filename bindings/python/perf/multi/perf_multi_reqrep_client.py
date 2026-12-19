@@ -66,7 +66,7 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
     args = parse_client_args(argv, pattern=pattern.lower())
     run_id = benchmark_run_id()
     payloads = [new_payload(args.msg_size) for _ in range(args.clients)]
-    timeout_s = max(0.001, resolve_multi_reqrep_timeout_ms() / 1000.0)
+    paced_timeout_s = max(0.001, resolve_multi_reqrep_timeout_ms() / 1000.0)
     drain_timeout_s = max(
         0.001, resolve_multi_reqrep_drain_timeout_ms() / 1000.0
     )
@@ -108,6 +108,7 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                     completion_poller.add_socket(sock, zlink.PollEventFlag.POLLCOMPLETION, index)
 
                 async def run_phase(schedule=None, sampler=None):
+                    timeout_s = PHASE_DRAIN_LIMIT_SECONDS if schedule is None else paced_timeout_s
                     completed = accepted = failed = 0
                     failures = []
                     pending = set()
@@ -152,7 +153,7 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                             observed = time.monotonic_ns()
                             header = None
                             if len(parts) == measurement_part_count() and (
-                                len(parts) != 2 or not len(parts[1].data)
+                                len(parts) != 2 or parts[1].size() == 0
                             ):
                                 header = metric_header(parts[0].data, args.msg_size, run_id)
                             if phase == PHASE_DRAIN_FENCE:

@@ -28,6 +28,24 @@ func cgoPreamble(decl ast.Decl) string {
 	return imports.Doc.Text() + spec.Doc.Text()
 }
 
+func nativeShimHeaders(t *testing.T) string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(bindingRoot(t), "*.h"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var headers strings.Builder
+	for _, path := range paths {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers.Write(body)
+		headers.WriteByte('\n')
+	}
+	return headers.String()
+}
+
 func TestEveryPackagedCoreExportHasAnOwner(t *testing.T) {
 	export := regexp.MustCompile(`(?m)^ZLINK_EXPORT\s+[^;#]*?\b(zlink_[A-Za-z0-9_]+)\s*\(`)
 	include := os.DirFS(filepath.Join(moduleRoot(t), "include"))
@@ -95,6 +113,9 @@ func TestEveryPackagedCoreExportHasAnOwner(t *testing.T) {
 				delete(exports, match[1])
 			}
 		}
+	}
+	for _, match := range cgoPreambleCall.FindAllStringSubmatch(nativeShimHeaders(t), -1) {
+		delete(exports, match[1])
 	}
 	for symbol, path := range exports {
 		t.Errorf("%s exports %s without an owning Go call or cgo bridge", path, symbol)

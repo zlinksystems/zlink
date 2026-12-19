@@ -59,32 +59,32 @@ func TestMonitorPollerLifecycle(t *testing.T) {
 					t.Fatal("expected one registered monitor")
 				}
 				events := make([]zlink.PollEvent, 1)
-				drain := func(expected zlink.MonitorEventType) {
+				// Core queues each record separately, so NO_DATA only means that the
+				// next one has not arrived yet. Drain until every expected event is in.
+				drain := func(expected ...zlink.MonitorEventType) {
 					t.Helper()
-					n, err := poller.Wait(events, 2*time.Second)
-					check(err)
-					if n != 1 || events[0].Slot != 42 || events[0].SourceKind != zlink.PollSourceSocket || events[0].Revents != zlink.PollIn {
-						t.Fatalf("monitor readiness: n=%d events=%+v", n, events)
-					}
-					found := false
-					for {
-						event, err := monitor.Recv(zlink.RecvFlagsDontWait)
-						var recvErr *zlink.RecvError
-						if errors.As(err, &recvErr) && recvErr.Result == zlink.RecvNoData {
-							break
-						}
+					for len(expected) > 0 {
+						n, err := poller.Wait(events, 2*time.Second)
 						check(err)
-						if event == nil {
-							break
+						if n != 1 || events[0].Slot != 42 || events[0].SourceKind != zlink.PollSourceSocket || events[0].Revents != zlink.PollIn {
+							t.Fatalf("waiting for monitor events %v: n=%d events=%+v", expected, n, events)
 						}
-						if event.Event == expected {
-							found = true
+						for {
+							event, err := monitor.Recv(zlink.RecvFlagsDontWait)
+							var recvErr *zlink.RecvError
+							if errors.As(err, &recvErr) && recvErr.Result == zlink.RecvNoData {
+								break
+							}
+							check(err)
+							if event == nil {
+								break
+							}
+							if len(expected) > 0 && event.Event == expected[0] {
+								expected = expected[1:]
+							}
 						}
 					}
-					if !found {
-						t.Fatalf("missing monitor event %v", expected)
-					}
-					n, err = poller.Wait(events, 0)
+					n, err := poller.Wait(events, 0)
 					check(err)
 					if n != 0 {
 						t.Fatal("drained monitor remains ready")
@@ -92,7 +92,8 @@ func TestMonitorPollerLifecycle(t *testing.T) {
 				}
 				drain(zlink.MonitorEventTypeConnectionReady)
 				check(server.Close())
-				drain(zlink.MonitorEventTypeDisconnected)
+				// A disconnect is followed by a snapshot of the ready peer count.
+				drain(zlink.MonitorEventTypeDisconnected, zlink.MonitorEventTypeConnectionReady)
 				check(remove())
 				if size, err := poller.Size(); err != nil || size != 0 {
 					t.Fatal("monitor still registered")

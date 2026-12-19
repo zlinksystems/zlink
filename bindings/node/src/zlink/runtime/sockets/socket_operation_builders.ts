@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { Message, type MessageLike } from '../../contracts';
-import { consumeSubmittedMessage } from '../../contracts/messaging/message';
 import type {
   PublishOperation as PublishOperationContract,
   PublishSubmitOperation,
@@ -18,7 +17,7 @@ import {
   PartOperationBase,
   type OperationPayloadValue,
 } from '../messaging/send_operation_base';
-import { completionOwnerOf } from '../messaging/completion_owner';
+import { completionOwnerOf, consumeSubmittedMessages } from '../messaging/completion_owner';
 
 export type PublishInvoker = (
   topic: string,
@@ -32,18 +31,6 @@ export type SyncRequestInvoker = (
   parts: OperationPayloadValue<MessageLike>, timeoutMs: number
 ) => Message[];
 export type ReplyInvoker = (parts: OperationPayloadValue<MessageLike>) => void;
-
-function consumeSubmittedMessages(payload: OperationPayloadValue<MessageLike>): void {
-  if (payload instanceof Message) {
-    consumeSubmittedMessage(payload);
-    return;
-  }
-  if (Array.isArray(payload)) {
-    for (const part of payload) {
-      if (part instanceof Message) consumeSubmittedMessage(part);
-    }
-  }
-}
 
 /** Event-loop-driven send builder with WRITABLE-token retry. */
 export class RuntimeSendOperation
@@ -75,9 +62,7 @@ export class PublishOperation
   ) { super(); }
 
   submit(): void {
-    const payload = this.consumePayload();
-    this._invoke(this._topic, payload);
-    consumeSubmittedMessages(payload);
+    this._invoke(this._topic, this.consumePayload());
   }
 }
 

@@ -96,6 +96,18 @@ bool count (std::size_t index)
         native_calls[index].fetch_add (1);
     return enabled;
 }
+
+// Caller holds native_close_mutex; the message is still valid.
+void count_close (zlink_msg_t *message)
+{
+    const auto found = initializations.find (message);
+    const bool excluded_view =
+      found != initializations.end () && found->second == native_initialization_t::excluded;
+    if (!excluded_view && !excluded (message))
+        count (4);
+    if (found != initializations.end ())
+        initializations.erase (found);
+}
 }
 
 namespace zlink::framework::tests
@@ -114,6 +126,7 @@ zlink_config_result_t
 __real_zlink_msg_init_data (zlink_msg_t *, void *, size_t, zlink_free_fn *, void *);
 zlink_config_result_t __real_zlink_msg_copy (zlink_msg_t *, zlink_msg_t *);
 zlink_config_result_t __real_zlink_msg_close (zlink_msg_t *);
+void __real_zlink_multipart_close (zlink_msg_t *, size_t);
 int __real_zlink_poller_wait (void *, zlink_poller_event_t *, int, long, zlink_config_result_t *);
 zlink_config_result_t __wrap_zlink_msg_init (zlink_msg_t *m)
 {
@@ -169,17 +182,22 @@ zlink_config_result_t __wrap_zlink_msg_close (zlink_msg_t *m)
 {
     {
         std::lock_guard lock (native_close_mutex);
-        const auto found = initializations.find (m);
-        const bool excluded_view =
-          found != initializations.end () && found->second == native_initialization_t::excluded;
-        if (!excluded_view && !excluded (m))
-            count (4);
-        if (found != initializations.end ())
-            initializations.erase (found);
+        count_close (m);
     }
     const auto result = __real_zlink_msg_close (m);
     zlink::framework::tests::native_close_changed.notify_all ();
     return result;
+}
+// Core closes each part of the array; count every part as one message close.
+void __wrap_zlink_multipart_close (zlink_msg_t *parts, size_t part_count)
+{
+    if (parts) {
+        std::lock_guard lock (native_close_mutex);
+        for (size_t index = 0; index < part_count; ++index)
+            count_close (&parts[index]);
+    }
+    __real_zlink_multipart_close (parts, part_count);
+    zlink::framework::tests::native_close_changed.notify_all ();
 }
 int __wrap_zlink_poller_wait (
   void *p, zlink_poller_event_t *e, int n, long t, zlink_config_result_t *err)

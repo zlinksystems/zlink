@@ -406,7 +406,10 @@ test('REQREP visits every sender in each active and paced WebSocket turn',
     await checkReqRepTurns('wss', 65536, 2);
   });
 
-async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = false) {
+test('REQREP completes an active request after a 300 ms receive delay',
+  { timeout: 2_000 }, () => checkReqRepTurns('tcp', 64, 2, true, true));
+
+async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = false, phaseTimeouts = false) {
     const zlink = require('@zlink-systems/zlink');
     const options = { clients: 2, msgSize, duration: 0.1, transport };
     const output = [];
@@ -422,12 +425,13 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
     let socketIndex = 0;
     let firstUnpolledSend = 0;
     let delayedActive;
+    let delayedActiveSucceeded = false;
     let lateActive = 0;
     let pacedAcceptedOnDelayedSocket = false;
     const fenceReplies = [];
     const fenced = [];
 
-    function submit(index, payload) {
+    function submit(index, payload, timeoutMs) {
       const header = metrics.decodeMetricHeader(payload);
       const reply = () => [{ data: () => payload }];
       if (header.phase === PHASE_ACTIVE) {
@@ -437,8 +441,9 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
             result: zlink.SubmitResult.Ok,
             reply: new Promise((resolve, reject) => {
               delayedActive = {
-                timeoutAt: now + 200_000_000n,
-                receiveAt: now + 900_000_000n,
+                timeoutAt: now + (phaseTimeouts ? BigInt(timeoutMs) : 200n) * 1_000_000n,
+                receiveAt: now + (phaseTimeouts ? 300_000_000n : 900_000_000n),
+                succeed: () => { delayedActiveSucceeded = true; resolve(reply()); },
                 timeout: () => reject(new zlink.RequestError(zlink.RequestResult.TimedOut))
               };
             })
@@ -470,6 +475,7 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
         return { result: zlink.SubmitResult.Backpressured, admitted, reply: admitted.then(reply) };
       }
       const timedOut = header.phase === PHASE_LATENCY && !timedOutOnce;
+      if (phaseTimeouts && timedOut) assert.equal(timeoutMs, 200);
       if (timedOut) timedOutOnce = true;
       return {
         result: zlink.SubmitResult.Ok,
@@ -494,8 +500,8 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
             close() {},
             request: () => ({
               message(payload) { this.payload = payload; return this; },
-              timeout() { return this; },
-              submit() { return submit(index, this.payload); }
+              timeout(ms) { this.timeoutMs = ms; return this; },
+              submit() { return submit(index, this.payload, this.timeoutMs); }
             })
           };
         },
@@ -520,6 +526,7 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
         applyContextPolicy() {},
         applySocketPolicy() {},
         emitMultiSocketHwmDetail() {},
+        measurementPayload: (parts) => parts[0],
         pollEvents() {},
         connectClients: async () => {},
         waitPollerOne(_poller, _events, waitMs) {
@@ -539,6 +546,7 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
             }
             if (now >= delayedActive.receiveAt) {
               lateActive += Number(pacedAcceptedOnDelayedSocket);
+              delayedActive.timeout && delayedActive.succeed();
               delayedActive = undefined;
               for (const echo of fenceReplies) echo();
             }
@@ -562,20 +570,13 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
     mock['./perf_multi_measurement'] = loadRunner(
       '../../../dist-tools/perf/multi/perf_multi_measurement', mock, 'module.exports', logger
     );
-    const oldPartCount = process.env.PERF_PART_COUNT;
-    process.env.PERF_PART_COUNT = '1';
-    try {
-      await loadRunner(
-        '../../../dist-tools/perf/multi/perf_multi_socket_reqrep', mock,
-        `runSocketReqRepClient({
-          options: ${JSON.stringify(options)}, pattern: 'DEALER_ROUTER_REQREP', routerClient: false
-        })`,
-        logger
-      );
-    } finally {
-      if (oldPartCount === undefined) delete process.env.PERF_PART_COUNT;
-      else process.env.PERF_PART_COUNT = oldPartCount;
-    }
+    await loadRunner(
+      '../../../dist-tools/perf/multi/perf_multi_socket_reqrep', mock,
+      `runSocketReqRepClient({
+        options: ${JSON.stringify(options)}, pattern: 'DEALER_ROUTER_REQREP', routerClient: false
+      })`,
+      logger
+    );
 
     assert.deepEqual(activeSendsPerPoll, [[0, 1]]);
     if (delayReceive) {
@@ -583,6 +584,10 @@ async function checkReqRepTurns(transport, msgSize, turnLimit, delayReceive = fa
       assert.equal(delayedActive, undefined, 'server never received the delayed active request');
       assert.equal(lateActive, 0, 'active requests received after paced admission on the same socket');
       assert.deepEqual(fenced.sort(), [0, 1]);
+      if (phaseTimeouts) {
+        assert.ok(delayedActiveSucceeded, 'active request timed out before the delayed server receive');
+        assert.ok(output.some((line) => line.startsWith('BENCH_DIAG,') && line.endsWith(',request_timeouts,1')));
+      }
       return;
     }
     assert.ok(sendsPerPoll.some((indices) => indices.length === turnLimit));
@@ -736,7 +741,11 @@ async function checkReplyBackpressure(nativeErrno) {
       if (!requests.length) return false;
       message.id = requests.shift();
       message.routingId = binding.RoutingId.from(Buffer.from([message.id === 3 ? 2 : 1]));
-      message.parts = [{}, { data: () => Buffer.alloc(0) }];
+      // The C runner reads only the tail's size; data() would build a Buffer per request.
+      message.parts = [{}, {
+        size: () => 0,
+        data: () => assert.fail('the empty tail check must not read the payload')
+      }];
       message.replyToken = {};
       return true;
     }
@@ -772,6 +781,8 @@ async function checkReplyBackpressure(nativeErrno) {
     },
     '../common/perf_tls': { configureTlsServer() {} },
     './perf_multi_runtime': {
+      measurementPayload:
+        require('../../../dist-tools/perf/multi/perf_multi_runtime').measurementPayload,
       POLLIN: 1, pollEvents: () => [1],
       applyContextPolicy() {}, applySocketPolicy() {}, emitMultiSocketHwmDetail() {},
       waitPollerOne() {

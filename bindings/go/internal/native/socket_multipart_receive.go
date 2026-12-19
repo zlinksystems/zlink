@@ -5,20 +5,7 @@ package native
 /*
 #include <stdint.h>
 #include <stdbool.h>
-#include "zlink.h"
-
-enum { GO_RECV_SKIP_CLOSE, GO_RECV_CLOSE, GO_RECV_CLOSE_FAILED };
-
-// Pointer-free on purpose: Go passes this array to C on every receive, and a
-// pointer field would make cgo walk the whole array per call. data is a C
-// address (Core payload storage), never a Go pointer.
-typedef struct {
-    zlink_msg_t msg;
-    uintptr_t data;
-    size_t size;
-    size_t inline_offset;
-    int close_state;
-} go_received_slot_t;
+#include "received_slot.h"
 
 typedef struct {
     zlink_routing_id_t source;
@@ -27,7 +14,6 @@ typedef struct {
     size_t count;
     size_t topic_size;
     zlink_config_result_t adopt_result;
-    size_t adopt_failure_index;
 } go_recv_record_t;
 
 // All pointers are borrowed for the duration of one receive attempt.
@@ -67,34 +53,10 @@ static inline zlink_recv_result_t go_recv_record(
     if (count == 0 || count > capacity)
         return rc; // Go applies the receiver's protocol-error classification.
 
-    for (size_t i = 0; i < count; ++i) {
-        go_received_slot_t *slot = &slots[i];
-        record->adopt_result = zlink_msg_adopt(&slot->msg, &parts[i]);
-        if (record->adopt_result != ZLINK_CONFIG_OK) {
-            const int saved_errno = errno;
-            record->adopt_failure_index = i;
-            for (size_t j = 0; j < i; ++j)
-                zlink_msg_close(&slots[j].msg);
-            zlink_multipart_close(parts, count);
-            errno = saved_errno;
-            return rc;
-        }
-
-        slot->size = zlink_msg_size(&slot->msg);
-        slot->data = 0;
-        slot->inline_offset = 0;
-        if (slot->size != 0) {
-            void *data = zlink_msg_data(&slot->msg);
-            const uintptr_t offset = (uintptr_t)data - (uintptr_t)&slot->msg;
-            // Go transfers the header into the final Message. Rebase inline
-            // payloads there so the view never points into reused scratch.
-            if (offset < sizeof(slot->msg))
-                slot->inline_offset = offset;
-            else
-                slot->data = (uintptr_t)data;
-        }
-    }
+    record->adopt_result = go_adopt_received_slots(parts, slots, count);
+    const int saved_errno = errno;
     zlink_multipart_close(parts, count);
+    errno = saved_errno;
     return rc;
 }
 */
@@ -193,18 +155,7 @@ func (b *receiveBuffer) recv(
 			if msg == nil {
 				msg = &Message{}
 			}
-			slot := &b.slots[i]
-			msg.msg = slot.msg
-			msg.closed = false
-			var data unsafe.Pointer
-			if slot.data != 0 {
-				// A C address from the shim; Core owns the storage until msg closes.
-				data = unsafe.Add(nil, uintptr(slot.data))
-			} else if slot.size != 0 {
-				data = unsafe.Add(unsafe.Pointer(&msg.msg), slot.inline_offset)
-			}
-			msg.cachedData = unsafe.Slice((*byte)(data), int(slot.size))
-			msg.hasCachedData = true
+			msg.setReceivedSlot(&b.slots[i])
 			parts = append(parts, msg)
 		}
 		if len(parts) < len(reuse) {
@@ -212,4 +163,18 @@ func (b *receiveBuffer) recv(
 		}
 		return record, parts, nil
 	}
+}
+
+func (msg *Message) setReceivedSlot(slot *C.go_received_slot_t) {
+	msg.msg = slot.msg
+	msg.closed = false
+	var data unsafe.Pointer
+	if slot.data != 0 {
+		// A C address from the shim; Core owns the storage until msg closes.
+		data = unsafe.Add(nil, uintptr(slot.data))
+	} else if slot.size != 0 {
+		data = unsafe.Add(unsafe.Pointer(&msg.msg), slot.inline_offset)
+	}
+	msg.cachedData = unsafe.Slice((*byte)(data), int(slot.size))
+	msg.hasCachedData = true
 }

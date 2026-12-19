@@ -54,10 +54,10 @@ enum pubsub_recv_result_t
 };
 
 pubsub_recv_result_t recv_one_pubsub_message (zlink::sub_socket_t &sock,
+                                              zlink::topic_message_t &message,
                                               size_t expected_msg_size,
                                               perf_metric::header_t *header_out)
 {
-    zlink::topic_message_t message;
     const int rc = sock.subscribe (message, zlink::recv_flags_t::dontwait);
     if (rc != 0) {
         const int err = errno;
@@ -66,6 +66,7 @@ pubsub_recv_result_t recv_one_pubsub_message (zlink::sub_socket_t &sock,
         return pubsub_recv_error;
     }
 
+    const perf::multi::close_receive_record_t close_record{message};
     if (message.routing_id () || message.topic ().size () != std::strlen (k_topic))
         return pubsub_recv_payload;
 
@@ -291,8 +292,8 @@ class pubsub_client_bench_t
                     continue;
                 for (size_t n = 0; n < perf_multi_measurement::max_burst_per_sender; ++n) {
                     perf_metric::header_t header = {};
-                    const pubsub_recv_result_t rc =
-                      recv_one_pubsub_message (*_sockets[slot], _msg_size, &header);
+                    const pubsub_recv_result_t rc = recv_one_pubsub_message (
+                      *_sockets[slot], _receive_record, _msg_size, &header);
                     if (rc == pubsub_recv_error)
                         return false;
                     if (rc == pubsub_recv_empty)
@@ -346,8 +347,8 @@ class pubsub_client_bench_t
                     continue;
                 for (size_t n = 0; n < perf_multi_measurement::max_burst_per_sender; ++n) {
                     perf_metric::header_t header = {};
-                    const pubsub_recv_result_t rc =
-                      recv_one_pubsub_message (*_sockets[slot], _msg_size, &header);
+                    const pubsub_recv_result_t rc = recv_one_pubsub_message (
+                      *_sockets[slot], _receive_record, _msg_size, &header);
                     if (rc == pubsub_recv_error)
                         return false;
                     if (rc == pubsub_recv_empty)
@@ -392,6 +393,7 @@ class pubsub_client_bench_t
 
     phase_config_t _phase_cfg;
     bench_result_t _result;
+    zlink::topic_message_t _receive_record;
     const char *_failure_stage;
 };
 

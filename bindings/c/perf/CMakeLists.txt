@@ -166,7 +166,9 @@ endif()
     if(ZLINK_C_REGISTER_CTEST)
         add_test(NAME perf_multi_reqrep_drain_control COMMAND perf_multi_reqrep_drain_test)
         add_test(NAME perf_multi_reqrep_drain_delayed COMMAND perf_multi_reqrep_drain_test delayed)
+        add_test(NAME perf_multi_reqrep_phase_timeouts COMMAND perf_multi_reqrep_drain_test timeouts)
         set_tests_properties(perf_multi_reqrep_drain_control perf_multi_reqrep_drain_delayed
+                             perf_multi_reqrep_phase_timeouts
             PROPERTIES LABELS "perf-regression" TIMEOUT 15
             ENVIRONMENT "PERF_MULTI_REQREP_TIMEOUT_MS=200")
         if(UNIX)

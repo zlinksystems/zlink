@@ -103,7 +103,7 @@ pub fn decode_sent_ts_ns(data: &[u8]) -> i64 {
 
 pub fn message_payload<'a>(parts: &'a [Message]) -> &'a [u8] {
     let expected = measurement_part_count();
-    if parts.len() != expected || (expected == 2 && !parts[1].as_bytes().is_empty()) {
+    if parts.len() != expected || (expected == 2 && !parts[1].is_empty()) {
         return &[];
     }
     parts.first().map(|part| part.as_bytes()).unwrap_or(&[])
@@ -1221,6 +1221,7 @@ pub fn resolve_multi_monitor_hwm_bytes() -> u64 {
 }
 
 pub fn resolve_multi_reqrep_timeout() -> Duration {
+    // PERF_MULTI_REQREP_TIMEOUT_MS configures paced requests only.
     Duration::from_millis(env_or("PERF_MULTI_REQREP_TIMEOUT_MS", DEFAULT_TIMEOUT_MS).max(1) as u64)
 }
 

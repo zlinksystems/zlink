@@ -15,28 +15,11 @@ const {
   SubmitResult,
 } = require('../../dist/zlink/contracts/errors/errors');
 
-function requestCompletion(
-  completionId: bigint,
-  userContext: bigint,
-  requestResult: number = RequestResult.Ok
-) {
-  return {
-    kind: 2,
-    completionId,
-    userContext,
-    peerRoutingId: null,
-    sendResult: 0,
-    terminalErrno: 0,
-    requestResult,
-    parts: [],
-  };
-}
-
 test('REQUEST settles with the owned native parts array without allocating a second array', async () => {
   const entry = new CompletionEntry(41n, 'request');
   const parts = [Buffer.alloc(1024, 1), Buffer.alloc(0)];
   entry.publish(42n);
-  entry.capture({ ...requestCompletion(42n, 41n), parts });
+  entry.capture(2, 42n, 41n, RequestResult.Ok, parts);
   const reply = await entry.promise;
   try {
     assert.ok(reply === parts, 'reuse the array transferred by the native completion');
@@ -69,10 +52,7 @@ for (const [sendResult, terminalErrno, expected] of [
     const entry = owner.register(operation);
     owner.publish(entry, 52n);
     owner.retries.set(entry.token, {});
-    owner.capture({
-      kind: 3, completionId: 52n, userContext: entry.token,
-      peerRoutingId: null, sendResult, terminalErrno, requestResult: 0,
-    });
+    owner.captureDrained(3, 52n, entry.token, null, sendResult, terminalErrno, 0);
     await assert.rejects(entry.promise, (error: unknown) =>
       (error as { result: number; nativeErrno: number }).result === expected
       && (error as { nativeErrno: number }).nativeErrno
@@ -89,7 +69,7 @@ test('unknown nonzero context never falls back to a different live completion id
   const ignoredRejection = entry.promise.catch(() => undefined);
   owner.publish(entry, 501n);
 
-  owner.capture(requestCompletion(501n, 999n));
+  owner.captureDrained(2, 501n, 999n, null, 0, 0, RequestResult.Ok, []);
   assert.equal(entry.captured, false);
   assert.equal(entry.settled, false);
 
@@ -102,7 +82,7 @@ test('async request rejects a completion whose known token has a different id', 
   const entry = owner.register('request', false);
   owner.publish(entry, 601n);
 
-  owner.capture(requestCompletion(602n, entry.token));
+  owner.captureDrained(2, 602n, entry.token, null, 0, 0, RequestResult.Ok, []);
   await assert.rejects(entry.promise, (error: unknown) =>
     error instanceof RequestError
     && (error as { result: number }).result === RequestResult.InternalError);
@@ -129,7 +109,7 @@ for (const [requestResult, expectedErrno] of [
     assert.equal(new RequestError(requestResult).nativeErrno, expectedErrno);
     const entry = new CompletionEntry(602n, 'request');
     entry.publish(602n);
-    entry.capture(requestCompletion(602n, entry.token, requestResult));
+    entry.capture(2, 602n, entry.token, requestResult, []);
 
     await assert.rejects(entry.promise, (error: unknown) => {
       const requestError = error as { result: number; nativeErrno: number };
@@ -145,7 +125,7 @@ test('zero-context synchronous request completion still correlates by id', async
   const entry = owner.register('request', false, false);
   owner.publish(entry, 701n);
 
-  owner.capture(requestCompletion(701n, 0n));
+  owner.captureDrained(2, 701n, 0n, null, 0, 0, RequestResult.Ok, []);
   await entry.promise;
   assert.equal(entry.captured, true);
   assert.equal(entry.settled, true);
@@ -166,16 +146,7 @@ test('writable token opens a retry state and does not settle the send', async ()
 
 test('request completion registry still joins capture-before-publish', async () => {
   const entry = new CompletionEntry(43n, 'request');
-  entry.capture({
-    kind: 2,
-    completionId: 79n,
-    userContext: 43n,
-    peerRoutingId: null,
-    sendResult: 0,
-    terminalErrno: 0,
-    requestResult: 0,
-    parts: [],
-  });
+  entry.capture(2, 79n, 43n, RequestResult.Ok, []);
   assert.equal(entry.captured, true);
   assert.equal(entry.settled, false);
   entry.publish(79n);
@@ -188,16 +159,7 @@ test('request completion registry still joins publish-before-capture', async () 
   entry.publish(80n);
   assert.equal(entry.published, true);
   assert.equal(entry.settled, false);
-  entry.capture({
-    kind: 2,
-    completionId: 80n,
-    userContext: 44n,
-    peerRoutingId: null,
-    sendResult: 0,
-    terminalErrno: 0,
-    requestResult: 0,
-    parts: [],
-  });
+  entry.capture(2, 80n, 44n, RequestResult.Ok, []);
   await entry.promise;
   assert.equal(entry.settled, true);
 });

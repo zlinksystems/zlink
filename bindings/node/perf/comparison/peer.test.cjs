@@ -2,18 +2,43 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const { once } = require("node:events");
 const path = require("node:path");
 const { createInterface } = require("node:readline");
 const { test } = require("node:test");
 const { identity, payloadPattern, request, zlink } = require("./common");
+const cellId = "stream-clientserver-comparison/1024/send-echo-test-cell";
+
+test("source and target require both identity arguments before readiness", () => {
+  for (const [script, workload] of [
+    ["peer.js", ["send", "1024"]],
+    [
+      "client.js",
+      ["send", "1024", "1", "1", "1", "30000", "tcp://127.0.0.1:1"],
+    ],
+  ]) {
+    for (const supplied of [[], ["test"]]) {
+      const child = spawnSync(
+        process.execPath,
+        [path.join(__dirname, script), ...workload, ...supplied],
+        { encoding: "utf8", input: "", timeout: 3000 },
+      );
+      assert.ifError(child.error);
+      assert.equal(child.status, 1, child.stderr);
+      assert.equal(child.stdout, "");
+      assert.match(child.stderr, /run and cell IDs/);
+    }
+  }
+});
 
 async function withPeer(run) {
   const peer = spawn(process.execPath, [
     path.join(__dirname, "peer.js"),
     "send",
     "1024",
+    "test",
+    cellId,
   ]);
   const exit = once(peer, "exit");
   const input = createInterface({ input: peer.stdout });
@@ -47,7 +72,7 @@ async function withPeer(run) {
 function operation(patch = {}) {
   return Buffer.from(
     JSON.stringify({
-      ...identity("test", "send-1024", "warmup", 0, "1"),
+      ...identity("test", cellId, "warmup", 0, "1"),
       sentTicks: "1",
       clockDomainId: "test-clock",
       returnSpotId: null,

@@ -84,30 +84,34 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     {
         if (parts == IntPtr.Zero || count == 0)
             return Array.Empty<Message>();
-        var length = checked((int)count);
-        var result = new Message[length];
-        var built = 0;
         try
         {
-            unsafe
-            {
-                var src = (ZlinkMsg*)parts;
-                for (var i = 0; i < length; i++)
-                {
-                    result[i] = MoveFromNative(ref src[i]);
-                    built++;
-                }
-            }
-        }
-        catch
-        {
-            for (var i = 0; i < built; i++)
-                result[i]?.Dispose();
-            throw;
+            unsafe { return MoveNativeParts((ZlinkMsg*)parts, count); }
         }
         finally
         {
             NativeMethods.zlink_multipart_close(parts, count);
+        }
+    }
+
+    // The caller closes the native container, including any parts left after a failure.
+    internal static unsafe Message[] MoveNativeParts(ZlinkMsg* src, nuint count)
+    {
+        if (count == 0)
+            return Array.Empty<Message>();
+        var length = checked((int)count);
+        var result = new Message[length];
+        var i = 0;
+        try
+        {
+            for (; i < length; i++)
+                result[i] = MoveFromNative(ref src[i]);
+        }
+        catch
+        {
+            for (var j = 0; j < i; j++)
+                result[j].Dispose();
+            throw;
         }
 
         return result;

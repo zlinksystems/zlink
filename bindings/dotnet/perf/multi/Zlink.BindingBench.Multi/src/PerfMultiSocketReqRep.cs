@@ -134,7 +134,8 @@ internal static class PerfMultiSocketReqRep
     }
 
     internal static async Task<int> RunClientAsync(PerfOptions options,
-        bool routerRouter, Action<PerfPhase>? onAdmission = null)
+        bool routerRouter, Action<PerfPhase>? onAdmission = null,
+        Action<PerfPhase, ZlinkRequestException.ErrorCode?>? onReply = null)
     {
         int size = Math.Max(1, options.Size);
         int durationSeconds = ResolveMultiDurationSeconds(options);
@@ -218,7 +219,7 @@ internal static class PerfMultiSocketReqRep
 
             var active = await RunClientWindowAsync(slots, routerRouter,
                 size, durationSeconds, latencySeconds, latencySampleCap,
-                PerfPhase.Active, null, onAdmission).ConfigureAwait(false);
+                PerfPhase.Active, null, onAdmission, onReply).ConfigureAwait(false);
             if (active.completed <= 0 || active.accepted <= 0)
             {
                 DebugLogLimited(ref s_debugClientReplyLogs,
@@ -229,7 +230,7 @@ internal static class PerfMultiSocketReqRep
                 MultiTargetRate(active.completed, durationSeconds));
             var paced = await RunClientWindowAsync(slots, routerRouter,
                 size, durationSeconds, latencySeconds, latencySampleCap,
-                PerfPhase.Latency, schedule, onAdmission).ConfigureAwait(false);
+                PerfPhase.Latency, schedule, onAdmission, onReply).ConfigureAwait(false);
             PrintMultiBenchDiag(options.Pattern, size, active.accepted,
                 durationSeconds, schedule, active.completed,
                 paced.pacedReceived / (double)latencySeconds);
@@ -261,7 +262,8 @@ internal static class PerfMultiSocketReqRep
         List<double> latencySamples, long latencyCount, double latencySum)>
         RunClientWindowAsync(List<ClientSlot> slots, bool routerRouter,
         int msgSize, int durationSeconds, int latencySeconds, int latencyCap,
-        PerfPhase phase, MultiPacedSchedule? schedule, Action<PerfPhase>? onAdmission)
+        PerfPhase phase, MultiPacedSchedule? schedule, Action<PerfPhase>? onAdmission,
+        Action<PerfPhase, ZlinkRequestException.ErrorCode?>? onReply)
     {
         var samples = new List<double>(Math.Max(0, latencyCap));
         object gate = new();
@@ -277,7 +279,9 @@ internal static class PerfMultiSocketReqRep
         long windowTicks = schedule == null ? durationSeconds * Stopwatch.Frequency
             : latencySeconds * Stopwatch.Frequency + Stopwatch.Frequency / 2;
         long metricDeadline = Stopwatch.GetTimestamp() + windowTicks;
-        TimeSpan requestTimeout = ResolveReqRepTimeout();
+        TimeSpan requestTimeout = schedule == null
+            ? TimeSpan.FromSeconds(PhaseDrainLimitSeconds)
+            : ResolveReqRepTimeout();
         using var completionPoller = Zlink.CreatePoller();
         var completionEvents = new PollEvent[Math.Max(1, slots.Count)];
         for (int i = 0; i < slots.Count; i++)
@@ -366,6 +370,7 @@ internal static class PerfMultiSocketReqRep
             try
             {
                 parts = await submission.Reply.ConfigureAwait(false);
+                onReply?.Invoke(phase, null);
                 if (s_debugEnabled)
                 {
                     DebugLogLimited(ref s_debugClientReplyLogs,
@@ -420,6 +425,7 @@ internal static class PerfMultiSocketReqRep
                     || (ex.Result == ZlinkRequestException.ErrorCode.Terminated
                         && Stopwatch.GetTimestamp() >= metricDeadline)))
             {
+                onReply?.Invoke(phase, ex.Result);
                 if (s_debugEnabled)
                     DebugLogLimited(ref s_debugClientReplyLogs,
                         $"socket_reqrep_client: completion excluded: {ex.Result}");
@@ -604,6 +610,7 @@ internal static class PerfMultiSocketReqRep
 
     private static TimeSpan ResolveReqRepTimeout()
     {
+        // PERF_MULTI_REQREP_TIMEOUT_MS configures paced requests only.
         int ms = PerfEnv.ReadPositive("PERF_MULTI_REQREP_TIMEOUT_MS", 200);
         return TimeSpan.FromMilliseconds(ms);
     }
