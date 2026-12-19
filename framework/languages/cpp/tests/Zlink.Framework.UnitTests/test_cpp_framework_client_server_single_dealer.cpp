@@ -2146,6 +2146,12 @@ struct client_server_location_runtime_test_access_t
         return runtime.server_owner_for_tests (channel);
     }
 
+    static std::shared_ptr<raw_client_server_client_t>
+    client_owner (client_server_location_runtime_t &runtime, const std::string &channel)
+    {
+        return runtime.client_owner_for_tests (channel);
+    }
+
     static task_t<void> drain (client_server_location_runtime_t &runtime,
                                std::shared_ptr<raw_client_server_server_t> owner,
                                std::string channel)
@@ -3338,6 +3344,506 @@ TEST (ClientServerSingleDealer, RemovedDescriptorDisconnectsAndStoreOutagePreser
         return s.targets.empty () && !s.is_ready;
     }, 5s))
       << "client did not disconnect endpoint after server descriptor was removed";
+}
+
+// ============================================================================
+// Follow-up 4 tests
+// ============================================================================
+
+// Follow-up 4 #1: dealer_deadline_index_t with 10,000 entries expiring 1 due entry must inspect
+// O(1) entries (independent of N=10,000), not scan all 10,000 entries.
+TEST (ClientServerSingleDealer, DealerDeadlineIndex10kExpiresOneInConstantInspections)
+{
+    const auto probe = fw::detail::backend::probe_dealer_deadline_index_10k_for_tests (10000);
+    std::printf ("[F4_DEADLINE_10K] expired=%zu inspected=%zu scheduled_delta=%zu\n",
+                 probe.expired_count, probe.inspected_count, probe.scheduled_delta);
+    EXPECT_EQ (1u, probe.expired_count);
+    EXPECT_LE (probe.inspected_count, 4u)
+      << "expiring 1 of 10,000 entries inspected " << probe.inspected_count
+      << " entries (expected O(1), independent of N)";
+    EXPECT_LE (probe.scheduled_delta, 2u);
+}
+
+// Follow-up 4 #4a: Receive role must not stop for the rest of its lifetime when an observe()
+// subscriber throws or monitor drain raises an exception.
+TEST (ClientServerSingleDealer, ReceiveRoleSurvivesSubscriberAndMonitorExceptions)
+{
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto state = std::make_shared<tagged_server_state_t> ();
+    state->tag = "F4A";
+
+    auto app = fw::app_t::create ();
+    app.add_zlink_framework ([store, state] (fw::zlink_framework_options_t &options) {
+        options.configure_locations ().polling_interval = 50ms;
+        options.add_location_store (store);
+        options.services ().add_factory<tagged_server_state_t> (
+          [state] (fw::service_provider_t &) { return state; }, fw::service_lifetime_t::singleton);
+        auto ch = options.add_client_server_channel ("f4a-resilient");
+        ch.server ()
+          .listen ()
+          .set_weight (100)
+          .add_request_handler<tagged_request_handler_t, cs_echo_request_t, cs_echo_reply_t> ();
+        ch.client ();
+    });
+    auto prov = app.advanced ().services ().build_provider ();
+    running_app_t run_app (app);
+    ASSERT_TRUE (run_app.wait_ready ());
+
+    auto &cs_runtime = dynamic_cast<cs::client_server_location_runtime_t &> (
+      prov.get_required<fw::client_server_runtime_t> ());
+    ASSERT_TRUE (wait_until ([&] { return cs_runtime.is_ready ("f4a-resilient"); }, 5s));
+
+    // Register a throwing observer and a healthy observer.
+    std::atomic_int healthy_count{0};
+    auto bad_obs = cs_runtime.observe ("f4a-resilient", 8, [] (const auto &) {
+        throw std::runtime_error ("observer boom");
+    });
+    auto good_obs = cs_runtime.observe ("f4a-resilient", 8, [&] (const auto &) {
+        healthy_count.fetch_add (1, std::memory_order_release);
+    });
+    ASSERT_TRUE (wait_until ([&] { return healthy_count.load () >= 1; }, 2s));
+
+    // Inject a monitor drain exception on the Store server and verify pump_server_transport
+    // STILL drains and delivers the next application request!
+    auto server =
+      cs::client_server_location_runtime_test_access_t::server_owner (cs_runtime, "f4a-resilient");
+    ASSERT_NE (nullptr, server);
+    server->fail_next_monitor_drain_for_tests ();
+
+    // Directly invoke pump_server_transport with a queued request on the server socket:
+    // if drain_monitor_events_owned() throws uncaught, pump_server_transport throws before
+    // pump_one() can even read the request!
+    auto &channels = prov.get_required<fw::channel_client_t> ();
+    const auto res = channels.request ("f4a-resilient", cs_echo_request_t{1, "after-mon-err"})
+                       .timeout (2s)
+                       .async<cs_echo_reply_t> ()
+                       .result ();
+    ASSERT_TRUE (res) << (res.error () ? res.error ()->what () : "request failed");
+    EXPECT_EQ ("F4A", res.value ().server_tag);
+
+    // Also verify drain_monitor_events() directly does not propagate the injected failure.
+    server->fail_next_monitor_drain_for_tests ();
+    EXPECT_NO_THROW ((void) server->drain_monitor_events ());
+
+    good_obs->close ();
+    bad_obs->close ();
+}
+
+// Follow-up 4 #4b (Spec 03 §3.1): Two manual endpoints pointing to the same-process Server
+// (localhost + 127.0.0.1) produce ONE connection using the first-registered address; removing
+// that address moves the connection to the remaining address.
+TEST (ClientServerSingleDealer, TwoManualEndpointsToSameProcessServerUseFirstRegisteredAndFailoverOnRemoval)
+{
+    int chosen_port = 0;
+    {
+        zlink::context_t tmp_ctx;
+        zlink::router_socket_t tmp_router (tmp_ctx);
+        tmp_router.options ().linger (0ms);
+        tmp_router.bind ("tcp://127.0.0.1:0");
+        const auto ep = tmp_router.options ().last_endpoint ();
+        chosen_port = std::stoi (ep.substr (ep.rfind (':') + 1));
+        tmp_router.close ();
+    }
+    ASSERT_GT (chosen_port, 0);
+    const std::string localhost_ep = "tcp://localhost:" + std::to_string (chosen_port);
+    const std::string ipv4_ep = "tcp://127.0.0.1:" + std::to_string (chosen_port);
+
+    auto state = std::make_shared<tagged_server_state_t> ();
+    state->tag = "SELF-TWO";
+
+    fw::endpoint_connections_t *live_connections = nullptr;
+    auto app = fw::app_t::create ();
+    app.add_zlink_framework ([&] (fw::zlink_framework_options_t &o) {
+        o.services ().add_factory<tagged_server_state_t> (
+          [state] (fw::service_provider_t &) { return state; }, fw::service_lifetime_t::singleton);
+        auto ch = o.add_client_server_channel ("self-two-manual");
+        ch.server ()
+          .set_bind_host ("127.0.0.1")
+          .listen (chosen_port)
+          .add_request_handler<tagged_request_handler_t, cs_echo_request_t, cs_echo_reply_t> ();
+        // Register localhost FIRST, then 127.0.0.1 SECOND.
+        ch.client ().connect (localhost_ep).connect (ipv4_ep);
+        live_connections = &o.client_endpoint_connections ().at ("self-two-manual");
+    });
+    auto prov = app.advanced ().services ().build_provider ();
+    running_app_t run_app (app);
+    ASSERT_TRUE (run_app.wait_ready ());
+
+    auto &cs_runtime = dynamic_cast<cs::client_server_location_runtime_t &> (
+      prov.get_required<fw::client_server_runtime_t> ());
+    ASSERT_TRUE (wait_until ([&] { return cs_runtime.is_ready ("self-two-manual"); }, 5s));
+
+    auto cli = cs::client_server_location_runtime_test_access_t::client_owner (
+      cs_runtime, "self-two-manual");
+    ASSERT_NE (nullptr, cli);
+
+    // Must connect ONLY ONE endpoint: the first-registered localhost_ep!
+    const auto connected_before = cli->connected_endpoints_task ().result ().value ();
+    EXPECT_EQ (std::set<std::string>{localhost_ep}, connected_before)
+      << "expected single connection using first-registered localhost endpoint";
+    EXPECT_EQ (1u, cs_runtime.snapshot ("self-two-manual").targets.size ());
+
+    auto &channels = prov.get_required<fw::channel_client_t> ();
+    {
+        const auto r = channels.request ("self-two-manual", cs_echo_request_t{1, "first"})
+                         .timeout (2s)
+                         .async<cs_echo_reply_t> ()
+                         .result ();
+        ASSERT_TRUE (r);
+        EXPECT_EQ ("SELF-TWO", r.value ().server_tag);
+    }
+
+    // Remove the first-registered localhost endpoint -> must switch to the remaining 127.0.0.1!
+    ASSERT_NE (nullptr, live_connections);
+    live_connections->disconnect (localhost_ep);
+
+    ASSERT_TRUE (wait_until ([&] {
+        const auto eps = cli->connected_endpoints_task ().result ().value ();
+        return eps == std::set<std::string>{ipv4_ep};
+    }, 3s))
+      << "removing first-registered endpoint did not fail over to remaining 127.0.0.1 endpoint";
+
+    ASSERT_TRUE (wait_until ([&] { return cs_runtime.is_ready ("self-two-manual"); }, 5s));
+    {
+        const auto r = channels.request ("self-two-manual", cs_echo_request_t{2, "second"})
+                         .timeout (2s)
+                         .async<cs_echo_reply_t> ()
+                         .result ();
+        ASSERT_TRUE (r);
+        EXPECT_EQ ("SELF-TWO", r.value ().server_tag);
+    }
+}
+
+// Follow-up 4 #4c: Calling snapshot() must NOT swallow state-change notifications to observe().
+TEST (ClientServerSingleDealer, StatusQueryDoesNotSwallowObserverStateChangeNotification)
+{
+    zlink::context_t ctx;
+    zlink::router_socket_t router (ctx);
+    router.options ().linger (0ms);
+    router.options ().peer_weight (zlink::peer_weight_t::value (100));
+    router.set_routing_id (zlink::routing_id_t::from ("f4c-srv"));
+    router.bind ("tcp://127.0.0.1:0");
+    const auto ep = router.options ().last_endpoint ();
+
+    auto client = fw::app_t::create ();
+    client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
+        options.add_client_server_channel ("f4c-notify").client ().connect (ep);
+    });
+    auto prov = client.advanced ().services ().build_provider ();
+    running_app_t run_c (client);
+    ASSERT_TRUE (run_c.wait_ready ());
+
+    auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
+    ASSERT_TRUE (wait_until ([&] { return cs_runtime.is_ready ("f4c-notify"); }, 5s));
+
+    std::mutex obs_mutex;
+    std::vector<int> observed_weights;
+    auto obs = cs_runtime.observe ("f4c-notify", 16, [&] (const auto &item) {
+        if (!item.status.targets.empty ()) {
+            std::lock_guard lock (obs_mutex);
+            observed_weights.push_back (item.status.targets.front ().weight);
+        }
+    });
+
+    // Change weight to 42 and aggressively poll snapshot() so snapshot() observes it first.
+    router.options ().peer_weight (zlink::peer_weight_t::value (42));
+    ASSERT_TRUE (wait_until ([&] {
+        const auto s = cs_runtime.snapshot ("f4c-notify");
+        return !s.targets.empty () && s.targets.front ().weight == 42;
+    }, 5s));
+
+    // Observer MUST still receive weight == 42!
+    ASSERT_TRUE (wait_until ([&] {
+        std::lock_guard lock (obs_mutex);
+        return std::find (observed_weights.begin (), observed_weights.end (), 42)
+               != observed_weights.end ();
+    }, 3s))
+      << "snapshot() swallowed the weight=42 change notification before observe() received it";
+
+    obs->close ();
+    client.stop ();
+    run_c.join ();
+    router.close ();
+}
+
+// Follow-up 4 #4d: Late monitor events for an endpoint removed from _connected_endpoints must
+// be ignored (must not recreate a zombie observation that poisons a subsequent reconnect).
+TEST (ClientServerSingleDealer, LateMonitorEventsForDisconnectedEndpointAreIgnored)
+{
+    zlink::context_t ctx;
+    auto router = std::make_unique<zlink::router_socket_t> (ctx);
+    router->options ().linger (0ms);
+    router->options ().peer_weight (zlink::peer_weight_t::value (250));
+    router->set_routing_id (zlink::routing_id_t::from ("late-mon-srv"));
+    router->bind ("tcp://127.0.0.1:0");
+    const auto ep = router->options ().last_endpoint ();
+
+    zlink::poller_t poller;
+    cs::raw_client_server_client_options_t opts;
+    opts.channel_name = "f4d-late-mon";
+    opts.runtime_failures = std::make_shared<fw::runtime::runtime_failure_collector_t> ();
+    opts.transport_poller = &poller;
+    opts.transport_poller_slot = 1;
+    opts.transport_monitor_slot = 2;
+    cs::raw_client_server_client_t client (std::move (opts));
+    client.start ();
+    ASSERT_TRUE (client.connect_endpoint_task (ep).result ().value ());
+
+    // Wait until Core has connected and queued CONNECTION_READY + PEER_WEIGHT_CHANGED(250) on
+    // client's monitor socket WITHOUT draining the monitor yet.
+    ASSERT_TRUE (wait_until ([&] {
+        for (const auto &attempt : client.dealer ().connection_attempts_snapshot ()) {
+            if (attempt.state == zlink::connection_attempt_state_t::connected)
+                return true;
+        }
+        return false;
+    }, 5s));
+    std::this_thread::sleep_for (30ms);
+
+    // Disconnect endpoint BEFORE draining monitor, then drain those late monitor events.
+    ASSERT_TRUE (client.disconnect_endpoint_task (ep).result ().value ());
+    ASSERT_GT (client.drain_monitor_events ().result ().value (), 0u);
+
+    // Stop the server so reconnecting cannot succeed, then re-add the endpoint:
+    // snapshot_targets_task() must NOT see stale server_rid or weight=250 from late events!
+    router->close ();
+    router.reset ();
+    ASSERT_TRUE (client.connect_endpoint_task (ep).result ().value ());
+    const auto targets = client.snapshot_targets_task ().result ().value ();
+    ASSERT_EQ (1u, targets.size ());
+    EXPECT_FALSE (targets.front ().server_rid.has_value ())
+      << "late CONNECTION_READY from disconnected endpoint poisoned server_rid";
+    EXPECT_FALSE (targets.front ().weight.has_value ())
+      << "late PEER_WEIGHT_CHANGED from disconnected endpoint poisoned weight="
+      << targets.front ().weight.value_or (-1);
+
+    client.close ();
+}
+
+// Follow-up 4 #4e: A rogue Server flooding non-reply messages must not starve request
+// completions on a healthy Server (bounded per-turn receive budget, per-message error log).
+TEST (ClientServerSingleDealer, NonReplyMessageFloodDoesNotBlockRequestCompletions)
+{
+    zlink::context_t ctx;
+    // Healthy Server A (weight 100)
+    zlink::router_socket_t healthy (ctx);
+    healthy.options ().linger (0ms);
+    healthy.options ().peer_weight (zlink::peer_weight_t::value (100));
+    healthy.set_routing_id (zlink::routing_id_t::from ("f4e-healthy"));
+    healthy.bind ("tcp://127.0.0.1:0");
+    const auto ep_healthy = healthy.options ().last_endpoint ();
+
+    // Rogue Server B (weight 0 so requests route to A, while B floods unsolicited sends)
+    zlink::router_socket_t rogue (ctx);
+    rogue.options ().linger (0ms);
+    rogue.options ().peer_weight (zlink::peer_weight_t::value (0));
+    rogue.set_routing_id (zlink::routing_id_t::from ("f4e-rogue"));
+    rogue.bind ("tcp://127.0.0.1:0");
+    const auto ep_rogue = rogue.options ().last_endpoint ();
+    auto rogue_mon = rogue.monitor_open (zlink::monitor_event::connection_ready);
+
+    std::atomic_bool stop_srv{false};
+    std::thread healthy_thread ([&] {
+        zlink::poller_t p;
+        p.add (healthy, zlink::poll_event_flag_t::pollin, 1);
+        while (!stop_srv.load (std::memory_order_acquire)) {
+            zlink::poll_event_t ev;
+            if (p.wait (&ev, 1, 10ms) != 1)
+                continue;
+            zlink::received_t rec;
+            while (healthy.recv (rec, zlink::recv_flags_t::dontwait) == 0) {
+                const auto wire = protocol::decode_record (rec.parts ());
+                if (wire.kind == protocol::record_kind_t::channel && rec.reply_token ()
+                    && rec.routing_id ()) {
+                    const auto header =
+                      messaging::envelope_codec_t{}.decode_header (wire.head, false);
+                    if (header) {
+                        const auto req = parse_echo_request (wire.payload);
+                        messaging::envelope_header_t rh;
+                        rh.kind = messaging::message_kind_t::response;
+                        rh.channel_name = header.value ().channel_name;
+                        rh.message_name = header.value ().message_name;
+                        rh.content_type = "application/json";
+                        const auto body =
+                          zlink::message_t::from_json (cs_echo_reply_t{req.seq, "OK", 0});
+                        auto msg =
+                          messaging::envelope_codec_t{}.encode_channel_record (rh, body.bytes ());
+                        healthy.reply (*rec.routing_id (), *rec.reply_token ())
+                          .message (msg)
+                          .submit ();
+                    }
+                }
+                rec.close ();
+            }
+        }
+    });
+    thread_stop_guard_t guard{stop_srv, {&healthy_thread}};
+
+    std::atomic_int rogue_errors{0};
+    auto client = fw::app_t::create ();
+    client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
+        fw::detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+          options.configure_dispatch (), [&] (const fw::message_dispatch_error_event_t &ev) {
+              if (ev.reason == fw::dispatch_error_reason_t::invalid_frame
+                  && ev.channel_name == "f4e-flood")
+                  rogue_errors.fetch_add (1, std::memory_order_release);
+          });
+        options.add_client_server_channel ("f4e-flood")
+          .client ()
+          .connect (ep_healthy)
+          .connect (ep_rogue);
+    });
+    auto prov = client.advanced ().services ().build_provider ();
+    running_app_t run_c (client);
+    ASSERT_TRUE (run_c.wait_ready ());
+
+    auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
+    ASSERT_TRUE (wait_until ([&] {
+        return cs_runtime.snapshot ("f4e-flood").ready_target_count == 2u
+               && cs_runtime.is_ready ("f4e-flood");
+    }, 5s));
+
+    // Obtain client's routing_id from rogue's monitor.
+    std::optional<zlink::routing_id_t> cli_rid;
+    {
+        zlink::poller_t p;
+        p.add (rogue_mon, zlink::poll_event_flag_t::pollin, 1);
+        const auto dl = std::chrono::steady_clock::now () + 3s;
+        while (!cli_rid && std::chrono::steady_clock::now () < dl) {
+            zlink::poll_event_t ev;
+            if (p.wait (&ev, 1, 20ms) != 1)
+                continue;
+            while (const auto e = rogue_mon.recv (zlink::recv_flags_t::dontwait)) {
+                if (e->event == zlink::monitor_event::connection_ready && e->routing_id) {
+                    cli_rid = *e->routing_id;
+                    break;
+                }
+            }
+        }
+    }
+    ASSERT_TRUE (cli_rid.has_value ());
+
+    // Flood 200 unsolicited non-reply messages (> 3x receive_batch_messages=64) while issuing
+    // 10 requests to Healthy Server A.
+    constexpr int kFlood = 200;
+    for (int i = 0; i < kFlood; ++i) {
+        auto rogue_msg = make_channel_record (
+          messaging::message_kind_t::command, "f4e-flood", cs_oneway_t::packet_name,
+          R"({"seq":1,"payload":"spam"})");
+        rogue.send (*cli_rid).message (rogue_msg).submit ();
+    }
+
+    auto &channels = prov.get_required<fw::channel_client_t> ();
+    for (int i = 0; i < 10; ++i) {
+        const auto r = channels.request ("f4e-flood", cs_echo_request_t{i, "req"})
+                         .timeout (2s)
+                         .async<cs_echo_reply_t> ()
+                         .result ();
+        ASSERT_TRUE (r) << "request " << i << " blocked by non-reply flood";
+        EXPECT_EQ ("OK", r.value ().server_tag);
+    }
+
+    // Every single one of the 200 non-reply messages must still be recorded!
+    ASSERT_TRUE (wait_until ([&] { return rogue_errors.load () == kFlood; }, 5s))
+      << "expected " << kFlood << " recorded ProtocolError events, got " << rogue_errors.load ();
+
+    client.stop ();
+    run_c.join ();
+    stop_srv.store (true, std::memory_order_release);
+    healthy_thread.join ();
+    rogue_mon.close ();
+    rogue.close ();
+    healthy.close ();
+}
+
+// Follow-up 4 #4f: When a Server restarts on the SAME endpoint with a NEW RID and new generation,
+// monitoring must NEVER pair the OLD RID with the new Server's descriptor/generation while
+// reconnecting.
+TEST (ClientServerSingleDealer, ServerRestartWithNewRidDoesNotAttachNewDescriptorToOldRid)
+{
+    zlink::context_t ctx;
+    auto router1 = std::make_unique<zlink::router_socket_t> (ctx);
+    router1->options ().linger (0ms);
+    const auto old_rid = zlink::routing_id_t::from ("f4f-old-rid");
+    const auto new_rid = zlink::routing_id_t::from ("f4f-new-rid");
+    router1->set_routing_id (old_rid);
+    router1->options ().peer_weight (zlink::peer_weight_t::value (100));
+    router1->bind ("tcp://127.0.0.1:0");
+    const auto ep = router1->options ().last_endpoint ();
+
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto client = fw::app_t::create ();
+    client.add_zlink_framework ([store] (fw::zlink_framework_options_t &options) {
+        options.configure_locations ().polling_interval = 50ms;
+        options.add_location_store (store);
+        options.add_client_server_channel ("f4f-restart").client ();
+    });
+    auto prov = client.advanced ().services ().build_provider ();
+    auto &repo = prov.get_required<fw::location_repository_t> ();
+    const auto claim1 = repo.claim_owner_lease ("f4f-owner-1", 60s).result ().value ();
+    const auto *owner1 = std::get_if<fw::owner_lease_claimed_t> (&claim1);
+    ASSERT_NE (nullptr, owner1);
+    fw::client_server_server_descriptor_t desc1;
+    desc1.channel_name = "f4f-restart";
+    desc1.server_rid = old_rid;
+    desc1.lifecycle_generation = 1;
+    desc1.descriptor_revision = 1;
+    desc1.endpoint = ep;
+    desc1.weight = 100;
+    desc1.state = fw::framework_runtime_state_t::serving;
+    desc1.owner_id = owner1->token.owner_id;
+    desc1.lease_generation = owner1->token.lease_generation;
+    ASSERT_EQ (fw::location_write_status_t::stored,
+               repo.update_client_server (desc1, fw::location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status);
+
+    running_app_t run_c (client);
+    ASSERT_TRUE (run_c.wait_ready ());
+
+    auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
+    ASSERT_TRUE (wait_until ([&] {
+        const auto s = cs_runtime.snapshot ("f4f-restart");
+        return s.is_ready && s.targets.size () == 1u && s.targets.front ().node_rid == old_rid;
+    }, 5s));
+
+    // Stop Server 1, remove its descriptor, and publish Server 2 (NEW RID, gen=2) on the SAME
+    // endpoint BEFORE Server 2 finishes binding/reconnecting!
+    router1->close ();
+    router1.reset ();
+    ASSERT_TRUE (wait_until ([&] { return !cs_runtime.is_ready ("f4f-restart"); }, 5s));
+
+    ASSERT_EQ (fw::location_write_status_t::stored,
+               repo.remove_client_server ({"f4f-restart", old_rid},
+                                          {owner1->token.owner_id, owner1->token.lease_generation})
+                 .result ()
+                 .value ());
+    const auto claim2 = repo.claim_owner_lease ("f4f-owner-2", 60s).result ().value ();
+    const auto *owner2 = std::get_if<fw::owner_lease_claimed_t> (&claim2);
+    ASSERT_NE (nullptr, owner2);
+    fw::client_server_server_descriptor_t desc2;
+    desc2.channel_name = "f4f-restart";
+    desc2.server_rid = new_rid;
+    desc2.lifecycle_generation = 2;
+    desc2.descriptor_revision = 1;
+    desc2.endpoint = ep;
+    desc2.weight = 100;
+    desc2.state = fw::framework_runtime_state_t::serving;
+    desc2.owner_id = owner2->token.owner_id;
+    desc2.lease_generation = owner2->token.lease_generation;
+    ASSERT_EQ (fw::location_write_status_t::stored,
+               repo.update_client_server (desc2, fw::location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status);
+
+    // Wait for reconcile to pick up desc2, then verify snapshot reports new_rid (NOT old_rid!).
+    ASSERT_TRUE (wait_until ([&] {
+        const auto s = cs_runtime.snapshot ("f4f-restart");
+        return s.targets.size () == 1u && s.targets.front ().node_rid == new_rid;
+    }, 2s))
+      << "snapshot still paired old_rid with restarted Server 2's descriptor";
 }
 
 } // namespace
