@@ -1361,20 +1361,37 @@ public sealed class SingleDealerClientTests
     public async Task SnapshotConnections_DoesNotSwallowPendingStateChangedNotification()
     {
         await using var baseContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        var unusedEndpoint = NextLoopbackEndpoint();
         var loopBlocked = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         using var releaseLoop = new ManualResetEventSlim(false);
-        var interceptLoopSnapshots = 1;
+        // phase 0: AddManual in progress (force Connecting so _attemptsByEndpoint starts at Connecting).
+        // phase 1: Armed to hold RunReceiveLoopAsync before it applies AttemptFailed.
+        // phase 2: Released.
+        var phase = 0;
         var inSnapshotQuery = 0;
 
         var spyContext = new InterceptingDealerRuntimeContext(
             baseContext,
             inner =>
             {
+                var currentPhase = Volatile.Read(ref phase);
+                if (currentPhase == 0)
+                    return
+                    [
+                        new ConnectionAttempt(
+                            unusedEndpoint,
+                            1,
+                            1,
+                            0,
+                            ConnectionAttemptState.Connecting,
+                            default
+                        ),
+                    ];
                 var snapshot = inner.ConnectionAttemptsSnapshot();
                 if (
-                    Volatile.Read(ref interceptLoopSnapshots) != 0
+                    currentPhase == 1
                     && Volatile.Read(ref inSnapshotQuery) == 0
                     && snapshot.Any(static a => a.State == ConnectionAttemptState.AttemptFailed)
                 )
@@ -1397,36 +1414,43 @@ public sealed class SingleDealerClientTests
             errors,
             taskRunner
         );
-
-        var unusedEndpoint = NextLoopbackEndpoint();
-        client.AddManual(unusedEndpoint);
-
-        // Wait until the receive loop wakes on PollConnect (Connecting -> AttemptFailed)
-        // and blocks before applying the attempts snapshot to client state.
-        await loopBlocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
-
-        var stateChangedAfterSnapshot = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        client.StateChanged += () => stateChangedAfterSnapshot.TrySetResult();
-
-        // Query SnapshotConnections BEFORE the receive loop applies AttemptFailed.
-        // This must not mutate stored attempt state or swallow the pending StateChanged.
-        Volatile.Write(ref inSnapshotQuery, 1);
         try
         {
-            _ = client.SnapshotConnections();
+            client.AddManual(unusedEndpoint);
+            Volatile.Write(ref phase, 1);
+
+            // Wait until the receive loop wakes on PollConnect (Connecting -> AttemptFailed)
+            // and blocks before applying the attempts snapshot to client state.
+            await loopBlocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var stateChangedAfterSnapshot = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            client.StateChanged += () => stateChangedAfterSnapshot.TrySetResult();
+
+            // Query SnapshotConnections BEFORE the receive loop applies AttemptFailed.
+            // This must not mutate stored attempt state or swallow the pending StateChanged.
+            Volatile.Write(ref inSnapshotQuery, 1);
+            try
+            {
+                _ = client.SnapshotConnections();
+            }
+            finally
+            {
+                Volatile.Write(ref inSnapshotQuery, 0);
+            }
+
+            Volatile.Write(ref phase, 2);
+            releaseLoop.Set();
+
+            await stateChangedAfterSnapshot.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
         finally
         {
-            Volatile.Write(ref inSnapshotQuery, 0);
+            Volatile.Write(ref phase, 2);
+            releaseLoop.Set();
+            await stop.CancelAsync();
         }
-
-        Volatile.Write(ref interceptLoopSnapshots, 0);
-        releaseLoop.Set();
-
-        await stateChangedAfterSnapshot.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await stop.CancelAsync();
     }
 
     [Fact]

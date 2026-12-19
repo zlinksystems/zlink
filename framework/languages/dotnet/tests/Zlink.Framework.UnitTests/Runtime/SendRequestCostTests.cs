@@ -465,6 +465,7 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         finally
         {
             await state.RunStateAsync(() => state.ClientServerClientRuntimes.Remove("cost"));
+            await client.DisposeAsync();
             await host.StopAsync(CancellationToken.None);
         }
     }
