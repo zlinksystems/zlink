@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
+using Zlink.Framework.Runtime.Execution;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
@@ -22,7 +24,11 @@ internal sealed class ZLinkChannelReceiveLoop(
         CancellationToken forceStopToken
     )
     {
-        await using var receivePoller = ZLinkBackendSocketPoller.Create(router);
+        await using var monitor = router.MonitorOpen(
+            SocketEvent.ConnectionReady | SocketEvent.Disconnected
+        );
+        await using var receivePoller = new ClientServerReceivePoller(router, monitor);
+        var peerAddresses = new ConcurrentDictionary<RoutingId, PeerAddressEntry>();
         var receiveStoragePool = new ZLinkReceivedStoragePool();
         ZLinkChannelApplicationDispatchQueue<ClientServerDispatchWork> applicationDispatch = null!;
         ClientServerChannelDispatchContext dispatchContext = null!;
@@ -40,6 +46,7 @@ internal sealed class ZLinkChannelReceiveLoop(
             channelName,
             router,
             identity,
+            peerAddresses,
             receiveStoragePool,
             applicationDispatch.ReplyGate
         );
@@ -54,6 +61,7 @@ internal sealed class ZLinkChannelReceiveLoop(
             await identity.AttachRouterAsync(router).ConfigureAwait(false);
             try
             {
+                DrainServerMonitor(monitor, peerAddresses);
                 while (!cancellationToken.IsCancellationRequested)
                 {
                     // Readiness belongs to the source lifetime. Only a received
@@ -61,13 +69,14 @@ internal sealed class ZLinkChannelReceiveLoop(
                     var nextLiveness = await identity
                         .TickLivenessAsync(router, receivePoller, cancellationToken)
                         .ConfigureAwait(false);
-                    if (
-                        !IsReadable(
-                            await receivePoller
-                                .WaitAsync(nextLiveness, cancellationToken)
-                                .ConfigureAwait(false)
-                        )
-                    )
+                    var (routerReady, monitorReady) = await receivePoller
+                        .WaitPairAsync(nextLiveness, cancellationToken)
+                        .ConfigureAwait(false);
+                    // Drain monitor events before reading application messages so
+                    // newly connected peers already have their address recorded.
+                    if (monitorReady || routerReady)
+                        DrainServerMonitor(monitor, peerAddresses);
+                    if (!routerReady)
                         continue;
                     var reservation = default(ZLinkApplicationJobQueueReservation);
                     try
@@ -343,15 +352,116 @@ internal sealed class ZLinkChannelReceiveLoop(
             dispatchContext.Reject(pendingBatch[index]);
     }
 
+    internal readonly record struct PeerAddressEntry(string Address, ulong ConnectionId);
+
+    internal static void DrainServerMonitor(
+        ISocketMonitor monitor,
+        ConcurrentDictionary<RoutingId, PeerAddressEntry> peerAddresses
+    )
+    {
+        while (monitor.Recv(RecvFlags.DontWait) is { } evt)
+            ApplyServerMonitorEvent(evt, peerAddresses);
+    }
+
+    internal static void ApplyServerMonitorEvent(
+        MonitorEvent evt,
+        ConcurrentDictionary<RoutingId, PeerAddressEntry> peerAddresses
+    )
+    {
+        if (evt.RoutingId is not { Size: > 0 } rid)
+            return;
+        if (
+            evt.Event == MonitorEventType.ConnectionReady
+            && (evt.Flags & MonitorEventFlags.ConnectionReadyEdge) != 0
+        )
+        {
+            if (!string.IsNullOrEmpty(evt.RemoteAddr))
+                peerAddresses[rid] = new PeerAddressEntry(evt.RemoteAddr, evt.ConnectionId);
+        }
+        else if (evt.Event == MonitorEventType.Disconnected)
+        {
+            if (
+                peerAddresses.TryGetValue(rid, out var current)
+                && current.ConnectionId == evt.ConnectionId
+            )
+                peerAddresses.TryRemove(rid, out _);
+        }
+    }
+
+    private sealed class ClientServerReceivePoller : IZLinkBackendSocketPoller
+    {
+        private const nuint RouterSlot = 1;
+        private const nuint MonitorSlot = 2;
+        private readonly ZLinkProcessExecutionPool.ReceiveSource _source;
+        private readonly ZLinkProcessExecutionPool.ReceiveEvent[] _events =
+            new ZLinkProcessExecutionPool.ReceiveEvent[2];
+
+        internal ClientServerReceivePoller(IRouterSocket router, ISocketMonitor monitor)
+        {
+            _source = ZLinkProcessExecutionPool.CreateReceiveSource();
+            _source.Add(
+                router,
+                PollEventFlags.PollIn | PollEventFlags.PollCompletion,
+                RouterSlot
+            );
+            _source.Add(monitor, PollEventFlags.PollIn, MonitorSlot);
+        }
+
+        internal async ValueTask<(bool RouterReady, bool MonitorReady)> WaitPairAsync(
+            TimeSpan timeout,
+            CancellationToken cancellationToken
+        )
+        {
+            _source.SetCancellationToken(cancellationToken);
+            var count = await _source.WaitAsync(_events, timeout).ConfigureAwait(false);
+            var routerReady = false;
+            var monitorReady = false;
+            for (var index = 0; index < count; index++)
+            {
+                var item = _events[index];
+                if (item.Slot == RouterSlot && (item.Revents & PollEventFlags.PollIn) != 0)
+                    routerReady = true;
+                else if (item.Slot == MonitorSlot && (item.Revents & PollEventFlags.PollIn) != 0)
+                    monitorReady = true;
+            }
+            return (routerReady, monitorReady);
+        }
+
+        public async ValueTask<ZLinkBackendSocketReadiness> WaitAsync(
+            TimeSpan timeout,
+            CancellationToken cancellationToken
+        )
+        {
+            var (routerReady, _) = await WaitPairAsync(timeout, cancellationToken)
+                .ConfigureAwait(false);
+            return routerReady
+                ? ZLinkBackendSocketReadiness.Readable
+                : ZLinkBackendSocketReadiness.None;
+        }
+
+        public void Wake() => _source.Wake();
+
+        public ValueTask WaitForWakeAsync(CancellationToken cancellationToken) =>
+            _source.WaitForWakeAsync(cancellationToken);
+
+        public ValueTask ResumeAsync() => _source.ResumeAsync();
+
+        public ValueTask DisposeAsync() => _source.DisposeAsync();
+    }
+
     private sealed class ClientServerChannelDispatchContext(
         ZLinkClientServerDispatcher dispatcher,
         string channelName,
         IRouterSocket router,
         ZLinkClientServerServerIdentity identity,
+        ConcurrentDictionary<RoutingId, PeerAddressEntry> peerAddresses,
         ZLinkReceivedStoragePool receiveStoragePool,
         ZLinkChannelReplyGate replyGate
     )
     {
+        private readonly Func<RoutingId, string?> _resolvePeerAddress =
+            rid => peerAddresses.TryGetValue(rid, out var entry) ? entry.Address : null;
+
         internal void Reject(ClientServerDispatchWork work)
         {
             try
@@ -382,7 +492,8 @@ internal sealed class ZLinkChannelReceiveLoop(
                         cancellationToken,
                         work.Envelope,
                         work.ReceivedAt,
-                        identity
+                        identity,
+                        _resolvePeerAddress
                     )
                     .ConfigureAwait(false);
             }

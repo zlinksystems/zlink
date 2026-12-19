@@ -68,7 +68,8 @@ internal static class ZLinkFrameworkRuntimeComponentFactory
                     ),
                     registration.Codecs,
                     () => channelDispatchErrors.Flow.CaptureEnabled,
-                    channelDispatchErrors
+                    channelDispatchErrors,
+                    loggerFactory?.CreateLogger<ZLinkClientServerDispatcher>()
                 ),
                 registration.TimeProvider
             ),

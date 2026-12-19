@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+
 namespace Zlink.Framework.Runtime.Channels;
 
 internal sealed class ZLinkClientServerDispatcher(
@@ -5,9 +7,12 @@ internal sealed class ZLinkClientServerDispatcher(
     ZLinkChannelRequestDispatchPipeline requestPipeline,
     ZLinkCodecRegistryBuilder codecs,
     Func<bool> flowCaptureEnabled,
-    ZLinkDispatchErrorReporter? dispatchErrors = null
+    ZLinkDispatchErrorReporter? dispatchErrors = null,
+    ILogger? logger = null
 )
 {
+    private const string UnknownPeerValue = "(unknown)";
+
     internal bool FlowCaptureEnabled => flowCaptureEnabled();
 
     public async ValueTask DispatchAsync(
@@ -23,7 +28,8 @@ internal sealed class ZLinkClientServerDispatcher(
             ZLinkMultipartPayloadView Payload
         )? decodedEnvelope = null,
         DateTimeOffset? receivedAt = null,
-        ZLinkClientServerServerIdentity? identity = null
+        ZLinkClientServerServerIdentity? identity = null,
+        Func<RoutingId, string?>? resolvePeerAddress = null
     )
     {
         var envelope = decodedEnvelope ?? ReadHeader(received);
@@ -34,11 +40,14 @@ internal sealed class ZLinkClientServerDispatcher(
                 throw error;
             header = envelope.Header!;
             if (!StringComparer.Ordinal.Equals(header.ChannelName, channelName))
+            {
+                LogWrongChannel(channelName, header.ChannelName, received, resolvePeerAddress);
                 throw new ZLinkEnvelopeProtocolException(
                     header,
                     $"ClientServer channel '{channelName}' received an envelope for "
                         + $"'{header.ChannelName}'."
                 );
+            }
         }
         catch (ZLinkEnvelopeProtocolException protocolError)
         {
@@ -49,6 +58,46 @@ internal sealed class ZLinkClientServerDispatcher(
                 replyGate,
                 protocolError.Header,
                 protocolError.Message,
+                maximumMessageBytes
+            );
+            return;
+        }
+
+        if (header.Kind == ZLinkMessageKind.Command && received.ReplyToken is not null)
+        {
+            ReplyProtocolError(
+                channelName,
+                router,
+                received,
+                replyGate,
+                header,
+                "ClientServer command envelope cannot carry a reply token.",
+                maximumMessageBytes
+            );
+            return;
+        }
+        if (header.Kind == ZLinkMessageKind.Request && received.ReplyToken is null)
+        {
+            ReplyProtocolError(
+                channelName,
+                router,
+                received,
+                replyGate,
+                header,
+                "ClientServer request envelope requires a reply token.",
+                maximumMessageBytes
+            );
+            return;
+        }
+        if (header.Kind is not (ZLinkMessageKind.Command or ZLinkMessageKind.Request))
+        {
+            ReplyProtocolError(
+                channelName,
+                router,
+                received,
+                replyGate,
+                header,
+                $"ClientServer server cannot accept '{header.Kind}' envelopes.",
                 maximumMessageBytes
             );
             return;
@@ -253,6 +302,31 @@ internal sealed class ZLinkClientServerDispatcher(
         scope.Trace(dispatchErrors, outcome);
     }
 
+    private void LogWrongChannel(
+        string serverChannel,
+        string messageChannel,
+        Received received,
+        Func<RoutingId, string?>? resolvePeerAddress
+    )
+    {
+        if (logger is null)
+            return;
+        var senderRid = received.RoutingId is { Size: > 0 } rid
+            ? rid.ToString()
+            : UnknownPeerValue;
+        var senderAddress = received.RoutingId is { Size: > 0 } peerRid
+            && resolvePeerAddress?.Invoke(peerRid) is { Length: > 0 } address
+            ? address
+            : UnknownPeerValue;
+        logger.LogError(
+            "ClientServer channel mismatch: server_channel={server_channel} message_channel={message_channel} sender_rid={sender_rid} sender_address={sender_address}",
+            serverChannel,
+            messageChannel,
+            senderRid,
+            senderAddress
+        );
+    }
+
     private void ReplyProtocolError(
         string channelName,
         IRouterSocket router,
@@ -263,7 +337,8 @@ internal sealed class ZLinkClientServerDispatcher(
         uint maximumMessageBytes
     )
     {
-        var canReply = ZLinkEnvelopeCodec.CanCorrelateReply(request);
+        var canReply =
+            received.ReplyToken is not null && ZLinkEnvelopeCodec.CanCorrelateReply(request);
         //  Spec 26 §3.1 closed vocabulary: a malformed channel envelope records
         //  `zlink.dispatch_error(invalid_frame)` in addition to the protocol
         //  error reply the peer already receives.

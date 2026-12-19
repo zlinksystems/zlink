@@ -643,4 +643,462 @@ public sealed class SingleDealerServerTests
             CancellationToken cancellationToken = default
         ) => inner.RemoveAllByOwnerAsync(owner, cancellationToken);
     }
+
+    [Fact]
+    public async Task WrongChannelMessage_LogsPerMessageWithExactFields_RepliesProtocolErrorOnlyOnRequest_KeepsConnection_AndFencesHandoverDisconnect()
+    {
+        // Part 1: Verify ConnectionId fencing across same-RID handover in server monitor table.
+        var peerAddresses = new ConcurrentDictionary<RoutingId, ZLinkChannelReceiveLoop.PeerAddressEntry>();
+        var peerRid = RoutingId.From("peer-handover");
+        ZLinkChannelReceiveLoop.ApplyServerMonitorEvent(
+            new MonitorEvent(
+                MonitorEventType.ConnectionReady,
+                1,
+                peerRid,
+                "tcp://127.0.0.1:7000",
+                "tcp://127.0.0.1:50001",
+                ConnectionId: 101,
+                TransportLane: 0,
+                Flags: MonitorEventFlags.ConnectionReadyEdge
+            ),
+            peerAddresses
+        );
+        Assert.Equal("tcp://127.0.0.1:50001", peerAddresses[peerRid].Address);
+
+        ZLinkChannelReceiveLoop.ApplyServerMonitorEvent(
+            new MonitorEvent(
+                MonitorEventType.ConnectionReady,
+                1,
+                peerRid,
+                "tcp://127.0.0.1:7000",
+                "tcp://127.0.0.1:50002",
+                ConnectionId: 202,
+                TransportLane: 0,
+                Flags: MonitorEventFlags.ConnectionReadyEdge
+            ),
+            peerAddresses
+        );
+        Assert.Equal("tcp://127.0.0.1:50002", peerAddresses[peerRid].Address);
+
+        // Stale disconnect from ConnectionId 101 must NOT erase ConnectionId 202's address.
+        ZLinkChannelReceiveLoop.ApplyServerMonitorEvent(
+            new MonitorEvent(
+                MonitorEventType.Disconnected,
+                0,
+                peerRid,
+                "tcp://127.0.0.1:7000",
+                "tcp://127.0.0.1:50001",
+                ConnectionId: 101,
+                TransportLane: 0,
+                Flags: MonitorEventFlags.None
+            ),
+            peerAddresses
+        );
+        Assert.True(peerAddresses.TryGetValue(peerRid, out var kept));
+        Assert.Equal("tcp://127.0.0.1:50002", kept.Address);
+        Assert.Equal(202UL, kept.ConnectionId);
+
+        // Matching disconnect from ConnectionId 202 removes the entry.
+        ZLinkChannelReceiveLoop.ApplyServerMonitorEvent(
+            new MonitorEvent(
+                MonitorEventType.Disconnected,
+                0,
+                peerRid,
+                "tcp://127.0.0.1:7000",
+                "tcp://127.0.0.1:50002",
+                ConnectionId: 202,
+                TransportLane: 0,
+                Flags: MonitorEventFlags.None
+            ),
+            peerAddresses
+        );
+        Assert.False(peerAddresses.ContainsKey(peerRid));
+
+        // Part 2: Verify per-message structured LogError with exact 4 field names,
+        // ProtocolError reply only on request, drop on one-way send, and unknown address fallback.
+        var wrongChannelLogger = new CapturingLogger();
+        var dispatchLogger = new CapturingLogger();
+        var registration = new ZLinkFrameworkRegistration();
+        registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Errors);
+        var errors = new ZLinkDispatchErrorReporter(registration.DispatchOptions, dispatchLogger);
+        var groups = new HashSet<string>(StringComparer.Ordinal);
+        var dispatcher = new ZLinkClientServerDispatcher(
+            new ZLinkChannelCommandDispatchPipeline(
+                null,
+                new ZLinkHandlerRegistry([]),
+                null!,
+                _ => groups,
+                errors,
+                registration.Codecs
+            ),
+            new ZLinkChannelRequestDispatchPipeline(
+                null,
+                new ZLinkHandlerRegistry([]),
+                null!,
+                _ => groups,
+                registration.Codecs,
+                errors
+            ),
+            registration.Codecs,
+            static () => false,
+            errors,
+            wrongChannelLogger
+        );
+
+        await using var ctx = Zlink.CreateContext();
+        await using var router = ctx.CreateRouterSocket();
+        await using var dealer = ctx.CreateDealerSocket();
+        router.SetRoutingId(RoutingId.From("wrong-ch-router"));
+        using var routerMonitor = router.MonitorOpen(
+            SocketEvent.ConnectionReady | SocketEvent.Disconnected
+        );
+        router.Bind("tcp://127.0.0.1:*");
+        var senderRid = RoutingId.From("wrong-ch-dealer");
+        dealer.SetRoutingId(senderRid);
+        dealer.Options.Linger = TimeSpan.Zero;
+        dealer.Connect(router.Options.LastEndpoint);
+
+        await using var dealerPoller = ZLinkBackendSocketPoller.Create(dealer);
+        using var pollCts = new CancellationTokenSource();
+        var dealerPump = Task.Run(async () =>
+        {
+            while (!pollCts.IsCancellationRequested)
+            {
+                try
+                {
+                    await dealerPoller
+                        .WaitAsync(TimeSpan.FromMilliseconds(50), pollCts.Token)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        });
+
+        try
+        {
+            // Wait for server monitor to record dealer's address.
+            var liveAddresses =
+                new ConcurrentDictionary<RoutingId, ZLinkChannelReceiveLoop.PeerAddressEntry>();
+            var readyDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < readyDeadline && !liveAddresses.ContainsKey(senderRid))
+            {
+                ZLinkChannelReceiveLoop.DrainServerMonitor(routerMonitor, liveAddresses);
+                await Task.Delay(10);
+            }
+            Assert.True(liveAddresses.TryGetValue(senderRid, out var observedEntry));
+            Assert.False(string.IsNullOrEmpty(observedEntry.Address));
+
+            var gate = new ZLinkChannelReplyGate();
+            // Send 2 wrong-channel requests from the same peer: both must log (no coalescing).
+            for (var index = 0; index < 2; index++)
+            {
+                var wrongReqHeader = new ZLinkEnvelopeHeader(
+                    ZLinkMessageKind.Request,
+                    "other-channel",
+                    ZLinkMessage.GetName(typeof(PingRequest)),
+                    ZLinkEnvelopeCodec.DefaultContentType,
+                    $"corr-wrong-{index}",
+                    null,
+                    null,
+                    null,
+                    null
+                );
+                var reqParts = ZLinkEnvelopeCodec.EncodeChannelRecord(
+                    wrongReqHeader,
+                    new PingRequest($"wrong-{index}"),
+                    typeof(PingRequest),
+                    registration.Codecs
+                );
+                Task<IReadOnlyList<Message>> replyTask;
+                try
+                {
+                    replyTask = dealer
+                        .Request()
+                        .Messages(reqParts)
+                        .Timeout(TimeSpan.FromSeconds(5))
+                        .Async()
+                        .Reply;
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(reqParts);
+                }
+
+                using var rec = Received.Create();
+                var d = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+                while (!router.Recv(rec, RecvFlags.DontWait) && DateTime.UtcNow < d)
+                    await Task.Delay(5);
+
+                await dispatcher.DispatchAsync(
+                    "work",
+                    router,
+                    rec,
+                    gate,
+                    16 * 1024 * 1024,
+                    CancellationToken.None,
+                    resolvePeerAddress: rid =>
+                        liveAddresses.TryGetValue(rid, out var e) ? e.Address : null
+                );
+
+                var replyParts = await replyTask.WaitAsync(TimeSpan.FromSeconds(5));
+                try
+                {
+                    var replyHeader = ZLinkEnvelopeCodec.DecodeHeader(
+                        ZLinkEnvelopeCodec.DecodeChannelRecord(replyParts),
+                        captureFlow: false
+                    );
+                    Assert.Equal(ZLinkMessageKind.Error, replyHeader.Kind);
+                    Assert.Equal(
+                        "PROTOCOL_ERROR",
+                        replyHeader.ErrorCode,
+                        StringComparer.OrdinalIgnoreCase
+                    );
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(replyParts);
+                }
+            }
+
+            // Send 1 wrong-channel one-way send with unknown address resolver -> logs "(unknown)".
+            var wrongSendHeader = new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Command,
+                "other-channel",
+                ZLinkMessage.GetName(typeof(OneWayNotice)),
+                ZLinkEnvelopeCodec.DefaultContentType,
+                null,
+                null,
+                null,
+                null,
+                null
+            );
+            var sendParts = ZLinkEnvelopeCodec.EncodeChannelRecord(
+                wrongSendHeader,
+                new OneWayNotice("wrong-send"),
+                typeof(OneWayNotice),
+                registration.Codecs
+            );
+            try
+            {
+                await dealer.Send().Messages(sendParts).Async().EnsureAcceptedAsync();
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(sendParts);
+            }
+
+            using var recSend = Received.Create();
+            var sd = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (!router.Recv(recSend, RecvFlags.DontWait) && DateTime.UtcNow < sd)
+                await Task.Delay(5);
+
+            await dispatcher.DispatchAsync(
+                "work",
+                router,
+                recSend,
+                gate,
+                16 * 1024 * 1024,
+                CancellationToken.None,
+                resolvePeerAddress: null
+            );
+
+            var logs = wrongChannelLogger.Entries.ToArray();
+            Assert.Equal(3, logs.Length);
+            foreach (var entry in logs)
+            {
+                Assert.Equal(LogLevel.Error, entry.Level);
+                var map = entry.Properties.ToDictionary(
+                    static kv => kv.Key,
+                    static kv => kv.Value?.ToString()
+                );
+                Assert.Equal("work", map["server_channel"]);
+                Assert.Equal("other-channel", map["message_channel"]);
+                Assert.Equal(senderRid.ToString(), map["sender_rid"]);
+                Assert.True(map.ContainsKey("sender_address"));
+            }
+            Assert.Equal(
+                observedEntry.Address,
+                logs[0].Properties.First(kv => kv.Key == "sender_address").Value?.ToString()
+            );
+            Assert.Equal(
+                observedEntry.Address,
+                logs[1].Properties.First(kv => kv.Key == "sender_address").Value?.ToString()
+            );
+            Assert.Equal(
+                "(unknown)",
+                logs[2].Properties.First(kv => kv.Key == "sender_address").Value?.ToString()
+            );
+        }
+        finally
+        {
+            await pollCts.CancelAsync();
+            await dealerPump;
+        }
+    }
+
+    [Fact]
+    public async Task InvalidKindOrReplyTokenMismatch_FollowsReplyRouteRemains()
+    {
+        var dispatchLogger = new CapturingLogger();
+        var registration = new ZLinkFrameworkRegistration();
+        registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Errors);
+        var errors = new ZLinkDispatchErrorReporter(registration.DispatchOptions, dispatchLogger);
+        var groups = new HashSet<string>(StringComparer.Ordinal);
+        var dispatcher = new ZLinkClientServerDispatcher(
+            new ZLinkChannelCommandDispatchPipeline(
+                null,
+                new ZLinkHandlerRegistry([]),
+                null!,
+                _ => groups,
+                errors,
+                registration.Codecs
+            ),
+            new ZLinkChannelRequestDispatchPipeline(
+                null,
+                new ZLinkHandlerRegistry([]),
+                null!,
+                _ => groups,
+                registration.Codecs,
+                errors
+            ),
+            registration.Codecs,
+            static () => false,
+            errors
+        );
+
+        await using var ctx = Zlink.CreateContext();
+        await using var router = ctx.CreateRouterSocket();
+        await using var dealer = ctx.CreateDealerSocket();
+        router.SetRoutingId(RoutingId.From("rtr-kind"));
+        router.Bind("tcp://127.0.0.1:*");
+        dealer.SetRoutingId(RoutingId.From("dlr-kind"));
+        dealer.Options.Linger = TimeSpan.Zero;
+        dealer.Connect(router.Options.LastEndpoint);
+
+        await using var dealerPoller = ZLinkBackendSocketPoller.Create(dealer);
+        using var pollCts = new CancellationTokenSource();
+        var dealerPump = Task.Run(async () =>
+        {
+            while (!pollCts.IsCancellationRequested)
+            {
+                try
+                {
+                    await dealerPoller
+                        .WaitAsync(TimeSpan.FromMilliseconds(50), pollCts.Token)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        });
+
+        try
+        {
+            var gate = new ZLinkChannelReplyGate();
+
+            // 1) Command carrying ReplyToken -> ProtocolError reply.
+            var cmdWithTokenHeader = new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Command,
+                "work",
+                ZLinkMessage.GetName(typeof(OneWayNotice)),
+                ZLinkEnvelopeCodec.DefaultContentType,
+                "corr-cmd-token",
+                null,
+                null,
+                null,
+                null
+            );
+            var cmdParts = ZLinkEnvelopeCodec.EncodeChannelRecord(
+                cmdWithTokenHeader,
+                new OneWayNotice("bad"),
+                typeof(OneWayNotice),
+                registration.Codecs
+            );
+            Task<IReadOnlyList<Message>> cmdReplyTask;
+            try
+            {
+                cmdReplyTask = dealer
+                    .Request()
+                    .Messages(cmdParts)
+                    .Timeout(TimeSpan.FromSeconds(5))
+                    .Async()
+                    .Reply;
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(cmdParts);
+            }
+            using (var rec = Received.Create())
+            {
+                var d = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+                while (!router.Recv(rec, RecvFlags.DontWait) && DateTime.UtcNow < d)
+                    await Task.Delay(5);
+                Assert.NotNull(rec.ReplyToken);
+                await dispatcher.DispatchAsync("work", router, rec, gate, 16 * 1024 * 1024, CancellationToken.None);
+            }
+            var cmdReply = await cmdReplyTask.WaitAsync(TimeSpan.FromSeconds(5));
+            try
+            {
+                var h = ZLinkEnvelopeCodec.DecodeHeader(
+                    ZLinkEnvelopeCodec.DecodeChannelRecord(cmdReply),
+                    captureFlow: false
+                );
+                Assert.Equal(ZLinkMessageKind.Error, h.Kind);
+                Assert.Equal("PROTOCOL_ERROR", h.ErrorCode, StringComparer.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(cmdReply);
+            }
+
+            // 2) Request sent via one-way send (no ReplyToken) -> dropped and reported with action=drop.
+            var reqNoTokenHeader = new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Request,
+                "work",
+                ZLinkMessage.GetName(typeof(PingRequest)),
+                ZLinkEnvelopeCodec.DefaultContentType,
+                "corr-req-notoken",
+                null,
+                null,
+                null,
+                null
+            );
+            var reqParts = ZLinkEnvelopeCodec.EncodeChannelRecord(
+                reqNoTokenHeader,
+                new PingRequest("bad"),
+                typeof(PingRequest),
+                registration.Codecs
+            );
+            try
+            {
+                await dealer.Send().Messages(reqParts).Async().EnsureAcceptedAsync();
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(reqParts);
+            }
+            var beforeDrop = dispatchLogger.Entries.Count;
+            using (var rec = Received.Create())
+            {
+                var d = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+                while (!router.Recv(rec, RecvFlags.DontWait) && DateTime.UtcNow < d)
+                    await Task.Delay(5);
+                Assert.Null(rec.ReplyToken);
+                await dispatcher.DispatchAsync("work", router, rec, gate, 16 * 1024 * 1024, CancellationToken.None);
+            }
+            var dropEntries = dispatchLogger.Entries.Skip(beforeDrop).ToArray();
+            Assert.Single(dropEntries);
+            Assert.Contains("drop", dropEntries[0].Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            await pollCts.CancelAsync();
+            await dealerPump;
+        }
+    }
 }
