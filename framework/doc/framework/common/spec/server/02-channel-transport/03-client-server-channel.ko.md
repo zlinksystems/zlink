@@ -148,8 +148,8 @@ sequenceDiagram
     Client->>Server: send 또는 request
 ```
 
-이 흐름에서 discovery는 연결할 endpoint를 줄 뿐이다. Core가 연결을 마치고 Server의 weight가
-0보다 커야 [ready target](../00-foundation/02-glossary.ko.md#ready-target)이
+이 흐름에서 discovery는 연결할 endpoint를 줄 뿐이다. Core가 연결을 마쳐야
+[ready target](../00-foundation/02-glossary.ko.md#ready-target)이
 된다([§3.2](#32-server-descriptor를-찾은-것만으로-ready가-되지는-않는다)).
 Ready target 가운데 실제로 호출을 받는 Server 하나를 고르는 weight 규칙은
 [§4](#4-weight와-target-선택)가 정의한다.
@@ -161,8 +161,13 @@ Server는 Client endpoint를 찾거나 Client를 향한 outbound connection을 �
 
 [Automatic discovery](../00-foundation/02-glossary.ko.md#automatic-discovery)에서는 같은 ChannelName의 유효한 Server [descriptor](../00-foundation/02-glossary.ko.md#descriptor)가
 가리키는 endpoint마다 채널의 `DEALER`를 한 번 연결한다. 연결은 정규화한 endpoint로만 구분한다.
-같은 endpoint를 두 번 연결하면 Core가 그 Server를 두 후보로 세어 weight가 두 배가 되므로, manual과
-automatic 또는 이전 descriptor와 새 descriptor가 같은 endpoint를 가리켜도 연결은 하나다.
+Manual과 automatic 또는 이전 descriptor와 새 descriptor가 같은 endpoint를 가리켜도 연결은 하나다. Core는 같은
+endpoint에 대한 두 번째 연결을 별도 연결로 다루므로, 중복 RID로 거절되어 재연결을 되풀이하거나 한 Server가 두
+후보로 세어진다.
+
+정규화는 앞뒤 공백을 없애고 scheme과 host를 소문자로, IPv6 host를 대괄호 표기로, port를 앞의 0이 없는 십진수로
+바꾸고 경로 끝의 `/`를 없애는 것까지다. IPv6 zone ID는 그대로 두고, `ipc`는 scheme과 공백만 바꾼다. 이름을 주소로
+풀지 않으므로 `localhost`와 `127.0.0.1`은 서로 다른 endpoint다.
 
 - **Descriptor가 사라지면 그 endpoint의 연결을 끊는다.** 그 연결로 나간 request는 [§7](#7-server-재시작)대로 끝난다.
 - **Draining으로 표시된 descriptor의 연결은 끊지 않는다.** 이미 보낸 request의 reply를 받아야 하기 때문이다.
@@ -234,10 +239,8 @@ owner lease를 게시한다. [Owner](../00-foundation/02-glossary.ko.md#owner) l
   drain state처럼 바뀔 수 있는 descriptor 정보의 version을 나타내는 증가하는 번호)
 
 Client는 같은 ChannelName의 유효한 ClientServer Server descriptor만 사용한다. 이 정보에서 endpoint를
-찾아 연결하며, 다음 두 가지가 모두 참일 때 그 Server가 ready target이다. 둘 다 Core가 판정한다.
-
-- Core가 연결을 마쳤다([Core monitoring](../../../../../../../core/doc/spec/core/06-monitoring.ko.md)의 `CONNECTION_READY`).
-- Server가 알린 weight가 0보다 크다.
+찾아 연결한다. Ready 판정은 [Transport liveness §5](05-transport-liveness.ko.md#5-ready와-장애-판정)가 정하며, 새 호출이
+갈 수 있는지는 weight까지 본다([§4](#4-weight와-target-선택)).
 
 Client와 Server는 연결을 맺은 뒤 확인용 message를 주고받지 않는다. 업무 message는 같은 ChannelName의
 Server라면 어느 것이 받아도 되므로, Client가 상대의 identity나 generation을 확인할 이유가 없다.
@@ -271,7 +274,9 @@ Endpoint를 잘못 설정하면 다른 ChannelName의 Server에 연결될 수 �
 - Request는 `ProtocolError`인 error reply로 끝낸다.
 - One-way send는 버린다. 보낸 쪽의 호출은 이미 정상으로 끝났을 수 있다.
 - **Message마다 오류 로그를 남긴다.** 이 Server의 ChannelName, message에 적힌 ChannelName, 보낸 쪽의
-  RID와 주소를 포함한다. 같은 상대가 계속 보내도 줄이거나 묶지 않는다.
+  RID와 주소를 포함한다. 주소는 Core monitoring으로 알게 되므로 아직 모르면 모른다고 적는다. 같은 상대가 계속
+  보내도 줄이거나 묶지 않는다.
+- 이 이유로 연결을 끊지 않는다. 끊어도 Client의 Core가 다시 연결하기 때문이다.
 
 ## 4. Weight와 target 선택
 
@@ -353,9 +358,9 @@ Request와 reply를 잇는 일은 Core의 request·reply 계약이 한다. Frame
 함께 찾기 위한 값이며 결과를 정하는 데 쓰지 않는다.
 
 Request는 Core가 고른 ready Server 하나로 간다. Reply, error, timeout, cancellation 또는 shutdown 가운데
-먼저 확정된 결과 하나로 request를 완료한다. 보낸 뒤의 시간 제한은 Core의 request timeout 하나가 잰다.
-보내기 전에 Server를 기다리는 시간은 Framework가 재며, 남은 시간을 Core에 넘긴다
-([Submit과 완료 §9](../01-execution/01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget)).
+먼저 확정된 결과 하나로 request를 완료한다. 바로 나간 request의 시간 제한은 Core의 request timeout
+하나가 잰다. 보낼 수 있는 Server를 기다린 request의 만료는
+[Submit과 완료 §10.1](../01-execution/01-submit-and-completion.ko.md#101-pending-entry와-deadline-인덱스)이 정한다.
 
 Client DEALER가 Server ROUTER의 앞선 one-way DATA를 Core에서 receive하지 않거나 receive-flow를
 PAUSED로 유지하면 같은 connection 뒤의 reply도 늦어진다. 따라서 ClientServer request timeout이
@@ -507,7 +512,7 @@ Location Store를 사용할 수 없게 되면 Client는 마지막으로 성공�
 Server가 owner lease를 갱신하지 못한 상태에서 허용된 시간이 지나면 새로운 업무
 message를 받지 않는다. 이 마지막 시점을
 [`fencing deadline`](../00-foundation/02-glossary.ko.md#fencing-deadline)이라 한다. Server는 이때 `ROUTER` socket의 weight를
-`0`으로 바꾼다. Store가 복구되면
+`0`으로 바꾸고, 새 valid lease를 확인하면 설정한 weight로 되돌린다. Store가 복구되면
 최신 descriptor revision과 lifecycle generation을 기준으로 target 목록을 다시
 맞춘다.
 
@@ -535,7 +540,7 @@ Server descriptor 조회와 owner lease 상태, monitoring이 제공하는 conne
 - 한 Server가 수신을 멈췄거나 큐가 찼어도 여유 있는 다른 Server가 있으면 send와 request가 바로 나간다.
 - 모든 Server의 weight가 `0`이면 호출이 기다리고, 하나가 양수로 바뀌면 나간다.
 - 다른 ChannelName의 message를 받은 Server는 handler를 실행하지 않는다. Request는 `ProtocolError`로 끝나고,
-  message마다 오류 로그에 두 ChannelName과 보낸 쪽의 RID·주소가 남는다.
+  message마다 오류 로그에 두 ChannelName과 보낸 쪽의 RID가, 알고 있으면 주소도 남는다. 연결은 유지된다.
 - ClientServer Channel의 connection 시작 방향을 정할 때 RouteMesh의 RID 비교 규칙을
   사용하지 않는다.
 - Automatic discovery는 ClientServer Server descriptor를 사용하며, MeshNode descriptor와

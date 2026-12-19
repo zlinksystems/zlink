@@ -298,7 +298,9 @@ A ClientServer Server in the same process is also a candidate on equal
 footing with a remote Server. Status provides target count and each
 target's state/weight. The values are built from the connection state and Server
 weight that Core reports for the channel's `DEALER`, matched by endpoint with the
-automatic discovery descriptors. `client_and_server` means both roles are registered
+automatic discovery descriptors. Weight shows the default `100` until Core reports a
+changed value. A manual endpoint has no descriptor announcing the host's state, so a
+Server preparing to stop shows weight `0` rather than `draining`. `client_and_server` means both roles are registered
 under the same `ChannelName` — it isn't a separate registration role.
 
 **The ready judgment of an automatic fanout publisher is owned by
@@ -312,7 +314,7 @@ rule. A connection plan or `connect` acceptance alone doesn't make it ready.
 The peer state and unavailable reason of a ClientServer target and an automatic fanout publisher follow the first
 matching rule in this order. When the target's host has announced `relocating`, `relocated` or `draining`, both the
 state and the reason are `draining`. Otherwise a ready target has state `ready` and no reason. Readiness follows
-[transport liveness §3.1](../02-channel-transport/05-transport-liveness.en.md#31-clientserver-uses-cores-connection-management) for ClientServer and the owner named in the
+[transport liveness §5](../02-channel-transport/05-transport-liveness.en.md#5-ready-and-failure-determination) for ClientServer and the owner named in the
 paragraph above for a fanout publisher. While a connection is starting or reconnecting, or is connected but its ready
 judgment hasn't started yet, the state is `connecting`. Otherwise it's `not_connected`. The reason of a non-ready target
 that isn't `draining` is `no_ready_target` for a ClientServer target and `no_ready_peer` for a fanout publisher. A

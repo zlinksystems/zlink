@@ -90,8 +90,8 @@ making it usable as a message target, is called [ready](../00-foundation/02-glos
 This document owns the definition of service ready and its observable items (§10); the topology,
 ClientServer, wire and MeshNode documents don't define ready and refer to this definition.
 RouteMesh applies the 15-second deadline starting from the moment it becomes ready.
-[§3.1](#31-clientserver-uses-cores-connection-management) defines ready and disconnect for ClientServer, and the rest of this
-section applies to RouteMesh.
+[§3.1](#31-clientserver-uses-cores-connection-management) defines connection management and disconnect for ClientServer,
+[§5](#5-ready-and-failure-determination) defines its ready condition, and the rest of this section applies to RouteMesh.
 
 On a Manual RouteMesh, a pair where both sides are Object Client with no RouteMesh Channel
 Server membership ends with a `NotRequired` terminal at handshake admission. This isn't a
@@ -194,7 +194,9 @@ change them.
 | `ZLINK_OPT_TCP_KEEPALIVE_CNT` | `2` | Drops the connection after two checks with no answer. |
 | `ZLINK_OPT_TCP_MAXRT` | `15000` | Drops the connection when sent data stays unacknowledged for 15 seconds. |
 
-An option the operating system doesn't support follows that system's default behavior. The options don't apply to IPC or
+An option the operating system doesn't support follows that system's default behavior. Windows doesn't allow the number of
+checks to be changed (10), so it takes about a minute to notice the loss of a connection with no traffic. When data has been
+sent, it is 15 seconds on Windows too. The options don't apply to IPC or
 inproc. A connection where neither side has anything to send can stay open indefinitely, and the framework doesn't close
 a connection because nothing was received.
 
@@ -304,7 +306,7 @@ acceptance of a connect request is enough to make a connection ready.
 | Connection method | Condition to become ready |
 |---|---|
 | RouteMesh | Completes the transport connection, service handshake, identity/generation verification, and handler preparation. A RouteMesh service handshake finishes when the peer's ADMIT is received on the current Core selected route and that route and the expected identity and generation match; receiving HELLO, local registration, or sending ADMIT alone doesn't finish it. A RouteMesh Object Client pair with no Server membership is excluded from ready targets. |
-| ClientServer | Core has completed the connection and the weight the Server announced is above 0 ([ClientServer §3.2](03-client-server-channel.en.md#32-finding-the-server-descriptor-alone-does-not-make-it-ready)). |
+| ClientServer | Core has completed the connection to that endpoint. Weight doesn't change ready; it only decides whether the Server is a candidate for a new call. |
 | Classic fanout | The per-publisher SUB socket is connected, the descriptor or manual endpoint relationship is valid, and the first normal application record or beacon is received. |
 
 A connection is immediately removed from the ready target list when any of the following is
@@ -315,7 +317,6 @@ confirmed.
   disconnect event is a trigger to query the snapshot again, and the decision uses the selected-route
   condition below.
 - The RouteMesh peer deadline was exceeded.
-- A ClientServer Server's weight became `0`. The connection is kept.
 - A fanout publisher sent no record for 15 seconds.
 - Identity, [lifecycle generation](../00-foundation/02-glossary.en.md#lifecycle-generation) (which
   distinguishes different process runs using the same RID), or security verification failed.
@@ -371,11 +372,10 @@ The resubmission boundary for a request or one-way message after connection loss
 
 [Core socket `zlink_connect`](../../../../../../../core/doc/spec/core/socket/README.en.md#zlink_connect)
 owns transport reconnection to the same endpoint. The framework retains existing configuration
-or current discovery descriptor intent and repeats service handshake and identity verification
-after Core reports a selected route ready.
+or current discovery descriptor intent, and each connection method recovers as follows.
 
-- RouteMesh redoes the service handshake and identity verification.
-- ClientServer becomes a candidate again once Core has reconnected. The framework does nothing more.
+- RouteMesh redoes the service handshake and identity verification once Core's selected route is ready.
+- ClientServer is ready again once Core has reconnected. The framework does nothing more.
 - A RouteMesh Object Client pair's `NotRequired` admission with no Server membership doesn't
   reconnect within the same manual configuration generation.
 - A previous connection ID, reply route, session binding, and ready state aren't reused.
@@ -480,7 +480,8 @@ contract test.
 - The connection stays open with no business message in either direction, and no message made by the framework
   passes over it meanwhile.
 - When the Server's network is cut, that Server leaves the candidates in about 15 seconds, and only requests
-  waiting on that connection end with `Unavailable`.
+  waiting on that connection end with `Unavailable`. On Windows it is about a minute for a connection with no
+  traffic (§3.1).
 - When the Server comes back, it becomes a candidate again with no further action by the framework.
 - The framework doesn't close the connection of a `PAUSED` Server.
 

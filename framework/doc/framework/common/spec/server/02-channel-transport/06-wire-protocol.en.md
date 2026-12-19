@@ -220,7 +220,8 @@ correlation is never used.
 **One Core option of the receiving socket, `ZLINK_OPT_MAXMSGSIZE`,** sets the ClientServer complete-message limit.
 
 - Core announces this value to the peer when connecting, and the sending Core rejects a larger message at submit ([ZMP](../../../../../../../core/doc/spec/core/protocol/01-zmp.en.md)).
-  The framework doesn't negotiate a limit of its own or check each message again.
+  The framework doesn't negotiate a limit of its own or check each message again. A call rejected this way ends with
+  [`Rejected`](../00-foundation/07-framework-error-model.en.md).
 - A limit set on the sending side applies only to messages it receives.
 - If the receiving side's limit is 32 MiB, a 17 MiB payload is allowed, since the complete message stays within 32 MiB.
 - Servers of the same ChannelName are configured with the same limit. If they differ, a message can be rejected by the limit of the Server that was picked even when another Server has a larger one.
@@ -412,7 +413,7 @@ applies only a record matching the retired identity. When the previous session i
 - Only `DescriptorRevision` has strictly increasing ordering within the same lifecycle.
 - An identical descriptor value at the same revision is idempotent; a different value at the same revision, or a lower revision, is a protocol error. Whether two values are identical is decided by comparing parsed values.
 - `update` can only change the existing channel weight, runtime state, placement capacity, and maintenance wave.
-- RID, topology, security identity, capability, application version, and the normalized message limit only change by re-admitting the connection.
+- RID, topology, security identity, capability, and application version only change by re-admitting the connection.
 
 ### Physical Connection Replacement
 
