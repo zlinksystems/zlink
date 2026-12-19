@@ -322,6 +322,7 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
         );
     }
 
+#if DEBUG
     [Fact]
     public async Task RouteMesh_response_writes_once_without_intermediate_message()
     {
@@ -521,6 +522,7 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
             }
         }
     }
+#endif
 
     private static ZLinkEnvelopeHeader AssertChannelRecord(
         IReadOnlyList<Message> parts,
@@ -598,6 +600,7 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
         return await replyTask;
     }
 
+#if DEBUG
     private static Task<IReadOnlyList<Message>> StartRequestWithConnectRetry(
         IDealerSocket dealer,
         Message message,
@@ -627,6 +630,7 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
             }
         }
     }
+#endif
 
     private static async Task<Received> ReceiveRouterRecordAsync(IRouterSocket router, bool isHello)
     {
@@ -777,6 +781,7 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
         }
     }
 
+#if DEBUG
     private sealed class RouteEchoHandler : IZLinkRequestHandler<LargeJsonPayload, LargeJsonPayload>
     {
         public ValueTask<LargeJsonPayload> HandleAsync(
@@ -785,6 +790,7 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(request);
     }
+#endif
 
     private sealed class CountingSpanSerializer
         : IZLinkMessageSerializer,
@@ -825,6 +831,7 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
         }
     }
 
+#if DEBUG
     private sealed class ThrowingRuntimeErrorSink : IZLinkRuntimeFailureReporter
     {
         public void ReportHandlerException(Exception exception)
@@ -842,4 +849,5 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
             throw new InvalidOperationException($"Runtime task '{name}' failed.", exception);
         }
     }
+#endif
 }

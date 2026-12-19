@@ -811,6 +811,7 @@ public sealed class SerialExecutorTests
         var gate = new ZLinkChannelReplyGate();
         Action reply = static () => { };
         gate.TryInvoke(reply);
+#if DEBUG
         var laneEntries = 0;
         ZLinkStateLane.WorkObserver.Value = (stage, _) =>
         {
@@ -827,6 +828,7 @@ public sealed class SerialExecutorTests
             ZLinkStateLane.WorkObserver.Value = null;
         }
         Assert.Equal(0, laneEntries);
+#endif
         Assert.Equal(0, PerCallAllocation.MinWindow(() => gate.TryInvoke(reply), 1000));
     }
 

@@ -307,6 +307,7 @@ public sealed class RequestSerialCostTests(ITestOutputHelper output)
         }
     }
 
+#if DEBUG
     [Fact]
     public async Task Node_claim_receive_and_dispose_enters_mailbox_lane_once()
     {
@@ -369,6 +370,7 @@ public sealed class RequestSerialCostTests(ITestOutputHelper output)
             mailbox.Dispose();
         }
     }
+#endif
 
     private static (int Gen0, int Gen1, int Gen2) Collections() =>
         (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));

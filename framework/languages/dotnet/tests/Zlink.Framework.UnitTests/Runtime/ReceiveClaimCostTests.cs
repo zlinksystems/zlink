@@ -3,10 +3,15 @@ using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Channels;
+using Zlink.Framework.Runtime.Service;
+#if DEBUG
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
-using Zlink.Framework.Runtime.Service;
+#endif
+
+#if DEBUG
 using Zlink.Framework.UnitTests.Runtime;
+#endif
 
 namespace Zlink.Framework.UnitTests;
 
@@ -267,6 +272,7 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
 
     private sealed record InlineRidPayload(int Value);
 
+#if DEBUG
     [Fact]
     public async Task ClientServer_ServerReceiveLoop_DefersHeaderDecodeAndBatchesMarkQueued()
     {
@@ -334,7 +340,9 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
         await Task.Delay(25);
 
         var handled = 0;
-        var allHandled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allHandled = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var services = new ServiceCollection();
         services.AddSingleton(
             new BatchCommandProbe(() =>
@@ -568,6 +576,7 @@ public sealed class ReceiveClaimCostTests(Xunit.Abstractions.ITestOutputHelper o
         Assert.Equal(0UL, drained.ReservedSupplyPermits);
         Assert.Equal(0UL, drained.QueuedApplicationJobs);
     }
+#endif
 
     private class ClaimedNode : DispatchProxy
     {
