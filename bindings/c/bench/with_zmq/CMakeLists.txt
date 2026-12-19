@@ -57,12 +57,22 @@ option(ZLINK_BUILD_WITH_ZMQ_ZLINK_BENCHES
        "Build zlink-vs-zmq comparison benches that depend on synchronous recv APIs"
        OFF)
 
+function(record_libzmq_runtime name)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        file(REAL_PATH "${STD_LIBZMQ_LIBRARY}" libzmq_path)
+        target_sources(${name} PRIVATE common/bench_libzmq_runtime.cpp)
+        target_compile_definitions(${name} PRIVATE BENCH_LIBZMQ_PATH="${libzmq_path}")
+        target_link_libraries(${name} PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+endfunction()
+
 function(add_std_zmq_bench_single name source)
     add_executable(${name} ${source})
     target_link_libraries(${name} PRIVATE ${STD_LIBZMQ_LIBRARY} Threads::Threads)
     target_include_directories(${name} PRIVATE ${STD_LIBZMQ_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/single/common)
     target_compile_options(${name} PRIVATE ${BENCH_CXX_FLAGS})
     target_compile_features(${name} PRIVATE cxx_std_17)
+    record_libzmq_runtime(${name})
     
     if(WIN32)
         # Copy all runtime DLLs to the executable directory.
@@ -92,6 +102,9 @@ function(add_std_zmq_bench_multi name source)
     target_compile_options(${name} PRIVATE ${BENCH_CXX_FLAGS})
     target_compile_definitions(${name} PRIVATE ZLINK_PERF_STD_COMPAT=1)
     target_compile_features(${name} PRIVATE cxx_std_17)
+    if(NOT name STREQUAL "comp_std_zmq_multi_stream_client")
+        record_libzmq_runtime(${name})
+    endif()
     
     if(WIN32)
         # Copy all runtime DLLs to the executable directory.

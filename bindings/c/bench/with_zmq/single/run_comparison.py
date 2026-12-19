@@ -478,10 +478,12 @@ def run_single_test(
             timeout=timeout_sec,
         )
 
-        if result.returncode != 0 and env.get("PERF_DEBUG") and result.stderr:
+        if result.returncode != 0 and result.stderr:
             print(result.stderr, end="", file=sys.stderr)
         parsed: Dict[str, float] = {}
         for line in result.stdout.splitlines():
+            if line.startswith("LIBZMQ_RUNTIME,"):
+                print(f"{line},{binary_name},{transport},{size}")
             if special_status(line):
                 return RunOutcome({}, False, result.returncode, special_status(line))
             parsed_line = parse_result_line(line, transport, size)

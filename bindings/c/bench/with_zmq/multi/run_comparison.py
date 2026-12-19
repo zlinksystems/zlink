@@ -653,6 +653,8 @@ def run_split_server_client_test(
                 if special_status(line):
                     outcome["error"] = special_status(line)
                     return outcome
+                if line.startswith("LIBZMQ_RUNTIME,"):
+                    print(f"{line},server,{pattern_name},{transport},{fallback_size}")
                 capture_limits(line, "server", limits)
                 endpoint = parse_ready_endpoint_line(line)
                 if endpoint:
@@ -723,6 +725,8 @@ def run_split_server_client_test(
                 if special_status(line):
                     outcome["error"] = special_status(line)
                     return outcome
+                if line.startswith("LIBZMQ_RUNTIME,"):
+                    print(f"{line},{source},{pattern_name},{transport},{fallback_size}")
                 capture_limits(line, source, limits)
                 if probe_limits and have_limits(limits, is_stream):
                     return outcome
