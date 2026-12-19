@@ -143,9 +143,10 @@ def result_from_artifacts(args, command, source_artifact, target_artifact, sourc
         "source": role_provenance(source_artifact, source_runtime),
         "target": role_provenance(target_artifact, target_runtime),
     }
-    for key in ("gc", "nodeRuntime"):
-        if key in observation:
-            provenance["source"][key] = observation[key]
+    for role, record in (("source", observation), ("target", target)):
+        for key in ("gc", "nodeRuntime"):
+            if key in record:
+                provenance[role][key] = record[key]
     result = {
         "transport": "DEALER-ROUTER", "language": args.language, "mode": args.mode,
         "runId": args.run_id, "cellId": args.cell_id,
