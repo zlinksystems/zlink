@@ -34,10 +34,15 @@ export class Histogram {
   record(elapsedNs: bigint): void {
     if (elapsedNs < 0n) throw new RangeError('elapsedNs must not be negative.');
     this.count++;
-    let bucket = 0;
-    while (bucket < BOUNDS_NS.length && elapsedNs > BOUNDS_NS[bucket]) bucket++;
-    if (bucket === BOUNDS_NS.length) this.overflow++;
-    else this.counts[bucket]++;
+    let low = 0;
+    let high = BOUNDS_NS.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (elapsedNs > BOUNDS_NS[mid]) low = mid + 1;
+      else high = mid;
+    }
+    if (low === BOUNDS_NS.length) this.overflow++;
+    else this.counts[low]++;
     this.sum += elapsedNs;
     if (elapsedNs > this.max) this.max = elapsedNs;
   }
