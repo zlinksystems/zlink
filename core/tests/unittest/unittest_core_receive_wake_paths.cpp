@@ -7,6 +7,7 @@
 #include "core/command.hpp"
 #include "core/mailbox.hpp"
 #include "core/msg.hpp"
+#include "core/pipe.hpp"
 #include "core/signaler.hpp"
 #include "sockets/common/blocking_receive_test_hook.hpp"
 #include "sockets/common/socket_base.hpp"
@@ -31,6 +32,19 @@ class session_termination_test_access_t
     static socket_lifecycle_coordinator_t &lifecycle (socket_base_t *socket_)
     {
         return socket_->lifecycle_coordinator ();
+    }
+
+    static pipe_t *swap_pipe_peer (pipe_t *pipe_, pipe_t *next_peer_)
+    {
+        return pipe_->_peer.exchange (next_peer_, std::memory_order_acq_rel);
+    }
+
+    static void attach_pipe (socket_base_t *socket_, pipe_t *pipe_,
+                             bool subscribe_to_all_, bool locally_initiated_,
+                             bool transport_validated_)
+    {
+        socket_->attach_pipe (pipe_, subscribe_to_all_, locally_initiated_,
+                              transport_validated_);
     }
 };
 }
@@ -837,6 +851,381 @@ void test_b1_pause_recheck_catches_pending_hint_before_park ()
     test_context_socket_close (sender);
     test_context_socket_close (receiver);
 }
+
+//  kr1: an inproc ROUTER keeps private_inbound_possible false and skips
+//  per-record head reclassification on DATA receives.
+void test_inproc_router_skips_head_reclassification ()
+{
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (router);
+    configure_basic_socket (dealer);
+
+    const char *endpoint = "inproc://core-hold-kr1-inproc-router";
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router, endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint));
+
+    zlink::socket_base_t *const router_core = as_socket_handle (router).socket;
+    TEST_ASSERT_NOT_NULL (router_core);
+
+    send_single_str (dealer, "prime");
+    const zlink_routing_id_t *src = NULL;
+    zlink_reply_token_t tok = 0;
+    zlink_msg_t rparts[4];
+    size_t rcount = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT64 (0, tok);
+    TEST_ASSERT_EQUAL_UINT (1, rcount);
+    TEST_ASSERT_TRUE (msg_equals (&rparts[0], "prime"));
+    zlink_multipart_close (rparts, rcount);
+
+    TEST_ASSERT_FALSE (router_core->private_inbound_possible ());
+    const uint64_t before = router_core->test_reclassify_application_head_count ();
+
+    for (int i = 0; i < 5; ++i) {
+        send_single_str (dealer, "inproc-data");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                             ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT64 (0, tok);
+        TEST_ASSERT_EQUAL_UINT (1, rcount);
+        TEST_ASSERT_TRUE (msg_equals (&rparts[0], "inproc-data"));
+        zlink_multipart_close (rparts, rcount);
+    }
+
+    TEST_ASSERT_FALSE (router_core->private_inbound_possible ());
+    TEST_ASSERT_EQUAL_UINT64 (
+      before, router_core->test_reclassify_application_head_count ());
+
+    test_context_socket_close (dealer);
+    test_context_socket_close (router);
+}
+
+//  kr1: attaching a TCP (network session) pipe to a ROUTER marks
+//  private_inbound_possible and runs per-record head reclassification.
+void test_tcp_router_marks_private_inbound_on_attach ()
+{
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (router);
+    configure_basic_socket (dealer);
+
+    char endpoint[MAX_SOCKET_STRING];
+    test_bind (router, "tcp://127.0.0.1:*", endpoint, sizeof (endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint));
+
+    zlink::socket_base_t *const router_core = as_socket_handle (router).socket;
+    TEST_ASSERT_NOT_NULL (router_core);
+
+    send_single_str (dealer, "tcp-prime");
+    const zlink_routing_id_t *src = NULL;
+    zlink_reply_token_t tok = 0;
+    zlink_msg_t rparts[4];
+    size_t rcount = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (1, rcount);
+    TEST_ASSERT_TRUE (msg_equals (&rparts[0], "tcp-prime"));
+    zlink_multipart_close (rparts, rcount);
+
+    TEST_ASSERT_TRUE (router_core->private_inbound_possible ());
+    const uint64_t before = router_core->test_reclassify_application_head_count ();
+
+    for (int i = 0; i < 3; ++i) {
+        send_single_str (dealer, "tcp-data");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                             ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT (1, rcount);
+        TEST_ASSERT_TRUE (msg_equals (&rparts[0], "tcp-data"));
+        zlink_multipart_close (rparts, rcount);
+    }
+
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT64 (
+      before + 3, router_core->test_reclassify_application_head_count ());
+
+    test_context_socket_close (dealer);
+    test_context_socket_close (router);
+}
+
+//  kr1: a ROUTER that first receives over inproc (with private_inbound_possible
+//  false) and later accepts a TCP peer must enable private_inbound_possible on
+//  the TCP attach so network control frames queued behind DATA never leak into
+//  public receive and are applied internally.
+void test_inproc_router_attaching_tcp_peer_keeps_control_frame_private ()
+{
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *inproc_dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    void *tcp_dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (router);
+    configure_basic_socket (inproc_dealer);
+    configure_basic_socket (tcp_dealer);
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_routing_id (inproc_dealer, "inproc-d", 8));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_routing_id (tcp_dealer, "tcp-d", 5));
+
+    const char *inproc_ep = "inproc://core-hold-kr1-mixed-router";
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router, inproc_ep));
+    char tcp_ep[MAX_SOCKET_STRING];
+    test_bind (router, "tcp://127.0.0.1:*", tcp_ep, sizeof (tcp_ep));
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                           zlink_connect (inproc_dealer, inproc_ep));
+
+    zlink::socket_base_t *const router_core = as_socket_handle (router).socket;
+    TEST_ASSERT_NOT_NULL (router_core);
+
+    send_single_str (inproc_dealer, "inproc-0");
+    const zlink_routing_id_t *src = NULL;
+    zlink_reply_token_t tok = 0;
+    zlink_msg_t rparts[4];
+    size_t rcount = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (1, rcount);
+    TEST_ASSERT_TRUE (msg_equals (&rparts[0], "inproc-0"));
+    zlink_multipart_close (rparts, rcount);
+    TEST_ASSERT_FALSE (router_core->private_inbound_possible ());
+
+    //  Now attach a TCP peer to the same ROUTER.
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                           zlink_connect (tcp_dealer, tcp_ep));
+    send_single_str (tcp_dealer, "tcp-prime");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (1, rcount);
+    TEST_ASSERT_TRUE (msg_equals (&rparts[0], "tcp-prime"));
+    TEST_ASSERT_NOT_NULL (src);
+    zlink_routing_id_t tcp_rid = *src;
+    zlink_multipart_close (rparts, rcount);
+    TEST_ASSERT_TRUE (router_core->private_inbound_possible ());
+
+    //  Queue DATA, a flow-state PAUSED control frame, DATA, a RUNNING control
+    //  frame, and DATA back-to-back on the TCP pipe before ROUTER drains them.
+    for (int round = 0; round < 3; ++round) {
+        send_single_str (tcp_dealer, "tcp-a");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
+          zlink_socket_set_receive_flow_state (tcp_dealer,
+                                               ZLINK_RECEIVE_FLOW_PAUSED));
+        send_single_str (tcp_dealer, "tcp-b");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
+          zlink_socket_set_receive_flow_state (tcp_dealer,
+                                               ZLINK_RECEIVE_FLOW_RUNNING));
+        send_single_str (tcp_dealer, "tcp-c");
+
+        msleep (15);
+
+        const char *expected[3] = {"tcp-a", "tcp-b", "tcp-c"};
+        for (int i = 0; i < 3; ++i) {
+            TEST_ASSERT_EQUAL_INT (
+              ZLINK_RECV_OK,
+              zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                                 ZLINK_RECV_FLAGS_NONE));
+            TEST_ASSERT_EQUAL_UINT64 (0, tok);
+            TEST_ASSERT_EQUAL_UINT (1, rcount);
+            TEST_ASSERT_TRUE (msg_equals (&rparts[0], expected[i]));
+            zlink_multipart_close (rparts, rcount);
+        }
+    }
+
+    //  Verify that a PAUSED control frame queued directly behind DATA is
+    //  reclassified and applied on the ROUTER (causing DONTWAIT send to
+    //  report backpressure) while the following DATA arrives intact.
+    send_single_str (tcp_dealer, "tcp-before-pause");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_socket_set_receive_flow_state (tcp_dealer,
+                                           ZLINK_RECEIVE_FLOW_PAUSED));
+    send_single_str (tcp_dealer, "tcp-after-pause");
+    msleep (15);
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_TRUE (msg_equals (&rparts[0], "tcp-before-pause"));
+    zlink_multipart_close (rparts, rcount);
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_TRUE (msg_equals (&rparts[0], "tcp-after-pause"));
+    zlink_multipart_close (rparts, rcount);
+
+    bool observed_backpressure = false;
+    for (int attempt = 0; attempt < 50; ++attempt) {
+        zlink_msg_t probe;
+        init_msg_str (&probe, "probe");
+        const zlink_submit_result_t s_rc =
+          zlink_send_rid (router, &tcp_rid, &probe, 1,
+                          ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL);
+        (void) zlink_msg_close (&probe);
+        if (s_rc == ZLINK_SUBMIT_BACKPRESSURED) {
+            observed_backpressure = true;
+            break;
+        }
+        msleep (10);
+    }
+    TEST_ASSERT_TRUE (observed_backpressure);
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_socket_set_receive_flow_state (tcp_dealer,
+                                           ZLINK_RECEIVE_FLOW_RUNNING));
+
+    send_single_str (inproc_dealer, "inproc-final");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_TRUE (msg_equals (&rparts[0], "inproc-final"));
+    zlink_multipart_close (rparts, rcount);
+
+    test_context_socket_close (tcp_dealer);
+    test_context_socket_close (inproc_dealer);
+    test_context_socket_close (router);
+}
+
+//  kr1: attaching a pipe with no peer (get_peer() == NULL) to a ROUTER must
+//  conservatively mark private_inbound_possible.
+void test_router_peerless_pipe_marks_private_inbound ()
+{
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (router);
+    configure_basic_socket (dealer);
+
+    zlink::socket_base_t *const router_core = as_socket_handle (router).socket;
+    zlink::socket_base_t *const dealer_core = as_socket_handle (dealer).socket;
+    TEST_ASSERT_NOT_NULL (router_core);
+    TEST_ASSERT_NOT_NULL (dealer_core);
+    TEST_ASSERT_FALSE (router_core->private_inbound_possible ());
+
+    zlink::object_t *parents[2] = {router_core, dealer_core};
+    zlink::pipe_t *pipes[2] = {NULL, NULL};
+    const uint64_t hwms[2] = {1000, 1000};
+    const bool conflates[2] = {false, false};
+    zlink::pipepair_options_t pipe_options;
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink::pipepair (parents, pipes, hwms, conflates, pipe_options));
+
+    const zlink::blob_t peer_rid (
+      reinterpret_cast<const unsigned char *> ("peerless"), 8);
+    pipes[0]->set_locally_initiated (true);
+    pipes[0]->set_router_socket_routing_id (peer_rid);
+
+    zlink::pipe_t *const saved_peer =
+      zlink::session_termination_test_access_t::swap_pipe_peer (pipes[0], NULL);
+    TEST_ASSERT_NOT_NULL (saved_peer);
+    TEST_ASSERT_NULL (pipes[0]->get_peer ());
+
+    zlink::session_termination_test_access_t::attach_pipe (
+      router_core, pipes[0], false, true, true);
+    TEST_ASSERT_TRUE (router_core->private_inbound_possible ());
+
+    (void) zlink::session_termination_test_access_t::swap_pipe_peer (
+      pipes[0], saved_peer);
+    zlink::session_termination_test_access_t::attach_pipe (
+      dealer_core, pipes[1], false, false, true);
+
+    test_context_socket_close (dealer);
+    test_context_socket_close (router);
+}
+
+//  kr2: receiving a longer RID followed by a shorter RID must keep all
+//  trailing bytes data[size..254] strictly zero on both the borrowed view and
+//  copy_last_recv_source_rid() output.
+void test_received_rid_clears_trailing_bytes_when_shrinking ()
+{
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer_long = test_context_socket (ZLINK_SOCKET_DEALER);
+    void *dealer_short = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (router);
+    configure_basic_socket (dealer_long);
+    configure_basic_socket (dealer_short);
+
+    const char *long_id = "long-dealer-rid-01234567";
+    const size_t long_len = strlen (long_id);
+    const char *short_id = "abc";
+    const size_t short_len = strlen (short_id);
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK, zlink_set_routing_id (dealer_long, long_id, long_len));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK, zlink_set_routing_id (dealer_short, short_id, short_len));
+
+    const char *endpoint = "inproc://core-hold-kr2-rid-tail";
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router, endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                           zlink_connect (dealer_long, endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                           zlink_connect (dealer_short, endpoint));
+
+    uint8_t zero_tail[sizeof (zlink_routing_id_t::data)];
+    memset (zero_tail, 0, sizeof (zero_tail));
+
+    send_single_str (dealer_long, "from-long");
+    const zlink_routing_id_t *src = NULL;
+    zlink_reply_token_t tok = 0;
+    zlink_msg_t rparts[4];
+    size_t rcount = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_NOT_NULL (src);
+    TEST_ASSERT_EQUAL_UINT8 (long_len, src->size);
+    TEST_ASSERT_EQUAL_MEMORY (long_id, src->data, long_len);
+    TEST_ASSERT_EQUAL_INT (
+      0, memcmp (src->data + long_len, zero_tail, sizeof (src->data) - long_len));
+    zlink_multipart_close (rparts, rcount);
+
+    send_single_str (dealer_short, "from-short");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_NOT_NULL (src);
+    TEST_ASSERT_EQUAL_UINT8 (short_len, src->size);
+    TEST_ASSERT_EQUAL_MEMORY (short_id, src->data, short_len);
+    TEST_ASSERT_EQUAL_INT (
+      0,
+      memcmp (src->data + short_len, zero_tail, sizeof (src->data) - short_len));
+    zlink_multipart_close (rparts, rcount);
+
+    zlink::socket_base_t *const router_core = as_socket_handle (router).socket;
+    TEST_ASSERT_NOT_NULL (router_core);
+    zlink_routing_id_t copied;
+    memset (&copied, 0xCC, sizeof (copied));
+    TEST_ASSERT_TRUE (router_core->copy_last_recv_source_rid (&copied));
+    TEST_ASSERT_EQUAL_UINT8 (short_len, copied.size);
+    TEST_ASSERT_EQUAL_MEMORY (short_id, copied.data, short_len);
+    TEST_ASSERT_EQUAL_INT (
+      0, memcmp (copied.data + short_len, zero_tail,
+                 sizeof (copied.data) - short_len));
+
+    test_context_socket_close (dealer_short);
+    test_context_socket_close (dealer_long);
+    test_context_socket_close (router);
+}
 } // namespace
 
 int main ()
@@ -852,5 +1241,10 @@ int main ()
     RUN_TEST (test_b5_command_wait_observation_skips_mutex_and_observes_send);
     RUN_TEST (test_b6_poller_registration_and_signal_pollers_fast_path);
     RUN_TEST (test_b1_pause_recheck_catches_pending_hint_before_park);
+    RUN_TEST (test_inproc_router_skips_head_reclassification);
+    RUN_TEST (test_tcp_router_marks_private_inbound_on_attach);
+    RUN_TEST (test_inproc_router_attaching_tcp_peer_keeps_control_frame_private);
+    RUN_TEST (test_router_peerless_pipe_marks_private_inbound);
+    RUN_TEST (test_received_rid_clears_trailing_bytes_when_shrinking);
     return UNITY_END ();
 }

@@ -1425,6 +1425,11 @@ class socket_base_t : public own_t,
         return _test_public_part_delivery_hold_begin_count.load (
           std::memory_order_acquire);
     }
+    uint64_t test_reclassify_application_head_count () const
+    {
+        return _test_reclassify_application_head_count.load (
+          std::memory_order_acquire);
+    }
   private:
 #endif
     void fail_all_blocking_send_waits (int terminal_errno_);
@@ -1594,6 +1599,7 @@ class socket_base_t : public own_t,
     std::atomic<bool> _private_inbound_possible;
 #ifdef ZLINK_BUILD_TESTS
     std::atomic<uint64_t> _test_public_part_delivery_hold_begin_count;
+    std::atomic<uint64_t> _test_reclassify_application_head_count;
 #endif
     pipe_t *_public_part_receive_delivery_hold_pipe;
     transport_pair_key_t _public_part_receive_delivery_hold_key;

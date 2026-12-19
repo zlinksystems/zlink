@@ -1210,6 +1210,10 @@ bool zlink::socket_base_t::completion_blocked_by_public_delivery (pipe_t *pipe_)
 bool zlink::socket_base_t::reclassify_transport_pair_application_head (
   pipe_t *pipe_, bool claim_private_head_)
 {
+#ifdef ZLINK_BUILD_TESTS
+    _test_reclassify_application_head_count.fetch_add (
+      1, std::memory_order_release);
+#endif
     if (!pipe_ || pipe_->get_transport_pair_id () == 0
         || pipe_->get_transport_lane () != transport_lane_application
         || pipe_->get_transport_lane_count () != 1u
