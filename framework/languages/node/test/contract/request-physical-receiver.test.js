@@ -1,4 +1,4 @@
-const { allocateRecordBuffer, channelRecord } = require('./helpers/framework-record');
+const { channelRecord } = require('./helpers/framework-record');
 const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { parseServiceWireMessage, decodeServiceWireFields } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
@@ -605,8 +605,6 @@ test('ClientServer rejected caller is not reinjected into physical receiver', as
   );
   const cause = new Error('physical');
   const socket = {
-    allocateRecord: allocateRecordBuffer,
-    request(_parts, _timeout, _admitted, entry, receiver) {
       receiver.operationFailed(entry.id, cause, undefined);
     }
   };

@@ -1,4 +1,4 @@
-const { allocateRecordBuffer, channelRecord, channelFields, serviceRecord, serviceHead } = require('./helpers/framework-record');
+const { channelRecord, channelFields, serviceRecord, serviceHead } = require('./helpers/framework-record');
 const { observeDiagnosticSubmissions } = require('./helpers/diagnostic-submissions.cjs');
 const { createMeshHost } = require('./fixtures/mesh-host');
 const {
@@ -5547,7 +5547,6 @@ test('ZLinkChannelRequestDispatcher invokes request handler and replies through 
       .submit();
     const received = await recvRouterMessage(router);
     const dispatchRouter = {
-      allocateRecord: (byteLength) => zlink.Message.allocate(byteLength),
       reply: router.reply.bind(router)
     };
     await dispatcher.dispatch(received, dispatchRouter);
@@ -5710,8 +5709,6 @@ test('ZLinkChannelRequestDispatcher replies error and reports provider record fo
     { value: 'request' }
   ).map(fakeMessagePart);
   const router = {
-    allocateRecord: allocateRecordBuffer,
-    reply() {
       return captureMultipart(replies);
     }
   };
@@ -5794,8 +5791,6 @@ test('ZLinkChannelRequestDispatcher rejects filter short circuit without seriali
       replyToken: {}
     },
     {
-      allocateRecord: allocateRecordBuffer,
-      reply() {
         return captureMultipart(replies);
       }
     }
@@ -5923,8 +5918,6 @@ test('DERR-006 ZLinkChannelRequestDispatcher replies error and reports provider 
         errorMessage: null
       }), Buffer.from('{')]).map(fakeMessagePart);
   const router = {
-    allocateRecord: allocateRecordBuffer,
-    reply() {
       return captureMultipart(replies);
     }
   };
@@ -6006,8 +5999,6 @@ test('ZLinkChannelRequestDispatcher submits error replies directly to the comple
     sendHandlers: new Map()
   });
   const router = {
-    allocateRecord: allocateRecordBuffer,
-    attempts: 0,
     routingId: undefined,
     replyToken: undefined,
     reply(routingId, replyToken) {
@@ -7085,8 +7076,6 @@ function fakeBackpressuredDealer() {
     sendAttempts: 0,
     requestAttempts: 0,
     sentParts: undefined,
-    allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
-    replyParts: undefined,
     setChannelName(channelName) {
       this.channelName = channelName;
     },

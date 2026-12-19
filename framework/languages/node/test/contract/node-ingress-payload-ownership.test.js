@@ -167,8 +167,6 @@ test('generic channel send writes one valid multipart application frame before s
   const replyDescriptor = { packetName: 'reply', contentType: 'application/octet-stream' };
   let sentParts;
   const router = {
-    allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
-    setRoutingId() {},
     setReceiveFlowState() {},
     bind() {},
     unbind() {},

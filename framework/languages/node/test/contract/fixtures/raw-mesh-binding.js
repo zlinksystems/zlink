@@ -1,11 +1,8 @@
-const { allocateRecordBuffer } = require('../helpers/framework-record');
 // The binding owns the transport instance; tests retain that dependency rather
 // than replacing the runtime's private router after construction.
 function rawMeshBinding(overrides = {}) {
   const records = [];
   const router = {
-    allocateRecord: allocateRecordBuffer,
-    setRoutingId() {},
     setReceiveFlowState() {},
     setReadableHandler() {},
     bind() {},

@@ -66,8 +66,6 @@ function selectedRouteRuntime(routes, submit, options = {}) {
   const admissionsEnded = [];
   let monitorOpened = false;
   const router = {
-    allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
-    setRoutingId() {},
     setReceiveFlowState() {},
     setReadableHandler() {},
     bind() {},

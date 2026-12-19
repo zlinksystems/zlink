@@ -70,8 +70,6 @@ function fixture(deferred, options = {}) {
       createHost: () => ({
         createRouter: () => ({
           receive: () => received.shift(),
-          allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
-    setRoutingId() {},
           setReceiveFlowState() {},
           setReadableHandler() {},
           bind() {},

@@ -190,9 +190,6 @@ test('ZLinkChannelReceiveLoop drains router monitor before router.recv', async (
         close() {}
       };
     },
-    allocateRecord(byteLength) {
-      return { data: () => Buffer.alloc(byteLength), close() {} };
-    },
     reply() {
       throw new Error('unexpected reply');
     }

@@ -104,8 +104,6 @@ function descriptorFixture(t) {
     return targetReplies[0][0];
   };
   const router = {
-    allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
-    setRoutingId() {},
     setReceiveFlowState() {},
     bind() {},
     connectToRoutingId() {},

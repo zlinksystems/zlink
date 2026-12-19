@@ -7,8 +7,6 @@ const { ApplicationJobQueue, resolveApplicationJobQueueConfiguration } = require
 
 test('backend converts Entry membership at the shared native authority boundary', async () => {
   const router = {
-    allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
-    setRoutingId() {}, setReceiveFlowState() {}, setReadableHandler() {}, bind() {},
     localEndpoint: () => 'inproc://node-samples-entry-authority',
     routesSnapshot: () => [], receive: () => undefined, close() {}
   };

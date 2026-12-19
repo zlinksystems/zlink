@@ -68,8 +68,6 @@ function startRawRuntime(options, router) {
     bindingPort: {
       createHost: () => ({
         createRouter: () => ({
-          allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
-    setRoutingId() {},
           setReceiveFlowState() {},
           bind() {},
           localEndpoint: () => options.descriptor.advertisedEndpoint,

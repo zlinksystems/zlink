@@ -53,8 +53,6 @@ test('remote Spot send requires ADMIT on the selected route for its owner lifecy
     bindingPort: {
       createHost: () => ({
         createRouter: () => ({
-          allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
-    setRoutingId() {},
           setReceiveFlowState() {},
           bind() {},
           localEndpoint: () => descriptor('source').advertisedEndpoint,

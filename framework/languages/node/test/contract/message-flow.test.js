@@ -1,4 +1,4 @@
-const { allocateRecordBuffer, channelRecord, channelFields } = require('./helpers/framework-record');
+const { channelRecord, channelFields } = require('./helpers/framework-record');
 const { createPublisherRuntime } = require('./fixtures/publisher-runtime');
 'use strict';
 
@@ -767,8 +767,6 @@ test('channel request completion owner records one terminal for failure, cancell
 test('channel request completion owner records success and in-flight cancellation once', async () => {
   const successEvents = [];
   const successDealer = {
-    allocateRecord: allocateRecordBuffer,
-    request: physicalFlowRequest(async function(parts) {
       const messages = parts.map((part) =>
         typeof part.data === 'function' ? part : bindingMessage(part)
       );
@@ -810,8 +808,6 @@ test('channel request completion owner records success and in-flight cancellatio
   const cancelledEvents = [];
   const controller = new AbortController();
   const pendingDealer = {
-    allocateRecord: allocateRecordBuffer,
-    request: physicalFlowRequest(function(parts) {
       channelEnvelope.closeMessages(parts);
       return new Promise(() => {});
     })
@@ -1644,8 +1640,6 @@ test('MFLOW-MAL malformed request envelope replies protocol error and records in
   });
   const replies = [];
   const router = {
-    allocateRecord: allocateRecordBuffer,
-    reply() {
       const operation = {
         message(part) {
           replies.push(part);
@@ -1700,8 +1694,6 @@ test('MFLOW-MAL malformed one-way envelope drops and records invalid_frame/drop'
   });
   let replied = false;
   const router = {
-    allocateRecord: allocateRecordBuffer,
-    reply() {
       replied = true;
       const operation = {
         message() {

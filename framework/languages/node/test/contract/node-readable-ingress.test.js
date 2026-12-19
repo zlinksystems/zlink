@@ -27,8 +27,6 @@ function fixture(registrationFailure) {
   const sourceRoute = Buffer.from('peer');
   const parts = [Buffer.from([0xff])];
   const router = {
-    allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
-    setRoutingId() {}, setReceiveFlowState() {}, bind() {},
     localEndpoint: () => 'tcp://127.0.0.1:54321',
     setReadableHandler(handler) {
       registrations++;

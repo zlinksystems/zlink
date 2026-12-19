@@ -35,8 +35,6 @@ function fixture() {
   let failure;
   const routes = new Set();
   const router = {
-    allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
-    setRoutingId() {}, bind() {}, close() {}, setReceiveFlowState() {}, localEndpoint() { return descriptor("local").advertisedEndpoint; },
     submitSend(target, parts) {
       sent.push({ target, command: serviceRecordCommand(decodeServiceWireRecord(parts).value) });
       if (failure !== undefined) {

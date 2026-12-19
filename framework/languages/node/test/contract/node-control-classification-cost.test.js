@@ -179,8 +179,6 @@ test(
       bindingPort: {
         createHost: () => ({
           createRouter: () => ({
-            allocateRecord: require('./helpers/framework-record').allocateRecordBuffer,
-    setRoutingId() {},
             setReceiveFlowState() {},
             bind() {},
             localEndpoint: () => descriptor.advertisedEndpoint,

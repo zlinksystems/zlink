@@ -15,7 +15,7 @@ const {
   encodeChannelEnvelopePartsAtDeadline
 } = require('../../packages/framework/dist/runtime/channels/channel-envelope');
 const { decodeRecord } = require('../../packages/framework/dist/runtime/foundation/record-envelope');
-const { allocateRecordBuffer, recordBytes } = require('./helpers/framework-record');
+const { recordBytes } = require('./helpers/framework-record');
 const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
 
 function record(kind, head, payload = Buffer.alloc(0)) {

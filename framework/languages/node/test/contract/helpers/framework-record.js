@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Elastic-2.0
 'use strict';
 
-const { ZLinkBufferMessage } = require('../../../packages/framework/dist/runtime/backend/runtime-message');
 const { decodeRecord } = require('../../../packages/framework/dist/runtime/foundation/record-envelope');
-
-function allocateRecordBuffer(byteLength) {
-  return ZLinkBufferMessage.fromOwned(Buffer.allocUnsafe(byteLength));
-}
 
 function recordBytes(part) {
   return part instanceof Uint8Array ? part : part.data();
@@ -37,4 +32,4 @@ function serviceHead(parts) {
   return decodeRecord(parts, 1).head;
 }
 
-module.exports = { allocateRecordBuffer, recordBytes, channelRecord, channelFields, serviceRecord, serviceHead };
+module.exports = { recordBytes, channelRecord, channelFields, serviceRecord, serviceHead };

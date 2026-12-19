@@ -1,4 +1,4 @@
-const { allocateRecordBuffer, serviceRecord } = require('../helpers/framework-record');
+const { serviceRecord } = require('../helpers/framework-record');
 const path = require('node:path');
 
 async function channelSendFixture(dist, backend = false) {
@@ -34,8 +34,6 @@ async function channelSendFixture(dist, backend = false) {
     pendingCapacityUsed: 0
   });
   const router = {
-    allocateRecord: allocateRecordBuffer,
-    setRoutingId() {},
     bind() {},
     close() {},
     setReceiveFlowState() {},

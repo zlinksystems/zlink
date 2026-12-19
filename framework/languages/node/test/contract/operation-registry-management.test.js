@@ -27,8 +27,6 @@ for (const pending of [false, true, 'native']) {
         new (require('./packages/framework/dist/runtime/backend/node/node-raw-mesh-backend').ZLinkNodeRawMeshBackend)(suffix, suffix, {
           createHost: () => ({
             createRouter: () => ({
-              allocateRecord: require('./test/contract/helpers/framework-record').allocateRecordBuffer,
-    setRoutingId() {}, setReceiveFlowState() {}, bind() {},
               localEndpoint: () => 'tcp://127.0.0.1:54321',
               setReadableHandler() {}, routesSnapshot: () => [], receive: () => undefined,
               close() {}
