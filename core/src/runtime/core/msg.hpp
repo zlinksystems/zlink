@@ -127,6 +127,19 @@ class msg_t
     int close ();
     int move (msg_t &src_);
     int copy (msg_t &src_);
+    int init_copy (msg_t &src_)
+    {
+        if (init () != 0)
+            return -1;
+        if (copy (src_) != 0) {
+            const int saved_errno = errno;
+            const int close_rc = close ();
+            errno_assert (close_rc == 0);
+            errno = saved_errno;
+            return -1;
+        }
+        return 0;
+    }
 
     //  data () and size () are on every send/recv path (7-21 calls per
     //  application message). The abort reporting lives out of line in
