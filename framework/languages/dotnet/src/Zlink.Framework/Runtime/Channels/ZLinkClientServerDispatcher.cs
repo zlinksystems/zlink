@@ -173,7 +173,12 @@ internal sealed class ZLinkClientServerDispatcher(
     }
 
     internal void TraceReceived(ZLinkEnvelopeHeader? header, string channelName) =>
-        TraceFlowStep(header, channelName, ZLinkMessageFlowOutcome.Received, updateHeaderFlow: true);
+        TraceFlowStep(
+            header,
+            channelName,
+            ZLinkMessageFlowOutcome.Received,
+            updateHeaderFlow: true
+        );
 
     internal void TraceAdmitted(ZLinkEnvelopeHeader? header, string channelName) =>
         TraceFlowStep(

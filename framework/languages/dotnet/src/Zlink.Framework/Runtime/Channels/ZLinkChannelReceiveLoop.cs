@@ -106,13 +106,13 @@ internal sealed class ZLinkChannelReceiveLoop(
                                     var firstPart = isSinglePart ? received.FirstPart() : null;
                                     bytes = checked(
                                         bytes
-                                            + (
-                                                isSinglePart
-                                                    ? Math.Max(firstPart!.Size, 0)
-                                                    : ZLinkReceiveBatchBudget.MeasureParts(
-                                                        received.Parts
-                                                    )
-                                            )
+                                        + (
+                                            isSinglePart
+                                                ? Math.Max(firstPart!.Size, 0)
+                                                : ZLinkReceiveBatchBudget.MeasureParts(
+                                                    received.Parts
+                                                )
+                                        )
                                     );
 
                                     if (
