@@ -77,4 +77,16 @@ class raw_dealer_port_t
     zlink::received_t _received;
 };
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+struct dealer_deadline_index_probe_result_t
+{
+    std::size_t expired_count = 0;
+    std::size_t inspected_count = 0;
+    std::size_t scheduled_delta = 0;
+};
+
+dealer_deadline_index_probe_result_t
+probe_dealer_deadline_index_10k_for_tests (std::size_t total_entries = 10000);
+#endif
+
 } // namespace zlink::framework::detail::backend

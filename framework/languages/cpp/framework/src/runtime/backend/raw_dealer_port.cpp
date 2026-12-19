@@ -15,9 +15,12 @@
 #include <zlink/Contracts/Sockets/results.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cerrno>
+#include <map>
 #include <stdexcept>
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+#include <thread>
+#endif
 #include <utility>
 
 namespace zlink::framework::detail::backend
@@ -26,16 +29,13 @@ namespace zlink::framework::detail::backend
 // Spec 01-submit-and-completion.ko.md §10.1:
 // Operation-owner deadline index for BACKPRESSURED DEALER requests.
 // Immediately-OK requests never enter this index (Core request timeout decides).
-// BACKPRESSURED requests stay registered until request completion (including
-// after late admission) and expire via one shared owner visit on
-// deadline_scheduler_t rather than per-request timer objects/callbacks.
+// BACKPRESSURED requests stay registered until completion (including after late
+// admission) in a single deadline-ordered multimap with at most one scheduled
+// owner visit at the earliest pending deadline.
 struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_index_t>
 {
     using clock_t = std::chrono::steady_clock;
     using time_point_t = clock_t::time_point;
-    static constexpr std::size_t slot_count = 256;
-    static constexpr auto tick = std::chrono::milliseconds (1);
-    static constexpr auto revolution = tick * static_cast<int> (slot_count);
 
     struct sink_base_t
     {
@@ -53,19 +53,17 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
         TCallback callback;
     };
 
+    struct entry_t;
+    using map_t = std::multimap<time_point_t, std::shared_ptr<entry_t>>;
+
     struct entry_t
     {
-        time_point_t deadline{};
-        std::size_t slot = slot_count;
-        entry_t *prev = nullptr;
-        entry_t *next = nullptr;
-        std::shared_ptr<entry_t> wheel_ref;
+        map_t::iterator position;
+        bool in_map = false;
         std::unique_ptr<sink_base_t> sink;
         std::shared_ptr<std::atomic_size_t> pending;
         bool pending_active = false;
     };
-
-    dealer_deadline_index_t () : _origin (clock_t::now ()) {}
 
     ~dealer_deadline_index_t () noexcept
     {
@@ -75,28 +73,15 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
         {
             std::lock_guard lock (_mutex);
             visit = std::move (_scheduled_visit);
-            for (std::size_t s = 0; s < slot_count; ++s) {
-                auto *cur = _heads[s];
-                _heads[s] = nullptr;
-                _tails[s] = nullptr;
-                while (cur) {
-                    auto *next = cur->next;
-                    cur->prev = nullptr;
-                    cur->next = nullptr;
-                    cur->slot = slot_count;
-                    if (cur->pending_active) {
-                        cur->pending_active = false;
-                        if (cur->pending)
-                            cur->pending->fetch_sub (1, std::memory_order_release);
-                    }
-                    if (cur->sink)
-                        dropped_sinks.push_back (std::move (cur->sink));
-                    if (cur->wheel_ref)
-                        dropped_refs.push_back (std::move (cur->wheel_ref));
-                    cur = next;
-                }
+            dropped_refs.reserve (_entries.size ());
+            for (auto &[_, entry] : _entries) {
+                entry->in_map = false;
+                release_pending_locked (*entry);
+                if (entry->sink)
+                    dropped_sinks.push_back (std::move (entry->sink));
+                dropped_refs.push_back (std::move (entry));
             }
-            _entry_count = 0;
+            _entries.clear ();
         }
         if (visit)
             visit->cancelled.store (true, std::memory_order_release);
@@ -111,49 +96,24 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
                       std::shared_ptr<std::atomic_size_t> deferred_pending = {})
     {
         auto entry = std::make_shared<entry_t> ();
-        entry->deadline = deadline;
         entry->sink = std::make_unique<sink_t<TCallback>> (std::move (callback));
         entry->pending = std::move (deferred_pending);
 
         std::shared_ptr<deadline_state_t> schedule_visit;
-        time_point_t schedule_at{};
         {
             std::lock_guard lock (_mutex);
-            const auto now = clock_t::now ();
-            const auto relative =
-              deadline <= _origin
-                ? std::chrono::milliseconds::zero ()
-                : std::chrono::ceil<std::chrono::milliseconds> (deadline - _origin);
-            const auto slot = static_cast<std::size_t> (relative.count ()) & (slot_count - 1);
-            entry->slot = slot;
-            entry->prev = _tails[slot];
-            entry->next = nullptr;
-            entry->wheel_ref = entry;
-            if (entry->prev)
-                entry->prev->next = entry.get ();
-            else
-                _heads[slot] = entry.get ();
-            _tails[slot] = entry.get ();
-            ++_entry_count;
-
-            const auto desired = std::min (deadline, now + revolution);
-            if (!_scheduled_visit || desired < _scheduled_at) {
+            entry->position = _entries.emplace (deadline, entry);
+            entry->in_map = true;
+            if (!_scheduled_visit || deadline < _scheduled_at) {
                 if (_scheduled_visit)
                     _scheduled_visit->cancelled.store (true, std::memory_order_release);
                 schedule_visit = std::make_shared<deadline_state_t> ();
                 _scheduled_visit = schedule_visit;
-                _scheduled_at = desired;
-                schedule_at = desired;
+                _scheduled_at = deadline;
             }
         }
-        if (schedule_visit) {
-            std::weak_ptr<dealer_deadline_index_t> weak = shared_from_this ();
-            deadline_scheduler_t::instance ().schedule (
-              schedule_at, schedule_visit, [weak, visit = schedule_visit] {
-                  if (const auto active = weak.lock ())
-                      active->expire_due (visit);
-              });
-        }
+        if (schedule_visit)
+            schedule_owner_visit (deadline, std::move (schedule_visit));
         return entry;
     }
 
@@ -173,14 +133,13 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
         std::shared_ptr<entry_t> ref;
         {
             std::lock_guard lock (_mutex);
-            if (entry->pending_active) {
-                entry->pending_active = false;
-                if (entry->pending)
-                    entry->pending->fetch_sub (1, std::memory_order_release);
-            }
+            release_pending_locked (*entry);
             sink = std::move (entry->sink);
-            if (entry->slot < slot_count)
-                ref = unlink_locked (*entry);
+            if (entry->in_map) {
+                entry->in_map = false;
+                ref = std::move (entry->position->second);
+                _entries.erase (entry->position);
+            }
         }
         ref.reset ();
         if (sink)
@@ -199,45 +158,32 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
                 return;
             _scheduled_visit.reset ();
             _scheduled_at = time_point_t::max ();
-            if (_entry_count == 0)
-                return;
 
             const auto now = clock_t::now ();
-            time_point_t min_remaining = time_point_t::max ();
-            for (std::size_t s = 0; s < slot_count; ++s) {
-                auto *cur = _heads[s];
-                while (cur) {
-                    auto *next = cur->next;
-                    if (cur->deadline <= now) {
-                        if (cur->pending_active) {
-                            cur->pending_active = false;
-                            if (cur->pending)
-                                cur->pending->fetch_sub (1, std::memory_order_release);
-                        }
-                        if (auto sink = std::move (cur->sink))
-                            expired.push_back (std::move (sink));
-                        dropped_refs.push_back (unlink_locked (*cur));
-                    } else if (cur->deadline < min_remaining) {
-                        min_remaining = cur->deadline;
-                    }
-                    cur = next;
-                }
+            std::size_t inspected = 0;
+            while (!_entries.empty ()) {
+                auto it = _entries.begin ();
+                ++inspected;
+                if (it->first > now)
+                    break;
+                auto entry = std::move (it->second);
+                entry->in_map = false;
+                _entries.erase (it);
+                release_pending_locked (*entry);
+                if (auto sink = std::move (entry->sink))
+                    expired.push_back (std::move (sink));
+                dropped_refs.push_back (std::move (entry));
             }
-            if (_entry_count > 0) {
-                next_at = std::min (min_remaining, now + revolution);
+            _last_expire_inspected.store (inspected, std::memory_order_release);
+            if (!_entries.empty ()) {
+                next_at = _entries.begin ()->first;
                 next_visit = std::make_shared<deadline_state_t> ();
                 _scheduled_visit = next_visit;
                 _scheduled_at = next_at;
             }
         }
-        if (next_visit) {
-            std::weak_ptr<dealer_deadline_index_t> weak = shared_from_this ();
-            deadline_scheduler_t::instance ().schedule (
-              next_at, next_visit, [weak, visit = next_visit] {
-                  if (const auto active = weak.lock ())
-                      active->expire_due (visit);
-              });
-        }
+        if (next_visit)
+            schedule_owner_visit (next_at, std::move (next_visit));
         dropped_refs.clear ();
         for (auto &sink : expired) {
             sink->invoke (detail::boundary_failure<raw_request_completion_t> (
@@ -245,32 +191,35 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
         }
     }
 
-  private:
-    std::shared_ptr<entry_t> unlink_locked (entry_t &entry) noexcept
+    std::size_t last_expire_inspected () const noexcept
     {
-        const auto slot = entry.slot;
-        if (entry.prev)
-            entry.prev->next = entry.next;
-        else
-            _heads[slot] = entry.next;
-        if (entry.next)
-            entry.next->prev = entry.prev;
-        else
-            _tails[slot] = entry.prev;
-        entry.prev = nullptr;
-        entry.next = nullptr;
-        entry.slot = slot_count;
-        --_entry_count;
-        return std::move (entry.wheel_ref);
+        return _last_expire_inspected.load (std::memory_order_acquire);
     }
 
-    const time_point_t _origin;
+  private:
+    static void release_pending_locked (entry_t &entry) noexcept
+    {
+        if (entry.pending_active) {
+            entry.pending_active = false;
+            if (entry.pending)
+                entry.pending->fetch_sub (1, std::memory_order_release);
+        }
+    }
+
+    void schedule_owner_visit (time_point_t at, std::shared_ptr<deadline_state_t> visit)
+    {
+        std::weak_ptr<dealer_deadline_index_t> weak = shared_from_this ();
+        deadline_scheduler_t::instance ().schedule (at, visit, [weak, visit] {
+            if (const auto active = weak.lock ())
+                active->expire_due (visit);
+        });
+    }
+
     std::mutex _mutex;
-    std::array<entry_t *, slot_count> _heads{};
-    std::array<entry_t *, slot_count> _tails{};
-    std::size_t _entry_count = 0;
+    map_t _entries;
     std::shared_ptr<deadline_state_t> _scheduled_visit;
     time_point_t _scheduled_at = time_point_t::max ();
+    std::atomic_size_t _last_expire_inspected{0};
 };
 
 raw_dealer_port_t::raw_dealer_port_t (zlink::dealer_socket_t &socket,
@@ -682,5 +631,46 @@ void raw_dealer_port_t::close ()
     }
     _socket.store (nullptr, std::memory_order_release);
 }
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+dealer_deadline_index_probe_result_t
+probe_dealer_deadline_index_10k_for_tests (std::size_t total_entries)
+{
+    auto index = std::make_shared<dealer_deadline_index_t> ();
+    auto &scheduler = deadline_scheduler_t::instance ();
+    const auto before_sched = scheduler.scheduled_count ();
+    const auto now = std::chrono::steady_clock::now ();
+
+    std::atomic_size_t expired{0};
+    std::vector<std::shared_ptr<dealer_deadline_index_t::entry_t>> entries;
+    entries.reserve (total_entries);
+    entries.push_back (index->register_pending (
+      now + std::chrono::milliseconds (25),
+      [&expired] (result_t<raw_request_completion_t>) {
+          expired.fetch_add (1, std::memory_order_release);
+      }));
+    for (std::size_t i = 1; i < total_entries; ++i) {
+        entries.push_back (index->register_pending (
+          now + std::chrono::seconds (60) + std::chrono::microseconds (i),
+          [&expired] (result_t<raw_request_completion_t>) {
+              expired.fetch_add (1, std::memory_order_release);
+          }));
+    }
+
+    const auto wait_limit = std::chrono::steady_clock::now () + std::chrono::seconds (3);
+    while (expired.load (std::memory_order_acquire) == 0
+           && std::chrono::steady_clock::now () < wait_limit) {
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    }
+
+    dealer_deadline_index_probe_result_t result;
+    result.expired_count = expired.load (std::memory_order_acquire);
+    result.inspected_count = index->last_expire_inspected ();
+    result.scheduled_delta = scheduler.scheduled_count () - before_sched;
+    entries.clear ();
+    index.reset ();
+    return result;
+}
+#endif
 
 } // namespace zlink::framework::detail::backend
