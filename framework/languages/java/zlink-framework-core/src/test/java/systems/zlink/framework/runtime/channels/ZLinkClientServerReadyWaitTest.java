@@ -295,6 +295,7 @@ final class ZLinkClientServerReadyWaitTest {
         private final ZLinkChannelRuntime runtime;
 
         private Fixture(Duration channelTimeout) {
+            CountDownLatch pollerStopped = new CountDownLatch(1);
             ZLinkBackendDealerSocket dealer =
                     (ZLinkBackendDealerSocket)
                             Proxy.newProxyInstance(
@@ -302,12 +303,33 @@ final class ZLinkClientServerReadyWaitTest {
                                     new Class<?>[] {ZLinkBackendDealerSocket.class},
                                     (proxy, method, args) ->
                                             switch (method.getName()) {
-                                                case "supportsClientServerPoller" -> false;
                                                 case "configureClientServerOptions",
+                                                        "enableClientServerPoller",
                                                         "setChannelName",
                                                         "connect",
-                                                        "disconnect" ->
+                                                        "disconnect",
+                                                        "recvMonitorDontWait" ->
                                                         null;
+                                                case "waitForClientServerEvents" -> {
+                                                    Duration wait = (Duration) args[0];
+                                                    try {
+                                                        yield pollerStopped.await(
+                                                                        Math.max(
+                                                                                1L,
+                                                                                wait.toMillis()),
+                                                                        TimeUnit.MILLISECONDS)
+                                                                ? ZLinkBackendDealerSocket
+                                                                        .EVENT_OWNER_WAKE
+                                                                : 0;
+                                                    } catch (InterruptedException interrupted) {
+                                                        Thread.currentThread().interrupt();
+                                                        yield 0;
+                                                    }
+                                                }
+                                                case "signalClientServerPoller" -> {
+                                                    pollerStopped.countDown();
+                                                    yield null;
+                                                }
                                                 case "connectionAttemptsSnapshot" -> List.of();
                                                 case "name" -> "ready-wait-dealer";
                                                 case "hashCode" -> System.identityHashCode(proxy);

@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.channels;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -100,27 +101,27 @@ final class ZLinkClientServerServerState {
     }
 
     void onMonitorEvent(ZLinkBackendSocketMonitorEvent event) {
-        if (event == null || event.routingId().isEmpty()) {
+        if (event == null || event.eventType() == null || event.routingId().isEmpty()) {
             return;
         }
         RoutingId rid = event.routingId().orElseThrow();
-        String name = event.event();
-        if ("CONNECTION_READY".equals(name)
-                || "ConnectionReady".equals(name)
-                || "ACCEPTED".equals(name)
-                || "Accepted".equals(name)) {
-            String remote = event.remoteAddress();
-            if (remote != null && !remote.isBlank()) {
-                peerAddresses.put(rid, new PeerAddressEntry(remote, event.connectionId()));
+        switch (event.eventType()) {
+            case CONNECTION_READY, ACCEPTED -> {
+                String remote = event.remoteAddress();
+                if (remote != null && !remote.isBlank()) {
+                    peerAddresses.put(rid, new PeerAddressEntry(remote, event.connectionId()));
+                }
             }
-        } else if ("DISCONNECTED".equals(name) || "Disconnected".equals(name)) {
-            long disconnectedId = event.connectionId();
-            peerAddresses.computeIfPresent(
-                    rid,
-                    (key, current) ->
-                            disconnectedId != 0L && current.connectionId() != disconnectedId
-                                    ? current
-                                    : null);
+            case DISCONNECTED -> {
+                long disconnectedId = event.connectionId();
+                peerAddresses.computeIfPresent(
+                        rid,
+                        (key, current) ->
+                                disconnectedId != 0L && current.connectionId() != disconnectedId
+                                        ? current
+                                        : null);
+            }
+            default -> {}
         }
     }
 

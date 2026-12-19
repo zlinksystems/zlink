@@ -17,6 +17,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRecvMode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
+import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 
 import java.time.Duration;
@@ -60,12 +61,7 @@ final class ZLinkJavaDealerSocket implements ZLinkBackendDealerSocket, ZLinkJava
     }
 
     @Override
-    public boolean supportsClientServerPoller() {
-        return true;
-    }
-
-    @Override
-    public void enableClientServerPoller() {
+    public void enableClientServerPoller(ZLinkMonitoringBackendAdapter monitoringBackend) {
         synchronized (controlLock) {
             if (monitor != null) {
                 return;

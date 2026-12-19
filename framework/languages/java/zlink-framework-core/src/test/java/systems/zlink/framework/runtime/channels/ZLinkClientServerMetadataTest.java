@@ -92,28 +92,46 @@ final class ZLinkClientServerMetadataTest {
             var sockets = runtime.channelSocketRegistry();
             systems.zlink.framework.channels.ZLinkRouteClient client = runtime;
             sockets.registerChannel(options.registration().channels().getFirst());
+            var pollerStopped = new java.util.concurrent.CountDownLatch(1);
             var dealer =
                     (ZLinkBackendDealerSocket)
                             Proxy.newProxyInstance(
                                     getClass().getClassLoader(),
                                     new Class<?>[] {ZLinkBackendDealerSocket.class},
                                     (proxy, method, args) -> {
-                                        if (method.getName().equals("supportsClientServerPoller"))
-                                            return false;
+                                        if (method.getName().equals("waitForClientServerEvents")) {
+                                            java.time.Duration wait = (java.time.Duration) args[0];
+                                            try {
+                                                return pollerStopped.await(
+                                                                Math.max(1L, wait.toMillis()),
+                                                                TimeUnit.MILLISECONDS)
+                                                        ? ZLinkBackendDealerSocket.EVENT_OWNER_WAKE
+                                                        : 0;
+                                            } catch (InterruptedException interrupted) {
+                                                Thread.currentThread().interrupt();
+                                                return 0;
+                                            }
+                                        }
+                                        if (method.getName().equals("signalClientServerPoller")
+                                                || method.getName().equals("close")) {
+                                            pollerStopped.countDown();
+                                            return null;
+                                        }
                                         if (method.isDefault()
-                                                && (method.getName().equals("requestTo")
-                                                        || method.getName().equals("sendDirect")))
+                                                && method.getName().equals("sendDirect"))
                                             return java.lang.reflect.InvocationHandler
                                                     .invokeDefault(proxy, method, args);
                                         if (method.getName().equals("send")
-                                                || method.getName().equals("request")) {
-                                            @SuppressWarnings("unchecked")
-                                            var original = (List<Message>) args[0];
+                                                || method.getName().equals("submitRequestDirect")) {
+                                            boolean request =
+                                                    method.getName().equals("submitRequestDirect");
+                                            List<Message> original =
+                                                    request
+                                                            ? List.of((Message) args[0])
+                                                            : (List<Message>) args[0];
                                             var parts = ZLinkChannelRuntime.copyMessages(original);
                                             assertEquals(1, parts.size());
-                                            var reply =
-                                                    new CompletableFuture<ZLinkBackendReceived>();
-                                            boolean request = method.getName().equals("request");
+                                            var reply = new CompletableFuture<List<Message>>();
                                             var received =
                                                     new ZLinkBackendReceived(
                                                             ZLinkBackendRequestResult.OK,
@@ -134,20 +152,9 @@ final class ZLinkClientServerMetadataTest {
                                                                                         .metadata()
                                                                                         .isEmpty());
                                                                         reply.complete(
-                                                                                new ZLinkBackendReceived(
-                                                                                        ZLinkBackendRequestResult
-                                                                                                .OK,
-                                                                                        Optional
-                                                                                                .empty(),
-                                                                                        Optional
-                                                                                                .empty(),
-                                                                                        Optional
-                                                                                                .empty(),
-                                                                                        ZLinkChannelRuntime
-                                                                                                .copyMessages(
-                                                                                                        response),
-                                                                                        null,
-                                                                                        () -> {}));
+                                                                                ZLinkChannelRuntime
+                                                                                        .copyMessages(
+                                                                                                response));
                                                                     }
                                                                     : null,
                                                             () -> {});
@@ -155,9 +162,31 @@ final class ZLinkClientServerMetadataTest {
                                                     "work",
                                                     ZLinkTestReceived.fromBackend(received),
                                                     null);
-                                            return request
-                                                    ? reply
-                                                    : CompletableFuture.completedFuture(null);
+                                            if (!request) {
+                                                return CompletableFuture.completedFuture(null);
+                                            }
+                                            return new systems.zlink.contracts.messaging
+                                                    .RequestSubmission() {
+                                                @Override
+                                                public systems.zlink.contracts.sockets.SubmitResult
+                                                        result() {
+                                                    return systems.zlink.contracts.sockets
+                                                            .SubmitResult.OK;
+                                                }
+
+                                                @Override
+                                                public java.util.concurrent.CompletionStage<Void>
+                                                        admitted() {
+                                                    return CompletableFuture.completedFuture(null);
+                                                }
+
+                                                @Override
+                                                public java.util.concurrent.CompletionStage<
+                                                                List<Message>>
+                                                        reply() {
+                                                    return reply;
+                                                }
+                                            };
                                         }
                                         return null;
                                     });

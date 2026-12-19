@@ -53,20 +53,54 @@ final class ZLinkChannelCallRuntimeTest {
                                     }
                                     return null;
                                 });
+        var pollerStopped = new java.util.concurrent.CountDownLatch(1);
         ZLinkBackendDealerSocket dealer =
                 (ZLinkBackendDealerSocket)
                         Proxy.newProxyInstance(
                                 getClass().getClassLoader(),
                                 new Class<?>[] {ZLinkBackendDealerSocket.class},
                                 (proxy, method, args) -> {
-                                    if (method.getName().equals("supportsClientServerPoller"))
-                                        return false;
-                                    if (method.isDefault() && method.getName().equals("requestTo"))
-                                        return java.lang.reflect.InvocationHandler.invokeDefault(
-                                                proxy, method, args);
-                                    if (method.getName().equals("request")) {
+                                    if (method.getName().equals("waitForClientServerEvents")) {
+                                        Duration wait = (Duration) args[0];
+                                        try {
+                                            return pollerStopped.await(
+                                                            Math.max(1L, wait.toMillis()),
+                                                            TimeUnit.MILLISECONDS)
+                                                    ? ZLinkBackendDealerSocket.EVENT_OWNER_WAKE
+                                                    : 0;
+                                        } catch (InterruptedException interrupted) {
+                                            Thread.currentThread().interrupt();
+                                            return 0;
+                                        }
+                                    }
+                                    if (method.getName().equals("signalClientServerPoller")) {
+                                        pollerStopped.countDown();
+                                        return null;
+                                    }
+                                    if (method.getName().equals("submitRequestDirect")) {
                                         clientRequests.incrementAndGet();
-                                        return CompletableFuture.completedFuture(reply());
+                                        return new systems.zlink.contracts.messaging
+                                                .RequestSubmission() {
+                                            @Override
+                                            public systems.zlink.contracts.sockets.SubmitResult
+                                                    result() {
+                                                return systems.zlink.contracts.sockets.SubmitResult
+                                                        .OK;
+                                            }
+
+                                            @Override
+                                            public java.util.concurrent.CompletionStage<Void>
+                                                    admitted() {
+                                                return CompletableFuture.completedFuture(null);
+                                            }
+
+                                            @Override
+                                            public java.util.concurrent.CompletionStage<
+                                                            List<Message>>
+                                                    reply() {
+                                                return CompletableFuture.completedFuture(List.of());
+                                            }
+                                        };
                                     }
                                     return null;
                                 });
@@ -247,7 +281,15 @@ final class ZLinkChannelCallRuntimeTest {
 
     @Test
     void closeSettlesTheSoleOperationAndClosesALateReplyWithoutResubmission() throws Exception {
-        var binding = new CompletableFuture<ZLinkBackendReceived>();
+        var bindingAdmitted = new CompletableFuture<Void>();
+        var bindingReply =
+                new CompletableFuture<List<Message>>() {
+                    @Override
+                    public boolean cancel(boolean mayInterruptIfRunning) {
+                        return false;
+                    }
+                };
+        var pollerStopped = new java.util.concurrent.CountDownLatch(1);
         AtomicInteger attempts = new AtomicInteger();
         Duration timeout = Duration.ofSeconds(2);
         ZLinkBackendDealerSocket dealer =
@@ -256,24 +298,55 @@ final class ZLinkChannelCallRuntimeTest {
                                 getClass().getClassLoader(),
                                 new Class<?>[] {ZLinkBackendDealerSocket.class},
                                 (proxy, method, args) -> {
-                                    if (method.getName().equals("supportsClientServerPoller"))
-                                        return false;
+                                    if (method.getName().equals("waitForClientServerEvents")) {
+                                        Duration wait = (Duration) args[0];
+                                        try {
+                                            return pollerStopped.await(
+                                                            Math.max(1L, wait.toMillis()),
+                                                            TimeUnit.MILLISECONDS)
+                                                    ? ZLinkBackendDealerSocket.EVENT_OWNER_WAKE
+                                                    : 0;
+                                        } catch (InterruptedException interrupted) {
+                                            Thread.currentThread().interrupt();
+                                            return 0;
+                                        }
+                                    }
+                                    if (method.getName().equals("signalClientServerPoller")) {
+                                        pollerStopped.countDown();
+                                        return null;
+                                    }
                                     if (method.getName().equals("setChannelName")
                                             || method.getName()
                                                     .equals("configureClientServerOptions")
+                                            || method.getName().equals("enableClientServerPoller")
+                                            || method.getName().equals("recvMonitorDontWait")
                                             || method.getName().equals("close")) return null;
-                                    if (method.isDefault()
-                                            && (method.getName().equals("requestTo")
-                                                    || method.getName()
-                                                            .equals("submitRequestDirect")))
-                                        return java.lang.reflect.InvocationHandler.invokeDefault(
-                                                proxy, method, args);
-                                    assertEquals("request", method.getName());
+                                    assertEquals("submitRequestDirect", method.getName());
                                     Duration remaining = (Duration) args[1];
                                     assertTrue(remaining.isPositive());
                                     assertTrue(remaining.compareTo(timeout) <= 0);
                                     attempts.incrementAndGet();
-                                    return binding;
+                                    return new systems.zlink.contracts.messaging
+                                            .RequestSubmission() {
+                                        @Override
+                                        public systems.zlink.contracts.sockets.SubmitResult
+                                                result() {
+                                            return systems.zlink.contracts.sockets.SubmitResult
+                                                    .BACKPRESSURED;
+                                        }
+
+                                        @Override
+                                        public java.util.concurrent.CompletionStage<Void>
+                                                admitted() {
+                                            return bindingAdmitted;
+                                        }
+
+                                        @Override
+                                        public java.util.concurrent.CompletionStage<List<Message>>
+                                                reply() {
+                                            return bindingReply;
+                                        }
+                                    };
                                 });
         var client =
                 new ZLinkClientServerClientRuntime(
@@ -301,13 +374,7 @@ final class ZLinkChannelCallRuntimeTest {
                     ZLinkFrameworkErrorKind.SHUTTING_DOWN,
                     assertInstanceOf(ZLinkFrameworkException.class, completion.getCause()).kind());
             Message late = Message.from("late");
-            binding.complete(
-                    new ZLinkBackendReceived(
-                            ZLinkBackendRequestResult.OK,
-                            Optional.empty(),
-                            Optional.empty(),
-                            Optional.empty(),
-                            List.of(late)));
+            bindingReply.complete(List.of(late));
             assertTrue(late.empty(), "a losing late reply must release native ownership");
             assertEquals(1, attempts.get());
 

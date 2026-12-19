@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.messaging.RequestSubmission;
@@ -475,7 +476,7 @@ final class ZLinkClientServerReviewFixesTest {
             // Late CONNECTION_READY for already-removed endpoint must be ignored.
             events.add(
                     new ZLinkBackendSocketMonitorEvent(
-                            "CONNECTION_READY",
+                            MonitorEventType.CONNECTION_READY,
                             Optional.of(RoutingId.from("ghost-srv")),
                             "",
                             "tcp://127.0.0.1:45300",
@@ -537,7 +538,7 @@ final class ZLinkClientServerReviewFixesTest {
             // Both connect with custom weights and known RIDs.
             events.add(
                     new ZLinkBackendSocketMonitorEvent(
-                            "CONNECTION_READY",
+                            MonitorEventType.CONNECTION_READY,
                             Optional.of(RoutingId.from("manual-rid")),
                             "",
                             "tcp://127.0.0.1:45400",
@@ -546,7 +547,7 @@ final class ZLinkClientServerReviewFixesTest {
                             10L));
             events.add(
                     new ZLinkBackendSocketMonitorEvent(
-                            "PEER_WEIGHT_CHANGED",
+                            MonitorEventType.PEER_WEIGHT_CHANGED,
                             Optional.of(RoutingId.from("manual-rid")),
                             "",
                             "tcp://127.0.0.1:45400",
@@ -555,7 +556,7 @@ final class ZLinkClientServerReviewFixesTest {
                             10L));
             events.add(
                     new ZLinkBackendSocketMonitorEvent(
-                            "CONNECTION_READY",
+                            MonitorEventType.CONNECTION_READY,
                             Optional.of(RoutingId.from("old-monitor-auto-rid")),
                             "",
                             "tcp://127.0.0.1:45401",
@@ -584,7 +585,7 @@ final class ZLinkClientServerReviewFixesTest {
                                     noFailure)));
             events.add(
                     new ZLinkBackendSocketMonitorEvent(
-                            "DISCONNECTED",
+                            MonitorEventType.DISCONNECTED,
                             Optional.of(RoutingId.from("manual-rid")),
                             "",
                             "tcp://127.0.0.1:45400",
@@ -593,7 +594,7 @@ final class ZLinkClientServerReviewFixesTest {
                             10L));
             events.add(
                     new ZLinkBackendSocketMonitorEvent(
-                            "DISCONNECTED",
+                            MonitorEventType.DISCONNECTED,
                             Optional.of(RoutingId.from("old-monitor-auto-rid")),
                             "",
                             "tcp://127.0.0.1:45401",
@@ -754,7 +755,7 @@ final class ZLinkClientServerReviewFixesTest {
 
             events.add(
                     new ZLinkBackendSocketMonitorEvent(
-                            "CONNECTION_READY",
+                            MonitorEventType.CONNECTION_READY,
                             Optional.of(RoutingId.from("resilient-srv")),
                             "",
                             "tcp://127.0.0.1:45600",
@@ -770,7 +771,7 @@ final class ZLinkClientServerReviewFixesTest {
             // 2) Subsequent monitor update is still processed by the same live poller thread.
             events.add(
                     new ZLinkBackendSocketMonitorEvent(
-                            "PEER_WEIGHT_CHANGED",
+                            MonitorEventType.PEER_WEIGHT_CHANGED,
                             Optional.of(RoutingId.from("resilient-srv")),
                             "",
                             "tcp://127.0.0.1:45600",
@@ -854,7 +855,7 @@ final class ZLinkClientServerReviewFixesTest {
                                                             0L))));
                             events.add(
                                     new ZLinkBackendSocketMonitorEvent(
-                                            "CONNECTION_READY",
+                                            MonitorEventType.CONNECTION_READY,
                                             Optional.of(RoutingId.from("mid-flood-srv")),
                                             "",
                                             "tcp://127.0.0.1:45700",
@@ -1111,11 +1112,6 @@ final class ZLinkClientServerReviewFixesTest {
         }
 
         @Override
-        public boolean supportsClientServerPoller() {
-            return true;
-        }
-
-        @Override
         public int waitForClientServerEvents(Duration timeout) {
             try {
                 if (!wakeSem.tryAcquire(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
@@ -1163,6 +1159,8 @@ final class ZLinkClientServerReviewFixesTest {
             implements RequestSubmission {}
 
     private static class StubDealerSocket implements ZLinkBackendDealerSocket {
+        private final CountDownLatch pollerStopped = new CountDownLatch(1);
+
         @Override
         public String name() {
             return "stub-dealer";
@@ -1181,6 +1179,23 @@ final class ZLinkClientServerReviewFixesTest {
         public void setChannelName(String channelName) {}
 
         @Override
+        public int waitForClientServerEvents(Duration timeout) {
+            try {
+                if (pollerStopped.await(Math.max(1L, timeout.toMillis()), TimeUnit.MILLISECONDS)) {
+                    return EVENT_OWNER_WAKE;
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return 0;
+        }
+
+        @Override
+        public void signalClientServerPoller() {
+            pollerStopped.countDown();
+        }
+
+        @Override
         public boolean waitForReadable(Duration timeout) {
             return false;
         }
@@ -1188,6 +1203,11 @@ final class ZLinkClientServerReviewFixesTest {
         @Override
         public CompletionStage<Void> send(List<Message> parts) {
             return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public RequestSubmission submitRequestDirect(Message record, Duration timeout) {
+            throw new UnsupportedOperationException();
         }
 
         @Override
@@ -1202,7 +1222,9 @@ final class ZLinkClientServerReviewFixesTest {
         }
 
         @Override
-        public void close() {}
+        public void close() {
+            pollerStopped.countDown();
+        }
     }
 
     private static final class StubContext implements ZLinkBackendContext {

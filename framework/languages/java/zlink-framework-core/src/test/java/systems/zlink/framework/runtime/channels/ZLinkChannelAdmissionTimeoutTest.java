@@ -198,6 +198,7 @@ final class ZLinkChannelAdmissionTimeoutTest {
                         return bindingReply;
                     }
                 };
+        var pollerStopped = new java.util.concurrent.CountDownLatch(1);
         ZLinkBackendDealerSocket dealer =
                 (ZLinkBackendDealerSocket)
                         Proxy.newProxyInstance(
@@ -205,11 +206,33 @@ final class ZLinkChannelAdmissionTimeoutTest {
                                 new Class<?>[] {ZLinkBackendDealerSocket.class},
                                 (proxy, method, args) ->
                                         switch (method.getName()) {
-                                            case "supportsClientServerPoller" -> false;
                                             case "submitRequestDirect" -> submission;
                                             case "name" -> "backpressured-dealer";
+                                            case "waitForClientServerEvents" -> {
+                                                Duration timeout = (Duration) args[0];
+                                                try {
+                                                    yield pollerStopped.await(
+                                                                    Math.max(
+                                                                            1L, timeout.toMillis()),
+                                                                    java.util.concurrent.TimeUnit
+                                                                            .MILLISECONDS)
+                                                            ? ZLinkBackendDealerSocket
+                                                                    .EVENT_OWNER_WAKE
+                                                            : 0;
+                                                } catch (InterruptedException interrupted) {
+                                                    Thread.currentThread().interrupt();
+                                                    yield 0;
+                                                }
+                                            }
+                                            case "signalClientServerPoller" -> {
+                                                pollerStopped.countDown();
+                                                yield null;
+                                            }
+                                            case "recvMonitorDontWait" -> null;
+                                            case "connectionAttemptsSnapshot" -> List.of();
                                             case "setChannelName",
                                                     "configureClientServerOptions",
+                                                    "enableClientServerPoller",
                                                     "connect",
                                                     "disconnect",
                                                     "close" ->

@@ -23,11 +23,7 @@ public interface ZLinkBackendDealerSocket
 
     default void configureClientServerOptions(RoutingId routingId) {}
 
-    default boolean supportsClientServerPoller() {
-        return false;
-    }
-
-    default void enableClientServerPoller() {}
+    default void enableClientServerPoller(ZLinkMonitoringBackendAdapter monitoringBackend) {}
 
     default int waitForClientServerEvents(Duration timeout) {
         return waitForReadable(timeout) ? EVENT_READABLE : 0;
@@ -59,13 +55,8 @@ public interface ZLinkBackendDealerSocket
         return send(List.of(record));
     }
 
-    /**
-     * Submits a single-part ClientServer request directly to Core, returning the binding {@link
-     * RequestSubmission} when available, or {@code null} for fake/non-native dealers.
-     */
-    default RequestSubmission submitRequestDirect(Message record, Duration timeout) {
-        return null;
-    }
+    /** Submits a single-part ClientServer request directly to Core. */
+    RequestSubmission submitRequestDirect(Message record, Duration timeout);
 
     ZLinkBackendReceived recv(ZLinkBackendRecvMode mode);
 

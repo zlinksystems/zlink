@@ -120,7 +120,7 @@ final class ZLinkJavaSocketMonitor implements ZLinkBackendSocketMonitor {
 
     static ZLinkBackendSocketMonitorEvent fromMonitorEvent(MonitorEvent event) {
         return new ZLinkBackendSocketMonitorEvent(
-                event.event().name(),
+                event.event(),
                 event.routingId(),
                 event.localAddr(),
                 event.remoteAddr(),

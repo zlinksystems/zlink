@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.channels;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.messaging.RequestSubmission;
@@ -20,7 +21,6 @@ import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendConnectableSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitor;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitorEvent;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls;
@@ -130,7 +130,6 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     private volatile boolean receiveStopped;
     private volatile Thread receiveOwner;
     private final Object backoffMonitor = new Object();
-    private final ZLinkBackendSocketMonitor externalMonitor;
     private final AtomicBoolean dealerClosed = new AtomicBoolean(false);
 
     ZLinkClientServerClientRuntime(
@@ -168,16 +167,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                         null);
         this.dealer.setChannelName(channelName);
         this.dealer.configureClientServerOptions(RoutingId.from(UUID.randomUUID()));
-        if (this.dealer.supportsClientServerPoller()) {
-            this.externalMonitor = null;
-            this.dealer.enableClientServerPoller();
-            startPollerThread();
-        } else if (monitoringBackend != null) {
-            this.externalMonitor = monitoringBackend.openSocketMonitor(this.dealer);
-            startExternalMonitorThread(this.externalMonitor);
-        } else {
-            this.externalMonitor = null;
-        }
+        this.dealer.enableClientServerPoller(monitoringBackend);
+        startPollerThread();
     }
 
     String channelName() {
@@ -408,7 +399,10 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         }
         RequestSubmission submission;
         try {
-            submission = dealer.submitRequestDirect(record, timeout);
+            submission =
+                    Objects.requireNonNull(
+                            dealer.submitRequestDirect(record, timeout),
+                            "dealer.submitRequestDirect returned null");
         } catch (RuntimeException | Error failure) {
             record.close();
             Throwable mapped = mapClientServerFailure(failure);
@@ -420,10 +414,6 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             return ZLinkRequestStages.observeImmediatelyAdmitted(failed);
         } finally {
             exitSubmit();
-        }
-        if (submission == null) {
-            return submitFallbackFakeRequest(
-                    record, timeout, decoder, metric, startedNanos, ambientFlow, terminalHook);
         }
         SubmitResult submitResult = submission.result();
         if (submitResult == SubmitResult.OK) {
@@ -656,74 +646,6 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
                             });
                     return cancelHandle;
                 },
-                ZLinkBackendReceived::close,
-                operation);
-        return ZLinkRequestStages.observe(
-                ZLinkSerialExecutionQueue.manageCurrent(operation), requestAdmission);
-    }
-
-    private <TReply> ZLinkRequestStage<TReply> submitFallbackFakeRequest(
-            Message record,
-            Duration timeout,
-            Function<List<Message>, TReply> decoder,
-            ZLinkRequestMetrics.Series metric,
-            long startedNanos,
-            ZLinkFlowContext.State ambientFlow,
-            BiConsumer<java.util.concurrent.Future<?>, Throwable> terminalHook) {
-        CompletableFuture<Void> requestAdmission = ZLinkCompletionBridge.newCancellationFuture();
-        UUID operationId = ZLinkServiceOperationIds.next();
-        List<Message> parts = List.of(record);
-        ZLinkServiceOperationRegistry.Operation<TReply> operation =
-                ZLinkServiceOperationRegistry.<ZLinkBackendReceived, TReply>prepareOperation(
-                        operationId,
-                        received -> {
-                            try {
-                                if (received.result()
-                                        != systems.zlink.framework.runtime.internal.backend
-                                                .ZLinkBackendRequestResult.OK) {
-                                    throw ZLinkFrameworkErrorOrigin.framework(
-                                            received.result()
-                                                    .toFrameworkErrorKind(received.failureCode()),
-                                            "channel request failed: " + received.result(),
-                                            received.failureCode());
-                                }
-                                return decoder.apply(received.parts());
-                            } finally {
-                                received.close();
-                            }
-                        },
-                        null,
-                        failure -> {
-                            record.close();
-                            return mapClientServerFailure(failure);
-                        },
-                        (value, error) -> {
-                            record.close();
-                            recordRequestMetric(metric, startedNanos, error);
-                            if (terminalHook != null) {
-                                try (var ignored =
-                                        ambientFlow == null
-                                                ? ZLinkFlowContext.suppress()
-                                                : ZLinkFlowContext.enter(ambientFlow)) {
-                                    terminalHook.accept(value, error);
-                                }
-                            }
-                        });
-        backpressuredDeadlines.<ZLinkBackendReceived>submitTerminal(
-                operationId,
-                timeout,
-                terminal ->
-                        dealer.requestTo(
-                                parts,
-                                timeout,
-                                requestAdmission,
-                                (received, failure) -> {
-                                    if (failure != null) {
-                                        terminal.accept(null, mapClientServerFailure(failure));
-                                    } else {
-                                        terminal.accept(received, null);
-                                    }
-                                }),
                 ZLinkBackendReceived::close,
                 operation);
         return ZLinkRequestStages.observe(
@@ -1044,59 +966,6 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         owner.start();
     }
 
-    private void startExternalMonitorThread(ZLinkBackendSocketMonitor monitor) {
-        Thread owner =
-                new Thread(
-                        () -> runExternalMonitorLoop(monitor),
-                        "zlink-client-server-monitor-" + channelName);
-        owner.setDaemon(true);
-        this.receiveOwner = owner;
-        owner.start();
-    }
-
-    private void runExternalMonitorLoop(ZLinkBackendSocketMonitor monitor) {
-        while (!receiveStopped && !monitor.isClosed()) {
-            boolean readable;
-            try {
-                readable = monitor.waitForReadable(Duration.ofMillis(-1));
-            } catch (RuntimeException failure) {
-                if (receiveStopped || monitor.isClosed()) {
-                    break;
-                }
-                onReceiveFailure.accept(channelName, failure);
-                continue;
-            }
-            if (!readable || receiveStopped || monitor.isClosed()) {
-                break;
-            }
-            List<ZLinkBackendSocketMonitorEvent> events = null;
-            ZLinkBackendSocketMonitorEvent ev;
-            while ((ev = monitor.recvDontWait()) != null) {
-                if (events == null) {
-                    events = new ArrayList<>(4);
-                }
-                events.add(ev);
-            }
-            if (events != null) {
-                List<ZLinkBackendSocketMonitorEvent> batch = events;
-                boolean changed =
-                        stateLane.awaitResult(
-                                () -> {
-                                    boolean dirty = false;
-                                    for (ZLinkBackendSocketMonitorEvent event : batch) {
-                                        if (applyMonitorEventCore(event)) {
-                                            dirty = true;
-                                        }
-                                    }
-                                    return dirty;
-                                });
-                if (changed) {
-                    onTopologyChanged.run();
-                }
-            }
-        }
-    }
-
     private void runPollerLoop() {
         Received spare = new Received();
         int consecutiveFailures = 0;
@@ -1207,69 +1076,75 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     }
 
     private boolean applyMonitorEventCore(ZLinkBackendSocketMonitorEvent event) {
+        if (event == null || event.eventType() == null) {
+            return false;
+        }
         String endpoint = ZLinkEndpointNotation.normalize(event.remoteAddress());
         if (endpoint == null || endpoint.isBlank() || !connectedEndpoints.contains(endpoint)) {
             return false;
         }
-        String name = event.event();
-        if ("CONNECTION_READY".equals(name) || "ConnectionReady".equals(name)) {
-            PeerMonitorState state =
-                    monitorByEndpoint.computeIfAbsent(endpoint, ignored -> new PeerMonitorState());
-            boolean newConn =
-                    event.connectionId() != 0L && state.connectionId != event.connectionId();
-            if (event.connectionId() != 0L) {
-                state.connectionId = event.connectionId();
+        return switch (event.eventType()) {
+            case CONNECTION_READY -> {
+                PeerMonitorState state =
+                        monitorByEndpoint.computeIfAbsent(
+                                endpoint, ignored -> new PeerMonitorState());
+                boolean newConn =
+                        event.connectionId() != 0L && state.connectionId != event.connectionId();
+                if (event.connectionId() != 0L) {
+                    state.connectionId = event.connectionId();
+                }
+                if (event.routingId().isPresent()) {
+                    state.nodeRid = event.routingId().orElseThrow();
+                }
+                if (newConn) {
+                    state.weight = DEFAULT_CORE_WEIGHT;
+                    state.hasWeight = false;
+                }
+                yield true;
             }
-            if (event.routingId().isPresent()) {
-                state.nodeRid = event.routingId().orElseThrow();
+            case PEER_WEIGHT_CHANGED -> {
+                PeerMonitorState state =
+                        monitorByEndpoint.computeIfAbsent(
+                                endpoint, ignored -> new PeerMonitorState());
+                if (event.connectionId() != 0L
+                        && state.connectionId != 0L
+                        && state.connectionId != event.connectionId()) {
+                    yield false;
+                }
+                if (event.connectionId() != 0L && state.connectionId == 0L) {
+                    state.connectionId = event.connectionId();
+                }
+                if (event.routingId().isPresent() && state.nodeRid == null) {
+                    state.nodeRid = event.routingId().orElseThrow();
+                }
+                state.weight = (int) event.value();
+                state.hasWeight = true;
+                yield true;
             }
-            if (newConn) {
-                state.weight = DEFAULT_CORE_WEIGHT;
-                state.hasWeight = false;
+            case DISCONNECTED,
+                    CLOSED,
+                    HANDSHAKE_FAILED_NO_DETAIL,
+                    HANDSHAKE_FAILED_PROTOCOL,
+                    HANDSHAKE_FAILED_AUTH -> {
+                PeerMonitorState existing = monitorByEndpoint.get(endpoint);
+                if (existing == null) {
+                    yield true;
+                }
+                if (event.connectionId() != 0L
+                        && existing.connectionId != 0L
+                        && existing.connectionId != event.connectionId()) {
+                    // S3: stale disconnect for an earlier connectionId must not erase newer state.
+                    yield false;
+                }
+                // Spec 01-runtime-monitoring §5: keep last known RID while endpoint remains in the
+                // connection set; reset only connectionId and weight to initial values.
+                existing.connectionId = 0L;
+                existing.weight = DEFAULT_CORE_WEIGHT;
+                existing.hasWeight = false;
+                yield true;
             }
-            return true;
-        }
-        if ("PEER_WEIGHT_CHANGED".equals(name) || "PeerWeightChanged".equals(name)) {
-            PeerMonitorState state =
-                    monitorByEndpoint.computeIfAbsent(endpoint, ignored -> new PeerMonitorState());
-            if (event.connectionId() != 0L
-                    && state.connectionId != 0L
-                    && state.connectionId != event.connectionId()) {
-                return false;
-            }
-            if (event.connectionId() != 0L && state.connectionId == 0L) {
-                state.connectionId = event.connectionId();
-            }
-            if (event.routingId().isPresent() && state.nodeRid == null) {
-                state.nodeRid = event.routingId().orElseThrow();
-            }
-            state.weight = (int) event.value();
-            state.hasWeight = true;
-            return true;
-        }
-        if ("DISCONNECTED".equals(name)
-                || "Disconnected".equals(name)
-                || "CLOSED".equals(name)
-                || "Closed".equals(name)
-                || name.startsWith("HANDSHAKE_FAILED")) {
-            PeerMonitorState existing = monitorByEndpoint.get(endpoint);
-            if (existing == null) {
-                return true;
-            }
-            if (event.connectionId() != 0L
-                    && existing.connectionId != 0L
-                    && existing.connectionId != event.connectionId()) {
-                // S3: stale disconnect for an earlier connectionId must not erase newer state.
-                return false;
-            }
-            // Spec 01-runtime-monitoring §5: keep last known RID while endpoint remains in the
-            // connection set; reset only connectionId and weight to initial values.
-            existing.connectionId = 0L;
-            existing.weight = DEFAULT_CORE_WEIGHT;
-            existing.hasWeight = false;
-            return true;
-        }
-        return false;
+            default -> false;
+        };
     }
 
     private boolean refreshAttemptsSnapshot() {
@@ -1404,44 +1279,22 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             backoffMonitor.notifyAll();
         }
         Thread owner = receiveOwner;
-        if (externalMonitor != null) {
-            try {
-                externalMonitor.close();
-            } catch (RuntimeException failure) {
-                LOGGER.log(Level.FINE, "ClientServer external monitor close failed", failure);
+        dealer.signalClientServerPoller();
+        if (owner == null) {
+            closeDealerOnce();
+        } else if (owner != Thread.currentThread()) {
+            boolean interrupted = false;
+            while (owner.isAlive()) {
+                try {
+                    owner.join();
+                } catch (InterruptedException interruption) {
+                    interrupted = true;
+                }
             }
-            if (owner != null && owner != Thread.currentThread()) {
-                boolean interrupted = false;
-                while (owner.isAlive()) {
-                    try {
-                        owner.join();
-                    } catch (InterruptedException interruption) {
-                        interrupted = true;
-                    }
-                }
-                if (interrupted) {
-                    Thread.currentThread().interrupt();
-                }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
             closeDealerOnce();
-        } else if (owner == null) {
-            closeDealerOnce();
-        } else {
-            dealer.signalClientServerPoller();
-            if (owner != Thread.currentThread()) {
-                boolean interrupted = false;
-                while (owner.isAlive()) {
-                    try {
-                        owner.join();
-                    } catch (InterruptedException interruption) {
-                        interrupted = true;
-                    }
-                }
-                if (interrupted) {
-                    Thread.currentThread().interrupt();
-                }
-                closeDealerOnce();
-            }
         }
         backpressuredDeadlines.close();
     }

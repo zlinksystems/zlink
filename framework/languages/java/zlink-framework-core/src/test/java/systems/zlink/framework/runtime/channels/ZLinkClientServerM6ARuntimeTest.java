@@ -303,11 +303,6 @@ final class ZLinkClientServerM6ARuntimeTest {
         }
 
         @Override
-        public boolean supportsClientServerPoller() {
-            return true;
-        }
-
-        @Override
         public int waitForClientServerEvents(Duration timeout) {
             waiting = true;
             try {
@@ -367,6 +362,29 @@ final class ZLinkClientServerM6ARuntimeTest {
         @Override
         public CompletionStage<Void> send(List<Message> parts) {
             return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public systems.zlink.contracts.messaging.RequestSubmission submitRequestDirect(
+                Message record, Duration timeout) {
+            CompletionStage<Void> admitted = CompletableFuture.completedFuture(null);
+            CompletionStage<List<Message>> reply = new CompletableFuture<>();
+            return new systems.zlink.contracts.messaging.RequestSubmission() {
+                @Override
+                public systems.zlink.contracts.sockets.SubmitResult result() {
+                    return systems.zlink.contracts.sockets.SubmitResult.OK;
+                }
+
+                @Override
+                public CompletionStage<Void> admitted() {
+                    return admitted;
+                }
+
+                @Override
+                public CompletionStage<List<Message>> reply() {
+                    return reply;
+                }
+            };
         }
 
         @Override

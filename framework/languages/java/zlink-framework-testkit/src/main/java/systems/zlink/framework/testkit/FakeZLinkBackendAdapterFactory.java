@@ -12,11 +12,13 @@ import systems.zlink.contracts.eventing.PollEvents;
 import systems.zlink.contracts.eventing.Poller;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.messaging.RequestSubmission;
 import systems.zlink.contracts.sockets.DealerSocket;
 import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.RecvResult;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.SendFlags;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinRequest;
@@ -808,6 +810,12 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
 
     private static final class FakeDealerSocket extends FakeConnectableSocket
             implements ZLinkBackendDealerSocket {
+        private final java.util.concurrent.CountDownLatch pollerStopped =
+                new java.util.concurrent.CountDownLatch(1);
+        private final java.util.concurrent.atomic.AtomicBoolean monitorClosed =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        private volatile ZLinkBackendSocketMonitor monitor;
+
         FakeDealerSocket(List<String> calls, String name) {
             super(calls, name);
         }
@@ -815,6 +823,42 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         @Override
         public void setChannelName(String channelName) {
             record("setChannelName." + channelName);
+        }
+
+        @Override
+        public void enableClientServerPoller(ZLinkMonitoringBackendAdapter monitoringBackend) {
+            if (monitoringBackend != null && monitor == null) {
+                monitor = monitoringBackend.openSocketMonitor(this);
+            }
+        }
+
+        @Override
+        public int waitForClientServerEvents(Duration timeout) {
+            ZLinkBackendSocketMonitor current = monitor;
+            if (current != null) {
+                boolean readable = current.waitForReadable(Duration.ofMillis(-1));
+                return readable ? EVENT_MONITOR_READY : EVENT_OWNER_WAKE;
+            }
+            try {
+                if (pollerStopped.await(Math.max(1L, timeout.toMillis()), TimeUnit.MILLISECONDS)) {
+                    return EVENT_OWNER_WAKE;
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return 0;
+        }
+
+        @Override
+        public void signalClientServerPoller() {
+            closeMonitorOnce();
+            pollerStopped.countDown();
+        }
+
+        @Override
+        public ZLinkBackendSocketMonitorEvent recvMonitorDontWait() {
+            ZLinkBackendSocketMonitor current = monitor;
+            return current == null ? null : current.recvDontWait();
         }
 
         @Override
@@ -826,6 +870,31 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         public CompletionStage<Void> send(List<Message> parts) {
             record("send." + firstPart(parts));
             return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public RequestSubmission submitRequestDirect(Message record, Duration timeout) {
+            record("request." + firstPart(List.of(record)));
+            Message reply = jsonStringMessage("reply");
+            CompletionStage<Void> admitted = CompletableFuture.completedFuture(null);
+            CompletionStage<List<Message>> replyStage =
+                    CompletableFuture.completedFuture(List.of(reply));
+            return new RequestSubmission() {
+                @Override
+                public SubmitResult result() {
+                    return SubmitResult.OK;
+                }
+
+                @Override
+                public CompletionStage<Void> admitted() {
+                    return admitted;
+                }
+
+                @Override
+                public CompletionStage<List<Message>> reply() {
+                    return replyStage;
+                }
+            };
         }
 
         @Override
@@ -850,6 +919,20 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         @Override
         public ZLinkBackendReceived recv(ZLinkBackendRecvMode mode) {
             return null;
+        }
+
+        @Override
+        public void close() {
+            closeMonitorOnce();
+            pollerStopped.countDown();
+            super.close();
+        }
+
+        private void closeMonitorOnce() {
+            ZLinkBackendSocketMonitor current = monitor;
+            if (current != null && monitorClosed.compareAndSet(false, true)) {
+                current.close();
+            }
         }
     }
 

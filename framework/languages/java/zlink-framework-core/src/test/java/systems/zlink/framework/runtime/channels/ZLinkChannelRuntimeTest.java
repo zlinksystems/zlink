@@ -2508,6 +2508,7 @@ final class ZLinkChannelRuntimeTest {
 
     private static final class FakeDealerSocket
             implements ZLinkBackendDealerSocket, ZLinkTestAdmissionFactory.Backend {
+        private final CountDownLatch pollerStopped = new CountDownLatch(1);
         final List<String> connected = new ArrayList<>();
         final List<String> disconnected = new ArrayList<>();
         List<Message> lastSendParts = List.of();
@@ -2534,10 +2535,89 @@ final class ZLinkChannelRuntimeTest {
         }
 
         @Override
+        public int waitForClientServerEvents(Duration timeout) {
+            try {
+                if (pollerStopped.await(Math.max(1L, timeout.toMillis()), TimeUnit.MILLISECONDS)) {
+                    return EVENT_OWNER_WAKE;
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return 0;
+        }
+
+        @Override
+        public void signalClientServerPoller() {
+            pollerStopped.countDown();
+        }
+
+        @Override
         public CompletionStage<Void> send(List<Message> parts) {
             lastSendParts.forEach(Message::close);
             lastSendParts = parts.stream().map(Message::from).toList();
             return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public systems.zlink.contracts.messaging.RequestSubmission submitRequestDirect(
+                Message record, Duration timeout) {
+            requestAttempts++;
+            requestThreads.add(Thread.currentThread().getName());
+            if (requestFailuresRemaining > 0) {
+                requestFailuresRemaining--;
+                return new systems.zlink.contracts.messaging.RequestSubmission() {
+                    @Override
+                    public SubmitResult result() {
+                        return SubmitResult.NOT_CONNECTED;
+                    }
+
+                    @Override
+                    public CompletionStage<Void> admitted() {
+                        return CompletableFuture.failedFuture(
+                                new ZlinkSubmitException(SubmitResult.NOT_CONNECTED, 107));
+                    }
+
+                    @Override
+                    public CompletionStage<List<Message>> reply() {
+                        return CompletableFuture.failedFuture(
+                                new ZlinkSubmitException(SubmitResult.NOT_CONNECTED, 107));
+                    }
+                };
+            }
+            CompletionStage<List<Message>> replyStage;
+            if (requestResult != ZLinkBackendRequestResult.OK) {
+                systems.zlink.contracts.sockets.RequestResult mapped =
+                        switch (requestResult) {
+                            case TIMED_OUT -> systems.zlink.contracts.sockets.RequestResult.TIMED_OUT;
+                            case NOT_FOUND -> systems.zlink.contracts.sockets.RequestResult.NOT_FOUND;
+                            case TERMINATED ->
+                                    systems.zlink.contracts.sockets.RequestResult.TERMINATED;
+                            default -> systems.zlink.contracts.sockets.RequestResult.PROTOCOL_ERROR;
+                        };
+                replyStage =
+                        CompletableFuture.failedFuture(
+                                new systems.zlink.contracts.errors.ZlinkRequestException(mapped));
+            } else {
+                replyStage =
+                        CompletableFuture.completedFuture(
+                                requestReplyParts.stream().map(Message::from).toList());
+            }
+            return new systems.zlink.contracts.messaging.RequestSubmission() {
+                @Override
+                public SubmitResult result() {
+                    return SubmitResult.OK;
+                }
+
+                @Override
+                public CompletionStage<Void> admitted() {
+                    return CompletableFuture.completedFuture(null);
+                }
+
+                @Override
+                public CompletionStage<List<Message>> reply() {
+                    return replyStage;
+                }
+            };
         }
 
         @Override
@@ -2580,6 +2660,7 @@ final class ZLinkChannelRuntimeTest {
 
         @Override
         public void close() {
+            pollerStopped.countDown();
             lastSendParts.forEach(Message::close);
         }
     }

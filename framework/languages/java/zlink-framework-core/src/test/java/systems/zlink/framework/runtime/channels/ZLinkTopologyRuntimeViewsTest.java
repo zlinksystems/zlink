@@ -181,6 +181,7 @@ final class ZLinkTopologyRuntimeViewsTest {
         var channel = new ChannelRegistration("orders", ChannelKind.CLIENT_SERVER);
         channel.enableClient();
         sockets.registerChannel(channel);
+        var pollerStopped = new java.util.concurrent.CountDownLatch(1);
         var dealer =
                 (ZLinkBackendDealerSocket)
                         Proxy.newProxyInstance(
@@ -188,7 +189,26 @@ final class ZLinkTopologyRuntimeViewsTest {
                                 new Class<?>[] {ZLinkBackendDealerSocket.class},
                                 (proxy, method, arguments) -> {
                                     return switch (method.getName()) {
-                                        case "supportsClientServerPoller" -> false;
+                                        case "waitForClientServerEvents" -> {
+                                            java.time.Duration wait =
+                                                    (java.time.Duration) arguments[0];
+                                            try {
+                                                yield pollerStopped.await(
+                                                                Math.max(1L, wait.toMillis()),
+                                                                java.util.concurrent.TimeUnit
+                                                                        .MILLISECONDS)
+                                                        ? ZLinkBackendDealerSocket.EVENT_OWNER_WAKE
+                                                        : 0;
+                                            } catch (InterruptedException interrupted) {
+                                                Thread.currentThread().interrupt();
+                                                yield 0;
+                                            }
+                                        }
+                                        case "signalClientServerPoller" -> {
+                                            pollerStopped.countDown();
+                                            yield null;
+                                        }
+                                        case "recvMonitorDontWait" -> null;
                                         case "connectionAttemptsSnapshot" -> java.util.List.of(
                                                 new systems.zlink.contracts.sockets
                                                         .ConnectionAttempt(
@@ -210,9 +230,15 @@ final class ZLinkTopologyRuntimeViewsTest {
                                                                 0L)));
                                         case "setChannelName",
                                                 "configureClientServerOptions",
+                                                "enableClientServerPoller",
                                                 "connect",
                                                 "disconnect",
-                                                "close" -> null;
+                                                "close" -> {
+                                            if (method.getName().equals("close")) {
+                                                pollerStopped.countDown();
+                                            }
+                                            yield null;
+                                        }
                                         default -> throw new UnsupportedOperationException(
                                                 method.getName());
                                     };

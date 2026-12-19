@@ -333,6 +333,9 @@ final class ZLinkChannelSubmissionContractTest {
     }
 
     private static class NoReplyDealer implements ZLinkBackendDealerSocket {
+        private final java.util.concurrent.CountDownLatch pollerStopped =
+                new java.util.concurrent.CountDownLatch(1);
+
         @Override
         public String name() {
             return "dealer";
@@ -351,8 +354,50 @@ final class ZLinkChannelSubmissionContractTest {
         public void setChannelName(String channelName) {}
 
         @Override
+        public int waitForClientServerEvents(Duration timeout) {
+            try {
+                if (pollerStopped.await(
+                        Math.max(1L, timeout.toMillis()),
+                        java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    return EVENT_OWNER_WAKE;
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return 0;
+        }
+
+        @Override
+        public void signalClientServerPoller() {
+            pollerStopped.countDown();
+        }
+
+        @Override
         public CompletionStage<Void> send(List<Message> parts) {
             return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public systems.zlink.contracts.messaging.RequestSubmission submitRequestDirect(
+                Message record, Duration timeout) {
+            CompletionStage<Void> admitted = CompletableFuture.completedFuture(null);
+            CompletionStage<List<Message>> reply = new CompletableFuture<>();
+            return new systems.zlink.contracts.messaging.RequestSubmission() {
+                @Override
+                public systems.zlink.contracts.sockets.SubmitResult result() {
+                    return systems.zlink.contracts.sockets.SubmitResult.OK;
+                }
+
+                @Override
+                public CompletionStage<Void> admitted() {
+                    return admitted;
+                }
+
+                @Override
+                public CompletionStage<List<Message>> reply() {
+                    return reply;
+                }
+            };
         }
 
         @Override
@@ -373,7 +418,9 @@ final class ZLinkChannelSubmissionContractTest {
         }
 
         @Override
-        public void close() {}
+        public void close() {
+            pollerStopped.countDown();
+        }
     }
 
     private static final class CloseFailureDealer extends NoReplyDealer {
