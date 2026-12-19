@@ -304,11 +304,38 @@ internal static class ZLinkEnvelopeCodec
         }
     }
 
+    internal delegate TResult MultipartPayloadWriter<in TState, out TResult>(
+        TState state,
+        EncodedHeader header,
+        ReadOnlySpan<byte> body
+    );
+
     internal static Message EncodeMultipart(
         ZLinkEnvelopeHeader header,
         object? body,
         Type? bodyType,
         ZLinkCodecRegistryBuilder? codecs
+    ) =>
+        WriteMultipart<object?, Message>(
+            header,
+            body,
+            bodyType,
+            codecs,
+            null,
+            static (_, encodedHeader, payload) =>
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
+                    encodedHeader,
+                    payload
+                )
+        );
+
+    internal static TResult WriteMultipart<TState, TResult>(
+        ZLinkEnvelopeHeader header,
+        object? body,
+        Type? bodyType,
+        ZLinkCodecRegistryBuilder? codecs,
+        TState state,
+        MultipartPayloadWriter<TState, TResult> write
     )
     {
         var contentType = header.ContentType;
@@ -320,25 +347,16 @@ internal static class ZLinkEnvelopeCodec
             ref contentType
         );
         if (body is null && bodyType != typeof(ZLinkMessage) || bodyType is null)
-            return ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
-                PrepareHeader(header, contentType),
-                ReadOnlySpan<byte>.Empty
-            );
+            return write(state, PrepareHeader(header, contentType), ReadOnlySpan<byte>.Empty);
 
         if (serializer is null && bodyType != typeof(Message) && bodyType != typeof(ZLinkMessage))
         {
             using var payload = ZLinkFrameworkJsonPayloadCodec.SerializePooled(body, bodyType);
-            return ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
-                PrepareHeader(header, contentType),
-                payload.WrittenSpan
-            );
+            return write(state, PrepareHeader(header, contentType), payload.WrittenSpan);
         }
 
         using var bodyMessage = EncodeBody(body, bodyType, serializer, codecs, ref contentType);
-        return ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
-            PrepareHeader(header, contentType),
-            bodyMessage.AsReadOnlySpan()
-        );
+        return write(state, PrepareHeader(header, contentType), bodyMessage.AsReadOnlySpan());
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

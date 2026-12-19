@@ -8278,43 +8278,75 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     {
         private int _replied;
 
-        internal SubmitResult SubmitParts(IReadOnlyList<Message> parts) => Submit(parts, null);
-
-        internal SubmitResult SubmitFrame(Message frame) => Submit(null, frame);
-
-        private SubmitResult Submit(IReadOnlyList<Message>? parts, Message? frame)
+        internal SubmitResult SubmitParts(IReadOnlyList<Message> parts)
         {
-            if (Interlocked.CompareExchange(ref _replied, 1, 0) != 0)
-                return SubmitResult.InvalidState;
-
-            var payloadSize = parts is { Count: > 0 }
+            int? payloadSize = parts is { Count: > 0 }
                 ? checked(
                     (int)ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts)
                 )
-                : frame?.Size;
-            using var head = ZLinkServiceWireCodec.EncodeNativeApplicationReply(
-                correlation,
-                payloadSize
-            );
-            using var record = ZLinkRecordCodec.Allocate(
-                ZLinkRecordKind.Service,
-                head.Size,
-                payloadSize ?? 0
-            );
-            var encoded = record.AsSpan()[ZLinkRecordCodec.PrefixSize..];
-            head.AsReadOnlySpan().CopyTo(encoded);
+                : null;
+            if (Interlocked.CompareExchange(ref _replied, 1, 0) != 0)
+                return SubmitResult.InvalidState;
+
+            var (head, record) = AllocateRecord(payloadSize);
+            using var headOwner = head;
+            using var recordOwner = record;
             if (parts is { Count: > 0 })
             {
                 ZLinkApplicationPayloadEnvelopeCodec.ObserveEncoding("packed-write");
                 ZLinkApplicationPayloadEnvelopeCodec.WriteMultipartPayload(
-                    encoded,
+                    record.AsSpan()[ZLinkRecordCodec.PrefixSize..],
                     head.Size,
                     parts
                 );
             }
-            else if (frame is not null)
-                frame.AsReadOnlySpan().CopyTo(encoded[head.Size..]);
             return node.SubmitNativeTerminalReply(reply.Message(record));
+        }
+
+        internal SubmitResult SubmitEncodedPayload(
+            ZLinkEnvelopeCodec.EncodedHeader header,
+            ReadOnlySpan<byte> body
+        )
+        {
+            var payloadLength = ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(
+                header.Size,
+                body.Length
+            );
+            ZLinkApplicationPayloadEnvelopeCodec.EnsureRepresentableEncodedLength(payloadLength);
+            var payloadSize = checked((int)payloadLength);
+            if (Interlocked.CompareExchange(ref _replied, 1, 0) != 0)
+                return SubmitResult.InvalidState;
+
+            var (head, record) = AllocateRecord(payloadSize);
+            using var headOwner = head;
+            using var recordOwner = record;
+            ZLinkApplicationPayloadEnvelopeCodec.WriteMultipartPayload(
+                record.AsSpan()[ZLinkRecordCodec.PrefixSize..],
+                head.Size,
+                header,
+                body
+            );
+            return node.SubmitNativeTerminalReply(reply.Message(record));
+        }
+
+        private (Message Head, Message Record) AllocateRecord(int? payloadSize)
+        {
+            var head = ZLinkServiceWireCodec.EncodeNativeApplicationReply(correlation, payloadSize);
+            try
+            {
+                var record = ZLinkRecordCodec.Allocate(
+                    ZLinkRecordKind.Service,
+                    head.Size,
+                    payloadSize ?? 0
+                );
+                head.AsReadOnlySpan().CopyTo(record.AsSpan()[ZLinkRecordCodec.PrefixSize..]);
+                return (head, record);
+            }
+            catch
+            {
+                head.Dispose();
+                throw;
+            }
         }
     }
 

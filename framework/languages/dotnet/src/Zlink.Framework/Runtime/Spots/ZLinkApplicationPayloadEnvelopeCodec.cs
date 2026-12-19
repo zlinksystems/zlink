@@ -181,7 +181,10 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
             );
     }
 
-    private static void EnsureRepresentableEncodedLength(long encodedLength)
+    internal static long GetMultipartPayloadLength(int headerSize, int bodyLength) =>
+        3L * sizeof(uint) + headerSize + bodyLength;
+
+    internal static void EnsureRepresentableEncodedLength(long encodedLength)
     {
         if (encodedLength > int.MaxValue)
             throw new ArgumentOutOfRangeException(
@@ -195,19 +198,12 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         ReadOnlySpan<byte> body
     )
     {
-        var headerSize = header.Size;
-        var encodedLength = 3L * sizeof(uint) + headerSize + body.Length;
+        var encodedLength = GetMultipartPayloadLength(header.Size, body.Length);
         EnsureRepresentableEncodedLength(encodedLength);
         var result = Message.Allocate(checked((int)encodedLength));
         try
         {
-            var destination = result.AsSpan();
-            ObserveEncoding("packed-write");
-            var offset = 0;
-            BinaryPrimitives.WriteUInt32BigEndian(destination[offset..], 2);
-            offset += sizeof(uint);
-            header.WriteTo(WritePartLength(destination, ref offset, headerSize));
-            body.CopyTo(WritePartLength(destination, ref offset, body.Length));
+            WriteMultipartPayload(result.AsSpan(), 0, header, body);
             return result;
         }
         catch
@@ -215,6 +211,20 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
             result.Dispose();
             throw;
         }
+    }
+
+    internal static void WriteMultipartPayload(
+        Span<byte> destination,
+        int offset,
+        ZLinkEnvelopeCodec.EncodedHeader header,
+        ReadOnlySpan<byte> body
+    )
+    {
+        ObserveEncoding("packed-write");
+        BinaryPrimitives.WriteUInt32BigEndian(destination[offset..], 2);
+        offset += sizeof(uint);
+        header.WriteTo(WritePartLength(destination, ref offset, header.Size));
+        body.CopyTo(WritePartLength(destination, ref offset, body.Length));
     }
 
     private static Span<byte> WritePartLength(Span<byte> result, scoped ref int offset, int size)
