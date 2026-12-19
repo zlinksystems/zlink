@@ -72,6 +72,8 @@ def options(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--channel-topology", choices=TOPOLOGY_VALUES)
     parser.add_argument("--codec", choices=("json",), default="json")
     parser.add_argument("--package-source", choices=("published", "local"), default="published")
+    parser.add_argument("--prebuilt", action="store_true",
+                        help="run the existing role outputs without building; requires --package-source local")
     parser.add_argument("--binding-result", type=Path,
                         help="validated binding DEALER/ROUTER result for a comparison cell")
     parser.add_argument("--print-cell-identity", action="store_true",
@@ -91,6 +93,8 @@ def options(argv: list[str]) -> argparse.Namespace:
     problem = check(args, matrix)
     if problem:
         parser.error(problem)
+    if args.prebuilt and args.package_source != "local":
+        parser.error("--prebuilt requires --package-source local")
     is_comparison = any(s.comparison for s in selected(args))
     if args.print_cell_identity and (not is_comparison or args.binding_result is not None):
         parser.error("--print-cell-identity requires a comparison cell without --binding-result")
@@ -793,10 +797,12 @@ def main(argv: list[str]) -> int:
     args.output.mkdir(parents=True)
     preflight(args, env)
     print("run_root=" + str(args.output), flush=True)
-    build(args, executables)
+    if not args.prebuilt:
+        build(args, executables)
     local_dotnet = args.language == "dotnet" and args.package_source == "local"
     env = collect(args.language, args.perf_dir, executables, require_versions=not local_dotnet)
     env["packageSource"] = args.package_source
+    env["prebuilt"] = args.prebuilt
     if args.package_source == "published":
         env["frameworkVersion"] = agreed_framework_version(env["frameworkVersion"], env["declaredFrameworkVersion"])
     elif local_dotnet:

@@ -94,6 +94,51 @@ class BindingComparisonTests(unittest.TestCase):
                 build.assert_not_called()
                 self.assertFalse(output.exists())
 
+    def test_prebuilt_runs_existing_outputs_and_records_it(self):
+        config = {"runId": RUN_ID, "cellId": CELL_ID, "workload": {
+            "payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": 2, "durationSeconds": 5,
+        }}
+        self.output.write_text(json.dumps(self.result()))
+        for prebuilt in (False, True):
+            output = self.folder / f"framework-{prebuilt}"
+            argv = [
+                "single", "--language", "cpp", "--perf-dir", str(self.folder),
+                "--scenario", "stream-clientserver-comparison", "--mode", "send",
+                "--logical-streams", "2", "--payload-size", "1024",
+                "--warmup-seconds", "2", "--duration-seconds", "5",
+                "--run-id", RUN_ID, "--binding-result", str(self.output),
+                "--package-source", "local", "--output", str(output),
+            ] + ["--prebuilt"] * prebuilt
+
+            def finished_cell(*_, **__):
+                (output / CELL_ID).mkdir(parents=True)
+                (output / CELL_ID / "summary.txt").write_text("done\n")
+                return {"cellId": CELL_ID, "status": "valid"}
+
+            with self.subTest(prebuilt=prebuilt), \
+                    patch.object(runner, "collect", side_effect=lambda *_, **__: {}), \
+                    patch.object(runner, "preflight"), \
+                    patch.object(runner, "cell_configuration", return_value=config), \
+                    patch.object(runner, "cell_run", side_effect=finished_cell) as cell_run, \
+                    patch.object(runner, "build") as build, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(runner.main(argv), 0)
+                self.assertEqual(build.call_count, 0 if prebuilt else 1)
+                cell_run.assert_called_once()
+                self.assertIs(json.loads((output / "env.json").read_text())["prebuilt"], prebuilt)
+
+    def test_prebuilt_rejects_published_packages(self):
+        argv = [
+            "single", "--language", "cpp", "--perf-dir", str(self.folder),
+            "--scenario", "stream-clientserver-comparison", "--mode", "send",
+            "--warmup-seconds", "2", "--duration-seconds", "5",
+            "--run-id", RUN_ID, "--binding-result", str(self.output), "--prebuilt",
+        ]
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit):
+            runner.options(argv)
+        self.assertIn("--prebuilt requires --package-source local", errors.getvalue())
+
     def test_binding_processes_receive_framework_identity(self):
         args = self.args()
         source, target = Mock(), Mock()
