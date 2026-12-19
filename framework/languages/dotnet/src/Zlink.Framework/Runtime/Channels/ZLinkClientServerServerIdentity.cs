@@ -85,6 +85,7 @@ internal sealed class ZLinkClientServerServerIdentity(
         _lane.RunAsync(() =>
         {
             _router = router;
+            ApplyRouterWeightOnLane();
         });
 
     internal ValueTask DetachRouterAsync(IRouterSocket router) =>
@@ -235,6 +236,7 @@ internal sealed class ZLinkClientServerServerIdentity(
         _revision++;
         _weight = 0;
         _state = ZLinkFrameworkRuntimeState.Draining;
+        ApplyRouterWeightOnLane();
         return ReadOnLane();
     }
 
@@ -243,6 +245,7 @@ internal sealed class ZLinkClientServerServerIdentity(
         _revision++;
         _state = state;
         _weight = state == ZLinkFrameworkRuntimeState.Serving ? _servingWeight : 0;
+        ApplyRouterWeightOnLane();
         return ReadOnLane();
     }
 
@@ -255,7 +258,14 @@ internal sealed class ZLinkClientServerServerIdentity(
         _revision = checked(_revision + 1);
         _weight = weight;
         _servingWeight = weight;
+        ApplyRouterWeightOnLane();
         return ReadOnLane();
+    }
+
+    private void ApplyRouterWeightOnLane()
+    {
+        if (_router is { } router)
+            router.Options.PeerWeight = _weight;
     }
 
     private (
