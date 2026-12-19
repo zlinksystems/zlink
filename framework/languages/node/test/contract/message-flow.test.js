@@ -767,16 +767,23 @@ test('channel request completion owner records one terminal for failure, cancell
 test('channel request completion owner records success and in-flight cancellation once', async () => {
   const successEvents = [];
   const successDealer = {
-    request: physicalFlowRequest(async function(parts) {
+    submitRequest(payload) {
+      const parts = Array.isArray(payload) ? payload : [payload];
       const messages = parts.map((part) =>
         typeof part.data === 'function' ? part : bindingMessage(part)
       );
       const header = channelEnvelope.decodeChannelHeader(messages, true, true);
       channelEnvelope.closeMessages(parts);
-      return channelEnvelope
-        .encodeChannelReplyParts(header, { ok: true }, undefined, 'record')
-        .map((part) => (typeof part.data === 'function' ? part : bindingMessage(part)));
-    })
+      return {
+        result: 0,
+        admitted: Promise.resolve(),
+        reply: Promise.resolve(
+          channelEnvelope
+            .encodeChannelReplyParts(header, { ok: true }, undefined, 'record')
+            .map((part) => (typeof part.data === 'function' ? part : bindingMessage(part)))
+        )
+      };
+    }
   };
   const success = new ZLinkChannelOutboundOperations(
     {
@@ -809,10 +816,15 @@ test('channel request completion owner records success and in-flight cancellatio
   const cancelledEvents = [];
   const controller = new AbortController();
   const pendingDealer = {
-    request: physicalFlowRequest(function(parts) {
+    submitRequest(payload) {
+      const parts = Array.isArray(payload) ? payload : [payload];
       channelEnvelope.closeMessages(parts);
-      return new Promise(() => {});
-    })
+      return {
+        result: 0,
+        admitted: Promise.resolve(),
+        reply: new Promise(() => {})
+      };
+    }
   };
   const pending = new ZLinkChannelOutboundOperations(
     {

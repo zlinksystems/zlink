@@ -493,10 +493,10 @@ test('ClientServer send and request map EMSGSIZE submit failure to Rejected', as
       phase: 'submit'
     });
   const dealer = {
-    async send() {
+    submitSend() {
       throw oversizedError();
     },
-    request() {
+    submitRequest() {
       throw oversizedError();
     }
   };

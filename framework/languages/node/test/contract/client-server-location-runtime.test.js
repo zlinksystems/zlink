@@ -870,18 +870,11 @@ test('ClientServer request readiness is bounded by its whole request budget', as
   t.after(() => t.mock.timers.runAll());
   t.mock.method(performance, 'now', () => Date.now());
   const { request, dealer } = readyWaitClient(t);
-  dealer.request = (_parts, _timeoutMs, _onAdmitted, pending, receiver) => {
-    bindingRequestReply(
-      {
-        result: zlink.SubmitResult.Backpressured,
-        admitted: new Promise(() => {}),
-        reply: new Promise(() => {})
-      },
-      receiver,
-      pending
-    );
-    return pending.promise;
-  };
+  dealer.submitRequest = () => ({
+    result: zlink.SubmitResult.Backpressured,
+    admitted: new Promise(() => {}),
+    reply: new Promise(() => {})
+  });
   const pending = request(5);
   const terminal = assert.rejects(pending, {
     kind: framework.ZLinkFrameworkErrorKind.DeadlineExceeded
@@ -900,23 +893,18 @@ test('ClientServer readiness reduces the outbound request budget without moving 
   let releaseReply;
   let submittedTimeoutMs;
   let capturedParts;
-  dealer.request = (parts, timeoutMs, _onAdmitted, pending, receiver) => {
+  dealer.submitRequest = (payload, timeoutMs) => {
     submittedTimeoutMs = timeoutMs;
-    capturedParts = parts;
-    bindingRequestReply(
-      {
-        result: zlink.SubmitResult.Backpressured,
-        admitted: new Promise((resolve) => {
-          releaseAdmission = resolve;
-        }),
-        reply: new Promise((resolve) => {
-          releaseReply = resolve;
-        })
-      },
-      receiver,
-      pending
-    );
-    return pending.promise;
+    capturedParts = Array.isArray(payload) ? payload : [payload];
+    return {
+      result: zlink.SubmitResult.Backpressured,
+      admitted: new Promise((resolve) => {
+        releaseAdmission = resolve;
+      }),
+      reply: new Promise((resolve) => {
+        releaseReply = resolve;
+      })
+    };
   };
   const pending = request(50);
   now = 20;
@@ -945,26 +933,21 @@ test('ClientServer request uses the remaining reply budget and finishes once', a
   const { request, dealer } = readyWaitClient(t);
   let attempts = 0;
   let releaseAdmission;
-  dealer.request = (_parts, timeoutMs, _onAdmitted, pending, receiver) => {
+  dealer.submitRequest = (_payload, timeoutMs) => {
     attempts += 1;
     assert.equal(timeoutMs, 50);
-    bindingRequestReply(
-      {
-        result: zlink.SubmitResult.Backpressured,
-        admitted: new Promise((resolve) => {
-          releaseAdmission = resolve;
-        }),
-        reply: new Promise((_resolve, reject) => {
-          setTimeout(
-            () => reject(new ZLinkBackendResultError('request', RequestResult.TimedOut)),
-            timeoutMs + 10
-          );
-        })
-      },
-      receiver,
-      pending
-    );
-    return pending.promise;
+    return {
+      result: zlink.SubmitResult.Backpressured,
+      admitted: new Promise((resolve) => {
+        releaseAdmission = resolve;
+      }),
+      reply: new Promise((_resolve, reject) => {
+        setTimeout(
+          () => reject(new ZLinkBackendResultError('request', RequestResult.TimedOut)),
+          timeoutMs + 10
+        );
+      })
+    };
   };
   const pending = request(50);
   const terminal = assert.rejects(pending, {
@@ -1031,22 +1014,17 @@ test('ClientServer outbound readiness stays pending for send and request keeps i
   });
   let rejectPendingSend;
   const dealer = fakeDealer('pending-dealer');
-  dealer.send = () =>
-    new Promise((_resolve, reject) => {
+  dealer.submitSend = () => ({
+    result: zlink.SubmitResult.Backpressured,
+    admitted: new Promise((_resolve, reject) => {
       rejectPendingSend = reject;
-    });
-  dealer.request = (_parts, _timeoutMs, _onAdmitted, pending, receiver) => {
-    bindingRequestReply(
-      {
-        result: zlink.SubmitResult.Backpressured,
-        admitted: new Promise(() => {}),
-        reply: new Promise(() => {})
-      },
-      receiver,
-      pending
-    );
-    return pending.promise;
-  };
+    })
+  });
+  dealer.submitRequest = () => ({
+    result: zlink.SubmitResult.Backpressured,
+    admitted: new Promise(() => {}),
+    reply: new Promise(() => {})
+  });
   dealer.dispose = async () => {
     rejectPendingSend?.(
       new framework.ZLinkFrameworkException(
@@ -1172,6 +1150,16 @@ function fakeDealer(id) {
     setRoutingId() {},
     connect() {},
     disconnect() {},
+    submitSend() {
+      return { result: zlink.SubmitResult.Ok, admitted: Promise.resolve() };
+    },
+    submitRequest() {
+      return {
+        result: zlink.SubmitResult.Ok,
+        admitted: Promise.resolve(),
+        reply: Promise.resolve([])
+      };
+    },
     async send() {},
     async request() {
       return [];

@@ -650,10 +650,10 @@ export interface ZLinkBackendDealerSocket extends ZLinkBackendConnectableSocket 
   receiveTimeoutMs: number;
   maxMessageSize: number;
   send(message: MessageLike | readonly MessageLike[]): Promise<void>;
-  submitSend?(
+  submitSend(
     message: MessageLike | readonly MessageLike[]
   ): import('../raw-binding-port').ZLinkRawSendSubmission;
-  submitRequest?(
+  submitRequest(
     message: MessageLike | readonly MessageLike[],
     timeoutMs: number | undefined,
     deadlineMs?: number
