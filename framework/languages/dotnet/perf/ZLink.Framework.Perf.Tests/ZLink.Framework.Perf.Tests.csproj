@@ -7,6 +7,7 @@
     <ProjectReference Include="../../../../../bindings/dotnet/perf/comparison/Zlink.BindingComparison.csproj" />
     <ProjectReference Include="../ZLink.Framework.Perf.Shared/ZLink.Framework.Perf.Shared.csproj" />
     <ProjectReference Include="../ZLink.Framework.Perf.ServerSupport/ZLink.Framework.Perf.ServerSupport.csproj" />
+    <ProjectReference Include="../ZLink.Framework.Perf.ChannelServer/ZLink.Framework.Perf.ChannelServer.csproj" />
     <ProjectReference Include="../ZLink.Framework.Perf.SubscriberServer/ZLink.Framework.Perf.SubscriberServer.csproj" />
     <ProjectReference Include="../ZLink.Framework.Perf.SpotServer/ZLink.Framework.Perf.SpotServer.csproj" />
   </ItemGroup>
