@@ -166,9 +166,6 @@ final class ZLinkChannelSubmissionClockTest {
                             "orders",
                             timeoutOverride,
                             defaultTimeout,
-                            (client, remaining) -> {
-                                throw new AssertionError("unexpected client");
-                            },
                             submission,
                             failure -> {});
             case "node" ->

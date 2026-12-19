@@ -319,51 +319,20 @@ final class ZLinkChannelSubmissionContractTest {
         @Override
         public ZLinkBackendDealerSocket createDealerSocket(ZLinkBackendContext context) {
             return new NoReplyDealer() {
-
+                @Override
                 public CompletionStage<ZLinkBackendReceived> request(
                         List<Message> parts,
                         Duration timeout,
-                        Runnable receiveAdmission,
                         CompletableFuture<Void> requestAdmission) {
                     RecordingRequestBackend.this.timeout = timeout;
-                    if (isClientServerHello(parts)) {
-                        return ZLinkTestAdmissionFactory.acceptedRequest(
-                                super.request(parts, timeout, null, null)
-                                        .whenComplete(
-                                                (received, failure) -> {
-                                                    if (failure == null && receiveAdmission != null)
-                                                        receiveAdmission.run();
-                                                }),
-                                requestAdmission);
-                    }
                     return ZLinkTestAdmissionFactory.acceptedRequest(
-                            new CompletableFuture<
-                                            systems.zlink.framework.runtime.internal.backend
-                                                    .ZLinkBackendReceived>()
-                                    .whenComplete(
-                                            (received, failure) -> {
-                                                if (failure == null && receiveAdmission != null)
-                                                    receiveAdmission.run();
-                                            }),
-                            requestAdmission);
+                            new CompletableFuture<>(), requestAdmission);
                 }
             };
         }
     }
 
     private static class NoReplyDealer implements ZLinkBackendDealerSocket {
-        private volatile Runnable receiveAdmission;
-
-        @Override
-        public Runnable receiveAdmission() {
-            return receiveAdmission;
-        }
-
-        @Override
-        public void setReceiveAdmission(Runnable admission) {
-            receiveAdmission = admission;
-        }
-
         @Override
         public String name() {
             return "dealer";
@@ -386,38 +355,11 @@ final class ZLinkChannelSubmissionContractTest {
             return CompletableFuture.completedFuture(null);
         }
 
+        @Override
         public CompletionStage<ZLinkBackendReceived> request(
-                List<Message> parts,
-                Duration timeout,
-                Runnable receiveAdmission,
-                CompletableFuture<Void> requestAdmission) {
-            if (isClientServerHello(parts)) {
-                Message response = Message.from(clientServerAdmit());
-                return ZLinkTestAdmissionFactory.acceptedRequest(
-                        CompletableFuture.completedFuture(
-                                        new ZLinkBackendReceived(
-                                                ZLinkBackendRequestResult.OK,
-                                                Optional.empty(),
-                                                Optional.empty(),
-                                                Optional.empty(),
-                                                List.of(response)))
-                                .whenComplete(
-                                        (received, failure) -> {
-                                            if (failure == null && receiveAdmission != null)
-                                                receiveAdmission.run();
-                                        }),
-                        requestAdmission);
-            }
+                List<Message> parts, Duration timeout, CompletableFuture<Void> requestAdmission) {
             return ZLinkTestAdmissionFactory.acceptedRequest(
-                    new CompletableFuture<
-                                    systems.zlink.framework.runtime.internal.backend
-                                            .ZLinkBackendReceived>()
-                            .whenComplete(
-                                    (received, failure) -> {
-                                        if (failure == null && receiveAdmission != null)
-                                            receiveAdmission.run();
-                                    }),
-                    requestAdmission);
+                    new CompletableFuture<>(), requestAdmission);
         }
 
         @Override
@@ -432,17 +374,6 @@ final class ZLinkChannelSubmissionContractTest {
 
         @Override
         public void close() {}
-    }
-
-    private static boolean isClientServerHello(List<Message> parts) {
-        return parts.size() == 1
-                && ZLinkChannelRuntimeTestAccess.isClientServerHello(
-                        parts.getFirst().toByteArray());
-    }
-
-    private static byte[] clientServerAdmit() {
-        return ZLinkChannelRuntimeTestAccess.encodeClientServerAdmit(
-                "profile", "default", Integer.MAX_VALUE);
     }
 
     private static final class CloseFailureDealer extends NoReplyDealer {

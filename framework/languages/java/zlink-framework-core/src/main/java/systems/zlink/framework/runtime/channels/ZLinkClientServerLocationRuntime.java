@@ -1,19 +1,9 @@
 package systems.zlink.framework.runtime.channels;
 
 import systems.zlink.contracts.core.RoutingId;
-import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.locations.ZLinkLocationRole;
 import systems.zlink.framework.locations.ZLinkPageRequest;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterOptions;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendDealerSocket;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSocketMonitor;
-import systems.zlink.framework.runtime.internal.backend.ZLinkChannelBackendAdapter;
-import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
-import systems.zlink.framework.runtime.internal.backend.ZLinkSocketMonitorDrainLoop;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
@@ -29,7 +19,6 @@ import systems.zlink.framework.runtime.locations.ZLinkLiveLocationRows;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
@@ -45,26 +35,16 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 final class ZLinkClientServerLocationRuntime implements AutoCloseable {
-    private static final Logger LOGGER =
-            Logger.getLogger(ZLinkClientServerLocationRuntime.class.getName());
     private final ZLinkLocationRepository store;
     private final ZLinkLiveLocationRows liveRows;
     private final Supplier<ZLinkLocationOwnerToken> owner;
-    private final ZLinkChannelBackendAdapter backend;
-    private final ZLinkBackendAdapterProvider backendFactory;
-    private final ZLinkBackendContext context;
-    private final ZLinkBackendAdapterOptions adapterOptions;
     private final ZLinkChannelSocketRegistry sockets;
-    private ZLinkMonitoringBackendAdapter monitoring;
     private final Duration pollingInterval;
     private final int pageSize;
     private final ZLinkStateLane stateLane = new ZLinkStateLane();
     private final Map<String, PublishedServer> published = new LinkedHashMap<>();
-    final Map<String, Connection> connections = new HashMap<>();
     private final ScheduledExecutorService scheduler;
     private final Executor infrastructureExecutor;
     private ScheduledFuture<?> scheduledTick;
@@ -77,9 +57,6 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
             ZLinkLocationRepository store,
             ZLinkLiveLocationRows liveRows,
             Supplier<ZLinkLocationOwnerToken> owner,
-            ZLinkBackendAdapterProvider backendFactory,
-            ZLinkBackendContext context,
-            ZLinkBackendAdapterOptions adapterOptions,
             ZLinkChannelSocketRegistry sockets,
             ScheduledExecutorService scheduler,
             Executor infrastructureExecutor,
@@ -88,10 +65,6 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
         this.store = Objects.requireNonNull(store, "store");
         this.liveRows = Objects.requireNonNull(liveRows, "liveRows");
         this.owner = Objects.requireNonNull(owner, "owner");
-        this.backendFactory = Objects.requireNonNull(backendFactory, "backendFactory");
-        this.backend = this.backendFactory.createChannelAdapter(adapterOptions);
-        this.context = Objects.requireNonNull(context, "context");
-        this.adapterOptions = Objects.requireNonNull(adapterOptions, "adapterOptions");
         this.sockets = Objects.requireNonNull(sockets, "sockets");
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
         this.infrastructureExecutor =
@@ -117,18 +90,6 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                             lifecycleEpoch = Math.addExact(lifecycleEpoch, 1);
                             running = true;
                             stopCompletion = null;
-                            if (surfaces.stream()
-                                            .anyMatch(
-                                                    surface ->
-                                                            surface.type()
-                                                                            == ZLinkAutoConnectType
-                                                                                    .CLIENT_SERVER
-                                                                    && surface.role()
-                                                                            == ZLinkLocationRole
-                                                                                    .DEALER)
-                                    && monitoring == null) {
-                                monitoring = backendFactory.createMonitoringAdapter(adapterOptions);
-                            }
                             return StartState.started(lifecycleEpoch);
                         });
         if (start.stopping()) {
@@ -182,12 +143,10 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                             running = false;
                             lifecycleEpoch = Math.addExact(lifecycleEpoch, 1);
                             Map<String, PublishedServer> servers = Map.copyOf(published);
-                            List<String> connectionIds = List.copyOf(connections.keySet());
                             CompletableFuture<Void> pendingTick = admittedTick;
                             CompletableFuture<Void> completion = new CompletableFuture<>();
                             stopCompletion = completion;
-                            return StopState.stopping(
-                                    servers, connectionIds, pendingTick, completion, task);
+                            return StopState.stopping(servers, pendingTick, completion, task);
                         });
         if (!stop.stopping()) {
             return stop.completion() == null
@@ -195,9 +154,6 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                     : stop.completion();
         }
         if (stop.task() != null) stop.task().cancel(false);
-        for (String connectionId : stop.connectionIds()) {
-            removeConnection(connectionId);
-        }
         CompletionStage<Void> settled =
                 stop.pendingTick() == null
                         ? CompletableFuture.completedFuture(null)
@@ -214,8 +170,7 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                                 stop.completion()
                                         .completeAsync(
                                                 () -> {
-                                                    throw new java.util.concurrent
-                                                            .CompletionException(failure);
+                                                    throw new CompletionException(failure);
                                                 },
                                                 ZLinkExecutionSubmission.infrastructureExecutor());
                             }
@@ -313,6 +268,10 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                                     if (current == null || current != publishing.server()) {
                                         return null;
                                     }
+                                    ZLinkFrameworkRuntimeState state =
+                                            current.descriptor() == null
+                                                    ? ZLinkFrameworkRuntimeState.SERVING
+                                                    : current.descriptor().state();
                                     PublishedServer changed =
                                             current.withWeight(weight, current.revision() + 1);
                                     ZLinkClientServerServerDescriptor descriptor =
@@ -322,7 +281,7 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                                                     changed,
                                                     changed.revision(),
                                                     weight,
-                                                    ZLinkFrameworkRuntimeState.SERVING);
+                                                    state);
                                     changed = changed.withDescriptor(descriptor);
                                     published.put(channelName, changed);
                                     return changed;
@@ -390,13 +349,10 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                                                                                                 .ERROR)
                                                         .toList();
                                         return liveRows.clientServers(candidates)
-                                                .thenCompose(
+                                                .thenAccept(
                                                         live ->
                                                                 reconcile(
-                                                                        channelName,
-                                                                        candidates,
-                                                                        live,
-                                                                        epoch));
+                                                                        channelName, live, epoch));
                                     }));
         }
         return all(work);
@@ -420,334 +376,15 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
                         });
     }
 
-    private CompletionStage<Void> reconcile(
+    private void reconcile(
             String channelName,
-            List<ZLinkClientServerServerDescriptor> descriptors,
             List<ZLinkClientServerServerDescriptor> liveDescriptors,
             long epoch) {
-        Map<String, Connection> currentConnections =
-                inStateLane(
-                        () -> {
-                            if (!running || lifecycleEpoch != epoch) {
-                                return null;
-                            }
-                            return Map.copyOf(connections);
-                        });
-        if (currentConnections == null) return CompletableFuture.completedFuture(null);
-        List<CompletionStage<?>> work = new ArrayList<>();
-        Map<String, ZLinkClientServerServerDescriptor> desired = new LinkedHashMap<>();
-        for (ZLinkClientServerServerDescriptor descriptor : liveDescriptors) {
-            desired.put(connectionId(descriptor), descriptor);
-        }
-
-        for (Map.Entry<String, ZLinkClientServerServerDescriptor> entry : desired.entrySet()) {
-            Connection current = currentConnections.get(entry.getKey());
-            if (current == null) {
-                openConnection(entry.getKey(), entry.getValue());
-            } else if (entry.getValue().descriptorRevision()
-                    > current.expected().descriptorRevision()) {
-                Connection pending = current.withExpected(entry.getValue());
-                replaceConnectionState(entry.getKey(), current, pending);
-                work.add(
-                        sockets.updateClientServerConnection(
-                                        entry.getKey(), entry.getValue(), current.dealer())
-                                .thenAccept(fence -> requestAdmission(pending, fence)));
-            }
-        }
-
-        // Lease expiry excludes new connections without removing an existing bound route.
-        Set<String> retainedIds =
-                descriptors.stream()
-                        .map(ZLinkClientServerLocationRuntime::connectionId)
-                        .collect(java.util.stream.Collectors.toSet());
-        for (Connection current : currentConnections.values()) {
-            if (!current.expected().channelName().equals(channelName)
-                    || desired.containsKey(current.connectionId())
-                    || retainedIds.contains(current.connectionId())
-                            && sockets.isClientServerConnectionReady(
-                                    current.connectionId(), current.dealer())) {
-                continue;
-            }
-            Set<String> replacements =
-                    desired.values().stream()
-                            .filter(
-                                    descriptor ->
-                                            descriptor
-                                                    .serverRid()
-                                                    .equals(current.expected().serverRid()))
-                            .map(ZLinkClientServerLocationRuntime::connectionId)
-                            .collect(java.util.stream.Collectors.toSet());
-            work.add(
-                    sockets.retireClientServerConnection(
-                                    current.connectionId(), current.dealer(), replacements)
-                            .thenAccept(
-                                    retired -> {
-                                        if (retired)
-                                            inStateLane(
-                                                    () -> {
-                                                        connections.remove(
-                                                                current.connectionId(), current);
-                                                        return null;
-                                                    });
-                                    }));
-        }
-        return all(work);
-    }
-
-    private void openConnection(String connectionId, ZLinkClientServerServerDescriptor descriptor) {
-        ZLinkMonitoringBackendAdapter monitoringAdapter =
-                inStateLane(
-                        () -> {
-                            if (!running || connections.containsKey(connectionId)) {
-                                return null;
-                            }
-                            return monitoring;
-                        });
-        if (monitoringAdapter == null) {
-            throw new IllegalStateException("ClientServer monitoring is unavailable");
-        }
-        ZLinkBackendDealerSocket dealer = null;
-        ZLinkBackendSocketMonitor monitor = null;
-        Connection connection = null;
-        try {
-            dealer = backend.createDealerSocket(context);
-            dealer.setChannelName(descriptor.channelName());
-            monitor = monitoringAdapter.openSocketMonitor(dealer);
-            connection = new Connection(connectionId, descriptor, dealer);
-            Connection candidate = connection;
-            boolean accepted =
-                    inStateLane(
-                            () -> {
-                                if (!running || connections.containsKey(connectionId)) {
-                                    return false;
-                                }
-                                connections.put(connectionId, candidate);
-                                return true;
-                            });
-            if (!accepted) {
-                closeUnregistered(dealer, monitor);
-                return;
-            }
-            sockets.addClientServerConnection(
-                    connectionId,
-                    descriptor,
-                    dealer,
-                    fence ->
-                            infrastructureExecutor.execute(
-                                    () -> {
-                                        Connection current =
-                                                inStateLane(
-                                                        () -> {
-                                                            Connection registered =
-                                                                    connections.get(connectionId);
-                                                            if (registered == null
-                                                                    || registered.dealer()
-                                                                            != candidate.dealer()) {
-                                                                return null;
-                                                            }
-                                                            return registered;
-                                                        });
-                                        if (current != null) {
-                                            requestAdmission(current, fence);
-                                        }
-                                    }));
-            sockets.registerClientServerMonitor(connectionId, monitor);
-            Connection acceptedConnection = connection;
-            ZLinkBackendDealerSocket acceptedDealer = dealer;
-            ZLinkSocketMonitorDrainLoop.start(
-                    "zlink-client-server-location-monitor",
-                    monitor,
-                    event -> {
-                        if (isConnectionReady(event.event())) {
-                            ZLinkChannelSocketRegistry.AdmissionFence fence =
-                                    sockets.clientServerTransportReady(
-                                            connectionId, acceptedDealer);
-                            requestAdmission(acceptedConnection, fence);
-                        } else if (isConnectionTerminated(event.event())) {
-                            sockets.clientServerTransportTerminated(connectionId, acceptedDealer);
-                        }
-                    });
-            dealer.connect(descriptor.endpoint());
-            sockets.startClientServerControlReceive(connectionId);
-        } catch (Throwable failure) {
-            if (connection != null) {
-                removeConnection(connectionId, connection);
-            } else {
-                closeUnregistered(dealer, monitor);
-            }
-            throw failure;
-        }
-    }
-
-    private void requestAdmission(
-            Connection connection, ZLinkChannelSocketRegistry.AdmissionFence fence) {
-        if (fence == null || !inStateLane(() -> running)) {
+        boolean active = inStateLane(() -> running && lifecycleEpoch == epoch);
+        if (!active) {
             return;
         }
-        byte[] hello =
-                ZLinkClientServerServiceWire.encodeHello(
-                        new ZLinkClientServerServiceWire.Hello(
-                                connection.expected().channelName(),
-                                connection.expected().securityIdentity(),
-                                Integer.MAX_VALUE));
-        try (Message message = Message.from(hello)) {
-            connection
-                    .dealer()
-                    .request(
-                            List.of(message),
-                            adapterOptions.defaultRequestTimeout(),
-                            connection.dealer().receiveAdmission(),
-                            null)
-                    .whenComplete(
-                            (reply, failure) -> {
-                                if (failure == null) {
-                                    completeAdmission(connection, fence, reply);
-                                } else {
-                                    if (sockets.retryTimedOutClientServerAdmission(
-                                            connection.connectionId(),
-                                            fence,
-                                            failure,
-                                            infrastructureExecutor,
-                                            next -> requestAdmission(connection, next))) {
-                                        return;
-                                    }
-                                    removeConnection(connection.connectionId(), connection);
-                                }
-                            });
-        } catch (RuntimeException failure) {
-            // A connection can terminate between the monitor readiness event
-            // and the admission request. The monitor callback must not leak
-            // that binding exception; removing the stale connection lets the
-            // next location refresh establish a fresh admission attempt.
-            removeConnection(connection.connectionId(), connection);
-        }
-    }
-
-    private void completeAdmission(
-            Connection connection,
-            ZLinkChannelSocketRegistry.AdmissionFence fence,
-            ZLinkBackendReceived reply) {
-        try (reply) {
-            ZLinkClientServerServerDescriptor expected =
-                    inStateLane(
-                            () -> {
-                                Connection current = connections.get(connection.connectionId());
-                                if (current == null
-                                        || current.dealer() != connection.dealer()
-                                        || current.expected().descriptorRevision()
-                                                != connection.expected().descriptorRevision()) {
-                                    return null;
-                                }
-                                return current.expected();
-                            });
-            if (expected == null) return;
-            if (reply.result()
-                    != systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult
-                            .OK) {
-                removeConnection(connection.connectionId(), connection);
-                return;
-            }
-            ZLinkClientServerServiceWire.Control control =
-                    ZLinkClientServerServiceWire.decode(reply.parts());
-            if (!(control instanceof ZLinkClientServerServiceWire.Admit admit)
-                    || !matches(admit.admission(), expected)) {
-                removeConnection(connection.connectionId(), connection);
-                return;
-            }
-            boolean admitted =
-                    inStateLane(
-                            () -> {
-                                Connection current = connections.get(connection.connectionId());
-                                if (current == null
-                                        || current.dealer() != connection.dealer()
-                                        || current.expected().descriptorRevision()
-                                                != expected.descriptorRevision()) {
-                                    return false;
-                                }
-                                connections.put(
-                                        connection.connectionId(), current.withExpected(expected));
-                                return true;
-                            });
-            if (!admitted) return;
-            if (!sockets.admitClientServerConnection(connection.connectionId(), expected, fence)) {
-                removeConnection(connection.connectionId(), connection);
-                return;
-            }
-            List<String> superseded =
-                    inStateLane(
-                            () -> {
-                                List<String> values = new ArrayList<>();
-                                for (Connection other : connections.values()) {
-                                    if (!other.connectionId().equals(connection.connectionId())
-                                            && other.expected()
-                                                    .channelName()
-                                                    .equals(expected.channelName())
-                                            && other.expected()
-                                                    .serverRid()
-                                                    .equals(expected.serverRid())) {
-                                        values.add(other.connectionId());
-                                    }
-                                }
-                                return values;
-                            });
-            for (String supersededId : superseded) {
-                removeConnection(supersededId);
-            }
-        } catch (RuntimeException failure) {
-            removeConnection(connection.connectionId(), connection);
-        }
-    }
-
-    private void removeConnection(String connectionId) {
-        removeConnection(connectionId, null);
-    }
-
-    private void removeConnection(String connectionId, Connection expectedConnection) {
-        Connection current =
-                inStateLane(
-                        () -> {
-                            Connection candidate = connections.get(connectionId);
-                            if (candidate == null
-                                    || (expectedConnection != null
-                                            && candidate != expectedConnection)) {
-                                return null;
-                            }
-                            connections.remove(connectionId);
-                            return candidate;
-                        });
-        if (current == null) return;
-        sockets.removeClientServerConnection(connectionId, current.dealer());
-    }
-
-    private static void closeUnregistered(
-            ZLinkBackendDealerSocket dealer, ZLinkBackendSocketMonitor monitor) {
-        if (monitor != null) {
-            try {
-                monitor.close();
-            } catch (RuntimeException failure) {
-                LOGGER.log(
-                        Level.WARNING, "unregistered ClientServer monitor cleanup failed", failure);
-            }
-        }
-        if (dealer != null) {
-            try {
-                dealer.close();
-            } catch (RuntimeException failure) {
-                LOGGER.log(
-                        Level.WARNING, "unregistered ClientServer dealer cleanup failed", failure);
-            }
-        }
-    }
-
-    private void replaceConnectionState(
-            String connectionId, Connection expectedCurrent, Connection replacement) {
-        inStateLane(
-                () -> {
-                    if (connections.get(connectionId) == expectedCurrent) {
-                        connections.put(connectionId, replacement);
-                    }
-                    return null;
-                });
+        sockets.replaceClientServerAutomaticDescriptors(channelName, liveDescriptors);
     }
 
     private static ZLinkClientServerServerDescriptor descriptor(
@@ -863,58 +500,24 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
             Throwable failureToComplete = terminalFailure;
             settlement.completeAsync(
                     () -> {
-                        throw new java.util.concurrent.CompletionException(failureToComplete);
+                        throw new CompletionException(failureToComplete);
                     },
                     ZLinkExecutionSubmission.infrastructureExecutor());
         }
-    }
-
-    private static boolean matches(
-            ZLinkClientServerServiceWire.Admission actual,
-            ZLinkClientServerServerDescriptor expected) {
-        return actual.channelName().equals(expected.channelName())
-                && actual.serverRid().equals(expected.serverRid())
-                && actual.lifecycleGeneration() == expected.lifecycleGeneration()
-                && actual.descriptorRevision() == expected.descriptorRevision()
-                && actual.weight() == expected.weight()
-                && actual.state() == expected.state()
-                && actual.securityIdentity().equals(expected.securityIdentity())
-                && actual.advertisedEndpoint().equals(expected.endpoint());
     }
 
     private static Set<String> clientChannels(
             List<ZLinkChannelRuntime.AutoConnectSurface> surfaces) {
         Set<String> result = new HashSet<>();
         for (ZLinkChannelRuntime.AutoConnectSurface surface : surfaces) {
+            // Spec 03-client-server-channel §3.1: automatic discovery runs alongside manual
+            // endpoints so both sets reconcile into the single channel DEALER.
             if (surface.type() == ZLinkAutoConnectType.CLIENT_SERVER
-                    && surface.role() == ZLinkLocationRole.DEALER
-                    && surface.manualEndpoints().isEmpty()) {
+                    && surface.role() == ZLinkLocationRole.DEALER) {
                 result.add(surface.meshName());
             }
         }
         return result;
-    }
-
-    private static boolean isConnectionReady(String event) {
-        return "CONNECTION_READY".equals(event) || "ConnectionReady".equals(event);
-    }
-
-    private static boolean isConnectionTerminated(String event) {
-        return "DISCONNECTED".equals(event)
-                || "CLOSED".equals(event)
-                || "HANDSHAKE_FAILED_NO_DETAIL".equals(event)
-                || "HANDSHAKE_FAILED_PROTOCOL".equals(event)
-                || "HANDSHAKE_FAILED_AUTH".equals(event)
-                || "Disconnected".equals(event)
-                || "Closed".equals(event);
-    }
-
-    static String connectionId(ZLinkClientServerServerDescriptor descriptor) {
-        return descriptor.channelName()
-                + '\0'
-                + descriptor.serverRid().toHex()
-                + '\0'
-                + descriptor.lifecycleGeneration();
     }
 
     private static long positiveRandomLong() {
@@ -963,15 +566,6 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
         }
     }
 
-    record Connection(
-            String connectionId,
-            ZLinkClientServerServerDescriptor expected,
-            ZLinkBackendDealerSocket dealer) {
-        Connection withExpected(ZLinkClientServerServerDescriptor value) {
-            return new Connection(connectionId, value, dealer);
-        }
-    }
-
     private record PublishedUpdate(String channelName, PublishedServer server) {}
 
     private record StartState(boolean started, boolean stopping, long epoch) {
@@ -991,21 +585,19 @@ final class ZLinkClientServerLocationRuntime implements AutoCloseable {
     private record StopState(
             boolean stopping,
             Map<String, PublishedServer> servers,
-            List<String> connectionIds,
             CompletableFuture<Void> pendingTick,
             CompletableFuture<Void> completion,
             ScheduledFuture<?> task) {
         private static StopState alreadyStopped(CompletableFuture<Void> completion) {
-            return new StopState(false, Map.of(), List.of(), null, completion, null);
+            return new StopState(false, Map.of(), null, completion, null);
         }
 
         private static StopState stopping(
                 Map<String, PublishedServer> servers,
-                List<String> connectionIds,
                 CompletableFuture<Void> pendingTick,
                 CompletableFuture<Void> completion,
                 ScheduledFuture<?> task) {
-            return new StopState(true, servers, connectionIds, pendingTick, completion, task);
+            return new StopState(true, servers, pendingTick, completion, task);
         }
     }
 }

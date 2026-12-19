@@ -59,6 +59,8 @@ final class ZLinkChannelCallRuntimeTest {
                                 getClass().getClassLoader(),
                                 new Class<?>[] {ZLinkBackendDealerSocket.class},
                                 (proxy, method, args) -> {
+                                    if (method.getName().equals("supportsClientServerPoller"))
+                                        return false;
                                     if (method.isDefault() && method.getName().equals("requestTo"))
                                         return java.lang.reflect.InvocationHandler.invokeDefault(
                                                 proxy, method, args);
@@ -68,41 +70,50 @@ final class ZLinkChannelCallRuntimeTest {
                                     }
                                     return null;
                                 });
-        List<CompletableFuture<ZLinkBackendReceived>> replies = new ArrayList<>(8_194);
+        var clientRuntime =
+                new ZLinkClientServerClientRuntime(
+                        "completion-cap",
+                        dealer,
+                        () -> {},
+                        (ignoredChannel, ignoredFailure) -> {},
+                        System::nanoTime);
+        List<CompletableFuture<?>> replies = new ArrayList<>(8_194);
         Duration timeout = Duration.ofSeconds(10);
-        for (int index = 0; index <= 4_096; index++) {
-            var identityForRoute = ZLinkServiceOperationIds.next();
-            replies.add(
-                    calls.requestRoute(
-                                    identityForRoute,
-                                    router,
-                                    RoutingId.from("completion-cap-target"),
-                                    List.of(),
-                                    timeout,
-                                    null,
-                                    systems.zlink.framework.runtime.internal.service
-                                            .ZLinkServiceOperationRegistry
-                                            .<ZLinkBackendReceived>prepareOperation(
-                                                    identityForRoute))
-                            .toCompletableFuture());
-            replies.add(
-                    calls.requestClient(
-                                    dealer,
-                                    List.of(),
-                                    timeout,
-                                    null,
-                                    systems.zlink.framework.runtime.internal.service
-                                            .ZLinkServiceOperationRegistry
-                                            .<ZLinkBackendReceived>prepareOperation(
-                                                    ZLinkServiceOperationIds.next()))
-                            .toCompletableFuture());
+        try {
+            for (int index = 0; index <= 4_096; index++) {
+                var identityForRoute = ZLinkServiceOperationIds.next();
+                replies.add(
+                        calls.requestRoute(
+                                        identityForRoute,
+                                        router,
+                                        RoutingId.from("completion-cap-target"),
+                                        List.of(),
+                                        timeout,
+                                        null,
+                                        systems.zlink.framework.runtime.internal.service
+                                                .ZLinkServiceOperationRegistry
+                                                .<ZLinkBackendReceived>prepareOperation(
+                                                        identityForRoute))
+                                .toCompletableFuture()
+                                .thenAccept(ZLinkBackendReceived::close));
+                replies.add(
+                        clientRuntime
+                                .requestRecord(
+                                        Message.from(new byte[0]),
+                                        timeout,
+                                        parts -> null,
+                                        null,
+                                        0L)
+                                .toCompletableFuture());
+            }
+            CompletableFuture.allOf(replies.toArray(CompletableFuture[]::new))
+                    .get(10, TimeUnit.SECONDS);
+            assertEquals(4_097, routeRequests.get());
+            assertEquals(4_097, clientRequests.get());
+        } finally {
+            clientRuntime.close();
+            calls.beginClose();
         }
-        CompletableFuture.allOf(replies.toArray(CompletableFuture[]::new))
-                .get(10, TimeUnit.SECONDS);
-        replies.forEach(reply -> reply.join().close());
-        assertEquals(4_097, routeRequests.get());
-        assertEquals(4_097, clientRequests.get());
-        calls.beginClose();
     }
 
     private static ZLinkBackendReceived reply() {
@@ -236,7 +247,6 @@ final class ZLinkChannelCallRuntimeTest {
 
     @Test
     void closeSettlesTheSoleOperationAndClosesALateReplyWithoutResubmission() throws Exception {
-        var calls = new ZLinkChannelCallRuntime(null, null, null, null);
         var binding = new CompletableFuture<ZLinkBackendReceived>();
         AtomicInteger attempts = new AtomicInteger();
         Duration timeout = Duration.ofSeconds(2);
@@ -246,34 +256,43 @@ final class ZLinkChannelCallRuntimeTest {
                                 getClass().getClassLoader(),
                                 new Class<?>[] {ZLinkBackendDealerSocket.class},
                                 (proxy, method, args) -> {
-                                    if (method.isDefault() && method.getName().equals("requestTo"))
+                                    if (method.getName().equals("supportsClientServerPoller"))
+                                        return false;
+                                    if (method.getName().equals("setChannelName")
+                                            || method.getName()
+                                                    .equals("configureClientServerOptions")
+                                            || method.getName().equals("close")) return null;
+                                    if (method.isDefault()
+                                            && (method.getName().equals("requestTo")
+                                                    || method.getName()
+                                                            .equals("submitRequestDirect")))
                                         return java.lang.reflect.InvocationHandler.invokeDefault(
                                                 proxy, method, args);
-                                    // This unmanaged backend has no ClientServer admission.
-                                    if (method.getName().equals("receiveAdmission")) return null;
                                     assertEquals("request", method.getName());
-                                    // §9 passes the original deadline's remaining budget to binding
-                                    // admission.
                                     Duration remaining = (Duration) args[1];
                                     assertTrue(remaining.isPositive());
                                     assertTrue(remaining.compareTo(timeout) <= 0);
                                     attempts.incrementAndGet();
                                     return binding;
                                 });
+        var client =
+                new ZLinkClientServerClientRuntime(
+                        "close-settle",
+                        dealer,
+                        () -> {},
+                        (ignoredChannel, ignoredFailure) -> {},
+                        System::nanoTime);
         try {
             var operation =
-                    calls.requestClient(
-                                    dealer,
-                                    List.of(),
+                    client.requestRecord(
+                                    Message.from("req"),
                                     timeout,
+                                    parts -> "ok",
                                     null,
-                                    systems.zlink.framework.runtime.internal.service
-                                            .ZLinkServiceOperationRegistry
-                                            .<ZLinkBackendReceived>prepareOperation(
-                                                    ZLinkServiceOperationIds.next()))
+                                    0L)
                             .toCompletableFuture();
             assertFalse(operation.isDone());
-            calls.beginClose();
+            client.close();
             CompletionException completion =
                     assertThrows(
                             CompletionException.class,
@@ -293,15 +312,12 @@ final class ZLinkChannelCallRuntimeTest {
             assertEquals(1, attempts.get());
 
             var rejected =
-                    calls.requestClient(
-                                    dealer,
-                                    List.of(),
+                    client.requestRecord(
+                                    Message.from("after-close"),
                                     timeout,
+                                    parts -> "ok",
                                     null,
-                                    systems.zlink.framework.runtime.internal.service
-                                            .ZLinkServiceOperationRegistry
-                                            .<ZLinkBackendReceived>prepareOperation(
-                                                    ZLinkServiceOperationIds.next()))
+                                    0L)
                             .toCompletableFuture();
             CompletionException closed = assertThrows(CompletionException.class, rejected::join);
             assertEquals(
@@ -312,7 +328,7 @@ final class ZLinkChannelCallRuntimeTest {
                     attempts.get(),
                     "close must reject before starting another binding operation");
         } finally {
-            calls.beginClose();
+            client.close();
         }
     }
 }

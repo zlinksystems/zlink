@@ -12,6 +12,7 @@ import systems.zlink.framework.runtime.internal.transport.ZLinkListenerIdentity;
 
 import java.util.UUID;
 import java.util.function.BiConsumer;
+import java.util.function.LongSupplier;
 
 final class ZLinkChannelRuntimeConfigurator {
     private final ZLinkChannelBackendAdapter backend;
@@ -22,7 +23,8 @@ final class ZLinkChannelRuntimeConfigurator {
     private final BiConsumer<String, ZLinkBackendRouterSocket> startRequestLoop;
     private final BiConsumer<String, ZLinkBackendRouterSocket> startRouteLoop;
     private final BiConsumer<String, ZLinkBackendSubscriberSocket> startSubscribeLoop;
-    private final boolean dedicatedClientServerRuntime;
+    private final BiConsumer<String, Throwable> onClientServerReceiveFailure;
+    private final LongSupplier nanoTime;
 
     ZLinkChannelRuntimeConfigurator(
             ZLinkChannelBackendAdapter backend,
@@ -33,7 +35,8 @@ final class ZLinkChannelRuntimeConfigurator {
             BiConsumer<String, ZLinkBackendRouterSocket> startRequestLoop,
             BiConsumer<String, ZLinkBackendRouterSocket> startRouteLoop,
             BiConsumer<String, ZLinkBackendSubscriberSocket> startSubscribeLoop,
-            boolean dedicatedClientServerRuntime) {
+            BiConsumer<String, Throwable> onClientServerReceiveFailure,
+            LongSupplier nanoTime) {
         this.backend = backend;
         this.context = context;
         this.sockets = sockets;
@@ -42,7 +45,8 @@ final class ZLinkChannelRuntimeConfigurator {
         this.startRequestLoop = startRequestLoop;
         this.startRouteLoop = startRouteLoop;
         this.startSubscribeLoop = startSubscribeLoop;
-        this.dedicatedClientServerRuntime = dedicatedClientServerRuntime;
+        this.onClientServerReceiveFailure = onClientServerReceiveFailure;
+        this.nanoTime = nanoTime;
     }
 
     void configure(ChannelRegistration channel) {
@@ -56,10 +60,18 @@ final class ZLinkChannelRuntimeConfigurator {
     }
 
     private void configureClientServer(ChannelRegistration channel) {
-        if (channel.clientEnabled() && !dedicatedClientServerRuntime) {
+        ZLinkClientServerClientRuntime client = null;
+        if (channel.clientEnabled()) {
             ZLinkBackendDealerSocket dealer = backend.createDealerSocket(context);
-            dealer.setChannelName(channel.name());
-            sockets.registerClient(channel.name(), dealer);
+            client =
+                    new ZLinkClientServerClientRuntime(
+                            channel.name(),
+                            dealer,
+                            sockets::signalTopologyChanged,
+                            onClientServerReceiveFailure,
+                            nanoTime);
+            sockets.registerClientServerClient(channel.name(), client);
+            channel.clientConnections().attach(client.manualEndpointAdapter());
         }
         if (channel.serverBinds().isEmpty()) {
             return;
@@ -80,14 +92,17 @@ final class ZLinkChannelRuntimeConfigurator {
         for (String endpoint : channel.serverBinds()) {
             backend.bindListener(channel.name(), endpoint, router::bind);
         }
-        sockets.recordListener(
-                ZLinkListenerKind.CLIENT_SERVER,
-                channel.name(),
+        String boundEndpoint = router.lastEndpoint();
+        String advertisedEndpoint =
                 ZLinkListenerIdentity.advertisedEndpoint(
-                        router.lastEndpoint(), channel.clientServerAdvertiseHost()));
+                        boundEndpoint, channel.clientServerAdvertiseHost());
+        sockets.recordListener(ZLinkListenerKind.CLIENT_SERVER, channel.name(), advertisedEndpoint);
         dispatchRegistry.registerClientServer(
                 channel.name(), handlers.sendHandlers(channel), handlers.requestHandlers(channel));
         startRequestLoop.accept(channel.name(), router);
+        if (client != null) {
+            client.setLocalServer(boundEndpoint, advertisedEndpoint);
+        }
     }
 
     private void configureFanout(ChannelRegistration channel) {

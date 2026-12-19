@@ -808,18 +808,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
 
     private static final class FakeDealerSocket extends FakeConnectableSocket
             implements ZLinkBackendDealerSocket {
-        private volatile Runnable receiveAdmission;
-
-        @Override
-        public Runnable receiveAdmission() {
-            return receiveAdmission;
-        }
-
-        @Override
-        public void setReceiveAdmission(Runnable admission) {
-            receiveAdmission = admission;
-        }
-
         FakeDealerSocket(List<String> calls, String name) {
             super(calls, name);
         }
@@ -842,25 +830,17 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
 
         @Override
         public CompletionStage<ZLinkBackendReceived> request(
-                List<Message> parts,
-                Duration timeout,
-                Runnable receiveAdmission,
-                CompletableFuture<Void> requestAdmission) {
+                List<Message> parts, Duration timeout, CompletableFuture<Void> requestAdmission) {
             record("request." + firstPart(parts));
             Message reply = jsonStringMessage("reply");
             try {
                 return requestReply(
                         CompletableFuture.completedFuture(
-                                        new ZLinkBackendReceived(
-                                                Optional.empty(),
-                                                Optional.empty(),
-                                                Optional.empty(),
-                                                List.of(Message.from(reply))))
-                                .whenComplete(
-                                        (received, failure) -> {
-                                            if (failure == null && receiveAdmission != null)
-                                                receiveAdmission.run();
-                                        }),
+                                new ZLinkBackendReceived(
+                                        Optional.empty(),
+                                        Optional.empty(),
+                                        Optional.empty(),
+                                        List.of(Message.from(reply)))),
                         requestAdmission);
             } finally {
                 reply.close();

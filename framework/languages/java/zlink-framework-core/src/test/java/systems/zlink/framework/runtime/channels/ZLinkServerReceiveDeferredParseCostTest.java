@@ -538,12 +538,10 @@ public final class ZLinkServerReceiveDeferredParseCostTest {
                                 List.of());
                 var dispatcher =
                         new ZLinkChannelMessageDispatcher(registry, invoker, reporter, errors.flow());
-                var sockets = new ZLinkChannelSocketRegistry();
-                var peers = sockets.clientServerServerPeersForChannel("orders");
                 var loops = new ZLinkChannelReceiveLoops(queue);
                 var noDataDone = new CountDownLatch(1);
                 var calls = new AtomicInteger();
-                byte[] ackBytes = ZLinkClientServerServiceWire.encodeLivenessAck(1L);
+                byte[] unexpectedServiceKindRecord = new byte[] {ZLinkRecordCodec.SERVICE, 0, 0, 0, 0};
                 var scriptedRouter =
                         new ScriptedRouter() {
                             @Override
@@ -565,7 +563,7 @@ public final class ZLinkServerReceiveDeferredParseCostTest {
                                 ContractAccess.receivedPopulateRoutedSinglePart(
                                         target,
                                         RoutingId.from("client").toBytes(),
-                                        Message.from(ackBytes),
+                                        Message.from(unexpectedServiceKindRecord),
                                         0L,
                                         false,
                                         null,
@@ -573,19 +571,19 @@ public final class ZLinkServerReceiveDeferredParseCostTest {
                                 return true;
                             }
                         };
-                // Warmup one control recv first to avoid one-time class init noise.
+                // Warmup one non-CHANNEL peek first to avoid one-time class init noise.
                 try (Received warmup = new Received()) {
                     ContractAccess.receivedPopulateRoutedSinglePart(
                             warmup,
                             RoutingId.from("client").toBytes(),
-                            Message.from(ackBytes),
+                            Message.from(unexpectedServiceKindRecord),
                             0L,
                             false,
                             null,
                             null);
-                    var ranges =
-                            ZLinkRecordCodec.decode(warmup.singlePartOrThrow().dataBuffer());
-                    sockets.handleClientServerControl("orders", scriptedRouter, warmup, peers, ranges);
+                    org.junit.jupiter.api.Assertions.assertNotEquals(
+                            ZLinkRecordCodec.CHANNEL,
+                            ZLinkRecordCodec.peekKind(warmup.singlePartOrThrow().dataBuffer()));
                 }
                 List<JfrAllocations.Event> noDataControlEvents =
                         JfrAllocations.record(
@@ -597,20 +595,7 @@ public final class ZLinkServerReceiveDeferredParseCostTest {
                                                         ZLinkRecordCodec.peekKind(
                                                                 received.singlePartOrThrow()
                                                                         .dataBuffer());
-                                                if (kind == ZLinkRecordCodec.SERVICE) {
-                                                    var ranges =
-                                                            ZLinkRecordCodec.decode(
-                                                                    received.singlePartOrThrow()
-                                                                            .dataBuffer());
-                                                    sockets.handleClientServerControl(
-                                                            "orders",
-                                                            scriptedRouter,
-                                                            received,
-                                                            peers,
-                                                            ranges);
-                                                    return false;
-                                                }
-                                                return false;
+                                                return kind == ZLinkRecordCodec.CHANNEL;
                                             },
                                             error -> {
                                                 throw new AssertionError(error);

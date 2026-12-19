@@ -320,6 +320,13 @@ public final class ZLinkSendAdmissionAllocationTest {
                             new Class<?>[] {backend},
                             (proxy, method, args) -> {
                                 return switch (method.getName()) {
+                                    case "sendDirect" -> {
+                                        Message sent = (Message) args[0];
+                                        parts = List.of(sent);
+                                        payload = sent;
+                                        yield submission;
+                                    }
+                                    case "supportsClientServerPoller" -> false;
                                     case "send", "sendToChannel", "sendToNode" -> {
                                         @SuppressWarnings("unchecked")
                                         List<Message> sent = (List<Message>) args[args.length - 1];
@@ -351,8 +358,14 @@ public final class ZLinkSendAdmissionAllocationTest {
                     var registration = new ChannelRegistration(CHANNEL, ChannelKind.CLIENT_SERVER);
                     registration.enableClient();
                     sockets.registerChannel(registration);
-                    sockets.registerClient(CHANNEL, (ZLinkBackendDealerSocket) socket);
-                    sockets.enableUnmanagedBackendClientMode();
+                    sockets.registerClientServerClient(
+                            CHANNEL,
+                            new ZLinkClientServerClientRuntime(
+                                    CHANNEL,
+                                    (ZLinkBackendDealerSocket) socket,
+                                    sockets::signalTopologyChanged,
+                                    (ignoredChannel, ignoredFailure) -> {},
+                                    System::nanoTime));
                 }
                 case ROUTER ->
                         sockets.registerRouteRouter(CHANNEL, (ZLinkBackendRouterSocket) socket);

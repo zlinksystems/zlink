@@ -98,8 +98,11 @@ final class ZLinkClientServerMetadataTest {
                                     getClass().getClassLoader(),
                                     new Class<?>[] {ZLinkBackendDealerSocket.class},
                                     (proxy, method, args) -> {
+                                        if (method.getName().equals("supportsClientServerPoller"))
+                                            return false;
                                         if (method.isDefault()
-                                                && method.getName().equals("requestTo"))
+                                                && (method.getName().equals("requestTo")
+                                                        || method.getName().equals("sendDirect")))
                                             return java.lang.reflect.InvocationHandler
                                                     .invokeDefault(proxy, method, args);
                                         if (method.getName().equals("send")
@@ -158,21 +161,14 @@ final class ZLinkClientServerMetadataTest {
                                         }
                                         return null;
                                     });
-            var descriptor =
-                    new ZLinkClientServerServerDescriptor(
+            sockets.registerClientServerClient(
+                    "work",
+                    new ZLinkClientServerClientRuntime(
                             "work",
-                            RoutingId.from("server"),
-                            1,
-                            1,
-                            "tcp://127.0.0.1:10001",
-                            100,
-                            ZLinkFrameworkRuntimeState.SERVING,
-                            "default",
-                            "local",
-                            1,
-                            Instant.EPOCH);
-            sockets.addClientServerConnection("server", descriptor, dealer);
-            assertTrue(sockets.admitClientServerConnection("server", descriptor));
+                            dealer,
+                            sockets::signalTopologyChanged,
+                            (ignoredChannel, ignoredFailure) -> {},
+                            System::nanoTime));
             try {
                 var duplicateEntry =
                         zlink.framework.channel.v1.ChannelHeaderV1.MetadataEntry.newBuilder()

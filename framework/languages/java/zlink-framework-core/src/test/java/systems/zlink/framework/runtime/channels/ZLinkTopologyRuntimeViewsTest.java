@@ -187,31 +187,52 @@ final class ZLinkTopologyRuntimeViewsTest {
                                 ZLinkBackendDealerSocket.class.getClassLoader(),
                                 new Class<?>[] {ZLinkBackendDealerSocket.class},
                                 (proxy, method, arguments) -> {
-                                    if (method.isDefault() && method.getName().equals("requestTo"))
-                                        return java.lang.reflect.InvocationHandler.invokeDefault(
-                                                proxy, method, arguments);
-                                    throw new UnsupportedOperationException(method.getName());
+                                    return switch (method.getName()) {
+                                        case "supportsClientServerPoller" -> false;
+                                        case "connectionAttemptsSnapshot" -> java.util.List.of();
+                                        case "setChannelName",
+                                                "configureClientServerOptions",
+                                                "connect",
+                                                "disconnect",
+                                                "close" -> null;
+                                        default -> throw new UnsupportedOperationException(
+                                                method.getName());
+                                    };
                                 });
-        sockets.addClientServerConnection(
-                "remote",
-                new ZLinkClientServerServerDescriptor(
+        var client =
+                new ZLinkClientServerClientRuntime(
                         "orders",
-                        RoutingId.from("remote-target"),
-                        1,
-                        1,
-                        "tcp://127.0.0.1:7001",
-                        100,
-                        ZLinkFrameworkRuntimeState.SERVING,
-                        "default",
-                        "remote-owner",
-                        1,
-                        Instant.EPOCH),
-                dealer);
-        var view =
-                new ZLinkClientServerRuntimeView(sockets, () -> ZLinkFrameworkRuntimeState.SERVING);
-        var target = view.snapshot("orders").targets().getFirst();
-        assertEquals(ZLinkPeerState.CONNECTING, target.state());
-        assertEquals(ZLinkTopologyReason.NO_READY_TARGET, target.unavailableReason().orElseThrow());
+                        dealer,
+                        sockets::signalTopologyChanged,
+                        (ignoredChannel, ignoredFailure) -> {},
+                        System::nanoTime);
+        sockets.registerClientServerClient("orders", client);
+        try {
+            sockets.replaceClientServerAutomaticDescriptors(
+                    "orders",
+                    java.util.List.of(
+                            new ZLinkClientServerServerDescriptor(
+                                    "orders",
+                                    RoutingId.from("remote-target"),
+                                    1,
+                                    1,
+                                    "tcp://127.0.0.1:7001",
+                                    100,
+                                    ZLinkFrameworkRuntimeState.SERVING,
+                                    "default",
+                                    "remote-owner",
+                                    1,
+                                    Instant.EPOCH)));
+            var view =
+                    new ZLinkClientServerRuntimeView(
+                            sockets, () -> ZLinkFrameworkRuntimeState.SERVING);
+            var target = view.snapshot("orders").targets().getFirst();
+            assertEquals(ZLinkPeerState.CONNECTING, target.state());
+            assertEquals(
+                    ZLinkTopologyReason.NO_READY_TARGET, target.unavailableReason().orElseThrow());
+        } finally {
+            sockets.closeAll();
+        }
     }
 
     @Test
@@ -278,6 +299,11 @@ final class ZLinkTopologyRuntimeViewsTest {
                                                 proxy, method, arguments);
                                     if (method.getName().equals("peerWeight")) {
                                         return 100;
+                                    }
+                                    if (method.getName().equals("setPeerWeight")
+                                            || method.getName().equals("setLinger")
+                                            || method.getName().equals("close")) {
+                                        return null;
                                     }
                                     throw new UnsupportedOperationException(method.getName());
                                 });
