@@ -131,6 +131,7 @@ class ctx_t ZLINK_FINAL
     //  request.
     void schedule_auto_hwm_convergence ();
     int auto_hwm_recalculate_now ();
+    bool auto_hwm_request_pending () const;
     //  Attach-path replacement for auto_hwm_recalculate_now(). Records a new
     //  plan that differs from the last one only in the attaching pipe's
     //  directions, in O(log n). Like the full pass it publishes the plan to

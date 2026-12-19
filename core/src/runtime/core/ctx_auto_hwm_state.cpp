@@ -311,9 +311,9 @@ uint64_t zlink::ctx_auto_hwm_state_t::pending_generation () const
     return _pending_generation;
 }
 
-uint64_t zlink::ctx_auto_hwm_state_t::last_applied_generation () const
+bool zlink::ctx_auto_hwm_state_t::request_pending () const
 {
-    return _last_applied_generation;
+    return _pending_generation != _last_applied_generation;
 }
 
 const zlink::auto_hwm_context_plan_t &

@@ -13,6 +13,36 @@
 
 SETUP_TEARDOWN_TESTCONTEXT
 
+namespace zlink
+{
+class session_termination_test_access_t
+{
+  public:
+    //  A network connector attaches its Application pipe before the peer is
+    //  known. The lane count arrives with the handshake, and the bind command
+    //  then brings the same pipe back.
+    static void stage_application (socket_base_t *socket_, pipe_t *pipe_)
+    {
+        const unsigned char lane_count = pipe_->get_transport_lane_count ();
+        pipe_->_transport_lane_count.store (0);
+        socket_->attach_pipe (pipe_, false, true, false);
+        pipe_->set_transport_lane_count (lane_count);
+    }
+
+    //  The limit the writer enforces, which the pipe caches from the plan.
+    static uint64_t application_send_window (socket_base_t *socket_)
+    {
+        scoped_lock_t lock (socket_->monitor_runtime ().sync);
+        for (size_t i = 0; i != socket_->endpoint_runtime ().attached_pipe_count (); ++i) {
+            pipe_t *const pipe = socket_->endpoint_runtime ().attached_pipe (i);
+            if (pipe && pipe->get_transport_lane () == transport_lane_application)
+                return pipe->_hwm.load ();
+        }
+        return 0;
+    }
+};
+}
+
 namespace
 {
 //  Every field the context plan owns. The attach extension must produce the
@@ -751,7 +781,7 @@ void test_concurrent_attach_records_one_plan_per_attach ()
 namespace
 {
 const int long_debounce_ms = 60000;
-const uint64_t ample_budget = 8 * 1024 * kib;
+const uint64_t ample_budget = 16 * 1024 * kib;
 
 uint64_t routed_maximum ()
 {
@@ -828,27 +858,35 @@ void test_replacement_router_pair_is_planned_once ()
 }
 
 //  Bind-first inproc attaches Application then Completion; connect-first
-//  stages the Application pipe and creates its Completion lane at bind.
+//  stages the Application pipe and creates its Completion lane at bind. That
+//  bind also rewrites the staged pipe's HWM with the socket option, so the
+//  binder's own attach has to put the target back on both ends.
 void test_inproc_router_pair_is_planned_by_connect_and_bind ()
 {
     void *ctx = get_test_context ();
     configure (ctx, ample_budget, long_debounce_ms);
     std::vector<void *> sockets;
-    for (size_t i = 0; i != 2; ++i) {
-        void *server = test_context_socket (ZLINK_SOCKET_ROUTER);
-        void *client = test_context_socket (ZLINK_SOCKET_ROUTER);
+    for (size_t i = 0; i != 4; ++i) {
+        const zlink_socket_type_t type = i < 2 ? ZLINK_SOCKET_ROUTER : ZLINK_SOCKET_PAIR;
+        void *server = test_context_socket (type);
+        void *client = test_context_socket (type);
         sockets.push_back (client);
         sockets.push_back (server);
         const std::string endpoint = endpoint_for ("auto-hwm-router-pair", i);
-        const bool bind_first = i == 0;
+        const bool bind_first = i % 2 == 0;
         if (bind_first)
             TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server, endpoint.c_str ()));
         TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (client, endpoint.c_str ()));
         if (!bind_first)
             TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server, endpoint.c_str ()));
         //  Each socket admits the lanes its peer sent when it runs its mailbox.
-        contract_socket_pair_t::pump_owner (as_socket_handle (server).socket);
-        contract_socket_pair_t::pump_owner (as_socket_handle (client).socket);
+        void *const pair[] = {server, client};
+        for (size_t side = 0; side != 2; ++side)
+            contract_socket_pair_t::pump_owner (as_socket_handle (pair[side]).socket);
+        for (size_t side = 0; side != 2; ++side)
+            TEST_ASSERT_EQUAL_UINT64 (
+              routed_maximum (), zlink::session_termination_test_access_t::application_send_window (
+                                   as_socket_handle (pair[side]).socket));
         assert_planned_directions (ctx, 2 * (i + 1));
     }
     for (size_t i = 0; i != sockets.size (); ++i)
@@ -902,6 +940,71 @@ void test_router_pair_extends_the_plan_once_in_either_lane_order ()
         test_context_socket_close_zero_linger (sockets[i]);
 }
 
+//  A network connector attaches the same Application pipe twice: staged at
+//  connect and again once the handshake validated it. Another connection that
+//  attached in between has lowered the plan; the staged pipe follows on the
+//  debounce, not on its own re-entry.
+namespace
+{
+void check_validated_reentry (int type_, bool request_pending_)
+{
+    void *ctx = get_test_context ();
+    configure (ctx, 1024 * kib + 3, long_debounce_ms);
+    void *first = test_context_socket (type_);
+    void *second = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *other = test_context_socket (ZLINK_SOCKET_DEALER);
+    settle (ctx);
+    contract_socket_pair_t pair (first, second, 1, 1, false, ZLINK_HWM_BYTES_DFLT);
+    zlink::pipe_t *const pipe = pair.application[0];
+    zlink::session_termination_test_access_t::stage_application (pair.cores[0], pipe);
+    const uint64_t target = pipe->planned_out_hwm ();
+    TEST_ASSERT_LESS_THAN_UINT64 (ZLINK_HWM_BYTES_DFLT, target);
+    TEST_ASSERT_EQUAL_UINT64 (target, pipe->applied_out_hwm ());
+    attach_pending_connect (ctx, other, "inproc://auto-hwm-reentry-other");
+    void *const requested = request_pending_ ? test_context_socket (ZLINK_SOCKET_DEALER) : NULL;
+
+    const uint64_t before = read_auto_hwm_budget_snapshot (ctx).budget_generation;
+    contract_socket_pair_t::bind_pipe (pair.cores[0], pipe);
+    if (pair.completion[0])
+        contract_socket_pair_t::bind_pipe (pair.cores[0], pair.completion[0]);
+    const zlink_auto_hwm_budget_snapshot_t attached = read_auto_hwm_budget_snapshot (ctx);
+    TEST_ASSERT_EQUAL_UINT64 (before + (request_pending_ ? 1 : 0), attached.budget_generation);
+    if (!request_pending_)
+        TEST_ASSERT_EQUAL_UINT64 (target, pipe->applied_out_hwm ());
+    TEST_ASSERT_EQUAL_UINT64 (4, attached.active_directional_queue_count);
+    settle (ctx);
+    assert_plan_equal (attached, read_auto_hwm_budget_snapshot (ctx), !request_pending_,
+                       "validated re-entry");
+    //  The full pass reaches the pipe that skipped its own re-entry.
+    TEST_ASSERT_LESS_THAN_UINT64 (target, pipe->applied_out_hwm ());
+
+    contract_socket_pair_t::bind_pipe (pair.cores[1], pair.application[1]);
+    if (pair.completion[1])
+        contract_socket_pair_t::bind_pipe (pair.cores[1], pair.completion[1]);
+    pair.pump ();
+    if (requested)
+        test_context_socket_close_zero_linger (requested);
+    test_context_socket_close_zero_linger (other);
+    test_context_socket_close_zero_linger (second);
+    test_context_socket_close_zero_linger (first);
+}
+}
+
+void test_router_validated_reentry_records_no_plan ()
+{
+    check_validated_reentry (ZLINK_SOCKET_ROUTER, false);
+}
+
+void test_dealer_validated_reentry_records_no_plan ()
+{
+    check_validated_reentry (ZLINK_SOCKET_DEALER, false);
+}
+
+void test_validated_reentry_serves_a_pending_request ()
+{
+    check_validated_reentry (ZLINK_SOCKET_ROUTER, true);
+}
+
 int main ()
 {
     setup_test_environment ();
@@ -930,5 +1033,8 @@ int main ()
     RUN_TEST (test_replacement_router_pair_is_planned_once);
     RUN_TEST (test_inproc_router_pair_is_planned_by_connect_and_bind);
     RUN_TEST (test_router_pair_extends_the_plan_once_in_either_lane_order);
+    RUN_TEST (test_router_validated_reentry_records_no_plan);
+    RUN_TEST (test_dealer_validated_reentry_records_no_plan);
+    RUN_TEST (test_validated_reentry_serves_a_pending_request);
     return UNITY_END ();
 }

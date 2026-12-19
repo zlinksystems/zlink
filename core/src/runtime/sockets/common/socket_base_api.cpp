@@ -333,7 +333,7 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
             // The staged Application pipe is nevertheless a real physical
             // queue and owns the same atomic Auto-HWM minimum reservation as a
             // bind-first pipe, so an immediate budget snapshot observes it.
-            plan_auto_hwm_for_attached_pipe (pipe_);
+            plan_auto_hwm_for_attached_pipe (pipe_, already_attached);
             return;
         }
 
@@ -650,7 +650,7 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
             read_activated (pipe_);
         }
     }
-    plan_auto_hwm_for_attached_pipe (pipe_);
+    plan_auto_hwm_for_attached_pipe (pipe_, already_attached);
 }
 
 int zlink::socket_base_t::setsockopt (int option_, const void *optval_, size_t optvallen_)

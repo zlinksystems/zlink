@@ -312,10 +312,12 @@ void zlink::socket_base_t::apply_physical_auto_hwm_plan (
                : recalc_reason_;
 }
 
-void zlink::socket_base_t::plan_auto_hwm_for_attached_pipe (pipe_t *pipe_)
+void zlink::socket_base_t::plan_auto_hwm_for_attached_pipe (pipe_t *pipe_, bool already_attached_)
 {
     ctx_t *ctx = get_ctx ();
     if (!ctx || pipe_->get_transport_lane () == transport_lane_completion)
+        return;
+    if (already_attached_ && !ctx->auto_hwm_request_pending ())
         return;
 
     //  A pipe owns exactly two directions, so the policies live in a fixed

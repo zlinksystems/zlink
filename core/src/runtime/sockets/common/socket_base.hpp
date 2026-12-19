@@ -832,7 +832,10 @@ class socket_base_t : public own_t,
     //  the recorded context plan with this pipe's two directions costs
     //  O(log n); a plan that cannot be extended is replanned in full. A
     //  Completion pipe holds no planned direction and asks for nothing.
-    void plan_auto_hwm_for_attached_pipe (pipe_t *pipe_);
+    //  Neither does a pipe that was attached before: its first attach planned
+    //  it, and validation changes no planning input. Only a request that is
+    //  still pending makes that re-entry replan.
+    void plan_auto_hwm_for_attached_pipe (pipe_t *pipe_, bool already_attached_);
     //  Publishes an extended plan to one pipe. Called by the context while it
     //  holds the recalculation mutex, before the plan is recorded.
     void apply_extended_auto_hwm_plan (const auto_hwm_context_plan_t &context_,
