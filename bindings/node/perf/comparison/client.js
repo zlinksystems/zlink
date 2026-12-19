@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 "use strict";
 
-const { randomUUID } = require("node:crypto");
 const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
 const {
@@ -28,6 +27,8 @@ async function run(
   durationSeconds,
   drainTimeoutMs,
   endpoint,
+  runId,
+  cellId,
 ) {
   const context = createContext();
   const socket = zlink.createDealerSocket(context);
@@ -45,8 +46,6 @@ async function run(
     if (start !== "START")
       throw new Error("comparison start was not authorized");
 
-    const runId = randomUUID();
-    const cellId = [mode, size].join("-");
     const payload = payloadPattern(size);
     const sequences = Array(concurrency).fill(0);
     const streamRequests = sequences.map((_, clientId) =>
@@ -180,12 +179,26 @@ async function run(
   }
 }
 
-const [mode, size, streams, warmup, duration, timeout, endpoint] =
-  process.argv.slice(2);
+const args = process.argv.slice(2);
+const [
+  mode,
+  size,
+  streams,
+  warmup,
+  duration,
+  timeout,
+  endpoint,
+  runId,
+  cellId,
+] = args;
+if (args.length !== 9 || !runId.trim() || !cellId.trim())
+  throw new Error("expected source workload arguments with run and cell IDs");
 run(
   mode,
   ...[size, streams, warmup, duration, timeout].map(Number),
   endpoint,
+  runId,
+  cellId,
 ).catch((error) => {
   console.error(error);
   process.exitCode = 1;

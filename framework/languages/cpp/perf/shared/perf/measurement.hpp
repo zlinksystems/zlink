@@ -9,6 +9,7 @@
 
 #include <sys/resource.h>
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -231,8 +232,50 @@ class loop_group_t : public std::enable_shared_from_this<loop_group_t>
 using loops_t = std::shared_ptr<loop_group_t>;
 using workload_fn_t = std::function<void (const loops_t &)>;
 
+enum class direction_t
+{
+    request,
+    send,
+    reply,
+    event
+};
+
+class handler_scope_t;
+
 class measurement_t
 {
+    enum class phase_t
+    {
+        setup,
+        warmup,
+        reset,
+        measured,
+        complete
+    };
+
+    static constexpr const char *phase_name (phase_t phase)
+    {
+        switch (phase) {
+            case phase_t::setup:
+                return "setup";
+            case phase_t::warmup:
+                return "warmup";
+            case phase_t::reset:
+                return "reset";
+            case phase_t::measured:
+                return "measured";
+            case phase_t::complete:
+                return "complete";
+        }
+        std::terminate ();
+    }
+
+    bool phase_running () const
+    {
+        const auto phase = _phase.load (std::memory_order_relaxed);
+        return phase == phase_t::warmup || phase == phase_t::measured;
+    }
+
   public:
     measurement_t (role_config_t config, bool primary) :
         _config (std::move (config)), _primary (primary), _pattern (_config.workload.payload_size)
@@ -251,8 +294,9 @@ class measurement_t
     std::string phase () const
     {
         std::lock_guard lock (_gate);
-        return _phase;
+        return phase_name (_phase.load (std::memory_order_relaxed));
     }
+    bool in_setup () const { return _phase.load (std::memory_order_relaxed) == phase_t::setup; }
     std::string reset_seq () const
     {
         std::lock_guard lock (_gate);
@@ -273,14 +317,18 @@ class measurement_t
     }
     std::chrono::milliseconds call_timeout (bool driver = false) const
     {
-        const auto remaining = std::max<std::int64_t> (1, call_deadline_ticks () - now_ticks ());
-        return std::chrono::ceil<std::chrono::milliseconds> (std::chrono::nanoseconds (remaining))
+        return remaining_timeout (call_deadline_ticks ())
                + std::chrono::milliseconds (driver ? _config.workload.drain_timeout_ms : 0);
+    }
+    static std::chrono::milliseconds remaining_timeout (std::int64_t deadline)
+    {
+        const auto remaining = std::max<std::int64_t> (1, deadline - now_ticks ());
+        return std::chrono::ceil<std::chrono::milliseconds> (std::chrono::nanoseconds (remaining));
     }
     bool can_issue () const
     {
         std::lock_guard lock (_gate);
-        return !_sealed && _start != 0 && now_ticks () < _end;
+        return phase_running () && now_ticks () < _end;
     }
     bool has_errors () const
     {
@@ -367,6 +415,18 @@ class measurement_t
                            const std::optional<std::string> &return_channel = std::nullopt,
                            const std::optional<std::string> &return_spot_id = std::nullopt) const
     {
+        validate_request (request, return_channel, return_spot_id, [this] { return reset_seq (); });
+    }
+
+  private:
+    friend class handler_scope_t;
+
+    template <typename TReset>
+    void validate_request (const echo_request_t &request,
+                           const std::optional<std::string> &return_channel,
+                           const std::optional<std::string> &return_spot_id,
+                           TReset expected_reset) const
+    {
         if (request.run_id != _config.run_id || request.cell_id != _config.cell_id
             || request.client_id < 0 || (request.phase != "warmup" && request.phase != "measured")
             || request.return_spot_id != return_spot_id || request.return_channel != return_channel
@@ -379,19 +439,21 @@ class measurement_t
         (void) parse_u64 (request.sequence);
         (void) parse_i64 (request.sent_ticks);
         const auto seq = parse_u64 (request.reset_seq);
-        if (request.phase == "warmup" ? seq != 0 : (seq == 0 || request.reset_seq != reset_seq ()))
+        if (request.phase == "warmup" ? seq != 0
+                                      : (seq == 0 || request.reset_seq != expected_reset ()))
             throw validation_error_t ("PhaseMismatch",
                                       "Request reset sequence does not match the phase.");
         _pattern.validate (request.payload);
     }
 
+  public:
     trigger_reply_t start (const trigger_request_t &trigger, workload_fn_t workload)
     {
         std::lock_guard lock (_gate);
+        const bool warmup = trigger.phase == "warmup";
         if (trigger.run_id != _config.run_id || trigger.cell_id != _config.cell_id
-            || (trigger.phase != "warmup" && trigger.phase != "measured")
-            || trigger.reset_seq != _reset_seq
-            || (trigger.phase == "warmup" ? _reset_seq != "0" : _reset_seq == "0"))
+            || (!warmup && trigger.phase != "measured") || trigger.reset_seq != _reset_seq
+            || (warmup ? _reset_seq != "0" : _reset_seq == "0"))
             return ack (trigger, false, "rejected", "Identity, resetSeq or phase is invalid.");
         const auto key = trigger.phase + "/" + trigger.reset_seq;
         if (const auto previous = _starts.find (key); previous != _starts.end ()) {
@@ -399,20 +461,19 @@ class measurement_t
             again.state = "alreadyStarted";
             return again;
         }
-        if (!_phase_complete || !is_drained ()
-            || (trigger.phase == "warmup" ? _phase != "setup" : _phase != "reset"))
+        if (!is_drained ()
+            || _phase.load (std::memory_order_relaxed)
+                 != (warmup ? phase_t::setup : phase_t::reset))
             return ack (trigger, false, "rejected", "Previous phase has not drained and reset.");
-        _phase = trigger.phase;
-        _sealed = false;
+        _phase.store (warmup ? phase_t::warmup : phase_t::measured, std::memory_order_relaxed);
         _start = now_ticks ();
         const double seconds =
-          _phase == "warmup" ? _config.workload.warmup_seconds : _config.workload.duration_seconds;
+          warmup ? _config.workload.warmup_seconds : _config.workload.duration_seconds;
         _end = _start + static_cast<std::int64_t> (seconds * 1e9);
         _start_unix = unix_ms ();
         _sampler.start ();
         const auto reply = ack (trigger, true, "started", std::nullopt);
         _starts.emplace (key, reply);
-        _phase_complete = false;
         if (_phase_thread.joinable ())
             _phase_thread.join ();
         // The phase runs on its own thread so the HTTP/control acknowledgement leaves before load consumes the runtime.
@@ -425,7 +486,7 @@ class measurement_t
     void wait_phase () const
     {
         std::unique_lock lock (_gate);
-        _phase_done.wait (lock, [this] { return _phase_complete; });
+        _phase_done.wait (lock, [this] { return !phase_running (); });
     }
 
     // {reply body, HTTP status}; a rejected reset changes nothing.
@@ -436,7 +497,7 @@ class measurement_t
         const auto requested = parse_u64 (request.reset_seq);
         std::lock_guard lock (_gate);
         const bool drained =
-          _phase_complete && (_start == 0 || now_ticks () >= _end) && is_drained ();
+          !phase_running () && (_start == 0 || now_ticks () >= _end) && is_drained ();
         if (request.run_id == _config.run_id && request.cell_id == _config.cell_id && _reset_ack
             && (*_reset_ack)["resetSeq"] == request.reset_seq && drained)
             return {*_reset_ack, 200};
@@ -445,7 +506,7 @@ class measurement_t
             reason = "Different run or cell.";
         else if (requested == 0 || requested <= parse_u64 (_reset_seq))
             reason = "resetSeq must advance.";
-        else if (!drained || _phase == "setup")
+        else if (!drained || in_setup ())
             reason = "Warmup or measured operations have not drained.";
         else if (!_by_kind.empty () || !_harness.empty () || !_language.empty ())
             reason = "Previous phase failed.";
@@ -462,11 +523,12 @@ class measurement_t
                      {"nullReasons", json::object ()}},
                     409};
         _counts.clear ();
+        _sent = _completed = 0;
         _by_kind.clear ();
         _harness.clear ();
         _language.clear ();
         _errors.clear ();
-        _directional.clear ();
+        _directional.fill (0);
         _public_state_samples = json::array ();
         _latency = histogram_t ();
         _max_inflight = 0;
@@ -475,11 +537,10 @@ class measurement_t
         _start = _end = 0;
         _start_unix.reset ();
         _end_unix.reset ();
-        _sealed = false;
         for (const auto &hook : _on_reset)
             hook ();
         _reset_seq = request.reset_seq;
-        _phase = "reset";
+        _phase.store (phase_t::reset, std::memory_order_relaxed);
         const auto reset_at = unix_ms ();
         const auto epoch = reset_capacity ? reset_capacity () : std::nullopt;
         json reasons = json::object ();
@@ -499,17 +560,17 @@ class measurement_t
         return {*_reset_ack, 200};
     }
 
-    bool begin_operation (std::int64_t &started, const std::string &direction = "request")
+    bool begin_operation (std::int64_t &started, direction_t direction = direction_t::request)
     {
         std::lock_guard lock (_gate);
         started = now_ticks ();
-        if (_sealed || _start == 0 || started >= _end)
+        if (!phase_running () || started >= _end)
             return false;
-        ++_counts["sent"];
+        ++_sent;
         advance_inflight_area (started);
         ++_inflight;
         _max_inflight = std::max (_max_inflight, _inflight);
-        ++_directional[direction];
+        ++_directional[static_cast<std::size_t> (direction)];
         return true;
     }
 
@@ -523,9 +584,9 @@ class measurement_t
                              std::exception_ptr error = nullptr,
                              std::optional<std::int64_t> completed_ticks = std::nullopt)
     {
-        const auto completed = completed_ticks.value_or (now_ticks ());
+        const auto completed = completed_ticks ? *completed_ticks : now_ticks ();
         std::lock_guard lock (_gate);
-        if (_sealed)
+        if (_phase.load (std::memory_order_relaxed) == phase_t::complete)
             return false;
         advance_inflight_area (now_ticks ());
         --_inflight;
@@ -534,7 +595,7 @@ class measurement_t
         if (completed >= _end)
             return false;
         if (!error) {
-            ++_counts["completed"];
+            ++_completed;
             _latency.record (completed - started);
             return true;
         }
@@ -561,15 +622,15 @@ class measurement_t
     }
     void record_reply (const echo_request_t &request)
     {
-        record_application_call (request, "reply");
+        record_application_call (request, direction_t::reply);
     }
     // A public call this process starts (send) or a typed reply it returns, counted once inside its own window.
-    void record_application_call (const echo_request_t &request, const std::string &direction)
+    void record_application_call (const echo_request_t &request, direction_t direction)
     {
         std::lock_guard lock (_gate);
         if (request.reset_seq == _reset_seq && _start != 0 && now_ticks () < _end
             && request.phase == (_reset_seq == "0" ? "warmup" : "measured"))
-            ++_directional[direction];
+            ++_directional[static_cast<std::size_t> (direction)];
     }
     void record_diagnostic (std::exception_ptr error)
     {
@@ -592,10 +653,10 @@ class measurement_t
         };
         for (const std::string key : outcomes) {
             if (_primary)
-                metrics["messages." + key] = dec (
-                  key == "inflightAtEnd" ? count ("sent") - count ("completed") - count ("failed")
-                                             - count ("timeout") - count ("cancelled")
-                                         : count (key));
+                metrics["messages." + key] =
+                  dec (key == "inflightAtEnd" ? _sent - _completed - count ("failed")
+                                                  - count ("timeout") - count ("cancelled")
+                                              : count (key));
             else
                 null_metric ("messages." + key, "NOT_APPLICABLE",
                              "Echo outcomes belong to the source process.");
@@ -640,9 +701,10 @@ class measurement_t
                              "This process has no applicable source load observation.");
         }
         std::uint64_t application_count = 0;
-        for (const char *direction : {"request", "send", "reply", "event"}) {
-            const auto found = _directional.find (direction);
-            const std::uint64_t value = found == _directional.end () ? 0 : found->second;
+        constexpr std::array directions{"request", "send", "reply", "event"};
+        for (std::size_t i = 0; i < directions.size (); ++i) {
+            const auto *direction = directions[i];
+            const auto value = _directional[i];
             application_count += value;
             metrics[std::string ("applicationMessages.") + direction] = dec (value);
             metrics[std::string ("applicationPayloadBytes.") + direction] =
@@ -659,10 +721,9 @@ class measurement_t
             null_metric ("load.inflight.mean", _primary ? "PHASE_NOT_STARTED" : "NOT_APPLICABLE",
                          _primary ? "No positive measurement window is available."
                                   : "This process has no applicable source load observation.");
-        metrics["throughput.kops"] =
-          _primary && seconds && *seconds > 0
-            ? json (static_cast<double> (count ("completed")) / *seconds / 1000)
-            : json (nullptr);
+        metrics["throughput.kops"] = _primary && seconds && *seconds > 0
+                                       ? json (static_cast<double> (_completed) / *seconds / 1000)
+                                       : json (nullptr);
         metrics["throughput.messagesPerSec"] =
           seconds && *seconds > 0 ? json (static_cast<double> (application_count) / *seconds)
                                   : json (nullptr);
@@ -679,7 +740,7 @@ class measurement_t
                 reasons[std::string ("/metrics/") + key] =
                   null_reason (_start == 0 ? "PHASE_NOT_STARTED" : "NOT_APPLICABLE",
                                "No applicable completed measurement window.");
-        if (_phase == "complete")
+        if (_phase.load (std::memory_order_relaxed) == phase_t::complete)
             _sampler.export_to (metrics, runtime, reasons);
         else
             for (const char *key : {"process.cpuPercent", "process.rssMb", "process.allocatedMb",
@@ -757,7 +818,7 @@ class measurement_t
                          {"role", _config.role},
                          {"roleInstance", _config.role_instance},
                          {"configHash", _config.config_hash},
-                         {"phase", _phase},
+                         {"phase", phase_name (_phase.load (std::memory_order_relaxed))},
                          {"window", window},
                          {"clock", clock_metadata ()},
                          {"serializedMessageBytes", serialized},
@@ -816,15 +877,13 @@ class measurement_t
             if (!public_state.is_null ())
                 _public_state_samples.push_back (public_state);
         }
-        const bool warmup = _phase == "warmup";
+        const bool warmup = _phase.load (std::memory_order_relaxed) == phase_t::warmup;
         {
             std::lock_guard lock (_gate);
             _sampler.end ();
             _end_unix = unix_ms ();
             if (!warmup) {
-                _sealed = true;
-                _phase = "complete";
-                _phase_complete = true;
+                _phase.store (phase_t::complete, std::memory_order_relaxed);
                 _phase_done.notify_all ();
                 return;
             }
@@ -833,9 +892,7 @@ class measurement_t
         loops->wait_idle ();
         std::unique_lock lock (_gate);
         _phase_done.wait (lock, [this] { return is_drained (); });
-        _sealed = true;
-        _phase = "complete";
-        _phase_complete = true;
+        _phase.store (phase_t::complete, std::memory_order_relaxed);
         _phase_done.notify_all ();
     }
 
@@ -857,6 +914,10 @@ class measurement_t
 
     std::uint64_t count (const std::string &key) const
     {
+        if (key == "sent")
+            return _sent;
+        if (key == "completed")
+            return _completed;
         const auto found = _counts.find (key);
         return found == _counts.end () ? 0 : found->second;
     }
@@ -946,8 +1007,8 @@ class measurement_t
     mutable std::condition_variable _phase_done;
     process_sampler_t _sampler;
     histogram_t _latency;
-    std::unordered_map<std::string, std::uint64_t> _counts, _by_kind, _harness, _language,
-      _directional;
+    std::unordered_map<std::string, std::uint64_t> _counts, _by_kind, _harness, _language;
+    std::array<std::uint64_t, static_cast<std::size_t> (direction_t::event) + 1> _directional{};
     std::vector<json> _errors;
     json _public_state_samples = json::array ();
     double _inflight_area = 0;
@@ -956,8 +1017,9 @@ class measurement_t
     int _active_handlers = 0;
     std::int64_t _start = 0, _end = 0;
     std::optional<std::string> _start_unix, _end_unix;
-    std::string _phase = "setup", _reset_seq = "0";
-    bool _sealed = false, _phase_complete = true;
+    std::atomic<phase_t> _phase{phase_t::setup};
+    std::string _reset_seq = "0";
+    std::uint64_t _sent = 0, _completed = 0;
     std::atomic<bool> _final{false};
     std::atomic<bool> _send_probe_recorded{false};
     std::optional<json> _reset_ack;
@@ -981,6 +1043,15 @@ class handler_scope_t
     ~handler_scope_t () { _measurement.handler_exit (); }
     handler_scope_t (const handler_scope_t &) = delete;
     handler_scope_t &operator= (const handler_scope_t &) = delete;
+
+    void validate_echo (const echo_request_t &request) const
+    {
+        // Entry synchronized with reset. Reset cannot replace the sequence while this handler is active.
+        _measurement.validate_request (request, std::nullopt, std::nullopt,
+                                       [this] () -> const std::string & {
+                                           return _measurement._reset_seq;
+                                       });
+    }
 
   private:
     measurement_t &_measurement;

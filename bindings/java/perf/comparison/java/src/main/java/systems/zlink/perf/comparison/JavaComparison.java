@@ -21,7 +21,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 public final class JavaComparison {
@@ -35,19 +34,21 @@ public final class JavaComparison {
     private final int size;
     private final Duration timeout;
     private final String payload;
-    private final String runId = UUID.randomUUID().toString();
+    private final String runId;
     private final String cellId;
     private final long[] sequences;
     private final ObjectNode[] streamRequests;
     private long submitted;
     private int peak;
 
-    private JavaComparison(String mode, int size, int streams, int timeout) {
+    private JavaComparison(
+            String mode, int size, int streams, int timeout, String runId, String cellId) {
         this.mode = mode;
         this.size = size;
         this.timeout = Duration.ofMillis(timeout);
         payload = Comparison.payload(size);
-        cellId = mode + "-" + size;
+        this.runId = runId;
+        this.cellId = cellId;
         sequences = new long[streams];
         streamRequests = new ObjectNode[streams];
         for (int stream = 0; stream < streams; stream++) {
@@ -57,17 +58,23 @@ public final class JavaComparison {
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 2) {
-            JavaRouterPeer.run(args[0], Integer.parseInt(args[1]));
-        } else if (args.length == 7) {
+        if ((args.length != 4 && args.length != 9)
+                || args[args.length - 2].isBlank()
+                || args[args.length - 1].isBlank()) {
+            throw new IllegalArgumentException(
+                    "expected target or source workload arguments with run and cell IDs");
+        }
+        if (args.length == 4) {
+            JavaRouterPeer.run(args[0], Integer.parseInt(args[1]), args[2], args[3]);
+        } else {
             new JavaComparison(
                             args[0],
                             Integer.parseInt(args[1]),
                             Integer.parseInt(args[2]),
-                            Integer.parseInt(args[5]))
+                            Integer.parseInt(args[5]),
+                            args[7],
+                            args[8])
                     .run(Integer.parseInt(args[3]), Integer.parseInt(args[4]), args[6]);
-        } else {
-            throw new IllegalArgumentException("expected target or source workload arguments");
         }
     }
 

@@ -37,6 +37,7 @@ TASKS=(
 if [[ "$(uname -s)" == Linux ]]; then
   TASKS+=(":comparison-java:testComparisonTarget" ":comparison-kotlin:testComparisonTarget")
 fi
+TASKS+=("samples/run_samples.sh" ":kotlin-samples:runAllKotlinSamples")
 LOG_DIR="${ROOT_DIR}/build/test-runner-logs"
 
 cd "${ROOT_DIR}"
@@ -98,6 +99,10 @@ run_task() (
     gradle_args=(-p perf)
   fi
   mkdir -p "$(dirname "${log_file}")"
+  if [[ "$task" == samples/run_samples.sh ]]; then
+    "${ROOT_DIR}/$task" 2>&1 | tee "${log_file}"
+    return $?
+  fi
   if command -v timeout >/dev/null 2>&1; then
     timeout "${timeout_seconds}s" ./gradlew "${gradle_args[@]}" "${task}" --no-daemon 2>&1 | tee "${log_file}"
     return $?
@@ -118,19 +123,6 @@ for task in "${TASKS[@]}"; do
     printf '[LOG] %s\n' "${log_file}"
   fi
 done
-
-sample_log="${LOG_DIR}/samples_run_samples.sh.log"
-printf '[RUN] samples/run_samples.sh\n'
-mkdir -p "$(dirname "${sample_log}")"
-if ! "${ROOT_DIR}/samples/run_samples.sh" 2>&1 | tee "${sample_log}"; then
-  printf '[FAIL] samples/run_samples.sh\n'
-  printf '[LOG] %s\n' "${sample_log}"
-  print_report_hints "samples/run_samples.sh"
-  failures=$((failures + 1))
-else
-  printf '[PASS] samples/run_samples.sh\n'
-  printf '[LOG] %s\n' "${sample_log}"
-fi
 
 # Perf runner option parsing and reports (no measurement).
 for perf_test in "${ROOT_DIR}"/perf/{multi,single}/tests/*.sh; do

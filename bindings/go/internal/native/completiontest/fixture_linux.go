@@ -34,6 +34,8 @@ uintptr_t fixture_invalid_wait_context(void);
 void fixture_writable(uint64_t id, uintptr_t context, const char *rid);
 void fixture_writable_result(uint64_t id, uintptr_t context, const char *rid, int result, int terminal_errno);
 void fixture_request(uint64_t id, uintptr_t context);
+void fixture_request_parts(uint64_t id, uintptr_t context, int invalid_second);
+int fixture_reply_releases(void);
 const char *fixture_trace(void);
 */
 import "C"
@@ -78,6 +80,16 @@ func WritableResult(id uint64, context uintptr, rid string, result, terminalErrn
 func Request(id uint64, context uintptr) {
 	C.fixture_request(C.uint64_t(id), C.uintptr_t(context))
 }
+
+func RequestParts(id uint64, context uintptr, invalidSecond bool) {
+	var invalid C.int
+	if invalidSecond {
+		invalid = 1
+	}
+	C.fixture_request_parts(C.uint64_t(id), C.uintptr_t(context), invalid)
+}
+
+func ReplyReleases() int { return int(C.fixture_reply_releases()) }
 
 func Trace() string { return C.GoString(C.fixture_trace()) }
 

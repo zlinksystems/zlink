@@ -28,19 +28,6 @@ inline void close_message_array (zlink_msg_t *parts_, size_t part_count_) noexce
     zlink_multipart_close (parts_, part_count_);
 }
 
-inline std::vector<message_t> take_parts_from_native (zlink_msg_t *parts_, size_t part_count_)
-{
-    try {
-        auto parts = adopt_native_parts (parts_, part_count_);
-        close_message_array (parts_, part_count_);
-        return parts;
-    }
-    catch (...) {
-        close_message_array (parts_, part_count_);
-        throw;
-    }
-}
-
 inline zlink_submit_result_t validate_submit_part (const message_t &part_) noexcept
 {
     if (part_.valid ())

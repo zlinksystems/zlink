@@ -244,6 +244,26 @@ public sealed class test_optimization_guard
     }
 
     [Fact]
+    public void completion_receive_does_not_marshal_record_size_per_receive()
+    {
+        string source = File.ReadAllText(Path.Combine(BindingRoot(), "src",
+            "Zlink", "Runtime", "Messaging", "CompletionOwner.cs"));
+
+        Assert.Empty(Regex.Matches(source, @"\bMarshal\.SizeOf<ZlinkCompletion>\(\)"));
+    }
+
+    [Fact]
+    public void completion_reply_and_receive_share_part_adoption()
+    {
+        string root = Path.Combine(BindingRoot(), "src", "Zlink", "Runtime",
+            "Messaging");
+        string completion = File.ReadAllText(Path.Combine(root, "CompletionOwner.cs"));
+        string vector = File.ReadAllText(Path.Combine(root, "Message.NativeVector.cs"));
+
+        Assert.Single(Regex.Matches(completion + vector, @"\bresult\[i\]\s*=\s*(?:Message\.)?MoveFromNative\("));
+    }
+
+    [Fact]
     public void async_request_retains_payload_only_after_backpressure()
     {
         string path = Path.Combine(BindingRoot(), "src", "Zlink", "Runtime",

@@ -99,7 +99,7 @@ runs are separate smoke results.
 | reset | Stops submission, terminates remaining work and confirms the same resetSeq from all participants | Excluded |
 | measured | Owners past the start barrier run load for a monotonic duration | Included |
 | report | When the window ends, collects owner originals and histograms into a cell result without new operations | Excluded |
-| cleanup | Stops clients/servers owned by this cell and cleans up run-owned resources | Excluded |
+| cleanup | Stops clients/servers owned by this cell one at a time, last started first, and cleans up run-owned resources. The replying side must outlive the requesting side so that requests left at the window end get their replies | Excluded |
 
 ### 4.1 Windows and reset
 

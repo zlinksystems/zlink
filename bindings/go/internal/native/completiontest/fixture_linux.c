@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sched.h>
 
@@ -285,6 +286,36 @@ void fixture_request(uint64_t id, uintptr_t context)
     record->kind = ZLINK_COMPLETION_REQUEST;
     record->request_result = ZLINK_REQUEST_OK;
 }
+
+static _Atomic int reply_releases;
+
+static void release_reply_part(void *data, void *hint)
+{
+    (void) hint;
+    free(data);
+    atomic_fetch_add(&reply_releases, 1);
+}
+
+void fixture_request_parts(uint64_t id, uintptr_t context, int invalid_second)
+{
+    fixture_request(id, context);
+    zlink_completion_t *record = &records[write_index - 1];
+    record->reply_part_count = 3;
+    record->reply_parts = calloc(record->reply_part_count, sizeof(zlink_msg_t));
+    assert(record->reply_parts != NULL);
+    atomic_store(&reply_releases, 0);
+    for (size_t i = 0; i < record->reply_part_count; ++i) {
+        if (invalid_second && i == 1)
+            continue;
+        char *data = malloc(64);
+        assert(data != NULL);
+        memset(data, 'a' + (int) i, 64);
+        assert(zlink_msg_init_data(&record->reply_parts[i], data, 64,
+                                   release_reply_part, NULL) == ZLINK_CONFIG_OK);
+    }
+}
+
+int fixture_reply_releases(void) { return atomic_load(&reply_releases); }
 
 zlink_recv_result_t __real_zlink_completion_recv(void *, zlink_completion_t *, zlink_recv_flags_t);
 zlink_recv_result_t __wrap_zlink_completion_recv(void *socket, zlink_completion_t *out, zlink_recv_flags_t flags)

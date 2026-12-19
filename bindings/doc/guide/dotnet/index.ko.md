@@ -331,7 +331,7 @@ RID 자산이 출력에 포함되는지 확인하세요 (`dotnet publish -r <rid
 | `PairRecv` | PAIR 송수신 |
 | `DealerRouterRecv` | DEALER/ROUTER 라우팅 |
 | `RequestReplyAsync` | 비동기 요청/응답 |
-| `PubSubRecv` | PUB/SUB 토픽 |
+| `PubSubRecv` | XPUB/SUB 토픽 |
 | `MonitorRecv` | 소켓 모니터 |
 | `StreamRecv`, `StreamPacketCallback` | STREAM RAW/PACKET pull(legacy sample directory 이름) |
 
