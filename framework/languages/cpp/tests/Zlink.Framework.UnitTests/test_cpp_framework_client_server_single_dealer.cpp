@@ -24,6 +24,7 @@
 #include <zlink/Contracts/Sockets/socket_options.hpp>
 
 #include "channel-header-v1.pb.h"
+#include "runtime/backend/raw_dealer_port.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/client_server/raw_client_server_owner.hpp"
@@ -32,6 +33,7 @@
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/protocol/record_envelope.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
+#include <zlink/framework/detail/deadline_scheduler.hpp>
 #include "../support/runtime_failure_fixture.hpp"
 #include "test_completion_poller_driver.hpp"
 
@@ -78,6 +80,7 @@ struct cs_oneway_t
 {
     static constexpr const char *packet_name = "cs.single.oneway";
     int seq = 0;
+    std::string payload;
 };
 
 } // namespace
@@ -99,7 +102,9 @@ template <> struct zlink::json::dto_traits<cs_echo_reply_t>
 
 template <> struct zlink::json::dto_traits<cs_oneway_t>
 {
-    static constexpr auto fields = std::tuple{zlink::json::field ("seq", &cs_oneway_t::seq)};
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("seq", &cs_oneway_t::seq),
+                 zlink::json::field ("payload", &cs_oneway_t::payload)};
 };
 
 namespace
@@ -1034,6 +1039,9 @@ TEST (ClientServerSingleDealer, SingleServerDisconnectFailsOnlyThatServersInflig
     const int failed_on_a = (!*r1 ? 1 : 0) + (!*r2 ? 1 : 0);
     EXPECT_EQ (1, succeeded_on_b);
     EXPECT_EQ (1, failed_on_a);
+    const auto &failed_result = !*r1 ? *r1 : *r2;
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, failed_result.error_kind ())
+      << (failed_result.error () ? failed_result.error ()->what () : "no error");
 }
 
 // Spec 03 §4, §9: Weight bounds 0, 100, 10000 accepted; -1 and 10001 rejected at startup & runtime.
@@ -1592,6 +1600,422 @@ TEST (ClientServerSingleDealer, SingleDealerHotPathStepsMeasurement)
     std::printf (
       "[STEP_MEASURE] requests=%d total_wire_frames=%d control_frames=%d client_sockets=%zu\n",
       kRequests, total_frames.load (), control_frames.load (), distinct_sockets);
+}
+
+// Spec 06-wire-protocol.ko.md:208-210 (Follow-up 2 item 5):
+// Core rejects a message exceeding the receiver's ZLINK_OPT_MAXMSGSIZE with
+// INVALID_ARGUMENT / EMSGSIZE. Both ClientServer send and request must end as Rejected.
+TEST (ClientServerSingleDealer, OversizedMessageEndsRejectedOnSendAndRequest)
+{
+    zlink::context_t ctx;
+    zlink::router_socket_t router (ctx);
+    router.options ().linger (0ms);
+    router.options ().max_message_size (zlink::byte_size_t::bytes (512));
+    router.set_routing_id (zlink::routing_id_t::from ("raw-max-512"));
+    router.bind ("tcp://127.0.0.1:0");
+    const auto ep = router.options ().last_endpoint ();
+
+    std::atomic_bool stop{false};
+    std::thread srv_thread ([&] {
+        zlink::poller_t poller;
+        poller.add (router, zlink::poll_event_flag_t::pollin, 1);
+        while (!stop.load (std::memory_order_acquire)) {
+            zlink::poll_event_t ev;
+            if (poller.wait (&ev, 1, 20ms) != 1)
+                continue;
+            zlink::received_t rec;
+            while (router.recv (rec, zlink::recv_flags_t::dontwait) == 0) {
+                const auto wire = protocol::decode_record (rec.parts ());
+                if (wire.kind == protocol::record_kind_t::channel && rec.reply_token ()
+                    && rec.routing_id ()) {
+                    const auto header =
+                      messaging::envelope_codec_t{}.decode_header (wire.head, false);
+                    if (header) {
+                        const auto req = parse_echo_request (wire.payload);
+                        messaging::envelope_header_t rh;
+                        rh.kind = messaging::message_kind_t::response;
+                        rh.channel_name = header.value ().channel_name;
+                        rh.message_name = header.value ().message_name;
+                        rh.content_type = "application/json";
+                        const auto body =
+                          zlink::message_t::from_json (cs_echo_reply_t{req.seq, "512", 0});
+                        auto reply_msg =
+                          messaging::envelope_codec_t{}.encode_channel_record (rh, body.bytes ());
+                        router.reply (*rec.routing_id (), *rec.reply_token ())
+                          .message (reply_msg)
+                          .submit ();
+                    }
+                }
+                rec.close ();
+            }
+        }
+    });
+    thread_stop_guard_t guard{stop, {&srv_thread}};
+
+    // Path A: app_t ClientServer runtime (raw_client_server_client_t -> raw_dealer_port_t).
+    {
+        auto client = fw::app_t::create ();
+        client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
+            options.add_client_server_channel ("oversize-app").client ().connect (ep);
+        });
+        auto prov = client.advanced ().services ().build_provider ();
+        running_app_t run_c (client);
+        ASSERT_TRUE (run_c.wait_ready ());
+        auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
+        ASSERT_TRUE (wait_until ([&] { return cs_runtime.is_ready ("oversize-app"); }));
+
+        auto &channels = prov.get_required<fw::channel_client_t> ();
+        const auto small_ok = channels.request ("oversize-app", cs_echo_request_t{1, "ok"})
+                                .timeout (2s)
+                                .async<cs_echo_reply_t> ()
+                                .result ();
+        ASSERT_TRUE (small_ok);
+
+        const auto big_send =
+          channels.send ("oversize-app", cs_oneway_t{2, std::string (4096, 's')})
+            .async ()
+            .result ();
+        ASSERT_FALSE (big_send);
+        EXPECT_EQ (fw::framework_error_kind_t::rejected, big_send.error_kind ())
+          << (big_send.error () ? big_send.error ()->what () : "no error");
+
+        const auto big_req =
+          channels.request ("oversize-app", cs_echo_request_t{3, std::string (4096, 'r')})
+            .timeout (2s)
+            .async<cs_echo_reply_t> ()
+            .result ();
+        ASSERT_FALSE (big_req);
+        EXPECT_EQ (fw::framework_error_kind_t::rejected, big_req.error_kind ())
+          << (big_req.error () ? big_req.error ()->what () : "no error");
+    }
+
+    // Path B: zlink_builder_t channel_native_client_t (channel_outbound_exchange.cpp).
+    {
+        fw::zlink_builder_t builder;
+        builder.channel ("oversize-raw").enable_client ().connect (ep);
+        auto bus = builder.message_bus ();
+        fw::serializer_registry_t serializers;
+        fw::detail::channel_runtime_t::from (bus).bind_serializers (serializers);
+        fw::detail::channel_runtime_t::from (bus).bind_core_context (
+          std::make_shared<zlink::context_t> ());
+        fw::detail::channel_runtime_t::from (bus).add_client_manual_connection ("oversize-raw", ep);
+        fw::channel_client_t raw_client (bus);
+
+        const auto small_ok = raw_client.request ("oversize-raw", cs_echo_request_t{4, "ok"})
+                                .timeout (2s)
+                                .async<cs_echo_reply_t> ()
+                                .result ();
+        ASSERT_TRUE (small_ok);
+
+        const auto big_send =
+          raw_client.send ("oversize-raw", cs_oneway_t{5, std::string (4096, 's')})
+            .async ()
+            .result ();
+        ASSERT_FALSE (big_send);
+        EXPECT_EQ (fw::framework_error_kind_t::rejected, big_send.error_kind ())
+          << (big_send.error () ? big_send.error ()->what () : "no error");
+
+        const auto big_req =
+          raw_client.request ("oversize-raw", cs_echo_request_t{6, std::string (4096, 'r')})
+            .timeout (2s)
+            .async<cs_echo_reply_t> ()
+            .result ();
+        ASSERT_FALSE (big_req);
+        EXPECT_EQ (fw::framework_error_kind_t::rejected, big_req.error_kind ())
+          << (big_req.error () ? big_req.error ()->what () : "no error");
+
+        fw::detail::channel_runtime_t::from (bus).close ();
+    }
+
+    stop.store (true, std::memory_order_release);
+    srv_thread.join ();
+    router.close ();
+}
+
+// Spec 03-client-server-channel.ko.md §7 (Follow-up 2 item 7):
+// When Client disconnects an endpoint while a request is in flight on that endpoint,
+// Core completes the request with ZLINK_REQUEST_NOT_FOUND, which ClientServer must
+// map to Unavailable (not NotFound).
+TEST (ClientServerSingleDealer, ClientDisconnectFailsInflightRequestWithUnavailable)
+{
+    zlink::context_t ctx;
+    zlink::router_socket_t router (ctx);
+    router.options ().linger (0ms);
+    router.options ().peer_weight (zlink::peer_weight_t::value (100));
+    router.set_routing_id (zlink::routing_id_t::from ("raw-cli-disc"));
+    router.bind ("tcp://127.0.0.1:0");
+    const auto ep = router.options ().last_endpoint ();
+
+    zlink::poller_t client_poller;
+    cs::raw_client_server_client_options_t opts;
+    opts.channel_name = "cli-disc-unavail";
+    opts.runtime_failures = std::make_shared<fw::runtime::runtime_failure_collector_t> ();
+    opts.transport_poller = &client_poller;
+    opts.transport_poller_slot = 1;
+    opts.transport_monitor_slot = 2;
+    cs::raw_client_server_client_t client (std::move (opts));
+    client.start ();
+    ASSERT_TRUE (client.connect_endpoint_task (ep).result ().value ());
+
+    std::atomic_bool stop_poll{false};
+    std::thread poll_thread ([&] {
+        while (!stop_poll.load (std::memory_order_acquire)) {
+            zlink::poll_event_t ev;
+            (void) client_poller.wait (&ev, 1, 5ms);
+        }
+    });
+    thread_stop_guard_t guard{stop_poll, {&poll_thread}};
+
+    ASSERT_TRUE (wait_until ([&] {
+        (void) client.drain_monitor_events ().result ();
+        const auto targets = client.snapshot_targets_task ().result ().value ();
+        return !targets.empty () && targets.front ().ready;
+    }));
+
+    // Submit a request via request_with_receiver and hold it on the server without replying.
+    auto req_source = std::make_shared<fw::task_completion_source_t<fw::encoded_payload_t>> ();
+    auto admitted_source = std::make_shared<fw::task_completion_source_t<void>> ();
+    auto body = zlink::message_t::from (R"({"seq":1,"payload":"hold"})");
+    fw::detail::request_receiver_t<fw::encoded_payload_t> receiver{
+      admitted_source,
+      fw::detail::request_callback_t<const fw::result_t<fw::encoded_payload_t> &> (
+        [req_source] (const fw::result_t<fw::encoded_payload_t> &res) {
+            req_source->complete (res);
+        })};
+    client.request_with_receiver (cs_echo_request_t::packet_name, "application/json",
+                                  fw::detail::wire_body_t (std::move (body)),
+                                  std::chrono::steady_clock::now () + 5s, {}, std::move (receiver));
+
+    zlink::received_t held;
+    router.options ().recv_timeout (3s);
+    ASSERT_EQ (0, router.recv (held));
+    held.close ();
+
+    // Client disconnects the endpoint while the request is in flight -> Core returns
+    // ZLINK_REQUEST_NOT_FOUND -> Framework must complete with Unavailable.
+    ASSERT_TRUE (client.disconnect_endpoint_task (ep).result ().value ());
+    const auto res = req_source->task ().result_for (3s);
+    ASSERT_TRUE (res.has_value ());
+    ASSERT_FALSE (*res);
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, res->error_kind ())
+      << (res->error () ? res->error ()->what () : "no error");
+
+    stop_poll.store (true, std::memory_order_release);
+    poll_thread.join ();
+    client.close ();
+    router.close ();
+}
+
+// Spec 01-submit-and-completion.ko.md §10.1 (Follow-up 2 item 1):
+// A request that waits in BACKPRESSURED for more than half its timeout, then is admitted
+// to a server that never replies, must expire at its ORIGINAL absolute deadline
+// (not admission_time + original_timeout).
+TEST (ClientServerSingleDealer, WaitedRequestExpiresAtOriginalDeadlineAfterLateAdmission)
+{
+    zlink::context_t ctx;
+    zlink::router_socket_t router (ctx);
+    router.options ().linger (0ms);
+    router.options ().peer_weight (zlink::peer_weight_t::value (0));
+    router.set_routing_id (zlink::routing_id_t::from ("raw-late-admit"));
+    router.bind ("tcp://127.0.0.1:0");
+    const auto ep = router.options ().last_endpoint ();
+
+    auto client = fw::app_t::create ();
+    client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
+        options.add_client_server_channel ("waited-deadline").client ().connect (ep);
+    });
+    auto prov = client.advanced ().services ().build_provider ();
+    running_app_t run_c (client);
+    ASSERT_TRUE (run_c.wait_ready ());
+
+    auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
+    ASSERT_TRUE (wait_until ([&] {
+        const auto s = cs_runtime.snapshot ("waited-deadline");
+        return !s.targets.empty () && s.targets.front ().state == fw::peer_state_t::ready
+               && s.targets.front ().weight == 0;
+    }));
+
+    auto &channels = prov.get_required<fw::channel_client_t> ();
+    const auto started = std::chrono::steady_clock::now ();
+    auto pending = channels.request ("waited-deadline", cs_echo_request_t{1, "wait"})
+                     .timeout (600ms)
+                     .async<cs_echo_reply_t> ();
+
+    // Wait more than half the timeout (350ms > 300ms) with no eligible server.
+    std::this_thread::sleep_for (350ms);
+    ASSERT_FALSE (pending.result_for (0ms).has_value ());
+
+    // Make the server eligible; receive the request on the server and DO NOT reply.
+    router.options ().peer_weight (zlink::peer_weight_t::value (100));
+    zlink::received_t rec;
+    router.options ().recv_timeout (2s);
+    ASSERT_EQ (0, router.recv (rec)) << "server did not receive waited request after weight > 0";
+    rec.close ();
+
+    // The request must expire at the original ~600ms deadline, NOT at ~950ms (350ms + 600ms).
+    const auto res = pending.result_for (2s);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+      std::chrono::steady_clock::now () - started);
+    ASSERT_TRUE (res.has_value ());
+    ASSERT_FALSE (*res);
+    EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, res->error_kind ())
+      << (res->error () ? res->error ()->what () : "no error");
+    EXPECT_LT (elapsed.count (), 850)
+      << "waited request expired at " << elapsed.count ()
+      << "ms instead of original ~600ms deadline";
+
+    client.stop ();
+    run_c.join ();
+    router.close ();
+}
+
+// Spec 01-submit-and-completion.ko.md §10.1 (Follow-up 2 item 9):
+// Immediately-OK requests register NO deadline entry; BACKPRESSURED requests use the
+// operation owner's deadline index (at most 1 scheduled visit across N requests with
+// non-decreasing deadlines, NOT 1 timer callback per request).
+TEST (ClientServerSingleDealer, BackpressuredRequestsUseOwnerDeadlineIndexNotPerRequestTimers)
+{
+    zlink::context_t ctx;
+    ctx.options ().auto_hwm_enabled (false);
+    zlink::router_socket_t target (ctx);
+    zlink::dealer_socket_t source (ctx);
+    target.options ().linger (0ms);
+    source.options ().linger (0ms);
+    source.options ().send_hwm (zlink::byte_count_t::bytes (64));
+    target.options ().recv_hwm (zlink::byte_count_t::bytes (64));
+    target.set_routing_id (zlink::routing_id_t::from ("idx-target"));
+    source.set_routing_id (zlink::routing_id_t::from ("idx-source"));
+    const std::string ep = "inproc://cs-single-dealer-owner-deadline-index";
+    target.bind (ep);
+
+    auto target_mon = target.monitor_open (zlink::monitor_event::connection_ready);
+    auto source_mon = source.monitor_open (zlink::monitor_event::connection_ready);
+    source.connect (ep);
+    ASSERT_TRUE (wait_for_monitor (source_mon, zlink::monitor_event::connection_ready));
+    ASSERT_TRUE (wait_for_monitor (target_mon, zlink::monitor_event::connection_ready));
+
+    zlink::poller_t source_poller;
+    fw::detail::backend::raw_dealer_port_t source_port (source, nullptr, &source_poller);
+
+    auto &scheduler = fw::detail::deadline_scheduler_t::instance ();
+
+    // Immediately-OK request must not touch deadline_scheduler at all.
+    {
+        const auto before_ok = scheduler.scheduled_count ();
+        fw::detail::backend::raw_message_t parts{fw::detail::backend::raw_bytes_t (16, 0x41)};
+        auto ok_req = source_port.request (parts, 2s);
+        zlink::received_t rec;
+        target.options ().recv_timeout (2s);
+        ASSERT_EQ (0, target.recv (rec));
+        auto reply = zlink::message_t::from ("ok");
+        target.reply (*rec.routing_id (), *rec.reply_token ()).message (reply).submit ();
+        rec.close ();
+        const auto deadline = std::chrono::steady_clock::now () + 2s;
+        while (!ok_req.await_ready () && std::chrono::steady_clock::now () < deadline) {
+            zlink::poll_event_t ev;
+            (void) source_poller.wait (&ev, 1, 5ms);
+        }
+        ASSERT_TRUE (ok_req.await_ready ());
+        EXPECT_EQ (zlink::request_result_t::ok, ok_req.result ().value ().terminal);
+        EXPECT_EQ (before_ok, scheduler.scheduled_count ())
+          << "immediately-OK request must not schedule a Framework deadline entry";
+    }
+
+    // Pause target and fill HWM so subsequent requests enter BACKPRESSURED.
+    target.set_receive_flow_state (zlink::receive_flow_state_t::paused);
+    ASSERT_TRUE (wait_until ([&] { return source_mon.status ().flow_paused_connections == 1u; }));
+
+    std::optional<fw::task_t<zlink::submit_result_t>> parked_send;
+    fw::detail::backend::raw_message_t filler{fw::detail::backend::raw_bytes_t (256, 0x42)};
+    for (int i = 0; i < 4096 && !parked_send; ++i) {
+        auto sent = source_port.send_result (filler);
+        if (!sent.await_ready ())
+            parked_send.emplace (std::move (sent));
+    }
+    ASSERT_TRUE (parked_send.has_value ());
+
+    // Submit 12 backpressured requests with increasing deadlines -> at most 1 scheduler visit!
+    const auto before = scheduler.scheduled_count ();
+    const auto base_deadline = std::chrono::steady_clock::now () + 200ms;
+    std::vector<fw::task_t<fw::detail::backend::raw_request_completion_t>> requests;
+    constexpr int kCount = 12;
+    requests.reserve (kCount);
+    for (int i = 0; i < kCount; ++i) {
+        const auto dl = base_deadline + std::chrono::milliseconds (i * 10);
+        requests.push_back (source_port.request (filler, 500ms, {}, {}, dl));
+    }
+    const auto scheduled_delta = scheduler.scheduled_count () - before;
+    EXPECT_LE (scheduled_delta, 1u)
+      << "expected owner deadline index (<=1 scheduled visit for " << kCount
+      << " non-decreasing deadlines), got " << scheduled_delta;
+
+    // Wait for all 12 to expire with deadline_exceeded.
+    const auto wait_limit = std::chrono::steady_clock::now () + 2s;
+    while (std::chrono::steady_clock::now () < wait_limit) {
+        const bool all_done = std::all_of (
+          requests.begin (), requests.end (), [] (const auto &r) { return r.await_ready (); });
+        if (all_done)
+            break;
+        zlink::poll_event_t ev;
+        (void) source_poller.wait (&ev, 1, 5ms);
+    }
+    for (int i = 0; i < kCount; ++i) {
+        ASSERT_TRUE (requests[i].await_ready ()) << "request " << i << " did not expire";
+        ASSERT_FALSE (requests[i].result ());
+        EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded,
+                   requests[i].result ().error_kind ());
+    }
+
+    source_port.close ();
+    source_mon.close ();
+    target_mon.close ();
+    source.close ();
+    target.close ();
+}
+
+// Spec 06-observability/01-runtime-monitoring.ko.md:255-256 (Follow-up 2 item 2):
+// Target weight defaults to 100 until Core notifies a change via ZLINK_EVENT_PEER_WEIGHT_CHANGED.
+TEST (ClientServerSingleDealer, UnconnectedTargetDefaultsWeightTo100UntilCoreNotifies)
+{
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto client = fw::app_t::create ();
+    client.add_zlink_framework ([store] (fw::zlink_framework_options_t &options) {
+        options.configure_locations ().polling_interval = 50ms;
+        options.add_location_store (store);
+        options.add_client_server_channel ("default-w100").client ();
+    });
+    auto prov = client.advanced ().services ().build_provider ();
+    // Publish a live owner lease and a ClientServer Server descriptor with weight=50
+    // on an unreachable endpoint so the client observes it while connecting (before Core weight).
+    auto &repo = prov.get_required<fw::location_repository_t> ();
+    const auto claim = repo.claim_owner_lease ("unreachable-owner", 60s).result ().value ();
+    const auto *claimed = std::get_if<fw::owner_lease_claimed_t> (&claim);
+    ASSERT_NE (nullptr, claimed);
+    fw::client_server_server_descriptor_t desc;
+    desc.channel_name = "default-w100";
+    desc.server_rid = zlink::routing_id_t::from ("unreach-srv");
+    desc.lifecycle_generation = 1;
+    desc.descriptor_revision = 1;
+    desc.endpoint = "tcp://127.0.0.1:1";
+    desc.weight = 50;
+    desc.state = fw::framework_runtime_state_t::serving;
+    desc.owner_id = claimed->token.owner_id;
+    desc.lease_generation = claimed->token.lease_generation;
+    const auto written =
+      repo.update_client_server (desc, fw::location_write_intent_t::new_claim).result ().value ();
+    ASSERT_EQ (fw::location_write_status_t::stored, written.status);
+
+    running_app_t run_c (client);
+    ASSERT_TRUE (run_c.wait_ready ());
+
+    auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
+    ASSERT_TRUE (wait_until ([&] {
+        return !cs_runtime.snapshot ("default-w100").targets.empty ();
+    }));
+    const auto snap = cs_runtime.snapshot ("default-w100");
+    ASSERT_EQ (1u, snap.targets.size ());
+    EXPECT_EQ (100, snap.targets.front ().weight)
+      << "target weight must default to 100 until Core notifies peer_weight_changed";
 }
 
 } // namespace

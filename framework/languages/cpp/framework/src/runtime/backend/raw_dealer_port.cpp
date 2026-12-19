@@ -14,12 +14,235 @@
 #include <zlink/Contracts/Sockets/message_socket_contracts.hpp>
 #include <zlink/Contracts/Sockets/results.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <stdexcept>
 #include <utility>
 
 namespace zlink::framework::detail::backend
 {
+
+// Spec 01-submit-and-completion.ko.md §10.1:
+// Operation-owner deadline index for BACKPRESSURED DEALER requests.
+// Immediately-OK requests never enter this index (Core request timeout decides).
+// BACKPRESSURED requests stay registered until request completion (including
+// after late admission) and expire via one shared owner visit on
+// deadline_scheduler_t rather than per-request timer objects/callbacks.
+struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_index_t>
+{
+    using clock_t = std::chrono::steady_clock;
+    using time_point_t = clock_t::time_point;
+    static constexpr std::size_t slot_count = 256;
+    static constexpr auto tick = std::chrono::milliseconds (1);
+    static constexpr auto revolution = tick * static_cast<int> (slot_count);
+
+    struct sink_base_t
+    {
+        virtual ~sink_base_t () = default;
+        virtual void invoke (result_t<raw_request_completion_t> result) = 0;
+    };
+
+    template <typename TCallback> struct sink_t final : sink_base_t
+    {
+        explicit sink_t (TCallback callback) : callback (std::move (callback)) {}
+        void invoke (result_t<raw_request_completion_t> result) override
+        {
+            callback (std::move (result));
+        }
+        TCallback callback;
+    };
+
+    struct entry_t
+    {
+        time_point_t deadline{};
+        std::size_t slot = slot_count;
+        entry_t *prev = nullptr;
+        entry_t *next = nullptr;
+        std::shared_ptr<entry_t> wheel_ref;
+        std::unique_ptr<sink_base_t> sink;
+    };
+
+    dealer_deadline_index_t () : _origin (clock_t::now ()) {}
+
+    ~dealer_deadline_index_t () noexcept
+    {
+        std::shared_ptr<deadline_state_t> visit;
+        std::vector<std::shared_ptr<entry_t>> dropped_refs;
+        std::vector<std::unique_ptr<sink_base_t>> dropped_sinks;
+        {
+            std::lock_guard lock (_mutex);
+            visit = std::move (_scheduled_visit);
+            for (std::size_t s = 0; s < slot_count; ++s) {
+                auto *cur = _heads[s];
+                _heads[s] = nullptr;
+                _tails[s] = nullptr;
+                while (cur) {
+                    auto *next = cur->next;
+                    cur->prev = nullptr;
+                    cur->next = nullptr;
+                    cur->slot = slot_count;
+                    if (cur->sink)
+                        dropped_sinks.push_back (std::move (cur->sink));
+                    if (cur->wheel_ref)
+                        dropped_refs.push_back (std::move (cur->wheel_ref));
+                    cur = next;
+                }
+            }
+            _entry_count = 0;
+        }
+        if (visit)
+            visit->cancelled.store (true, std::memory_order_release);
+        dropped_sinks.clear ();
+        dropped_refs.clear ();
+    }
+
+    template <typename TCallback>
+    std::shared_ptr<entry_t> register_pending (time_point_t deadline, TCallback callback)
+    {
+        auto entry = std::make_shared<entry_t> ();
+        entry->deadline = deadline;
+        entry->sink = std::make_unique<sink_t<TCallback>> (std::move (callback));
+
+        std::shared_ptr<deadline_state_t> schedule_visit;
+        time_point_t schedule_at{};
+        {
+            std::lock_guard lock (_mutex);
+            const auto now = clock_t::now ();
+            const auto relative =
+              deadline <= _origin
+                ? std::chrono::milliseconds::zero ()
+                : std::chrono::ceil<std::chrono::milliseconds> (deadline - _origin);
+            const auto slot = static_cast<std::size_t> (relative.count ()) & (slot_count - 1);
+            entry->slot = slot;
+            entry->prev = _tails[slot];
+            entry->next = nullptr;
+            entry->wheel_ref = entry;
+            if (entry->prev)
+                entry->prev->next = entry.get ();
+            else
+                _heads[slot] = entry.get ();
+            _tails[slot] = entry.get ();
+            ++_entry_count;
+
+            const auto desired = std::min (deadline, now + revolution);
+            if (!_scheduled_visit || desired < _scheduled_at) {
+                if (_scheduled_visit)
+                    _scheduled_visit->cancelled.store (true, std::memory_order_release);
+                schedule_visit = std::make_shared<deadline_state_t> ();
+                _scheduled_visit = schedule_visit;
+                _scheduled_at = desired;
+                schedule_at = desired;
+            }
+        }
+        if (schedule_visit) {
+            std::weak_ptr<dealer_deadline_index_t> weak = shared_from_this ();
+            deadline_scheduler_t::instance ().schedule (
+              schedule_at, schedule_visit, [weak, visit = schedule_visit] {
+                  if (const auto active = weak.lock ())
+                      active->expire_due (visit);
+              });
+        }
+        return entry;
+    }
+
+    void complete (const std::shared_ptr<entry_t> &entry,
+                   result_t<raw_request_completion_t> result)
+    {
+        std::unique_ptr<sink_base_t> sink;
+        std::shared_ptr<entry_t> ref;
+        {
+            std::lock_guard lock (_mutex);
+            sink = std::move (entry->sink);
+            if (entry->slot < slot_count)
+                ref = unlink_locked (*entry);
+        }
+        ref.reset ();
+        if (sink)
+            sink->invoke (std::move (result));
+    }
+
+    void expire_due (const std::shared_ptr<deadline_state_t> &visit)
+    {
+        std::vector<std::unique_ptr<sink_base_t>> expired;
+        std::vector<std::shared_ptr<entry_t>> dropped_refs;
+        std::shared_ptr<deadline_state_t> next_visit;
+        time_point_t next_at{};
+        {
+            std::lock_guard lock (_mutex);
+            if (_scheduled_visit != visit)
+                return;
+            _scheduled_visit.reset ();
+            _scheduled_at = time_point_t::max ();
+            if (_entry_count == 0)
+                return;
+
+            const auto now = clock_t::now ();
+            time_point_t min_remaining = time_point_t::max ();
+            for (std::size_t s = 0; s < slot_count; ++s) {
+                auto *cur = _heads[s];
+                while (cur) {
+                    auto *next = cur->next;
+                    if (cur->deadline <= now) {
+                        if (auto sink = std::move (cur->sink))
+                            expired.push_back (std::move (sink));
+                        dropped_refs.push_back (unlink_locked (*cur));
+                    } else if (cur->deadline < min_remaining) {
+                        min_remaining = cur->deadline;
+                    }
+                    cur = next;
+                }
+            }
+            if (_entry_count > 0) {
+                next_at = std::min (min_remaining, now + revolution);
+                next_visit = std::make_shared<deadline_state_t> ();
+                _scheduled_visit = next_visit;
+                _scheduled_at = next_at;
+            }
+        }
+        if (next_visit) {
+            std::weak_ptr<dealer_deadline_index_t> weak = shared_from_this ();
+            deadline_scheduler_t::instance ().schedule (
+              next_at, next_visit, [weak, visit = next_visit] {
+                  if (const auto active = weak.lock ())
+                      active->expire_due (visit);
+              });
+        }
+        dropped_refs.clear ();
+        for (auto &sink : expired) {
+            sink->invoke (detail::boundary_failure<raw_request_completion_t> (
+              detail::boundary_error_t::timed_out, "request deadline expired"));
+        }
+    }
+
+  private:
+    std::shared_ptr<entry_t> unlink_locked (entry_t &entry) noexcept
+    {
+        const auto slot = entry.slot;
+        if (entry.prev)
+            entry.prev->next = entry.next;
+        else
+            _heads[slot] = entry.next;
+        if (entry.next)
+            entry.next->prev = entry.prev;
+        else
+            _tails[slot] = entry.prev;
+        entry.prev = nullptr;
+        entry.next = nullptr;
+        entry.slot = slot_count;
+        --_entry_count;
+        return std::move (entry.wheel_ref);
+    }
+
+    const time_point_t _origin;
+    std::mutex _mutex;
+    std::array<entry_t *, slot_count> _heads{};
+    std::array<entry_t *, slot_count> _tails{};
+    std::size_t _entry_count = 0;
+    std::shared_ptr<deadline_state_t> _scheduled_visit;
+    time_point_t _scheduled_at = time_point_t::max ();
+};
+
 raw_dealer_port_t::raw_dealer_port_t (zlink::dealer_socket_t &socket,
                                       std::shared_ptr<std::mutex> shared_socket_mutex,
                                       zlink::poller_t *shared_poller,
@@ -41,7 +264,8 @@ raw_dealer_port_t::raw_dealer_port_t (std::shared_ptr<zlink::dealer_socket_t> so
     _poller_slot (poller_slot == 0 ? 1 : poller_slot),
     _socket (_lifetime.get ()),
     _socket_mutex (shared_socket_mutex ? std::move (shared_socket_mutex)
-                                       : std::make_shared<std::mutex> ())
+                                       : std::make_shared<std::mutex> ()),
+    _deadline_index (std::make_shared<dealer_deadline_index_t> ())
 {
     _poller->add (*_lifetime,
                   zlink::poll_event_flag_t::pollin | zlink::poll_event_flag_t::pollout
@@ -91,9 +315,11 @@ class physical_request_credit_t
 };
 
 // The binding's reply timeout starts at admission. A parked dealer request
-// keeps the original Framework deadline through both admission and reply.
+// keeps the original Framework deadline through both admission and reply via
+// the port's single operation-owner deadline index.
 template <typename TCompletion>
 void observe_dealer_request_completion (
+  std::shared_ptr<dealer_deadline_index_t> deadline_index,
   request_submission_stages_t stages,
   TCompletion completion,
   runtime::mesh::service_liveness_registry_t::connection_t admission,
@@ -113,34 +339,13 @@ void observe_dealer_request_completion (
         return;
     }
 
-    struct pending_t
-    {
-        explicit pending_t (TCompletion callback) : completion (std::move (callback)) {}
-
-        void finish (result_t<raw_request_completion_t> result)
-        {
-            if (!settled.exchange (true, std::memory_order_acq_rel))
-                completion (std::move (result));
-        }
-
-        TCompletion completion;
-        std::atomic_bool settled{false};
-    };
-    auto pending = std::make_shared<pending_t> (std::move (completion));
-    auto timer = std::make_shared<deadline_state_t> ();
-    deadline_scheduler_t::instance ().schedule (deadline, timer, [weak = std::weak_ptr (pending)] {
-        if (const auto current = weak.lock ()) {
-            current->finish (detail::boundary_failure<raw_request_completion_t> (
-              detail::boundary_error_t::timed_out, "request deadline expired"));
-        }
-    });
+    auto entry = deadline_index->register_pending (deadline, std::move (completion));
     observe_request_completion (
       std::move (stages),
-      [pending = std::move (pending), timer = std::move (timer),
+      [deadline_index = std::move (deadline_index), entry = std::move (entry),
        credit = std::move (credit)] (result_t<raw_request_completion_t> result) mutable {
           credit.release ();
-          timer->cancelled.store (true, std::memory_order_release);
-          pending->finish (std::move (result));
+          deadline_index->complete (entry, std::move (result));
       },
       std::move (admission), std::move (admitted));
 }
@@ -292,7 +497,7 @@ try {
         auto stages =
           submit_request_once ([&] { return std::move (operation).timeout (remaining).async (); });
         observe_dealer_request_completion (
-          std::move (stages),
+          _deadline_index, std::move (stages),
           [source] (result_t<raw_request_completion_t> completion) {
               source->complete (std::move (completion));
           },
@@ -356,7 +561,7 @@ void raw_dealer_port_t::request_message (
             return std::move (operation).timeout (remaining).async ();
         });
         observe_dealer_request_completion (
-          std::move (stages),
+          _deadline_index, std::move (stages),
           [finish = std::move (finish)] (result_t<raw_request_completion_t> result) mutable {
               finish (result);
           },

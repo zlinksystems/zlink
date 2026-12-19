@@ -19,6 +19,8 @@ class dealer_socket_t;
 namespace zlink::framework::detail::backend
 {
 
+struct dealer_deadline_index_t;
+
 class raw_dealer_port_t
 {
   public:
@@ -68,6 +70,7 @@ class raw_dealer_port_t
     std::uintptr_t _poller_slot;
     std::atomic<zlink::dealer_socket_t *> _socket;
     std::shared_ptr<std::mutex> _socket_mutex;
+    std::shared_ptr<dealer_deadline_index_t> _deadline_index;
     // Reused for every receive so the binding owns one stable receive buffer.
     zlink::received_t _received;
 };
