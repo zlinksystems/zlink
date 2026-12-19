@@ -38,6 +38,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <functional>
 #include <future>
 #include <fstream>
 #include <memory>
@@ -2373,6 +2374,48 @@ void verify_listener_status_is_not_configured (zlink::framework::framework_runti
 
 // Spec client-server-channel §3.3: a manual endpoint needs no Location Store, and the
 // client still sends hello and waits for admit (wire-protocol, ClientServer admission).
+zlink::framework::task_t<void> resume_after_reply (zlink::framework::channel_client_t &channels,
+                                                   std::function<void ()> resumed)
+{
+    (void) co_await channels.request_to_channel ("no-store-manual", other_owner_request_t{})
+      .async<std::string> ();
+    resumed ();
+}
+
+// #56: the replies of one receive rotation resume their callers independently. The last caller
+// but one blocks its thread until the last one runs. When one rotation brings both replies, no
+// later rotation helps: the waiting role itself must leave the last caller to another worker
+// (§4.4).
+void verify_blocked_caller_holds_no_other_reply (zlink::framework::channel_client_t &channels)
+{
+    if (same_owner_probe_requires_multiple_workers ())
+        return;
+    const auto submitter = std::this_thread::get_id ();
+    int blocked_rounds = 0;
+    for (int round = 0; round != 300; ++round) {
+        constexpr int count = 32;
+        std::atomic_int resumed{0};
+        std::atomic_bool blocked{false}, held{false};
+        std::vector<zlink::framework::task_t<void>> callers;
+        for (int index = 0; index != count; ++index)
+            callers.push_back (resume_after_reply (channels, [&] {
+                if (++resumed != count - 1 || std::this_thread::get_id () == submitter)
+                    return;
+                blocked = true;
+                const auto deadline = std::chrono::steady_clock::now () + 5s;
+                while (resumed.load () != count && std::chrono::steady_clock::now () < deadline)
+                    std::this_thread::yield ();
+                held = resumed.load () != count;
+            }));
+        for (auto &caller : callers)
+            assert (caller.result_for (10s));
+        assert (!held && "a blocked caller held the last caller of its rotation");
+        blocked_rounds += blocked;
+    }
+    std::fprintf (stderr, "blocked caller rounds=%d\n", blocked_rounds);
+    assert (blocked_rounds != 0);
+}
+
 void verify_manual_client_without_location_store_is_admitted_and_answered ()
 {
     auto server = zlink::framework::app_t::create ();
@@ -2422,6 +2465,7 @@ void verify_manual_client_without_location_store_is_admitted_and_answered ()
                    .async<std::string> ();
     const auto result = reply.result_for (10s);
     assert (result && result->value () == "other");
+    verify_blocked_caller_holds_no_other_reply (channels);
     client.stop ();
     client_thread.join ();
     server.stop ();

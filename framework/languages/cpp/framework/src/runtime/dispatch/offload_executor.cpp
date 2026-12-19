@@ -132,6 +132,30 @@ void run_native_batch (offload_executor_t::turns_t &items,
 }
 } // namespace
 
+offload_executor_t::receive_pause_t::receive_pause_t (offload_executor_t &executor,
+                                                      role_t &role) noexcept :
+    _executor (executor), _role (role)
+{
+    _executor.pause_receiving (_role);
+}
+
+offload_executor_t::receive_pause_t::~receive_pause_t ()
+{
+    std::lock_guard lock (_executor._mutex);
+    *_role._receiving = true;
+}
+
+void offload_executor_t::pause_receiving (role_t &role)
+{
+    // Only the thread holding the role writes the flag.
+    if (!*role._receiving)
+        return;
+    {
+        std::lock_guard lock (_mutex);
+        *role._receiving = false;
+    }
+    dispatch_pending ();
+}
 
 bool offload_executor_t::try_submit_native (std::function<void ()> work)
 {
@@ -164,12 +188,12 @@ bool offload_executor_t::try_submit_native_batch (turns_t &work)
     return true;
 }
 
-void offload_executor_t::push_batch_locked (turns_t &work)
+void offload_executor_t::push_batch_locked (turns_t &work, std::shared_ptr<const bool> receiving)
 {
     if (!idle_workers_exceed_locked (_queue.size ()) && _live_workers < _max_worker_count)
         start_worker_locked ();
-    _queue.push_back (
-      work_item_t{std::make_shared<native_batch_t> (std::move (work)), std::nullopt});
+    _queue.push_back (work_item_t{
+      std::make_shared<native_batch_t> (std::move (work), std::move (receiving)), std::nullopt});
     work.clear ();
 }
 
@@ -469,11 +493,20 @@ void offload_executor_t::remove_idle_locked (worker_t &worker) noexcept
 }
 
 std::deque<offload_executor_t::work_item_t>::iterator
-offload_executor_t::next_assignable_locked () noexcept
+offload_executor_t::next_assignable_locked (bool rotating) noexcept
 {
-    return std::find_if (_queue.begin (), _queue.end (), [] (const auto &item) {
+    return std::find_if (_queue.begin (), _queue.end (), [this, rotating] (const auto &item) {
         const auto *batch = std::get_if<std::shared_ptr<native_batch_t>> (&item.work);
-        return !batch || (*batch)->assigned < (*batch)->unclaimed ();
+        if (!batch)
+            return true;
+        // The role that handed the batch over ends its rotation or pauses soon
+        // and then looks here itself.
+        if (rotating && (*batch)->receiving && *(*batch)->receiving)
+            return false;
+        // Workers do not return to the idle set of a stopping pool, so each
+        // of them takes an item first.
+        const auto unclaimed = (*batch)->unclaimed ();
+        return (*batch)->assigned < (_stopping ? unclaimed : std::min<std::size_t> (unclaimed, 1));
     });
 }
 
@@ -489,10 +522,10 @@ void offload_executor_t::begin_batch_locked (worker_t &worker) noexcept
 }
 
 std::shared_ptr<offload_executor_t::worker_t>
-offload_executor_t::assign_worker_locked (worker_t *current)
+offload_executor_t::assign_worker_locked (worker_t *current, bool rotation_ended)
 {
     drop_exhausted_batches_locked ();
-    const auto work = next_assignable_locked ();
+    const auto work = next_assignable_locked (!current && !rotation_ended);
     if (work == _queue.end ())
         return nullptr;
     // An assigned current worker is the receiver returning from publication;
@@ -566,13 +599,24 @@ std::shared_ptr<offload_executor_t::worker_t> offload_executor_t::try_handoff (w
             return nullptr;
         // Publish the whole rotation under this lock. Each continuation stays
         // separately claimable by any worker of the pool (§4.4).
-        push_batch_locked (*turns);
+        push_batch_locked (*turns, role->_receiving);
         // Without an idle worker the receiver keeps its role and busy workers
         // take the queued continuations when their current item returns.
         if (!_idle_head)
             return nullptr;
     }
     return assign_worker_locked (&worker);
+}
+
+std::shared_ptr<offload_executor_t::worker_t>
+offload_executor_t::assign_after_rotation (const role_t &role)
+{
+    // Without a handoff no worker joined the batches in this rotation, and the
+    // role may not pause for long. One more worker passes a blocked item.
+    if (!*role._receiving)
+        return nullptr;
+    std::lock_guard lock (_mutex);
+    return assign_worker_locked (nullptr, true);
 }
 
 void offload_executor_t::worker_loop (worker_t &worker)
@@ -618,6 +662,14 @@ void offload_executor_t::worker_loop (worker_t &worker)
                 continue;
             }
             begin_batch_locked (worker);
+            // The next worker is on its way before this one can block.
+            const auto following =
+              std::holds_alternative<std::shared_ptr<native_batch_t>> (worker.assignment->work)
+                ? assign_worker_locked (nullptr)
+                : nullptr;
+            lock.unlock ();
+            if (following)
+                following->ready.notify_one ();
         }
         auto &item = *worker.assignment;
         if (auto *role = std::get_if<std::shared_ptr<role_t>> (&item.work)) {
@@ -633,15 +685,18 @@ void offload_executor_t::worker_loop (worker_t &worker)
                     } publication{std::exchange (_publishing_executor, this)};
                     published = (*role)->publish ();
                 }
-                auto successor = try_handoff (worker);
-                if (successor)
-                    successor->ready.notify_one ();
-                else
+                auto woken = try_handoff (worker);
+                if (!woken) {
                     (*role)->dispatch_remaining ();
-                if (published || successor)
+                    woken = assign_after_rotation (**role);
+                }
+                if (woken)
+                    woken->ready.notify_one ();
+                if (published || woken)
                     dispatch_pending ();
                 continue;
             }
+            pause_receiving (**role);
         } else {
             // A receiver must never be mistaken for a reusable application
             // worker, including while running management turns before wait.
