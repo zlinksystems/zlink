@@ -30,7 +30,7 @@ title: "Service Wire Protocol"
 | [1. Schema And Generation Boundary](#1-schema-and-generation-boundary) | Normative `.proto` authority, what generated code owns, format ownership by layer, `.proto` writing rules, validator, and Location Store authority keys (moved to the storage-format chapter) |
 | [2. Record Framing And Decode](#2-record-framing-and-decode) | Record layout (kind, head length, head and payload in one part), post-parse validation, payload size limits |
 | [3. Command Space](#3-command-space) | The list of 53 commands and their roles, Message Follow and session-replacement notifications |
-| [4. Admission And Connection Fence](#4-admission-and-connection-fence) | The hello/admit/reject procedure, DescriptorRevision ordering, ClientServer direction |
+| [4. Admission And Connection Fence](#4-admission-and-connection-fence) | The RouteMesh hello/admit/reject procedure, DescriptorRevision ordering, ClientServer direction |
 | [5. Service Liveness](#5-service-liveness) | The livenessProbe/Ack cycle, the Classic fanout beacon, subscriber-ready determination |
 | [6. Typed Application Message JSON](#6-typed-application-message-json) | The `framework-json-v1` profile rules |
 | [7. Durable Authority And Explicit Creation](#7-durable-authority-and-explicit-creation) | Generation separation, the creation record, factory failure handling |
@@ -151,7 +151,7 @@ by the standard protobuf generator and the generated validator.
 
 | kind | head | Used for |
 |---|---|---|
-| `0x01` | `ServiceRecord` | service-wire records (all of RouteMesh, ClientServer infrastructure commands) |
+| `0x01` | `ServiceRecord` | RouteMesh service-wire records. Not used on a ClientServer connection |
 | `0x02` | `ChannelHeader` (`channel-header-v1.proto`, [§1](#1-schema-and-generation-boundary)) | ClientServer application records |
 
 - **A record is one part.** A Core message with two or more parts, a message shorter than 5 bytes, a kind
@@ -214,15 +214,17 @@ correlation is never used.
   several runtime nodes find each other by name and exchange messages — ServerServer applies
   only the absolute `.proto` and wire representation bounds; it has no Framework-level
   message-size cap.
-- On ClientServer, the actual allowed payload size is whichever is smaller: that absolute limit, or `normalizedEffectiveMaxMessageBytes` minus the real envelope overhead.
+- On ClientServer, the actual allowed payload size is whichever is smaller: that absolute limit, or the receiving socket's message-size limit minus the real envelope overhead.
 - No separate, hidden 16 MiB cap applies to the application payload.
 
-The ClientServer complete-message limit is fixed at startup admission.
+**One Core option of the receiving socket, `ZLINK_OPT_MAXMSGSIZE`,** sets the ClientServer complete-message limit.
 
-- The sender uses the smaller of the local and remote `normalizedEffectiveMaxMessageBytes`, and the receiver uses its own admitted limit.
-- This value cannot change during the admitted connection's lifetime, and is applied before allocation.
-- If both sides' limits are 32 MiB, a 17 MiB payload is allowed, since the complete message stays within 32 MiB.
-- RouteMesh admission doesn't carry this field, and an SS sender or receiver doesn't reject a message because of this value. HWM and protocol representation bounds remain separate resource and wire guards.
+- Core announces this value to the peer when connecting, and the sending Core rejects a larger message at submit ([ZMP](../../../../../../../core/doc/spec/core/protocol/01-zmp.en.md)).
+  The framework doesn't negotiate a limit of its own or check each message again.
+- A limit set on the sending side applies only to messages it receives.
+- If the receiving side's limit is 32 MiB, a 17 MiB payload is allowed, since the complete message stays within 32 MiB.
+- Servers of the same ChannelName are configured with the same limit. If they differ, a message can be rejected by the limit of the Server that was picked even when another Server has a larger one.
+- This limit doesn't apply to RouteMesh SS. HWM and protocol representation bounds remain separate resource and wire guards.
 
 ### Typed Payload Envelope
 
@@ -399,7 +401,7 @@ applies only a record matching the retired identity. When the previous session i
 
 ### Admission Procedure
 
-- RouteMesh and ClientServer approve the current physical connection as a service route via `hello → admit|reject`.
+- RouteMesh approves the current physical connection as a service route via `hello → admit|reject`. ClientServer has no such procedure.
   The route and peer state after REJECT is defined by [MeshNode §7.1](../03-spot-actor/03-mesh-node.en.md).
 - A `Hello` whose `wire_major` differs from this implementation's value is rejected. No other command checks `wire_major`. Only nodes deployed at the same version form a mesh, and there is no negotiation. A `hello` from a 0.37.x or older node fails to parse or is rejected, so it does not connect.
 - A manually configured lifecycle token is a non-zero opaque equality token generated by a [CSPRNG](../00-foundation/02-glossary.en.md#csprng), a generator of cryptographically unpredictable random values.
@@ -422,7 +424,7 @@ owns physical pipe selection and replacement.
 ### ClientServer Direction
 
 - A ClientServer connection fixes a single application-attached channel name, the [ChannelName](../00-foundation/02-glossary.en.md#channelname), and a client-to-server direction.
-- The only service-wire records on a ClientServer connection are the infrastructure commands: the client starts `hello` as a Core request and sends/answers the liveness pair; the server answers `admit`/`reject` only on that hello request's reply leg and pushes `update` and liveness.
+- **Only application records (kind `0x02`) travel on a ClientServer connection.** `hello`, `admit`, `reject`, `update`, `livenessProbe`, and `livenessAck` aren't used, and a record of kind `0x01` is a protocol error. Core carries the connection and the weight ([ClientServer §4](03-client-server-channel.en.md#4-weight-and-target-selection)), and the server that receives a record for another ChannelName filters it out ([ClientServer §3.4](03-client-server-channel.en.md#wrong-channel)).
 - Application records on a ClientServer connection do not use service-wire commands. They ride the channel envelope — the one-part record of kind `0x02`, head `ChannelHeader`, then the payload ([§2](#record-layout)) — all four runtimes share for channel messaging. A request rides the Core request envelope and its response/error rides the matching reply leg; a one-way command is a plain send. `channelSend`(18)/`channelRequest`(19) and the command 20 reply travel only on RouteMesh connections. The first part of the application payload carried by RouteMesh `channelSend`(18)/`channelRequest`(19) and `spotSend`(21)/`spotRequest`(22) is the same `ChannelHeader`.
 - [ClientServer Channel §5.3](03-client-server-channel.en.md#53-application-record-contract) defines the internal wire representation of ClientServer application metadata.
 - RouteMesh `channelSend` (18), `channelRequest` (19), `spotSend` (21), and `spotRequest` (22) carry application metadata only in the metadata field (field 13) of the `ChannelHeader` that is the first part of the application payload; value validation, ordering, and the 1,024-byte calculation follow [ClientServer Channel §5.3](03-client-server-channel.en.md#53-application-record-contract). The `metadata` field does not exist in these four command messages, and there is no separate metadata or choice between header and metadata. The `.proto` expresses this prohibition. This rule does not change the metadata representation of other application commands.

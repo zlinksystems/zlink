@@ -661,8 +661,8 @@ The host builds the whole descriptor during startup first. If it exceeds the siz
 it doesn't publish a truncated or split version — the whole startup fails instead. The
 format and version of application state aren't put in the descriptor.
 
-A descriptor existing alone doesn't mean a message can be sent. RouteMesh and
-ClientServer must finish the actual connection's handshake and usage admission too. This
+A descriptor existing alone doesn't mean a message can be sent. RouteMesh must
+finish the actual connection's handshake and usage admission too, and ClientServer needs Core to complete the connection. This
 state is called [ready](../00-foundation/02-glossary.en.md#ready). A fanout subscriber becomes ready
 once it receives, on the per-publisher connection, either the first normal application
 record or a well-formed
