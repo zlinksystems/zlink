@@ -535,7 +535,7 @@ internal sealed class ZLinkClientServerDispatcher(
                         ZLinkChannelReplyWriter.CreateErrorHeader(
                             requestHeader.ChannelName,
                             requestHeader,
-                            ZLinkSubmitFailureMapper.CreateException(
+                            ZLinkRequestFailureMapper.CreateClientServerSubmitException(
                                 error,
                                 $"ClientServer reply failed for '{requestHeader.ChannelName}'"
                             )
