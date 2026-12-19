@@ -1797,16 +1797,15 @@ test('ClientServer admits HELLO and dispatches the separate ChannelHeader record
     'orders',
     router,
     {
-      async dispatch(record, _router, _signal, decodedHeader) {
+      async dispatch(record) {
         assert.equal(record.parts, application);
+        const decodedHeader = channelEnvelope.decodeChannelHeader(record.parts, false, true);
         assert.equal(decodedHeader.channelName, 'orders');
         applicationDispatches.push(decodedHeader.messageName);
       }
     },
     undefined,
-    (record, socket, applicationHeader) => sockets.tryHandleClientServerControl(
-      'orders', record, socket, undefined, applicationHeader
-    ),
+    (record, socket) => sockets.tryHandleClientServerControl('orders', record, socket),
     readyPoller(),
     new ApplicationJobQueue(resolveApplicationJobQueueConfiguration())
   );

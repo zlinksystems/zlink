@@ -566,19 +566,22 @@ export class ZLinkChannelRuntimeLifecycle {
         router,
         dispatcher,
         spotRouteBridge,
-        (received, socket, applicationHeader) =>
+        (received, socket) =>
           this.options.sockets.tryHandleClientServerControl(
             channelName,
             received,
             socket,
-            serverPeers,
-            applicationHeader
+            serverPeers
           ),
         this.options.adapter.createReadablePoller(router),
         this.options.applicationJobQueue,
         (error) =>
           taskRunner.errorSink.reportRuntimeTaskException(`channel:${channelName}:dispatch`, error),
-        this.receiveRoundRobin
+        this.receiveRoundRobin,
+        undefined,
+        undefined,
+        (routingId) =>
+          this.options.sockets.recordClientServerPeerActivity(channelName, routingId, serverPeers)
       );
       this.channelReceiveLoops.push(loop);
       tasks.push(taskRunner.run(`channel:${channelName}`, (signal) => loop.run(signal)));

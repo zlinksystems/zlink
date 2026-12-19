@@ -15,7 +15,8 @@ test('channel dispatch queue carries the existing permit context into its shared
   let afterDispatch = 0;
   const permit = {
     releaseBeforeHandler() { beforeHandler++; },
-    releaseAfterInternalProcessing() { afterDispatch++; }
+    releaseAfterInternalProcessing() { afterDispatch++; },
+    releaseStorage() {}
   };
   const queue = createChannelApplicationDispatchQueue();
   const scheduleWorker = global.queueMicrotask;

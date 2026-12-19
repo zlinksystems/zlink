@@ -12,6 +12,7 @@ import type {
   ZLinkBackendReadablePoller,
   ZLinkChannelBackendAdapter
 } from '../backend/contracts';
+import { decodeRecordKind, RecordKind } from '../foundation/record-envelope';
 import { closeMessages } from './channel-envelope';
 import { tryDecodeChannelHeader } from './channel-envelope-inspection';
 // 같은 계약을 두 곳에 두지 않는다 — channel-multipart가 소유한다.
@@ -46,6 +47,7 @@ export function createChannelApplicationDispatchQueue(): ZLinkSerialExecutionQue
               record.release();
             } finally {
               releaseApplicationJobPermitTurn(permit);
+              permit.releaseStorage();
             }
           }
         },
@@ -57,6 +59,7 @@ export function createChannelApplicationDispatchQueue(): ZLinkSerialExecutionQue
               record.release();
             } finally {
               releaseApplicationJobPermitTurn(permit);
+              permit.releaseStorage();
             }
           }
         }
@@ -69,6 +72,7 @@ export function createChannelApplicationDispatchQueue(): ZLinkSerialExecutionQue
           record.release();
         } finally {
           releaseApplicationJobPermitTurn(permit);
+          permit.releaseStorage();
         }
       }
     } finally {
@@ -100,6 +104,7 @@ interface ZLinkChannelRequestDispatchLoop {
   dispatch(
     received: {
       readonly parts: readonly Message[];
+      readonly payload?: Buffer;
       readonly routingId: unknown;
       readonly spotId?: unknown;
       readonly replyToken: unknown | null;
@@ -159,11 +164,11 @@ interface ZLinkChannelInfrastructureHandler {
   (
     received: {
       readonly parts: readonly Message[];
+      readonly payload?: Buffer;
       readonly routingId: unknown;
       readonly replyToken: unknown | null;
     },
-    router: ZLinkBackendRouterSocket,
-    applicationHeader?: ZLinkChannelEnvelopeHeader
+    router: ZLinkBackendRouterSocket
   ): boolean;
 }
 
@@ -275,7 +280,8 @@ export class ZLinkChannelReceiveLoop {
     reportError?: ZLinkReceiveTaskErrorReporter,
     private readonly roundRobin?: ZLinkReceiveRoundRobinCoordinator,
     private readonly applicationDispatchQueue = createChannelApplicationDispatchQueue(),
-    private readonly receivedAtClock: () => Date = () => new Date()
+    private readonly receivedAtClock: () => Date = () => new Date(),
+    private readonly recordApplicationActivity?: (routingId: unknown) => void
   ) {
     this.inFlight = new ZLinkReceiveTaskTracker(reportError);
     this.receiveOwner = roundRobin?.register() ?? Symbol('channel-receive-owner');
@@ -329,8 +335,10 @@ export class ZLinkChannelReceiveLoop {
                 : this.roundRobin.tryAcquireRawReceiveReservation();
             if (releaseRawReceive === undefined) {
               applicationJobPermit.releaseAfterInternalProcessing();
+              applicationJobPermit.releaseStorage();
               break;
             }
+            let queued = false;
             try {
               // Readiness can become stale during admission; recv owns no_data.
               const received = this.router.recv(1);
@@ -340,7 +348,10 @@ export class ZLinkChannelReceiveLoop {
                 break;
               }
               const receivedAt = this.receivedAtClock();
-              const receivedBytes = messageBytes(received.parts);
+              const receivedBytes =
+                received.payload !== undefined
+                  ? received.payload.byteLength
+                  : messageBytes(received.parts);
               let classification: ReturnType<ZLinkChannelReceiveLoop['classify']>;
               try {
                 classification = this.classify(received);
@@ -357,17 +368,12 @@ export class ZLinkChannelReceiveLoop {
                 received.close();
                 break;
               } else {
+                this.recordApplicationActivity?.(received.routingId);
                 applicationJobPermit.markApplicationQueued();
+                queued = true;
                 const task = this.applicationDispatchQueue.submitPreAdmitted(
                   () =>
-                    this.dispatchAndClose(
-                      received,
-                      signal,
-                      classification.decodedHeader,
-                      true,
-                      undefined,
-                      receivedAt
-                    ),
+                    this.dispatchAndClose(received, signal, undefined, true, undefined, receivedAt),
                   undefined,
                   applicationJobPermit
                 );
@@ -379,6 +385,7 @@ export class ZLinkChannelReceiveLoop {
               // A queued record owns its lease until its dispatch turn ends.
               // Reserved leases (no_data, control, failure, stop) return here.
               applicationJobPermit.releaseUnqueued();
+              if (!queued) applicationJobPermit.releaseStorage();
             }
           }
         }
@@ -407,6 +414,7 @@ export class ZLinkChannelReceiveLoop {
   private async dispatchAndClose(
     received: {
       parts: readonly Message[];
+      payload?: Buffer;
       routingId: unknown;
       spotId?: unknown;
       replyToken: unknown | null;
@@ -427,7 +435,6 @@ export class ZLinkChannelReceiveLoop {
           closeReceived = classification.closeReceived;
           return;
         }
-        decodedHeader = classification.decodedHeader;
       }
       const consumed = await this.dispatcher.dispatch(
         received,
@@ -449,21 +456,18 @@ export class ZLinkChannelReceiveLoop {
 
   private classify(received: {
     parts: readonly Message[];
+    payload?: Buffer;
     routingId: unknown;
     replyToken: unknown | null;
-  }):
-    | { readonly kind: 'consumed'; readonly closeReceived: boolean }
-    | { readonly kind: 'application'; readonly decodedHeader?: ZLinkChannelEnvelopeHeader } {
-    const decodedHeader = tryDecodeChannelHeader(
-      received.parts,
-      this.dispatcher.flowEnabled?.() ?? true,
-      true
-    );
-    if (this.infrastructureHandler?.(received, this.router, decodedHeader) === true) {
+  }): { readonly kind: 'consumed'; readonly closeReceived: boolean } | { readonly kind: 'application' } {
+    const kind = decodeRecordKind(received.parts, received.payload);
+    if (kind === RecordKind.Channel) {
+      return { kind: 'application' };
+    }
+    if (this.infrastructureHandler?.(received, this.router) === true) {
       return { kind: 'consumed', closeReceived: true };
     }
     if (
-      decodedHeader === undefined &&
       this.spotRouteBridge?.handleRouterReceived(
         this.channelName,
         received.routingId as RoutingId,
@@ -473,7 +477,7 @@ export class ZLinkChannelReceiveLoop {
     ) {
       return { kind: 'consumed', closeReceived: false };
     }
-    return { kind: 'application', decodedHeader };
+    return { kind: 'application' };
   }
 }
 

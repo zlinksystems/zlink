@@ -148,28 +148,7 @@ test('ClientServer server ordinary receive refreshes only its peer and expires a
   admitServerPeer(sockets, router, 'active');
   admitServerPeer(sockets, router, 'silent');
   const beforeReceive = performance.now();
-  const { encodeChannelEnvelopeParts, decodeChannelHeader } =
-    require('../../packages/framework/dist/runtime/channels/channel-envelope');
-  const parts = encodeChannelEnvelopeParts(3, 'orders', 'notice', { text: 'ordinary-message' }, undefined, undefined, undefined, undefined, false, undefined, require('./helpers/framework-record').allocateRecordBuffer)
-    .map((part) => Message.from(part.data()));
-  try {
-    assert.equal(
-      sockets.tryHandleClientServerControl(
-        'orders',
-        {
-          parts,
-          routingId: RoutingId.from('active'),
-          replyToken: null
-        },
-        router,
-        undefined,
-        decodeChannelHeader(parts, false, true)
-      ),
-      false
-    );
-  } finally {
-    for (const part of parts) part.close();
-  }
+  sockets.recordClientServerPeerActivity('orders', RoutingId.from('active'));
   const afterReceive = performance.now();
   await sockets.tickClientServerLiveness(beforeReceive + 15_000);
   assert.deepEqual(disconnected, ['silent']);
@@ -216,28 +195,7 @@ test('ClientServer server receive from another routing id does not refresh this 
   const beforeReceive = performance.now();
   peers.get('active').liveness.deadlineMs = beforeReceive + 1_000;
   peers.get('other').liveness.deadlineMs = beforeReceive + 1_000;
-  const { encodeChannelEnvelopeParts, decodeChannelHeader } =
-    require('../../packages/framework/dist/runtime/channels/channel-envelope');
-  const parts = encodeChannelEnvelopeParts(3, 'orders', 'notice', { text: 'ordinary-message' }, undefined, undefined, undefined, undefined, false, undefined, require('./helpers/framework-record').allocateRecordBuffer)
-    .map((part) => Message.from(part.data()));
-  try {
-    assert.equal(
-      sockets.tryHandleClientServerControl(
-        'orders',
-        {
-          parts,
-          routingId: RoutingId.from('other'),
-          replyToken: null
-        },
-        router,
-        undefined,
-        decodeChannelHeader(parts, false, true)
-      ),
-      false
-    );
-  } finally {
-    for (const part of parts) part.close();
-  }
+  sockets.recordClientServerPeerActivity('orders', RoutingId.from('other'));
   const afterReceive = performance.now();
   await sockets.tickClientServerLiveness(beforeReceive + 2_000);
   assert.deepEqual(disconnected, ['active']);

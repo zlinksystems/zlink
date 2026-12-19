@@ -147,6 +147,7 @@ export class ZLinkChannelRequestDispatcher {
   async dispatch(
     received: {
       parts: readonly Message[];
+      payload?: Buffer;
       routingId: unknown;
       spotId?: unknown;
       replyToken: unknown | null;
@@ -171,10 +172,21 @@ export class ZLinkChannelRequestDispatcher {
     }
     let envelope: ReturnType<typeof decodeChannelEnvelope>;
     try {
-      envelope = decodeChannelEnvelope(received.parts, decodedHeader, this.flowEnabled(), true);
+      envelope = decodeChannelEnvelope(
+        received.parts,
+        decodedHeader,
+        this.flowEnabled(),
+        true,
+        received.payload
+      );
     } catch (error) {
       const replyToken = received.replyToken;
-      const info = inspectMalformedChannelHeader(received.parts, this.flowEnabled(), true);
+      const info = inspectMalformedChannelHeader(
+        received.parts,
+        this.flowEnabled(),
+        true,
+        received.payload
+      );
       await this.pipeline.dispatchMalformed({
         info,
         error,
@@ -705,6 +717,7 @@ export class ZLinkRoutePacketDispatcher {
   async dispatch(
     received: {
       parts: readonly Message[];
+      payload?: Buffer;
       routingId: unknown;
       spotId?: unknown;
       replyToken: unknown | null;

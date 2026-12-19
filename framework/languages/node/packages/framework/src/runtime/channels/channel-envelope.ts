@@ -1,5 +1,6 @@
 import {
   decodeRecord,
+  decodeRecordBuffer,
   encodeRecordMessage,
   RecordKind,
   type RecordMessageAllocator
@@ -444,9 +445,15 @@ export function decodeChannelEnvelope(
   parts: readonly Message[],
   decodedHeader?: ZLinkChannelEnvelopeHeader,
   flowEnabled = true,
-  record = false
+  record = false,
+  rawPayload?: Buffer
 ): ZLinkChannelEnvelope {
-  const fields = record ? decodeRecord(parts, RecordKind.Channel) : undefined;
+  const fields =
+    rawPayload !== undefined
+      ? decodeRecordBuffer(rawPayload, RecordKind.Channel)
+      : record
+        ? decodeRecord(parts, RecordKind.Channel)
+        : undefined;
   let header =
     decodedHeader ??
     (fields === undefined

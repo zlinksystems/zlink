@@ -75,17 +75,24 @@ export function encodeRecordMessage<T extends RecordMessage>(
   }
 }
 
-export function decodeRecord<T extends Uint8Array | { data(): Uint8Array }>(
+export function decodeRecordKind<T extends Uint8Array | { data(): Uint8Array }>(
   parts: readonly T[],
-  expectedKind?: RecordKind
-): { kind: RecordKind; head: Buffer; payload: Buffer } {
-  if (parts.length !== 1) protocolError('must contain exactly one part');
+  rawPayload?: Buffer
+): RecordKind | undefined {
+  if (rawPayload !== undefined) {
+    return rawPayload.byteLength >= PREFIX_BYTES ? rawPayload[0] : undefined;
+  }
+  if (parts.length !== 1) return undefined;
   const part = parts[0]!;
   const view = part instanceof Uint8Array ? part : part.data();
-  if (view.byteLength < PREFIX_BYTES) protocolError('prefix is truncated');
-  const bytes = Buffer.isBuffer(view)
-    ? view
-    : Buffer.from(view.buffer, view.byteOffset, view.byteLength);
+  return view.byteLength >= PREFIX_BYTES ? view[0] : undefined;
+}
+
+export function decodeRecordBuffer(
+  bytes: Buffer,
+  expectedKind?: RecordKind
+): { kind: RecordKind; head: Buffer; payload: Buffer } {
+  if (bytes.byteLength < PREFIX_BYTES) protocolError('prefix is truncated');
   const kind = bytes[0];
   if (kind !== RecordKind.Service && kind !== RecordKind.Channel)
     protocolError('has an unknown kind');
@@ -97,6 +104,19 @@ export function decodeRecord<T extends Uint8Array | { data(): Uint8Array }>(
     head: bytes.subarray(PREFIX_BYTES, headEnd),
     payload: bytes.subarray(headEnd)
   };
+}
+
+export function decodeRecord<T extends Uint8Array | { data(): Uint8Array }>(
+  parts: readonly T[],
+  expectedKind?: RecordKind
+): { kind: RecordKind; head: Buffer; payload: Buffer } {
+  if (parts.length !== 1) protocolError('must contain exactly one part');
+  const part = parts[0]!;
+  const view = part instanceof Uint8Array ? part : part.data();
+  const bytes = Buffer.isBuffer(view)
+    ? view
+    : Buffer.from(view.buffer, view.byteOffset, view.byteLength);
+  return decodeRecordBuffer(bytes, expectedKind);
 }
 
 function protocolError(reason: string): never {

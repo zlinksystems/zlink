@@ -1,4 +1,3 @@
-import { decodeRecord, RecordKind } from '../foundation/record-envelope';
 import { inspectRuntime } from '../internal-observation';
 import { RuntimeDisposal } from '../disposal';
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
@@ -913,34 +912,37 @@ export class ZLinkChannelSocketRegistry {
     return peers;
   }
 
+  recordClientServerPeerActivity(
+    channelName: string,
+    routingId: unknown,
+    peers = this.clientServerServerPeersForChannel(channelName)
+  ): void {
+    const rid = String(routingId) as RoutingId;
+    peers.get(rid)?.liveness.recordReceived();
+  }
+
   tryHandleClientServerControl(
     channelName: string,
     received: {
       readonly parts: readonly Message[];
+      readonly payload?: Buffer;
       readonly replyToken: unknown | null;
       readonly routingId: unknown;
     },
     router: ZLinkBackendRouterSocket,
-    peers = this.clientServerServerPeersForChannel(channelName),
-    applicationHeader?: ZLinkChannelEnvelopeHeader
+    peers = this.clientServerServerPeersForChannel(channelName)
   ): boolean {
     const routingId = String(received.routingId) as RoutingId;
     const peer = peers.get(routingId);
     peer?.liveness.recordReceived();
-    if (applicationHeader !== undefined) return false;
-    try {
-      if (decodeRecord(received.parts).kind === RecordKind.Channel) return false;
-    } catch (error) {
-      if (!(error instanceof ZLinkFrameworkException)) throw error;
-      this.reportClientServerProtocolError(channelName, error);
-      return true;
-    }
 
     const replyToken = received.replyToken;
     let reply: Buffer | undefined;
     let record: ReturnType<typeof decodeClientServerControl> | undefined;
     try {
-      record = decodeClientServerControl(clientServerFrameViews(received.parts));
+      record = decodeClientServerControl(
+        received.payload !== undefined ? [received.payload] : clientServerFrameViews(received.parts)
+      );
     } catch (error) {
       if (error instanceof ServiceWireValidationError) {
         if (
@@ -954,7 +956,10 @@ export class ZLinkChannelSocketRegistry {
         if (error.helloRejectReason !== undefined && replyToken !== null) {
           reply = encodeClientServerReject(error.helloRejectReason);
         }
-      } else if (!(error instanceof ServiceWireParseError)) {
+      } else if (
+        !(error instanceof ServiceWireParseError) &&
+        !(error instanceof ZLinkFrameworkException)
+      ) {
         throw error;
       }
       this.reportClientServerProtocolError(channelName, error);

@@ -17,7 +17,7 @@ for (const [bytes, expected] of [[1, 64], [2 * 1024 * 1024, 2], [4 * 1024 * 1024
       'budget',
       { recv() {
         received++;
-        return { parts: [{ size: () => bytes, data() { throw new Error('size accounting must not materialize data'); } }],
+        return { parts: [{ size: () => bytes, data() { return Buffer.from([1, 0, 0, 0, 0]); } }],
           close() { closed++; } };
       } },
       { dispatch() { throw new Error('control records must not enter application dispatch'); } },
