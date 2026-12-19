@@ -472,6 +472,7 @@ test('RouteMesh send, request, and reply write 1-part Buffer with 0 native Messa
   peer.setRoutingId(zlink.RoutingId.from('peer'));
   peer.bind('tcp://127.0.0.1:*');
   const endpoint = peer.options.lastEndpoint;
+  let capturedRouter;
   const runtime = new RawServiceMeshRuntime({
     descriptor: {
       meshName: 'stage',
@@ -492,15 +493,26 @@ test('RouteMesh send, request, and reply write 1-part Buffer with 0 native Messa
       pendingCapacityUsed: 0
     },
     applicationJobQueue: new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()),
-    bindingPort: port
+    bindingPort: {
+      createHost() {
+        const host = port.createHost();
+        return {
+          createRouter() {
+            capturedRouter = host.createRouter();
+            return capturedRouter;
+          },
+          shutdown: () => host.shutdown(),
+          close: () => host.close()
+        };
+      }
+    }
   });
   const allocSpy = t.mock.method(zlink.Message, 'allocate');
   try {
     runtime.start();
-    const router = runtime.requireStarted();
-    router.connectToRoutingId('peer', endpoint);
+    runtime.connectPeerByRoutingId(endpoint, 'peer');
     for (let i = 0; i < 400; i += 1) {
-      if (router.routesSnapshot().some((route) => route.routingId === 'peer')) break;
+      if (capturedRouter.routesSnapshot().some((route) => route.routingId === 'peer')) break;
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
 
