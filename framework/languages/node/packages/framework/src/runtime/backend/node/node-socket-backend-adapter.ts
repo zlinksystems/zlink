@@ -383,7 +383,8 @@ export function wrapSocket<T extends { close(): void }>(
     },
     submitRequest(
       payload: unknown,
-      timeoutMs: number | undefined
+      timeoutMs: number | undefined,
+      deadlineMs?: number
     ): import('@zlink-systems/zlink').RequestSubmission {
       if (!hasRequest || hasRoutedPeer) {
         throw new TypeError('Direct submitRequest requires a DEALER socket.');
@@ -391,7 +392,8 @@ export function wrapSocket<T extends { close(): void }>(
       return submitBindingRawRequest(
         (nativeInstance as T & { request(): ZLinkBindingRequestOperation }).request(),
         payload,
-        timeoutMs
+        timeoutMs,
+        deadlineMs
       );
     },
     request(...args: unknown[]): unknown {

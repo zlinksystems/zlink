@@ -655,7 +655,8 @@ export interface ZLinkBackendDealerSocket extends ZLinkBackendConnectableSocket 
   ): import('../raw-binding-port').ZLinkRawSendSubmission;
   submitRequest?(
     message: MessageLike | readonly MessageLike[],
-    timeoutMs: number | undefined
+    timeoutMs: number | undefined,
+    deadlineMs?: number
   ): ZLinkBackendRequestSubmission;
   request(
     message: MessageLike | readonly MessageLike[],

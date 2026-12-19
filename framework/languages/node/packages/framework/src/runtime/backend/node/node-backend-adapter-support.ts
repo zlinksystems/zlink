@@ -167,7 +167,8 @@ export function submitBindingSend(
 export function submitBindingRawRequest(
   operation: ZLinkBindingRequestOperation,
   payload: unknown,
-  timeoutMs: number | undefined
+  timeoutMs: number | undefined,
+  deadlineMs?: number
 ): import('@zlink-systems/zlink').RequestSubmission {
   try {
     let current: ZLinkBindingRequestSubmitOperation | undefined;
@@ -181,8 +182,18 @@ export function submitBindingRawRequest(
       current = operation.message(toNativeMessageLike(payload));
     }
     current ??= operation.message(Buffer.alloc(0));
-    if (timeoutMs !== undefined) {
-      current = current.timeout(timeoutMs);
+    if (timeoutMs !== undefined || deadlineMs !== undefined) {
+      const remaining =
+        deadlineMs === undefined ? undefined : remainingRequestTimeout('Request', deadlineMs);
+      const effectiveTimeout =
+        timeoutMs === undefined
+          ? remaining
+          : remaining === undefined
+            ? timeoutMs
+            : Math.min(timeoutMs, remaining);
+      if (effectiveTimeout !== undefined) {
+        current = current.timeout(effectiveTimeout);
+      }
     }
     return current.submit();
   } catch (error) {

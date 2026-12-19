@@ -289,15 +289,24 @@ export class ZLinkChannelOutboundOperations {
           packetName,
           correlationId
         });
+        const submitTimeoutMs = remainingRequestTimeout(
+          `Channel request '${channelName}'`,
+          deadlineMs
+        );
         let submission: import('../backend/contracts').ZLinkBackendRequestSubmission;
         try {
-          submission = dealer.submitRequest(payload, timeoutMs);
+          submission = dealer.submitRequest(payload, submitTimeoutMs, deadlineMs);
         } catch (error) {
           throw mapClientServerRequestError(channelName, error, signal);
         }
         if (submission.result !== SubmitResult.Backpressured) {
           // Immediate Ok: zero OperationRegistry registration, zero timer, zero AbortController.
-          onAdmitted?.();
+          try {
+            onAdmitted?.();
+          } catch (error) {
+            consumeAbandonedSubmission(submission);
+            throw error;
+          }
           const counter = this.pendingCounter(channelName);
           counter.count += 1;
           let pendingFinished = false;
@@ -345,53 +354,60 @@ export class ZLinkChannelOutboundOperations {
           };
         }
         // Backpressured slow path: register one logical entry bounded by the original deadline.
-        const remaining = remainingRequestTimeout(`Channel request '${channelName}'`, deadlineMs);
-        const operation = this.requests.begin(remaining, signal, undefined, undefined, replyType);
-        const pending = this.requests.run<TReply>(
-          operation,
-          (receiver) => {
-            this.measureRequest(channelName, operation);
-            operation.mapCaller(
-              (value) => {
-                traceTerminal('succeeded');
-                return value;
-              },
-              (error) => {
-                if (!isRemoteChannelErrorReply(error))
-                  traceTerminal(requestTerminalResult(error, signal));
-                throw error;
-              }
-            );
-            bindingRequestReply(
-              submission as unknown as import('@zlink-systems/zlink').RequestSubmission,
-              receiver,
-              operation,
-              undefined,
-              onAdmitted
-            );
-          },
-          (raw) => {
-            const replyParts = raw as readonly Message[];
-            try {
-              return decodeChannelReply<TReply>(
-                replyParts,
-                this.codecs,
-                operation.replyType,
-                undefined,
-                true
+        let boundToRuntime = false;
+        try {
+          const remaining = remainingRequestTimeout(`Channel request '${channelName}'`, deadlineMs);
+          const operation = this.requests.begin(remaining, signal, undefined, undefined, replyType);
+          const pending = this.requests.run<TReply>(
+            operation,
+            (receiver) => {
+              this.measureRequest(channelName, operation);
+              operation.mapCaller(
+                (value) => {
+                  traceTerminal('succeeded');
+                  return value;
+                },
+                (error) => {
+                  if (!isRemoteChannelErrorReply(error))
+                    traceTerminal(requestTerminalResult(error, signal));
+                  throw error;
+                }
               );
-            } finally {
-              closeMessages(replyParts);
-            }
-          },
-          (error) => mapClientServerRequestError(channelName, error, signal)
-        );
-        return {
-          pending,
-          decode: identityRequestReply<TReply>,
-          mapFailure: identityRequestReply,
-          operation: operation as PendingOperation<TReply>
-        };
+              boundToRuntime = true;
+              bindingRequestReply(
+                submission as unknown as import('@zlink-systems/zlink').RequestSubmission,
+                receiver,
+                operation,
+                undefined,
+                onAdmitted
+              );
+            },
+            (raw) => {
+              const replyParts = raw as readonly Message[];
+              try {
+                return decodeChannelReply<TReply>(
+                  replyParts,
+                  this.codecs,
+                  operation.replyType,
+                  undefined,
+                  true
+                );
+              } finally {
+                closeMessages(replyParts);
+              }
+            },
+            (error) => mapClientServerRequestError(channelName, error, signal)
+          );
+          return {
+            pending,
+            decode: identityRequestReply<TReply>,
+            mapFailure: identityRequestReply,
+            operation: operation as PendingOperation<TReply>
+          };
+        } catch (error) {
+          if (!boundToRuntime) consumeAbandonedSubmission(submission);
+          throw error;
+        }
       }
 
       // Fallback path for test/custom dealers without direct submitRequest or explicit existing operation.
@@ -928,6 +944,15 @@ function mapClientServerRequestError(
     );
   }
   return translated;
+}
+
+function consumeAbandonedSubmission(
+  submission: import('../backend/contracts').ZLinkBackendRequestSubmission
+): void {
+  void submission.admitted.catch(ignoreLateReplyError);
+  void submission.reply.then((replyParts) => {
+    closeMessages(replyParts);
+  }, ignoreLateReplyError);
 }
 
 function raceWithAbortSignal<TReply>(
