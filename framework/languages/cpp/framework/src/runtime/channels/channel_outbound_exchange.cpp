@@ -272,9 +272,15 @@ class channel_native_client_t
             messages.push_back (std::move (wire));
             auto reply = co_await transport->port->request (
               std::move (messages), timeout, {}, admitted, deadline, std::move (pending));
-            if (reply.terminal != zlink::request_result_t::ok)
+            if (reply.terminal != zlink::request_result_t::ok) {
+                if (reply.terminal == zlink::request_result_t::not_found) {
+                    throw detail::make_boundary_exception (
+                      detail::boundary_error_t::disconnected,
+                      "channel request lost its connection");
+                }
                 throw runtime::messaging::map_request_result_exception (reply.terminal,
                                                                         "channel request");
+            }
             const auto record = runtime::protocol::decode_record (
               reply.parts, runtime::protocol::record_kind_t::channel);
             runtime::protocol::retain_record_fields (reply.parts, record, true);

@@ -1367,8 +1367,7 @@ void raw_client_server_client_t::request_with_receiver (
             }
             const auto &completion = raw.value ();
             if (completion.terminal != zlink::request_result_t::ok) {
-                if (const auto terminal = messaging::request_failure_mapper_t{}.transport_terminal (
-                      completion.terminal)) {
+                if (const auto terminal = client_server_transport_terminal (completion.terminal)) {
                     deliver (detail::result_access_t::failure<encoded_payload_t> (
                       client_server_operation_exception (*terminal, "ClientServer request")));
                     return;
@@ -1455,8 +1454,7 @@ raw_client_server_client_t::request (const protocol::application_payload_t &payl
     auto completion = co_await port->request (std::move (wire), timeout, {}, admitted, deadline,
                                               _options.outbound_pending);
     if (completion.terminal != zlink::request_result_t::ok) {
-        if (const auto terminal =
-              messaging::request_failure_mapper_t{}.transport_terminal (completion.terminal)) {
+        if (const auto terminal = client_server_transport_terminal (completion.terminal)) {
             co_return client_server_request_completion_t{*terminal};
         }
         throw messaging::map_request_result_exception (completion.terminal, "ClientServer request");
