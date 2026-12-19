@@ -12,7 +12,7 @@ public sealed class SingleDealerFoundationTests
     [Fact]
     public async Task SubmitFailureMapper_MapsEMsgSizeToRejected()
     {
-        await using var context = Zlink.CreateContext();
+        await using var context = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var router = context.CreateRouterSocket();
         await using var dealer = context.CreateDealerSocket();
 
@@ -64,7 +64,7 @@ public sealed class SingleDealerFoundationTests
     [Fact]
     public async Task MonitorEventMapping_PreservesConnectionId()
     {
-        await using var context = Zlink.CreateContext();
+        await using var context = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var router = context.CreateRouterSocket();
         await using var dealer = context.CreateDealerSocket();
 

@@ -8,9 +8,11 @@ using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Channels;
+using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Host;
+using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 
@@ -54,7 +56,7 @@ public sealed class SingleDealerServerTests
         try
         {
             var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
-            var bundle = await state.RunStateAsync(() => state.ClientServerServerBundles["work"]);
+            var bundle = await state.RunStateAsync(() => state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]);
             var router = Assert.IsAssignableFrom<IRouterSocket>(bundle.Socket);
             var identity = bundle.ClientServerServer!;
 
@@ -138,7 +140,7 @@ public sealed class SingleDealerServerTests
             .GetListenerStatus(ZLinkListenerKind.ClientServer, "work")
             .Endpoint!;
         var state = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
-        var bundle = await state.RunStateAsync(() => state.ClientServerServerBundles["work"]);
+        var bundle = await state.RunStateAsync(() => state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]);
         var router = Assert.IsAssignableFrom<IRouterSocket>(bundle.Socket);
 
         var clientServices = new ServiceCollection();
@@ -319,7 +321,7 @@ public sealed class SingleDealerServerTests
         try
         {
             var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
-            var bundle = await state.RunStateAsync(() => state.ClientServerServerBundles["work"]);
+            var bundle = await state.RunStateAsync(() => state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]);
             var router = Assert.IsAssignableFrom<IRouterSocket>(bundle.Socket);
             var identity = bundle.ClientServerServer!;
 
@@ -399,7 +401,7 @@ public sealed class SingleDealerServerTests
             errors
         );
 
-        await using var ctx = Zlink.CreateContext();
+        await using var ctx = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var router = ctx.CreateRouterSocket();
         await using var dealer = ctx.CreateDealerSocket();
         router.SetRoutingId(RoutingId.From("fence-router"));
@@ -432,7 +434,7 @@ public sealed class SingleDealerServerTests
             var reqHeader = new ZLinkEnvelopeHeader(
                 ZLinkMessageKind.Request,
                 "work",
-                ZLinkMessage.GetName(typeof(PingRequest)),
+                nameof(PingRequest),
                 ZLinkEnvelopeCodec.DefaultContentType,
                 "corr-fenced",
                 null,
@@ -482,7 +484,7 @@ public sealed class SingleDealerServerTests
                 var replyPayload = ZLinkEnvelopeCodec.DecodeChannelRecord(replyParts);
                 var replyHeader = ZLinkEnvelopeCodec.DecodeHeader(
                     replyPayload,
-                    captureFlow: false
+                    validateFlow: false
                 );
                 Assert.Equal(ZLinkMessageKind.Error, replyHeader.Kind);
                 Assert.Equal("REJECTED", replyHeader.ErrorCode, StringComparer.OrdinalIgnoreCase);
@@ -496,7 +498,7 @@ public sealed class SingleDealerServerTests
             var sendHeader = new ZLinkEnvelopeHeader(
                 ZLinkMessageKind.Command,
                 "work",
-                ZLinkMessage.GetName(typeof(OneWayNotice)),
+                nameof(OneWayNotice),
                 ZLinkEnvelopeCodec.DefaultContentType,
                 null,
                 null,
@@ -744,7 +746,7 @@ public sealed class SingleDealerServerTests
             wrongChannelLogger
         );
 
-        await using var ctx = Zlink.CreateContext();
+        await using var ctx = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var router = ctx.CreateRouterSocket();
         await using var dealer = ctx.CreateDealerSocket();
         router.SetRoutingId(RoutingId.From("wrong-ch-router"));
@@ -797,7 +799,7 @@ public sealed class SingleDealerServerTests
                 var wrongReqHeader = new ZLinkEnvelopeHeader(
                     ZLinkMessageKind.Request,
                     "other-channel",
-                    ZLinkMessage.GetName(typeof(PingRequest)),
+                    nameof(PingRequest),
                     ZLinkEnvelopeCodec.DefaultContentType,
                     $"corr-wrong-{index}",
                     null,
@@ -846,7 +848,7 @@ public sealed class SingleDealerServerTests
                 {
                     var replyHeader = ZLinkEnvelopeCodec.DecodeHeader(
                         ZLinkEnvelopeCodec.DecodeChannelRecord(replyParts),
-                        captureFlow: false
+                        validateFlow: false
                     );
                     Assert.Equal(ZLinkMessageKind.Error, replyHeader.Kind);
                     Assert.Equal(
@@ -865,7 +867,7 @@ public sealed class SingleDealerServerTests
             var wrongSendHeader = new ZLinkEnvelopeHeader(
                 ZLinkMessageKind.Command,
                 "other-channel",
-                ZLinkMessage.GetName(typeof(OneWayNotice)),
+                nameof(OneWayNotice),
                 ZLinkEnvelopeCodec.DefaultContentType,
                 null,
                 null,
@@ -968,7 +970,7 @@ public sealed class SingleDealerServerTests
             errors
         );
 
-        await using var ctx = Zlink.CreateContext();
+        await using var ctx = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var router = ctx.CreateRouterSocket();
         await using var dealer = ctx.CreateDealerSocket();
         router.SetRoutingId(RoutingId.From("rtr-kind"));
@@ -1004,7 +1006,7 @@ public sealed class SingleDealerServerTests
             var cmdWithTokenHeader = new ZLinkEnvelopeHeader(
                 ZLinkMessageKind.Command,
                 "work",
-                ZLinkMessage.GetName(typeof(OneWayNotice)),
+                nameof(OneWayNotice),
                 ZLinkEnvelopeCodec.DefaultContentType,
                 "corr-cmd-token",
                 null,
@@ -1045,7 +1047,7 @@ public sealed class SingleDealerServerTests
             {
                 var h = ZLinkEnvelopeCodec.DecodeHeader(
                     ZLinkEnvelopeCodec.DecodeChannelRecord(cmdReply),
-                    captureFlow: false
+                    validateFlow: false
                 );
                 Assert.Equal(ZLinkMessageKind.Error, h.Kind);
                 Assert.Equal("PROTOCOL_ERROR", h.ErrorCode, StringComparer.OrdinalIgnoreCase);
@@ -1059,7 +1061,7 @@ public sealed class SingleDealerServerTests
             var reqNoTokenHeader = new ZLinkEnvelopeHeader(
                 ZLinkMessageKind.Request,
                 "work",
-                ZLinkMessage.GetName(typeof(PingRequest)),
+                nameof(PingRequest),
                 ZLinkEnvelopeCodec.DefaultContentType,
                 "corr-req-notoken",
                 null,
@@ -1122,14 +1124,17 @@ public sealed class SingleDealerServerTests
         try
         {
             var initial = monitoring.GetStatus("work");
-            Assert.Equal(ZLinkClientServerRole.Server, initial.LocalRole);
+            Assert.Equal(
+                Zlink.Framework.Contracts.Configuration.ZLinkClientServerRole.Server,
+                initial.LocalRole
+            );
             Assert.True(initial.IsReady);
             Assert.Equal(1, initial.ReadyTargetCount);
             Assert.Equal(100, Assert.Single(initial.Targets).Weight);
 
             var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
             var identity = await state.RunStateAsync(
-                () => state.ClientServerServerBundles["work"].ClientServerServer!
+                () => state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")].ClientServerServer!
             );
 
             await identity.SetWeightAsync(0);
@@ -1176,7 +1181,7 @@ public sealed class SingleDealerServerTests
             static () => false
         );
 
-        await using var ctx = Zlink.CreateContext();
+        await using var ctx = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var router = ctx.CreateRouterSocket();
         await using var dealer = ctx.CreateDealerSocket();
         router.SetRoutingId(RoutingId.From("rtr-qclosed"));
@@ -1209,8 +1214,11 @@ public sealed class SingleDealerServerTests
             var gate = new ZLinkChannelReplyGate();
             var identity = new ZLinkClientServerServerIdentity(
                 "work",
-                router.Options.LastEndpoint!,
-                100
+                RoutingId.From("rtr-qclosed"),
+                1,
+                "local",
+                100,
+                router.Options.LastEndpoint!
             );
             await identity.AttachRouterAsync(router);
             await identity.MarkDrainingAsync();
@@ -1293,7 +1301,7 @@ public sealed class SingleDealerServerTests
             var header = new ZLinkEnvelopeHeader(
                 ZLinkMessageKind.Request,
                 "work",
-                ZLinkMessage.GetName(typeof(PingRequest)),
+                nameof(PingRequest),
                 ZLinkEnvelopeCodec.DefaultContentType,
                 correlationId,
                 null,

@@ -133,7 +133,7 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task SingleDealerPerChannel_NoFrameworkControlTrafficOnWire()
     {
-        await using var ctx = Zlink.CreateContext();
+        await using var ctx = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var router1 = ctx.CreateRouterSocket();
         await using var router2 = ctx.CreateRouterSocket();
         await using var router3 = ctx.CreateRouterSocket();
@@ -328,7 +328,7 @@ public sealed class SingleDealerClientTests
         // Live end-to-end: bind 0.0.0.0 with unroutable advertise host + manual 127.0.0.1:<port>.
         // Merged connection must use the manual endpoint (not AdvertiseHost) and count as 1.
         int port;
-        using (var probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+        using (var probe = new Socket(AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Stream, ProtocolType.Tcp))
         {
             probe.Bind(new IPEndPoint(IPAddress.Loopback, 0));
             port = ((IPEndPoint)probe.LocalEndPoint!).Port;
@@ -451,7 +451,7 @@ public sealed class SingleDealerClientTests
     public async Task PausedOrBlockedServer_BypassedImmediatelyToHealthyServer()
     {
         // Server A is raw ROUTER that never reads (saturates HWM), Server B is healthy.
-        await using var rawCtx = Zlink.CreateContext();
+        await using var rawCtx = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var blockedRouter = rawCtx.CreateRouterSocket();
         blockedRouter.SetRoutingId(RoutingId.From("blocked-a"));
         blockedRouter.Options.ReceiveHighWaterMark = 1;
@@ -921,7 +921,7 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task ClientUnsolicitedServerData_LoggedAsProtocolError_AndConnectionStaysOpen()
     {
-        await using var ctx = Zlink.CreateContext();
+        await using var ctx = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var router = ctx.CreateRouterSocket();
         router.SetRoutingId(RoutingId.From("unsolicited-srv"));
         router.Bind("tcp://127.0.0.1:0");
@@ -982,7 +982,7 @@ public sealed class SingleDealerClientTests
     {
         // Reserve an ephemeral port so we can restart the server on localhost:<port>.
         int port;
-        using (var probe = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+        using (var probe = new Socket(AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Stream, ProtocolType.Tcp))
         {
             probe.Bind(new IPEndPoint(IPAddress.Loopback, 0));
             port = ((IPEndPoint)probe.LocalEndPoint!).Port;
