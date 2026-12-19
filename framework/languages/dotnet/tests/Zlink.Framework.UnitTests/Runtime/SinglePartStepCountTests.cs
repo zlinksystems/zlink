@@ -389,7 +389,7 @@ public sealed class SinglePartStepCountTests(ITestOutputHelper output)
                     dummyReq,
                     TimeSpan.FromSeconds(10)
                 );
-                incoming[i] = await ReceiveRouterRecordAsync(router, isHello: false);
+                incoming[i] = await ReceiveRouterRecordAsync(router);
             }
 
             var samples = new List<long>();
