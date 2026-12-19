@@ -80,7 +80,8 @@ internal static class ZLinkDotNetBackendMappings
             monitorEvent.LocalAddr,
             monitorEvent.RemoteAddr,
             monitorEvent.Value,
-            monitorEvent.Flags
+            monitorEvent.Flags,
+            monitorEvent.ConnectionId
         );
     }
 

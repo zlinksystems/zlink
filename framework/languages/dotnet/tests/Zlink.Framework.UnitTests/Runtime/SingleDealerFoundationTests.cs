@@ -60,4 +60,41 @@ public sealed class SingleDealerFoundationTests
         Assert.Equal(ZLinkFrameworkErrorKind.Rejected, mapped.Kind);
         Assert.Equal(ZLinkRetryAdvice.DoNotRetry, mapped.RetryAdvice);
     }
+
+    [Fact]
+    public async Task MonitorEventMapping_PreservesConnectionId()
+    {
+        await using var context = Zlink.CreateContext();
+        await using var router = context.CreateRouterSocket();
+        await using var dealer = context.CreateDealerSocket();
+
+        router.SetRoutingId(RoutingId.From("router-connid"));
+        using var routerMonitor = router.OpenMonitor(SocketEvent.ConnectionReady);
+        router.Bind("tcp://127.0.0.1:*");
+        var endpoint = router.Options.LastEndpoint;
+
+        dealer.SetRoutingId(RoutingId.From("dealer-connid"));
+        dealer.Options.Linger = TimeSpan.Zero;
+        dealer.Connect(endpoint);
+
+        MonitorEvent? observed = null;
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (routerMonitor.TryRecv(out var evt) && evt.Event == MonitorEventType.ConnectionReady)
+            {
+                observed = evt;
+                break;
+            }
+            await Task.Delay(10);
+        }
+
+        Assert.NotNull(observed);
+        Assert.True(observed!.Value.ConnectionId > 0);
+
+        var mapped = observed.Value.ToFramework();
+        Assert.Equal(observed.Value.ConnectionId, mapped.ConnectionId);
+        Assert.Equal(observed.Value.Flags, mapped.Flags);
+        Assert.Equal(observed.Value.RemoteAddr, mapped.RemoteAddr);
+    }
 }
