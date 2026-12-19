@@ -2754,6 +2754,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_client_server_single_dealer
     tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_single_dealer.cpp
     "framework-unit;framework-contract;framework-client-server;framework-monitoring")
+  target_sources(test_cpp_framework_client_server_single_dealer PRIVATE
+    tests/support/allocation_counter.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_client_server_single_dealer)
   target_include_directories(test_cpp_framework_client_server_single_dealer PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
