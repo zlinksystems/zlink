@@ -138,7 +138,7 @@ void test_comparison_stream_boundary_and_validation ()
     measurement_t measurement (cfg, true);
     auto request = measurement.request (0, 0, true);
     std::uint64_t sequence = 0;
-    auto admission = std::make_shared<fw::task_completion_source_t<void>> ();
+    fw::task_completion_source_t<void> admission, last_admission;
     fw::task_completion_source_t<echo_reply_t> first, invalid, late;
     const auto reply_for = [&] (std::uint64_t number) {
         auto expected = request;
@@ -160,11 +160,11 @@ void test_comparison_stream_boundary_and_validation ()
     auto submit = [&] (const echo_request_t &) {
         switch (++issued) {
             case 1:
-                return independent_stages_t{first.task (), admission->task ()};
+                return independent_stages_t{first.task (), admission.task ()};
             case 2:
-                return independent_stages_t{invalid.task (), admission->task ()};
+                return independent_stages_t{invalid.task (), admission.task ()};
             default:
-                return independent_stages_t{late.task (), admission->task ()};
+                return independent_stages_t{late.task (), last_admission.task ()};
         }
     };
     require (measurement
@@ -175,36 +175,33 @@ void test_comparison_stream_boundary_and_validation ()
                        })
                .accepted,
              "comparison warmup did not start");
-    const auto wait_for_issue = [&] (int expected) {
-        const auto limit = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+    const auto wait_for_issue = [&] (int expected, auto budget) {
+        const auto limit = std::chrono::steady_clock::now () + budget;
         while (issued.load () < expected && std::chrono::steady_clock::now () < limit)
             std::this_thread::sleep_for (std::chrono::milliseconds (1));
         return issued.load () >= expected;
     };
-    const bool started = wait_for_issue (1);
-    first.complete (fw::result_t<echo_reply_t>::success (good));
+    const bool started = wait_for_issue (1, std::chrono::seconds (5));
     std::this_thread::sleep_for (std::chrono::milliseconds (20));
     const bool waited_for_admission =
       issued.load () == 1
       && measured_snapshot (measurement).at ("metrics").at ("messages.completed") == "0";
-    admission->complete (fw::result_t<void>::success ());
-    const bool reused_after_reply = wait_for_issue (2);
-    std::this_thread::sleep_for (std::chrono::milliseconds (20));
-    const bool waited_for_reply = issued.load () == 2;
+    admission.complete (fw::result_t<void>::success ());
+    const bool advanced_before_reply = wait_for_issue (3, std::chrono::milliseconds (150));
     invalid.complete (fw::result_t<echo_reply_t>::success (bad));
-    const bool reused_after_failure = wait_for_issue (3);
+    first.complete (fw::result_t<echo_reply_t>::success (good));
+    const bool issued_last = wait_for_issue (3, std::chrono::seconds (5));
     while (now_ticks () <= measurement.end_ticks ())
         std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    last_admission.complete (fw::result_t<void>::success ());
     const bool waited_to_drain = measurement.phase () != "complete";
     late.complete (fw::result_t<echo_reply_t>::success (last));
     measurement.wait_phase ();
 
     require (started && waited_for_admission,
              "comparison started a second request before admission");
-    require (waited_for_reply, "comparison exceeded one outstanding request per stream");
-    require (reused_after_reply && reused_after_failure,
-             "comparison did not reuse a terminal slot");
-    require (waited_to_drain, "comparison finished warmup with an unresolved reply");
+    require (advanced_before_reply, "comparison waited for reply after admission");
+    require (issued_last && waited_to_drain, "comparison finished warmup with an unresolved reply");
     const auto metrics = measured_snapshot (measurement).at ("metrics");
     require (metrics.at ("messages.sent") == "3", "comparison admitted work outside its window");
     require (metrics.at ("messages.completed") == "1", "invalid or late reply counted as success");
