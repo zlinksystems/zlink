@@ -57,7 +57,11 @@ public final class Measurement {
         }
     }
 
-    private static final class ThreadCounters {
+    private abstract static class CounterLhsPad {
+        long p0, p1, p2, p3, p4, p5, p6, p7;
+    }
+
+    private abstract static class CounterFields extends CounterLhsPad {
         final ReentrantLock lock = new ReentrantLock();
         long sent;
         long completed;
@@ -65,6 +69,10 @@ public final class Measurement {
         BigInteger bigInflightArea;
         final long[] directional = new long[DIRECTIONS.length];
         final Histogram latency = new Histogram();
+    }
+
+    private static final class ThreadCounters extends CounterFields {
+        long q0, q1, q2, q3, q4, q5, q6, q7;
 
         void addInflightArea(long delta) {
             if (bigInflightArea == null) {
@@ -94,19 +102,37 @@ public final class Measurement {
         }
     }
 
-    // With gate held, lock every registered shard in registration order. Writers lock only their
-    // own shard and never acquire gate while holding a shard lock.
-    private int lockAllShards() {
-        int count = shards.size();
-        for (int i = 0; i < count; i++) {
-            shards.get(i).lock.lock();
+    private static int shardArraySize(int processors) {
+        int target = Math.max(1, processors) * 4;
+        int size = 1;
+        while (size < target) {
+            size <<= 1;
         }
-        return count;
+        return size;
     }
 
-    private void unlockAllShards(int count) {
-        for (int i = count - 1; i >= 0; i--) {
-            shards.get(i).lock.unlock();
+    private ThreadCounters currentShard() {
+        long id = Thread.currentThread().threadId();
+        // SplitMix64 finalizer spreads sequential platform and virtual thread IDs across buckets.
+        id ^= id >>> 30;
+        id *= 0xbf58476d1ce4e5b9L;
+        id ^= id >>> 27;
+        id *= 0x94d049bb133111ebL;
+        id ^= id >>> 31;
+        return shards[(int) (id & shardMask)];
+    }
+
+    // With gate held, lock every shard in fixed array order. Writers lock only their selected
+    // shard and never acquire gate while holding a shard lock.
+    private void lockAllShards() {
+        for (int i = 0; i < shards.length; i++) {
+            shards[i].lock.lock();
+        }
+    }
+
+    private void unlockAllShards() {
+        for (int i = shards.length - 1; i >= 0; i--) {
+            shards[i].lock.unlock();
         }
     }
 
@@ -126,16 +152,8 @@ public final class Measurement {
     private final RoleConfig config;
     private final boolean primary;
     private final ProcessSampler sampler = new ProcessSampler();
-    private final List<ThreadCounters> shards = new ArrayList<>();
-    private final ThreadLocal<ThreadCounters> localCounters =
-            ThreadLocal.withInitial(
-                    () -> {
-                        synchronized (gate) {
-                            ThreadCounters shard = new ThreadCounters();
-                            shards.add(shard);
-                            return shard;
-                        }
-                    });
+    private final ThreadCounters[] shards;
+    private final int shardMask;
     private final Map<String, Long> errorCounts = new HashMap<>();
     private final Map<String, Long> byKind = new LinkedHashMap<>();
     private final Map<String, Long> harness = new LinkedHashMap<>();
@@ -180,6 +198,16 @@ public final class Measurement {
         if (Histogram.BOUNDS.length == 0) {
             throw new IllegalStateException("histogram-bounds.json is empty");
         }
+        int shardCount = shardArraySize(Runtime.getRuntime().availableProcessors());
+        this.shards = new ThreadCounters[shardCount];
+        this.shardMask = shardCount - 1;
+        for (int i = 0; i < shardCount; i++) {
+            this.shards[i] = new ThreadCounters();
+        }
+    }
+
+    int shardCount() {
+        return shards.length;
     }
 
     public RoleConfig config() {
@@ -236,7 +264,7 @@ public final class Measurement {
      */
     public CompletableFuture<Void> operationsDrained() {
         synchronized (gate) {
-            int lockedShards = lockAllShards();
+            lockAllShards();
             try {
                 if (isDrained()) {
                     return CompletableFuture.completedFuture(null);
@@ -247,7 +275,7 @@ public final class Measurement {
                 drainWaiterPresent = true;
                 return operationsDrained;
             } finally {
-                unlockAllShards(lockedShards);
+                unlockAllShards();
             }
         }
     }
@@ -445,7 +473,7 @@ public final class Measurement {
             if (previous != null) {
                 return previous.withState("alreadyStarted");
             }
-            int lockedShards = lockAllShards();
+            lockAllShards();
             try {
                 if (!phaseTask.isDone()
                         || !isDrained()
@@ -474,7 +502,7 @@ public final class Measurement {
                 phaseTask = CompletableFuture.runAsync(() -> runPhase(workload), PHASES);
                 return started;
             } finally {
-                unlockAllShards(lockedShards);
+                unlockAllShards();
             }
         }
     }
@@ -545,14 +573,14 @@ public final class Measurement {
             operationsDrained().join();
         }
         synchronized (gate) {
-            int lockedShards = lockAllShards();
+            lockAllShards();
             try {
                 endUnix = PerfClock.unixMs();
                 current =
                         new PhaseWindow(
                                 "complete", window.resetSeq(), window.start(), window.end(), true);
             } finally {
-                unlockAllShards(lockedShards);
+                unlockAllShards();
             }
         }
         if (interrupted) {
@@ -563,7 +591,7 @@ public final class Measurement {
     public ResetReply reset(ResetRequest request, LongSupplier resetCapacity) {
         long requested = DecimalText.u64(request.resetSeq());
         synchronized (gate) {
-            int lockedShards = lockAllShards();
+            lockAllShards();
             try {
                 PhaseWindow window = current;
                 String resetSeq = window.resetSeq();
@@ -648,7 +676,7 @@ public final class Measurement {
                                 reasons);
                 return resetAck;
             } finally {
-                unlockAllShards(lockedShards);
+                unlockAllShards();
             }
         }
     }
@@ -659,7 +687,7 @@ public final class Measurement {
      */
     public long beginOperation(String direction) {
         int index = directionIndex(direction);
-        ThreadCounters shard = localCounters.get();
+        ThreadCounters shard = currentShard();
         shard.lock.lock();
         try {
             long started = PerfClock.now();
@@ -697,7 +725,7 @@ public final class Measurement {
         long terminal = completedTicks == null ? PerfClock.now() : completedTicks;
         boolean notify = false;
         boolean counted = false;
-        ThreadCounters shard = localCounters.get();
+        ThreadCounters shard = currentShard();
         shard.lock.lock();
         try {
             PhaseWindow window = current;
@@ -727,7 +755,7 @@ public final class Measurement {
     }
 
     public void handlerEnter() {
-        ThreadCounters shard = localCounters.get();
+        ThreadCounters shard = currentShard();
         shard.lock.lock();
         try {
             activeHandlers.incrementAndGet();
@@ -738,7 +766,7 @@ public final class Measurement {
 
     public void handlerExit() {
         boolean notify = false;
-        ThreadCounters shard = localCounters.get();
+        ThreadCounters shard = currentShard();
         shard.lock.lock();
         try {
             long remaining = activeHandlers.decrementAndGet();
@@ -763,7 +791,7 @@ public final class Measurement {
      */
     public void recordApplicationCall(PerfEchoRequest request, String direction) {
         int index = directionIndex(direction);
-        ThreadCounters shard = localCounters.get();
+        ThreadCounters shard = currentShard();
         shard.lock.lock();
         try {
             PhaseWindow window = current;
@@ -879,7 +907,7 @@ public final class Measurement {
             long peakInflight;
             long inflightNow;
             long activeHandlersNow;
-            int lockedShards = lockAllShards();
+            lockAllShards();
             try {
                 windowCopy = current;
                 for (ThreadCounters shard : shards) {
@@ -902,7 +930,7 @@ public final class Measurement {
                     errorsCopy = List.copyOf(errors);
                 }
             } finally {
-                unlockAllShards(lockedShards);
+                unlockAllShards();
             }
             long start = windowCopy.start();
             long end = windowCopy.end();

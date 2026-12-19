@@ -24,6 +24,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -1023,5 +1025,108 @@ class HarnessContractTest {
             assertEquals(threads, finished.get());
             assertTrue(m.reset(reset(m, "1"), null).ok());
         }
+    }
+
+    @Test
+    void virtualThreadTasksDoNotGrowShardCountAndKeepExactTotals() throws Exception {
+        Measurement m =
+                new Measurement(
+                        new RoleConfig(
+                                "test",
+                                "session-echo-only/1024/test",
+                                "a".repeat(64),
+                                "java",
+                                "client",
+                                0,
+                                "channel-echo-only",
+                                "request",
+                                "ordinary",
+                                null,
+                                null,
+                                null,
+                                Map.of(),
+                                null,
+                                "",
+                                "",
+                                false,
+                                "None",
+                                true,
+                                null,
+                                List.of(),
+                                List.of(),
+                                null,
+                                null,
+                                null,
+                                "Immediate",
+                                new RoleConfig.Workload(
+                                        1024, 30.0, 0.01, null, 1, 1, 1, 30000, 30000, 5000, 1000),
+                                null,
+                                Map.of()),
+                        true);
+        assertTrue(m.start(trigger(m, "warmup", "0"), null).accepted());
+        m.phaseTask().get(5, TimeUnit.SECONDS);
+        assertTrue(m.reset(reset(m, "1"), null).ok());
+        assertTrue(m.start(trigger(m, "measured", "1"), null).accepted());
+
+        int initialShards = m.shardCount();
+        assertTrue(initialShards >= 4 * Runtime.getRuntime().availableProcessors());
+        assertEquals(0, initialShards & (initialShards - 1));
+        int totalOps = 100_000;
+        PerfEchoRequest req = m.request(0, 1, false);
+        long windowEnd = m.endTicks();
+        AtomicLong accepted = new AtomicLong();
+        AtomicLong counted = new AtomicLong();
+        AtomicLong expectedSum = new AtomicLong();
+        AtomicLong expectedMax = new AtomicLong();
+        CountDownLatch done = new CountDownLatch(totalOps);
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int i = 0; i < totalOps; i++) {
+                final long elapsed = (i % 1000) * 100L + 1L;
+                executor.execute(
+                        () -> {
+                            try {
+                                long started = m.beginOperation("request");
+                                if (started >= 0) {
+                                    accepted.incrementAndGet();
+                                    m.handlerEnter();
+                                    m.recordReply(req);
+                                    m.handlerExit();
+                                    long terminal = Math.min(started + elapsed, windowEnd - 1);
+                                    if (m.completeOperation(started, null, terminal)) {
+                                        counted.incrementAndGet();
+                                        long actual = terminal - started;
+                                        expectedSum.addAndGet(actual);
+                                        expectedMax.accumulateAndGet(actual, Math::max);
+                                    }
+                                }
+                            } finally {
+                                done.countDown();
+                            }
+                        });
+            }
+            assertTrue(done.await(30, TimeUnit.SECONDS));
+        }
+
+        assertEquals(totalOps, accepted.get());
+        assertEquals(totalOps, counted.get());
+        PerfSnapshot snap = m.snapshot(null);
+        assertEquals(Long.toString(totalOps), snap.metrics.get("messages.sent"));
+        assertEquals(Long.toString(totalOps), snap.metrics.get("messages.completed"));
+        assertEquals("0", snap.metrics.get("messages.inflightAtEnd"));
+        assertEquals(Long.toString(totalOps), snap.metrics.get("applicationMessages.request"));
+        assertEquals(Long.toString(totalOps), snap.metrics.get("applicationMessages.reply"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> hist = (Map<String, Object>) snap.histograms.get("latencyMs");
+        assertEquals(Long.toString(totalOps), hist.get("count"));
+        assertEquals(Long.toString(expectedSum.get()), hist.get("sumNs"));
+        assertEquals(Long.toString(expectedMax.get()), hist.get("maxNs"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> activeHandlers =
+                (Map<String, Object>) snap.runtimeMetrics.get("activeHandlers");
+        assertEquals("0", activeHandlers.get("value"));
+        assertEquals(
+                initialShards,
+                m.shardCount(),
+                "virtual thread tasks must not grow the shard list");
     }
 }
