@@ -186,6 +186,18 @@ bool request_correlation_released (const zlink::socket_completion::reservation_t
     return false;
 }
 
+bool request_wait_contains_pipe (const zlink::socket_completion::reservation_t *reservation_,
+                                 const zlink::pipe_t *pipe_)
+{
+    for (zlink::socket_completion::request_writable_wait_t::const_iterator it =
+           reservation_->request_wait.begin ();
+         it != reservation_->request_wait.end (); ++it) {
+        if (it->first.get () == pipe_)
+            return true;
+    }
+    return false;
+}
+
 void finish_writable_wait_locked (zlink::socket_completion::queue_state_t *state_,
                                   zlink::socket_completion::reservation_t *current_,
                                   zlink_send_complete_result_t result_,
@@ -370,8 +382,15 @@ int zlink::socket_completion::reserve_writable_wait (queue_state_t *state_,
     if (request_wait_)
         node->request_wait.swap (*request_wait_);
     node->writable_bytes = record_bytes_;
-    writable_wait_list_t *const list =
-      node->request_wait.empty () ? &state_->credit_waits : &state_->correlation_waits;
+    // Unrouted (DEALER) REQUEST wait tokens wait on the request candidate set
+    // (ROUTER peers with both write room and correlation room), never on
+    // socket-wide send credit (which includes non-ROUTER peers and
+    // correlation-saturated ROUTERs). Ordinary SEND passes request_wait_ == NULL;
+    // routed ROUTER REQUEST passes peer_rid_ != NULL.
+    const bool dealer_request_wait = !peer_rid_ && request_wait_ != NULL;
+    writable_wait_list_t *const list = dealer_request_wait || !node->request_wait.empty ()
+                                         ? &state_->correlation_waits
+                                         : &state_->credit_waits;
     node->writable_wait_previous = list->tail;
     node->writable_wait_next = NULL;
     node->writable_wait_list = list;
@@ -557,6 +576,77 @@ int zlink::socket_completion::publish_writable_waiters (
     return published;
 }
 
+int zlink::socket_completion::publish_correlation_waiters_for_other_pipe (
+  queue_state_t *state_, const correlation_room_t &corr_room_, uint64_t write_room_bytes_)
+{
+    if (!state_ || !corr_room_.route) {
+        errno = EFAULT;
+        return -1;
+    }
+    if (write_room_bytes_ == 0 || corr_room_.count == 0) {
+        errno = 0;
+        return 0;
+    }
+
+    std::lock_guard<std::mutex> lock (state_->mutex);
+    if (state_->lifecycle_errno != 0) {
+        errno = state_->lifecycle_errno;
+        return -1;
+    }
+
+    uint64_t count_room = corr_room_.count;
+    uint64_t work_room = corr_room_.work;
+    bool empty = corr_room_.empty;
+    uint64_t write_budget = write_room_bytes_;
+    const correlation_claim_t *const existing_claim =
+      correlation_claim_locked (state_, corr_room_.route, false);
+    if (existing_claim) {
+        count_room = count_room > existing_claim->unreceived_count
+                       ? count_room - existing_claim->unreceived_count
+                       : 0;
+        work_room = work_room > existing_claim->unreceived_work
+                      ? work_room - existing_claim->unreceived_work
+                      : 0;
+        empty = empty && existing_claim->unreceived_count == 0;
+        if (write_budget != UINT64_MAX)
+            write_budget = write_budget > existing_claim->unreceived_bytes
+                             ? write_budget - existing_claim->unreceived_bytes
+                             : 0;
+    }
+
+    int published = 0;
+    uint64_t woken_bytes = 0;
+    for (reservation_t *current = state_->correlation_waits.head;
+         current && count_room != 0 && woken_bytes < write_budget;) {
+        reservation_t *const next = current->writable_wait_next;
+        if (writable_target_matches (current, NULL)
+            && !request_wait_contains_pipe (current, corr_room_.route)) {
+            const uint64_t charge =
+              transport_pair_policy::request_correlation_work_charge (current->writable_bytes);
+            if (charge > work_room && !(empty && published == 0))
+                break;
+            --count_room;
+            work_room = work_room > charge ? work_room - charge : 0;
+            if (write_budget != UINT64_MAX)
+                woken_bytes += current->writable_bytes;
+            correlation_claim_t *const route_claim =
+              correlation_claim_locked (state_, corr_room_.route, true);
+            ++route_claim->unreceived_count;
+            route_claim->unreceived_work += charge;
+            route_claim->unreceived_bytes += current->writable_bytes;
+            current->correlation_claim_pipe = corr_room_.route;
+            finish_writable_wait_locked (state_, current, ZLINK_SEND_ADMITTED, 0);
+            ++published;
+        }
+        current = next;
+    }
+
+    if (published != 0)
+        state_->changed.notify_all ();
+    errno = 0;
+    return published;
+}
+
 int zlink::socket_completion::publish_correlation_waiters (
   queue_state_t *state_, const correlation_room_t &room_)
 {
@@ -601,6 +691,7 @@ int zlink::socket_completion::publish_correlation_waiters (
               correlation_claim_locked (state_, route, true);
             ++route_claim->unreceived_count;
             route_claim->unreceived_work += charge;
+            route_claim->unreceived_bytes += node->writable_bytes;
             node->correlation_claim_pipe = route;
             finish_writable_wait_locked (state_, node, ZLINK_SEND_ADMITTED, 0);
             ++woken;
@@ -698,6 +789,9 @@ int zlink::socket_completion::recv (queue_state_t *state_,
             claim->unreceived_work = claim->unreceived_work > charge
                                        ? claim->unreceived_work - charge
                                        : 0;
+            claim->unreceived_bytes = claim->unreceived_bytes > node->writable_bytes
+                                        ? claim->unreceived_bytes - node->writable_bytes
+                                        : 0;
             claim->recheck_at_no_data = true;
             state_->writable_recheck_pending.store (
               true, std::memory_order_release);
@@ -791,6 +885,13 @@ bool zlink::socket_completion::has_credit_writable_wait (queue_state_t *state_)
     if (!state_)
         return false;
     return state_->credit_waits.count.load (std::memory_order_acquire) != 0;
+}
+
+bool zlink::socket_completion::has_correlation_writable_wait (queue_state_t *state_)
+{
+    if (!state_)
+        return false;
+    return state_->correlation_waits.count.load (std::memory_order_acquire) != 0;
 }
 
 size_t zlink::socket_completion::outstanding (queue_state_t *state_)

@@ -13,7 +13,6 @@
 #include "transports/ipc/ipc_address.hpp"
 
 #include <string>
-#include <sstream>
 
 zlink::address_t::address_t (const std::string &protocol_,
                              const std::string &address_,
@@ -51,29 +50,8 @@ zlink::address_t::~address_t ()
 
 int zlink::address_t::to_string (std::string &addr_) const
 {
-    if ((protocol == protocol_name::tcp
-#ifdef ZLINK_HAVE_TLS
-         || protocol == protocol_name::tls
-#endif
-         )
-        && resolved.tcp_addr) {
-        const int rc = resolved.tcp_addr->to_string (addr_);
-#ifdef ZLINK_HAVE_TLS
-        if (rc == 0 && protocol == protocol_name::tls && addr_.compare (0, 6, "tcp://") == 0) {
-            addr_.replace (0, 6, "tls://");
-        }
-#endif
-        return rc;
-    }
-#if defined ZLINK_HAVE_IPC
-    if (protocol == protocol_name::ipc && resolved.ipc_addr)
-        return resolved.ipc_addr->to_string (addr_);
-#endif
-
     if (!protocol.empty () && !address.empty ()) {
-        std::stringstream s;
-        s << protocol << "://" << address;
-        addr_ = s.str ();
+        addr_ = protocol + "://" + address;
         return 0;
     }
     addr_.clear ();

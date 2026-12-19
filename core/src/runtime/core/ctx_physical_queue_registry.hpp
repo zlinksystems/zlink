@@ -138,9 +138,10 @@ class ctx_physical_queue_registry_t
       const std::vector<physical_queue_endpoint_policy_t> &policies_);
     //  Attach-path fast path for plan_application_queues(). Extends the last
     //  recorded plan, which it reads from `context_`, with the directions of
-    //  exactly one attaching pipe in O(log n) instead of replanning every
-    //  direction in the context. The whole extension is derived from that
-    //  plan record; the registry keeps no second copy of it.
+    //  exactly one attaching pipe instead of replanning every direction in
+    //  the context. It visits only the directions whose queue ID is above the
+    //  pipe's. The whole extension is derived from that plan record; the
+    //  registry keeps only which directions the record counts.
     //  Uses the full planner's budget and role boundaries. Existing directions
     //  keep their targets until the debounced full pass.
     //  Returns false when the plan cannot be extended; the caller then runs
