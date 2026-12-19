@@ -76,6 +76,11 @@ class dealer_t : public socket_base_t
                              pipe_write_observer_fn observer_,
                              void *observer_userdata_,
                              pipe_write_mode_t write_mode_ = pipe_write_incremental) ZLINK_OVERRIDE;
+    int xsend_request_record (zlink_msg_t *parts_,
+                              size_t part_count_,
+                              pipe_message_admission_t *admission_out_,
+                              pipe_write_observer_fn observer_,
+                              void *observer_userdata_) ZLINK_OVERRIDE;
     int xsend_configured_endpoint (
       const std::string &endpoint_, zlink::msg_t *msg_, int flags_,
       bool request_only_,
@@ -101,6 +106,9 @@ class dealer_t : public socket_base_t
     bool xhas_out () ZLINK_OVERRIDE;
     uint64_t xsend_writable_target_room (
       const zlink_routing_id_t *target_rid_or_null_) ZLINK_OVERRIDE;
+    uint64_t xsend_writable_request_pipe_room (
+      pipe_t *pipe_, socket_completion::correlation_room_t *corr_room_out_) ZLINK_OVERRIDE;
+    void xwake_send_writable_correlation_other_pipes () ZLINK_OVERRIDE;
     int xrollback () ZLINK_OVERRIDE;
     void xread_deactivated (zlink::pipe_t *pipe_) ZLINK_FINAL;
     void xread_activated (zlink::pipe_t *pipe_) ZLINK_FINAL;
@@ -113,6 +121,7 @@ class dealer_t : public socket_base_t
     static bool active_submit_candidate (dealer_t *dealer_, pipe_t *pipe_);
     static bool routed_submit_candidate (pipe_t *pipe_, void *userdata_);
     static bool request_submit_candidate (pipe_t *pipe_, void *userdata_);
+    static void wake_correlation_other_pipe_visitor (pipe_t *pipe_, void *userdata_);
     int send_selected_pipe (
       pipe_t *pipe_, msg_t *msg_, int flags_, bool request_only_,
       pipe_t **pipe_out_, pipe_message_admission_t *admission_out_,
