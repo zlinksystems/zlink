@@ -222,6 +222,8 @@ correlation is never used.
 - Core announces this value to the peer when connecting, and the sending Core rejects a larger message at submit ([ZMP](../../../../../../../core/doc/spec/core/protocol/01-zmp.en.md)).
   The framework doesn't negotiate a limit of its own or check each message again. A call rejected this way ends with
   [`Rejected`](../00-foundation/07-framework-error-model.en.md).
+- When a reply from the Server exceeds the Client's limit, the Server's submit is rejected. The Server then sends an error
+  reply with `Rejected` for that request, so the Client doesn't wait until its timeout.
 - A limit set on the sending side applies only to messages it receives.
 - If the receiving side's limit is 32 MiB, a 17 MiB payload is allowed, since the complete message stays within 32 MiB.
 - Servers of the same ChannelName are configured with the same limit. If they differ, a message can be rejected by the limit of the Server that was picked even when another Server has a larger one.

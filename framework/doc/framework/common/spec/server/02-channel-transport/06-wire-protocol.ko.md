@@ -208,6 +208,8 @@ ClientServer complete-message 상한은 **받는 쪽 socket의 Core option `ZLIN
 - Core가 연결할 때 이 값을 상대에게 알리고, 보내는 쪽 Core가 넘는 message를 제출 때 거절한다([ZMP](../../../../../../../core/doc/spec/core/protocol/01-zmp.ko.md)).
   Framework는 상한을 따로 협상하거나 message마다 다시 검사하지 않는다. 이 거절을 받은 호출은
   [`Rejected`](../00-foundation/07-framework-error-model.ko.md)로 끝난다.
+- Server가 보내는 reply가 Client의 상한을 넘으면 Server의 제출이 거절된다. Server는 그 request에 `Rejected`인 error reply를
+  보내 Client가 timeout까지 기다리지 않게 한다.
 - 보내는 쪽에 설정한 상한은 자기가 받는 message에만 적용된다.
 - 받는 쪽 상한이 32 MiB이면 complete message가 32 MiB 이내인 17 MiB payload를 허용한다.
 - 같은 ChannelName의 Server들은 상한을 같게 설정한다. 다르면 상한이 큰 Server가 있어도 고른 Server의 상한으로 거절될 수 있다.

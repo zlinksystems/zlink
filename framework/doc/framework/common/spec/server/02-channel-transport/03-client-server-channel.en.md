@@ -195,8 +195,10 @@ aren't resolved, so `localhost` and `127.0.0.1` are different endpoints.
 
 The only exception is a Server registered in the same process. If that Server listens on a wildcard or
 loopback address, and a manual endpoint has the same port as that listener and a loopback host
-(`localhost`, `127.0.0.0/8`, `::1`), the manual endpoint is treated as that Server's endpoint. Otherwise
-one Server would get two connections with the same RID, and one of them would be rejected and retried
+(`localhost`, `127.0.0.0/8`, `::1`), the manual endpoint is treated as that Server's endpoint. A numeric
+address is treated this way only when it has the same address family (IPv4 or IPv6) as the listener. The
+merged connection uses the address written in the manual endpoint, because the advertised address may not
+be reachable from inside this host. Without this merge, one Server would get two connections with the same RID, and one of them would be rejected and retried
 over and over.
 
 - **When a descriptor disappears, the connection to its endpoint is closed.** Requests sent
@@ -318,7 +320,8 @@ ChannelName, the Server doesn't run a handler and does the following.
 - **An error log is written for every message.** It contains this Server's ChannelName, the
   ChannelName in the message, and the sender's RID and address. The address comes from Core
   monitoring, so when it isn't known yet the log says so. Repeated messages from the same
-  sender are neither reduced nor grouped.
+  sender are neither reduced nor grouped. The field names are `server_channel`, `message_channel`,
+  `sender_rid`, and `sender_address` in every language.
 - The connection isn't closed for this reason, because the Client's Core would only connect again.
 
 ## 4. Weight and Target Selection
@@ -587,7 +590,8 @@ If a Server fails to renew its owner lease and the allowed time elapses, it
 stops accepting new business messages. This final time point is called the
 [`fencing deadline`](../00-foundation/02-glossary.en.md#fencing-deadline). At that point the Server
 sets the weight of its `ROUTER` socket to `0`, and restores the configured weight once it
-confirms a new valid lease. Once the Store
+confirms a new valid lease. A request that had already left for this Server ends with `Rejected`, as
+during drain, and a one-way send is dropped and recorded once. Once the Store
 recovers, the target list is re-aligned based on the latest descriptor
 revision and lifecycle generation.
 

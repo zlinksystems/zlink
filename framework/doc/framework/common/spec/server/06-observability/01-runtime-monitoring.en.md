@@ -320,6 +320,12 @@ judgment hasn't started yet, the state is `connecting`. Otherwise it's `not_conn
 that isn't `draining` is `no_ready_target` for a ClientServer target and `no_ready_peer` for a fanout publisher. A
 ClientServer target's weight is a separate field and doesn't change its peer state or unavailable reason.
 
+The ClientServer ready target count is the number of targets whose state is `ready`, including targets with weight `0`. The
+topology's `IsReady` is `true` when the host is `Serving` and, if the Client role is registered, at least one ready target has
+a weight above `0`. When only weight `0` targets remain, new calls wait, so it is `false`. A manual target that has never
+connected has no known RID and isn't listed. An endpoint is never written in place of the RID. When a process that registered
+both roles without a Store prepares to stop, its own Server appears with weight `0`, like any other manual Server.
+
 ## 6. Observing State Changes — Sequence and the Complete Status
 
 Each language provides a current-status query and an async change

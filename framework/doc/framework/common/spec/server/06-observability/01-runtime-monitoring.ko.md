@@ -272,6 +272,12 @@ ClientServer target과 automatic fanout publisher의 peer state와 unavailable r
 `no_ready_target`, fanout publisher면 `no_ready_peer`다. ClientServer target의 weight는 별도 field로 제공하며 peer
 state와 unavailable reason을 바꾸지 않는다.
 
+ClientServer의 ready target 수는 state가 `ready`인 target의 수이며 weight `0`인 target도 센다. Topology의 `IsReady`는 host가
+`Serving`이고, Client 역할이 있으면 weight가 `0`보다 큰 ready target이 하나 이상 있을 때 `true`다. Weight `0`인 target만
+남으면 새 호출은 기다리므로 `false`다. 한 번도 연결되지 않아 RID를 모르는 manual target은 target 목록에 넣지 않는다.
+Endpoint를 RID 자리에 적지 않는다. Store 없이 두 역할을 함께 등록한 process가 종료를 준비하면 자기 Server도 다른 manual
+Server처럼 weight `0`으로 보인다.
+
 ## 6. 상태 변화를 관찰한다 — Sequence와 완전한 status
 
 각 언어는 현재 status 조회와 비동기 변화 관찰을 제공한다. 이름과 type은 언어별 interface가 정한다.
