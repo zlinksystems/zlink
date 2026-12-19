@@ -160,10 +160,14 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
             _scheduled_at = time_point_t::max ();
 
             const auto now = clock_t::now ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
             std::size_t inspected = 0;
+#endif
             while (!_entries.empty ()) {
                 auto it = _entries.begin ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
                 ++inspected;
+#endif
                 if (it->first > now)
                     break;
                 auto entry = std::move (it->second);
@@ -174,7 +178,9 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
                     expired.push_back (std::move (sink));
                 dropped_refs.push_back (std::move (entry));
             }
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
             _last_expire_inspected.store (inspected, std::memory_order_release);
+#endif
             if (!_entries.empty ()) {
                 next_at = _entries.begin ()->first;
                 next_visit = std::make_shared<deadline_state_t> ();
@@ -191,10 +197,12 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
         }
     }
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     std::size_t last_expire_inspected () const noexcept
     {
         return _last_expire_inspected.load (std::memory_order_acquire);
     }
+#endif
 
   private:
     static void release_pending_locked (entry_t &entry) noexcept
@@ -219,7 +227,9 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
     map_t _entries;
     std::shared_ptr<deadline_state_t> _scheduled_visit;
     time_point_t _scheduled_at = time_point_t::max ();
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     std::atomic_size_t _last_expire_inspected{0};
+#endif
 };
 
 raw_dealer_port_t::raw_dealer_port_t (zlink::dealer_socket_t &socket,
