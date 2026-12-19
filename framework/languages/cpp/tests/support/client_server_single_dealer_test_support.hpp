@@ -41,7 +41,7 @@
 #include "runtime/transport/listener_identity.hpp"
 #include <zlink/framework/detail/deadline_scheduler.hpp>
 #include "runtime_failure_fixture.hpp"
-#include "test_completion_poller_driver.hpp"
+#include "../Zlink.Framework.UnitTests/test_completion_poller_driver.hpp"
 
 #include <gtest/gtest.h>
 
