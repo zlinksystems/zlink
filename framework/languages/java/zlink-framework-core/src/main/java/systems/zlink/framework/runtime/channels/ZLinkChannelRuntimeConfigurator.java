@@ -74,7 +74,8 @@ final class ZLinkChannelRuntimeConfigurator {
         applyServerSocketOptions(channel, router);
         // Apply the host's current absolute flow state before this ROUTER is
         // bound and therefore visible to ClientServer peers.
-        sockets.registerServer(channel.name(), serverRoutingId, router);
+        sockets.registerServer(
+                channel.name(), serverRoutingId, router, channel.serverSocketOptions().weight());
         for (String endpoint : channel.serverBinds()) {
             backend.bindListener(channel.name(), endpoint, router::bind);
         }
@@ -156,11 +157,10 @@ final class ZLinkChannelRuntimeConfigurator {
     private static void applyServerSocketOptions(
             ChannelRegistration channel, ZLinkBackendRouterSocket router) {
         var options = channel.serverSocketOptions();
+        router.configureClientServerTcpLiveness();
         if (options.maxMessageSize() > 0) {
             router.setMaxMessageSize(options.maxMessageSize());
         }
-        // Framework descriptors own ClientServer target weight. Core peer
-        // weight remains an availability signal so a weight-zero member can
-        // still complete admission and liveness without becoming selectable.
+        router.setPeerWeight(options.weight());
     }
 }

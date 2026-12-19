@@ -64,6 +64,11 @@ final class ZLinkJavaRouterSocket implements ZLinkBackendRouterSocket, ZLinkJava
     }
 
     @Override
+    public synchronized void configureClientServerTcpLiveness() {
+        ZLinkJavaSocketOptions.configureClientServerTcpLiveness(socket);
+    }
+
+    @Override
     public void setReceiveFlowState(ReceiveFlowState state) {
         socket.options().receiveFlowState(state);
     }

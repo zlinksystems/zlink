@@ -15,6 +15,8 @@ public interface ZLinkBackendRouterSocket
         extends ZLinkBackendConnectableSocket, ZLinkBackendReceiveSocket {
     void setChannelName(String channelName);
 
+    default void configureClientServerTcpLiveness() {}
+
     void setRoutingId(RoutingId routingId);
 
     void setConnectRoutingId(RoutingId routingId);

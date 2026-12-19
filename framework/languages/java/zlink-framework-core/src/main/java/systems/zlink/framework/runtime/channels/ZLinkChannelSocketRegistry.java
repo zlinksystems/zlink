@@ -84,6 +84,8 @@ final class ZLinkChannelSocketRegistry {
     // reads only this map.
     private final Map<ListenerKey, String> listenerEndpoints = new HashMap<>();
     private final Map<String, ZLinkBackendRouterSocket> servers = new HashMap<>();
+    private final Map<String, ZLinkClientServerServerState> clientServerServers =
+            new ConcurrentHashMap<>();
     private final Map<String, RoutingId> serverRoutingIds = new HashMap<>();
     private final Map<String, ZLinkBackendPublisherSocket> publishers = new HashMap<>();
     private final Map<String, RoutingId> publisherRoutingIds = new HashMap<>();
@@ -201,14 +203,29 @@ final class ZLinkChannelSocketRegistry {
     }
 
     void registerServer(String channelName, RoutingId routingId, ZLinkBackendRouterSocket socket) {
+        registerServer(channelName, routingId, socket, socket.peerWeight());
+    }
+
+    void registerServer(
+            String channelName,
+            RoutingId routingId,
+            ZLinkBackendRouterSocket socket,
+            int initialWeight) {
         registerReceiveFlow(socket);
+        ZLinkClientServerServerState serverState =
+                new ZLinkClientServerServerState(channelName, socket, initialWeight);
         inTopologyTurn(
                 () -> {
                     servers.put(channelName, socket);
+                    clientServerServers.put(channelName, serverState);
                     serverRoutingIds.put(channelName, routingId);
                     ownedSockets.add(socket);
                     return null;
                 });
+    }
+
+    ZLinkClientServerServerState clientServerServerState(String channelName) {
+        return clientServerServers.get(channelName);
     }
 
     void registerPublisher(
@@ -1171,6 +1188,10 @@ final class ZLinkChannelSocketRegistry {
                             clientServerServerDescriptors.put(channelName, updated);
                             return updated;
                         });
+        ZLinkClientServerServerState serverState = clientServerServers.get(channelName);
+        if (serverState != null) {
+            serverState.configureWeight(weight);
+        }
         if (changed != null) {
             pushClientServerDescriptorUpdate(channelName, changed);
         }
@@ -1979,6 +2000,10 @@ final class ZLinkChannelSocketRegistry {
         for (ClientServerConnection connection : physical) {
             closeClientServerPhysical(connection);
         }
+        for (ZLinkClientServerServerState serverState : List.copyOf(clientServerServers.values())) {
+            serverState.detachRouter();
+        }
+        clientServerServers.clear();
         List<ZLinkBackendObject> owned =
                 inStateLane(
                         () -> {

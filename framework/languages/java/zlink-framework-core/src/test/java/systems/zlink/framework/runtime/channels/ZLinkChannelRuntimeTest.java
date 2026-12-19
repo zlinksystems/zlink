@@ -2314,7 +2314,7 @@ final class ZLinkChannelRuntimeTest {
     }
 
     @Test
-    void clientServerRuntimeOptionsKeepPublicWeightOutOfCoreAvailability() {
+    void clientServerRuntimeOptionsApplyWeightToCorePeerWeight() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         var server = options.addClientServerChannel("api").server().listen();
         server.setWeight(0);
@@ -2328,10 +2328,10 @@ final class ZLinkChannelRuntimeTest {
             var socket = runtime.clientServerChannel("api").configureServerSocket();
 
             assertEquals(0, socket.weight());
-            assertEquals(100, backend.router.peerWeight());
+            assertEquals(0, backend.router.peerWeight());
             socket.weight(10_000);
             assertEquals(10_000, socket.weight());
-            assertEquals(100, backend.router.peerWeight());
+            assertEquals(10_000, backend.router.peerWeight());
         }
     }
 
