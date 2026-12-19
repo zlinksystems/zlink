@@ -3,7 +3,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using Systems.Zlink.Runtime.Native;
 using Systems.Zlink.Runtime.Sockets.Internal;
 
@@ -469,10 +468,7 @@ internal sealed class CompletionOwner
         var processed = 0;
         while (true)
         {
-            ZlinkCompletion completion = default;
-            completion.StructSize = checked(
-                (uint)Marshal.SizeOf<ZlinkCompletion>());
-            var rc = ReceiveCompletion(ref completion, DontWait);
+            var rc = ReceiveCompletion(out var completion, DontWait);
             if (rc is null)
                 return new CompletionDrainResult(processed);
             if ((RecvResult)rc == RecvResult.NoData)
@@ -506,8 +502,9 @@ internal sealed class CompletionOwner
         }
     }
 
-    private int? ReceiveCompletion(ref ZlinkCompletion completion, int flags)
+    private int? ReceiveCompletion(out ZlinkCompletion completion, int flags)
     {
+        completion = new ZlinkCompletion { StructSize = ZlinkCompletion.NativeSize };
         // Close owns the next outcome. A public drain must preserve POLLERR
         // and cannot treat a skipped receive as NO_DATA or retry a request.
         if (!_handle.TryReserve())
@@ -968,10 +965,7 @@ internal sealed class CompletionOwner
         {
             while (!entry.Task.IsCompleted)
             {
-                ZlinkCompletion completion = default;
-                completion.StructSize = checked(
-                    (uint)Marshal.SizeOf<ZlinkCompletion>());
-                var rc = ReceiveCompletion(ref completion, 0) ?? (int)RecvResult.Terminated;
+                var rc = ReceiveCompletion(out var completion, 0) ?? (int)RecvResult.Terminated;
                 if ((RecvResult)rc == RecvResult.NoData)
                     continue;
                 if ((RecvResult)rc != RecvResult.Ok)
@@ -1215,7 +1209,7 @@ internal sealed class CompletionOwner
             ? new ZlinkRequestException(RequestResult.InternalError)
             : CreateProtocolFailure();
 
-        internal void Capture(ref ZlinkCompletion completion, ReplyBatch replies)
+        internal unsafe void Capture(ref ZlinkCompletion completion, ReplyBatch replies)
         {
             long state;
             long phase;
@@ -1243,7 +1237,8 @@ internal sealed class CompletionOwner
                                 // Reserve storage before moving parts or claiming Terminal.
                                 // A failed allocation still follows normal record cleanup.
                                 replies.Reserve();
-                                parts = MoveReply(ref completion);
+                                parts = Message.MoveNativeParts(completion.ReplyParts,
+                                    completion.ReplyPartCount);
                             }
                             catch (Exception exception) { failure = exception; }
                         }
@@ -1291,32 +1286,6 @@ internal sealed class CompletionOwner
                 Publish(Writable, attempt.CompletionId);
             else
                 AbortBeforeNativeWait(attempt.CreateFailure());
-        }
-
-        private static unsafe IReadOnlyList<Message> MoveReply(
-            ref ZlinkCompletion completion)
-        {
-            var count = checked((int)completion.ReplyPartCount);
-            if (count == 0)
-                return Array.Empty<Message>();
-            var result = new Message[count];
-            var built = 0;
-            try
-            {
-                for (var i = 0; i < count; i++)
-                {
-                    result[i] = Message.MoveFromNative(
-                        ref completion.ReplyParts[i]);
-                    built++;
-                }
-                return result;
-            }
-            catch
-            {
-                for (var i = 0; i < built; i++)
-                    result[i].Dispose();
-                throw;
-            }
         }
 
     }

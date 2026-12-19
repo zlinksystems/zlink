@@ -32,6 +32,10 @@ if(NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY)
                 return major != ZMQ_VERSION_MAJOR || minor != ZMQ_VERSION_MINOR
                     || patch != ZMQ_VERSION_PATCH;
             }" ZLINK_STD_LIBZMQ_VERSION_MATCHES)
+        include(CheckCXXSymbolExists)
+        set(CMAKE_REQUIRED_DEFINITIONS -DZMQ_BUILD_DRAFT_API)
+        unset(BENCH_ZMQ_DRAFT_POLLER CACHE)
+        check_cxx_symbol_exists(zmq_poller_new "zmq.h" BENCH_ZMQ_DRAFT_POLLER)
         cmake_pop_check_state()
         if(NOT ZLINK_STD_LIBZMQ_VERSION_MATCHES)
             message(FATAL_ERROR
@@ -57,12 +61,22 @@ option(ZLINK_BUILD_WITH_ZMQ_ZLINK_BENCHES
        "Build zlink-vs-zmq comparison benches that depend on synchronous recv APIs"
        OFF)
 
+function(record_libzmq_runtime name)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        file(REAL_PATH "${STD_LIBZMQ_LIBRARY}" libzmq_path)
+        target_sources(${name} PRIVATE common/bench_libzmq_runtime.cpp)
+        target_compile_definitions(${name} PRIVATE BENCH_LIBZMQ_PATH="${libzmq_path}")
+        target_link_libraries(${name} PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+endfunction()
+
 function(add_std_zmq_bench_single name source)
     add_executable(${name} ${source})
     target_link_libraries(${name} PRIVATE ${STD_LIBZMQ_LIBRARY} Threads::Threads)
     target_include_directories(${name} PRIVATE ${STD_LIBZMQ_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/single/common)
     target_compile_options(${name} PRIVATE ${BENCH_CXX_FLAGS})
     target_compile_features(${name} PRIVATE cxx_std_17)
+    record_libzmq_runtime(${name})
     
     if(WIN32)
         # Copy all runtime DLLs to the executable directory.
@@ -85,13 +99,18 @@ function(add_std_zmq_bench_multi name source)
         ${ZLINK_C_PERF_COMMON_DIR}
         ${ZLINK_C_PERF_STREAMCLIENT_DIR}
         ${ZLINK_C_PERF_MULTI_COMMON_DIR}
-        ${CMAKE_CURRENT_SOURCE_DIR}/std_compat
         ${STD_LIBZMQ_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/multi/zmq
         ${CMAKE_CURRENT_SOURCE_DIR}/multi/common)
     target_compile_options(${name} PRIVATE ${BENCH_CXX_FLAGS})
-    target_compile_definitions(${name} PRIVATE ZLINK_PERF_STD_COMPAT=1)
+    if(BENCH_ZMQ_DRAFT_POLLER)
+        target_compile_definitions(${name} PRIVATE ZMQ_BUILD_DRAFT_API BENCH_ZMQ_DRAFT_POLLER)
+    endif()
     target_compile_features(${name} PRIVATE cxx_std_17)
+    if(NOT name STREQUAL "comp_std_zmq_multi_stream_client")
+        record_libzmq_runtime(${name})
+        target_sources(${name} PRIVATE multi/zmq/bench_zmq_setup.cpp)
+    endif()
     
     if(WIN32)
         # Copy all runtime DLLs to the executable directory.
@@ -159,7 +178,6 @@ function(add_zlink_bench_multi name source)
         ${CMAKE_CURRENT_SOURCE_DIR}/multi/zlink
         ${CMAKE_CURRENT_SOURCE_DIR}/multi/common)
     target_compile_options(${name} PRIVATE ${BENCH_CXX_FLAGS})
-    target_compile_definitions(${name} PRIVATE ZLINK_PERF_STD_COMPAT=1)
     target_compile_features(${name} PRIVATE cxx_std_17)
     
     if(WIN32)
@@ -183,9 +201,21 @@ if(EXISTS "${ZLINK_INCLUDE_DIR}/zlink.h")
         foreach(pattern IN ITEMS dealer_dealer dealer_router router_router pubsub)
             foreach(role IN ITEMS client server)
                 add_zlink_bench_multi(comp_zlink_multi_${pattern}_${role}
-                    ../../perf/multi/src/perf_multi_${pattern}_${role}.cpp)
+                    multi/zlink/bench_zlink_${role}.cpp)
+                target_compile_definitions(comp_zlink_multi_${pattern}_${role} PRIVATE
+                    BENCH_ZLINK_SOURCE="${ZLINK_C_BINDINGS_DIR}/perf/multi/src/perf_multi_${pattern}_${role}.cpp"
+                    BENCH_SENDSEND=$<OR:$<STREQUAL:${pattern},dealer_router>,$<STREQUAL:${pattern},router_router>>)
             endforeach()
         endforeach()
+
+        if(ZLINK_C_REGISTER_CTEST)
+            add_zlink_bench_multi(test_with_zmq_zlink_router_backpressure
+                                  multi/tests/test_zlink_router_backpressure.cpp)
+            add_test(NAME test_with_zmq_zlink_router_backpressure
+                     COMMAND test_with_zmq_zlink_router_backpressure)
+            set_tests_properties(test_with_zmq_zlink_router_backpressure
+                                 PROPERTIES LABELS "contract" TIMEOUT 10)
+        endif()
 
         add_zlink_bench_multi(comp_zlink_multi_stream_server
                         multi/zlink/bench_zlink_multi_stream_server.cpp)
@@ -211,11 +241,26 @@ if(NOT ZLINK_C_BUILD_NATIVE_BENCHES_ONLY
     add_std_zmq_bench_single(comp_std_zmq_dealer_dealer single/zmq/bench_zmq_dealer_dealer.cpp)
     add_std_zmq_bench_single(comp_std_zmq_dealer_router single/zmq/bench_zmq_dealer_router.cpp)
     add_std_zmq_bench_single(comp_std_zmq_router_router single/zmq/bench_zmq_router_router.cpp)
-    foreach(pattern IN ITEMS dealer_dealer dealer_router router_router pubsub)
-        foreach(role IN ITEMS client server)
-            add_std_zmq_bench_multi(comp_std_zmq_multi_${pattern}_${role}
-                ../../perf/multi/src/perf_multi_${pattern}_${role}.cpp)
-        endforeach()
+    foreach(pattern IN ITEMS dealer_dealer dealer_router router_router)
+        add_std_zmq_bench_multi(comp_std_zmq_multi_${pattern}_client
+            multi/zmq/bench_zmq_multi_sender.cpp)
+        target_compile_definitions(comp_std_zmq_multi_${pattern}_client PRIVATE
+            BENCH_ECHO=$<NOT:$<STREQUAL:${pattern},dealer_dealer>>
+            BENCH_ROUTED_CLIENT=$<STREQUAL:${pattern},router_router>)
+    endforeach()
+    add_std_zmq_bench_multi(comp_std_zmq_multi_dealer_dealer_server
+        multi/zmq/bench_zmq_multi_dealer_receiver.cpp)
+    foreach(role IN ITEMS client server)
+        add_std_zmq_bench_multi(comp_std_zmq_multi_pubsub_${role}
+            multi/zmq/bench_zmq_multi_pubsub.cpp)
+        target_compile_definitions(comp_std_zmq_multi_pubsub_${role} PRIVATE
+            BENCH_PUBLISHER=$<STREQUAL:${role},server>)
+    endforeach()
+    foreach(pattern IN ITEMS dealer_router router_router)
+        add_std_zmq_bench_multi(comp_std_zmq_multi_${pattern}_server
+            multi/zmq/bench_zmq_multi_relay.cpp)
+        target_compile_definitions(comp_std_zmq_multi_${pattern}_server PRIVATE
+            BENCH_ROUTED_CLIENT=$<STREQUAL:${pattern},router_router>)
     endforeach()
     add_std_zmq_bench_multi(comp_std_zmq_multi_stream_server
                       multi/zmq/bench_zmq_multi_stream.cpp)

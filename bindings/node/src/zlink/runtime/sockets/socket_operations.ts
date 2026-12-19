@@ -48,7 +48,8 @@ import {
   PublishOperation,
   RuntimeSendOperation,
 } from './socket_operation_builders';
-import { completionOwnerOf } from '../messaging/completion_owner';
+import { completionOwnerOf, consumeSubmittedMessages } from '../messaging/completion_owner';
+import { consumeAcceptedNativeMessage } from '../messaging/message_snapshot';
 import type { OperationPayloadValue } from '../messaging/send_operation_base';
 export {
   PublishOperation,
@@ -123,16 +124,19 @@ export class PublisherSocket extends ConnectableSocket {
       } catch (error) {
         throw submitNativeError(error, 'publish failed');
       }
-      if (result === SubmitResult.Ok) return true;
       if (result === SubmitResult.Backpressured) return false;
-      throw submitErrorFromResult(result as SubmitResult, 'publish failed');
+      if (result !== SubmitResult.Ok) {
+        throw submitErrorFromResult(result as SubmitResult, 'publish failed');
+      }
+    } else {
+      try {
+        native.socketPublish(getNativeHandle(this), topic, normalized, flags | 0);
+      } catch (error) {
+        return submitOrBackpressure(error, flags, 'publish failed');
+      }
     }
-    try {
-      native.socketPublish(getNativeHandle(this), topic, normalized, flags | 0);
-      return true;
-    } catch (error) {
-      return submitOrBackpressure(error, flags, 'publish failed');
-    }
+    consumeSubmittedMessages(payload, consumeAcceptedNativeMessage);
+    return true;
   }
 }
 

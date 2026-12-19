@@ -41,7 +41,11 @@ def parse_args(argv=None):
     parser.add_argument("--warmup-seconds", type=int, required=True)
     parser.add_argument("--duration-seconds", type=int, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--cell-id", required=True)
     args = parser.parse_args(argv)
+    if not args.run_id.strip() or not args.cell_id.strip():
+        parser.error("--run-id and --cell-id must be nonempty")
     if args.concurrency < 1 or args.warmup_seconds < 0 or args.duration_seconds < 1:
         parser.error("invalid comparison cell")
     for path in (args.launcher, args.binary, args.build_provenance, args.peer_binary):
@@ -141,6 +145,7 @@ def result_from_artifacts(args, command, source_artifact, target_artifact, sourc
             provenance["source"][key] = observation[key]
     result = {
         "transport": "DEALER-ROUTER", "language": args.language, "mode": args.mode,
+        "runId": args.run_id, "cellId": args.cell_id,
         "payloadSize": args.payload_size, "concurrency": args.concurrency,
         "warmupSeconds": args.warmup_seconds, "durationSeconds": args.duration_seconds,
         "completionBoundary": observation["completionBoundary"], "unit": "operations/s",
@@ -179,7 +184,8 @@ def run(args, build, source_artifact, target_artifact):
     if args.language == "node":
         command.append(str(ROOT / "bindings/node/perf/comparison/client.js"))
         peer_command.insert(0, str(args.launcher.resolve()))
-    peer_command += [args.mode, str(args.payload_size)]
+    identity = [args.run_id, args.cell_id]
+    peer_command += [args.mode, str(args.payload_size), *identity]
     environment = os.environ.copy()
     environment.pop("ZLINK_LIBRARY_PATH", None)
     if args.language == "dotnet":
@@ -194,7 +200,7 @@ def run(args, build, source_artifact, target_artifact):
             if not re.fullmatch(r"tcp://127\.0\.0\.1:[1-9][0-9]*", endpoint):
                 raise ValueError(f"invalid target endpoint: {endpoint}")
             target_runtime = runtime_provenance(args, build, target_ready)
-            command += [*client_workload(args), endpoint]
+            command += [*client_workload(args), endpoint, *identity]
             source = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=source_errors, env=environment, start_new_session=True)
             source_runtime = runtime_provenance(args, build, ready_record(source))

@@ -13,6 +13,9 @@ const char client_id[] = "drain-client";
 std::atomic<uint64_t> first_active{0};
 std::atomic<uint64_t> first_paced{0};
 bool inject_delay;
+bool check_timeouts;
+bool delayed_active;
+bool delayed_paced;
 bool delayed;
 size_t late_active;
 
@@ -49,6 +52,10 @@ int observe_receive (void *server,
                      zlink_recv_flags_t flags)
 {
     const uint64_t start = first_active.load ();
+    if (check_timeouts && start != 0 && !delayed_active) {
+        delayed_active = true;
+        std::this_thread::sleep_for (std::chrono::milliseconds (300));
+    }
     if (inject_delay && !delayed && start != 0
         && perf_multi_metric::now_ns () >= start + 800000000ULL) {
         delayed = true;
@@ -61,6 +68,11 @@ int observe_receive (void *server,
         perf_multi_metric::header_t header{};
         assert (perf_multi_metric::decode_payload_header (zlink_msg_data (&parts[0]),
                                                           zlink_msg_size (&parts[0]), &header));
+        if (check_timeouts && header.phase == perf_multi_metric::phase_latency
+            && !delayed_paced) {
+            delayed_paced = true;
+            std::this_thread::sleep_for (std::chrono::milliseconds (300));
+        }
         if (header.phase == perf_multi_metric::phase_active && first_paced.load () != 0)
             ++late_active;
     }
@@ -74,10 +86,11 @@ int observe_receive (void *server,
 #undef zlink_router_recv
 #undef perf_zlink_dealer_request_measurement_part
 
-int main (int argc, char **)
+int main (int argc, char **argv)
 {
     using namespace perf_multi_socket_reqrep;
-    inject_delay = argc > 1;
+    inject_delay = argc > 1 && std::strcmp (argv[1], "delayed") == 0;
+    check_timeouts = argc > 1 && std::strcmp (argv[1], "timeouts") == 0;
     ctx_guard_t context;
     socket_guard_t server (context.get (), ZLINK_SOCKET_ROUTER);
     socket_guard_t client (context.get (), ZLINK_SOCKET_DEALER);
@@ -110,7 +123,30 @@ int main (int argc, char **)
     settings.latency_duration_seconds = 1;
     unsigned long long replies = 0;
     bench_latency_stats_t latency{};
-    const bool ok = run_active_window (config, &state, settings, 1, 64, &replies, &latency);
+    bool ok;
+    if (check_timeouts) {
+        ok = run_measurement_window (config, &state, settings, 1, 64, 1.0, &replies, &latency);
+        const auto active_failures = state.failed_completion_count;
+        const auto active_received = replies;
+        perf_multi_measurement::schedule_t schedule (10, perf_multi_metric::now_ns ());
+        ok = run_measurement_window (config, &state, settings, 1, 64, 1.5, &replies, &latency,
+                                     &schedule)
+             && ok;
+        state.schedule = NULL;
+        perf_stop_requested ().store (true);
+        receiver.join ();
+        zlink_poller_destroy (&state.poller);
+        std::cout << "300 ms delay: active successes=" << active_received
+                  << ", active failures=" << active_failures
+                  << ", paced failures=" << state.failed_completion_count
+                  << ", first paced failure=" << state.first_failed_result << std::endl;
+        assert (ok && server_ok && delayed_active && delayed_paced);
+        assert (state.failed_completion_count > 0
+                && state.first_failed_result == ZLINK_REQUEST_TIMED_OUT);
+        assert (active_received > 0 && active_failures == 0);
+        return 0;
+    }
+    ok = run_active_window (config, &state, settings, 1, 64, &replies, &latency);
     perf_stop_requested ().store (true);
     receiver.join ();
     zlink_poller_destroy (&state.poller);

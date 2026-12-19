@@ -1,5 +1,5 @@
 // 자립형 가이드 예제: STREAM 소켓으로 raw TCP 페이로드를 recv하고 에코한다.
-//   bindings/java/gradlew -p . :kotlin-samples:runStreamRecvSample --no-daemon
+//   bindings/java/gradlew -p bindings/java :kotlin-samples:runStreamRecvSample --no-daemon
 package systems.zlink.samples
 
 import systems.zlink.contracts.core.Zlink
@@ -7,6 +7,7 @@ import systems.zlink.contracts.eventing.MonitorEventType
 import systems.zlink.contracts.messaging.Message
 import systems.zlink.contracts.messaging.Received
 import systems.zlink.contracts.sockets.RecvFlags
+import systems.zlink.contracts.sockets.StreamRecvMode
 import java.nio.charset.StandardCharsets
 
 fun main() {
@@ -20,6 +21,7 @@ fun main() {
                 MonitorEventType.ACCEPTED,
                 MonitorEventType.CONNECTION_READY
             ).use { monitor ->
+                server.options().recvMode(StreamRecvMode.RAW)
                 server.bind(endpoint)
                 SampleSupport.connectRawTcp(endpoint).use { rawClient ->
                     SampleSupport.waitStreamConnected(monitor)

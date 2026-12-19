@@ -549,10 +549,16 @@ inline int bench_recv_multipart (void *socket_, zlink_msg_t *msg_, int flags_)
     const int size = zmq_msg_recv (msg_, socket_, flags_);
     if (size < 0)
         return -1;
-    int more = 0;
-    size_t len = sizeof (more);
-    if (!bench_msg_has_more (*msg_) || zmq_recv (socket_, nullptr, 0, 0) != 0
-        || zmq_getsockopt (socket_, ZMQ_RCVMORE, &more, &len) != 0 || more) {
+    if (!bench_msg_has_more (*msg_)) {
+        errno = EPROTO;
+        return -1;
+    }
+    zmq_msg_t tail;
+    zmq_msg_init (&tail);
+    const int tail_size = zmq_msg_recv (&tail, socket_, 0);
+    const bool valid = tail_size == 0 && !zmq_msg_more (&tail);
+    zmq_msg_close (&tail);
+    if (!valid) {
         errno = EPROTO;
         return -1;
     }
@@ -560,9 +566,9 @@ inline int bench_recv_multipart (void *socket_, zlink_msg_t *msg_, int flags_)
 }
 
 inline int bench_send_multipart_routed (void *socket_,
-                                          const zlink_routing_id_t *target_rid_,
-                                          zlink_msg_t *msg_,
-                                          int flags_)
+                                        const zlink_routing_id_t *target_rid_,
+                                        zlink_msg_t *msg_,
+                                        int flags_)
 {
     if (!socket_ || !target_rid_ || !msg_) {
         errno = EFAULT;

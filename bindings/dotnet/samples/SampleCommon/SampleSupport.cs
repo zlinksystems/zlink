@@ -128,19 +128,6 @@ public static class SampleSupport
         return Encoding.UTF8.GetString(received.Parts[0].AsReadOnlySpan());
     }
 
-    public static string SubscribeUtf8(ISubscriberSocket socket, out string topic,
-        int timeoutMs)
-    {
-        _ = timeoutMs;
-        using var subscribed = new TopicMessage();
-        socket.Subscribe(subscribed);
-        topic = subscribed.Topic;
-        if (subscribed.Parts.Count == 0)
-            throw new InvalidOperationException(
-                "Expected at least one subscribed message part.");
-        return Encoding.UTF8.GetString(subscribed.Parts[0].AsReadOnlySpan());
-    }
-
     public static TcpClient ConnectRawClient(int port)
     {
         var client = new TcpClient();

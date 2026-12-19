@@ -126,10 +126,19 @@ pub fn run_server(config: ReqRepConfig) {
         stop_reader.store(true, Ordering::Release);
     });
 
+    serve_requests(&router, &stop, |request| reply_request(request, &stop));
+}
+
+pub(crate) fn serve_requests(
+    router: &RouterSocket,
+    stop: &AtomicBool,
+    mut reply: impl FnMut(&zlink::Received) -> bool,
+) {
     let poller = Poller::new().expect("poller");
-    poller.add_socket(&router, POLLIN, 0).expect("poller add");
+    poller.add_socket(router, POLLIN, 0).expect("poller add");
     let mut events = [PollEvent::default()];
     let mut pending = VecDeque::new();
+    let mut request = zlink::Received::empty();
     let mut by_route = HashMap::<RoutingId, usize>::new();
     let mut interest = POLLIN;
     let mut deadline = None;
@@ -149,7 +158,7 @@ pub fn run_server(config: ReqRepConfig) {
             if stopping { 0 } else { POLLIN } | if pending.is_empty() { 0 } else { POLLOUT };
         if wanted != interest {
             poller
-                .modify_socket(&router, wanted)
+                .modify_socket(router, wanted)
                 .expect("reply interest");
             interest = wanted;
         }
@@ -158,7 +167,6 @@ pub fn run_server(config: ReqRepConfig) {
         }
         if events[0].revents & POLLIN != 0 {
             while !stop.load(Ordering::Acquire) {
-                let mut request = zlink::Received::empty();
                 match router.recv(&mut request, RecvFlags::DONT_WAIT) {
                     Ok(true) => {}
                     Ok(false) => break,
@@ -172,17 +180,15 @@ pub fn run_server(config: ReqRepConfig) {
                         && !common::message_payload(request.parts()).is_empty(),
                     "invalid request"
                 );
-                if !by_route.is_empty() && by_route.contains_key(&route)
-                    || !reply_request(&request, &stop)
-                {
+                if !by_route.is_empty() && by_route.contains_key(&route) || !reply(&request) {
                     *by_route.entry(route).or_default() += 1;
-                    pending.push_back(request);
+                    pending.push_back(std::mem::take(&mut request));
                 }
             }
         }
         if events[0].revents & POLLOUT != 0 {
             let request = pending.pop_front().expect("pending reply");
-            if reply_request(&request, &stop) {
+            if reply(&request) {
                 let route = request.routing_id().expect("request route");
                 let remaining = by_route.get_mut(route).expect("pending route");
                 *remaining -= 1;
@@ -338,7 +344,7 @@ fn measure_requests(
     config: ReqRepConfig,
     message_size: usize,
     active_seconds: u64,
-    request_timeout: Duration,
+    paced_timeout: Duration,
     slots: usize,
     completion_poller: &Poller,
     mut submit: impl FnMut(usize, Message, Duration) -> Result<RequestSubmission, ZlinkError>,
@@ -352,6 +358,11 @@ fn measure_requests(
     let mut payload = vec![0u8; payload_size];
     loop {
         let paced = active_received > 0;
+        let request_timeout = if paced {
+            paced_timeout
+        } else {
+            common::PHASE_DRAIN_LIMIT
+        };
         let duration = if paced {
             common::SETTLE_NS + latency_seconds * common::SECOND_NS
         } else {
@@ -635,7 +646,12 @@ fn process_completion(
 mod tests {
     use super::*;
 
-    fn observe_drain(inject_delay: bool) {
+    fn observe_drain(inject_delay: bool, check_timeouts: bool) {
+        use std::sync::atomic::AtomicUsize;
+
+        let active_successes = Arc::new(AtomicUsize::new(0));
+        let active_timeouts = Arc::new(AtomicUsize::new(0));
+        let paced_timeouts = Arc::new(AtomicUsize::new(0));
         let ctx = zlink::Context::new().unwrap();
         let router = ctx.create_router_socket().unwrap();
         let dealer = ctx.create_dealer_socket().unwrap();
@@ -665,6 +681,8 @@ mod tests {
                     poller.add_socket(&router, POLLIN, 0).unwrap();
                     let mut events = [PollEvent::default()];
                     let mut delayed = false;
+                    let mut stalled_active = false;
+                    let mut stalled_paced = false;
                     let mut late_active = 0;
                     let mut request = zlink::Received::empty();
                     while !stop.load(Ordering::Acquire) {
@@ -679,6 +697,14 @@ mod tests {
                         {
                             delayed = true;
                             thread::sleep(Duration::from_millis(900));
+                        }
+                        if check_timeouts && !stalled_active && first_active.get().is_some() {
+                            stalled_active = true;
+                            thread::sleep(Duration::from_millis(300));
+                        }
+                        if check_timeouts && !stalled_paced && first_paced.load(Ordering::Acquire) {
+                            stalled_paced = true;
+                            thread::sleep(Duration::from_millis(300));
                         }
                         if router.recv(&mut request, RecvFlags::DONT_WAIT).unwrap() {
                             assert_eq!(
@@ -707,7 +733,7 @@ mod tests {
                     &poller,
                     |_, message, timeout| {
                         let phase = common::decode_phase(message.as_bytes());
-                        let submission = sender.submit_request(message, timeout)?;
+                        let mut submission = sender.submit_request(message, timeout)?;
                         assert_eq!(submission.result, SubmitResult::Ok);
                         if phase == common::PHASE_ACTIVE {
                             first_active.get_or_init(Instant::now);
@@ -715,6 +741,25 @@ mod tests {
                             thread::sleep(Duration::from_millis(1));
                         } else if phase == common::PHASE_LATENCY {
                             first_paced.store(true, Ordering::Release);
+                        }
+                        if check_timeouts {
+                            let active_successes = Arc::clone(&active_successes);
+                            let active_timeouts = Arc::clone(&active_timeouts);
+                            let paced_timeouts = Arc::clone(&paced_timeouts);
+                            let reply = submission.reply;
+                            submission.reply = Box::pin(async move {
+                                let result = reply.await;
+                                let timed_out = matches!(&result, Err(ZlinkError::Request(error))
+                                    if error.code() == zlink::RequestResult::TimedOut);
+                                if phase == common::PHASE_ACTIVE && result.is_ok() {
+                                    active_successes.fetch_add(1, Ordering::Relaxed);
+                                } else if phase == common::PHASE_ACTIVE && timed_out {
+                                    active_timeouts.fetch_add(1, Ordering::Relaxed);
+                                } else if phase == common::PHASE_LATENCY && timed_out {
+                                    paced_timeouts.fetch_add(1, Ordering::Relaxed);
+                                }
+                                result
+                            });
                         }
                         Ok(submission)
                     },
@@ -732,16 +777,32 @@ mod tests {
         assert!(paced);
         assert_eq!(delayed, inject_delay);
         assert_eq!(late_active, 0);
+        if check_timeouts {
+            let successes = active_successes.load(Ordering::Relaxed);
+            let active = active_timeouts.load(Ordering::Relaxed);
+            let paced = paced_timeouts.load(Ordering::Relaxed);
+            println!(
+                "300 ms delay: active successes={successes}, active timeouts={active}, paced timeouts={paced}"
+            );
+            assert!(paced > 0);
+            assert!(successes > 0);
+            assert_eq!(active, 0);
+        }
     }
 
     #[test]
     fn request_drain_control_reaches_paced() {
-        observe_drain(false);
+        observe_drain(false, false);
     }
 
     #[test]
     fn request_drain_settles_the_server_before_paced_admission() {
-        observe_drain(true);
+        observe_drain(true, false);
+    }
+
+    #[test]
+    fn active_request_survives_receive_delay() {
+        observe_drain(false, true);
     }
 
     #[test]

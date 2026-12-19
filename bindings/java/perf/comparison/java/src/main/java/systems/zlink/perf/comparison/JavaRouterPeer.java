@@ -14,7 +14,7 @@ import java.time.Duration;
 final class JavaRouterPeer {
     private static final Duration RECEIVE_FOREVER = Duration.ofMillis(-1);
 
-    static void run(String mode, int size) throws Exception {
+    static void run(String mode, int size, String runId, String cell) throws Exception {
         try (var context = Comparison.createContext();
                 var socket = context.createRouterSocket()) {
             socket.options().recvTimeout(RECEIVE_FOREVER);
@@ -23,8 +23,7 @@ final class JavaRouterPeer {
                 var ready = Comparison.runtime();
                 ready.put("endpoint", socket.options().lastEndpoint());
                 Comparison.print(ready);
-                var window = new Comparison.PeerWindow(size);
-                String cell = mode + "-" + size;
+                var window = new Comparison.PeerWindow(size, runId);
                 String payload = Comparison.payload(size);
                 while (socket.recv(envelope, RecvFlags.NONE)) {
                     String received = Long.toString(System.nanoTime());

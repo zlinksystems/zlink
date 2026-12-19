@@ -80,7 +80,7 @@ class pubsub_fanout_echo_scenario_t
         message.clock_domain_id = clock_domain ();
         message.payload = measurement.pattern ().base64 ();
         std::int64_t started = 0;
-        if (!measurement.begin_operation (started, "event"))
+        if (!measurement.begin_operation (started, direction_t::event))
             co_return;
         const auto sequence = _issued.fetch_add (1) + 1;
         message.sequence = dec (sequence);

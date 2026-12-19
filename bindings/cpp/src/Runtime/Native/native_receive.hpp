@@ -46,12 +46,6 @@ struct recv_envelope_t
             parts->prepare_receive ();
     }
 
-    void receive_single_part (message_t part_) { parts->receive_single_part (std::move (part_)); }
-
-    void reserve_parts (size_t part_count_) { parts->reserve_receive_parts (part_count_); }
-
-    void receive_part (message_t part_) { parts->receive_part (std::move (part_)); }
-
     void prepare_native_buffer ()
     {
         if (native_parts.empty ())
@@ -66,16 +60,20 @@ struct recv_envelope_t
 
     void own_native_parts (size_t part_count_) noexcept { native_part_count = part_count_; }
 
+    static void adopt_parts (lazy_message_parts_t &out_, zlink_msg_t *parts_, size_t count_)
+    {
+        if (count_ == 1u) {
+            out_.receive_single_part (adopt_native_message (parts_[0]));
+        } else {
+            out_.reserve_receive_parts (count_);
+            for (size_t i = 0; i < count_; ++i)
+                out_.receive_part (adopt_native_message (parts_[i]));
+        }
+    }
+
     int receive_native_parts ()
     {
-        if (native_part_count == 1u) {
-            receive_single_part (adopt_native_message (native_parts[0]));
-        } else {
-            reserve_parts (native_part_count);
-            for (size_t i = 0; i < native_part_count; ++i)
-                receive_part (adopt_native_message (native_parts[i]));
-        }
-
+        adopt_parts (*parts, native_buffer (), native_part_count);
         release_native_parts ();
         return 0;
     }

@@ -9,7 +9,7 @@ import systems.zlink.perf.comparison.Comparison.EchoRequest
 
 private val RECEIVE_FOREVER = Duration.ofMillis(-1)
 
-internal fun runRouterPeer(mode: String, size: Int) {
+internal fun runRouterPeer(mode: String, size: Int, runId: String, cell: String) {
     Comparison.createContext().use { context ->
         context.createRouterSocket().use { socket ->
             socket.options().recvTimeout(RECEIVE_FOREVER)
@@ -18,8 +18,7 @@ internal fun runRouterPeer(mode: String, size: Int) {
                 val ready = Comparison.runtime()
                 ready["endpoint"] = socket.options().lastEndpoint()
                 Comparison.print(ready)
-                val window = Comparison.PeerWindow(size)
-                val cell = "$mode-$size"
+                val window = Comparison.PeerWindow(size, runId)
                 val payload = Comparison.payload(size)
                 while (socket.recv(envelope, RecvFlags.NONE)) {
                     val received = System.nanoTime().toString()
