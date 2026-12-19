@@ -40,6 +40,11 @@ internal sealed class ZLinkSpotOutboundEndpoint(
 
     /// <summary>Trace-only route-kind probe for the spot-context channel call
     /// builders (spec 26 §3.1 `channel_route_kind`).</summary>
+    internal Message EncodeClientServerChannelCall<TMessage>(
+        ZLinkEnvelopeHeader header,
+        TMessage message
+    ) => runtime.EncodeClientServerChannelCall(header, message);
+
     internal IReadOnlyList<Message> EncodeChannelCall<TMessage>(
         ZLinkEnvelopeHeader header,
         TMessage message
@@ -96,6 +101,29 @@ internal sealed class ZLinkSpotOutboundEndpoint(
         {
             metric.Complete(outcome);
         }
+    }
+
+    public async ValueTask<ZLinkOneWaySubmitResult> SendClientServerChannelAsync(
+        string channelName,
+        Message record,
+        CancellationToken cancellationToken
+    )
+    {
+        ZLinkOperationAdmission admission;
+        try
+        {
+            activation.EnsureOperationAllowed();
+            admission = await runtime.AdmitOperationAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            record.Dispose();
+            throw;
+        }
+        using var operation = admission.Enter();
+        return await runtime
+            .SendClientServerChannelAsync(channelName, record, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     public async ValueTask<ZLinkOneWaySubmitResult> SendToChannelAsync(

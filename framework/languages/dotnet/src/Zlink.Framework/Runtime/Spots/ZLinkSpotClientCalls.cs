@@ -477,6 +477,19 @@ internal sealed class ZLinkCurrentSpotSendCall<TMessage>(
             ZLinkMessageNameResolver.ResolveFromMessage(message),
             metadata: metadata.Header
         );
+        if (clientServer)
+        {
+            var record = activation.OutboundEndpoint.EncodeClientServerChannelCall(header, message);
+            var clientServerResult = await activation
+                .OutboundEndpoint.SendClientServerChannelAsync(
+                    channelName,
+                    record,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            ZLinkOneWaySubmitOutcome.EnsureAccepted(clientServerResult, "Channel send");
+            return;
+        }
         var parts = activation.OutboundEndpoint.EncodeChannelCall(header, message);
         var result = await activation
             .OutboundEndpoint.SendToChannelAsync(
