@@ -284,20 +284,6 @@ internal sealed class ZLinkProcessExecutionPool
         }
     }
 
-    internal static Task StopCurrentAsync()
-    {
-        ZLinkProcessExecutionPool? pool;
-        lock (ProcessGate)
-            pool = _current;
-        if (pool is null)
-            return Task.CompletedTask;
-        lock (pool._gate)
-        {
-            pool.BeginStopUnderLock();
-            return pool._joined.Task;
-        }
-    }
-
     private void BeginStopUnderLock()
     {
         if (_stopping)
@@ -511,12 +497,7 @@ internal sealed class ZLinkProcessExecutionPool
                         failedContinuations = FailReceiveUnderLock(failure);
                     else
                     {
-                        foreach (var source in _sources)
-                        {
-                            source.ResolveRegistrationWaiterUnderLock();
-                            source.Removed.TrySetResult();
-                        }
-                        _sources.Clear();
+                        ResolveAllRegistrationWaitersUnderLock();
                         _poller.Remove(_wake!);
                         _wake!.Dispose();
                         _wake = null;
@@ -1061,13 +1042,8 @@ internal sealed class ZLinkProcessExecutionPool
             {
                 Closing = true;
                 ResolveRegistrationWaiterUnderLock();
-                if (pool._stopping && pool._poller is null)
-                    Removed.TrySetResult();
-                else
-                {
-                    pool._dirty.Add(this);
-                    pool.WakeUnderLock();
-                }
+                pool._dirty.Add(this);
+                pool.WakeUnderLock();
             }
             try
             {
