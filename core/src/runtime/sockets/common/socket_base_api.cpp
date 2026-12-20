@@ -332,20 +332,8 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
         if (lane_count == 0u && !transport_validated_ && !completion) {
             // The staged Application pipe is nevertheless a real physical
             // queue and owns the same atomic Auto-HWM minimum reservation as a
-            // bind-first pipe. Publish that topology synchronously when the
-            // policy is enabled so an immediate budget snapshot observes it.
-            if (get_ctx ()) {
-                bool auto_hwm_policy_enabled = false;
-                {
-                    scoped_lock_t lock (_auto_hwm_sync);
-                    auto_hwm_policy_enabled = _auto_hwm_policy_enabled;
-                }
-                if (auto_hwm_policy_enabled) {
-                    if (!auto_hwm_extend_plan_for_attached_pipe (pipe_))
-                        (void) get_ctx ()->auto_hwm_recalculate_now ();
-                } else
-                    get_ctx ()->schedule_auto_hwm_recalculate ();
-            }
+            // bind-first pipe, so an immediate budget snapshot observes it.
+            plan_auto_hwm_for_attached_pipe (pipe_, already_attached);
             return;
         }
 
@@ -662,21 +650,7 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
             read_activated (pipe_);
         }
     }
-    if (get_ctx ()) {
-        const bool recalculate_application_attach =
-          attach_application
-          && pipe_->get_transport_lane () == transport_lane_application;
-        bool auto_hwm_policy_enabled = false;
-        {
-            scoped_lock_t lock (_auto_hwm_sync);
-            auto_hwm_policy_enabled = _auto_hwm_policy_enabled;
-        }
-        if (recalculate_application_attach && auto_hwm_policy_enabled) {
-            if (!auto_hwm_extend_plan_for_attached_pipe (pipe_))
-                (void) get_ctx ()->auto_hwm_recalculate_now ();
-        } else
-            get_ctx ()->schedule_auto_hwm_recalculate ();
-    }
+    plan_auto_hwm_for_attached_pipe (pipe_, already_attached);
 }
 
 int zlink::socket_base_t::setsockopt (int option_, const void *optval_, size_t optvallen_)

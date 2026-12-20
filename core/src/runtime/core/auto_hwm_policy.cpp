@@ -145,7 +145,6 @@ zlink::auto_hwm_context_plan_t::auto_hwm_context_plan_t () :
     active_receive_queue_count (0),
     unlimited_manual_queue_count (0),
     application_auto_counts (),
-    max_planned_queue_id (0),
     budget_insufficient (false),
     aggregate_hwm_valid (true),
     aggregate_overflow (false)
@@ -406,7 +405,6 @@ void zlink::auto_hwm_context_finalize (auto_hwm_context_plan_t *context_,
     context_->active_receive_queue_count = 0;
     context_->unlimited_manual_queue_count = 0;
     context_->application_auto_counts.fill (0);
-    context_->max_planned_queue_id = 0;
     context_->budget_insufficient = false;
     context_->aggregate_hwm_valid = true;
     context_->aggregate_overflow = false;
