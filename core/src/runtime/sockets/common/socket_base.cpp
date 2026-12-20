@@ -559,6 +559,22 @@ int zlink::socket_base_t::xsend_selected_pipe (
     return -1;
 }
 
+int zlink::socket_base_t::xsend_request_record (zlink_msg_t *parts_,
+                                                size_t part_count_,
+                                                pipe_message_admission_t *admission_out_,
+                                                pipe_write_observer_fn observer_,
+                                                void *observer_userdata_)
+{
+    LIBZLINK_UNUSED (parts_);
+    LIBZLINK_UNUSED (part_count_);
+    LIBZLINK_UNUSED (observer_);
+    LIBZLINK_UNUSED (observer_userdata_);
+    if (admission_out_)
+        *admission_out_ = pipe_message_admission_invalid;
+    errno = ENOTSUP;
+    return -1;
+}
+
 int zlink::socket_base_t::xsend_configured_endpoint (
   const std::string &endpoint_, msg_t *msg_, int flags_, bool request_only_,
   pipe_t **pipe_out_, pipe_message_admission_t *admission_out_,
