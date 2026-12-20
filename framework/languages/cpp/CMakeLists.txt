@@ -2763,7 +2763,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   foreach(_cs_sd_target IN ITEMS
       test_cpp_framework_client_server_single_dealer_transport
       test_cpp_framework_client_server_single_dealer_server
-      test_cpp_framework_client_server_single_dealer_topology)
+      test_cpp_framework_client_server_single_dealer_topology
+      test_cpp_framework_client_server_server_queue)
     add_zlink_framework_test(
       ${_cs_sd_target}
       tests/Zlink.Framework.UnitTests/${_cs_sd_target}.cpp
