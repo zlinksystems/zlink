@@ -1197,11 +1197,13 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             _monitorByEndpoint.TryGetValue(endpoint, out var mon);
             var hasAttempt = attemptsView.TryGetValue(endpoint, out var attemptState);
 
-            // PM review S3: when disconnected (ConnectionId == 0), prefer the automatic
-            // descriptor's current ServerRid over a stale monitor RID so a restarted Server
-            // never shows its old RID paired with its new lifecycle generation. Manual
-            // targets have no descriptor and continue to retain their last known monitor RID.
-            var isLiveMonitor = mon is not null && mon.ConnectionId != 0;
+            // PM review S3: when not connected (ConnectionAttemptsSnapshot != Connected or
+            // monitor ConnectionId == 0), prefer the automatic descriptor's current ServerRid
+            // over a stale monitor RID so a restarted Server never shows its old RID paired
+            // with its new lifecycle generation even before the Disconnected monitor event drains.
+            // Manual targets have no descriptor and continue to retain their last known monitor RID.
+            var isCoreConnected = hasAttempt && attemptState == ConnectionAttemptState.Connected;
+            var isLiveMonitor = isCoreConnected && mon is not null && mon.ConnectionId != 0;
             var serverRid = isLiveMonitor
                 ? (mon!.ServerRid ?? autoDesc?.ServerRid)
                 : (autoDesc?.ServerRid ?? mon?.ServerRid);
@@ -1211,7 +1213,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 continue;
 
             var weight = mon is not null ? mon.Weight : DefaultPeerWeight;
-            var isCoreConnected = hasAttempt && attemptState == ConnectionAttemptState.Connected;
 
             ZLinkClientServerServerState peerState;
             bool ready;
