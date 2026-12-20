@@ -423,7 +423,8 @@ This separates source structure and lifecycle by role, and lets you move the `ap
 - One process can register both `Client` and `Server` roles on the same `clientServer` channel ([ClientServer Channel Spec §2](../../../common/spec/server/02-channel-transport/03-client-server-channel.en.md#2-client-and-server-role-registration)).
 - The same-process `Server` is eligible with the same qualification as other candidates. By contrast, `routeMesh` excludes the calling node itself, so a single node cannot serve its own channel ([Channel Messaging Spec §3](../../../common/spec/server/02-channel-transport/02-channel-messaging.en.md#3-how-to-select-a-target--channelname-select-one-selection-order-weighted-round-robin)).
 - Spots call it with `RequestToChannel("api", …)`. `requestToNode` is a `routeMesh` node-direct call and is not used in this layout.
-- While the game is running, do not hold the Spot's execution turn while awaiting a reply inside a handler. Use `Yield` to release the Spot turn while waiting, or use a one-way send when no reply is needed ([The Execution Model §5](32-execution-model.en.md#5-serial-execution-and-thread-occupancy), [Timers and Workers §3](36-timer-worker.en.md#3-the-terminator-that-gives-the-turn-back)). The synchronous blocking terminator `Submit` fails with `InvalidOperation` inside a handler or Spot turn ([Submit and Completion §2](../../../common/spec/server/01-execution/01-submit-and-completion.en.md#2-completion-meaning-per-terminator-and-per-language-names)).
+- While the game is running, do not hold the Spot's execution turn while awaiting a reply inside a handler. Use the turn-releasing terminator (`Yield` / `yield`), or use a one-way send when no reply is needed ([The Execution Model §5](32-execution-model.en.md#5-serial-execution-and-thread-occupancy), [Timers and Workers §3](36-timer-worker.en.md#3-the-terminator-that-gives-the-turn-back)). Synchronous blocking terminators (see per-language names in the tabs below and [Submit and Completion §2](../../../common/spec/server/01-execution/01-submit-and-completion.en.md#2-completion-meaning-per-terminator-and-per-language-names)) fail with `InvalidOperation` inside a handler or Spot turn.
+- When binding an ephemeral port (`0`), registering a Location Store is the default way for `Client` to discover the same-process `Server` endpoint automatically (an in-memory Location Store works for a single-process app). Without a Location Store, bind a fixed port and configure manual `connect("tcp://127.0.0.1:<port>")` on `Client`. Currently, .NET also connects directly to the same-process `Server` bound endpoint when no Location Store is configured.
 - Currently, same-process `clientServer` calls still traverse loopback TCP. `inproc` support is tracked in issue #507.
 
 ```ts
@@ -431,6 +432,9 @@ const api = builder.addClientServerChannel('api');
 api.server().listen(0).addRequestHandler(LoadProfileHandler);
 api.client();
 ```
+
+- Terminators: `yield()` releases the turn and `submit()` is the general async terminator holding it while waiting. Node.js provides no synchronous blocking terminator.
+- Discovery: automatic discovery via `client()` requires a Location Store (otherwise fails with a configuration error). Without a Location Store, bind a fixed port and pass `api.client().connect('tcp://127.0.0.1:<port>')`.
 
 ### 10.8 Sessions and Login
 

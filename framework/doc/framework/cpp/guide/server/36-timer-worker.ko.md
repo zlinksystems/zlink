@@ -96,11 +96,11 @@ worker 호출을 어떤 종결자로 닫느냐가 **기다리는 동안 그 Spot
 
 | 종결자 | Spot 실행권 | 사용하는 자리 |
 | --- | --- | --- |
-| `Yield` | 기다리는 동안 **반납한다** | 기본 선택. 그 사이 같은 Spot의 다른 작업이 실행된다 |
-| `Async` | 기다리는 동안 **쥐고 있는다** | 작업이 짧고, 기다리는 동안 Spot 상태가 바뀌면 안 될 때 |
-| `Submit` | handler·Spot turn에서 호출 불가 | application thread 전용 동기 blocking 종결자. runtime 실행 문맥에서는 `InvalidOperation`으로 즉시 실패한다 |
+| `yield()` | 기다리는 동안 **반납한다** | 기본 선택. 그 사이 같은 Spot의 다른 작업이 실행된다 |
+| `async()` | 기다리는 동안 **쥐고 있는다** | 작업이 짧고, 기다리는 동안 Spot 상태가 바뀌면 안 될 때 |
+| `submit()` | handler·Spot turn에서 호출 불가 | application thread 전용 동기 blocking 종결자. runtime 실행 문맥에서는 `InvalidOperation`으로 즉시 실패한다 |
 
-`Yield`와 `Async`의 turn 차이, `Yield` 뒤 상태 재확인과 호출에 넘길 값의 사전 복사, 사용할 수
+`yield()`와 `async()`의 turn 차이, `yield()` 뒤 상태 재확인과 호출에 넘길 값의 사전 복사, 사용할 수
 있는 Spot은 [실행 모델 §5](32-execution-model.ko.md#5-직렬-실행과-thread-점유)가 다룬다.
 
 ## 4. 관련 문서

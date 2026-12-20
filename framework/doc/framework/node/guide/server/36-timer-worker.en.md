@@ -103,12 +103,13 @@ Which terminator closes a worker call decides **whether the Spot's turn is held 
 
 | Terminator | The Spot's turn | Where it is used |
 | --- | --- | --- |
-| `Yield` | **Given back** while waiting | The default choice. Other work in the same Spot runs meanwhile |
-| `Async` | **Held** while waiting | When the work is short and Spot state must not change meanwhile |
-| `Submit` | Cannot be called inside a handler or Spot turn | Synchronous blocking terminator for application threads only; fails immediately with `InvalidOperation` in a runtime execution context |
+| `yield()` | **Given back** while waiting | The default choice. Other work in the same Spot runs meanwhile |
+| `submit()` | **Held** while waiting | General async terminator. Used when the work is short and Spot state must not change meanwhile |
 
-For the difference between `Yield` and `Async`, checking state after a `Yield`, copying values
-before it, and the Spots where it is available, see
+Node.js provides no synchronous blocking terminator.
+
+For the difference between `yield()` and `submit()`, checking state after a `yield()`, copying
+values before it, and the Spots where it is available, see
 [The Execution Model §5](32-execution-model.en.md#5-serial-execution-and-thread-occupancy).
 
 ## 4. Related Documents
