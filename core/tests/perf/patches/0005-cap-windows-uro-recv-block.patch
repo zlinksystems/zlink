@@ -1,0 +1,21 @@
+diff --git a/src/platform/datapath_winuser.c b/src/platform/datapath_winuser.c
+--- a/src/platform/datapath_winuser.c
++++ b/src/platform/datapath_winuser.c
+@@ -51,7 +51,7 @@ Abstract:
+ //
+ // The maximum UDP receive coalescing payload.
+ //
+-#define MAX_URO_PAYLOAD_LENGTH              (UINT16_MAX - CXPLAT_UDP_HEADER_SIZE)
++#define MAX_URO_PAYLOAD_LENGTH              (4 * MAX_RECV_PAYLOAD_LENGTH)
+ 
+ //
+ // The maximum single buffer size for sending coalesced payloads.
+@@ -61,7 +61,7 @@ Abstract:
+ //
+ // The maximum number of UDP datagrams to preallocate for URO.
+ //
+-#define URO_MAX_DATAGRAMS_PER_INDICATION    64
++#define URO_MAX_DATAGRAMS_PER_INDICATION    16
+ 
+ CXPLAT_STATIC_ASSERT(
+     sizeof(QUIC_BUFFER) == sizeof(WSABUF),

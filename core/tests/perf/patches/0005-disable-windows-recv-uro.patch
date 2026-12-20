@@ -1,0 +1,11 @@
+diff --git a/src/platform/datapath_winuser.c b/src/platform/datapath_winuser.c
+--- a/src/platform/datapath_winuser.c
++++ b/src/platform/datapath_winuser.c
+@@ -759,6 +759,7 @@ DataPathInitialize(
+     if (QUIC_FAILED(Status)) {
+         goto Error;
+     }
++    Datapath->Features &= ~CXPLAT_DATAPATH_FEATURE_RECV_COALESCING;
+ 
+     //
+     // Check for port reservation support.
