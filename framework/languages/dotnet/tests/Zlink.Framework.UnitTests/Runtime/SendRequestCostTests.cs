@@ -522,7 +522,9 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         );
         Assert.True(singleAlloc < arrayAlloc);
 
+        var noticeTracker = new CostNoticeTracker();
         var serverServices = new ServiceCollection();
+        serverServices.AddSingleton(noticeTracker);
         serverServices.AddZLinkFramework(options =>
             options
                 .AddClientServerChannel("cost")
@@ -574,6 +576,7 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
                 await Task.Delay(5);
             Assert.Equal(1, transport.ReadyCount);
 
+            var sentNotices = 0L;
             var route = clientProvider.GetRequiredService<IZLinkRouteClient>();
 
             // Hold BOTH clientState's lane and the client runtime's private lane occupied
@@ -599,6 +602,7 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
                 await stateEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 await clientLaneEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
+                sentNotices++;
                 await route
                     .SendToChannel("cost", new CostNotice("zero-lane"))
                     .Async()
@@ -625,6 +629,7 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
             var req = new CostReq("bench");
             for (var i = 0; i < 64; i++)
             {
+                sentNotices++;
                 await route.SendToChannel("cost", notice).Async();
                 _ = await route
                     .RequestToChannel("cost", req)
@@ -632,9 +637,17 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
                     .Async<CostRep>();
             }
             var sendAlloc = await PerCallAllocation.MinWindowAsync(
-                async () => await route.SendToChannel("cost", notice).Async(),
+                async () =>
+                {
+                    sentNotices++;
+                    await route.SendToChannel("cost", notice).Async();
+                },
                 200
             );
+            // Wait for the fire-and-forget send burst to drain on the server before the
+            // request loop so the pipe is not left full and requests stay on Core's
+            // immediate SubmitResult.Ok path.
+            await noticeTracker.WaitForCountAsync(sentNotices, TimeSpan.FromSeconds(10));
             var totalBefore = GC.GetTotalAllocatedBytes(precise: true);
             for (var i = 0; i < 200; i++)
             {
@@ -900,13 +913,56 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
 
     public sealed record CostRep(string Value);
 
-    private sealed class CostNoticeHandler : IZLinkSendHandler<CostNotice>
+    private sealed class CostNoticeTracker
+    {
+        private readonly object _gate = new();
+        private long _received;
+        private long _target = long.MaxValue;
+        private TaskCompletionSource? _waiter;
+
+        public void RecordReceived()
+        {
+            TaskCompletionSource? completed = null;
+            lock (_gate)
+            {
+                if (++_received >= _target && _waiter is { } waiter)
+                {
+                    _waiter = null;
+                    completed = waiter;
+                }
+            }
+            completed?.TrySetResult();
+        }
+
+        public Task WaitForCountAsync(long target, TimeSpan timeout)
+        {
+            Task waiting;
+            lock (_gate)
+            {
+                if (_received >= target)
+                    return Task.CompletedTask;
+                _target = target;
+                _waiter ??= new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                waiting = _waiter.Task;
+            }
+            return waiting.WaitAsync(timeout);
+        }
+    }
+
+    private sealed class CostNoticeHandler(CostNoticeTracker tracker)
+        : IZLinkSendHandler<CostNotice>
     {
         public ValueTask HandleAsync(
             CostNotice message,
             IZLinkMessageContext context,
             CancellationToken cancellationToken
-        ) => ValueTask.CompletedTask;
+        )
+        {
+            tracker.RecordReceived();
+            return ValueTask.CompletedTask;
+        }
     }
 
     private sealed class CostReqHandler : IZLinkRequestHandler<CostReq, CostRep>
