@@ -258,6 +258,18 @@ int zlink::dealer_t::xcommit_request_submit_pipe (pipe_t *pipe_)
     return 0;
 }
 
+bool zlink::dealer_t::xtry_send_complete_record (
+  const zlink_routing_id_t *target_rid_,
+  pipe_t *selected_pipe_,
+  msg_t *parts_,
+  size_t part_count_)
+{
+    if (target_rid_ || !selected_pipe_ || !parts_ || part_count_ < 2
+        || !transport_pair_application_ready (selected_pipe_))
+        return false;
+    return _lb.try_send_record_to (selected_pipe_, parts_, part_count_);
+}
+
 int zlink::dealer_t::xsend_selected_pipe (
   pipe_t *pipe_, msg_t *msg_, int flags_, bool request_only_,
   pipe_message_admission_t *admission_out_, pipe_write_observer_fn observer_,
@@ -449,7 +461,7 @@ uint64_t zlink::dealer_t::xsend_writable_request_pipe_room (
 void zlink::dealer_t::wake_correlation_other_pipe_visitor (pipe_t *pipe_, void *userdata_)
 {
     dealer_t *const dealer = static_cast<dealer_t *> (userdata_);
-    if (!dealer)
+    if (!dealer || !dealer->has_send_correlation_wait_for_other_pipe (pipe_))
         return;
     socket_completion::correlation_room_t corr_room;
     const uint64_t room = dealer->xsend_writable_request_pipe_room (pipe_, &corr_room);

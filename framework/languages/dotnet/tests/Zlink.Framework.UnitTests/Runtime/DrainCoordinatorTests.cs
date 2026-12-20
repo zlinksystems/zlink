@@ -2164,6 +2164,237 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         Assert.Same(storeFailure, failure.InnerException);
     }
 
+    public static TheoryData<string, bool, bool> ShutdownTerminationReasonCases()
+    {
+        var data = new TheoryData<string, bool, bool>();
+        string[] sites =
+        [
+            "mark_draining_false",
+            "mark_draining_invalid_op",
+            "mark_draining_canceled",
+            "serving_weight_false",
+            "serving_weight_invalid_op",
+            "serving_weight_canceled",
+            "cleanup_owner_invalid_op",
+            "cleanup_owner_canceled",
+            "drain_stream_sessions_false",
+            "drain_spots_terminal_reason",
+            "drain_spots_authority_exhausted",
+        ];
+        foreach (var site in sites)
+        foreach (var deadlineExpired in new[] { false, true })
+        foreach (var handedOff in new[] { false, true })
+            data.Add(site, deadlineExpired, handedOff);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(ShutdownTerminationReasonCases))]
+    public async Task Shutdown_Termination_Reason_Classifies_Deadline_And_Handed_Off_Store_Calls(
+        string site,
+        bool deadlineExpired,
+        bool handedOff
+    )
+    {
+        var clock = new ControllableTimeProvider();
+        var probe = new DrainExecutionProbe();
+        var timeout = TimeSpan.FromSeconds(10);
+        var failOnce = true;
+
+        void ExpireIfNeeded()
+        {
+            if (deadlineExpired)
+                clock.AdvanceMonotonic(timeout);
+        }
+
+        ValueTask<bool> FailBool(string currentSite, CancellationToken token)
+        {
+            if (currentSite != site || !failOnce)
+                return ValueTask.FromResult(true);
+            failOnce = false;
+            ExpireIfNeeded();
+            if (site.EndsWith("_false", StringComparison.Ordinal))
+                return ValueTask.FromResult(false);
+            if (site.EndsWith("_canceled", StringComparison.Ordinal))
+                return ValueTask.FromException<bool>(new OperationCanceledException(token));
+            return ValueTask.FromException<bool>(new InvalidOperationException($"{site} failed"));
+        }
+
+        var operations = probe.Operations with
+        {
+            MarkDraining = token =>
+                site.StartsWith("mark_draining_", StringComparison.Ordinal)
+                    ? FailBool(site, token)
+                    : probe.Operations.MarkDraining(token),
+            QuiesceServingChannels = token =>
+                site.StartsWith("serving_weight_", StringComparison.Ordinal)
+                    ? FailBool(site, token)
+                    : probe.Operations.QuiesceServingChannels(token),
+            CleanupOwner = token =>
+            {
+                if (!site.StartsWith("cleanup_owner_", StringComparison.Ordinal) || !failOnce)
+                    return probe.Operations.CleanupOwner(token);
+                failOnce = false;
+                ExpireIfNeeded();
+                return site.EndsWith("_canceled", StringComparison.Ordinal)
+                    ? ValueTask.FromException(new OperationCanceledException(token))
+                    : ValueTask.FromException(new InvalidOperationException($"{site} failed"));
+            },
+            DrainStreamSessions = token =>
+            {
+                if (site != "drain_stream_sessions_false" || !failOnce)
+                    return probe.Operations.DrainStreamSessions(token);
+                failOnce = false;
+                ExpireIfNeeded();
+                return ValueTask.FromResult(false);
+            },
+            DrainSpots = (relocate, hostShutdown, deadline, token) =>
+            {
+                if (!site.StartsWith("drain_spots_", StringComparison.Ordinal) || !failOnce)
+                    return probe.Operations.DrainSpots(relocate, hostShutdown, deadline, token);
+                failOnce = false;
+                ExpireIfNeeded();
+                if (site == "drain_spots_authority_exhausted")
+                    throw new ZLinkAuthorityGenerationExhaustedException("exhausted");
+                return ValueTask.FromResult(
+                    new ZLinkSpotDrainResult(
+                        false,
+                        0,
+                        ZLinkFrameworkRelocationReason.RelocationFailed,
+                        ZLinkRelocationCommitKnowledge.NotCommitted,
+                        true
+                    )
+                );
+            },
+        };
+
+        var executor = new ZLinkFrameworkDrainExecutor(
+            new AuditRuntimeFailureReporter(),
+            operations,
+            new ZLinkLocationOptions { PollingInterval = TimeSpan.FromSeconds(5) },
+            timeProvider: clock,
+            hasHandedOffStoreCalls: () => handedOff
+        );
+        using var coordinator = new ZLinkDrainCoordinator(new ZLinkDrainAdmissionGate(), executor);
+        using var runtime = new ZLinkFrameworkMaintenanceRuntime(
+            new AuditRuntimeFailureReporter(),
+            coordinator,
+            new ZLinkFrameworkHostLifecycleState(),
+            static (_, _, _) => ValueTask.FromResult<ZLinkFrameworkRelocationReason?>(null),
+            static _ => ValueTask.FromResult(true),
+            static (_, _) => throw new NotSupportedException()
+        );
+
+        var result = await runtime
+            .ShutdownAsync(timeout)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        var expectedReason =
+            handedOff || !deadlineExpired
+                ? ZLinkFrameworkTerminationReason.TeardownFailed
+                : ZLinkFrameworkTerminationReason.DeadlineExceeded;
+        Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, result.Outcome);
+        Assert.Equal(expectedReason, result.Reason);
+    }
+
+    [Theory]
+    [InlineData(false, false, nameof(ZLinkDrainForceReason.OwnerCleanupFailed))]
+    [InlineData(true, false, nameof(ZLinkDrainForceReason.DeadlineExceeded))]
+    [InlineData(false, true, nameof(ZLinkDrainForceReason.TeardownFailed))]
+    [InlineData(true, true, nameof(ZLinkDrainForceReason.TeardownFailed))]
+    public async Task Force_Stop_Cleanup_Owner_Failure_Classifies_Deadline_And_Handed_Off_Store_Calls(
+        bool deadlineExpired,
+        bool handedOff,
+        string expectedReasonName
+    )
+    {
+        var expectedReason = Enum.Parse<ZLinkDrainForceReason>(expectedReasonName);
+        var clock = new ControllableTimeProvider();
+        var probe = new DrainExecutionProbe();
+        var timeout = TimeSpan.FromSeconds(10);
+        var executor = new ZLinkFrameworkDrainExecutor(
+            new AuditRuntimeFailureReporter(),
+            probe.Operations with
+            {
+                CleanupOwner = _ =>
+                    ValueTask.FromException(new InvalidOperationException("cleanup failed")),
+            },
+            new ZLinkLocationOptions(),
+            timeProvider: clock,
+            hasHandedOffStoreCalls: () => handedOff
+        );
+        using var coordinator = new ZLinkDrainCoordinator(new ZLinkDrainAdmissionGate(), executor);
+        coordinator.RequestShutdown(timeout);
+        if (deadlineExpired)
+            clock.AdvanceMonotonic(timeout);
+
+        var result = await coordinator
+            .ForceStopAsync(ZLinkDrainForceReason.DeadlineExceeded, timeout)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        var forced = Assert.IsType<ForceStopped>(result);
+        Assert.Equal(expectedReason, forced.Reason);
+    }
+
+    [Fact]
+    public async Task Shutdown_Failure_After_Monotonic_Deadline_Before_Timer_Fires_Reports_DeadlineExceeded()
+    {
+        var clock = new ControllableTimeProvider();
+        var probe = new DrainExecutionProbe();
+        var timeout = TimeSpan.FromSeconds(10);
+        var executor = new ZLinkFrameworkDrainExecutor(
+            new AuditRuntimeFailureReporter(),
+            probe.Operations with
+            {
+                MarkDraining = _ =>
+                {
+                    clock.AdvanceMonotonicWithoutTimers(timeout);
+                    return ValueTask.FromResult(false);
+                },
+            },
+            new ZLinkLocationOptions(),
+            timeProvider: clock
+        );
+        using var coordinator = new ZLinkDrainCoordinator(new ZLinkDrainAdmissionGate(), executor);
+
+        var result = await coordinator
+            .DrainAsync(timeout)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        var forced = Assert.IsType<ForceStopped>(result);
+        Assert.Equal(ZLinkDrainForceReason.DeadlineExceeded, forced.Reason);
+    }
+
+    [Fact]
+    public async Task Shutdown_Unexpected_Cancellation_Before_Deadline_Reports_TeardownFailed()
+    {
+        var clock = new ControllableTimeProvider();
+        var probe = new DrainExecutionProbe();
+        var timeout = TimeSpan.FromSeconds(10);
+        var executor = new ZLinkFrameworkDrainExecutor(
+            new AuditRuntimeFailureReporter(),
+            probe.Operations with
+            {
+                WaitForAcceptedOperations = () =>
+                    Task.FromException(new OperationCanceledException("unexpected cancel")),
+            },
+            new ZLinkLocationOptions(),
+            timeProvider: clock
+        );
+        using var coordinator = new ZLinkDrainCoordinator(new ZLinkDrainAdmissionGate(), executor);
+
+        var result = await coordinator
+            .DrainAsync(timeout)
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        var forced = Assert.IsType<ForceStopped>(result);
+        Assert.Equal(ZLinkDrainForceReason.TeardownFailed, forced.Reason);
+    }
+
     [Fact]
     public async Task Concurrent_Location_Resolution_Publishes_One_Repository()
     {
