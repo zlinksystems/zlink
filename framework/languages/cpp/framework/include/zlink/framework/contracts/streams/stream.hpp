@@ -159,11 +159,6 @@ class stream_metadata_t
   public:
     stream_metadata_t () = default;
     explicit stream_metadata_t (std::map<std::string, std::string> values);
-    stream_metadata_t (const stream_metadata_t &other);
-    stream_metadata_t &operator= (const stream_metadata_t &other);
-    stream_metadata_t (stream_metadata_t &&) noexcept = default;
-    stream_metadata_t &operator= (stream_metadata_t &&) noexcept = default;
-    ~stream_metadata_t () = default;
 
     stream_metadata_t &with (std::string key, std::string value);
     std::optional<std::string_view> find (std::string_view key) const;
@@ -171,9 +166,7 @@ class stream_metadata_t
     const std::map<std::string, std::string> &values () const noexcept;
 
   private:
-    // Defer the std::map allocation until metadata is present so empty headers
-    // and moves do not allocate MSVC's RB-tree sentinel node on the hot path.
-    std::unique_ptr<std::map<std::string, std::string>> _values;
+    std::map<std::string, std::string> _values;
 };
 
 /* The Actor binding issues every generation (always from 1). Zero is written only by a send

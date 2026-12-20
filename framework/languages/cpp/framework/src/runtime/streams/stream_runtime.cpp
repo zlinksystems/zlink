@@ -48,11 +48,6 @@ using detail::stream_metadata_t;
 namespace detail
 {
 
-namespace
-{
-const std::map<std::string, std::string> empty_stream_metadata_values{};
-}
-
 /* The stream error payload uses the canonical framework wire error name. */
 const char *stream_error_code (framework_error_kind_t kind)
 {
@@ -791,53 +786,21 @@ std::optional<disconnect_reason_t> stream_error_t::disconnect_reason () const no
     return _disconnect_reason;
 }
 
-stream_metadata_t::stream_metadata_t (std::map<std::string, std::string> values)
+stream_metadata_t::stream_metadata_t (std::map<std::string, std::string> values) :
+    _values (std::move (values))
 {
-    if (!values.empty ()) {
-        _values = std::make_unique<std::map<std::string, std::string>> (std::move (values));
-    }
-}
-
-stream_metadata_t::stream_metadata_t (const stream_metadata_t &other)
-{
-    if (other._values && !other._values->empty ()) {
-        _values = std::make_unique<std::map<std::string, std::string>> (*other._values);
-    }
-}
-
-stream_metadata_t &stream_metadata_t::operator= (const stream_metadata_t &other)
-{
-    if (this == &other) {
-        return *this;
-    }
-    if (!other._values || other._values->empty ()) {
-        _values.reset ();
-        return *this;
-    }
-    if (_values) {
-        *_values = *other._values;
-    } else {
-        _values = std::make_unique<std::map<std::string, std::string>> (*other._values);
-    }
-    return *this;
 }
 
 stream_metadata_t &stream_metadata_t::with (std::string key, std::string value)
 {
-    if (!_values) {
-        _values = std::make_unique<std::map<std::string, std::string>> ();
-    }
-    (*_values)[std::move (key)] = std::move (value);
+    _values[std::move (key)] = std::move (value);
     return *this;
 }
 
 std::optional<std::string_view> stream_metadata_t::find (std::string_view key) const
 {
-    if (!_values || _values->empty ()) {
-        return std::nullopt;
-    }
-    const auto found = _values->find (std::string (key));
-    if (found == _values->end ()) {
+    const auto found = _values.find (std::string (key));
+    if (found == _values.end ()) {
         return std::nullopt;
     }
     return std::string_view (found->second);
@@ -845,12 +808,12 @@ std::optional<std::string_view> stream_metadata_t::find (std::string_view key) c
 
 bool stream_metadata_t::empty () const noexcept
 {
-    return !_values || _values->empty ();
+    return _values.empty ();
 }
 
 const std::map<std::string, std::string> &stream_metadata_t::values () const noexcept
 {
-    return _values ? *_values : empty_stream_metadata_values;
+    return _values;
 }
 
 stream_header_t::stream_header_t () = default;
