@@ -1430,6 +1430,16 @@ class socket_base_t : public own_t,
         return _test_reclassify_application_head_count.load (
           std::memory_order_acquire);
     }
+    uint64_t test_admit_send_parts_scoped_count () const
+    {
+        return _test_admit_send_parts_scoped_count.load (
+          std::memory_order_acquire);
+    }
+    uint64_t test_send_attempt_part_copy_count () const
+    {
+        return _test_send_attempt_part_copy_count.load (
+          std::memory_order_acquire);
+    }
   private:
 #endif
     void fail_all_blocking_send_waits (int terminal_errno_);
@@ -1437,7 +1447,7 @@ class socket_base_t : public own_t,
       zlink_msg_t *parts_, size_t part_count_,
       const routed_send_target_key_t &target_, bool has_target_,
       socket_public_send_scope_t &scope_,
-      zlink::pipe_t **attempted_pipe_out_ = NULL,
+      bool preserve_parts_for_retry_ = true,
       bool commands_already_processed_ = false,
       pipe_write_observer_fn observer_ = NULL,
       void *observer_userdata_ = NULL,
@@ -1451,12 +1461,12 @@ class socket_base_t : public own_t,
     struct submit_timeout_budget_t;
     struct completion_submit_wait_context_t;
     struct request_submit_selection_t;
-    enum dealer_completion_fast_result_t
+    enum completion_submit_fast_result_t
     {
-        dealer_completion_fast_failed = -1,
-        dealer_completion_fast_select_required,
-        dealer_completion_fast_admitted,
-        dealer_completion_fast_target_committed
+        completion_submit_fast_failed = -1,
+        completion_submit_fast_select_required,
+        completion_submit_fast_admitted,
+        completion_submit_fast_target_committed
     };
     enum request_admission_fast_result_t
     {
@@ -1465,7 +1475,7 @@ class socket_base_t : public own_t,
         request_admission_fast_admitted,
         request_admission_fast_target_selected
     };
-    dealer_completion_fast_result_t try_dealer_completion_submit_fast (
+    completion_submit_fast_result_t try_completion_submit_selected_pipe_fast (
       zlink_msg_t *parts_, size_t part_count_,
       std::optional<routed_send_target_key_t> *target_out_);
     int wait_for_dealer_completion_submit_target (
@@ -1600,6 +1610,8 @@ class socket_base_t : public own_t,
 #ifdef ZLINK_BUILD_TESTS
     std::atomic<uint64_t> _test_public_part_delivery_hold_begin_count;
     std::atomic<uint64_t> _test_reclassify_application_head_count;
+    std::atomic<uint64_t> _test_admit_send_parts_scoped_count;
+    std::atomic<uint64_t> _test_send_attempt_part_copy_count;
 #endif
     pipe_t *_public_part_receive_delivery_hold_pipe;
     transport_pair_key_t _public_part_receive_delivery_hold_key;
