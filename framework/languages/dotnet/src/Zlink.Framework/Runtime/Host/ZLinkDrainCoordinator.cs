@@ -107,6 +107,16 @@ internal interface IZLinkDrainExecutor
 
     void FinishShutdownDeadline() { }
 
+    ZLinkDrainForceReason ResolveForceReason(
+        CancellationToken deadlineToken,
+        ZLinkDrainForceReason failureReason = ZLinkDrainForceReason.TeardownFailed
+    ) =>
+        ZLinkFrameworkDrainExecutor.ResolveForceReason(
+            hasHandedOffStoreCalls: false,
+            deadlineExpired: deadlineToken.IsCancellationRequested,
+            failureReason
+        );
+
     ValueTask<ZLinkDrainForceReason?> ExecuteAsync(
         TimeSpan deadline,
         CancellationToken deadlineToken
@@ -212,6 +222,11 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
     internal DateTimeOffset? ShutdownDeadline => _executor.ShutdownDeadline;
 
     internal void FinishShutdownDeadline() => _executor.FinishShutdownDeadline();
+
+    internal ZLinkDrainForceReason ResolveForceReason(
+        CancellationToken deadlineToken,
+        ZLinkDrainForceReason failureReason = ZLinkDrainForceReason.TeardownFailed
+    ) => _executor.ResolveForceReason(deadlineToken, failureReason);
 
     public ValueTask<ZLinkDrainResult> DrainAsync(CancellationToken cancellationToken = default) =>
         DrainAsync(
@@ -433,7 +448,12 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
             )
         {
             result = await ForceStopAsync(
-                    ZLinkDrainForceReason.DeadlineExceeded,
+                    ZLinkSpotClosingInvocation.IsDeadlineExceeded(error)
+                        ? _executor.ResolveForceReason(
+                            deadlineToken,
+                            ZLinkDrainForceReason.DeadlineExceeded
+                        )
+                        : _executor.ResolveForceReason(deadlineToken),
                     deadline,
                     cleanupToken: deadlineToken
                 )
@@ -448,7 +468,7 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
                 "ZLink drain execution failed before terminal teardown."
             );
             result = await ForceStopAsync(
-                    ZLinkDrainForceReason.TeardownFailed,
+                    _executor.ResolveForceReason(deadlineToken),
                     deadline,
                     cleanupToken: deadlineToken
                 )
@@ -559,7 +579,7 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
         }
         catch (ZLinkDrainForceException failure)
         {
-            reason = failure.Reason;
+            reason = _executor.ResolveForceReason(teardownToken, failure.Reason);
         }
         catch (Exception error)
         {
@@ -569,9 +589,7 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
                 error,
                 "ZLink forced drain teardown failed."
             );
-            reason = teardownToken.IsCancellationRequested
-                ? ZLinkDrainForceReason.DeadlineExceeded
-                : ZLinkDrainForceReason.TeardownFailed;
+            reason = _executor.ResolveForceReason(teardownToken);
         }
         return new ForceStopped(reason, hasCommitted, committedUnitCount);
     }

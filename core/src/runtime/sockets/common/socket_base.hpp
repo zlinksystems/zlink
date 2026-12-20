@@ -593,6 +593,8 @@ class socket_base_t : public own_t,
     bool has_send_writable_wait () const;
     bool has_send_credit_wait () const;
     bool has_send_correlation_wait () const;
+    bool has_send_correlation_wait_for_other_pipe (const pipe_t *pipe_) const;
+    bool has_send_correlation_wait_for_route (const pipe_t *pipe_) const;
     // The recheck points of the WRITABLE wake budget (05-polling §3): once the
     // caller that took woken records finds the completion queue empty (a
     // NO_DATA receive, a blocking receive or a poller about to wait), and an

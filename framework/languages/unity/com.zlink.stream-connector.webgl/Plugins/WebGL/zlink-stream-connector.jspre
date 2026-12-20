@@ -1719,9 +1719,10 @@ var ZlinkStreamConnectorBundle = (() => {
     }
   };
   var ZlinkStreamWaitBuilder = class {
-    constructor(connector, name) {
+    constructor(connector, name, messageType) {
       this.connector = connector;
       this.name = name;
+      this.messageType = messageType;
       __publicField(this, "executed", false);
       __publicField(this, "timeoutMs");
       __publicField(this, "predicate", () => true);
@@ -1744,7 +1745,8 @@ var ZlinkStreamConnectorBundle = (() => {
         this.name,
         timeoutMs,
         this.predicate,
-        signal
+        signal,
+        this.messageType
       );
       if (message === void 0) {
         throw connectorError(
@@ -1770,9 +1772,10 @@ var ZlinkStreamConnectorBundle = (() => {
 
   // packages/stream-connector/src/Runtime/Calls/ZlinkStreamObservationBuilders.ts
   var ZlinkStreamExpectNoneBuilder = class {
-    constructor(connector, name) {
+    constructor(connector, name, messageType) {
       this.connector = connector;
       this.name = name;
+      this.messageType = messageType;
       __publicField(this, "windowMs");
       __publicField(this, "executed", false);
     }
@@ -1794,7 +1797,8 @@ var ZlinkStreamConnectorBundle = (() => {
         this.name,
         this.windowMs,
         () => true,
-        signal
+        signal,
+        this.messageType
       );
       if (message === void 0) {
         return;
@@ -1818,9 +1822,10 @@ var ZlinkStreamConnectorBundle = (() => {
     }
   };
   var ZlinkStreamSequenceBuilder = class {
-    constructor(connector, name) {
+    constructor(connector, name, messageType) {
       this.connector = connector;
       this.name = name;
+      this.messageType = messageType;
       __publicField(this, "predicates", []);
       __publicField(this, "timeoutMs");
       __publicField(this, "executed", false);
@@ -1864,7 +1869,8 @@ var ZlinkStreamConnectorBundle = (() => {
             }
             return true;
           },
-          signal
+          signal,
+          this.messageType
         );
         if (message === void 0) {
           throw connectorError(
@@ -4680,19 +4686,17 @@ var ZlinkStreamConnectorBundle = (() => {
       );
     }
     on(nameOrType, handler, messageType) {
+      const target = this.observedTarget(nameOrType);
       const encodedHandler = (message, signal) => handler(
         {
           name: message.name,
           metadata: message.metadata,
-          payload: this.decodePayload(
-            message.payload,
-            messageType != null ? messageType : typeof nameOrType === "function" ? nameOrType : void 0
-          ),
+          payload: this.decodePayload(message.payload, messageType != null ? messageType : target.messageType),
           actorId: message.actorId
         },
         signal
       );
-      return this.receivedMessages.on(this.observedName(nameOrType), encodedHandler);
+      return this.receivedMessages.on(target.name, encodedHandler);
     }
     sendForActor(actor, payload, messageType) {
       const encoded = this.encodePayload(payload, messageType);
@@ -4716,36 +4720,38 @@ var ZlinkStreamConnectorBundle = (() => {
       );
     }
     onActorMessage(actor, nameOrType, handler, messageType) {
+      const target = this.observedTarget(nameOrType);
       const encodedHandler = (message, signal) => handler(
         {
           name: message.name,
           metadata: message.metadata,
-          payload: this.decodePayload(
-            message.payload,
-            messageType != null ? messageType : typeof nameOrType === "function" ? nameOrType : void 0
-          ),
+          payload: this.decodePayload(message.payload, messageType != null ? messageType : target.messageType),
           actorId: message.actorId
         },
         signal
       );
-      return this.receivedMessages.on(this.observedName(nameOrType), encodedHandler, actor);
+      return this.receivedMessages.on(target.name, encodedHandler, actor);
     }
     waitFor(nameOrType) {
-      return new ZlinkStreamWaitBuilder(this, this.observedName(nameOrType));
+      const target = this.observedTarget(nameOrType);
+      return new ZlinkStreamWaitBuilder(this, target.name, target.messageType);
     }
     expectNone(nameOrType) {
-      return new ZlinkStreamExpectNoneBuilder(this, this.observedName(nameOrType));
+      const target = this.observedTarget(nameOrType);
+      return new ZlinkStreamExpectNoneBuilder(this, target.name, target.messageType);
     }
     waitForSequence(nameOrType) {
-      return new ZlinkStreamSequenceBuilder(this, this.observedName(nameOrType));
+      const target = this.observedTarget(nameOrType);
+      return new ZlinkStreamSequenceBuilder(this, target.name, target.messageType);
     }
     /**
-     * Spec stream-connector 32 §10.1: each wait surface offers both ways of
+     * Spec stream-connector 32 §10.1: each observed surface offers both ways of
      * naming a packet. A string is the name the caller states; a constructor
-     * goes through the options' `nameResolver`, which is the same resolver
-     * `send` and `request` use, so both paths land on one name for one type.
+     * goes through the options' `nameResolver` — the same resolver `send` and
+     * `request` use — and stays attached so decode receives that type.
      */
-    observedName(nameOrType) {
+    observedTarget(nameOrType) {
+      const messageType = typeof nameOrType === "function" ? nameOrType : void 0;
       const name = typeof nameOrType === "function" ? this.options.nameResolver.resolve(nameOrType) : nameOrType;
       if (typeof name !== "string") {
         throw connectorError(
@@ -4754,7 +4760,7 @@ var ZlinkStreamConnectorBundle = (() => {
         );
       }
       validateName(name);
-      return name;
+      return { name, messageType };
     }
     /**
      * Consumes the first message under `name` that `predicate` accepts, or
@@ -4768,7 +4774,7 @@ var ZlinkStreamConnectorBundle = (() => {
      * the wait has no place left to observe: that is `Disconnected` for every
      * surface (§10.1.1).
      */
-    waitForMessage(name, timeoutMs, predicate, signal) {
+    waitForMessage(name, timeoutMs, predicate, signal, messageType) {
       validateName(name);
       if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
         throw connectorError(
@@ -4810,7 +4816,7 @@ var ZlinkStreamConnectorBundle = (() => {
               const decoded = {
                 name: message.name,
                 metadata: message.metadata,
-                payload: this.decodeWaitPayload(message.payload),
+                payload: this.decodePayload(message.payload, messageType, true),
                 actorId: message.actorId
               };
               if (!predicate(decoded)) {
@@ -4839,17 +4845,12 @@ var ZlinkStreamConnectorBundle = (() => {
       const codec = (_a = this.options.codec) != null ? _a : zlinkStreamJsonCodec;
       return codec.encode(payload, messageType);
     }
-    decodePayload(payload, messageType) {
-      var _a;
-      if (messageType === void 0 && this.options.codec === void 0) {
-        return payload;
+    decodePayload(payload, messageType, decodeUnconfiguredJson = false) {
+      if (this.options.codec !== void 0) {
+        return this.options.codec.decode(payload, messageType);
       }
-      return ((_a = this.options.codec) != null ? _a : zlinkStreamJsonCodec).decode(payload, messageType);
-    }
-    decodeWaitPayload(payload) {
-      var _a;
-      if (this.options.codec !== void 0 || payload.codec === 1 /* Json */) {
-        return ((_a = this.options.codec) != null ? _a : zlinkStreamJsonCodec).decode(payload);
+      if (decodeUnconfiguredJson ? payload.codec === 1 /* Json */ : messageType !== void 0) {
+        return zlinkStreamJsonCodec.decode(payload, messageType);
       }
       return payload;
     }
