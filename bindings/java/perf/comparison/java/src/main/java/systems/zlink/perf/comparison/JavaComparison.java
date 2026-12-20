@@ -237,16 +237,18 @@ public final class JavaComparison {
             Comparison.setPhase(request, phase);
         }
         while (clock.getAsLong() < end || active > 0) {
+            // A send settles before it releases its slot, so taking the slots first means every slot in
+            // ready has its previous send already counted below. The other order counts a stream twice.
+            Integer released;
+            while ((released = admitted.poll()) != null) {
+                ready.add(released);
+            }
             Settled done;
             while ((done = replies.poll()) != null) {
                 long terminal = done.future.join();
                 if (terminal < end) completed++;
                 inflight.complete(done.issued, terminal);
                 active--;
-            }
-            Integer released;
-            while ((released = admitted.poll()) != null) {
-                ready.add(released);
             }
             while (!ready.isEmpty() && clock.getAsLong() < end) {
                 int slot = ready.remove();
@@ -294,11 +296,11 @@ public final class JavaComparison {
                                     .thenApply(ignored -> clock.getAsLong())
                                     .toCompletableFuture();
                     var settled = new Settled(issued, terminal);
-                    terminal.whenComplete((ignored, error) -> replies.add(settled));
-                    terminal.handle(
+                    // One callback keeps the order: separate callbacks of one future may run in any order.
+                    terminal.whenComplete(
                             (ignored, error) -> {
+                                replies.add(settled);
                                 admitted.add(slot);
-                                return null;
                             });
                 }
                 inflight.begin(issued);
