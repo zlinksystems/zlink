@@ -403,6 +403,26 @@ Actor는 Spot에 들어갈 때(Join)와 노드를 옮길 때 다른 노드로 �
 - 공용 Spot의 값은 방이 다시 보내 주거나 시작 때 DB에서 읽어 복구할 수 있는 것만 둔다. 공용 노드가 다시 시작해도 게임이 이어져야 한다.
 - 용량을 잴 때는 같은 장비에 있는 두 프로세스의 합계 코어와, 프로세스별 CPU·입장 지연 p99를 따로 보고한다.
 
+#### 단일 서버의 `api` 역할 배치 — 같은 프로세스 ClientServer 채널
+
+서버 하나로 시작하는 앱도 DB 같은 외부 자원 요청을 Spot handler 안에서 직접 호출하지 않는다.
+같은 프로세스 안에 별도 `ClientServer` 채널(예: `api`)을 두고 `Client`와 `Server` 역할을 함께 등록한다.
+소스를 역할별로 정리하고 수명을 분리할 수 있으며, 나중에 `api` 역할을 별도 프로세스나 서버로 옮겨도 호출 코드를 바꾸지 않는다.
+
+- 한 프로세스가 같은 `ClientServer` 채널에 `Client`와 `Server`를 함께 등록할 수 있다([ClientServer 채널 스펙 §2](../../../common/spec/server/02-channel-transport/03-client-server-channel.ko.md#2-client와-server-role-등록)).
+- 같은 프로세스의 `Server`도 다른 후보와 같은 자격으로 선택된다. 반면 `RouteMesh`는 자기 자신 노드를 후보에서 제외하므로 자기 노드만으로 채널을 구성할 수 없다([Channel 메시징 스펙 §3](../../../common/spec/server/02-channel-transport/02-channel-messaging.ko.md#3-target을-선택하는-방법--channelname-select-one-선택-순서가중-라운드로빈)).
+- Spot은 `RequestToChannel("api", …)`로 호출한다. `RequestToNode`는 `RouteMesh` 노드 직접 호출이므로 이 구성에 사용하지 않는다.
+- 게임이 진행 중인 Spot handler 안에서는 응답을 기다리며 실행권을 붙잡지 않는다. 같은 Spot의 실행권을 반납하고 기다리는 `Yield`를 사용하거나, 응답이 필요 없는 one-way send를 사용한다([실행 모델 §5](32-execution-model.ko.md#5-직렬-실행과-thread-점유), [Timer와 worker §3](36-timer-worker.ko.md#3-실행권을-반납하는-종결자)). 동기 blocking 종결자 `Submit`은 handler·Spot turn에서 `InvalidOperation`으로 실패한다([Submit과 완료 §2](../../../common/spec/server/01-execution/01-submit-and-completion.ko.md#2-terminator별-완료-의미와-언어별-이름)).
+- 현재는 같은 프로세스 안의 `ClientServer` 호출도 loopback TCP를 통과한다. `inproc` 지원은 이슈 #507에서 다룬다.
+
+```csharp
+var api = options.AddClientServerChannel("api");
+api.Server()
+    .Listen(0)
+    .AddRequestHandler<LoadProfileHandler, LoadProfileReq, LoadProfileRes>();
+api.Client();
+```
+
 ### 10.8 세션과 로그인
 
 - 같은 이용자의 로그인은 한 순서(그 이용자의 Actor나 이용자별 큐)에서 처리한다. Actor 밖 공유 Map에서 "확인 → 등록" 사이에 await를 두지 않는다. 동시 첫 로그인 두 개가 모두 묶여 이중 접속 방지가 깨진다.
