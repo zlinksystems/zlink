@@ -40,21 +40,24 @@ public static class ServerDrivenStreams
     {
         return measurement.Config switch
         {
-            { scenario: "stream-clientserver-comparison", mode: "request" } => RunComparisonStreams(
-                stream => operation(stream).Completed
-            ),
-            { scenario: "stream-clientserver-comparison", mode: "send" } => RunComparisonStreams(
-                Admit
-            ),
+            { scenario: "stream-clientserver-comparison", mode: "request" or "send" } =>
+                RunComparisonStreams(),
             _ => RunRequestsAsync(measurement, streamCount, Admit),
         };
 
-        Task RunComparisonStreams(Func<int, Task> terminal) =>
+        Task RunComparisonStreams() =>
             Task.WhenAll(
                 Enumerable
                     .Range(0, streamCount)
                     .Select(stream =>
-                        Task.Run(() => RunTerminalStreamAsync(measurement, terminal, stream))
+                        Task.Run(() =>
+                            RunTerminalStreamAsync(
+                                measurement,
+                                Admit,
+                                stream,
+                                yieldWhenCompleted: true
+                            )
+                        )
                     )
             );
 
@@ -79,10 +82,18 @@ public static class ServerDrivenStreams
     private static async Task RunTerminalStreamAsync(
         Measurement measurement,
         Func<int, Task> operation,
-        int stream
+        int stream,
+        bool yieldWhenCompleted = false
     )
     {
         while (measurement.CanIssue)
-            await operation(stream).ConfigureAwait(false);
+        {
+            var pending = operation(stream);
+            var completedSynchronously = yieldWhenCompleted && pending.IsCompleted;
+            await pending.ConfigureAwait(false);
+            // Release the worker thread when admission finishes inline so completions and other streams run.
+            if (completedSynchronously)
+                await Task.Yield();
+        }
     }
 }

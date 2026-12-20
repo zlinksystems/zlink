@@ -276,6 +276,9 @@ public final class ChannelEchoOnlyScenario {
             request.updateOperation(sequence, started);
         }
         PerfEchoRequest sent = comparison ? request : request.withSentTicks(started);
+        // Capture per-operation identity before admission can release the reused request DTO.
+        String expectedSequence = sent.sequence();
+        String expectedCorrelationId = sent.correlationId();
         CompletionStage<PerfEchoReply> call;
         try {
             call =
@@ -296,7 +299,11 @@ public final class ChannelEchoOnlyScenario {
                             if (error == null) {
                                 try {
                                     if (!(comparison && "send".equals(config.mode()))) {
-                                        PayloadPattern.validateIdentity(sent, reply);
+                                        PayloadPattern.validateIdentity(
+                                                sent,
+                                                reply,
+                                                expectedSequence,
+                                                expectedCorrelationId);
                                         measurement.pattern().validate(reply.payload());
                                     }
                                     measurement.completeOperation(started);

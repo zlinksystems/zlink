@@ -159,6 +159,9 @@ public sealed class ChannelEchoOnlyScenario(
             request.UpdateComparisonOperation(sequence, started);
         else
             request.sentTicks = DecimalText.Of(started);
+        // Capture per-operation identity before submit because reused requests advance at admission.
+        var expectedSequence = request.sequence;
+        var expectedCorrelationId = request.correlationId;
         try
         {
             if (comparison && config.mode == "send")
@@ -167,7 +170,16 @@ public sealed class ChannelEchoOnlyScenario(
                 .RequestToChannel(config.channelName!, request)
                 .Timeout(measurement.CallTimeout())
                 .Async<PerfEchoReply>();
-            return (pending.Admitted, CompleteRequestAsync(pending, request, started));
+            return (
+                pending.Admitted,
+                CompleteRequestAsync(
+                    pending,
+                    request,
+                    expectedSequence,
+                    expectedCorrelationId,
+                    started
+                )
+            );
         }
         catch (Exception error)
         {
@@ -192,13 +204,20 @@ public sealed class ChannelEchoOnlyScenario(
     private async Task CompleteRequestAsync(
         ZLinkRequest<PerfEchoReply> pending,
         PerfEchoRequest request,
+        string expectedSequence,
+        string expectedCorrelationId,
         long started
     )
     {
         try
         {
             var reply = await pending.ConfigureAwait(false);
-            PayloadPattern.ValidateIdentity(request, reply);
+            PayloadPattern.ValidateIdentity(
+                request,
+                reply,
+                expectedSequence,
+                expectedCorrelationId
+            );
             measurement.Pattern.Validate(reply.payload);
             measurement.CompleteOperation(started);
         }

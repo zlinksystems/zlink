@@ -46,7 +46,7 @@ public final class Streams {
                 (stream, done) -> CompletionLoop.run(done, () -> next.apply(stream)));
     }
 
-    /** The comparison request cell reuses each slot after reply validation (§11.4). */
+    /** The comparison request cell reuses each slot after admission (§4.3, §11.4). */
     public static <T> CompletionStage<Void> launchRequests(
             RoleConfig config,
             Measurement measurement,

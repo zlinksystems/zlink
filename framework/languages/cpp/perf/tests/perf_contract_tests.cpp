@@ -13,6 +13,7 @@
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <mutex>
 #include <system_error>
 #include <thread>
 
@@ -138,7 +139,7 @@ void test_comparison_stream_boundary_and_validation ()
     measurement_t measurement (cfg, true);
     auto request = measurement.request (0, 0, true);
     std::uint64_t sequence = 0;
-    auto admission = std::make_shared<fw::task_completion_source_t<void>> ();
+    fw::task_completion_source_t<void> admission, last_admission;
     fw::task_completion_source_t<echo_reply_t> first, invalid, late;
     const auto reply_for = [&] (std::uint64_t number) {
         auto expected = request;
@@ -160,51 +161,50 @@ void test_comparison_stream_boundary_and_validation ()
     auto submit = [&] (const echo_request_t &) {
         switch (++issued) {
             case 1:
-                return independent_stages_t{first.task (), admission->task ()};
+                return independent_stages_t{first.task (), admission.task ()};
             case 2:
-                return independent_stages_t{invalid.task (), admission->task ()};
+                return independent_stages_t{invalid.task (), admission.task ()};
             default:
-                return independent_stages_t{late.task (), admission->task ()};
+                return independent_stages_t{late.task (), last_admission.task ()};
         }
     };
+    std::vector<echo_request_t> requests{request};
+    std::vector<std::uint64_t> sequences{sequence};
     require (measurement
                .start (trigger ("warmup", "0"),
                        [&] (const loops_t &loops) {
-                           loops->spawn (run_comparison_stream (measurement, request, sequence,
-                                                                direction_t::request, submit));
+                           start_comparison_streams (loops, measurement, requests, sequences,
+                                                     direction_t::request, submit);
                        })
                .accepted,
              "comparison warmup did not start");
-    const auto wait_for_issue = [&] (int expected) {
-        const auto limit = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+    const auto wait_for_issue = [&] (int expected, auto budget) {
+        const auto limit = std::chrono::steady_clock::now () + budget;
         while (issued.load () < expected && std::chrono::steady_clock::now () < limit)
             std::this_thread::sleep_for (std::chrono::milliseconds (1));
         return issued.load () >= expected;
     };
-    const bool started = wait_for_issue (1);
-    first.complete (fw::result_t<echo_reply_t>::success (good));
+    const bool started = wait_for_issue (1, std::chrono::seconds (5));
     std::this_thread::sleep_for (std::chrono::milliseconds (20));
     const bool waited_for_admission =
       issued.load () == 1
       && measured_snapshot (measurement).at ("metrics").at ("messages.completed") == "0";
-    admission->complete (fw::result_t<void>::success ());
-    const bool reused_after_reply = wait_for_issue (2);
-    std::this_thread::sleep_for (std::chrono::milliseconds (20));
-    const bool waited_for_reply = issued.load () == 2;
+    admission.complete (fw::result_t<void>::success ());
+    const bool advanced_before_reply = wait_for_issue (3, std::chrono::milliseconds (150));
     invalid.complete (fw::result_t<echo_reply_t>::success (bad));
-    const bool reused_after_failure = wait_for_issue (3);
+    first.complete (fw::result_t<echo_reply_t>::success (good));
+    const bool issued_last = wait_for_issue (3, std::chrono::seconds (5));
     while (now_ticks () <= measurement.end_ticks ())
         std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    last_admission.complete (fw::result_t<void>::success ());
     const bool waited_to_drain = measurement.phase () != "complete";
     late.complete (fw::result_t<echo_reply_t>::success (last));
     measurement.wait_phase ();
 
     require (started && waited_for_admission,
              "comparison started a second request before admission");
-    require (waited_for_reply, "comparison exceeded one outstanding request per stream");
-    require (reused_after_reply && reused_after_failure,
-             "comparison did not reuse a terminal slot");
-    require (waited_to_drain, "comparison finished warmup with an unresolved reply");
+    require (advanced_before_reply, "comparison waited for reply after admission");
+    require (issued_last && waited_to_drain, "comparison finished warmup with an unresolved reply");
     const auto metrics = measured_snapshot (measurement).at ("metrics");
     require (metrics.at ("messages.sent") == "3", "comparison admitted work outside its window");
     require (metrics.at ("messages.completed") == "1", "invalid or late reply counted as success");
@@ -212,6 +212,280 @@ void test_comparison_stream_boundary_and_validation ()
     require (metrics.at ("errors.harness").at ("PayloadMismatch") == "1",
              "comparison did not report the payload validation error");
     require (metrics.at ("messages.inflightAtEnd") == "1", "late reply lost from end balance");
+}
+
+void test_comparison_send_immediate_completion_fairness ()
+{
+    constexpr int streams = 1000;
+    auto cfg = config ();
+    cfg.scenario = "stream-clientserver-comparison";
+    cfg.mode = "send";
+    cfg.workload.logical_streams = streams;
+    cfg.workload.warmup_seconds = 0.5;
+    std::vector<std::atomic<std::uint64_t>> submissions (static_cast<std::size_t> (streams));
+    std::vector<echo_request_t> requests;
+    std::vector<std::uint64_t> sequences (static_cast<std::size_t> (streams), 0);
+    measurement_t measurement (cfg, true);
+    requests.reserve (static_cast<std::size_t> (streams));
+    for (int stream = 0; stream < streams; ++stream)
+        requests.push_back (measurement.request (stream, 0, true));
+
+    auto submit = [&submissions] (const echo_request_t &dto) {
+        submissions[static_cast<std::size_t> (dto.client_id)].fetch_add (
+          1, std::memory_order_relaxed);
+        return fw::task_t<void> (fw::result_t<void>::success ());
+    };
+
+    require (measurement
+               .start (trigger ("warmup", "0"),
+                       [&] (const loops_t &loops) {
+                           start_comparison_streams (loops, measurement, requests, sequences,
+                                                     direction_t::send, submit);
+                       })
+               .accepted,
+             "comparison send fairness warmup did not start");
+    measurement.wait_phase ();
+
+    int zero_streams = 0;
+    for (int stream = 0; stream < streams; ++stream)
+        if (submissions[static_cast<std::size_t> (stream)].load (std::memory_order_relaxed) == 0)
+            ++zero_streams;
+    if (zero_streams > 0)
+        throw std::runtime_error ("comparison send fairness failed: "
+                                  + std::to_string (zero_streams) + " of "
+                                  + std::to_string (streams) + " streams submitted 0 times");
+    require (!measurement.has_errors (), "comparison send fairness recorded errors");
+}
+
+void test_comparison_request_immediate_completion_fairness ()
+{
+    constexpr int streams = 1000;
+    auto cfg = config ();
+    cfg.scenario = "stream-clientserver-comparison";
+    cfg.mode = "request";
+    cfg.workload.logical_streams = streams;
+    cfg.workload.warmup_seconds = 0.5;
+    std::vector<std::atomic<std::uint64_t>> submissions (static_cast<std::size_t> (streams));
+    std::vector<echo_request_t> requests;
+    std::vector<std::uint64_t> sequences (static_cast<std::size_t> (streams), 0);
+    measurement_t measurement (cfg, true);
+    requests.reserve (static_cast<std::size_t> (streams));
+    for (int stream = 0; stream < streams; ++stream)
+        requests.push_back (measurement.request (stream, 0, true));
+
+    struct immediate_request_task_t : fw::task_t<echo_reply_t>
+    {
+        explicit immediate_request_task_t (echo_reply_t reply) :
+            fw::task_t<echo_reply_t> (fw::result_t<echo_reply_t>::success (std::move (reply)))
+        {
+        }
+        fw::task_t<void> admitted ()
+        {
+            return fw::task_t<void> (fw::result_t<void>::success ());
+        }
+    };
+
+    auto submit = [&submissions] (const echo_request_t &dto) {
+        submissions[static_cast<std::size_t> (dto.client_id)].fetch_add (
+          1, std::memory_order_relaxed);
+        return immediate_request_task_t (payload_pattern_t::reply (dto, now_ticks ()));
+    };
+
+    require (measurement
+               .start (trigger ("warmup", "0"),
+                       [&] (const loops_t &loops) {
+                           start_comparison_streams (loops, measurement, requests, sequences,
+                                                     direction_t::request, submit);
+                       })
+               .accepted,
+             "comparison request fairness warmup did not start");
+    measurement.wait_phase ();
+
+    int zero_streams = 0;
+    for (int stream = 0; stream < streams; ++stream)
+        if (submissions[static_cast<std::size_t> (stream)].load (std::memory_order_relaxed) == 0)
+            ++zero_streams;
+    if (zero_streams > 0)
+        throw std::runtime_error ("comparison request fairness failed: "
+                                  + std::to_string (zero_streams) + " of "
+                                  + std::to_string (streams) + " streams submitted 0 times");
+    require (!measurement.has_errors (), "comparison request fairness recorded errors");
+}
+
+void test_comparison_async_other_thread_completion_fairness (direction_t direction)
+{
+    constexpr int streams = 1000;
+    constexpr int worker_count = 4;
+    const std::string mode = direction == direction_t::send ? "send" : "request";
+    auto cfg = config ();
+    cfg.scenario = "stream-clientserver-comparison";
+    cfg.mode = mode;
+    cfg.workload.logical_streams = streams;
+    cfg.workload.warmup_seconds = 0.5;
+
+    struct async_peer_t
+    {
+        struct item_t
+        {
+            std::shared_ptr<fw::task_completion_source_t<void>> admitted;
+            std::shared_ptr<fw::task_completion_source_t<echo_reply_t>> reply;
+            std::optional<echo_reply_t> reply_dto;
+        };
+
+        explicit async_peer_t (int count)
+        {
+            workers.reserve (static_cast<std::size_t> (count));
+            for (int i = 0; i < count; ++i) {
+                workers.emplace_back ([this] {
+                    while (true) {
+                        item_t item;
+                        {
+                            std::unique_lock lock (mutex);
+                            cv.wait (lock, [this] { return stopping || !queue.empty (); });
+                            if (queue.empty ())
+                                return;
+                            item = std::move (queue.front ());
+                            queue.pop_front ();
+                        }
+                        if (item.admitted)
+                            item.admitted->complete (fw::result_t<void>::success ());
+                        if (item.reply)
+                            item.reply->complete (
+                              fw::result_t<echo_reply_t>::success (std::move (*item.reply_dto)));
+                    }
+                });
+            }
+        }
+
+        ~async_peer_t () { stop (); }
+
+        void enqueue (item_t item)
+        {
+            {
+                std::lock_guard lock (mutex);
+                queue.push_back (std::move (item));
+            }
+            cv.notify_one ();
+        }
+
+        void stop ()
+        {
+            {
+                std::lock_guard lock (mutex);
+                if (stopping)
+                    return;
+                stopping = true;
+            }
+            cv.notify_all ();
+            for (auto &worker : workers)
+                if (worker.joinable ())
+                    worker.join ();
+        }
+
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::deque<item_t> queue;
+        bool stopping = false;
+        std::vector<std::thread> workers;
+    };
+
+    struct async_request_task_t : fw::task_t<echo_reply_t>
+    {
+        fw::task_t<void> admission;
+        async_request_task_t (fw::task_t<echo_reply_t> reply, fw::task_t<void> admitted_task) :
+            fw::task_t<echo_reply_t> (std::move (reply)), admission (std::move (admitted_task))
+        {
+        }
+        fw::task_t<void> admitted () { return std::move (admission); }
+    };
+
+    async_peer_t peer (worker_count);
+    std::vector<std::atomic<std::uint64_t>> submissions (static_cast<std::size_t> (streams));
+    std::once_flag first_submit_once;
+    std::thread::id first_submit_thread{};
+    std::atomic<std::uint64_t> wrong_thread_submits{0};
+    std::vector<echo_request_t> requests;
+    std::vector<std::uint64_t> sequences (static_cast<std::size_t> (streams), 0);
+    const auto record_submit = [&] (const echo_request_t &dto) {
+        const auto tid = std::this_thread::get_id ();
+        std::call_once (first_submit_once, [&] { first_submit_thread = tid; });
+        if (tid != first_submit_thread)
+            wrong_thread_submits.fetch_add (1, std::memory_order_relaxed);
+        submissions[static_cast<std::size_t> (dto.client_id)].fetch_add (
+          1, std::memory_order_relaxed);
+    };
+    measurement_t measurement (cfg, true);
+    requests.reserve (static_cast<std::size_t> (streams));
+    for (int stream = 0; stream < streams; ++stream)
+        requests.push_back (measurement.request (stream, 0, true));
+
+    const auto started_at = std::chrono::steady_clock::now ();
+    if (direction == direction_t::send) {
+        auto submit = [&] (const echo_request_t &dto) {
+            record_submit (dto);
+            auto admitted = std::make_shared<fw::task_completion_source_t<void>> ();
+            auto task = admitted->task ();
+            peer.enqueue ({std::move (admitted), nullptr, std::nullopt});
+            return task;
+        };
+        require (measurement
+                   .start (trigger ("warmup", "0"),
+                           [&, submit] (const loops_t &loops) {
+                               start_comparison_streams (loops, measurement, requests, sequences,
+                                                         direction_t::send, submit);
+                           })
+                   .accepted,
+                 "comparison async send warmup did not start");
+    } else {
+        auto submit = [&] (const echo_request_t &dto) {
+            record_submit (dto);
+            auto admitted = std::make_shared<fw::task_completion_source_t<void>> ();
+            auto reply = std::make_shared<fw::task_completion_source_t<echo_reply_t>> ();
+            auto admitted_task = admitted->task ();
+            auto reply_task = reply->task ();
+            auto reply_dto = payload_pattern_t::reply (dto, now_ticks ());
+            peer.enqueue ({std::move (admitted), std::move (reply), std::move (reply_dto)});
+            return async_request_task_t (std::move (reply_task), std::move (admitted_task));
+        };
+        require (measurement
+                   .start (trigger ("warmup", "0"),
+                           [&, submit] (const loops_t &loops) {
+                               start_comparison_streams (loops, measurement, requests, sequences,
+                                                         direction_t::request, submit);
+                           })
+                   .accepted,
+                 "comparison async request warmup did not start");
+    }
+
+    measurement.wait_phase ();
+    const auto elapsed = std::chrono::steady_clock::now () - started_at;
+    peer.stop ();
+
+    int zero_streams = 0;
+    int under_two_streams = 0;
+    for (int stream = 0; stream < streams; ++stream) {
+        const auto count =
+          submissions[static_cast<std::size_t> (stream)].load (std::memory_order_relaxed);
+        if (count == 0)
+            ++zero_streams;
+        if (count < 2)
+            ++under_two_streams;
+    }
+    if (zero_streams > 0)
+        throw std::runtime_error ("comparison async " + mode + " fairness failed: "
+                                  + std::to_string (zero_streams) + " of "
+                                  + std::to_string (streams) + " streams submitted 0 times");
+    if (under_two_streams > 0)
+        throw std::runtime_error ("comparison async " + mode + " fairness failed: "
+                                  + std::to_string (under_two_streams) + " of "
+                                  + std::to_string (streams)
+                                  + " streams submitted fewer than 2 times");
+    if (wrong_thread_submits.load (std::memory_order_relaxed) != 0)
+        throw std::runtime_error ("comparison async " + mode + " submitted off app thread "
+                                  + std::to_string (wrong_thread_submits.load ()) + " times");
+    if (elapsed >= std::chrono::seconds (3))
+        throw std::runtime_error ("comparison async " + mode + " phase did not finish on time");
+    require (!measurement.has_errors (), "comparison async phase recorded errors");
 }
 
 void test_warmup_waits_for_operations_and_handlers ()
@@ -972,6 +1246,34 @@ int main ()
         test_correlation_owner_completes_once ();
         test_readiness_uses_probe_evidence_not_setup_evidence ();
         test_sequence_original_collision ();
+        std::vector<std::string> fairness_failures;
+        const auto run_fairness = [&] (const char *name, auto &&fn) {
+            try {
+                fn ();
+            }
+            catch (const std::exception &error) {
+                fairness_failures.push_back (std::string (name) + ": " + error.what ());
+            }
+        };
+        run_fairness ("test_comparison_send_immediate_completion_fairness",
+                      test_comparison_send_immediate_completion_fairness);
+        run_fairness ("test_comparison_request_immediate_completion_fairness",
+                      test_comparison_request_immediate_completion_fairness);
+        run_fairness ("test_comparison_async_other_thread_completion_fairness(send)", [] {
+            test_comparison_async_other_thread_completion_fairness (direction_t::send);
+        });
+        run_fairness ("test_comparison_async_other_thread_completion_fairness(request)", [] {
+            test_comparison_async_other_thread_completion_fairness (direction_t::request);
+        });
+        if (!fairness_failures.empty ()) {
+            std::string combined;
+            for (const auto &failure : fairness_failures) {
+                if (!combined.empty ())
+                    combined += "; ";
+                combined += failure;
+            }
+            throw std::runtime_error (combined);
+        }
         std::cout << "cpp perf contract tests passed\n";
         return EXIT_SUCCESS;
     }
