@@ -56,15 +56,26 @@ int submit_retry_wait_ms (int remaining_ms_)
     return remaining_ms_ < 20 ? remaining_ms_ : 20;
 }
 
-template <typename Receive>
-int receive_once_guarded (zlink::socket_receive_runtime_t &runtime_,
-                          const Receive &receive_,
-                          uint64_t *observed_epoch_out_,
-                          zlink::socket_receive_record_scope_t *record_scope_ = NULL,
-                          bool defer_record_scope_ = false)
+template <typename PreReceive, typename Receive>
+int receive_once_guarded_with_pre (
+  zlink::socket_receive_runtime_t &runtime_,
+  const PreReceive &pre_receive_,
+  const Receive &receive_,
+  uint64_t *observed_epoch_out_,
+  zlink::socket_receive_record_scope_t *record_scope_ = NULL,
+  bool defer_record_scope_ = false)
 {
     zlink::socket_receive_attempt_scope_t entry (runtime_);
     if (unlikely (!entry.admitted ()))
+        return -1;
+    // Run periodic in-turn command polling before recording observed_epoch and
+    // before prepare_receive_attempt() arms the public delivery hold. If
+    // process_commands() ran while the hold was active and unbound, an
+    // activate_read for another count-1 TCP pipe Pk would be suppressed by
+    // completion_blocked_by_public_delivery(Pk) and then overwritten when
+    // bind_public_part_receive_delivery_hold(Pj) binds to the actually-read
+    // pipe Pj, permanently stalling Pk.
+    if (unlikely (pre_receive_ () != 0))
         return -1;
     if (observed_epoch_out_)
         *observed_epoch_out_ = runtime_.progress_epoch.load (std::memory_order_acquire);
@@ -86,6 +97,18 @@ int receive_once_guarded (zlink::socket_receive_runtime_t &runtime_,
         }
     }
     return rc;
+}
+
+template <typename Receive>
+int receive_once_guarded (zlink::socket_receive_runtime_t &runtime_,
+                          const Receive &receive_,
+                          uint64_t *observed_epoch_out_,
+                          zlink::socket_receive_record_scope_t *record_scope_ = NULL,
+                          bool defer_record_scope_ = false)
+{
+    return receive_once_guarded_with_pre (
+      runtime_, [] () -> int { return 0; }, receive_, observed_epoch_out_,
+      record_scope_, defer_record_scope_);
 }
 
 bool receive_multipart_abort_as_no_data (int rc_,
@@ -743,19 +766,16 @@ int zlink::socket_base_t::recv (msg_t *msg_, int flags_,
         return -1;
     }
 
-    bool poll_tick_pending = true;
-    const auto recv_once = [&] () -> int {
-        if (poll_tick_pending) {
-            poll_tick_pending = false;
-            if (command_runtime ().tick_recv_in_turn (inbound_poll_rate)
-                && unlikely (process_commands (0, false) != 0))
-                return -1;
-        }
-        return xrecv (msg_);
+    const auto poll_tick_once = [&] () -> int {
+        if (command_runtime ().tick_recv_in_turn (inbound_poll_rate)
+            && unlikely (process_commands (0, false) != 0))
+            return -1;
+        return 0;
     };
+    const auto recv_once = [&] () -> int { return xrecv (msg_); };
     uint64_t observed_epoch = 0;
-    int rc = receive_once_guarded (receive_runtime (), recv_once,
-                                   &observed_epoch);
+    int rc = receive_once_guarded_with_pre (
+      receive_runtime (), poll_tick_once, recv_once, &observed_epoch);
     if (unlikely (receive_multipart_abort_as_no_data (
           rc, multipart_aborted_out_)))
         return -1;
@@ -848,14 +868,13 @@ int zlink::socket_base_t::recv_common (
         return -1;
     }
 
-    bool poll_tick_pending = true;
+    const auto poll_tick_once = [&] () -> int {
+        if (command_runtime ().tick_recv_in_turn (inbound_poll_rate)
+            && unlikely (process_commands (0, false) != 0))
+            return -1;
+        return 0;
+    };
     const auto recv_once = [&] () -> int {
-        if (poll_tick_pending) {
-            poll_tick_pending = false;
-            if (command_runtime ().tick_recv_in_turn (inbound_poll_rate)
-                && unlikely (process_commands (0, false) != 0))
-                return -1;
-        }
         int rc = 0;
         if (mode_ == receive_runtime_t::mode_pipe)
             rc = xrecv_pipe (msg_, pipe_out_);
@@ -879,8 +898,9 @@ int zlink::socket_base_t::recv_common (
     };
 
     uint64_t observed_epoch = 0;
-    int rc = receive_once_guarded (receive_runtime (), recv_once,
-                                   &observed_epoch, record_scope_);
+    int rc = receive_once_guarded_with_pre (
+      receive_runtime (), poll_tick_once, recv_once, &observed_epoch,
+      record_scope_);
     if (record_scope_ && record_scope_->admission_failed ())
         return -1;
     if (unlikely (receive_multipart_abort_as_no_data (rc, NULL)))
@@ -999,14 +1019,13 @@ int zlink::socket_base_t::recv_routed (msg_t *msg_,
         return -1;
     }
 
-    bool poll_tick_pending = true;
+    const auto poll_tick_once = [&] () -> int {
+        if (command_runtime ().tick_recv_in_turn (inbound_poll_rate)
+            && unlikely (process_commands (0, false) != 0))
+            return -1;
+        return 0;
+    };
     const auto recv_once = [&] () -> int {
-        if (poll_tick_pending) {
-            poll_tick_pending = false;
-            if (command_runtime ().tick_recv_in_turn (inbound_poll_rate)
-                && unlikely (process_commands (0, false) != 0))
-                return -1;
-        }
         const int rc = xrecv_routed (msg_, source_rid_out_, connection_id_out_,
                                      source_pipe_out_, admission_,
                                      admission_userdata_,
@@ -1029,8 +1048,9 @@ int zlink::socket_base_t::recv_routed (msg_t *msg_,
         return rc;
     };
     uint64_t observed_epoch = 0;
-    int rc = receive_once_guarded (receive_runtime (), recv_once,
-                                   &observed_epoch, record_scope_, admission_ != NULL);
+    int rc = receive_once_guarded_with_pre (
+      receive_runtime (), poll_tick_once, recv_once, &observed_epoch,
+      record_scope_, admission_ != NULL);
     if (record_scope_ && record_scope_->admission_failed ())
         return -1;
     if (unlikely (receive_multipart_abort_as_no_data (rc, NULL)))
