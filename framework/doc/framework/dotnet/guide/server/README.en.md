@@ -190,7 +190,7 @@ Relay preserves the original request correlation and session sequence, so the Ac
 public sealed class ChatNotifications(IZLinkSpotClient spots, IZLinkActorClient actors)
 {
     public ValueTask SendToConversationAsync<TMessage>(string spotId, TMessage message) =>
-        spots.SendToSpot(spotId, message).InMesh("chat").Async();
+        spots.SendToSpot(spotId, message).Async();
 
     public ValueTask SendToDeviceAsync<TMessage>(string actorId, TMessage message) =>
         actors.SendToActor(actorId, message).Async();

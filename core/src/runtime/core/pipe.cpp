@@ -276,8 +276,10 @@ zlink::pipe_t::pipe_t (object_t *parent_,
     _published_msgs_read (0),
     _published_bytes_read (0),
     _published_incomplete_bytes_read (0),
-    _published_outbound_total_bytes (0),
     _published_outbound_provisional_bytes (0),
+#ifdef ZLINK_BUILD_TESTS
+    _test_outbound_provisional_publish_count (0),
+#endif
     _last_credit_bytes_read (0),
     _in_generation (1),
     _out_generation (1),
@@ -819,12 +821,25 @@ void zlink::pipe_t::publish_ledger_unlocked (
   std::atomic<uint64_t> *bytes_, uint64_t msgs_value_,
   uint64_t bytes_value_)
 {
+    // Single writer per ledger end: socket-side updates run inside the socket
+    // turn (acq_rel handoff between caller threads) and session-side updates
+    // run on the connection's sole I/O thread. The odd marker therefore needs
+    // no atomic RMW exchange; a relaxed odd store ordered before the payload
+    // release stores by a release fence preserves both invariants:
+    // 1. Seqlock reader (snapshot_ledger): loads seq(acquire) -> msgs/bytes
+    //    (acquire) -> seq(acquire). Any reader observing a new payload release
+    //    store synchronizes-with the release fence ([atomics.fences]/2), so
+    //    store(sequence + 1) happens-before the trailing seq(acquire) load,
+    //    guaranteeing retry on torn reads.
+    // 2. Credit-wake Dekker pair (pipe_receive.cpp:832 seq_cst fence <->
+    //    pipe_write.cpp:153-165 seq_cst fence): unchanged, because all ledger
+    //    payload stores remain sequenced-before the reader's seq_cst fence and
+    //    the odd seqlock marker was never part of that Dekker pair.
     const uint64_t sequence =
       sequence_->load (std::memory_order_relaxed);
     zlink_assert ((sequence & 1u) == 0);
-    const uint64_t prior =
-      sequence_->exchange (sequence + 1, std::memory_order_acq_rel);
-    zlink_assert (prior == sequence);
+    sequence_->store (sequence + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence (std::memory_order_release);
     msgs_->store (msgs_value_, std::memory_order_release);
     bytes_->store (bytes_value_, std::memory_order_release);
     sequence_->store (sequence + 2, std::memory_order_release);

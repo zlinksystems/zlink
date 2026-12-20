@@ -18,7 +18,7 @@ ChannelName. It does not wait for a reply.
 ```csharp
 await routeClient
     .SendToChannel("game.api", new PlayerOnline("player-1"))
-    .Async(ct);
+    .Async();
 ```
 
 **Options.** The following modifiers attach to this call.
@@ -26,14 +26,15 @@ await routeClient
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.Metadata(key, value)` / `.Metadata(ZLinkMessageMetadata)` | none | key-value passed to the handler. Bounded to 1024 bytes (UTF-8) combined; the last value wins for a repeated key |
-| `.Async(ct)` | required terminal | waits only until source-local admission succeeds |
+| `.Async()` | required terminal | waits only until source-local admission succeeds, with no time limit or caller cancellation |
 
 **Completion.** Normal completion means this process accepted the message onto its queue. It
 does not wait for remote handler execution or subscriber receipt. If there is no queue room, it
-waits until the socket send timeout (1 second if unset, changed with
-`SetDefaultSocketSendTimeout`) and then completes with `DeadlineExceeded`. If the ChannelName has
-no ready target it completes with `NotFound`; a broken route completes with `Unavailable`; a
-runtime shutting down completes with `ShuttingDown`.
+waits for capacity with no time limit or caller cancellation. If the ChannelName has no ready
+target it completes with `NotFound`; a broken route while waiting completes with `Unavailable`;
+a runtime shutting down completes with `ShuttingDown`. Only Classic fanout publish uses a
+publisher send timeout (1 second by default) and completes with `DeadlineExceeded` when that
+limit expires.
 
 **When to use it.** Use it for fire-and-forget where no reply is needed. If a reply is needed,
 use `RequestToChannel`.
@@ -57,7 +58,7 @@ var reply = await routeClient
 | Modifier | Default | Meaning |
 | --- | --- | --- |
 | `.Metadata(key, value)` / `.Metadata(ZLinkMessageMetadata)` | none | attaches only to the request; a reply does not automatically copy the request's metadata |
-| `.Timeout(TimeSpan)` | `DefaultRequestTimeout` (30 seconds by default, changed with `SetDefaultRequestTimeout`) | the upper bound for waiting on the reply. The socket send timeout separately covers transport admission |
+| `.Timeout(TimeSpan)` | `DefaultRequestTimeout` (30 seconds by default, changed with `SetDefaultRequestTimeout`) | the upper bound covering both outbound admission and waiting on the reply; not combined with a socket send timeout |
 | `.Async<TResponse>(ct)` | terminal (choose one) | keeps the current execution waiting until the reply arrives |
 | `.Yield<TResponse>(ct)` | terminal (choose one) | valid only inside a `SpotWide` User Spot·Instance Spot handler. While waiting it releases the User Spot gate to let a sibling job proceed. Calling it in any other execution context completes with `InvalidOperation` |
 
@@ -79,7 +80,7 @@ manage one specific MeshNode, not for ChannelName-based selection.
 ```csharp
 await routeClient
     .SendToNode("play", RoutingId.From("play-node-1"), new DrainRequested())
-    .Async(ct);
+    .Async();
 ```
 
 **Options.** Same as `SendToChannel` — `.Metadata(...)`, terminal `.Async()` (no cancellation token; a send has no time limit or caller cancellation).

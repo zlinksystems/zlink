@@ -715,7 +715,6 @@ bool zlink::pipe_t::append_pending_peer_controls_unlocked ()
             _pending_flow_state_sequence = 0;
             _pending_flow_state_valid = false;
         }
-        publish_outbound_accounting_unlocked (false);
     }
     _pending_peer_control_sequence = 0;
     return true;
@@ -1070,7 +1069,6 @@ bool zlink::pipe_t::write_single_message_and_flush_no_recursive_hwm_check (
         _out_complete_record_pending = true;
         if (admission_out_)
             *admission_out_ = pipe_message_admission_ready;
-        publish_outbound_accounting_unlocked (false);
         flush_unlocked ();
         return true;
     }
@@ -1195,7 +1193,6 @@ void zlink::pipe_t::publish_outbound_frame_unlocked (const msg_t &msg_,
     publish_outbound_ledger_unlocked (
       msgs_written - replaced.complete_messages,
       bytes_written - replaced.bytes);
-    publish_outbound_accounting_unlocked (false);
 }
 
 void zlink::pipe_t::release_discarded_pipe_accounting (
@@ -1354,21 +1351,23 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
             ? UINT64_MAX : retained_bytes + message_bytes;
         if (!msg_->is_routing_id () && !msg_->is_credential ())
             ++new_msgs_written;
-        publish_outbound_ledger_unlocked (new_msgs_written,
-                                          new_bytes_written);
-        _out_complete_record_pending = true;
         _out_incomplete_bytes = 0;
         _out_incomplete_payload_bytes = 0;
         _out_multipart_started_empty = false;
+        if (incomplete_before != 0)
+            publish_outbound_provisional_unlocked ();
+        publish_outbound_ledger_unlocked (new_msgs_written,
+                                          new_bytes_written);
+        _out_complete_record_pending = true;
         //  The message the owner started is now committed, so the next one
         //  faces the remote flow state again.
         _out_owner_message_started = false;
         _out_owner_message_start_pending = false;
+    } else if (more) {
+        publish_outbound_provisional_unlocked ();
     }
     if (admission_out_)
         *admission_out_ = pipe_message_admission_ready;
-    publish_outbound_accounting_unlocked (
-      more || incomplete_before != 0);
 #ifdef ZLINK_BUILD_TESTS
     const pipe_write_commit_test_hook_fn commit_hook =
       pipe_write_commit_test_hook.load (std::memory_order_acquire);
@@ -1403,14 +1402,20 @@ void zlink::pipe_t::snapshot_outbound_queue_accounting (
         ? UINT64_MAX
         : completed_read + partial_read;
 
-    // Every endpoint owner publishes this pair after each outbound state
-    // transition. Load the classification first: a newer hint synchronizes
-    // with the preceding total publication; an older hint remains safe after
-    // clamping it inside the authoritative total.
+    // Committed outbound bytes are published once via _bytes_written. On
+    // multipart commit, the writer clears _published_outbound_provisional_bytes
+    // (release) BEFORE storing the new _bytes_written (release). Loading
+    // _bytes_written (acquire) first guarantees that any reader observing the
+    // committed record also observes the cleared provisional value, avoiding
+    // double-counting the staged prefix.
+    const uint64_t committed_written =
+      _bytes_written.load (std::memory_order_acquire);
     const uint64_t published_provisional =
       _published_outbound_provisional_bytes.load (std::memory_order_acquire);
     const uint64_t published_total =
-      _published_outbound_total_bytes.load (std::memory_order_acquire);
+      UINT64_MAX - committed_written < published_provisional
+        ? UINT64_MAX
+        : committed_written + published_provisional;
     const uint64_t available =
       published_total > consumed ? published_total - consumed : 0;
     const uint64_t provisional = std::min (published_provisional, available);
@@ -1443,7 +1448,7 @@ void zlink::pipe_t::rollback_unlocked (bool publish_peer_control_)
     //  message, so the in-progress exception ends here.
     _out_owner_message_started = false;
     _out_owner_message_start_pending = false;
-    publish_outbound_accounting_unlocked (true);
+    publish_outbound_provisional_unlocked ();
     if (pending_peer_controls_unlocked ()
         && peer_control_slots_enabled_unlocked ()) {
         // A public Application rollback keeps the latest absolute controls
@@ -1531,20 +1536,12 @@ void zlink::pipe_t::flush_unlocked (pipe_write_observer_fn observer_, void *obse
         (void) dispatch_pending_inproc_controls_unlocked ();
 }
 
-void zlink::pipe_t::publish_outbound_accounting_unlocked (
-  bool provisional_changed_)
+void zlink::pipe_t::publish_outbound_provisional_unlocked ()
 {
-    const uint64_t bytes_written =
-      _bytes_written.load (std::memory_order_acquire);
-    const uint64_t total =
-      UINT64_MAX - bytes_written < _out_incomplete_bytes
-        ? UINT64_MAX
-        : bytes_written + _out_incomplete_bytes;
-    // Publish the authoritative total first. A concurrent snapshot can retain
-    // an older provisional classification, but clamps it inside this total, so
-    // Auto-HWM never double-counts or reads the decoder-owned local fields.
-    _published_outbound_total_bytes.store (total, std::memory_order_release);
-    if (provisional_changed_)
-        _published_outbound_provisional_bytes.store (
-          _out_incomplete_bytes, std::memory_order_release);
+    _published_outbound_provisional_bytes.store (
+      _out_incomplete_bytes, std::memory_order_release);
+#ifdef ZLINK_BUILD_TESTS
+    _test_outbound_provisional_publish_count.fetch_add (
+      1, std::memory_order_release);
+#endif
 }

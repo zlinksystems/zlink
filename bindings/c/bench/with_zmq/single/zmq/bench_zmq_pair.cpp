@@ -3,18 +3,14 @@
 #include <algorithm>
 #include <vector>
 
-#ifndef ZLINK_TCP_NODELAY
-#define ZLINK_TCP_NODELAY 26
-#endif
-
 namespace
 {
 
 inline int recv_multipart_header_flags (void *socket,
-                                          size_t expected_size,
-                                          int flags,
-                                          perf_single_metric::header_t *header_out,
-                                          bool *header_ok_out)
+                                        size_t expected_size,
+                                        int flags,
+                                        perf_single_metric::header_t *header_out,
+                                        bool *header_ok_out)
 {
     if (!socket)
         return -1;
@@ -115,10 +111,6 @@ bool run_pair (const std::string &transport, size_t msg_size, const std::string 
     if (!s_bind.valid () || !s_conn.valid ()) {
         return false;
     }
-
-    int nodelay = 1;
-    set_sockopt_int (s_bind.get (), ZLINK_TCP_NODELAY, nodelay, "ZLINK_TCP_NODELAY");
-    set_sockopt_int (s_conn.get (), ZLINK_TCP_NODELAY, nodelay, "ZLINK_TCP_NODELAY");
 
     if (!setup_connected_pair (s_bind.get (), s_conn.get (), transport, lib_name + "_pair")) {
         return false;

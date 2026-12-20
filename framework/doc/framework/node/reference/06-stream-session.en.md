@@ -80,14 +80,11 @@ await sessionContext.client.send(new ServerTick(tickNumber)).submit();
 | --- | --- | --- |
 | `.metadata(key, value)` | None | Key-value to pass to the client |
 | `.compress(enabled?)` | Uncompressed | Compresses the payload with the registered stream compression codec |
-| `.timeout(timeoutMs)` | STREAM socket send timeout | Shortens this send's admission wait |
-| `.submit(signal?)` | Required terminal | Waits only until source-local admission |
+| `.submit()` | Required terminal | Waits only until source-local admission, with no time limit or caller cancellation |
 
 **Completion result.** The same one-way completion kinds as the messaging-execution category —
-waits until the socket send timeout and, if still not admitted, completes with
-`DeadlineExceeded`; a connection disconnect is `Unavailable`. The per-call timeout never extends the
-socket timeout; the earlier deadline wins. The value must be `1..INT_MAX` milliseconds, and there is
-no late admission or replay after the deadline. This modifier does not apply to a reply.
+waits for capacity with no time limit or caller cancellation; a connection disconnect while waiting
+rejects with `Unavailable`, and socket close or runtime shutdown rejects with `ShuttingDown`.
 
 **When to use.** Use this for a server-initiated push message, not a client-sent request. Use
 `reply` to answer a client's request.
@@ -103,12 +100,15 @@ await sessionContext.client.reply(new GetPlayerStateResult(state)).submit();
 ```
 
 **Options.** `ZLinkSessionReplyCall` only provides `.compress(enabled?)` and the required
-terminal `.submit(signal?)` — unlike `send`, there is no metadata modifier.
+terminal `.submit()` — unlike `send`, there is no metadata modifier, time limit, or caller
+cancellation.
 
 **Completion result.** Atomically claims this request's one-shot reply token and then sends. A
 second `reply` call made with the same token fails to claim it, does not attempt the transport,
 and ends as an exceptional completion. The caller's request timeout is not carried over the wire,
-so this reply's admission deadline uses only the STREAM socket send timeout.
+so this reply waits for admission with no time limit or caller cancellation. A connection disconnect
+while waiting rejects with `Unavailable`, and socket close or runtime shutdown rejects with
+`ShuttingDown`.
 
 **When to use.** Use this only for a packet (request) whose
 `ZLinkSessionDispatchContext.canReply` is `true`. Use `send` to send a new message that was not

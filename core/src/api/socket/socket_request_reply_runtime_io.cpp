@@ -209,7 +209,8 @@ struct public_part_delivery_hold_admission_t
       socket_base_t *socket_,
       public_part_delivery_hold_failure_guard_t *failure_guard_) :
         socket (socket_),
-        failure_guard (failure_guard_)
+        failure_guard (failure_guard_),
+        began (false)
     {
     }
 
@@ -221,10 +222,16 @@ struct public_part_delivery_hold_admission_t
             errno = EFAULT;
             return -1;
         }
+        // Runs in the receive attempt turn: a REQUEST admitted after this
+        // check cannot have its REPLY in the FIFO during this attempt.
+        self->began = false;
+        if (!self->socket->private_inbound_possible ())
+            return 0;
         const int rc =
           self->socket->begin_public_part_receive_delivery_hold ();
         if (rc == 0 && self->failure_guard)
             self->failure_guard->arm ();
+        self->began = rc == 0;
         return rc;
     }
 
@@ -232,15 +239,17 @@ struct public_part_delivery_hold_admission_t
     {
         public_part_delivery_hold_admission_t *self =
           static_cast<public_part_delivery_hold_admission_t *> (userdata_);
-        if (self && self->socket) {
+        if (self && self->socket && self->began) {
             self->socket->end_public_part_receive_delivery_hold ();
             if (self->failure_guard)
                 self->failure_guard->release ();
+            self->began = false;
         }
     }
 
     socket_base_t *socket;
     public_part_delivery_hold_failure_guard_t *failure_guard;
+    bool began;
 };
 
 typedef reply_target_store_t<router_reply_target_t>
@@ -929,6 +938,54 @@ static int export_payload_parts (zlink_msg_t *parts_,
     return zlink::recv_tls_view::commit (parts_out_, part_count_out_);
 }
 
+#ifdef ZLINK_BUILD_TESTS
+namespace
+{
+std::atomic<uint64_t> g_test_multipart_direct_adopt_count (0);
+}
+
+uint64_t test_multipart_direct_adopt_count ()
+{
+    return g_test_multipart_direct_adopt_count.load (std::memory_order_acquire);
+}
+#endif
+
+// Shared multipart delivery rule for both ROUTER and DEALER:
+// When caller slots suffice, transfer collected frames straight from the frame
+// buffer into caller slots and bypass recv_tls_view. When capacity is
+// insufficient (or no direct slots are supplied), fall back to recv_tls_view so
+// the caller can stage the record and return ENOBUFS (README.ko.md:87, 606-617).
+static int export_or_adopt_multipart_payload (
+  request_reply_frame_buffer_t *raw_parts_,
+  zlink_msg_t *direct_parts_out_,
+  size_t direct_parts_capacity_,
+  bool *direct_parts_adopted_out_,
+  zlink_msg_t **parts_out_,
+  size_t *part_count_out_)
+{
+    if (direct_parts_adopted_out_)
+        *direct_parts_adopted_out_ = false;
+    const size_t count = raw_parts_->size ();
+    if (direct_parts_out_ && direct_parts_adopted_out_
+        && count <= direct_parts_capacity_) {
+        for (size_t i = 0; i < count; ++i) {
+            const zlink_config_result_t adopt_rc =
+              zlink_msg_adopt (&direct_parts_out_[i], &raw_parts_->data ()[i]);
+            errno_assert (adopt_rc == ZLINK_CONFIG_OK);
+        }
+        *parts_out_ = direct_parts_out_;
+        *part_count_out_ = count;
+        *direct_parts_adopted_out_ = true;
+#ifdef ZLINK_BUILD_TESTS
+        g_test_multipart_direct_adopt_count.fetch_add (
+          1, std::memory_order_release);
+#endif
+        return 0;
+    }
+    return export_payload_parts (
+      raw_parts_->data (), count, parts_out_, part_count_out_);
+}
+
 int recv_router_record (const socket_handle_t &handle_,
                                 const zlink_routing_id_t **source_node_rid_out_,
                                 uint64_t *reply_token_out_,
@@ -940,10 +997,15 @@ int recv_router_record (const socket_handle_t &handle_,
                                 uint64_t *transport_pair_id_out_,
                                 uint64_t *transport_pair_generation_out_,
                                 uint64_t *route_generation_out_,
-                                zlink::pipe_t **source_pipe_pin_out_)
+                                zlink::pipe_t **source_pipe_pin_out_,
+                                zlink_msg_t *direct_parts_out_,
+                                size_t direct_parts_capacity_,
+                                bool *direct_parts_adopted_out_)
 {
     if (source_pipe_pin_out_)
         *source_pipe_pin_out_ = NULL;
+    if (direct_parts_adopted_out_)
+        *direct_parts_adopted_out_ = false;
     if (!handle_.socket || !source_node_rid_out_ || !reply_token_out_ || !parts_out_
         || !part_count_out_) {
         errno = EFAULT;
@@ -1162,8 +1224,9 @@ int recv_router_record (const socket_handle_t &handle_,
               &current, parts_out_, part_count_out_);
         }
     } else {
-        export_rc = export_payload_parts (
-          raw_parts.data (), raw_parts.size (), parts_out_, part_count_out_);
+        export_rc = export_or_adopt_multipart_payload (
+          &raw_parts, direct_parts_out_, direct_parts_capacity_,
+          direct_parts_adopted_out_, parts_out_, part_count_out_);
     }
     if (export_rc == 0) {
         published_reply_guard.release ();
@@ -1180,7 +1243,10 @@ int recv_dealer_record (
   int flags_,
   zlink_msg_t *terminal_part_out_,
   bool *terminal_part_returned_out_, bool public_part_receive_,
-  bool *public_part_delivery_hold_out_)
+  bool *public_part_delivery_hold_out_,
+  zlink_msg_t *direct_parts_out_,
+  size_t direct_parts_capacity_,
+  bool *direct_parts_adopted_out_)
 {
     if (!handle_.socket || !parts_out_ || !part_count_out_) {
         errno = EFAULT;
@@ -1188,6 +1254,8 @@ int recv_dealer_record (
     }
     if (terminal_part_returned_out_)
         *terminal_part_returned_out_ = false;
+    if (direct_parts_adopted_out_)
+        *direct_parts_adopted_out_ = false;
     if (public_part_delivery_hold_out_)
         *public_part_delivery_hold_out_ = false;
     if (public_part_receive_ && !public_part_delivery_hold_out_) {
@@ -1223,12 +1291,15 @@ int recv_dealer_record (
         ? *reinterpret_cast<zlink::msg_t *> (terminal_part_out_)
         : current_storage;
     zlink::pipe_t *source_pipe = NULL;
+    bool source_pipe_pinned = false;
     const int first_recv_rc = handle_.socket->recv_pipe (
-      &current, &source_pipe, flags_, true, &receive_record_scope);
-    received_pipe_pin_t source_pipe_pin (source_pipe);
+      &current, &source_pipe, flags_, true, &receive_record_scope,
+      false, &source_pipe_pinned);
+    received_pipe_pin_t source_pipe_pin (source_pipe_pinned ? source_pipe
+                                                           : NULL);
     if (first_recv_rc != 0)
         return -1;
-    if (public_part_receive_)
+    if (public_part_receive_ && public_delivery_hold_admission.began)
         handle_.socket->bind_public_part_receive_delivery_hold (source_pipe);
 
     const bool first_has_more =
@@ -1252,12 +1323,13 @@ int recv_dealer_record (
               &current, parts_out_, part_count_out_);
         }
     } else {
-        export_rc = export_payload_parts (
-          raw_parts.data (), raw_parts.size (), parts_out_, part_count_out_);
+        export_rc = export_or_adopt_multipart_payload (
+          &raw_parts, direct_parts_out_, direct_parts_capacity_,
+          direct_parts_adopted_out_, parts_out_, part_count_out_);
     }
     if (export_rc != 0)
         return -1;
-    if (public_part_receive_) {
+    if (public_part_receive_ && public_delivery_hold_admission.began) {
         *public_part_delivery_hold_out_ = true;
         public_delivery_hold_guard.release ();
     }

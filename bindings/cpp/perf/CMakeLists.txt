@@ -202,7 +202,7 @@ if(ZLINK_CPP_REGISTER_CTEST AND UNIX AND NOT WIN32)
   set_tests_properties(perf_cpp_pubsub_received_latency PROPERTIES
     LABELS "perf-regression" TIMEOUT 25)
 
-  foreach(regression IN ITEMS paced_wait dealer_dealer_receive)
+  foreach(regression IN ITEMS paced_wait dealer_dealer_receive routed_relay_burst)
     set(target_name "perf_cpp_${regression}")
     add_executable(${target_name} "${PERF_ROOT_DIR}/multi/tests/perf_${regression}.cpp")
     configure_perf_target(${target_name} "multi")

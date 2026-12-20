@@ -192,23 +192,29 @@ zlink_recv_result_t zlink_recv (
     int recv_rc;
     if (type == ZLINK_CORE_SOCKET_DEALER) {
         // Keep caller slots untouched until the complete record is accepted.
-        // A single part needs no intermediate TLS multipart export.
+        // Single-part and sufficient-capacity multipart records bypass the
+        // intermediate TLS view; ENOBUFS falls through to staging below.
         zlink::scoped_msg_t terminal_part;
         bool terminal_part_returned = false;
+        bool direct_parts_adopted = false;
         recv_rc = zlink::socket_reqrep_internal::recv_dealer_record (
           handle, &parts, &part_count, static_cast<int> (flags_),
           parts_capacity_ > 0 ? terminal_part.get () : NULL,
           &terminal_part_returned, true,
-          &public_part_delivery_hold_acquired);
+          &public_part_delivery_hold_acquired,
+          parts_out_, parts_capacity_, &direct_parts_adopted);
         public_delivery_hold_owner.activate (
           public_part_delivery_hold_acquired);
-        if (recv_rc == 0 && terminal_part_returned) {
-            const int adopt_rc =
-              zlink_msg_adopt (&parts_out_[0], terminal_part.get ());
-            errno_assert (adopt_rc == 0);
+        if (recv_rc == 0 && (terminal_part_returned || direct_parts_adopted)) {
+            if (terminal_part_returned) {
+                const int adopt_rc =
+                  zlink_msg_adopt (&parts_out_[0], terminal_part.get ());
+                errno_assert (adopt_rc == 0);
+                part_count = 1;
+            }
             if (source_rid_out_)
                 *source_rid_out_ = NULL;
-            *part_count_out_ = 1;
+            *part_count_out_ = part_count;
             errno = 0;
             return ZLINK_RECV_OK;
         }

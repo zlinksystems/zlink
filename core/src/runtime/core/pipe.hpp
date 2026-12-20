@@ -768,8 +768,7 @@ class pipe_t ZLINK_FINAL : public object_t,
     void snapshot_outbound_queue_accounting (const pipe_t *reader_,
                                              uint64_t *provisional_out_,
                                              uint64_t *committed_out_) const;
-    void publish_outbound_accounting_unlocked (
-      bool provisional_changed_);
+    void publish_outbound_provisional_unlocked ();
     static void publish_ledger_unlocked (
       std::atomic<uint64_t> *sequence_, std::atomic<uint64_t> *msgs_,
       std::atomic<uint64_t> *bytes_, uint64_t msgs_value_,
@@ -932,10 +931,28 @@ class pipe_t ZLINK_FINAL : public object_t,
     // Only multipart reads need this extra publication. Single-part traffic
     // remains on the existing complete-message credit publication path.
     std::atomic<uint64_t> _published_incomplete_bytes_read;
-    //  The endpoint owner publishes its queue total for cold Auto-HWM snapshots;
-    //  the provisional value only classifies that total for diagnostics.
-    std::atomic<uint64_t> _published_outbound_total_bytes;
+    // Committed outbound bytes are published once via _bytes_written
+    // (publish_outbound_ledger_unlocked). Only in-flight multipart prefix bytes
+    // use this separate provisional publication, cleared before _bytes_written
+    // advances so concurrent snapshots never double-count the staged prefix.
     std::atomic<uint64_t> _published_outbound_provisional_bytes;
+#ifdef ZLINK_BUILD_TESTS
+    std::atomic<uint64_t> _test_outbound_provisional_publish_count;
+  public:
+    uint64_t test_outbound_provisional_publish_count () const
+    {
+        return _test_outbound_provisional_publish_count.load (
+          std::memory_order_acquire);
+    }
+    void test_snapshot_outbound_queue_accounting (
+      const pipe_t *reader_, uint64_t *provisional_out_,
+      uint64_t *committed_out_) const
+    {
+        snapshot_outbound_queue_accounting (reader_, provisional_out_,
+                                            committed_out_);
+    }
+  private:
+#endif
     uint64_t _last_credit_bytes_read;
     uint64_t _in_generation;
     std::atomic<uint64_t> _out_generation;

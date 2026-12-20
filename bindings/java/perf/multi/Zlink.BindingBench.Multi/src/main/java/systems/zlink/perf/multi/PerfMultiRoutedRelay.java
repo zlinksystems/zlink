@@ -35,7 +35,7 @@ final class PerfMultiRoutedRelay {
             reply.close();
             return submission;
         }, Received::close, cause -> isStaleRoute(cause) || stopRequested.get());
-        Received received = new Received();
+        Received[] receivedSlot = { new Received() };
         try (replies;
              PerfSocketPollSet pollSet = PerfSocketPollSet.fromSockets(List.of(server),
                  PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION)) {
@@ -54,15 +54,7 @@ final class PerfMultiRoutedRelay {
                 if (readyCount == 0 || !pollSet.readyHasEventAt(0, PollEventFlags.POLLIN)) {
                     continue;
                 }
-                while (!stopRequested.get() && !replies.hasFailure() && !replies.reservationFull()
-                        && receive(server, received)) {
-                    if (received.replyToken().isPresent() || received.parts().isEmpty()) {
-                        throw new IllegalStateException("invalid relay request");
-                    }
-                    if (replies.submit(received)) {
-                        received = new Received();
-                    }
-                }
+                drainBurst(server, receivedSlot, replies, stopRequested);
             }
             pollSet.setEvents(0, PollEventFlags.POLLCOMPLETION);
             if (!replies.drain(PerfMultiRoutedSendCoordinator.sendDrainTimeout(), pollSet::poll)
@@ -70,7 +62,7 @@ final class PerfMultiRoutedRelay {
                 throw new IllegalStateException("relay drain timed out, pending=" + replies.pendingCount());
             }
         } finally {
-            received.close();
+            receivedSlot[0].close();
         }
 
         Throwable error = replies.failure();
@@ -83,6 +75,27 @@ final class PerfMultiRoutedRelay {
             throw new IllegalStateException(
                 "multi routed relay failed:" + detail, error);
         }
+    }
+
+    static boolean drainBurst(RouterSocket server,
+                                Received[] receivedSlot,
+                                PerfMultiRoutedReplyQueue<Received> replies,
+                                AtomicBoolean stopRequested) {
+        for (int burst = 0; burst < PerfMultiPacing.MAX_BURST_PER_SENDER; burst++) {
+            if (stopRequested.get() || replies.hasFailure() || replies.reservationFull()) {
+                return false;
+            }
+            if (!receive(server, receivedSlot[0])) {
+                return true;
+            }
+            if (receivedSlot[0].replyToken().isPresent() || receivedSlot[0].parts().isEmpty()) {
+                throw new IllegalStateException("invalid relay request");
+            }
+            if (replies.submit(receivedSlot[0])) {
+                receivedSlot[0] = new Received();
+            }
+        }
+        return false;
     }
 
     private static boolean receive(RouterSocket server, Received received) {
