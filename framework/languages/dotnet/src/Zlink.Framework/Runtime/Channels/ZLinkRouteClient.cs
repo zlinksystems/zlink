@@ -143,6 +143,7 @@ internal sealed class ZLinkChannelSendCall<TMessage>(
     public async ValueTask Async()
     {
         var cancellationToken = runtime.GetSendCancellationToken();
+        runtime.EnsureChannelOperationAdmitted();
         _submission.Claim();
         if (runtime.IsClientServerClientChannel(channelName))
         {
@@ -245,6 +246,7 @@ internal sealed class ZLinkChannelRequestCall<TRequest>(
     )
     {
         _submission.ClaimRequest(runtime);
+        runtime.EnsureChannelOperationAdmitted();
         var timeProvider = runtime.Registration.TimeProvider;
         var startedTimestamp = timeProvider.GetTimestamp();
         var packetName = ZLinkMessageNameResolver.ResolveFromMessage(request);
@@ -372,6 +374,7 @@ internal sealed class ZLinkRouteSendCall<TMessage>(
     public async ValueTask Async()
     {
         var cancellationToken = runtime.GetSendCancellationToken();
+        runtime.EnsureChannelOperationAdmitted();
         _submission.Claim();
         var nodeRuntime = runtime.GetMeshNodeRuntime(meshName);
         var metadata = ZLinkCallMetadata.Encode(_metadata);
@@ -485,6 +488,7 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
     )
     {
         _submission.ClaimRequest(runtime);
+        runtime.EnsureChannelOperationAdmitted();
         var nodeRuntime = runtime.GetMeshNodeRuntime(meshName);
         var timeout =
             _timeout
