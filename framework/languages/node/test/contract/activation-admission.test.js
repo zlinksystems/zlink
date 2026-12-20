@@ -7,6 +7,7 @@ const { ZLinkActivationAdmission } = framework;
 
 test('activation count changes do not publish descriptors, while weight changes publish current counts', async () => {
   const registration = framework.createFrameworkRegistrationWithBuilder((builder) => {
+    builder.addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
     builder.addRouteMesh('game').objects().server();
   });
   const host = new framework.ZLinkFrameworkRuntimeHost({ registration });
