@@ -20,7 +20,10 @@
 #include <vector>
 
 #ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
-extern "C" size_t zlink_quic_test_datagram_mode (zlink_quic_client *, int hold_, int reject_);
+extern "C" size_t zlink_quic_test_datagram_mode (zlink_quic_client *,
+                                                 int hold_,
+                                                 int reject_,
+                                                 int wait_pacing_);
 
 namespace
 {
@@ -398,6 +401,9 @@ template <typename Pred> void wait_for_datagram_stats (Pred ready_)
 void test_datagram_echo ()
 {
     const auto rid = connect_reliable (bind_core_listener ());
+#ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
+    zlink_quic_test_datagram_mode (client, 0, 0, 1);
+#endif
     uint32_t sequence = 0;
     for (const size_t size : {64, 890}) {
         const auto body = payload (size, 42);
@@ -433,13 +439,13 @@ void expect_no_server_packet ()
 void test_datagram_replacement ()
 {
     const auto rid = connect_reliable (bind_core_listener ());
-    zlink_quic_test_datagram_mode (client, 1, 0);
+    zlink_quic_test_datagram_mode (client, 1, 0, 1);
     submit_datagram (payload (64, 10));
     const auto newest = payload (64, 20);
     submit_datagram (newest, datagram_channel, datagram_generation + 1);
     TEST_ASSERT_EQUAL_UINT64 (0, datagram_stats ().datagram_accepted);
 
-    TEST_ASSERT_EQUAL_UINT64 (1, zlink_quic_test_datagram_mode (client, 0, 0));
+    TEST_ASSERT_EQUAL_UINT64 (1, zlink_quic_test_datagram_mode (client, 0, 0, 1));
     receive_server_datagram (rid, newest, 1, datagram_channel, datagram_generation + 1);
     wait_for_datagram_stats ([] (const zlink_quic_client_stats &stats) { return stats.udp_sent == 1; });
     expect_no_server_packet ();
@@ -549,14 +555,14 @@ void observe_real_congestion ()
     for (unsigned sweep = 0; sweep < 32; ++sweep) {
         for (unsigned channel = 0; channel < 256; ++channel)
             submit_datagram (body, static_cast<uint8_t> (channel));
-        const auto pending = zlink_quic_test_datagram_mode (client, 0, 0);
+        const auto pending = zlink_quic_test_datagram_mode (client, 0, 0, 0);
         pending_peak = std::max (pending_peak, pending);
         msleep (2);
     }
     // Wait for the last detached batch to publish its counters.
     msleep (10);
     const auto blocked = datagram_stats ();
-    const auto pending_after = zlink_quic_test_datagram_mode (client, 0, 0);
+    const auto pending_after = zlink_quic_test_datagram_mode (client, 0, 0, 0);
     const auto passed_bytes = ack_gate->forwarded_client_bytes.load () - before;
     ack_gate->block = false;
     printf ("V5 queued=%llu included=%llu dropped=%llu udp_sent=%llu pending_peak_sample=%zu "
@@ -581,11 +587,11 @@ void test_datagram_udp_eagain ()
     const auto port = bind_core_listener ();
     const auto rid = connect_reliable (port);
     const auto blocked_body = payload (890, 33);
-    zlink_quic_test_datagram_mode (client, 1, 0);
+    zlink_quic_test_datagram_mode (client, 1, 0, 1);
     submit_datagram (blocked_body);
     const auto initial_injections = udp_eagain_count.load ();
     block_next_udp_to = port;
-    TEST_ASSERT_EQUAL_UINT64 (1, zlink_quic_test_datagram_mode (client, 0, 0));
+    TEST_ASSERT_EQUAL_UINT64 (1, zlink_quic_test_datagram_mode (client, 0, 0, 1));
 
     wait_for_datagram_stats (
       [] (const zlink_quic_client_stats &stats) { return stats.unreliable_dropped == 1; });
@@ -595,7 +601,7 @@ void test_datagram_udp_eagain ()
     TEST_ASSERT_EQUAL_UINT64 (1, blocked.datagram_accepted);
     TEST_ASSERT_EQUAL_UINT64 (1, blocked.unreliable_dropped);
     TEST_ASSERT_EQUAL_UINT64 (0, blocked.udp_sent);
-    TEST_ASSERT_EQUAL_UINT64 (0, zlink_quic_test_datagram_mode (client, 0, 0));
+    TEST_ASSERT_EQUAL_UINT64 (0, zlink_quic_test_datagram_mode (client, 0, 0, 1));
     expect_no_server_packet ();
 
     const auto next = payload (64, 44);
@@ -614,11 +620,11 @@ void test_datagram_udp_eagain ()
 void test_datagram_blocked ()
 {
     const auto rid = connect_reliable (bind_core_listener ());
-    zlink_quic_test_datagram_mode (client, 1, 1);
+    zlink_quic_test_datagram_mode (client, 1, 1, 1);
     submit_datagram (payload (64, 10));
     submit_datagram (payload (64, 20));
     submit_datagram (payload (64, 30), 0);
-    zlink_quic_test_datagram_mode (client, 0, 1);
+    zlink_quic_test_datagram_mode (client, 0, 1, 1);
 
     wait_for_datagram_stats ([] (const zlink_quic_client_stats &stats) {
         return stats.unreliable_dropped == 2;
@@ -629,7 +635,7 @@ void test_datagram_blocked ()
     TEST_ASSERT_EQUAL_UINT64 (0, blocked.udp_sent);
     expect_no_server_packet ();
 
-    TEST_ASSERT_EQUAL_UINT64 (0, zlink_quic_test_datagram_mode (client, 0, 0));
+    TEST_ASSERT_EQUAL_UINT64 (0, zlink_quic_test_datagram_mode (client, 0, 0, 1));
     const auto newest = payload (64, 40);
     submit_datagram (newest);
     receive_server_datagram (rid, newest, 2);
@@ -639,7 +645,7 @@ void test_datagram_blocked ()
     TEST_ASSERT_EQUAL_UINT64 (1, unblocked.datagram_accepted);
     TEST_ASSERT_EQUAL_UINT64 (2, unblocked.unreliable_dropped);
 
-    zlink_quic_test_datagram_mode (client, 1, 0);
+    zlink_quic_test_datagram_mode (client, 1, 0, 1);
     submit_datagram (payload (64, 50));
     TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_close (client));
     expect_client_event (ZLINK_QUIC_DISCONNECTED, ZLINK_QUIC_CLOSED_BY_APP);

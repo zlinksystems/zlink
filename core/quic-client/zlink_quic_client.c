@@ -119,6 +119,7 @@ typedef struct client_state {
 #ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
     bool hold_datagrams;
     bool reject_datagrams;
+    bool wait_datagram_pacing;
 #endif
     event_node *connected_event;
     event_node *disconnected_event;
@@ -290,6 +291,9 @@ typedef struct connection {
     int receive_error;
     uint8_t packet[NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE];
     size_t pending;
+#ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
+    ngtcp2_tstamp test_pacing_until;
+#endif
 } connection;
 
 typedef struct io_commands {
@@ -1064,6 +1068,8 @@ static int transmit(connection *io, send_frame *next, ngtcp2_tstamp now, bool *p
     if (client->phase == CLIENT_CONNECTED && !client->stopping
 #ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
         && !client->hold_datagrams
+        && (!client->wait_datagram_pacing
+            || (!*progress && !io->pending && now >= io->test_pacing_until))
 #endif
     ) {
         take_datagrams(client, &batch);
@@ -1077,8 +1083,17 @@ static int transmit(connection *io, send_frame *next, ngtcp2_tstamp now, bool *p
         result = transmit_datagrams(io, &batch, now, progress);
         free_datagrams(&batch);
     }
-    if (!io->pending || *progress)
+    if (!io->pending || *progress) {
+#ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
+        const ngtcp2_tstamp expiry_before = ngtcp2_conn_get_expiry2(io->quic);
         ngtcp2_conn_update_pkt_tx_time(io->quic, quic_platform_monotonic_ns());
+        const ngtcp2_tstamp expiry_after = ngtcp2_conn_get_expiry2(io->quic);
+        if (expiry_after < expiry_before)
+            io->test_pacing_until = expiry_after;
+#else
+        ngtcp2_conn_update_pkt_tx_time(io->quic, quic_platform_monotonic_ns());
+#endif
+    }
     return result;
 }
 
@@ -1834,12 +1849,14 @@ int zlink_quic_test_split_receive(zlink_quic_client *handle, const uint8_t *wire
 #endif
 
 #ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
-size_t zlink_quic_test_datagram_mode(zlink_quic_client *handle, int hold, int reject)
+size_t zlink_quic_test_datagram_mode(zlink_quic_client *handle, int hold, int reject,
+                                     int wait_pacing)
 {
     client_state *client = acquire(handle);
     quic_platform_mutex_lock(&client->mutex);
     client->hold_datagrams = hold != 0;
     client->reject_datagrams = reject != 0;
+    client->wait_datagram_pacing = wait_pacing != 0;
     size_t pending = client->pending_channels_count;
     quic_platform_wake_post(client->wake);
     quic_platform_mutex_unlock(&client->mutex);
