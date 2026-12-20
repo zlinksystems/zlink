@@ -1058,11 +1058,7 @@ export class RawServiceMeshRuntime {
       terminalResult === 0 ? payload : undefined
     );
     const wire = [
-      encodeRecord(
-        RecordKind.Service,
-        header,
-        terminalResult === 0 ? payload.payload : undefined
-      )
+      encodeRecord(RecordKind.Service, header, terminalResult === 0 ? payload.payload : undefined)
     ];
     request.reply(wire);
   }
@@ -1408,9 +1404,7 @@ export class RawServiceMeshRuntime {
               sourceRoutingId: received.sourceRid,
               sourceNodeGeneration,
               sourceRoute: received.sourceRoute,
-              ...(received.reply === undefined
-                ? {}
-                : { reply: logicalReply(received.reply) }),
+              ...(received.reply === undefined ? {} : { reply: logicalReply(received.reply) }),
               ...(received.requestSeq === undefined
                 ? {}
                 : { requestSequence: received.requestSeq }),
@@ -1607,10 +1601,7 @@ export class RawServiceMeshRuntime {
         sourceRoutingId: received.sourceRid,
         sourceNodeGeneration,
         sourceRoute: received.sourceRoute,
-        reply:
-          received.reply === undefined
-            ? undefined
-            : logicalReply(received.reply),
+        reply: received.reply === undefined ? undefined : logicalReply(received.reply),
         requestSequence: received.requestSeq
       };
       const accepted = this.enqueueInfrastructureIngress(ingress);
@@ -1726,9 +1717,7 @@ export class RawServiceMeshRuntime {
           sourceRoutingId: received.sourceRid,
           sourceRoute: received.sourceRoute,
           requestSequence: received.requestSeq,
-          ...(received.reply === undefined
-            ? {}
-            : { reply: logicalReply(received.reply) })
+          ...(received.reply === undefined ? {} : { reply: logicalReply(received.reply) })
         },
         [encodeStatefulReply(correlation, RequestResult.NotConnected, 0)]
       );
@@ -2504,14 +2493,10 @@ function admissionReason(result: Exclude<PeerAdmissionResult, 'admitted' | 'notR
   }
 }
 
-function logicalReply(
-  reply: NonNullable<ZLinkRawReceivedRecord['reply']>
-): typeof reply {
+function logicalReply(reply: NonNullable<ZLinkRawReceivedRecord['reply']>): typeof reply {
   return (fields) => {
     reply(
-      encodeServiceWireFields(
-        fields as readonly (Uint8Array | string | RecordPayloadWriter)[]
-      )
+      encodeServiceWireFields(fields as readonly (Uint8Array | string | RecordPayloadWriter)[])
     );
   };
 }
