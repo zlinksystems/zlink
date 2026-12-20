@@ -78,6 +78,7 @@ set(unittests
     unittest_typed_option
     unittest_public_contract_headers
     unittest_socket_completion_queue
+    unittest_correlation_waiter_scan
     unittest_request_completion_notification
     unittest_request_timeout_scheduler
     unittest_result_enum_mapping
@@ -243,6 +244,8 @@ foreach(test ${unittests})
     set(test_timeout 40)
   elseif(test STREQUAL "unittest_router_probe_real_listener")
     set(split_cases ${router_probe_real_listener_cases})
+    set(test_timeout 40)
+  elseif(test STREQUAL "unittest_correlation_waiter_scan")
     set(test_timeout 40)
   endif()
 
