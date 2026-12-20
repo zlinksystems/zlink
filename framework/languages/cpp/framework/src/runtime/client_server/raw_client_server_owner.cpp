@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "runtime/protocol/record_envelope.hpp"
 #include "runtime/client_server/raw_client_server_owner.hpp"
 #include "runtime/client_server/client_server_failure_mapper.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
@@ -71,11 +70,6 @@ void trace_client_server_lazy (std::string_view stage, DetailBuilder &&builder)
     if (!client_server_trace_enabled ())
         return;
     trace_client_server (stage, std::forward<DetailBuilder> (builder) ());
-}
-
-std::string routing_id_label (const std::vector<std::uint8_t> &routing_id)
-{
-    return zlink::routing_id_t::from (routing_id).to_string ();
 }
 
 template <typename Parts> std::size_t raw_message_bytes (const Parts &parts) noexcept
@@ -775,7 +769,7 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
         return "channel=" + envelope.channel_name
                + " kind=" + std::to_string (static_cast<int> (envelope.kind))
                + " packet=" + envelope.message_name + " client="
-               + routing_id_label (received.routing_id ()->to_bytes ()) + " reply_token="
+               + received.routing_id ()->to_string () + " reply_token="
                + (received.reply_token () ? std::string ("present") : std::string ("-"));
     });
     client_server_record_t record{std::move (received), std::move (envelope),

@@ -446,8 +446,7 @@ class channel_host_service_t::server_loop_t
                 try {
                     if (result) {
                         if (result.value ().size () != 0 && routing_id && reply_token)
-                            reply (*routing_id, *reply_token, result.value (), nullptr,
-                                   &request_header);
+                            reply (*routing_id, *reply_token, result.value (), &request_header);
                     } else {
                         failure = result.exception ();
                     }
@@ -509,7 +508,6 @@ class channel_host_service_t::server_loop_t
     void reply (const zlink::routing_id_t &routing_id,
                 const zlink::reply_token_t &reply_token,
                 const messaging::message_parts_t &parts,
-                const messaging::message_parts_t *request_parts = nullptr,
                 const messaging::envelope_header_t *request_header = nullptr)
     {
         try {
@@ -519,33 +517,22 @@ class channel_host_service_t::server_loop_t
         catch (const zlink::submit_error_t &submit_error) {
             // Spec 06-wire-protocol.ko.md:211-212: when a Server reply exceeds Client's
             // max_message_size (EMSGSIZE), reply Rejected so the Client does not wait for timeout.
-            if (messaging::is_submit_message_too_large (submit_error)) {
-                std::optional<messaging::envelope_header_t> decoded_storage;
-                const messaging::envelope_header_t *header = request_header;
-                if (!header && request_parts) {
-                    if (auto decoded =
-                          messaging::envelope_codec_t{}.decode_header (*request_parts, false)) {
-                        decoded_storage.emplace (std::move (decoded.value ()));
-                        header = &*decoded_storage;
-                    }
+            if (messaging::is_submit_message_too_large (submit_error) && request_header) {
+                try {
+                    detail::channel_reply_writer_t writer;
+                    const framework_exception_t rejected (
+                      framework_error_kind_t::rejected,
+                      "ClientServer reply exceeds client max_message_size");
+                    auto err_parts =
+                      writer.reply_error_record (_channel_name, *request_header, rejected);
+                    auto err_wire = err_parts[0];
+                    _source->router ()
+                      .reply (routing_id, reply_token)
+                      .message (err_wire)
+                      .submit ();
+                    return;
                 }
-                if (header) {
-                    try {
-                        detail::channel_reply_writer_t writer;
-                        const framework_exception_t rejected (
-                          framework_error_kind_t::rejected,
-                          "ClientServer reply exceeds client max_message_size");
-                        auto err_parts =
-                          writer.reply_error_record (_channel_name, *header, rejected);
-                        auto err_wire = err_parts[0];
-                        _source->router ()
-                          .reply (routing_id, reply_token)
-                          .message (err_wire)
-                          .submit ();
-                        return;
-                    }
-                    catch (...) {
-                    }
+                catch (...) {
                 }
             }
             const auto error = std::current_exception ();

@@ -893,9 +893,9 @@ TEST (ClientServerServerQueue, DispatchQueueMaintainsFifoPermitsInFlightAndCoale
 // every record rejected by try_enqueue MUST NOT execute; no record may be stranded after close.
 TEST (ClientServerServerQueue, DispatchQueueConcurrentCloseAndEnqueueIsAtomic)
 {
-    constexpr int kRounds = 120;
-    constexpr int kProducers = 3;
-    constexpr int kRecordsPerProducer = 64;
+    constexpr int kRounds = 500;
+    constexpr int kProducers = 4;
+    constexpr int kRecordsPerProducer = 128;
 
     fw::runtime::offload_executor_t executor (4, "cs-queue-race");
     for (int round = 0; round < kRounds; ++round) {
@@ -930,7 +930,8 @@ TEST (ClientServerServerQueue, DispatchQueueConcurrentCloseAndEnqueueIsAtomic)
 
         queue.bind_dispatch ([&] { (void) executor.try_submit_internal (drain); });
 
-        std::atomic_int ready_producers{0};
+        std::atomic_int active_producers{0};
+        std::atomic_int attempts{0};
         std::promise<void> go_promise;
         auto go = go_promise.get_future ().share ();
         std::vector<std::set<int>> accepted (kProducers);
@@ -940,8 +941,8 @@ TEST (ClientServerServerQueue, DispatchQueueConcurrentCloseAndEnqueueIsAtomic)
 
         for (int p = 0; p < kProducers; ++p) {
             producers.emplace_back ([&, p] {
-                ready_producers.fetch_add (1, std::memory_order_acq_rel);
                 go.wait ();
+                active_producers.fetch_add (1, std::memory_order_release);
                 for (int i = 0; i < kRecordsPerProducer; ++i) {
                     const int id = p * kRecordsPerProducer + i;
                     auto permit = jobs->try_reserve_supply ();
@@ -949,6 +950,7 @@ TEST (ClientServerServerQueue, DispatchQueueConcurrentCloseAndEnqueueIsAtomic)
                     cs::client_server_record_t record{};
                     record.header.correlation_id = std::to_string (id);
                     record.permit = std::move (*permit);
+                    attempts.fetch_add (1, std::memory_order_relaxed);
                     if (queue.try_enqueue (record)) {
                         accepted[p].insert (id);
                     } else {
@@ -958,12 +960,14 @@ TEST (ClientServerServerQueue, DispatchQueueConcurrentCloseAndEnqueueIsAtomic)
             });
         }
 
-        while (ready_producers.load (std::memory_order_acquire) < kProducers)
-            std::this_thread::yield ();
         go_promise.set_value ();
 
-        // Close while producers are actively hammering try_enqueue.
-        std::this_thread::yield ();
+        // Wait until all producers are actively hammering try_enqueue before closing.
+        const int target_attempts = kProducers + (round % 32);
+        while (active_producers.load (std::memory_order_acquire) < kProducers
+               || attempts.load (std::memory_order_relaxed) < target_attempts) {
+            std::this_thread::yield ();
+        }
         queue.close ();
         ASSERT_TRUE (queue.wait_until_drained (std::chrono::steady_clock::now () + 5s));
         drained_flag.store (true, std::memory_order_release);
