@@ -963,9 +963,12 @@ class socket_base_t : public own_t,
     // Concrete sockets may commit a complete record in one pipe-owned
     // transaction. False means no frame was published or source ownership
     // transferred, and the caller must use the ordinary per-frame path.
-    virtual bool xtry_send_complete_record (zlink::msg_t *parts_,
-                                            size_t part_count_)
+    virtual bool xtry_send_complete_record (
+      const zlink_routing_id_t *target_rid_,
+      zlink::msg_t *parts_,
+      size_t part_count_)
     {
+        LIBZLINK_UNUSED (target_rid_);
         LIBZLINK_UNUSED (parts_);
         LIBZLINK_UNUSED (part_count_);
         return false;
@@ -1455,6 +1458,11 @@ class socket_base_t : public own_t,
         return _test_send_attempt_part_copy_count.load (
           std::memory_order_acquire);
     }
+    uint64_t test_complete_record_fast_count () const
+    {
+        return _test_complete_record_fast_count.load (
+          std::memory_order_acquire);
+    }
     uint64_t test_received_source_pipe_pin_count () const
     {
         return _test_received_source_pipe_pin_count.load (
@@ -1632,6 +1640,7 @@ class socket_base_t : public own_t,
     std::atomic<uint64_t> _test_reclassify_application_head_count;
     std::atomic<uint64_t> _test_admit_send_parts_scoped_count;
     std::atomic<uint64_t> _test_send_attempt_part_copy_count;
+    std::atomic<uint64_t> _test_complete_record_fast_count;
     mutable std::atomic<uint64_t> _test_received_source_pipe_pin_count;
 #endif
     pipe_t *_public_part_receive_delivery_hold_pipe;

@@ -132,6 +132,7 @@ zlink::socket_base_t::socket_base_t (ctx_t *parent_, uint32_t tid_, int sid_) :
     _test_reclassify_application_head_count (0),
     _test_admit_send_parts_scoped_count (0),
     _test_send_attempt_part_copy_count (0),
+    _test_complete_record_fast_count (0),
     _test_received_source_pipe_pin_count (0),
 #endif
     _public_part_receive_delivery_hold_pipe (NULL),
