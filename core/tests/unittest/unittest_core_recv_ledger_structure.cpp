@@ -583,12 +583,13 @@ void test_l1a_seqlock_ledger_publish_consistent_and_credit_wake ()
     pipes[1]->set_event_sink (&sink_r);
 
     // Measure exact accounted bytes for one 64B payload frame.
+    // Note: pipe_t::write* transfers ownership of msg_t into _out_pipe without
+    // reinitializing the caller's msg_t, so never call msg.close() after true.
     zlink::msg_t probe;
     TEST_ASSERT_EQUAL_INT (0, probe.init_size (64));
     memset (probe.data (), 'L', 64);
     TEST_ASSERT_TRUE (
       pipes[0]->write_single_message_and_flush_no_recursive_hwm_check (&probe));
-    TEST_ASSERT_EQUAL_INT (0, probe.close ());
 
     uint64_t snd_msgs = 0;
     uint64_t rcv_msgs = 0;
@@ -628,7 +629,6 @@ void test_l1a_seqlock_ledger_publish_consistent_and_credit_wake ()
         memset (m.data (), 'M', 64);
         TEST_ASSERT_TRUE (
           pipes[0]->write_single_message_and_flush_no_recursive_hwm_check (&m));
-        TEST_ASSERT_EQUAL_INT (0, m.close ());
     }
     writer_done.store (true, std::memory_order_release);
     reader.join ();
@@ -654,15 +654,18 @@ void test_l1a_seqlock_ledger_publish_consistent_and_credit_wake ()
 
     pipes[0]->terminate (false);
     pipes[1]->terminate (false);
-    // Process term acks on owner socket.
-    zlink_msg_t rparts[2];
-    size_t rcount = 0;
-    (void) zlink_recv (owner_sock, NULL, rparts, 2, &rcount,
-                       ZLINK_RECV_FLAGS_DONTWAIT);
+    int events = 0;
+    size_t events_size = sizeof (events);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_get_option (
+      owner_sock, ZLINK_OPT_EVENTS, &events, &events_size));
+    TEST_ASSERT_EQUAL_INT (1, sink_w.terminated_count.load ());
+    TEST_ASSERT_EQUAL_INT (1, sink_r.terminated_count.load ());
     test_context_socket_close (owner_sock);
 
     // Also verify end-to-end HWM backpressure -> drain -> WRITABLE credit wake
     // still works across a real PAIR socket pair.
+    zlink_msg_t rparts[2];
+    size_t rcount = 0;
     void *pa = test_context_socket (ZLINK_SOCKET_PAIR);
     void *pb = test_context_socket (ZLINK_SOCKET_PAIR);
     configure_socket (pa);
@@ -745,7 +748,6 @@ void test_l1b_unified_outbound_accounting_no_double_count ()
     TEST_ASSERT_TRUE (
       pipes[0]->write_single_message_and_flush_no_recursive_hwm_check (
         &single));
-    TEST_ASSERT_EQUAL_INT (0, single.close ());
     TEST_ASSERT_EQUAL_UINT64 (
       prov_pub_before, pipes[0]->test_outbound_provisional_publish_count ());
 
@@ -762,7 +764,6 @@ void test_l1b_unified_outbound_accounting_no_double_count ()
     TEST_ASSERT_EQUAL_INT (0, p0.init_size (100));
     p0.set_flags (zlink::msg_t::more);
     TEST_ASSERT_TRUE (pipes[0]->write (&p0));
-    TEST_ASSERT_EQUAL_INT (0, p0.close ());
     TEST_ASSERT_EQUAL_UINT64 (
       prov_pub_before + 1,
       pipes[0]->test_outbound_provisional_publish_count ());
@@ -777,7 +778,6 @@ void test_l1b_unified_outbound_accounting_no_double_count ()
     TEST_ASSERT_EQUAL_INT (0, p1.init_size (100));
     TEST_ASSERT_TRUE (pipes[0]->write (&p1));
     pipes[0]->flush ();
-    TEST_ASSERT_EQUAL_INT (0, p1.close ());
     TEST_ASSERT_EQUAL_UINT64 (
       prov_pub_before + 2,
       pipes[0]->test_outbound_provisional_publish_count ());
@@ -791,7 +791,6 @@ void test_l1b_unified_outbound_accounting_no_double_count ()
     TEST_ASSERT_EQUAL_INT (0, p_rb.init_size (100));
     p_rb.set_flags (zlink::msg_t::more);
     TEST_ASSERT_TRUE (pipes[0]->write (&p_rb));
-    TEST_ASSERT_EQUAL_INT (0, p_rb.close ());
     pipes[0]->test_snapshot_outbound_queue_accounting (
       pipes[1], &provisional, &committed);
     TEST_ASSERT_EQUAL_UINT64 (single_frame_bytes, provisional);
@@ -835,8 +834,6 @@ void test_l1b_unified_outbound_accounting_no_double_count ()
         TEST_ASSERT_TRUE (pipes[0]->write (&a));
         TEST_ASSERT_TRUE (pipes[0]->write (&b));
         pipes[0]->flush ();
-        TEST_ASSERT_EQUAL_INT (0, a.close ());
-        TEST_ASSERT_EQUAL_INT (0, b.close ());
     }
     writer_done.store (true, std::memory_order_release);
     reader.join ();
@@ -849,10 +846,12 @@ void test_l1b_unified_outbound_accounting_no_double_count ()
 
     pipes[0]->terminate (false);
     pipes[1]->terminate (false);
-    zlink_msg_t rparts[2];
-    size_t rcount = 0;
-    (void) zlink_recv (owner_sock, NULL, rparts, 2, &rcount,
-                       ZLINK_RECV_FLAGS_DONTWAIT);
+    int events = 0;
+    size_t events_size = sizeof (events);
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_get_option (
+      owner_sock, ZLINK_OPT_EVENTS, &events, &events_size));
+    TEST_ASSERT_EQUAL_INT (1, sink_w.terminated_count.load ());
+    TEST_ASSERT_EQUAL_INT (1, sink_r.terminated_count.load ());
     test_context_socket_close (owner_sock);
 }
 } // namespace

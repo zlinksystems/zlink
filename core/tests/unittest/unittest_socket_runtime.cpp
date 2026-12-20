@@ -736,14 +736,17 @@ void test_socket_command_runtime_tracks_recv_ticks_until_reset ()
     zlink::socket_command_runtime_t runtime;
 
     for (int i = 1; i < zlink::inbound_poll_rate; ++i)
-        TEST_ASSERT_FALSE (runtime.should_poll_commands_after_recv (zlink::inbound_poll_rate));
+        TEST_ASSERT_FALSE (runtime.tick_recv_in_turn (zlink::inbound_poll_rate));
 
-    TEST_ASSERT_TRUE (runtime.should_poll_commands_after_recv (zlink::inbound_poll_rate));
     TEST_ASSERT_TRUE (runtime.should_block_on_recv ());
+    TEST_ASSERT_TRUE (runtime.tick_recv_in_turn (zlink::inbound_poll_rate));
+    // Reaching inbound_poll_rate resets recv_ticks inside the receive turn.
+    TEST_ASSERT_FALSE (runtime.should_block_on_recv ());
 
+    TEST_ASSERT_FALSE (runtime.tick_recv_in_turn (zlink::inbound_poll_rate));
+    TEST_ASSERT_TRUE (runtime.should_block_on_recv ());
     runtime.reset_recv_ticks ();
     TEST_ASSERT_FALSE (runtime.should_block_on_recv ());
-    TEST_ASSERT_FALSE (runtime.should_poll_commands_after_recv (zlink::inbound_poll_rate));
 }
 
 void test_socket_dispatch_bridge_tracks_send_recovery_edges ()
