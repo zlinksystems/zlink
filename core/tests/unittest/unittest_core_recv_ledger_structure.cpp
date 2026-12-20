@@ -524,6 +524,12 @@ void test_t1_recv_tick_counted_inside_receive_turn ()
       zlink_recv (receiver, NULL, rparts, 2, &rcount, ZLINK_RECV_FLAGS_NONE));
     zlink_multipart_close (rparts, rcount);
 
+    zlink::socket_base_t *const recv_core = as_socket_handle (receiver).socket;
+    TEST_ASSERT_NOT_NULL (recv_core);
+    // Wait until inproc connect's temporary async command processor detaches
+    // so in-turn periodic command polling runs on the public receive turn.
+    recv_core->request_unowned_async_command_processing_stop (true);
+
     // Queue inbound_poll_rate messages so every receive succeeds on first try.
     const int n = zlink::inbound_poll_rate;
     for (int i = 0; i != n; ++i) {
@@ -534,8 +540,6 @@ void test_t1_recv_tick_counted_inside_receive_turn ()
           zlink_send (sender, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
     }
 
-    zlink::socket_base_t *const recv_core = as_socket_handle (receiver).socket;
-    TEST_ASSERT_NOT_NULL (recv_core);
     uint64_t drains_before = 0;
     recv_core->test_receive_owner_snapshot (NULL, &drains_before, NULL);
     const uint64_t sync_before =

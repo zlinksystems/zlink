@@ -106,14 +106,19 @@ void configure_small_tcp_buffers (void *socket_)
                                                               sizeof (buf_bytes)));
 }
 
-void *open_ready_monitor (void *socket_)
+void *open_monitor (void *socket_, zlink_socket_monitor_event_mask_t events_)
 {
     zlink_socket_monitor_open_options_t opts = {};
-    opts.events = ZLINK_SOCKET_MONITOR_EVENT_CONNECTION_READY;
+    opts.events = events_;
     return track_monitor (zlink_socket_monitor_open (socket_, &opts));
 }
 
-void wait_connection_ready (void *monitor_, const char *label_)
+void *open_ready_monitor (void *socket_)
+{
+    return open_monitor (socket_, ZLINK_SOCKET_MONITOR_EVENT_CONNECTION_READY);
+}
+
+void wait_monitor_event (void *monitor_, uint64_t expected_event_, const char *label_)
 {
     const clock_type::time_point deadline = clock_type::now () + std::chrono::seconds (5);
     while (clock_type::now () < deadline) {
@@ -124,10 +129,15 @@ void wait_connection_ready (void *monitor_, const char *label_)
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, err);
         zlink_monitor_event_t ev = {};
         if (zlink_socket_monitor_recv (monitor_, &ev, ZLINK_RECV_FLAGS_DONTWAIT) == ZLINK_RECV_OK
-            && ev.event == ZLINK_SOCKET_MONITOR_EVENT_CONNECTION_READY)
+            && ev.event == expected_event_)
             return;
     }
     TEST_FAIL_MESSAGE (label_);
+}
+
+void wait_connection_ready (void *monitor_, const char *label_)
+{
+    wait_monitor_event (monitor_, ZLINK_SOCKET_MONITOR_EVENT_CONNECTION_READY, label_);
 }
 
 zlink_monitor_status_t read_monitor_status (void *monitor_)
@@ -241,7 +251,10 @@ size_t send_until_blocked (void *sender_,
                            size_t payload_bytes_,
                            size_t max_messages_,
                            long stall_poll_ms_,
-                           zlink_completion_id_t *token_out_ = NULL)
+                           zlink_completion_id_t *token_out_ = NULL,
+                           void *receiver_ctx_ = NULL,
+                           void *sender_monitor_ = NULL,
+                           uint64_t expected_receiver_bytes_ = 0)
 {
     size_t sent = 0;
     while (sent < max_messages_) {
@@ -254,16 +267,44 @@ size_t send_until_blocked (void *sender_,
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, rc);
         TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
         TEST_ASSERT_GREATER_THAN_UINT64 (0, token);
-        if (wait_writable_token (sender_, token, stall_poll_ms_))
-            continue;
-        const zlink_submit_result_t confirm = try_send_payload (sender_, payload_bytes_, 'd', NULL);
-        if (confirm == ZLINK_SUBMIT_OK) {
-            ++sent;
-            (void) wait_writable_token (sender_, token, 1000);
-            continue;
+
+        bool woke = false;
+        const clock_type::time_point settle_deadline = clock_type::now () + std::chrono::seconds (5);
+        for (;;) {
+            const uint64_t rcv_before =
+              receiver_ctx_ ? read_auto_hwm_budget_snapshot (receiver_ctx_).current_accounted_bytes
+                            : 0;
+            const uint64_t snd_before =
+              sender_monitor_ ? read_monitor_status (sender_monitor_).snd_bytes_in_flight : 0;
+            if (wait_writable_token (sender_, token, stall_poll_ms_)) {
+                woke = true;
+                break;
+            }
+            const uint64_t rcv_after =
+              receiver_ctx_ ? read_auto_hwm_budget_snapshot (receiver_ctx_).current_accounted_bytes
+                            : 0;
+            const uint64_t snd_after =
+              sender_monitor_ ? read_monitor_status (sender_monitor_).snd_bytes_in_flight : 0;
+            const zlink_submit_result_t confirm =
+              try_send_payload (sender_, payload_bytes_, 'd', NULL);
+            if (confirm == ZLINK_SUBMIT_OK) {
+                ++sent;
+                (void) wait_writable_token (sender_, token, 1000);
+                woke = true;
+                break;
+            }
+            TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, confirm);
+            TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
+
+            const bool receiver_short =
+              receiver_ctx_ && expected_receiver_bytes_ > 0 && rcv_after < expected_receiver_bytes_;
+            const bool pipeline_moving = (receiver_ctx_ && rcv_after != rcv_before)
+                                         || (sender_monitor_ && snd_after != snd_before);
+            if ((!receiver_short && !pipeline_moving) || clock_type::now () >= settle_deadline)
+                break;
         }
-        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, confirm);
-        TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
+        if (woke)
+            continue;
         if (token_out_)
             *token_out_ = token;
         return sent;
@@ -359,7 +400,8 @@ void test_tcp_inbound_attach_target_bounds_accounted_bytes ()
     tcp_pair_t pair = make_tcp_pair (2 * target);
     wait_receiver_plan (pair.receiver_ctx, pair.receiver_monitor, 2, target);
 
-    const size_t sent = send_until_blocked (pair.sender, exact_payload_bytes, 4096, 200);
+    const size_t sent = send_until_blocked (pair.sender, exact_payload_bytes, 4096, 200, NULL,
+                                            pair.receiver_ctx, pair.sender_monitor, target);
     TEST_ASSERT_GREATER_THAN_UINT64 (0, sent);
     assert_inbound_bounded (pair.receiver_ctx, pair.receiver_monitor, target, exact_frame_bytes,
                             "tcp attach first");
@@ -385,9 +427,14 @@ void test_tcp_inbound_incremental_attach_target_bounds_accounted_bytes ()
 
     void *receiver = track_socket (zlink_socket (receiver_ctx, ZLINK_SOCKET_ROUTER));
     configure_small_tcp_buffers (receiver);
-    void *receiver_monitor = open_ready_monitor (receiver);
+    void *receiver_monitor = open_monitor (
+      receiver, ZLINK_SOCKET_MONITOR_EVENT_LISTENING | ZLINK_SOCKET_MONITOR_EVENT_CONNECTION_READY);
     char endpoint[MAX_SOCKET_STRING];
     bind_loopback_ipv4 (receiver, endpoint, sizeof (endpoint));
+    //  Wait for LISTENING so the internal monitor PAIR pipe finishes its
+    //  inproc bind/attach before settling the Auto-HWM plan below.
+    wait_monitor_event (receiver_monitor, ZLINK_SOCKET_MONITOR_EVENT_LISTENING,
+                        "receiver ext TCP LISTENING timed out");
 
     //  Settle after every socket/monitor in receiver_ctx exists, so the
     //  upcoming TCP accept takes incremental extension instead of full recalc.
@@ -414,7 +461,8 @@ void test_tcp_inbound_incremental_attach_target_bounds_accounted_bytes ()
     TEST_ASSERT_GREATER_THAN_UINT64 (attached.total_planned_hwm_bytes,
                                      attached.total_applied_hwm_bytes);
 
-    const size_t sent = send_until_blocked (sender, exact_payload_bytes, 4096, 200);
+    const size_t sent = send_until_blocked (sender, exact_payload_bytes, 4096, 200, NULL,
+                                            receiver_ctx, sender_monitor, target);
     TEST_ASSERT_GREATER_THAN_UINT64 (0, sent);
     assert_inbound_bounded (receiver_ctx, receiver_monitor, target, exact_frame_bytes,
                             "tcp attach incremental");
@@ -432,10 +480,15 @@ void test_tcp_inbound_recalc_shrink_bounds_accounted_bytes ()
 
     zlink_completion_id_t blocked_token = 0;
     const size_t first_sent =
-      send_until_blocked (pair.sender, exact_payload_bytes, 4096, 200, &blocked_token);
+      send_until_blocked (pair.sender, exact_payload_bytes, 4096, 200, &blocked_token,
+                          pair.receiver_ctx, pair.sender_monitor, initial_target);
     TEST_ASSERT_GREATER_THAN_UINT64 (0, first_sent);
     assert_inbound_bounded (pair.receiver_ctx, pair.receiver_monitor, initial_target,
                             exact_frame_bytes, "tcp shrink before");
+    const uint64_t bytes_before_shrink =
+      read_auto_hwm_budget_snapshot (pair.receiver_ctx).current_accounted_bytes;
+    const uint64_t sender_in_flight_before_shrink =
+      read_monitor_status (pair.sender_monitor).snd_bytes_in_flight;
 
     const uint64_t shrunk_budget = 2 * shrunk_target;
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
@@ -450,7 +503,21 @@ void test_tcp_inbound_recalc_shrink_bounds_accounted_bytes ()
     const zlink_monitor_status_t deferred_status = read_monitor_status (pair.receiver_monitor);
     TEST_ASSERT_EQUAL_UINT64 (shrunk_target, deferred_status.auto_hwm_planned_rcvhwm_bytes);
     TEST_ASSERT_EQUAL_UINT64 (initial_target, deferred_status.auto_hwm_applied_rcvhwm_bytes);
-    TEST_ASSERT_FALSE (wait_writable_token (pair.sender, blocked_token, 100));
+    const bool woke_on_shrink = wait_writable_token (pair.sender, blocked_token, 100);
+    if (woke_on_shrink) {
+        const uint64_t bytes_after_shrink =
+          read_auto_hwm_budget_snapshot (pair.receiver_ctx).current_accounted_bytes;
+        const zlink_monitor_status_t send_after_shrink = read_monitor_status (pair.sender_monitor);
+        char shrink_diag[320];
+        snprintf (shrink_diag, sizeof (shrink_diag),
+                  "sender woke during deferred shrink: first_sent=%zu bytes_before=%llu "
+                  "bytes_after=%llu sender_in_flight_before=%llu sender_in_flight_after=%llu",
+                  first_sent, static_cast<unsigned long long> (bytes_before_shrink),
+                  static_cast<unsigned long long> (bytes_after_shrink),
+                  static_cast<unsigned long long> (sender_in_flight_before_shrink),
+                  static_cast<unsigned long long> (send_after_shrink.snd_bytes_in_flight));
+        TEST_FAIL_MESSAGE (shrink_diag);
+    }
 
     //  Drain everything currently queued (including what sat in TCP and sender
     //  buffers), until sender is idle and receiver queue is empty.
@@ -471,7 +538,9 @@ void test_tcp_inbound_recalc_shrink_bounds_accounted_bytes ()
     TEST_ASSERT_EQUAL_UINT64 (shrunk_target, converged_status.auto_hwm_applied_rcvhwm_bytes);
 
     //  Refill without reading: inbound queue must now stop at shrunk_target.
-    const size_t refill_sent = send_until_blocked (pair.sender, exact_payload_bytes, 4096, 200);
+    const size_t refill_sent = send_until_blocked (pair.sender, exact_payload_bytes, 4096, 200,
+                                                   NULL, pair.receiver_ctx, pair.sender_monitor,
+                                                   shrunk_target);
     TEST_ASSERT_GREATER_THAN_UINT64 (0, refill_sent);
     assert_inbound_bounded (pair.receiver_ctx, pair.receiver_monitor, shrunk_target,
                             exact_frame_bytes, "tcp shrink after");
@@ -488,7 +557,8 @@ void test_tcp_inbound_recalc_grow_wakes_blocked_writer ()
 
     zlink_completion_id_t blocked_token = 0;
     const size_t before_sent =
-      send_until_blocked (pair.sender, exact_payload_bytes, 4096, 200, &blocked_token);
+      send_until_blocked (pair.sender, exact_payload_bytes, 4096, 200, &blocked_token,
+                          pair.receiver_ctx, pair.sender_monitor, small_target);
     TEST_ASSERT_GREATER_THAN_UINT64 (0, before_sent);
     assert_inbound_bounded (pair.receiver_ctx, pair.receiver_monitor, small_target,
                             exact_frame_bytes, "tcp grow before");
@@ -582,7 +652,9 @@ void test_tcp_inbound_recalc_grow_wakes_blocked_writer ()
         if (!sender_woke)
             sender_woke = wait_writable_token (pair.sender, blocked_token, 3000);
         TEST_ASSERT_TRUE_MESSAGE (sender_woke, wake_diag);
-        const size_t extra_sent = send_until_blocked (pair.sender, exact_payload_bytes, 4096, 200);
+        const size_t extra_sent = send_until_blocked (pair.sender, exact_payload_bytes, 4096, 200,
+                                                      NULL, pair.receiver_ctx, pair.sender_monitor,
+                                                      grown_target);
         TEST_ASSERT_GREATER_THAN_UINT64 (0, extra_sent);
     }
 
@@ -607,7 +679,8 @@ void test_tcp_inbound_empty_queue_oversize_then_blocks ()
 
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
                            try_send_payload (pair.sender, oversize_payload, 'o', NULL));
-    (void) send_until_blocked (pair.sender, exact_payload_bytes, 4096, 200);
+    (void) send_until_blocked (pair.sender, exact_payload_bytes, 4096, 200, NULL,
+                               pair.receiver_ctx, pair.sender_monitor, oversize_accounted);
 
     const zlink_auto_hwm_budget_snapshot_t snap = read_auto_hwm_budget_snapshot (pair.receiver_ctx);
     const zlink_monitor_status_t status = read_monitor_status (pair.receiver_monitor);
@@ -680,8 +753,18 @@ void test_inproc_attach_grow_and_shrink ()
     wait_receiver_plan (ctx, receiver_monitor, 2, small_target);
     TEST_ASSERT_FALSE (wait_writable_token (sender, grown_token, 50));
 
-    const size_t drained = drain_router_all (receiver);
-    TEST_ASSERT_EQUAL_UINT64 (initial_sent + extra_sent, drained);
+    const size_t expected_drained = initial_sent + extra_sent;
+    const clock_type::time_point drain_deadline =
+      clock_type::now () + std::chrono::seconds (5);
+    size_t drained = 0;
+    while (drained < expected_drained && clock_type::now () < drain_deadline) {
+        const size_t n = drain_router_all (receiver);
+        if (n > 0)
+            drained += n;
+        else
+            msleep (1);
+    }
+    TEST_ASSERT_EQUAL_UINT64 (expected_drained, drained);
     TEST_ASSERT_TRUE (wait_writable_token (sender, grown_token, 3000));
     const size_t refilled = send_until_blocked (sender, exact_payload_bytes, 4096, 50);
     TEST_ASSERT_EQUAL_UINT64 (small_target / exact_frame_bytes, refilled);

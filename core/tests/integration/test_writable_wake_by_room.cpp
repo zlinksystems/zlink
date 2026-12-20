@@ -35,6 +35,19 @@ zlink_submit_result_t send_payload (void *dealer_, void *context_,
     return rc;
 }
 
+void send_payload_blocking (void *dealer_)
+{
+    zlink_msg_t part;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_msg_init_size (&part, payload_size));
+    if (payload_size != 0)
+        memset (zlink_msg_data (&part), 0x5a, payload_size);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (dealer_, &part, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    zlink_msg_close (&part);
+}
+
 void receive_payload (void *router_)
 {
     zlink_msg_t part;
@@ -94,7 +107,15 @@ pair_t connect_pair (const char *endpoint_,
                         sizeof (receive_timeout_ms)));
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONFIG_OK,
+      zlink_set_option (pair.router, ZLINK_OPT_SNDTIMEO, &receive_timeout_ms,
+                        sizeof (receive_timeout_ms)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
       zlink_set_option (pair.dealer, ZLINK_OPT_RCVTIMEO, &receive_timeout_ms,
+                        sizeof (receive_timeout_ms)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (pair.dealer, ZLINK_OPT_SNDTIMEO, &receive_timeout_ms,
                         sizeof (receive_timeout_ms)));
     TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (pair.router, endpoint_));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
@@ -102,8 +123,7 @@ pair_t connect_pair (const char *endpoint_,
     if (peer_type_ == ZLINK_SOCKET_ROUTER) {
         // Consume the inproc routing-id preamble frame so fill() measures the
         // full pipe HWM rather than racing router's async bind/identify_peer.
-        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
-                               send_payload (pair.dealer, NULL, NULL));
+        send_payload_blocking (pair.dealer);
         receive_payload (pair.router);
     }
     return pair;
@@ -305,13 +325,15 @@ void test_router_budget_is_per_rid ()
                             sizeof (receive_timeout_ms)));
         TEST_ASSERT_EQUAL_INT (
           ZLINK_CONFIG_OK,
+          zlink_set_option (dealers[i], ZLINK_OPT_SNDTIMEO, &receive_timeout_ms,
+                            sizeof (receive_timeout_ms)));
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
           zlink_set_routing_id (dealers[i], names[i], strlen (names[i])));
         TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
                                zlink_connect (dealers[i], "inproc://writable-wake-rid"));
         // One hello teaches the ROUTER the route.
-        zlink_completion_id_t id = 0;
-        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
-                               send_payload (dealers[i], NULL, &id));
+        send_payload_blocking (dealers[i]);
         receive_payload (router);
         memset (&rids[i], 0, sizeof (rids[i]));
         rids[i].size = static_cast<uint8_t> (strlen (names[i]));
@@ -438,6 +460,10 @@ void test_dealer_room_spans_pipes ()
       ZLINK_CONFIG_OK,
       zlink_set_option (dealer, ZLINK_OPT_RCVTIMEO, &receive_timeout_ms,
                         sizeof (receive_timeout_ms)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDTIMEO, &receive_timeout_ms,
+                        sizeof (receive_timeout_ms)));
     void *routers[2];
     for (int i = 0; i != 2; ++i) {
         char endpoint[64];
@@ -455,26 +481,60 @@ void test_dealer_room_spans_pipes ()
     }
     // Prime both inproc routes so both pipes are attached and their
     // routing-id preamble frames are consumed before filling.
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_payload (dealer, NULL, NULL));
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_payload (dealer, NULL, NULL));
+    send_payload_blocking (dealer);
+    send_payload_blocking (dealer);
     receive_payload (routers[0]);
     receive_payload (routers[1]);
     const int filled = fill (dealer);
     std::vector<int> contexts (static_cast<size_t> (filled) * 4);
     register_waiters (dealer, &contexts);
+    void *poller = zlink_poller_new ();
+    TEST_ASSERT_NOT_NULL (poller);
+    for (int i = 0; i != 2; ++i)
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
+          zlink_poller_add (poller, routers[i], NULL, ZLINK_POLLIN));
     int received = 0;
-    for (int i = 0; i != 2; ++i) {
-        zlink_msg_t part;
-        const zlink_routing_id_t *rid = NULL;
-        zlink_reply_token_t token = 0;
-        size_t count = 0;
-        while (zlink_router_recv (routers[i], &rid, &token, &part, 1, &count,
-                                  ZLINK_RECV_FLAGS_DONTWAIT)
-               == ZLINK_RECV_OK) {
-            zlink_msg_close (&part);
-            ++received;
+    const auto drain_deadline =
+      std::chrono::steady_clock::now ()
+      + std::chrono::milliseconds (receive_timeout_ms);
+    while (received < filled) {
+        bool progressed = false;
+        for (int i = 0; i != 2; ++i) {
+            zlink_msg_t part;
+            const zlink_routing_id_t *rid = NULL;
+            zlink_reply_token_t token = 0;
+            size_t count = 0;
+            while (zlink_router_recv (routers[i], &rid, &token, &part, 1,
+                                      &count, ZLINK_RECV_FLAGS_DONTWAIT)
+                   == ZLINK_RECV_OK) {
+                zlink_msg_close (&part);
+                ++received;
+                progressed = true;
+            }
+        }
+        if (received >= filled)
+            break;
+        const auto now = std::chrono::steady_clock::now ();
+        TEST_ASSERT_TRUE (now < drain_deadline);
+        if (!progressed) {
+            const long remaining = static_cast<long> (
+              std::chrono::duration_cast<std::chrono::milliseconds> (
+                drain_deadline - now)
+                .count ());
+            zlink_poller_event_t ev[2];
+            memset (ev, 0, sizeof (ev));
+            zlink_config_result_t err = ZLINK_CONFIG_INTERNAL_ERROR;
+            const int poll_rc = zlink_poller_wait (
+              poller, ev, 2, remaining > 0 ? remaining : 1, &err);
+            TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, err);
+            TEST_ASSERT_TRUE (poll_rc >= 0);
         }
     }
+    for (int i = 0; i != 2; ++i)
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                               zlink_poller_remove (poller, routers[i]));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_poller_destroy (&poller));
     TEST_ASSERT_EQUAL_INT (filled, received);
     const std::vector<void *> woken = drain_writable (dealer);
     TEST_ASSERT_GREATER_THAN_UINT64 (0, woken.size ());
@@ -503,12 +563,19 @@ void test_removed_target_after_wake ()
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONFIG_OK,
       zlink_set_option (dealer, ZLINK_OPT_RCVHWM, &hwm_bytes, sizeof (hwm_bytes)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_RCVTIMEO, &receive_timeout_ms,
+                        sizeof (receive_timeout_ms)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDTIMEO, &receive_timeout_ms,
+                        sizeof (receive_timeout_ms)));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
                            zlink_set_routing_id (dealer, "GONE", 4));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
                            zlink_connect (dealer, "inproc://writable-wake-removed"));
-    zlink_completion_id_t hello = 0;
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_payload (dealer, NULL, &hello));
+    send_payload_blocking (dealer);
     receive_payload (router);
     zlink_routing_id_t rid;
     memset (&rid, 0, sizeof (rid));
