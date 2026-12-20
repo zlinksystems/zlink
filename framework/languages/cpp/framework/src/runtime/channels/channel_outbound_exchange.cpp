@@ -165,9 +165,8 @@ std::exception_ptr map_native_exception (bool classic_publish = false)
             if (classic_publish && submit_error->result () == zlink::submit_result_t::backpressured)
                 return std::make_exception_ptr (detail::make_boundary_exception (
                   detail::boundary_error_t::timed_out, submit_error->what ()));
-            return std::make_exception_ptr (
-              runtime::messaging::map_channel_submit_error_exception (*submit_error,
-                                                                      submit_error->what ()));
+            return std::make_exception_ptr (runtime::messaging::map_channel_submit_error_exception (
+              *submit_error, submit_error->what ()));
         }
         message = error.what ();
     }
@@ -274,9 +273,8 @@ class channel_native_client_t
               std::move (messages), timeout, {}, admitted, deadline, std::move (pending));
             if (reply.terminal != zlink::request_result_t::ok) {
                 if (reply.terminal == zlink::request_result_t::not_found) {
-                    throw detail::make_boundary_exception (
-                      detail::boundary_error_t::disconnected,
-                      "channel request lost its connection");
+                    throw detail::make_boundary_exception (detail::boundary_error_t::disconnected,
+                                                           "channel request lost its connection");
                 }
                 throw runtime::messaging::map_request_result_exception (reply.terminal,
                                                                         "channel request");

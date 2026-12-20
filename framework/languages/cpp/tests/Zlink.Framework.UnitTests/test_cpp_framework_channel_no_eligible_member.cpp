@@ -210,8 +210,7 @@ TEST (CppFrameworkChannelNoEligibleMember, PublicClientServerWeightZeroWaitsUnti
     auto &runtime = provider.get_required<fw::client_server_runtime_t> ();
     const auto deadline = std::chrono::steady_clock::now () + 5s;
     auto status = runtime.snapshot ("selection-client-zero");
-    while ((status.targets.empty ()
-            || status.targets.front ().state != fw::peer_state_t::ready
+    while ((status.targets.empty () || status.targets.front ().state != fw::peer_state_t::ready
             || status.targets.front ().weight != 0)
            && std::chrono::steady_clock::now () < deadline) {
         std::this_thread::yield ();

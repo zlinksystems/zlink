@@ -287,10 +287,9 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
     try {
         runtime::messaging::envelope_codec_t codec;
         message_flow_tracer_t flow (_runtime.dispatch_options_ref ());
-        auto header = predecoded_header
-                        ? result_t<runtime::messaging::envelope_header_t>::success (
-                            std::move (*predecoded_header))
-                        : codec.decode_header (parts, flow.flow_tracing ());
+        auto header = predecoded_header ? result_t<runtime::messaging::envelope_header_t>::success (
+                                            std::move (*predecoded_header))
+                                        : codec.decode_header (parts, flow.flow_tracing ());
         if (!header) {
             return finish_result (detail::propagate_failure<runtime::messaging::message_parts_t> (
               header, "channel envelope header decode failed"));

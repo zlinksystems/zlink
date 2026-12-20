@@ -55,6 +55,10 @@ namespace zlink::framework::runtime::client_server
 
 std::uint64_t make_lifecycle_generation ();
 
+// Core 31723f7418이 배포되면 지운다.
+std::string resolve_connected_monitor_endpoint (const std::set<std::string> &connected_endpoints,
+                                                const std::string &normalized_endpoint);
+
 /* ClientServer application records ride the cross-language channel envelope
  * (kind=0x02); a completed request either carries the response body or the
  * error envelope's code/message pair. */
@@ -170,7 +174,8 @@ class raw_client_server_server_t
                              std::optional<std::uint32_t> weight);
     void apply_effective_router_weight_owned ();
     std::size_t drain_monitor_events_owned ();
-    std::string lookup_peer_remote_addr (const std::optional<zlink::routing_id_t> &sender_rid) const;
+    std::string
+    lookup_peer_remote_addr (const std::optional<zlink::routing_id_t> &sender_rid) const;
     void log_wrong_channel_message (std::string_view message_channel,
                                     const std::optional<zlink::routing_id_t> &sender_rid) noexcept;
     void report_protocol_error (const dispatch_options_t *dispatch_options,
@@ -283,9 +288,6 @@ class raw_client_server_client_t
     task_t<std::size_t> drain_monitor_events ();
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     void drop_monitor_events_for_tests ();
-    void set_monitor_event_observer_for_tests (
-      std::function<void (const zlink::monitor_event_t &, const std::string &, bool)> observer);
-    std::vector<zlink::connection_attempt_t> connection_attempts_for_tests () const;
 #endif
     task_t<client_server_pump_result_t>
     pump_one (const dispatch_options_t *dispatch_options = nullptr);
@@ -329,10 +331,6 @@ class raw_client_server_client_t
     std::shared_ptr<detail::backend::raw_dealer_port_t> _port;
     std::set<std::string> _connected_endpoints;
     std::map<std::string, peer_observation_t> _peer_observations;
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    std::function<void (const zlink::monitor_event_t &, const std::string &, bool)>
-      _monitor_event_observer_for_tests;
-#endif
     std::size_t _last_pump_bytes = 0;
     bool _closed = false;
 };

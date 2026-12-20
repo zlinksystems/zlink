@@ -36,9 +36,8 @@ class server_owner_registry_t final : public std::enable_shared_from_this<server
            raw_client_server_server_options_t options = {},
            offload_executor_t *executor = nullptr);
     void publish_started (const raw_client_server_server_t &owner);
-    void finish_stop (
-      const std::string &channel_name,
-      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
+    void finish_stop (const std::string &channel_name,
+                      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
     void bind_started_listener (std::function<void (const std::string &)> notify);
 
     listener_status_registry_t::client_server_descriptor_ptr_t

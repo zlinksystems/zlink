@@ -49,14 +49,7 @@ struct client_server_location_runtime_t::snapshot_source_t
 
 struct client_server_location_runtime_t::worker_lane_snapshot_t
 {
-    struct client_desired_t
-    {
-        std::shared_ptr<raw_client_server_client_t> client;
-        std::set<std::string> desired_endpoints;
-    };
-
     std::vector<client_channel_t *> client_channels;
-    std::vector<client_desired_t> client_desired;
     std::vector<std::pair<std::string, std::shared_ptr<raw_client_server_server_t>>> servers;
     std::optional<std::chrono::steady_clock::time_point> fencing_deadline;
 

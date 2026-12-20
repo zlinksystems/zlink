@@ -424,12 +424,12 @@ void encode_request_primitive (fw::serializer_registry_t &serializers,
                                std::string channel_name,
                                std::string packet_name,
                                std::chrono::milliseconds timeout,
-                               fw::channel_request_call_t::metadata_map_t metadata)
+                               const fw::channel_request_call_t::metadata_map_t &metadata)
 {
     fw::runtime::messaging::client_call_codec_t codec;
     auto header = codec.create_envelope (fw::runtime::messaging::message_kind_t::request,
                                          channel_name, packet_name, timeout);
-    header.metadata = std::move (metadata);
+    header.metadata = metadata;
     (void) codec.encode_payload_parts (
       std::move (header), serializers.get<payload_t> ().serialize_with_content_type (payload_t{}));
 }
@@ -1621,11 +1621,36 @@ TEST (RequestCallAllocations, CsitesReplyDescriptorsUseRequestStorageUntilProjec
             projected.complete (fw::result_t<int>::success (7));
         });
         EXPECT_EQ (before.total, 0u) << before.diagnostics;
+        struct counting_pmr_resource_t final : std::pmr::memory_resource
+        {
+            std::size_t allocations = 0;
+
+          private:
+            void *do_allocate (std::size_t bytes, std::size_t alignment) override
+            {
+                ++allocations;
+                if (alignment > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+                    return ::operator new (bytes, std::align_val_t{alignment});
+                return ::operator new (bytes);
+            }
+            void do_deallocate (void *ptr, std::size_t bytes, std::size_t alignment) override
+            {
+                if (alignment > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+                    ::operator delete (ptr, bytes, std::align_val_t{alignment});
+                else
+                    ::operator delete (ptr, bytes);
+            }
+            bool do_is_equal (const std::pmr::memory_resource &other) const noexcept override
+            {
+                return this == &other;
+            }
+        } ordinary_resource;
         const auto ordinary = fw::tests::count_allocations ([&] {
             auto descriptors = protocol::decode_service_multipart_views (
-              protocol::message_bytes (encoded), std::pmr::get_default_resource ());
+              protocol::message_bytes (encoded), &ordinary_resource);
             EXPECT_EQ (descriptors.size (), 2u);
         });
+        EXPECT_EQ (ordinary_resource.allocations, 1u);
         EXPECT_EQ (ordinary, 1u);
         std::printf ("csites descriptors request=%zu ordinary=%zu\n", before.total, ordinary);
     });

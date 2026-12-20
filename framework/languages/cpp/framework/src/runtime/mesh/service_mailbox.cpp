@@ -315,9 +315,12 @@ bool service_mailbox_t::try_enqueue_for_owner (const std::string &owner,
     // A queued original carries no claim credit; take mints it.
     record.transferred = {};
     const auto retained = retained_bytes (record);
-    // Allocate the list node before locking. Admission and publication still
-    // share the mailbox lock, and a rejected caller keeps its original.
-    records_t node (1);
+    // Allocate one list node directly before locking, avoiding a temporary
+    // std::list (and its sentinel allocation on STLs whose std::list allocates
+    // a heap sentinel) with zero extra locks. Admission and publication still
+    // share the mailbox lock, and a rejected caller keeps its original while
+    // node frees itself off-lock on unwind.
+    auto node = std::make_unique<service_mailbox_record_node_t> ();
     std::unique_lock lock (_state->mutex);
     auto &target = domain (record.domain);
     if (_state->closed) {
@@ -338,9 +341,8 @@ bool service_mailbox_t::try_enqueue_for_owner (const std::string &owner,
         _state->application_prepare (record);
     if (admitted)
         admitted ();
-    const auto inserted = node.begin ();
-    *inserted = std::move (record);
-    queue.records.splice (queue.records.end (), node);
+    node->value = std::move (record);
+    const auto inserted = queue.records.push_back (std::move (node));
     if (queue.unclaimed == queue.records.end ())
         queue.unclaimed = inserted;
     ++target.messages;
@@ -493,10 +495,10 @@ service_mailbox_t::claim_owner_locked (domain_t &source,
         if (queue.independent () && has_original (*claim->records.front ()))
             throw std::logic_error ("independent claim callback did not transfer its original");
         if (queue.independent ()) {
-            // The original has already left the FIFO; retire its empty slot node into the claim
-            // so settlement and release need no mailbox lock and node deletion runs off-lock.
-            claim->_retired.splice (claim->_retired.end (), queue.records,
-                                    claim->records.front ()._position);
+            // The original has already left the FIFO; unlink its empty slot node directly
+            // into the claim so slot pointers stay valid while settlement and node deletion
+            // run off-lock with zero extra locks or per-claim STL sentinel allocations.
+            claim->_retired = queue.records.unlink (claim->records.front ()._position);
             claim->_mailbox.reset ();
         }
         refresh_ready_locked (*_state, source, owner);
