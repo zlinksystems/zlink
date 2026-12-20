@@ -42,7 +42,12 @@ public sealed class ChannelEnvelopeHandoffTests
         router.Bind(endpoint);
         dealer.Connect(endpoint);
         using var probe = Message.From([1]);
-        var pendingReply = dealer.Request().Message(probe).Timeout(TimeSpan.FromSeconds(5)).Async().Reply;
+        var pendingReply = dealer
+            .Request()
+            .Message(probe)
+            .Timeout(TimeSpan.FromSeconds(5))
+            .Async()
+            .Reply;
         _ = pendingReply.ContinueWith(
             static t => _ = t.Exception,
             CancellationToken.None,

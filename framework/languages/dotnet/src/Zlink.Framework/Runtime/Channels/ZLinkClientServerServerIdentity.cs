@@ -36,10 +36,10 @@ internal sealed class ZLinkClientServerServerIdentity(
 
     // Fixed at bind from the resolver (spec 04 §3.1); the listener record and every descriptor
     // read this one value.
-    internal string AdvertisedEndpoint { get; } = ZLinkEndpointNotation.Normalize(advertisedEndpoint);
-    internal string BoundEndpoint { get; } = ZLinkEndpointNotation.Normalize(
-        boundEndpoint ?? advertisedEndpoint
-    );
+    internal string AdvertisedEndpoint { get; } =
+        ZLinkEndpointNotation.Normalize(advertisedEndpoint);
+    internal string BoundEndpoint { get; } =
+        ZLinkEndpointNotation.Normalize(boundEndpoint ?? advertisedEndpoint);
     internal ulong LifecycleGeneration { get; } = lifecycleGeneration;
     internal string SecurityIdentity { get; } = securityIdentity;
 

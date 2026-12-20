@@ -233,7 +233,8 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         using var caller = new CancellationTokenSource();
         using var stop = new CancellationTokenSource();
         var errors = new ZLinkRuntimeErrorSink();
-        await using var backendContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var client = new ZLinkClientServerClientRuntime(
             "work",
             backendContext,
@@ -476,7 +477,9 @@ public sealed class SendRequestCostTests(ITestOutputHelper output)
         if (
             await IsolatedTestProcess.RunIsolatedAsync(
                 typeof(SendRequestCostTests),
-                nameof(ClientServer_ImmediateSendAndRequest_UseZeroLaneEntriesZeroDeadlineRegistrationsAndMinimalAllocation)
+                nameof(
+                    ClientServer_ImmediateSendAndRequest_UseZeroLaneEntriesZeroDeadlineRegistrationsAndMinimalAllocation
+                )
             )
         )
             return;

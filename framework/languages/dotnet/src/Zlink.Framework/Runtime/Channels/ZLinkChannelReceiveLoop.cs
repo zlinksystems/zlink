@@ -354,11 +354,7 @@ internal sealed class ZLinkChannelReceiveLoop(
         internal ClientServerReceivePoller(IRouterSocket router, ISocketMonitor monitor)
         {
             _source = ZLinkProcessExecutionPool.CreateReceiveSource();
-            _source.Add(
-                router,
-                PollEventFlags.PollIn | PollEventFlags.PollCompletion,
-                RouterSlot
-            );
+            _source.Add(router, PollEventFlags.PollIn | PollEventFlags.PollCompletion, RouterSlot);
             _source.Add(monitor, PollEventFlags.PollIn, MonitorSlot);
         }
 
@@ -415,8 +411,8 @@ internal sealed class ZLinkChannelReceiveLoop(
         Func<bool> isQueueClosed
     )
     {
-        private readonly Func<RoutingId, string?> _resolvePeerAddress =
-            rid => peerAddresses.TryGetValue(rid, out var entry) ? entry.Address : null;
+        private readonly Func<RoutingId, string?> _resolvePeerAddress = rid =>
+            peerAddresses.TryGetValue(rid, out var entry) ? entry.Address : null;
 
         internal void Reject(ClientServerDispatchWork work)
         {

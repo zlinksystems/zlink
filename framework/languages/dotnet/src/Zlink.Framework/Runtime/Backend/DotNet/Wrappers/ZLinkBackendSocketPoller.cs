@@ -19,16 +19,35 @@ internal sealed class ZLinkBackendSocketPoller
     private ZLinkBackendSocketPoller(ZLinkProcessExecutionPool.ReceiveSource source) =>
         _source = source;
 
-    internal static IZLinkBackendSocketPoller Create(IZlinkSocket socket)
+    internal static IZLinkBackendSocketPoller Create(IZlinkSocket socket) =>
+        new ZLinkBackendSocketPoller(CreateSocketSource(socket));
+
+    internal static async ValueTask<IZLinkBackendSocketPoller> CreateRegisteredAsync(
+        IZlinkSocket socket,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var source = CreateSocketSource(socket);
+        try
+        {
+            await source.WaitRegisteredAsync(cancellationToken).ConfigureAwait(false);
+            return new ZLinkBackendSocketPoller(source);
+        }
+        catch
+        {
+            await source.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private static ZLinkProcessExecutionPool.ReceiveSource CreateSocketSource(IZlinkSocket socket)
     {
         var source = ZLinkProcessExecutionPool.CreateReceiveSource();
         var events = PollEventFlags.PollIn;
         if (socket is IPairSocket or IDealerSocket or IRouterSocket or IStreamSocket)
             events |= PollEventFlags.PollCompletion;
         source.Add(socket, events, Slot);
-        if ((events & PollEventFlags.PollCompletion) != 0)
-            source.WaitRegistered();
-        return new ZLinkBackendSocketPoller(source);
+        return source;
     }
 
     internal static IZLinkBackendSocketPoller Create(ISocketMonitor monitor)

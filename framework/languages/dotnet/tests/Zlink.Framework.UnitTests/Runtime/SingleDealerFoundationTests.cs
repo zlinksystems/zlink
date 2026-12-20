@@ -87,8 +87,8 @@ public sealed class SingleDealerFoundationTests
         while (DateTime.UtcNow < deadline)
         {
             if (
-                routerMonitor.Recv(RecvFlags.DontWait)
-                is { Event: MonitorEventType.ConnectionReady } evt
+                routerMonitor.Recv(RecvFlags.DontWait) is
+                { Event: MonitorEventType.ConnectionReady } evt
             )
             {
                 observed = evt;

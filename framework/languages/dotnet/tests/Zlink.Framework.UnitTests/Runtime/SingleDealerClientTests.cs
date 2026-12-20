@@ -334,7 +334,13 @@ public sealed class SingleDealerClientTests
         // Live end-to-end: bind 0.0.0.0 with unroutable advertise host + manual 127.0.0.1:<port>.
         // Merged connection must use the manual endpoint (not AdvertiseHost) and count as 1.
         int port;
-        using (var probe = new Socket(AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Stream, ProtocolType.Tcp))
+        using (
+            var probe = new Socket(
+                AddressFamily.InterNetwork,
+                System.Net.Sockets.SocketType.Stream,
+                ProtocolType.Tcp
+            )
+        )
         {
             probe.Bind(new IPEndPoint(IPAddress.Loopback, 0));
             port = ((IPEndPoint)probe.LocalEndPoint!).Port;
@@ -413,7 +419,9 @@ public sealed class SingleDealerClientTests
         {
             var transport = clientRuntime.GetClientServerClientRuntime("work");
             await WaitUntilAsync(
-                () => transport.ReadyCount == 1 && transport.SnapshotConnections().Single().Weight == 0,
+                () =>
+                    transport.ReadyCount == 1
+                    && transport.SnapshotConnections().Single().Weight == 0,
                 TimeSpan.FromSeconds(5)
             );
 
@@ -532,7 +540,10 @@ public sealed class SingleDealerClientTests
                     // Any single request that slipped into blockedRouter before its HWM filled.
                 }
             }
-            Assert.True(healthyReplies >= 5, $"Expected healthy-b bypass replies, got {healthyReplies}.");
+            Assert.True(
+                healthyReplies >= 5,
+                $"Expected healthy-b bypass replies, got {healthyReplies}."
+            );
         }
         finally
         {
@@ -795,7 +806,9 @@ public sealed class SingleDealerClientTests
         {
             var transport = clientRuntime.GetClientServerClientRuntime("work");
             await WaitUntilAsync(
-                () => transport.ReadyCount == 1 && transport.SnapshotConnections().Single().Weight == 0,
+                () =>
+                    transport.ReadyCount == 1
+                    && transport.SnapshotConnections().Single().Weight == 0,
                 TimeSpan.FromSeconds(5)
             );
 
@@ -988,7 +1001,13 @@ public sealed class SingleDealerClientTests
     {
         // Reserve an ephemeral port so we can restart the server on localhost:<port>.
         int port;
-        using (var probe = new Socket(AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Stream, ProtocolType.Tcp))
+        using (
+            var probe = new Socket(
+                AddressFamily.InterNetwork,
+                System.Net.Sockets.SocketType.Stream,
+                ProtocolType.Tcp
+            )
+        )
         {
             probe.Bind(new IPEndPoint(IPAddress.Loopback, 0));
             port = ((IPEndPoint)probe.LocalEndPoint!).Port;
@@ -1029,8 +1048,7 @@ public sealed class SingleDealerClientTests
             });
             await using (var s1 = s1Services.BuildServiceProvider())
             {
-                var s1Host = s1
-                    .GetServices<IHostedService>()
+                var s1Host = s1.GetServices<IHostedService>()
                     .OfType<ZLinkFrameworkHostedService>()
                     .Single();
                 await s1Host.StartAsync(CancellationToken.None);
@@ -1073,8 +1091,7 @@ public sealed class SingleDealerClientTests
                     .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
             });
             await using var s2 = s2Services.BuildServiceProvider();
-            var s2Host = s2
-                .GetServices<IHostedService>()
+            var s2Host = s2.GetServices<IHostedService>()
                 .OfType<ZLinkFrameworkHostedService>()
                 .Single();
             await s2Host.StartAsync(CancellationToken.None);
@@ -1084,9 +1101,7 @@ public sealed class SingleDealerClientTests
                     () =>
                     {
                         var st = monitoring.GetStatus("work");
-                        return st.IsReady
-                            && st.Targets.Count == 1
-                            && st.Targets[0].Weight == 250;
+                        return st.IsReady && st.Targets.Count == 1 && st.Targets[0].Weight == 250;
                     },
                     TimeSpan.FromSeconds(10)
                 );
@@ -1103,9 +1118,7 @@ public sealed class SingleDealerClientTests
                     () =>
                     {
                         var st = monitoring.GetStatus("work");
-                        return !st.IsReady
-                            && st.Targets.Count == 1
-                            && st.Targets[0].Weight == 0;
+                        return !st.IsReady && st.Targets.Count == 1 && st.Targets[0].Weight == 0;
                     },
                     TimeSpan.FromSeconds(5)
                 );
@@ -1471,7 +1484,9 @@ public sealed class SingleDealerClientTests
         if (
             await IsolatedTestProcess.RunIsolatedAsync(
                 typeof(SingleDealerClientTests),
-                nameof(AddManual_WhenConnectFails_RollsBackMergedLocalEndpointAndRestoresPreviousConnection)
+                nameof(
+                    AddManual_WhenConnectFails_RollsBackMergedLocalEndpointAndRestoresPreviousConnection
+                )
             )
         )
             return;
@@ -1744,8 +1759,7 @@ public sealed class SingleDealerClientTests
             ulong budgetBytes
         ) => inner.ConfigureCoreHwm(profile, memoryLimitBytes, budgetBytes);
 
-        public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() =>
-            inner.GetCoreHwmBudgetSnapshot();
+        public CoreHwmBudgetSnapshot GetCoreHwmBudgetSnapshot() => inner.GetCoreHwmBudgetSnapshot();
 
         public void ResetCoreHwmBudgetMetrics() => inner.ResetCoreHwmBudgetMetrics();
 
@@ -2165,9 +2179,13 @@ public sealed class SingleDealerClientTests
         var serverState = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
         var serverRidHex = (
             await serverState.RunStateAsync(() =>
-                serverState.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]
+                serverState.ClientServerServerBundles[
+                    ZLinkChannelName.FromBoundary("work", "channel")
+                ]
             )
-        ).ClientServerServer!.ServerRidHex;
+        )
+            .ClientServerServer!
+            .ServerRidHex;
 
         var clientServices = new ServiceCollection();
         clientServices.AddSingleton<ILoggerFactory>(clientLogs);
@@ -2199,8 +2217,12 @@ public sealed class SingleDealerClientTests
 
             await WaitUntilAsync(
                 () =>
-                    clientLogs.Lines.Count(static l => l.Contains("zlink flow:", StringComparison.Ordinal)) >= 2
-                    && serverLogs.Lines.Count(static l => l.Contains("zlink flow:", StringComparison.Ordinal)) >= 4,
+                    clientLogs.Lines.Count(static l =>
+                        l.Contains("zlink flow:", StringComparison.Ordinal)
+                    ) >= 2
+                    && serverLogs.Lines.Count(static l =>
+                        l.Contains("zlink flow:", StringComparison.Ordinal)
+                    ) >= 4,
                 TimeSpan.FromSeconds(5)
             );
             MessageFlowDeliveryTests.WaitForDelivery();
@@ -2208,7 +2230,10 @@ public sealed class SingleDealerClientTests
             var clientFlowLines = clientLogs
                 .Lines.Where(static l => l.Contains("zlink flow:", StringComparison.Ordinal))
                 .ToArray();
-            Assert.Contains(clientFlowLines, static l => l.Contains("phase=sent", StringComparison.Ordinal));
+            Assert.Contains(
+                clientFlowLines,
+                static l => l.Contains("phase=sent", StringComparison.Ordinal)
+            );
             Assert.All(
                 clientFlowLines,
                 static line => Assert.DoesNotContain("server_rid=", line, StringComparison.Ordinal)
@@ -2218,10 +2243,22 @@ public sealed class SingleDealerClientTests
                 .Lines.Where(static l => l.Contains("zlink flow:", StringComparison.Ordinal))
                 .ToArray();
             var expectedServerRid = $"server_rid={serverRidHex}";
-            Assert.Contains(serverFlowLines, static l => l.Contains("phase=received", StringComparison.Ordinal));
-            Assert.Contains(serverFlowLines, static l => l.Contains("phase=admitted", StringComparison.Ordinal));
-            Assert.Contains(serverFlowLines, static l => l.Contains("phase=completed", StringComparison.Ordinal));
-            Assert.Contains(serverFlowLines, static l => l.Contains("phase=replied", StringComparison.Ordinal));
+            Assert.Contains(
+                serverFlowLines,
+                static l => l.Contains("phase=received", StringComparison.Ordinal)
+            );
+            Assert.Contains(
+                serverFlowLines,
+                static l => l.Contains("phase=admitted", StringComparison.Ordinal)
+            );
+            Assert.Contains(
+                serverFlowLines,
+                static l => l.Contains("phase=completed", StringComparison.Ordinal)
+            );
+            Assert.Contains(
+                serverFlowLines,
+                static l => l.Contains("phase=replied", StringComparison.Ordinal)
+            );
             Assert.All(
                 serverFlowLines,
                 line => Assert.Contains(expectedServerRid, line, StringComparison.Ordinal)
@@ -2232,6 +2269,96 @@ public sealed class SingleDealerClientTests
             await clientRuntime.StopAsync(CancellationToken.None);
             await serverRuntime.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Fact]
+    public void ResolveConnectedMonitorEndpoint_MapsNumericLoopbackToActiveLocalhost_AndIgnoresRemovedEndpoints()
+    {
+        var connected = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "tcp://localhost:5000",
+            "tls://localhost:5001",
+            "tcp://127.0.0.1:6000",
+        };
+
+        // Direct hits keep exact endpoint.
+        Assert.Equal(
+            "tcp://localhost:5000",
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://localhost:5000"
+            )
+        );
+        Assert.Equal(
+            "tcp://127.0.0.1:6000",
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://127.0.0.1:6000"
+            )
+        );
+
+        // Numeric IPv4/IPv6 loopback reconnect events map to active localhost:<port>.
+        Assert.Equal(
+            "tcp://localhost:5000",
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://127.0.0.1:5000"
+            )
+        );
+        Assert.Equal(
+            "tcp://localhost:5000",
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://[::1]:5000"
+            )
+        );
+        Assert.Equal(
+            "tls://localhost:5001",
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tls://127.0.0.1:5001"
+            )
+        );
+
+        // Wrong port, wrong scheme, non-loopback IP, and removed endpoints remain ignored.
+        Assert.Null(
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://127.0.0.1:5002"
+            )
+        );
+        Assert.Null(
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "ws://127.0.0.1:5000"
+            )
+        );
+        Assert.Null(
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://10.0.0.1:5000"
+            )
+        );
+        Assert.Null(
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://localhost:6000"
+            )
+        );
+
+        connected.Remove("tcp://localhost:5000");
+        Assert.Null(
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://127.0.0.1:5000"
+            )
+        );
+        Assert.Null(
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://[::1]:5000"
+            )
+        );
     }
 
     public sealed class SignalingNoticeHandler(TaskCompletionSource received)

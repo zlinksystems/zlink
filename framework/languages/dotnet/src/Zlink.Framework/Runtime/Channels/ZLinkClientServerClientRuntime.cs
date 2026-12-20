@@ -467,7 +467,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                     )
                 );
 
-            submission = _dealer.Request().Message(record).Timeout(timeout).Async(cancellationToken);
+            submission = _dealer
+                .Request()
+                .Message(record)
+                .Timeout(timeout)
+                .Async(cancellationToken);
         }
         catch (ZlinkSubmitException error)
         {
@@ -502,7 +506,12 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             return AwaitImmediateReplyAsync(submission.Reply, cancellationToken);
         }
 
-        return AwaitBackpressuredReplyAsync(submission, timeout, cancellationToken, requestAdmission);
+        return AwaitBackpressuredReplyAsync(
+            submission,
+            timeout,
+            cancellationToken,
+            requestAdmission
+        );
     }
 
     private async ValueTask<IReadOnlyList<Message>> AwaitImmediateReplyAsync(
@@ -732,7 +741,12 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         failures.Capture(() => attachment?.Dispose());
         await failures.CaptureAsync(CloseSubmitGateAsync).ConfigureAwait(false);
         await failures
-            .CaptureAsync(() => _lane.RunAsync(() => { _disposing = true; }))
+            .CaptureAsync(() =>
+                _lane.RunAsync(() =>
+                {
+                    _disposing = true;
+                })
+            )
             .ConfigureAwait(false);
         await failures
             .CaptureAsync(async () =>
@@ -788,7 +802,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                         if ((item.Revents & PollEventFlags.PollConnect) != 0)
                             connectChanged = true;
                     }
-                    else if (item.Slot == MonitorSlot && (item.Revents & PollEventFlags.PollIn) != 0)
+                    else if (
+                        item.Slot == MonitorSlot
+                        && (item.Revents & PollEventFlags.PollIn) != 0
+                    )
                     {
                         monitorReadable = true;
                     }
@@ -916,7 +933,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         var local = _localServer;
         foreach (var manual in _manualEndpoints)
         {
-            if (local is { } localInfo && IsSameProcessLoopbackMatch(manual, localInfo.BoundEndpoint))
+            if (
+                local is { } localInfo
+                && IsSameProcessLoopbackMatch(manual, localInfo.BoundEndpoint)
+            )
             {
                 // Spec 03-client-server-channel §3.1: multiple manual endpoints for the
                 // same-process Server share one connection using the first-registered
@@ -1017,8 +1037,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         var changed = false;
         foreach (var evt in batch)
         {
-            var endpoint = ZLinkEndpointNotation.Normalize(evt.RemoteAddr);
-            if (endpoint.Length == 0 || !_connectedEndpoints.Contains(endpoint))
+            var endpoint = ResolveConnectedMonitorEndpoint(
+                _connectedEndpoints,
+                ZLinkEndpointNotation.Normalize(evt.RemoteAddr)
+            );
+            if (endpoint is null)
                 continue;
 
             if (
@@ -1084,6 +1107,33 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             }
         }
         return changed;
+    }
+
+    // Core 31723f7418이 배포되면 지운다.
+    // Core 1.32.0 reports the resolved numeric loopback IP (127.0.0.1 / [::1]) in
+    // reconnect monitor events for a connect intent registered as localhost:<port>.
+    // Map numeric loopback events back to the active localhost:<port> intent while
+    // continuing to ignore late events for removed endpoints.
+    internal static string? ResolveConnectedMonitorEndpoint(
+        IReadOnlySet<string> connectedEndpoints,
+        string normalizedEventEndpoint
+    )
+    {
+        if (normalizedEventEndpoint.Length == 0)
+            return null;
+        if (connectedEndpoints.Contains(normalizedEventEndpoint))
+            return normalizedEventEndpoint;
+        if (
+            !Uri.TryCreate(normalizedEventEndpoint, UriKind.Absolute, out var uri)
+            || !ZLinkEndpointNotation.IsAuthorityScheme(uri.Scheme)
+            || uri.Port <= 0
+        )
+            return null;
+        var host = StripIpv6Brackets(uri.Host);
+        if (!IPAddress.TryParse(host, out var ip) || !IPAddress.IsLoopback(ip))
+            return null;
+        var localhostAlias = $"{uri.Scheme}://localhost:{uri.Port}";
+        return connectedEndpoints.Contains(localhostAlias) ? localhostAlias : null;
     }
 
     private bool ApplyAttemptsSnapshotOnLane(IReadOnlyList<ConnectionAttempt> attempts)
@@ -1167,11 +1217,13 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             _monitorByEndpoint.TryGetValue(endpoint, out var mon);
             var hasAttempt = attemptsView.TryGetValue(endpoint, out var attemptState);
 
-            // PM review S3: when disconnected (ConnectionId == 0), prefer the automatic
-            // descriptor's current ServerRid over a stale monitor RID so a restarted Server
-            // never shows its old RID paired with its new lifecycle generation. Manual
-            // targets have no descriptor and continue to retain their last known monitor RID.
-            var isLiveMonitor = mon is not null && mon.ConnectionId != 0;
+            // PM review S3: when not connected (ConnectionAttemptsSnapshot != Connected or
+            // monitor ConnectionId == 0), prefer the automatic descriptor's current ServerRid
+            // over a stale monitor RID so a restarted Server never shows its old RID paired
+            // with its new lifecycle generation even before the Disconnected monitor event drains.
+            // Manual targets have no descriptor and continue to retain their last known monitor RID.
+            var isCoreConnected = hasAttempt && attemptState == ConnectionAttemptState.Connected;
+            var isLiveMonitor = isCoreConnected && mon is not null && mon.ConnectionId != 0;
             var serverRid = isLiveMonitor
                 ? (mon!.ServerRid ?? autoDesc?.ServerRid)
                 : (autoDesc?.ServerRid ?? mon?.ServerRid);
@@ -1181,7 +1233,6 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                 continue;
 
             var weight = mon is not null ? mon.Weight : DefaultPeerWeight;
-            var isCoreConnected = hasAttempt && attemptState == ConnectionAttemptState.Connected;
 
             ZLinkClientServerServerState peerState;
             bool ready;
