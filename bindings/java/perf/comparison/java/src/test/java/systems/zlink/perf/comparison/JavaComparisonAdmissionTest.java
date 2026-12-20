@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -90,6 +91,55 @@ final class JavaComparisonAdmissionTest {
         assertEquals(4, window.peak());
         assertEquals("4", window.inflight().metrics().get("load.inflight.max"));
         assertTrue((Double) window.inflight().metrics().get("load.inflight.mean") > 0.0);
+    }
+
+    @Test
+    void sendCountsACompletionBeforeItsStreamSendsAgain() throws Exception {
+        // Admissions complete on another thread while the loop submits, as they do with a real socket.
+        // One stream has at most one send in flight, so the peak can never pass the stream count.
+        String cell = "stream-clientserver-comparison/1024/send-peak";
+        int streams = 64;
+        StreamRequest[] requests = new StreamRequest[streams];
+        for (int stream = 0; stream < streams; stream++) {
+            requests[stream] = Comparison.streamRequest("run", cell, stream, "clock", "AQID");
+        }
+        try (var completer = Executors.newFixedThreadPool(2)) {
+            for (int round = 0; round < 5; round++) {
+                // Counted here, apart from the runner: submitted but not yet admitted.
+                AtomicInteger outstanding = new AtomicInteger();
+                AtomicInteger outstandingPeak = new AtomicInteger();
+                long start = System.nanoTime();
+                JavaComparison.Window window =
+                        JavaComparison.runWindow(
+                                cell,
+                                "measured",
+                                start,
+                                start + Duration.ofMillis(200).toNanos(),
+                                Duration.ofSeconds(5),
+                                0L,
+                                requests,
+                                new long[streams],
+                                (body, timeout) -> {
+                                    outstandingPeak.accumulateAndGet(
+                                            outstanding.incrementAndGet(), Math::max);
+                                    return new JavaComparison.PendingOperation(
+                                            CompletableFuture.runAsync(
+                                                    outstanding::decrementAndGet, completer),
+                                            null);
+                                },
+                                deadline -> Thread.onSpinWait(),
+                                System::nanoTime);
+                assertTrue(window.submitted() > streams, "the window must reuse its streams");
+                assertTrue(
+                        outstandingPeak.get() <= streams,
+                        "really outstanding " + outstandingPeak.get() + " of " + streams);
+                assertEquals(0, outstanding.get());
+                assertTrue(
+                        window.peak() <= streams,
+                        "peak " + window.peak() + " passed " + streams + " streams");
+                assertTrue(window.inflight().peak() <= streams);
+            }
+        }
     }
 
     @Test
