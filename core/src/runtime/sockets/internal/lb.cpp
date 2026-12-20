@@ -50,10 +50,6 @@ zlink::lb_t::lb_t () :
     _attach_seq (0),
     _order_dirty (true),
     _weighted_multipart_pipe (NULL)
-#ifdef ZLINK_BUILD_TESTS
-    ,
-    _test_complete_record_part_copy_count (0)
-#endif
 {
 }
 
@@ -294,11 +290,15 @@ bool zlink::lb_t::try_send_record_to (pipe_t *pipe_,
 {
     if (!pipe_ || !parts_ || part_count_ < 2 || _more || _dropping
         || !_pipes.contains (pipe_)
-        || _entries[_pipes.index (pipe_)].weight == 0)
+        || _entries[_pipes.index (pipe_)].weight == 0
+        || !pipe_->try_write_complete_record_and_flush (parts_, part_count_))
         return false;
 
-    return try_write_unobserved_multipart_record (pipe_, parts_, part_count_,
-                                                  false, NULL);
+    for (size_t i = 0; i != part_count_; ++i) {
+        const int rc = parts_[i].init ();
+        errno_assert (rc == 0);
+    }
+    return true;
 }
 
 int zlink::lb_t::sendpipe_to (
@@ -507,32 +507,6 @@ void zlink::lb_t::commit_weighted_candidate (
       static_cast<int64_t> (total_weight_);
 }
 
-bool zlink::lb_t::try_write_unobserved_multipart_record (
-  pipe_t *pipe_,
-  msg_t *parts_,
-  size_t part_count_,
-  bool set_more_flags_,
-  pipe_message_admission_t *admission_out_)
-{
-    if (set_more_flags_) {
-        for (size_t i = 0; i != part_count_; ++i) {
-            parts_[i].reset_flags (msg_t::more);
-            if (i + 1 < part_count_)
-                parts_[i].set_flags (msg_t::more);
-        }
-    }
-    if (!pipe_->try_write_complete_record_and_flush (parts_, part_count_)) {
-        if (admission_out_)
-            *admission_out_ = pipe_->check_write_admission ();
-        return false;
-    }
-    for (size_t i = 0; i != part_count_; ++i) {
-        const int rc = parts_[i].init ();
-        errno_assert (rc == 0);
-    }
-    return true;
-}
-
 bool zlink::lb_t::try_write_complete_record (pipe_t *pipe_,
                                              msg_t *parts_,
                                              size_t part_count_,
@@ -541,30 +515,22 @@ bool zlink::lb_t::try_write_complete_record (pipe_t *pipe_,
                                              void *observer_userdata_,
                                              pipe_write_mode_t write_mode_)
 {
+    // Request complete-record submission always carries an observer to commit correlation on FINAL.
+    zlink_assert (observer_ != NULL);
+
     if (part_count_ == 1) {
         msg_t *const msg = &parts_[0];
         msg->reset_flags (msg_t::more);
-        const bool ok =
-          observer_
-            ? pipe_->write_message_observed (msg, observer_, observer_userdata_, admission_out_,
-                                             write_mode_)
-            : pipe_->write_single_message_and_flush_no_recursive_hwm_check (msg, admission_out_);
-        if (!ok)
+        if (!pipe_->write_message_observed (
+              msg, observer_, observer_userdata_, admission_out_, write_mode_))
             return false;
         const int rc = msg->init ();
         errno_assert (rc == 0);
         return true;
     }
 
-    if (!observer_)
-        return try_write_unobserved_multipart_record (
-          pipe_, parts_, part_count_, true, admission_out_);
-
     // Observed request commits keep per-part copies so caller sources stay intact across bypass retries and post-scope cleanup.
     for (size_t i = 0; i != part_count_; ++i) {
-#ifdef ZLINK_BUILD_TESTS
-        ++_test_complete_record_part_copy_count;
-#endif
         msg_t attempt;
         if (attempt.init_copy (parts_[i]) != 0) {
             const int saved_errno = errno;
@@ -669,7 +635,7 @@ int zlink::lb_t::sendpipe_weighted_impl (msg_t *msg_,
         }
 
         if constexpr (CompleteRecord) {
-            if (observer_ && errno == ENOMEM && write_admission == pipe_message_admission_invalid) {
+            if (errno == ENOMEM && write_admission == pipe_message_admission_invalid) {
                 restore_request_limited_pipes ();
                 if (admission_out_)
                     *admission_out_ = write_admission;
@@ -729,6 +695,8 @@ int zlink::lb_t::sendpipe_record (msg_t *parts_,
                                   void *observer_userdata_,
                                   pipe_write_mode_t write_mode_)
 {
+    // Request complete-record submission always carries an observer to commit correlation on FINAL.
+    zlink_assert (observer_ != NULL);
     if (admission_out_)
         *admission_out_ = pipe_message_admission_ready;
     if (!parts_ || part_count_ == 0) {

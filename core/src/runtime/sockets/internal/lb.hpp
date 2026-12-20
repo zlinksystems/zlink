@@ -32,10 +32,6 @@ class lb_t
     bool contains (pipe_t *pipe_) const;
 #ifdef ZLINK_BUILD_TESTS
     size_t test_weight_count (uint32_t weight_) const;
-    uint64_t test_complete_record_part_copy_count () const
-    {
-        return _test_complete_record_part_copy_count;
-    }
 #endif
 
     //  Commits one weighted choice across every connected positive-weight
@@ -86,21 +82,17 @@ class lb_t
                   void *observer_userdata_ = NULL,
                   pipe_write_mode_t write_mode_ = pipe_write_incremental);
 
-    //  Sends one complete record (single-part or multipart) through the same
-    //  weighted selection, writability/request-limit bypass and commit-on-write
-    //  procedure as sendpipe(), restricted to peers accepted by filter_.
-    //  Without an observer, multipart writes share
-    //  try_write_unobserved_multipart_record() directly (no per-part copies);
-    //  with an observer, parts are copied so caller sources stay intact across
-    //  retries and post-scope cleanup.
+    //  Sends one complete observed request record (single-part or multipart)
+    //  through weighted selection and bypass; observer_ is mandatory because
+    //  request admission commits correlation on the final frame.
     int sendpipe_record (msg_t *parts_,
                          size_t part_count_,
                          pipe_t **pipe_,
                          connected_pipe_filter_fn filter_,
                          void *filter_userdata_,
-                         pipe_message_admission_t *admission_out_ = NULL,
-                         pipe_write_observer_fn observer_ = NULL,
-                         void *observer_userdata_ = NULL,
+                         pipe_message_admission_t *admission_out_,
+                         pipe_write_observer_fn observer_,
+                         void *observer_userdata_,
                          pipe_write_mode_t write_mode_ = pipe_write_complete_record);
 
     //  Removes an unfinished multipart message and resets send sequencing.
@@ -158,9 +150,6 @@ class lb_t
     //  first-frame selection restores them before returning.
     std::vector<pipe_t *> _request_limited_scratch;
     pipe_t *_weighted_multipart_pipe;
-#ifdef ZLINK_BUILD_TESTS
-    uint64_t _test_complete_record_part_copy_count;
-#endif
 
     bool candidate_less (pipes_t::size_type lhs_,
                          pipes_t::size_type rhs_) const;
@@ -173,12 +162,6 @@ class lb_t
     void mark_selection_dirty ();
     void rebuild_selection_order ();
     void restore_request_limited_pipes ();
-    bool try_write_unobserved_multipart_record (
-      pipe_t *pipe_,
-      msg_t *parts_,
-      size_t part_count_,
-      bool set_more_flags_,
-      pipe_message_admission_t *admission_out_);
     bool try_write_complete_record (pipe_t *pipe_,
                                     msg_t *parts_,
                                     size_t part_count_,
