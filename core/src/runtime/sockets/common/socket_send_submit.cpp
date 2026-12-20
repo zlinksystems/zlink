@@ -268,7 +268,7 @@ struct zlink::socket_base_t::completion_submit_wait_context_t
 int zlink::socket_base_t::send_publish_first_frame_scoped (
   msg_t *msg_, int flags_, socket_public_send_scope_t &scope_)
 {
-    if ((flags_ & ZLINK_DONTWAIT) || options.sndtimeo == 0)
+    if ((flags_ & ZLINK_DONTWAIT) || options.sndtimeo.load () == 0)
         return send_scoped (msg_, flags_, scope_, NULL, true);
 
     completion_submit_wait_context_t wait (this);
