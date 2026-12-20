@@ -985,8 +985,7 @@ int main ()
      * Draining descriptor and sets ZLINK_ROUTER_OPT_WEIGHT = 0 (publish_draining)
      * so Core stops selecting the draining server while preserving in-flight replies. */
     gate.require (client_server_location_runtime.find ("publish_draining ()") != std::string::npos,
-                  "E2E-CP-43",
-                  "draining channel server must immediately publish weight 0 to Core");
+                  "E2E-CP-43", "draining channel server must immediately publish weight 0 to Core");
 
     /* E2E-CP-44 — status reports the runtime heartbeat transition and real timestamps. */
     gate.require (store_location_resolvers.find ("(void) _store->list_owner_leases ()")
@@ -1374,8 +1373,7 @@ int main ()
      * Single-DEALER ClientServer enforces this in channel_outbound_exchange.cpp
      * without duplicating a second copy inside client_server_location_runtime.cpp. */
     gate.require (
-      channel_outbound_exchange.find ("framework_error_kind_t::not_configured")
-          != std::string::npos
+      channel_outbound_exchange.find ("framework_error_kind_t::not_configured") != std::string::npos
         && channel_outbound_exchange.find (
              "ClientServer Client role is not registered for this channel")
              != std::string::npos,

@@ -56,9 +56,8 @@ namespace zlink::framework::runtime::client_server
 std::uint64_t make_lifecycle_generation ();
 
 // Core 31723f7418이 배포되면 지운다.
-std::string resolve_connected_monitor_endpoint (
-  const std::set<std::string> &connected_endpoints,
-  const std::string &normalized_endpoint);
+std::string resolve_connected_monitor_endpoint (const std::set<std::string> &connected_endpoints,
+                                                const std::string &normalized_endpoint);
 
 /* ClientServer application records ride the cross-language channel envelope
  * (kind=0x02); a completed request either carries the response body or the
@@ -175,7 +174,8 @@ class raw_client_server_server_t
                              std::optional<std::uint32_t> weight);
     void apply_effective_router_weight_owned ();
     std::size_t drain_monitor_events_owned ();
-    std::string lookup_peer_remote_addr (const std::optional<zlink::routing_id_t> &sender_rid) const;
+    std::string
+    lookup_peer_remote_addr (const std::optional<zlink::routing_id_t> &sender_rid) const;
     void log_wrong_channel_message (std::string_view message_channel,
                                     const std::optional<zlink::routing_id_t> &sender_rid) noexcept;
     void report_protocol_error (const dispatch_options_t *dispatch_options,

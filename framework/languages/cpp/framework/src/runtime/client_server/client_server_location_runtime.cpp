@@ -296,9 +296,9 @@ client_server_location_runtime_t::build_snapshot (snapshot_source_t source) cons
         //   when ready, only attach descriptor state when its server_rid matches the connected RID.
         std::optional<zlink::routing_id_t> node_rid;
         if (target.ready) {
-            node_rid = target.server_rid ? target.server_rid
-                                         : (descriptor ? std::optional{descriptor->server_rid}
-                                                       : std::nullopt);
+            node_rid = target.server_rid
+                         ? target.server_rid
+                         : (descriptor ? std::optional{descriptor->server_rid} : std::nullopt);
             if (descriptor && node_rid && descriptor->server_rid != *node_rid)
                 descriptor = nullptr;
         } else {
@@ -306,15 +306,13 @@ client_server_location_runtime_t::build_snapshot (snapshot_source_t source) cons
         }
         if (!node_rid)
             continue;
-        const auto state =
-          descriptor ? descriptor->state : framework_runtime_state_t::serving;
+        const auto state = descriptor ? descriptor->state : framework_runtime_state_t::serving;
         // Spec 06-observability/01-runtime-monitoring.ko.md:255-256:
         // Target weight defaults to 100 until Core notifies ZLINK_EVENT_PEER_WEIGHT_CHANGED.
         const int weight = target.weight.value_or (100);
         const auto peer = detail::project_topology_peer (
           *node_rid, state, target.ready, target.connecting, topology_reason_t::no_ready_target);
-        result.targets.push_back (
-          {peer.node_rid, weight, peer.state, peer.unavailable_reason});
+        result.targets.push_back ({peer.node_rid, weight, peer.state, peer.unavailable_reason});
     }
     const auto host_state = source.host_state;
     // Spec 05-transport-liveness.ko.md:277 & 01-runtime-monitoring.ko.md:253-256, 275-280 (S7):
@@ -332,8 +330,8 @@ client_server_location_runtime_t::build_snapshot (snapshot_source_t source) cons
           admission.state == mesh::service_node_state_t::serving,
           admission.state == mesh::service_node_state_t::preparing,
           topology_reason_t::no_ready_target);
-        result.targets.push_back (
-          {peer.node_rid, static_cast<int> (admission.weight), peer.state, peer.unavailable_reason});
+        result.targets.push_back ({peer.node_rid, static_cast<int> (admission.weight), peer.state,
+                                   peer.unavailable_reason});
     }
     const auto ready_count =
       std::count_if (result.targets.begin (), result.targets.end (),
@@ -510,9 +508,8 @@ void client_server_location_runtime_t::start ()
           });
         if (_locations && !_servers.empty ()) {
             (void) _locations
-              ->on_execution_discard (
-                [wake = _wake_timer] (auto) { wake->signal (); }, {}, {},
-                [wake = _wake_timer] { wake->signal (); })
+              ->on_execution_discard ([wake = _wake_timer] (auto) { wake->signal (); }, {}, {},
+                                      [wake = _wake_timer] { wake->signal (); })
               .result ();
         }
         reconcile ();

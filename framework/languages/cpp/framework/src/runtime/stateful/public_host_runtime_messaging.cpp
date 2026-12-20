@@ -307,9 +307,8 @@ public_host_runtime_t::send_to_spot_from (std::string source_spot_id,
     return continue_task<zlink::submit_result_t> (
       host->resolve_spot_route_fence (target_node_rid, target_spot_id, target_spot_generation),
       [host, source_spot_id = std::move (source_spot_id), &target_node_rid, &target_spot_id,
-       target_spot_generation, &parts,
-       metadata] (std::optional<route_fence_t> route_fence) mutable
-        -> task_t<zlink::submit_result_t> {
+       target_spot_generation, &parts, metadata] (
+        std::optional<route_fence_t> route_fence) mutable -> task_t<zlink::submit_result_t> {
           if (!route_fence)
               return local_enqueue_result (zlink::submit_result_t::not_found);
           const auto target = protocol::spot_route_fence_t{target_spot_id,

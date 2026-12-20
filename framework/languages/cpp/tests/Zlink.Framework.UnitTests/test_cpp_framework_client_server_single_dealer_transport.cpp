@@ -35,8 +35,7 @@ TEST (ClientServerSingleDealer, UsesOneSocketAndZeroServiceControlFrames)
     std::mutex rid_mutex;
     std::set<std::string> seen_client_rids;
 
-    const auto serve_router = [&] (zlink::router_socket_t &router,
-                                   const char *tag,
+    const auto serve_router = [&] (zlink::router_socket_t &router, const char *tag,
                                    std::atomic_int &counter) {
         zlink::poller_t poller;
         poller.add (router, zlink::poll_event_flag_t::pollin, 1);
@@ -62,8 +61,8 @@ TEST (ClientServerSingleDealer, UsesOneSocketAndZeroServiceControlFrames)
                 if (header && rec.reply_token () && rec.routing_id ()) {
                     counter.fetch_add (1, std::memory_order_acq_rel);
                     const auto req = parse_echo_request (wire.payload);
-                    const auto reply_body =
-                      zlink::message_t::from_json (cs_echo_reply_t{req.seq, tag, req.payload.size ()});
+                    const auto reply_body = zlink::message_t::from_json (
+                      cs_echo_reply_t{req.seq, tag, req.payload.size ()});
                     messaging::envelope_header_t reply_header;
                     reply_header.kind = messaging::message_kind_t::response;
                     reply_header.channel_name = header.value ().channel_name;
@@ -215,8 +214,15 @@ TEST (ClientServerSingleDealer, AllWeightZeroWaitsUntilPositiveWeightRestored)
 TEST (ClientServerSingleDealer, TcpKeepaliveAndMaxRtOptionsAppliedToServerSocket)
 {
     protocol::client_server_server_admission_t desc{
-      "tcp-opts", {'s', 'r', 'v'}, 1, 1, 100, fw::runtime::mesh::service_node_state_t::serving,
-      "default", 16 * 1024 * 1024, "tcp://127.0.0.1:0"};
+      "tcp-opts",
+      {'s', 'r', 'v'},
+      1,
+      1,
+      100,
+      fw::runtime::mesh::service_node_state_t::serving,
+      "default",
+      16 * 1024 * 1024,
+      "tcp://127.0.0.1:0"};
     cs::raw_client_server_server_t server (
       fw::test::runtime_failure_options (cs::raw_client_server_server_options_t{desc}));
     server.start ();
@@ -377,10 +383,7 @@ TEST (ClientServerSingleDealer, SingleServerDisconnectFailsOnlyThatServersInflig
 
     auto client = fw::app_t::create ();
     client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
-        options.add_client_server_channel ("partial-disc")
-          .client ()
-          .connect (ep_a)
-          .connect (ep_b);
+        options.add_client_server_channel ("partial-disc").client ().connect (ep_a).connect (ep_b);
     });
     auto prov_c = client.advanced ().services ().build_provider ();
     running_app_t run_c (client);
@@ -413,9 +416,8 @@ TEST (ClientServerSingleDealer, SingleServerDisconnectFailsOnlyThatServersInflig
     const auto r1 = req_1.result_for (5s);
     const auto r2 = req_2.result_for (5s);
     ASSERT_TRUE (r1.has_value () && r2.has_value ());
-    const int succeeded_on_b =
-      ((*r1 && r1->value ().server_tag == "B") ? 1 : 0)
-      + ((*r2 && r2->value ().server_tag == "B") ? 1 : 0);
+    const int succeeded_on_b = ((*r1 && r1->value ().server_tag == "B") ? 1 : 0)
+                               + ((*r2 && r2->value ().server_tag == "B") ? 1 : 0);
     const int failed_on_a = (!*r1 ? 1 : 0) + (!*r2 ? 1 : 0);
     EXPECT_EQ (1, succeeded_on_b);
     EXPECT_EQ (1, failed_on_a);
@@ -429,14 +431,13 @@ TEST (ClientServerSingleDealer, WeightBoundsValidatedAtStartupAndRuntime)
 {
     for (const int invalid : {-1, 10001}) {
         auto app = fw::app_t::create ();
-        EXPECT_THROW (
-          app.add_zlink_framework ([invalid] (fw::zlink_framework_options_t &options) {
-              options.add_client_server_channel ("weight-bounds")
-                .server ()
-                .listen ()
-                .set_weight (invalid);
-          }),
-          std::exception);
+        EXPECT_THROW (app.add_zlink_framework ([invalid] (fw::zlink_framework_options_t &options) {
+            options.add_client_server_channel ("weight-bounds")
+              .server ()
+              .listen ()
+              .set_weight (invalid);
+        }),
+                      std::exception);
     }
 
     auto state = std::make_shared<tagged_server_state_t> ();
@@ -487,10 +488,7 @@ TEST (ClientServerSingleDealer, SendBypassesPausedServer)
 
     auto client = fw::app_t::create ();
     client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
-        options.add_client_server_channel ("bypass-send")
-          .client ()
-          .connect (ep_a)
-          .connect (ep_b);
+        options.add_client_server_channel ("bypass-send").client ().connect (ep_a).connect (ep_b);
     });
     auto prov = client.advanced ().services ().build_provider ();
     running_app_t run_c (client);
@@ -588,10 +586,7 @@ TEST (ClientServerSingleDealer, RequestBypassesPausedServer)
 
     auto client = fw::app_t::create ();
     client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
-        options.add_client_server_channel ("bypass-req")
-          .client ()
-          .connect (ep_a)
-          .connect (ep_b);
+        options.add_client_server_channel ("bypass-req").client ().connect (ep_a).connect (ep_b);
     });
     auto prov = client.advanced ().services ().build_provider ();
     running_app_t run_c (client);
@@ -955,11 +950,10 @@ TEST (ClientServerSingleDealer, ClientDisconnectFailsInflightRequestWithUnavaila
     auto admitted_source = std::make_shared<fw::task_completion_source_t<void>> ();
     auto body = zlink::message_t::from (R"({"seq":1,"payload":"hold"})");
     fw::detail::request_receiver_t<fw::encoded_payload_t> receiver{
-      admitted_source,
-      fw::detail::request_callback_t<const fw::result_t<fw::encoded_payload_t> &> (
-        [req_source] (const fw::result_t<fw::encoded_payload_t> &res) {
-            req_source->complete (res);
-        })};
+      admitted_source, fw::detail::request_callback_t<const fw::result_t<fw::encoded_payload_t> &> (
+                         [req_source] (const fw::result_t<fw::encoded_payload_t> &res) {
+                             req_source->complete (res);
+                         })};
     client.request_with_receiver (cs_echo_request_t::packet_name, "application/json",
                                   fw::detail::wire_body_t (std::move (body)),
                                   std::chrono::steady_clock::now () + 5s, {}, std::move (receiver));
@@ -1038,9 +1032,8 @@ TEST (ClientServerSingleDealer, WaitedRequestExpiresAtOriginalDeadlineAfterLateA
     ASSERT_FALSE (*res);
     EXPECT_EQ (fw::framework_error_kind_t::deadline_exceeded, res->error_kind ())
       << (res->error () ? res->error ()->what () : "no error");
-    EXPECT_LT (elapsed.count (), 850)
-      << "waited request expired at " << elapsed.count ()
-      << "ms instead of original ~600ms deadline";
+    EXPECT_LT (elapsed.count (), 850) << "waited request expired at " << elapsed.count ()
+                                      << "ms instead of original ~600ms deadline";
 
     client.stop ();
     run_c.join ();
@@ -1130,8 +1123,8 @@ TEST (ClientServerSingleDealer, BackpressuredRequestsUseOwnerDeadlineIndexNotPer
     // Wait for all 12 to expire with deadline_exceeded.
     const auto wait_limit = std::chrono::steady_clock::now () + 2s;
     while (std::chrono::steady_clock::now () < wait_limit) {
-        const bool all_done = std::all_of (
-          requests.begin (), requests.end (), [] (const auto &r) { return r.await_ready (); });
+        const bool all_done = std::all_of (requests.begin (), requests.end (),
+                                           [] (const auto &r) { return r.await_ready (); });
         if (all_done)
             break;
         zlink::poll_event_t ev;
@@ -1185,9 +1178,10 @@ TEST (ClientServerSingleDealer, ImmediateRequestSubmitAllocationsHaveZeroExtraWr
                         rh.channel_name = header.value ().channel_name;
                         rh.message_name = header.value ().message_name;
                         rh.content_type = "application/json";
-                        const auto body = zlink::message_t::from (R"({"seq":1,"server_tag":"P1","payload_size":0})");
-                        auto msg = messaging::envelope_codec_t{}.encode_channel_record (
-                          rh, body.bytes ());
+                        const auto body = zlink::message_t::from (
+                          R"({"seq":1,"server_tag":"P1","payload_size":0})");
+                        auto msg =
+                          messaging::envelope_codec_t{}.encode_channel_record (rh, body.bytes ());
                         router.reply (*rec.routing_id (), *rec.reply_token ())
                           .message (msg)
                           .submit ();
@@ -1238,11 +1232,10 @@ TEST (ClientServerSingleDealer, ImmediateRequestSubmitAllocationsHaveZeroExtraWr
         body.borrowed = payload_span;
         body.is_borrowed = true;
         fw::detail::request_receiver_t<fw::encoded_payload_t> receiver{
-          adm_src,
-          fw::detail::request_callback_t<const fw::result_t<fw::encoded_payload_t> &> (
-            [req_src] (const fw::result_t<fw::encoded_payload_t> &res) {
-                req_src->complete (res);
-            })};
+          adm_src, fw::detail::request_callback_t<const fw::result_t<fw::encoded_payload_t> &> (
+                     [req_src] (const fw::result_t<fw::encoded_payload_t> &res) {
+                         req_src->complete (res);
+                     })};
         const auto dl = std::chrono::steady_clock::now () + 2s;
         const std::size_t n = fw::tests::count_allocations ([&] {
             client.request_with_receiver (cs_echo_request_t::packet_name, "application/json",
@@ -1259,7 +1252,8 @@ TEST (ClientServerSingleDealer, ImmediateRequestSubmitAllocationsHaveZeroExtraWr
     run_one (nullptr);
     std::size_t measured_allocs = 0;
     run_one (&measured_allocs);
-    std::printf ("[P1_ALLOC_MEASURE] request_with_receiver_immediate_allocs=%zu\n", measured_allocs);
+    std::printf ("[P1_ALLOC_MEASURE] request_with_receiver_immediate_allocs=%zu\n",
+                 measured_allocs);
     // Before P1: admitted_credit_t + admitted_bridge + admitted_task/observe_task_terminal add >= 4
     // heap allocations on top of the minimal wire/binding path (which is <= 4 allocs).
     EXPECT_LE (measured_allocs, 5u)

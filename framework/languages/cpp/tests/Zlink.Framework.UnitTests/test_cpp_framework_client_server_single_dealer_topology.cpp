@@ -49,10 +49,11 @@ TEST (ClientServerSingleDealer, DeduplicatesManualAndAutomaticEndpointSoWeightDo
       "  TCP://" + ep_a.substr (6, colon - 6) + ":0" + ep_a.substr (colon + 1) + "/  ";
 
     auto client = fw::app_t::create ();
-    client.add_zlink_framework ([store, unnormalized_ep_a] (fw::zlink_framework_options_t &options) {
-        options.add_location_store (store);
-        options.add_client_server_channel ("dedup-ep").client ().connect (unnormalized_ep_a);
-    });
+    client.add_zlink_framework (
+      [store, unnormalized_ep_a] (fw::zlink_framework_options_t &options) {
+          options.add_location_store (store);
+          options.add_client_server_channel ("dedup-ep").client ().connect (unnormalized_ep_a);
+      });
     auto prov_c = client.advanced ().services ().build_provider ();
     running_app_t run_c (client);
     ASSERT_TRUE (run_c.wait_ready ());
@@ -112,9 +113,8 @@ TEST (ClientServerSingleDealer, UnconnectedTargetDefaultsWeightTo100UntilCoreNot
     ASSERT_TRUE (run_c.wait_ready ());
 
     auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
-    ASSERT_TRUE (wait_until ([&] {
-        return !cs_runtime.snapshot ("default-w100").targets.empty ();
-    }));
+    ASSERT_TRUE (
+      wait_until ([&] { return !cs_runtime.snapshot ("default-w100").targets.empty (); }));
     const auto snap = cs_runtime.snapshot ("default-w100");
     ASSERT_EQ (1u, snap.targets.size ());
     EXPECT_EQ (100, snap.targets.front ().weight)
@@ -145,13 +145,15 @@ TEST (ClientServerSingleDealer, TargetReadyDerivedFromConnectionAttemptsWhenMoni
 
     // Wait until Core connection_attempts_snapshot() reports CONNECTED, without letting client
     // observe the monitor event; then drop all queued monitor events to simulate monitor overflow.
-    ASSERT_TRUE (wait_until ([&] {
-        for (const auto &attempt : client.dealer ().connection_attempts_snapshot ()) {
-            if (attempt.state == zlink::connection_attempt_state_t::connected)
-                return true;
-        }
-        return false;
-    }, 5s));
+    ASSERT_TRUE (wait_until (
+      [&] {
+          for (const auto &attempt : client.dealer ().connection_attempts_snapshot ()) {
+              if (attempt.state == zlink::connection_attempt_state_t::connected)
+                  return true;
+          }
+          return false;
+      },
+      5s));
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     client.drop_monitor_events_for_tests ();
 #else
@@ -173,8 +175,7 @@ TEST (ClientServerSingleDealer, TargetReadyDerivedFromConnectionAttemptsWhenMoni
 TEST (ClientServerSingleDealer, HostnameEndpointReconnectRestoresReadyRidAndWeight)
 {
     zlink::context_t ctx;
-    auto make_responder = [&] (zlink::router_socket_t &router,
-                               const char *tag,
+    auto make_responder = [&] (zlink::router_socket_t &router, const char *tag,
                                std::atomic_bool &stop_flag) {
         return std::thread ([&router, tag, &stop_flag] {
             zlink::poller_t poller;
@@ -268,12 +269,14 @@ TEST (ClientServerSingleDealer, HostnameEndpointReconnectRestoresReadyRidAndWeig
     auto th2 = make_responder (*router2, "S2", stop2);
     thread_stop_guard_t guard2{stop2, {&th2}};
 
-    ASSERT_TRUE (wait_until ([&] {
-        const auto s = cs_runtime.snapshot ("host-reconnect");
-        return s.is_ready && s.ready_target_count == 1u && s.targets.size () == 1u
-               && s.targets.front ().state == fw::peer_state_t::ready
-               && s.targets.front ().node_rid == rid2 && s.targets.front ().weight == 200;
-    }, 5s))
+    ASSERT_TRUE (wait_until (
+      [&] {
+          const auto s = cs_runtime.snapshot ("host-reconnect");
+          return s.is_ready && s.ready_target_count == 1u && s.targets.size () == 1u
+                 && s.targets.front ().state == fw::peer_state_t::ready
+                 && s.targets.front ().node_rid == rid2 && s.targets.front ().weight == 200;
+      },
+      5s))
       << "client failed to restore ready/RID/weight after localhost server restart";
 
     {
@@ -407,23 +410,36 @@ TEST (ClientServerSingleDealer, SameProcessLocalhostManualEndpointMergesWithLoca
 {
     namespace transport = fw::runtime::transport;
     // Unit-level verification of spec 03-client-server-channel.ko.md:172-176:
-    EXPECT_TRUE (transport::manual_matches_local_server ("tcp://localhost:7200", "tcp://127.0.0.1:7200"));
-    EXPECT_TRUE (transport::manual_matches_local_server ("tcp://localhost:7200", "tcp://0.0.0.0:7200"));
-    EXPECT_TRUE (transport::manual_matches_local_server ("tcp://localhost:7200", "tcp://[::]:7200"));
-    EXPECT_TRUE (transport::manual_matches_local_server ("tcp://127.0.0.1:7200", "tcp://0.0.0.0:7200"));
-    EXPECT_TRUE (transport::manual_matches_local_server ("tcp://127.0.0.2:7200", "tcp://0.0.0.0:7200"));
+    EXPECT_TRUE (
+      transport::manual_matches_local_server ("tcp://localhost:7200", "tcp://127.0.0.1:7200"));
+    EXPECT_TRUE (
+      transport::manual_matches_local_server ("tcp://localhost:7200", "tcp://0.0.0.0:7200"));
+    EXPECT_TRUE (
+      transport::manual_matches_local_server ("tcp://localhost:7200", "tcp://[::]:7200"));
+    EXPECT_TRUE (
+      transport::manual_matches_local_server ("tcp://127.0.0.1:7200", "tcp://0.0.0.0:7200"));
+    EXPECT_TRUE (
+      transport::manual_matches_local_server ("tcp://127.0.0.2:7200", "tcp://0.0.0.0:7200"));
     EXPECT_TRUE (transport::manual_matches_local_server ("tcp://[::1]:7200", "tcp://[::]:7200"));
     // Numeric addresses must match the listener's IPv4/IPv6 address family:
-    EXPECT_FALSE (transport::manual_matches_local_server ("tcp://[::1]:7200", "tcp://127.0.0.1:7200"));
-    EXPECT_FALSE (transport::manual_matches_local_server ("tcp://[::1]:7200", "tcp://0.0.0.0:7200"));
-    EXPECT_FALSE (transport::manual_matches_local_server ("tcp://127.0.0.1:7200", "tcp://[::1]:7200"));
-    EXPECT_FALSE (transport::manual_matches_local_server ("tcp://127.0.0.1:7200", "tcp://[::]:7200"));
+    EXPECT_FALSE (
+      transport::manual_matches_local_server ("tcp://[::1]:7200", "tcp://127.0.0.1:7200"));
+    EXPECT_FALSE (
+      transport::manual_matches_local_server ("tcp://[::1]:7200", "tcp://0.0.0.0:7200"));
+    EXPECT_FALSE (
+      transport::manual_matches_local_server ("tcp://127.0.0.1:7200", "tcp://[::1]:7200"));
+    EXPECT_FALSE (
+      transport::manual_matches_local_server ("tcp://127.0.0.1:7200", "tcp://[::]:7200"));
     // Concrete non-loopback server bind must NOT merge with localhost/loopback:
-    EXPECT_FALSE (transport::manual_matches_local_server ("tcp://localhost:7200", "tcp://192.168.1.10:7200"));
-    EXPECT_FALSE (transport::manual_matches_local_server ("tcp://127.0.0.1:7200", "tcp://192.168.1.10:7200"));
+    EXPECT_FALSE (
+      transport::manual_matches_local_server ("tcp://localhost:7200", "tcp://192.168.1.10:7200"));
+    EXPECT_FALSE (
+      transport::manual_matches_local_server ("tcp://127.0.0.1:7200", "tcp://192.168.1.10:7200"));
     // Different port or scheme must NOT merge:
-    EXPECT_FALSE (transport::manual_matches_local_server ("tcp://localhost:7201", "tcp://127.0.0.1:7200"));
-    EXPECT_FALSE (transport::manual_matches_local_server ("tls://localhost:7200", "tcp://127.0.0.1:7200"));
+    EXPECT_FALSE (
+      transport::manual_matches_local_server ("tcp://localhost:7201", "tcp://127.0.0.1:7200"));
+    EXPECT_FALSE (
+      transport::manual_matches_local_server ("tls://localhost:7200", "tcp://127.0.0.1:7200"));
 
     // Pick an available local port first.
     int chosen_port = 0;
@@ -549,10 +565,12 @@ TEST (ClientServerSingleDealer, RemovedDescriptorDisconnectsAndStoreOutagePreser
     run_s.join ();
 
     // After descriptor removal, client disconnects that endpoint and targets becomes empty.
-    ASSERT_TRUE (wait_until ([&] {
-        const auto s = cs_runtime.snapshot ("s9-lifecycle");
-        return s.targets.empty () && !s.is_ready;
-    }, 5s))
+    ASSERT_TRUE (wait_until (
+      [&] {
+          const auto s = cs_runtime.snapshot ("s9-lifecycle");
+          return s.targets.empty () && !s.is_ready;
+      },
+      5s))
       << "client did not disconnect endpoint after server descriptor was removed";
 }
 
@@ -587,9 +605,8 @@ TEST (ClientServerSingleDealer, ReceiveRoleSurvivesSubscriberAndMonitorException
 
     // Register a throwing observer and a healthy observer.
     std::atomic_int healthy_count{0};
-    auto bad_obs = cs_runtime.observe ("f4a-resilient", 8, [] (const auto &) {
-        throw std::runtime_error ("observer boom");
-    });
+    auto bad_obs = cs_runtime.observe (
+      "f4a-resilient", 8, [] (const auto &) { throw std::runtime_error ("observer boom"); });
     auto good_obs = cs_runtime.observe ("f4a-resilient", 8, [&] (const auto &) {
         healthy_count.fetch_add (1, std::memory_order_release);
     });
@@ -626,7 +643,8 @@ TEST (ClientServerSingleDealer, ReceiveRoleSurvivesSubscriberAndMonitorException
 // Follow-up 4 #4b (Spec 03 §3.1): Two manual endpoints pointing to the same-process Server
 // (localhost + 127.0.0.1) produce ONE connection using the first-registered address; removing
 // that address moves the connection to the remaining address.
-TEST (ClientServerSingleDealer, TwoManualEndpointsToSameProcessServerUseFirstRegisteredAndFailoverOnRemoval)
+TEST (ClientServerSingleDealer,
+      TwoManualEndpointsToSameProcessServerUseFirstRegisteredAndFailoverOnRemoval)
 {
     int chosen_port = 0;
     {
@@ -667,8 +685,8 @@ TEST (ClientServerSingleDealer, TwoManualEndpointsToSameProcessServerUseFirstReg
       prov.get_required<fw::client_server_runtime_t> ());
     ASSERT_TRUE (wait_until ([&] { return cs_runtime.is_ready ("self-two-manual"); }, 5s));
 
-    auto cli = cs::client_server_location_runtime_test_access_t::client_owner (
-      cs_runtime, "self-two-manual");
+    auto cli = cs::client_server_location_runtime_test_access_t::client_owner (cs_runtime,
+                                                                               "self-two-manual");
     ASSERT_NE (nullptr, cli);
 
     // Must connect ONLY ONE endpoint: the first-registered localhost_ep!
@@ -691,10 +709,12 @@ TEST (ClientServerSingleDealer, TwoManualEndpointsToSameProcessServerUseFirstReg
     ASSERT_NE (nullptr, live_connections);
     live_connections->disconnect (localhost_ep);
 
-    ASSERT_TRUE (wait_until ([&] {
-        const auto eps = cli->connected_endpoints_task ().result ().value ();
-        return eps == std::set<std::string>{ipv4_ep};
-    }, 3s))
+    ASSERT_TRUE (wait_until (
+      [&] {
+          const auto eps = cli->connected_endpoints_task ().result ().value ();
+          return eps == std::set<std::string>{ipv4_ep};
+      },
+      3s))
       << "removing first-registered endpoint did not fail over to remaining 127.0.0.1 endpoint";
 
     ASSERT_TRUE (wait_until ([&] { return cs_runtime.is_ready ("self-two-manual"); }, 5s));
@@ -741,17 +761,21 @@ TEST (ClientServerSingleDealer, StatusQueryDoesNotSwallowObserverStateChangeNoti
 
     // Change weight to 42 and aggressively poll snapshot() so snapshot() observes it first.
     router.options ().peer_weight (zlink::peer_weight_t::value (42));
-    ASSERT_TRUE (wait_until ([&] {
-        const auto s = cs_runtime.snapshot ("f4c-notify");
-        return !s.targets.empty () && s.targets.front ().weight == 42;
-    }, 5s));
+    ASSERT_TRUE (wait_until (
+      [&] {
+          const auto s = cs_runtime.snapshot ("f4c-notify");
+          return !s.targets.empty () && s.targets.front ().weight == 42;
+      },
+      5s));
 
     // Observer MUST still receive weight == 42!
-    ASSERT_TRUE (wait_until ([&] {
-        std::lock_guard lock (obs_mutex);
-        return std::find (observed_weights.begin (), observed_weights.end (), 42)
-               != observed_weights.end ();
-    }, 3s))
+    ASSERT_TRUE (wait_until (
+      [&] {
+          std::lock_guard lock (obs_mutex);
+          return std::find (observed_weights.begin (), observed_weights.end (), 42)
+                 != observed_weights.end ();
+      },
+      3s))
       << "snapshot() swallowed the weight=42 change notification before observe() received it";
 
     obs->close ();
@@ -785,30 +809,36 @@ TEST (ClientServerSingleDealer, LateMonitorEventsForDisconnectedEndpointAreIgnor
 
     // Wait until Core has connected and queued CONNECTION_READY + PEER_WEIGHT_CHANGED(250) on
     // client's monitor socket WITHOUT draining the monitor yet.
-    ASSERT_TRUE (wait_until ([&] {
-        for (const auto &attempt : client.dealer ().connection_attempts_snapshot ()) {
-            if (attempt.state == zlink::connection_attempt_state_t::connected)
-                return true;
-        }
-        return false;
-    }, 5s));
-    ASSERT_TRUE (wait_until ([&] {
-        zlink::poll_event_t evs[2];
-        const auto n = poller.wait (evs, 2, 10ms);
-        for (std::size_t i = 0; i < n; ++i) {
-            if (evs[i].slot == 2)
-                return true;
-        }
-        return false;
-    }, 2s));
+    ASSERT_TRUE (wait_until (
+      [&] {
+          for (const auto &attempt : client.dealer ().connection_attempts_snapshot ()) {
+              if (attempt.state == zlink::connection_attempt_state_t::connected)
+                  return true;
+          }
+          return false;
+      },
+      5s));
+    ASSERT_TRUE (wait_until (
+      [&] {
+          zlink::poll_event_t evs[2];
+          const auto n = poller.wait (evs, 2, 10ms);
+          for (std::size_t i = 0; i < n; ++i) {
+              if (evs[i].slot == 2)
+                  return true;
+          }
+          return false;
+      },
+      2s));
 
     // Disconnect endpoint BEFORE draining monitor, then drain those late monitor events.
     ASSERT_TRUE (client.disconnect_endpoint_task (ep).result ().value ());
     std::size_t drained = 0;
-    ASSERT_TRUE (wait_until ([&] {
-        drained += client.drain_monitor_events ().result ().value ();
-        return drained > 0u;
-    }, 2s));
+    ASSERT_TRUE (wait_until (
+      [&] {
+          drained += client.drain_monitor_events ().result ().value ();
+          return drained > 0u;
+      },
+      2s));
 
     // Stop the server so reconnecting cannot succeed, then re-add the endpoint:
     // snapshot_targets_task() must NOT see stale server_rid or weight=250 from late events!
@@ -905,10 +935,12 @@ TEST (ClientServerSingleDealer, NonReplyMessageFloodDoesNotBlockRequestCompletio
     ASSERT_TRUE (run_c.wait_ready ());
 
     auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
-    ASSERT_TRUE (wait_until ([&] {
-        return cs_runtime.snapshot ("f4e-flood").ready_target_count == 2u
-               && cs_runtime.is_ready ("f4e-flood");
-    }, 5s));
+    ASSERT_TRUE (wait_until (
+      [&] {
+          return cs_runtime.snapshot ("f4e-flood").ready_target_count == 2u
+                 && cs_runtime.is_ready ("f4e-flood");
+      },
+      5s));
 
     // Obtain client's routing_id from rogue's monitor.
     std::optional<zlink::routing_id_t> cli_rid;
@@ -934,9 +966,9 @@ TEST (ClientServerSingleDealer, NonReplyMessageFloodDoesNotBlockRequestCompletio
     // 10 requests to Healthy Server A.
     constexpr int kFlood = 200;
     for (int i = 0; i < kFlood; ++i) {
-        auto rogue_msg = make_channel_record (
-          messaging::message_kind_t::command, "f4e-flood", cs_oneway_t::packet_name,
-          R"({"seq":1,"payload":"spam"})");
+        auto rogue_msg =
+          make_channel_record (messaging::message_kind_t::command, "f4e-flood",
+                               cs_oneway_t::packet_name, R"({"seq":1,"payload":"spam"})");
         rogue.send (*cli_rid).message (rogue_msg).submit ();
     }
 
@@ -1010,10 +1042,12 @@ TEST (ClientServerSingleDealer, ServerRestartWithNewRidDoesNotAttachNewDescripto
     ASSERT_TRUE (run_c.wait_ready ());
 
     auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
-    ASSERT_TRUE (wait_until ([&] {
-        const auto s = cs_runtime.snapshot ("f4f-restart");
-        return s.is_ready && s.targets.size () == 1u && s.targets.front ().node_rid == old_rid;
-    }, 5s));
+    ASSERT_TRUE (wait_until (
+      [&] {
+          const auto s = cs_runtime.snapshot ("f4f-restart");
+          return s.is_ready && s.targets.size () == 1u && s.targets.front ().node_rid == old_rid;
+      },
+      5s));
 
     // Stop Server 1, remove its descriptor, and publish Server 2 (NEW RID, gen=2) on the SAME
     // endpoint BEFORE Server 2 finishes binding/reconnecting!
@@ -1022,8 +1056,9 @@ TEST (ClientServerSingleDealer, ServerRestartWithNewRidDoesNotAttachNewDescripto
     ASSERT_TRUE (wait_until ([&] { return !cs_runtime.is_ready ("f4f-restart"); }, 5s));
 
     ASSERT_EQ (fw::location_write_status_t::stored,
-               repo.remove_client_server ({"f4f-restart", old_rid},
-                                          {owner1->token.owner_id, owner1->token.lease_generation})
+               repo
+                 .remove_client_server ({"f4f-restart", old_rid},
+                                        {owner1->token.owner_id, owner1->token.lease_generation})
                  .result ()
                  .value ());
     const auto claim2 = repo.claim_owner_lease ("f4f-owner-2", 60s).result ().value ();
@@ -1046,10 +1081,12 @@ TEST (ClientServerSingleDealer, ServerRestartWithNewRidDoesNotAttachNewDescripto
                  .status);
 
     // Wait for reconcile to pick up desc2, then verify snapshot reports new_rid (NOT old_rid!).
-    ASSERT_TRUE (wait_until ([&] {
-        const auto s = cs_runtime.snapshot ("f4f-restart");
-        return s.targets.size () == 1u && s.targets.front ().node_rid == new_rid;
-    }, 2s))
+    ASSERT_TRUE (wait_until (
+      [&] {
+          const auto s = cs_runtime.snapshot ("f4f-restart");
+          return s.targets.size () == 1u && s.targets.front ().node_rid == new_rid;
+      },
+      2s))
       << "snapshot still paired old_rid with restarted Server 2's descriptor";
 }
 
@@ -1078,7 +1115,8 @@ TEST (ClientServerSingleDealer, ConcurrentManualEndpointAddRemoveDuringReceiveAn
             options.add_client_server_channel ("f6-race").client ();
         });
         auto prov = app->advanced ().services ().build_provider ();
-        auto runtime = fw::detail::channel_runtime_t::from (app->advanced ().zlink ().message_bus ());
+        auto runtime =
+          fw::detail::channel_runtime_t::from (app->advanced ().zlink ().message_bus ());
         auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
 
         auto run = std::make_unique<running_app_t> (*app);
@@ -1135,8 +1173,7 @@ TEST (ClientServerSingleDealer, NumericLoopbackMonitorEndpointMapsToActiveLocalh
     const std::set<std::string> empty_connected{};
     EXPECT_TRUE (
       resolve_connected_monitor_endpoint (empty_connected, "tcp://127.0.0.1:9977").empty ());
-    EXPECT_TRUE (
-      resolve_connected_monitor_endpoint (empty_connected, "tcp://[::1]:9977").empty ());
+    EXPECT_TRUE (resolve_connected_monitor_endpoint (empty_connected, "tcp://[::1]:9977").empty ());
 
     const std::set<std::string> both{"tcp://127.0.0.1:9977", "tcp://localhost:9977"};
     EXPECT_EQ ("tcp://127.0.0.1:9977",

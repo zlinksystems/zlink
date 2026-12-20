@@ -430,7 +430,7 @@ class service_mailbox_record_list_t
         explicit iterator (node_t *node) noexcept : _node (node) {}
 
         reference operator* () const noexcept { return _node->value; }
-        pointer operator-> () const noexcept { return &_node->value; }
+        pointer operator->() const noexcept { return &_node->value; }
         iterator &operator++ () noexcept
         {
             _node = _node->next;
@@ -464,7 +464,7 @@ class service_mailbox_record_list_t
         const_iterator (iterator it) noexcept : _node (it._node) {}
 
         reference operator* () const noexcept { return _node->value; }
-        pointer operator-> () const noexcept { return &_node->value; }
+        pointer operator->() const noexcept { return &_node->value; }
         const_iterator &operator++ () noexcept
         {
             _node = _node->next;
@@ -796,8 +796,7 @@ struct service_mailbox_claim_t
     class slot_t
     {
       public:
-        slot_t (service_mailbox_record_list_t::iterator position, std::size_t bytes) noexcept
-            :
+        slot_t (service_mailbox_record_list_t::iterator position, std::size_t bytes) noexcept :
             byte_cost (bytes), _position (position)
         {
         }

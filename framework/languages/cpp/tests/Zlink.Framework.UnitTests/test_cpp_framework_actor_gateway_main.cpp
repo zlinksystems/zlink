@@ -436,20 +436,19 @@ int main (int argc, char **argv)
     if (source_cleanup_failures () != 0)
         return 1;
     const auto fail_case = [] (const char *name, int raw, int code) {
-        std::cerr << "actor_gateway failed case=" << name << " raw=" << raw
-                  << " exit=" << code << '\n';
+        std::cerr << "actor_gateway failed case=" << name << " raw=" << raw << " exit=" << code
+                  << '\n';
         return code;
     };
     if (const auto failed =
           failed_source_retirement_does_not_publish_a_successful_restore_barrier ();
         failed != 0)
-        return fail_case (
-          "failed_source_retirement_does_not_publish_a_successful_restore_barrier", failed,
-          585 + failed);
+        return fail_case ("failed_source_retirement_does_not_publish_a_successful_restore_barrier",
+                          failed, 585 + failed);
     if (const auto malformed = malformed_actor_left_does_not_abort_its_infrastructure_batch ();
         malformed != 0)
-        return fail_case ("malformed_actor_left_does_not_abort_its_infrastructure_batch",
-                          malformed, 600 + malformed);
+        return fail_case ("malformed_actor_left_does_not_abort_its_infrastructure_batch", malformed,
+                          600 + malformed);
     if (const auto cancelled = cancelled_source_transfer_sweeps_early_actor_left (); cancelled != 0)
         return fail_case ("cancelled_source_transfer_sweeps_early_actor_left", cancelled,
                           590 + cancelled);
@@ -460,8 +459,8 @@ int main (int argc, char **argv)
     }
     if (const auto reconcile_trap = reconcile_deadline_fast_fails_when_store_shows_source ();
         reconcile_trap != 0) {
-        return fail_case ("reconcile_deadline_fast_fails_when_store_shows_source",
-                          reconcile_trap, 320 + reconcile_trap);
+        return fail_case ("reconcile_deadline_fast_fails_when_store_shows_source", reconcile_trap,
+                          320 + reconcile_trap);
     }
     if (const auto no_commit = reconcile_deadline_fast_fails_when_store_has_no_commit ();
         no_commit != 0) {
@@ -483,8 +482,8 @@ int main (int argc, char **argv)
           leave_notification_travels_node_level_and_reaches_source_entry_spot_once ();
         leave_notify != 0) {
         return fail_case (
-          "leave_notification_travels_node_level_and_reaches_source_entry_spot_once",
-          leave_notify, 330 + leave_notify);
+          "leave_notification_travels_node_level_and_reaches_source_entry_spot_once", leave_notify,
+          330 + leave_notify);
     }
     if (const auto no_follow_leave = early_actor_left_waits_for_source_transfer_completion (true);
         no_follow_leave != 0)
@@ -502,8 +501,8 @@ int main (int argc, char **argv)
     }
     if (const auto pending = disconnect_notification_survives_pending_dispatcher_completion ();
         pending != 0) {
-        return fail_case ("disconnect_notification_survives_pending_dispatcher_completion",
-                          pending, 190 + pending);
+        return fail_case ("disconnect_notification_survives_pending_dispatcher_completion", pending,
+                          190 + pending);
     }
     if (const auto pending = session_manager_disconnect_survives_pending_dispatcher_completion ();
         pending != 0) {
@@ -597,9 +596,8 @@ int main (int argc, char **argv)
     if (const auto normalized =
           bound_session_ref_normalization_preserves_type_and_rejects_conflicts ();
         normalized != 0) {
-        return fail_case (
-          "bound_session_ref_normalization_preserves_type_and_rejects_conflicts", normalized,
-          80 + normalized);
+        return fail_case ("bound_session_ref_normalization_preserves_type_and_rejects_conflicts",
+                          normalized, 80 + normalized);
     }
     if (const auto atomic_route = bound_session_route_installs_sink_and_fence_together ();
         atomic_route != 0) {
@@ -670,7 +668,6 @@ int main (int argc, char **argv)
         return fail_case ("logical_disconnect_is_selected_and_keeps_session_live", logical,
                           30 + logical);
     const auto route = route_update_preserves_object_generation ();
-    return route == 0
-             ? 0
-             : fail_case ("route_update_preserves_object_generation", route, 40 + route);
+    return route == 0 ? 0
+                      : fail_case ("route_update_preserves_object_generation", route, 40 + route);
 }

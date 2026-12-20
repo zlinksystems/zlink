@@ -1576,11 +1576,11 @@ void verify_empty_server_receive_turn_has_no_progress ()
     auto jobs = std::make_shared<application_job_queue_t> (application_job_queue_configuration_t{});
     auto permit = jobs->try_reserve_supply ();
     assert (permit);
-    assert (!client_server::pump_server_transport (
-               server, jobs,
-               std::make_shared<application_job_queue_t::permit_t> (std::move (*permit)))
-               .result ()
-               .value ());
+    assert (
+      !client_server::pump_server_transport (
+         server, jobs, std::make_shared<application_job_queue_t::permit_t> (std::move (*permit)))
+         .result ()
+         .value ());
     assert (jobs->snapshot ().permits_in_use == 0);
     server->close ();
 }
@@ -1682,8 +1682,8 @@ std::size_t server_receive_turn_records (std::uint32_t queue_capacity,
     budget.max_elapsed = std::chrono::hours (1);
     const auto progressed =
       client_server::pump_server_transport (
-        server, jobs,
-        std::make_shared<application_job_queue_t::permit_t> (std::move (*first)), budget)
+        server, jobs, std::make_shared<application_job_queue_t::permit_t> (std::move (*first)),
+        budget)
         .result ()
         .value ();
     assert (progressed);

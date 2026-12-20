@@ -212,9 +212,8 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
                         if (const auto raw = server->owner.lock ()) {
                             auto task = raw->set_fenced_task (!usable);
                             detail::observe_task_terminal (
-                              task, [wake = _wake_timer] (const result_t<void> &) {
-                                  wake->signal ();
-                              });
+                              task,
+                              [wake = _wake_timer] (const result_t<void> &) { wake->signal (); });
                         }
                     }
                 }
@@ -560,8 +559,8 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
         try {
             location_page_request_t page;
             do {
-                const auto listed = co_await _store->list_client_servers (channel.snapshot.name,
-                                                                          page);
+                const auto listed =
+                  co_await _store->list_client_servers (channel.snapshot.name, page);
                 for (const auto &descriptor : listed.items) {
                     if (descriptor.state == framework_runtime_state_t::stopped
                         || descriptor.state == framework_runtime_state_t::error)
@@ -616,14 +615,12 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
                 (void) co_await channel.client->connect_endpoint_task (ep);
             }
             catch (const std::exception &error) {
-                _channel_runtime.runtime_failures ()->report_diagnostic (
-                  std::current_exception ());
+                _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
                 trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
                                                      "reconcile-connect-error", error.what ());
             }
             catch (...) {
-                _channel_runtime.runtime_failures ()->report_diagnostic (
-                  std::current_exception ());
+                _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
                 trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
                                                      "reconcile-connect-error",
                                                      "unknown exception");
@@ -636,14 +633,12 @@ task_t<void> client_server_location_runtime_t::reconcile_channel_task (
                 (void) co_await channel.client->disconnect_endpoint_task (ep);
             }
             catch (const std::exception &error) {
-                _channel_runtime.runtime_failures ()->report_diagnostic (
-                  std::current_exception ());
+                _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
                 trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
                                                      "reconcile-disconnect-error", error.what ());
             }
             catch (...) {
-                _channel_runtime.runtime_failures ()->report_diagnostic (
-                  std::current_exception ());
+                _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
                 trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
                                                      "reconcile-disconnect-error",
                                                      "unknown exception");
@@ -798,18 +793,15 @@ client_server_location_runtime_t::run_worker_turn ()
                 (void) co_await entry.client->connect_endpoint_task (ep);
             }
             catch (const std::exception &error) {
-                _channel_runtime.runtime_failures ()->report_diagnostic (
-                  std::current_exception ());
-                trace_client_server_runtime_failure (
-                  _channel_runtime.dispatch_options_ref (), "worker-local-connect-error",
-                  error.what ());
+                _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
+                trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
+                                                     "worker-local-connect-error", error.what ());
             }
             catch (...) {
-                _channel_runtime.runtime_failures ()->report_diagnostic (
-                  std::current_exception ());
-                trace_client_server_runtime_failure (
-                  _channel_runtime.dispatch_options_ref (), "worker-local-connect-error",
-                  "unknown exception");
+                _channel_runtime.runtime_failures ()->report_diagnostic (std::current_exception ());
+                trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
+                                                     "worker-local-connect-error",
+                                                     "unknown exception");
             }
         }
     }

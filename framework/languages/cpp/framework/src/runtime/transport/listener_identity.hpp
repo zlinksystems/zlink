@@ -273,9 +273,8 @@ inline bool manual_matches_local_server (std::string_view manual_endpoint,
         || manual->path != local->path)
         return false;
     const bool local_is_any = local->host == "*";
-    const bool local_is_v4 =
-      local->host == "0.0.0.0" || detail::is_ipv4_loopback (local->host)
-      || local->host == "localhost";
+    const bool local_is_v4 = local->host == "0.0.0.0" || detail::is_ipv4_loopback (local->host)
+                             || local->host == "localhost";
     const bool local_is_v6 =
       detail::is_zero_ipv6 (local->host) || detail::is_ipv6_loopback (local->host);
     if (!local_is_any && !local_is_v4 && !local_is_v6)

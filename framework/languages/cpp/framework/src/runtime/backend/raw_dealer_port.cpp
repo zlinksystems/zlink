@@ -126,8 +126,7 @@ struct dealer_deadline_index_t : std::enable_shared_from_this<dealer_deadline_in
         }
     }
 
-    void complete (const std::shared_ptr<entry_t> &entry,
-                   result_t<raw_request_completion_t> result)
+    void complete (const std::shared_ptr<entry_t> &entry, result_t<raw_request_completion_t> result)
     {
         std::unique_ptr<sink_base_t> sink;
         std::shared_ptr<entry_t> ref;
@@ -343,9 +342,8 @@ void observe_dealer_request_completion (
 
     if (count_only_when_admitted) {
         auto deferred_pending = credit.release_and_take ();
-        auto entry =
-          deadline_index->register_pending (deadline, std::move (completion),
-                                            std::move (deferred_pending));
+        auto entry = deadline_index->register_pending (deadline, std::move (completion),
+                                                       std::move (deferred_pending));
         observe_request_completion (
           std::move (stages),
           [deadline_index, entry] (result_t<raw_request_completion_t> result) mutable {
@@ -655,16 +653,15 @@ probe_dealer_deadline_index_10k_for_tests (std::size_t total_entries)
     std::vector<std::shared_ptr<dealer_deadline_index_t::entry_t>> entries;
     entries.reserve (total_entries);
     entries.push_back (index->register_pending (
-      now + std::chrono::milliseconds (25),
-      [&expired] (result_t<raw_request_completion_t>) {
+      now + std::chrono::milliseconds (25), [&expired] (result_t<raw_request_completion_t>) {
           expired.fetch_add (1, std::memory_order_release);
       }));
     for (std::size_t i = 1; i < total_entries; ++i) {
-        entries.push_back (index->register_pending (
-          now + std::chrono::seconds (60) + std::chrono::microseconds (i),
-          [&expired] (result_t<raw_request_completion_t>) {
-              expired.fetch_add (1, std::memory_order_release);
-          }));
+        entries.push_back (
+          index->register_pending (now + std::chrono::seconds (60) + std::chrono::microseconds (i),
+                                   [&expired] (result_t<raw_request_completion_t>) {
+                                       expired.fetch_add (1, std::memory_order_release);
+                                   }));
     }
 
     const auto wait_limit = std::chrono::steady_clock::now () + std::chrono::seconds (3);

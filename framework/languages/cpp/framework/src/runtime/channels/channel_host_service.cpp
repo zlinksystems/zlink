@@ -322,9 +322,9 @@ class channel_host_service_t::server_loop_t
         if (flow.enabled_for (message_flow_outcome_t::received)) {
             auto &header = record.envelope_header;
             if (header.kind != messaging::message_kind_t::publish) {
-                auto flow_scope = flow_context_t::enter (header.flow_id, header.flow_origin,
-                                                         flow.mode (), flow_origin_t::inbound,
-                                                         std::nullopt);
+                auto flow_scope =
+                  flow_context_t::enter (header.flow_id, header.flow_origin, flow.mode (),
+                                         flow_origin_t::inbound, std::nullopt);
                 if (!header.flow_id && flow_context_t::current ()) {
                     header.flow_id = flow_context_t::current ()->flow_id;
                     header.flow_origin = flow_context_t::current ()->origin;
@@ -485,8 +485,8 @@ class channel_host_service_t::server_loop_t
             protocol::retain_record_fields (parts_items, wire, true);
             auto parts = messaging::message_parts_t (std::move (parts_items));
             auto decoded = messaging::envelope_codec_t{}.decode_header (
-              parts, detail::message_flow_tracer_t (_runtime.dispatch_options_ref ())
-                       .flow_tracing ());
+              parts,
+              detail::message_flow_tracer_t (_runtime.dispatch_options_ref ()).flow_tracing ());
             if (decoded)
                 decoded_header.emplace (std::move (decoded.value ()));
         }
@@ -556,9 +556,13 @@ class channel_host_service_t::server_loop_t
                         const framework_exception_t rejected (
                           framework_error_kind_t::rejected,
                           "ClientServer reply exceeds client max_message_size");
-                        auto err_parts = writer.reply_error_record (_channel_name, *header, rejected);
+                        auto err_parts =
+                          writer.reply_error_record (_channel_name, *header, rejected);
                         auto err_wire = err_parts[0];
-                        _source->router ().reply (routing_id, reply_token).message (err_wire).submit ();
+                        _source->router ()
+                          .reply (routing_id, reply_token)
+                          .message (err_wire)
+                          .submit ();
                         return;
                     }
                     catch (...) {

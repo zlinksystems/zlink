@@ -109,9 +109,8 @@ inline bool is_submit_message_too_large (const zlink::submit_error_t &error) noe
            && error.internal_errno () == EMSGSIZE;
 }
 
-inline zlink::request_result_t
-map_submit_error_request_result (const zlink::submit_error_t &error,
-                                 bool completion_failure) noexcept
+inline zlink::request_result_t map_submit_error_request_result (const zlink::submit_error_t &error,
+                                                                bool completion_failure) noexcept
 {
     if (is_submit_message_too_large (error))
         return zlink::request_result_t::rejected;
@@ -126,8 +125,8 @@ inline framework_exception_t map_submit_error_exception (const zlink::submit_err
     return map_submit_result_exception (error.result (), std::move (message));
 }
 
-inline framework_exception_t
-map_channel_submit_error_exception (const zlink::submit_error_t &error, std::string message)
+inline framework_exception_t map_channel_submit_error_exception (const zlink::submit_error_t &error,
+                                                                 std::string message)
 {
     if (is_submit_message_too_large (error))
         return framework_exception_t (framework_error_kind_t::rejected, std::move (message));

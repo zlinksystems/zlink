@@ -262,10 +262,10 @@ await_raw_reply (zlink::async_result_t<std::vector<zlink::message_t>> pending)
 }
 
 inline zlink::message_t make_channel_record (messaging::message_kind_t kind,
-                                      std::string channel_name,
-                                      std::string packet_name,
-                                      std::string body_json,
-                                      std::string correlation_id = "")
+                                             std::string channel_name,
+                                             std::string packet_name,
+                                             std::string body_json,
+                                             std::string correlation_id = "")
 {
     messaging::envelope_header_t header;
     header.kind = kind;
@@ -278,9 +278,9 @@ inline zlink::message_t make_channel_record (messaging::message_kind_t kind,
 }
 
 inline bool wait_for_monitor (zlink::socket_monitor_t &monitor,
-                       zlink::monitor_event expected,
-                       std::chrono::milliseconds timeout = 5s,
-                       std::uint64_t *value_out = nullptr)
+                              zlink::monitor_event expected,
+                              std::chrono::milliseconds timeout = 5s,
+                              std::uint64_t *value_out = nullptr)
 {
     zlink::poller_t poller;
     poller.add (monitor, zlink::poll_event_flag_t::pollin, 1);
@@ -350,9 +350,8 @@ class dispatch_error_capture_t
 
     bool wait_for_count (std::size_t expected, std::chrono::milliseconds timeout = 2s) const
     {
-        return wait_until_events ([expected] (const auto &events) {
-            return events.size () >= expected;
-        }, timeout);
+        return wait_until_events (
+          [expected] (const auto &events) { return events.size () >= expected; }, timeout);
     }
 
     std::vector<fw::message_dispatch_error_event_t> snapshot () const
@@ -425,8 +424,7 @@ inline bool stall_telemetry_worker_once (std::chrono::milliseconds hold)
           entered->set_value ();
           std::this_thread::sleep_for (hold);
       });
-    fw::detail::dispatch_error_reporter_t (gate_opts).report (
-      fw::message_dispatch_error_event_t{});
+    fw::detail::dispatch_error_reporter_t (gate_opts).report (fw::message_dispatch_error_event_t{});
     return entered_future.wait_for (2s) == std::future_status::ready;
 }
 
@@ -584,4 +582,3 @@ struct client_server_location_runtime_test_access_t
     }
 };
 } // namespace zlink::framework::runtime::client_server
-

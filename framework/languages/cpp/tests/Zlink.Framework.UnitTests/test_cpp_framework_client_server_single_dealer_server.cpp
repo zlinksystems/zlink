@@ -209,7 +209,8 @@ TEST (ClientServerSingleDealer, WrongChannelDropsLogsPerMessageAndRepliesProtoco
               await_raw_reply (dealer.request ().message (rec).timeout (3s).async ().reply)
                 .result ();
             ASSERT_TRUE (reply) << "wrong-channel request must receive ProtocolError reply";
-            const auto wire = protocol::decode_record (reply.value (), protocol::record_kind_t::channel);
+            const auto wire =
+              protocol::decode_record (reply.value (), protocol::record_kind_t::channel);
             const auto header = messaging::envelope_codec_t{}.decode_header (wire.head, false);
             ASSERT_TRUE (header);
             EXPECT_EQ (messaging::message_kind_t::error, header.value ().kind);
@@ -332,8 +333,15 @@ TEST (ClientServerSingleDealer, FencingDeadlineSetsRouterWeightZeroAndRestoresOn
     // invoking the handler, and a fenced one-way send must be dropped and recorded once.
     {
         protocol::client_server_server_admission_t fdesc{
-          "fence-inflight", {'f', 'n'}, 1, 1, 100, fw::runtime::mesh::service_node_state_t::serving,
-          "default", 16 * 1024 * 1024, "tcp://127.0.0.1:0"};
+          "fence-inflight",
+          {'f', 'n'},
+          1,
+          1,
+          100,
+          fw::runtime::mesh::service_node_state_t::serving,
+          "default",
+          16 * 1024 * 1024,
+          "tcp://127.0.0.1:0"};
         cs::raw_client_server_server_t fserver (
           fw::test::runtime_failure_options (cs::raw_client_server_server_options_t{fdesc}));
         fserver.start ();
@@ -356,9 +364,9 @@ TEST (ClientServerSingleDealer, FencingDeadlineSetsRouterWeightZeroAndRestoresOn
                                             R"({"seq":77,"payload":"fenced"})", "fence-c1");
         auto pending =
           await_raw_reply (fdealer.request ().message (req_rec).timeout (2s).async ().reply);
-        auto send_rec = make_channel_record (messaging::message_kind_t::command, "fence-inflight",
-                                             cs_oneway_t::packet_name,
-                                             R"({"seq":78,"payload":"fenced-ow"})");
+        auto send_rec =
+          make_channel_record (messaging::message_kind_t::command, "fence-inflight",
+                               cs_oneway_t::packet_name, R"({"seq":78,"payload":"fenced-ow"})");
         fdealer.send ().message (send_rec).submit ();
         // Wait until the frames reach the server socket, then fence the server before pumping.
         ASSERT_TRUE (fserver.poll (2s).has_value ());
@@ -381,7 +389,8 @@ TEST (ClientServerSingleDealer, FencingDeadlineSetsRouterWeightZeroAndRestoresOn
 
         const auto reply = pending.result ();
         ASSERT_TRUE (reply) << "fenced server must reply Rejected rather than timing out";
-        const auto wire = protocol::decode_record (reply.value (), protocol::record_kind_t::channel);
+        const auto wire =
+          protocol::decode_record (reply.value (), protocol::record_kind_t::channel);
         const auto decoded = messaging::envelope_codec_t{}.decode_header (wire.head, false);
         ASSERT_TRUE (decoded);
         EXPECT_EQ (messaging::message_kind_t::error, decoded.value ().kind);
@@ -425,8 +434,14 @@ TEST (ClientServerSingleDealer, MalformedHeaderRequestReceivesNoReplyAndRecordsE
     for (const bool manual_path : {false, true}) {
         SCOPED_TRACE (manual_path ? "manual-accept" : "store-pump");
         protocol::client_server_server_admission_t desc{
-          "malformed-hdr", {'m', 'h', 's'}, 1, 1, 100,
-          fw::runtime::mesh::service_node_state_t::serving, "default", 16 * 1024 * 1024,
+          "malformed-hdr",
+          {'m', 'h', 's'},
+          1,
+          1,
+          100,
+          fw::runtime::mesh::service_node_state_t::serving,
+          "default",
+          16 * 1024 * 1024,
           "tcp://127.0.0.1:0"};
         cs::raw_client_server_server_t server (
           fw::test::runtime_failure_options (cs::raw_client_server_server_options_t{desc}));
@@ -457,8 +472,9 @@ TEST (ClientServerSingleDealer, MalformedHeaderRequestReceivesNoReplyAndRecordsE
                         return true;
                     }
                 } else {
-                    const auto res =
-                      server.pump_one (nullptr, nullptr, nullptr, &dispatch_options).result ().value ();
+                    const auto res = server.pump_one (nullptr, nullptr, nullptr, &dispatch_options)
+                                       .result ()
+                                       .value ();
                     if (res != cs::client_server_pump_result_t::no_data) {
                         EXPECT_EQ (cs::client_server_pump_result_t::protocol_error, res);
                         return true;
@@ -472,8 +488,7 @@ TEST (ClientServerSingleDealer, MalformedHeaderRequestReceivesNoReplyAndRecordsE
         // Case 1: unparseable header bytes ("{") -> NO reply, 1 dispatch error (action=drop).
         {
             auto bad_wire = protocol::encode_record (
-              protocol::record_kind_t::channel,
-              std::as_bytes (std::span<const char> ("{", 1)),
+              protocol::record_kind_t::channel, std::as_bytes (std::span<const char> ("{", 1)),
               std::as_bytes (std::span<const char> ("{}", 2)));
             auto pending =
               await_raw_reply (dealer.request ().message (bad_wire).timeout (300ms).async ().reply);
@@ -508,8 +523,10 @@ TEST (ClientServerSingleDealer, MalformedHeaderRequestReceivesNoReplyAndRecordsE
               dealer.request ().message (bad_field_wire).timeout (3s).async ().reply);
             ASSERT_TRUE (pump_one_inbound ());
             const auto reply = pending.result ();
-            ASSERT_TRUE (reply) << "parseable header with valid correlation_id must get error reply";
-            const auto wire = protocol::decode_record (reply.value (), protocol::record_kind_t::channel);
+            ASSERT_TRUE (reply)
+              << "parseable header with valid correlation_id must get error reply";
+            const auto wire =
+              protocol::decode_record (reply.value (), protocol::record_kind_t::channel);
             const auto decoded = messaging::envelope_codec_t{}.decode_header (wire.head, false);
             ASSERT_TRUE (decoded);
             EXPECT_EQ (messaging::message_kind_t::error, decoded.value ().kind);
@@ -565,8 +582,15 @@ TEST (ClientServerSingleDealer, StaleDisconnectDoesNotEraseReconnectedPeerAddres
     auto logger = log_app.logging ().create_logger ("s3-test");
 
     protocol::client_server_server_admission_t desc{
-      "s3-chan", {'s', '3'}, 1, 1, 100, fw::runtime::mesh::service_node_state_t::serving,
-      "default", 16 * 1024 * 1024, "tcp://127.0.0.1:0"};
+      "s3-chan",
+      {'s', '3'},
+      1,
+      1,
+      100,
+      fw::runtime::mesh::service_node_state_t::serving,
+      "default",
+      16 * 1024 * 1024,
+      "tcp://127.0.0.1:0"};
     auto opts = fw::test::runtime_failure_options (cs::raw_client_server_server_options_t{desc});
     opts.diagnostics_logger = logger;
     cs::raw_client_server_server_t server (std::move (opts));
@@ -583,10 +607,12 @@ TEST (ClientServerSingleDealer, StaleDisconnectDoesNotEraseReconnectedPeerAddres
     // Wait for and drain the real server monitor event first, then inject deterministic
     // connection_id sequence.
     std::size_t initial_drained = 0;
-    ASSERT_TRUE (wait_until ([&] {
-        initial_drained += server.drain_monitor_events ();
-        return initial_drained > 0u;
-    }, 2s));
+    ASSERT_TRUE (wait_until (
+      [&] {
+          initial_drained += server.drain_monitor_events ();
+          return initial_drained > 0u;
+      },
+      2s));
 
     zlink::monitor_event_t ev1{};
     ev1.event = zlink::monitor_event::connection_ready;
@@ -609,8 +635,8 @@ TEST (ClientServerSingleDealer, StaleDisconnectDoesNotEraseReconnectedPeerAddres
     server.observe_monitor_event (stale_disc);
 
     // Send a real wrong-channel message from peer_rid -> must still log 42002, not "(unknown)".
-    auto bad = make_channel_record (
-      messaging::message_kind_t::command, "other-chan", cs_oneway_t::packet_name, R"({"seq":1})");
+    auto bad = make_channel_record (messaging::message_kind_t::command, "other-chan",
+                                    cs_oneway_t::packet_name, R"({"seq":1})");
     dealer.send ().message (bad).submit ();
     zlink::received_t rec;
     server.router ().options ().recv_timeout (2s);
@@ -636,8 +662,15 @@ TEST (ClientServerSingleDealer, StaleDisconnectDoesNotEraseReconnectedPeerAddres
 TEST (ClientServerSingleDealer, ManualWrongChannelDoesNotStealMonitorSocketEvents)
 {
     protocol::client_server_server_admission_t desc{
-      "s2-chan", {'s', '2'}, 1, 1, 100, fw::runtime::mesh::service_node_state_t::serving,
-      "default", 16 * 1024 * 1024, "tcp://127.0.0.1:0"};
+      "s2-chan",
+      {'s', '2'},
+      1,
+      1,
+      100,
+      fw::runtime::mesh::service_node_state_t::serving,
+      "default",
+      16 * 1024 * 1024,
+      "tcp://127.0.0.1:0"};
     cs::raw_client_server_server_t server (
       fw::test::runtime_failure_options (cs::raw_client_server_server_options_t{desc}));
     fw::channel_capability_snapshot_t manual_cap;
@@ -655,8 +688,8 @@ TEST (ClientServerSingleDealer, ManualWrongChannelDoesNotStealMonitorSocketEvent
     ASSERT_TRUE (wait_for_monitor_readable (server.monitor (), 2s));
 
     // Send a real wrong-channel message from the connected peer whose address is not cached yet.
-    auto bad = make_channel_record (
-      messaging::message_kind_t::command, "other-chan", cs_oneway_t::packet_name, R"({"seq":1})");
+    auto bad = make_channel_record (messaging::message_kind_t::command, "other-chan",
+                                    cs_oneway_t::packet_name, R"({"seq":1})");
     dealer.send ().message (bad).submit ();
     zlink::received_t rec;
     server.router ().options ().recv_timeout (2s);
@@ -691,9 +724,7 @@ TEST (ClientServerSingleDealer, ClientRecordsProtocolErrorOnUnexpectedServerNonR
     auto client = fw::app_t::create ();
     client.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
         errors.attach (options.configure_dispatch ());
-        options.add_client_server_channel ("s4-unsolicited")
-          .client ()
-          .connect (ep);
+        options.add_client_server_channel ("s4-unsolicited").client ().connect (ep);
     });
     auto prov = client.advanced ().services ().build_provider ();
     running_app_t run_c (client);
@@ -723,8 +754,8 @@ TEST (ClientServerSingleDealer, ClientRecordsProtocolErrorOnUnexpectedServerNonR
     ASSERT_TRUE (client_rid.has_value ());
 
     // Rogue server sends an unsolicited one-way message directly to the client DEALER.
-    auto rogue_msg = make_channel_record (
-      messaging::message_kind_t::command, "s4-unsolicited", cs_oneway_t::packet_name, R"({"seq":1})");
+    auto rogue_msg = make_channel_record (messaging::message_kind_t::command, "s4-unsolicited",
+                                          cs_oneway_t::packet_name, R"({"seq":1})");
     router.send (*client_rid).message (rogue_msg).submit ();
 
     ASSERT_TRUE (errors.wait_for_count (1u, 2s))
@@ -751,8 +782,15 @@ TEST (ClientServerSingleDealer, InvalidInboundKindRepliesProtocolErrorAndRecords
     for (const bool manual_path : {false, true}) {
         SCOPED_TRACE (manual_path ? "manual" : "store");
         protocol::client_server_server_admission_t desc{
-          "s5-kind", {'s', '5'}, 1, 1, 100, fw::runtime::mesh::service_node_state_t::serving,
-          "default", 16 * 1024 * 1024, "tcp://127.0.0.1:0"};
+          "s5-kind",
+          {'s', '5'},
+          1,
+          1,
+          100,
+          fw::runtime::mesh::service_node_state_t::serving,
+          "default",
+          16 * 1024 * 1024,
+          "tcp://127.0.0.1:0"};
         cs::raw_client_server_server_t server (
           fw::test::runtime_failure_options (cs::raw_client_server_server_options_t{desc}));
         server.start ();
@@ -801,8 +839,10 @@ TEST (ClientServerSingleDealer, InvalidInboundKindRepliesProtocolErrorAndRecords
         ASSERT_TRUE (pumped);
 
         const auto reply = pending.result ();
-        ASSERT_TRUE (reply) << "invalid inbound kind with reply_token must receive ProtocolError reply";
-        const auto wire = protocol::decode_record (reply.value (), protocol::record_kind_t::channel);
+        ASSERT_TRUE (reply)
+          << "invalid inbound kind with reply_token must receive ProtocolError reply";
+        const auto wire =
+          protocol::decode_record (reply.value (), protocol::record_kind_t::channel);
         const auto decoded = messaging::envelope_codec_t{}.decode_header (wire.head, false);
         ASSERT_TRUE (decoded);
         EXPECT_EQ (messaging::message_kind_t::error, decoded.value ().kind);
@@ -875,7 +915,8 @@ TEST (ClientServerSingleDealer, OversizedServerReplyReturnsRejectedErrorReplyToC
           std::chrono::steady_clock::now () - started);
         ASSERT_TRUE (reply) << "client timed out instead of receiving Rejected error reply";
         EXPECT_LT (elapsed.count (), 1000);
-        const auto wire = protocol::decode_record (reply.value (), protocol::record_kind_t::channel);
+        const auto wire =
+          protocol::decode_record (reply.value (), protocol::record_kind_t::channel);
         const auto decoded = messaging::envelope_codec_t{}.decode_header (wire.head, false);
         ASSERT_TRUE (decoded);
         EXPECT_EQ (messaging::message_kind_t::error, decoded.value ().kind);
@@ -946,10 +987,12 @@ TEST (ClientServerSingleDealer, FencingDeadlineSetsWeightZeroEvenWhileStoreCallH
     // S7: On the same client+server channel, snapshot must reflect DEALER's weight=0 and !is_ready
     // (NOT overwrite with local_admission weight=100!).
     auto &cs_runtime = prov.get_required<fw::client_server_runtime_t> ();
-    ASSERT_TRUE (wait_until ([&] {
-        const auto s = cs_runtime.snapshot ("hang-fence");
-        return s.targets.size () == 1u && s.targets.front ().weight == 0 && !s.is_ready;
-    }, 2s))
+    ASSERT_TRUE (wait_until (
+      [&] {
+          const auto s = cs_runtime.snapshot ("hang-fence");
+          return s.targets.size () == 1u && s.targets.front ().weight == 0 && !s.is_ready;
+      },
+      2s))
       << "client_and_server snapshot ignored DEALER weight=0 by overwriting with local_admission";
 
     store->hang_all.store (false, std::memory_order_release);
@@ -993,9 +1036,9 @@ TEST (ClientServerSingleDealer, ManualServerParsesChannelHeaderExactlyOncePerMes
     std::vector<zlink::message_t> wires;
     wires.reserve (kCount);
     for (int i = 0; i < kCount; ++i)
-        wires.push_back (make_channel_record (
-          messaging::message_kind_t::command, "p2-once", cs_oneway_t::packet_name,
-          R"({"seq":1,"payload":"x"})"));
+        wires.push_back (make_channel_record (messaging::message_kind_t::command, "p2-once",
+                                              cs_oneway_t::packet_name,
+                                              R"({"seq":1,"payload":"x"})"));
 
 #ifndef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     GTEST_SKIP () << "requires ZLINK_FRAMEWORK_TEST_CREATION_PROBE";
@@ -1039,7 +1082,8 @@ TEST (ClientServerSingleDealer, ShutdownWaitDoesNotReturnEarlyBetweenMailboxClai
 
     auto &cs_runtime = dynamic_cast<cs::client_server_location_runtime_t &> (
       prov.get_required<fw::client_server_runtime_t> ());
-    auto owner = cs::client_server_location_runtime_test_access_t::server_owner (cs_runtime, "p5-race");
+    auto owner =
+      cs::client_server_location_runtime_test_access_t::server_owner (cs_runtime, "p5-race");
     ASSERT_NE (nullptr, owner);
 
     // Pause right after try_claim_owner removes the sole message from the mailbox.
@@ -1048,13 +1092,12 @@ TEST (ClientServerSingleDealer, ShutdownWaitDoesNotReturnEarlyBetweenMailboxClai
     std::promise<void> release_gap;
     auto gap_released = release_gap.get_future ().share ();
     std::once_flag once;
-    cs::client_server_location_runtime_test_access_t::set_after_claim_hook (
-      cs_runtime, [&] {
-          std::call_once (once, [&] {
-              entered_gap.set_value ();
-              gap_released.wait ();
-          });
-      });
+    cs::client_server_location_runtime_test_access_t::set_after_claim_hook (cs_runtime, [&] {
+        std::call_once (once, [&] {
+            entered_gap.set_value ();
+            gap_released.wait ();
+        });
+    });
 
     // Enqueue one synthetic record directly into the server mailbox without going through
     // bind_application_dispatch's outer wrapper, then call drain_server_owner directly.
@@ -1093,13 +1136,21 @@ TEST (ClientServerSingleDealer, ShutdownWaitDoesNotReturnEarlyBetweenMailboxClai
 // with Rejected and one-way sends must be dropped & recorded once, while requests accepted before
 // drain finish and reply normally on BOTH Store and Manual paths. Once the application queue
 // (mailbox) is closed for host shutdown, newly arriving requests end with ShuttingDown.
-TEST (ClientServerSingleDealer, DrainRejectsNewRequestAndSendWhileCompletingInflightOnStoreAndManual)
+TEST (ClientServerSingleDealer,
+      DrainRejectsNewRequestAndSendWhileCompletingInflightOnStoreAndManual)
 {
     for (const bool manual_path : {false, true}) {
         SCOPED_TRACE (manual_path ? "manual" : "store");
         protocol::client_server_server_admission_t desc{
-          "f5-drain", {'f', '5'}, 1, 1, 100, fw::runtime::mesh::service_node_state_t::serving,
-          "default", 16 * 1024 * 1024, "tcp://127.0.0.1:0"};
+          "f5-drain",
+          {'f', '5'},
+          1,
+          1,
+          100,
+          fw::runtime::mesh::service_node_state_t::serving,
+          "default",
+          16 * 1024 * 1024,
+          "tcp://127.0.0.1:0"};
         cs::raw_client_server_server_t server (
           fw::test::runtime_failure_options (cs::raw_client_server_server_options_t{desc}));
         server.start ();
@@ -1158,9 +1209,9 @@ TEST (ClientServerSingleDealer, DrainRejectsNewRequestAndSendWhileCompletingInfl
 
         // 2. Submit request #2, one-way send #3, and (on store path) request #4 onto the wire
         //    before weight=0 reaches the client (reproducing the Spec 03 §6 race).
-        auto drain_req = make_channel_record (messaging::message_kind_t::request, "f5-drain",
-                                              cs_echo_request_t::packet_name,
-                                              R"({"seq":2,"payload":"during-drain"})", "f5-drain-2");
+        auto drain_req = make_channel_record (
+          messaging::message_kind_t::request, "f5-drain", cs_echo_request_t::packet_name,
+          R"({"seq":2,"payload":"during-drain"})", "f5-drain-2");
         auto drain_pending =
           await_raw_reply (dealer.request ().message (drain_req).timeout (2s).async ().reply);
 
@@ -1173,15 +1224,17 @@ TEST (ClientServerSingleDealer, DrainRejectsNewRequestAndSendWhileCompletingInfl
             auto shutdown_req = make_channel_record (
               messaging::message_kind_t::request, "f5-drain", cs_echo_request_t::packet_name,
               R"({"seq":4,"payload":"after-seal"})", "f5-seal-4");
-            shutdown_pending.emplace (
-              await_raw_reply (dealer.request ().message (shutdown_req).timeout (2s).async ().reply));
+            shutdown_pending.emplace (await_raw_reply (
+              dealer.request ().message (shutdown_req).timeout (2s).async ().reply));
         }
 
         // Wait until the queued frames have reached the server socket, then begin drain.
-        ASSERT_TRUE (wait_until ([&] {
-            const auto ready = server.poll (10ms, true);
-            return ready.has_value () && *ready != zlink::poll_event_flag_t::none;
-        }, 2s));
+        ASSERT_TRUE (wait_until (
+          [&] {
+              const auto ready = server.poll (10ms, true);
+              return ready.has_value () && *ready != zlink::poll_event_flag_t::none;
+          },
+          2s));
         server.publish_draining ();
 
         // 3. Pump request #2 (must be rejected with Rejected and NOT enter mailbox) and
@@ -1237,8 +1290,8 @@ TEST (ClientServerSingleDealer, DrainRejectsNewRequestAndSendWhileCompletingInfl
         // 4. Complete and reply to in-flight request #1 accepted BEFORE drain.
         if (manual_path) {
             fw::detail::channel_reply_writer_t writer;
-            auto reply_header = writer.create_reply_header (
-              messaging::message_kind_t::response, "f5-drain", manual_pre_header);
+            auto reply_header = writer.create_reply_header (messaging::message_kind_t::response,
+                                                            "f5-drain", manual_pre_header);
             reply_header.content_type = "application/json";
             const auto body = zlink::message_t::from (R"({"seq":1,"server":"manual-ok"})");
             auto wire_reply =
@@ -1255,14 +1308,13 @@ TEST (ClientServerSingleDealer, DrainRejectsNewRequestAndSendWhileCompletingInfl
             std::optional<fw::runtime::mesh::service_mailbox_record_t> record;
             auto claim = server.mailbox ().try_claim_owner (
               fw::runtime::mesh::service_mailbox_domain_t::application, owner, 8, 1024 * 1024,
-              [&] (const auto &c) {
-                  record.emplace (std::move (*c->records.front ()));
-              });
+              [&] (const auto &c) { record.emplace (std::move (*c->records.front ())); });
             ASSERT_NE (nullptr, claim);
             ASSERT_TRUE (record.has_value ());
             EXPECT_EQ ("f5-pre-1", record->envelope_header.correlation_id);
             ASSERT_TRUE (server
-                           .reply (*record, zlink::message_t::from (R"({"seq":1,"server":"store-ok"})"),
+                           .reply (*record,
+                                   zlink::message_t::from (R"({"seq":1,"server":"store-ok"})"),
                                    "application/json")
                            .result ()
                            .value ());
@@ -1286,9 +1338,8 @@ TEST (ClientServerSingleDealer, DrainRejectsNewRequestAndSendWhileCompletingInfl
             const auto deadline = std::chrono::steady_clock::now () + 2s;
             bool pumped_sealed = false;
             while (!pumped_sealed && std::chrono::steady_clock::now () < deadline) {
-                const auto r = server.pump_one (nullptr, nullptr, nullptr, &dispatch_opts)
-                                 .result ()
-                                 .value ();
+                const auto r =
+                  server.pump_one (nullptr, nullptr, nullptr, &dispatch_opts).result ().value ();
                 if (r != cs::client_server_pump_result_t::no_data) {
                     EXPECT_EQ (cs::client_server_pump_result_t::backpressured, r);
                     pumped_sealed = true;
