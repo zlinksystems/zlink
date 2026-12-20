@@ -384,10 +384,10 @@ int zlink::socket_base_t::try_admit_send_parts_scoped (
             if (process_submit_commands () != 0)
                 return -1;
             submit_commands_processed = true;
-        }
-        if (unlikely (_ctx_terminated)) {
-            errno = ETERM;
-            return -1;
+            if (unlikely (_ctx_terminated)) {
+                errno = ETERM;
+                return -1;
+            }
         }
         for (size_t i = 0; i != count; ++i) {
             msg_t *const part = reinterpret_cast<msg_t *> (&parts_[i]);

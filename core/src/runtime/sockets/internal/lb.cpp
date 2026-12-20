@@ -287,13 +287,18 @@ zlink::pipe_t *zlink::lb_t::find_pipe_by_endpoint (
 int zlink::lb_t::sendpipe_to (
   pipe_t *pipe_, msg_t *msg_, pipe_message_admission_t *admission_out_,
   pipe_write_observer_fn observer_, void *observer_userdata_,
-  pipe_write_mode_t write_mode_)
+  pipe_write_mode_t write_mode_, int flags_override_)
 {
     if (admission_out_)
         *admission_out_ = pipe_message_admission_invalid;
     if (!pipe_ || !msg_ || !msg_->check ()) {
         errno = EFAULT;
         return -1;
+    }
+    if (flags_override_ >= 0) {
+        msg_->reset_flags (msg_t::more);
+        if ((flags_override_ & ZLINK_SNDMORE) != 0)
+            msg_->set_flags (msg_t::more);
     }
     if (!_pipes.contains (pipe_)) {
         errno = EHOSTUNREACH;

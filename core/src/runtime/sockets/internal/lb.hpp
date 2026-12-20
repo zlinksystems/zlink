@@ -53,11 +53,15 @@ class lb_t
 
     //  Sends the first frame to an already selected exact pipe. Multipart
     //  continuation then follows the ordinary _weighted_multipart_pipe fence.
+    //  When flags_override_ >= 0, msg_t::more is set from (flags_override_ &
+    //  ZLINK_SNDMORE) after validating msg_; when -1, msg_'s existing more
+    //  flag is preserved.
     int sendpipe_to (pipe_t *pipe_, msg_t *msg_,
                      pipe_message_admission_t *admission_out_ = NULL,
                      pipe_write_observer_fn observer_ = NULL,
                      void *observer_userdata_ = NULL,
-                     pipe_write_mode_t write_mode_ = pipe_write_incremental);
+                     pipe_write_mode_t write_mode_ = pipe_write_incremental,
+                     int flags_override_ = -1);
 
     //  Sends a message and stores the pipe that was used in pipe_.
     //  It is possible for this function to return success but keep pipe_

@@ -303,20 +303,14 @@ int zlink::socket_base_t::try_send_parts_scoped_once (
   const zlink_routing_id_t *target_rid_or_null_,
   socket_public_send_scope_t &send_scope_)
 {
-    if (!parts_ || part_count_ < 2 || !send_scope_.acquired ()) {
-        errno = EINVAL;
-        return -1;
-    }
-    if (target_rid_or_null_) {
-        if (options.type != ZLINK_CORE_SOCKET_ROUTER) {
-            errno = ENOTSUP;
-            return -1;
-        }
-    } else if (options.type != ZLINK_CORE_SOCKET_PAIR
-               && options.type != ZLINK_CORE_SOCKET_DEALER) {
-        errno = ENOTSUP;
-        return -1;
-    }
+    //  Public API entry (zlink_send / zlink_send_rid + validate_whole_send)
+    //  owns socket-type and parts/count validation.
+    zlink_assert (parts_ && part_count_ >= 2 && send_scope_.acquired ());
+    zlink_assert (
+      target_rid_or_null_
+        ? options.type == ZLINK_CORE_SOCKET_ROUTER
+        : (options.type == ZLINK_CORE_SOCKET_PAIR
+           || options.type == ZLINK_CORE_SOCKET_DEALER));
 
     //  DONTWAIT consumes parts on both success and failure with no internal
     //  retry (README.ko.md:1092-1095), so skip per-part retry copies.
@@ -582,18 +576,14 @@ int zlink::socket_base_t::send_completion_submit_blocking (
   zlink_msg_t *parts_, size_t part_count_,
   const zlink_routing_id_t *target_rid_or_null_)
 {
-    if (!parts_ || part_count_ == 0) {
-        errno = EFAULT;
-        return -1;
-    }
-
+    //  Public API entry (zlink_send / zlink_send_rid + validate_whole_send)
+    //  owns socket-type and parts/count validation.
+    zlink_assert (parts_ && part_count_ > 0);
     const int type = options.type;
-    if (type != ZLINK_CORE_SOCKET_PAIR && type != ZLINK_CORE_SOCKET_DEALER
-        && type != ZLINK_CORE_SOCKET_ROUTER
-        && type != ZLINK_CORE_SOCKET_STREAM) {
-        errno = ENOTSUP;
-        return -1;
-    }
+    zlink_assert (type == ZLINK_CORE_SOCKET_PAIR
+                  || type == ZLINK_CORE_SOCKET_DEALER
+                  || type == ZLINK_CORE_SOCKET_ROUTER
+                  || type == ZLINK_CORE_SOCKET_STREAM);
     if (type == ZLINK_CORE_SOCKET_PAIR && part_count_ == 1
         && !socket_submit_retry_fault::pending ()) {
         const completion_submit_fast_result_t fast_result =
