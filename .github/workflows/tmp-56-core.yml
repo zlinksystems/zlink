@@ -1,0 +1,264 @@
+name: Temporary Core Linux Build (56)
+
+# The read-versions and build-linux jobs of build.yml, unchanged. Only the trigger differs.
+on:
+  push:
+    branches:
+      - 'tmp/56-core-**'
+
+env:
+  ARTIFACT_RETENTION_DAYS: 30
+
+jobs:
+  read-versions:
+    name: Read Version Information
+    runs-on: ubuntu-24.04
+    outputs:
+      libzlink_version: ${{ steps.versions.outputs.libzlink_version }}
+      libzlink_lib_suffix: ${{ steps.versions.outputs.libzlink_lib_suffix }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Read versions from VERSION file
+        id: versions
+        env:
+          INPUT_LIBZLINK_VERSION: ${{ inputs.libzlink_version }}
+        run: |
+          LIBZLINK_VERSION_MAJOR=$(grep '^LIBZLINK_VERSION_MAJOR=' VERSION | cut -d'=' -f2)
+          LIBZLINK_VERSION_MINOR=$(grep '^LIBZLINK_VERSION_MINOR=' VERSION | cut -d'=' -f2)
+          LIBZLINK_VERSION_PATCH=$(grep '^LIBZLINK_VERSION_PATCH=' VERSION | cut -d'=' -f2)
+          REPOSITORY_LIBZLINK_VERSION=$(grep '^LIBZLINK_VERSION=' VERSION | cut -d'=' -f2)
+
+          if ! [[ "${REPOSITORY_LIBZLINK_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "invalid LIBZLINK_VERSION in VERSION: ${REPOSITORY_LIBZLINK_VERSION}" >&2
+            exit 1
+          fi
+          COMPONENT_VERSION="${LIBZLINK_VERSION_MAJOR}.${LIBZLINK_VERSION_MINOR}.${LIBZLINK_VERSION_PATCH}"
+          if [[ "${COMPONENT_VERSION}" != "${REPOSITORY_LIBZLINK_VERSION}" ]]; then
+            echo "VERSION components ${COMPONENT_VERSION} do not match LIBZLINK_VERSION ${REPOSITORY_LIBZLINK_VERSION}" >&2
+            exit 1
+          fi
+
+          # An omitted manual input uses VERSION. A supplied input may only
+          # confirm that exact repository runtime version.
+          LIBZLINK_VERSION="${REPOSITORY_LIBZLINK_VERSION}"
+          if [[ -n "${INPUT_LIBZLINK_VERSION}" ]]; then
+            if ! [[ "${INPUT_LIBZLINK_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "invalid libzlink_version input: ${INPUT_LIBZLINK_VERSION}" >&2
+              exit 1
+            fi
+            if [[ "${INPUT_LIBZLINK_VERSION}" != "${REPOSITORY_LIBZLINK_VERSION}" ]]; then
+              echo "manual version ${INPUT_LIBZLINK_VERSION} does not match VERSION ${REPOSITORY_LIBZLINK_VERSION}" >&2
+              exit 1
+            fi
+          fi
+
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            if [[ ! "${GITHUB_REF_NAME}" =~ ^core/v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[1-9][0-9]*)?$ ]]; then
+              echo "invalid Core release tag: ${GITHUB_REF_NAME}" >&2
+              exit 1
+            fi
+            TAG_RUNTIME_VERSION="${BASH_REMATCH[1]}"
+            if [[ "${TAG_RUNTIME_VERSION}" != "${REPOSITORY_LIBZLINK_VERSION}" ]]; then
+              echo "tag runtime ${TAG_RUNTIME_VERSION} does not match VERSION ${REPOSITORY_LIBZLINK_VERSION}" >&2
+              exit 1
+            fi
+          fi
+
+          LIBZLINK_LIB_SUFFIX="${LIBZLINK_VERSION_MAJOR}_${LIBZLINK_VERSION_MINOR}_${LIBZLINK_VERSION_PATCH}"
+
+          echo "libzlink_version=${LIBZLINK_VERSION}" >> $GITHUB_OUTPUT
+          echo "libzlink_lib_suffix=${LIBZLINK_LIB_SUFFIX}" >> $GITHUB_OUTPUT
+
+          echo "Using libzlink version: ${LIBZLINK_VERSION}"
+          echo "Using windows lib suffix: ${LIBZLINK_LIB_SUFFIX}"
+
+  build-linux:
+    name: Build Linux x64
+    # Deliberately a different GCC major version than the `verify` job
+    # below (ubuntu-24.04). libzlink.a is an LTO archive; linking it is
+    # only a real test of "does the distributed static archive link on a
+    # downstream toolchain" if that toolchain differs from the one that
+    # built it. Aligning these runners would make the find_package(CONFIG)
+    # static-link smoke in `verify` pass regardless of a real cross-
+    # toolchain break (issue #397 caught exactly this: libzlink.a built
+    # here under GCC 11.3 failed to link under GCC 13.1 in `verify`,
+    # because BUILD_STATIC still inherited global LTO). Do not "fix" this
+    # by matching the runners.
+    runs-on: ubuntu-22.04
+    needs: read-versions
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install build dependencies
+        run: |
+          bash scripts/ci/apt-drop-microsoft-source.sh
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            git \
+            pkg-config \
+            libssl-dev
+
+      - name: Build libzlink and the UDP client, then test libzlink
+        run: |
+          chmod +x ./core/builds/linux/build.sh
+          ./core/builds/linux/build.sh x64 "ON"
+
+      # Functional smoke of the multi-socket C perf runners under the 0.16.0
+      # pull-completion contract (8 clients, 2 s, tcp, 4 KiB and 64 KiB). It
+      # judges completion and RESULT presence only, never throughput, so it is
+      # deterministic on a small runner; a stalled pattern fails within the
+      # timeout instead of hanging. Uses a no-LTO library build: the smoke is
+      # about behaviour, not instruction counts.
+      - name: Multi perf smoke (pull-completion contract)
+        run: |
+          cmake -S core -B core/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_LTO=OFF \
+            -DZLINK_BUILD_TESTS=OFF \
+            -DBUILD_TESTS=OFF \
+            -DBUILD_BENCHMARKS=OFF \
+            -DWITH_DOCS=OFF
+          cmake --build core/build --parallel 2 --target libzlink
+          ZLINK_CORE_SOURCE=local CCU=8 DUR=2 TIMEOUT=600 \
+            bash bindings/c/perf/ci_multi_smoke.sh
+
+      - name: Build C binding perf targets and run binding tests
+        run: ZLINK_CORE_SOURCE=local nice -n 10 bash bindings/c/tests/run_tests.sh
+
+      - name: Verify WebSocket build without TLS
+        run: |
+          cmake -S core -B build-linux-x64-no-tls \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED=ON \
+            -DBUILD_STATIC=ON \
+            -DBUILD_TESTS=ON \
+            -DBUILD_BENCHMARKS=OFF \
+            -DWITH_DOCS=OFF \
+            -DWITH_TLS=OFF
+          cmake --build build-linux-x64-no-tls --parallel 2 \
+            --target libzlink test_capabilities test_asio_ws
+          if ldd build-linux-x64-no-tls/lib/libzlink.so | grep -E 'lib(ssl|crypto)'; then
+            echo "TLS-disabled libzlink unexpectedly links OpenSSL" >&2
+            exit 1
+          fi
+          ctest --test-dir build-linux-x64-no-tls --output-on-failure \
+            -R '^(test_capabilities|test_asio_ws)$'
+          cmake -S core -B build-linux-x64-static-only-no-tls \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED=OFF \
+            -DBUILD_STATIC=ON \
+            -DBUILD_TESTS=OFF \
+            -DBUILD_BENCHMARKS=OFF \
+            -DWITH_DOCS=OFF \
+            -DWITH_TLS=OFF
+          cmake --build build-linux-x64-static-only-no-tls --parallel 2 \
+            --target libzlink-static
+
+      - name: Verify build output
+        run: test -f core/dist/linux-x64/libzlink.so
+
+      # `nm`/`file`/`ar t` all read a GCC LTO object as an ordinary one --
+      # it keeps a real ELF symbol table for archiver bookkeeping
+      # regardless (issue #397; CI run 34948757858 shipped a
+      # bytecode-only libzlink.a that nm/file both read as fine).
+      #
+      # Two earlier versions of this check got the actual condition
+      # wrong:
+      # - Checking for an empty .text section flagged a false positive:
+      #   a translation unit with no function bodies (e.g.
+      #   src/runtime/utils/precompiled.cpp, just one #include)
+      #   legitimately has an empty .text with or without LTO
+      #   (CI run 34962128541, linux-arm64).
+      # - Checking for the `__gnu_lto_slim` marker symbol (GCC's own
+      #   marker for slim/bytecode-only LTO objects, present only when
+      #   there is no real code at all) missed a *fat* LTO object -- one
+      #   built with -ffat-lto-objects, containing real object code
+      #   alongside the bytecode. That seemed safe (the real code is
+      #   right there to link against) but is not: GCC's LTO linker
+      #   plugin reads any .gnu.lto_* section it finds and tries to
+      #   resolve it, real code sitting next to it or not, so a fat
+      #   archive fails to link cross-toolchain-version with the exact
+      #   same fatal error a slim one does (CI run 34967905036 reproduced
+      #   it against a fat archive that had already passed the
+      #   __gnu_lto_slim check). core/CMakeLists.txt no longer produces
+      #   fat objects for this reason -- libzlink-static always compiles
+      #   its own sources with LTO off -- but this check now verifies
+      #   that directly instead of trusting the CMake logic never
+      #   regresses: a distributed static archive must carry no
+      #   .gnu.lto_* section of any kind, fat or slim. `readelf -S`
+      #   reports section names directly.
+      #
+      # Verified all three ways this has gone wrong before, against real
+      # archives, not just the current one: a worktree at 7e39007c5b
+      # (bytecode-only/slim, the commit CI run 34948757858 broke on) --
+      # 152/154 members carry a .gnu.lto_* section, correctly caught; a
+      # worktree at 40781e1a56 forced down the -ffat-lto-objects path
+      # (fat) -- 152/154 members still carry .gnu.lto_* sections despite
+      # having real code too, also correctly caught, which is exactly
+      # what __gnu_lto_slim (0/154 on that same archive) missed; and the
+      # current archive (libzlink-static compiling its own sources, IPO
+      # off) -- 0/154. See this change's commit message for the exact
+      # commands.
+      - name: Verify static archive is portable object code, not LTO bytecode
+        run: |
+          set -euo pipefail
+          lib="$(pwd)/core/dist/linux-x64/lib/libzlink.a"
+          work="$(mktemp -d)"
+          (cd "$work" && ar x "$lib")
+          fail=0
+          for obj in "$work"/*.o; do
+            if readelf -S "$obj" | grep -q '\.gnu\.lto_'; then
+              echo "LTO bytecode present (fat or slim): $(basename "$obj")" >&2
+              fail=1
+            fi
+          done
+          rm -rf "$work"
+          if [ "$fail" -ne 0 ]; then
+            echo "libzlink.a has members carrying LTO bytecode -- GCC's LTO linker plugin will try to resolve it and fail across toolchain versions even if real object code sits alongside it (issue #397)." >&2
+            exit 1
+          fi
+          echo "OK: no libzlink.a member carries a .gnu.lto_* section."
+
+      # The shared library's version script keeps Core's vendored Boost out of
+      # a consumer's reach; libzlink.a had no equivalent and carried ~2,400
+      # Boost definitions as ordinary external symbols. A consumer that
+      # compiles its own Boost from different headers collapses the two onto
+      # one definition, and since boost::asio::io_context is 16 bytes in Boost
+      # 1.85 and 24 in 1.92, the first zlink_bind() then segfaults inside
+      # service_registry::do_use_service (issue #418). core/CMakeLists.txt
+      # gives the archive the same public surface as the shared library with a
+      # post-build step; this checks the shipped file rather than trusting that
+      # step, reading the allowed names from the same core/src/libzlink.vers.
+      #
+      # Verified in both directions on linux-x64 before it was added, against
+      # real archives: the pre-fix archive built at 10b6597c57 -- rejected,
+      # "exports 5490 symbol(s) outside the public C ABI ... (of which 2425
+      # name boost)"; the archive this build produces -- "OK: libzlink.a
+      # exports 99 symbols, all of them the public C ABI". The same two
+      # archives were then linked into one binary each with a Boost 1.92
+      # consumer: the first segfaulted in zlink_bind with the issue's exact
+      # stack, the second completed a TCP round trip. Windows is deliberately
+      # not checked the same way: its static .lib has the same exposure (3,616
+      # defined Boost symbols in the published 1.2.0
+      # libzlink-v143-mt-s-1_2_0.lib) but MSVC has no way to localize a symbol
+      # in a static library -- link.exe has no relocatable link, lib.exe has no
+      # visibility control, and the toolchain has no objcopy. The vcpkg port
+      # keeps building Core from source for Windows static triplets.
+      - name: Verify static archive exports only the public C ABI
+        run: |
+          set -euo pipefail
+          bash core/tools/check_static_archive_exports.sh \
+            "core/dist/linux-x64/lib/libzlink.a" \
+            core/src/libzlink.vers
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: libzlink-linux-x64
+          path: core/dist/linux-x64/
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
