@@ -51,6 +51,15 @@ class lb_t
       connected_pipe_filter_fn filter_ = NULL,
       void *filter_userdata_ = NULL) const;
 
+    //  Attempts to commit a complete multipart record (with msg_t::more
+    //  already normalized on parts_[0..part_count_-1]) to an already selected
+    //  pipe in one pipe transaction. Checks membership, weight > 0, and no
+    //  in-progress record in one place; returns false without modifying parts_
+    //  so the caller falls back to the ordinary per-frame path on the same pipe.
+    bool try_send_record_to (pipe_t *pipe_,
+                             msg_t *parts_,
+                             size_t part_count_);
+
     //  Sends the first frame to an already selected exact pipe. Multipart
     //  continuation then follows the ordinary _weighted_multipart_pipe fence.
     //  When flags_override_ >= 0, msg_t::more is set from (flags_override_ &
@@ -153,6 +162,12 @@ class lb_t
     void mark_selection_dirty ();
     void rebuild_selection_order ();
     void restore_request_limited_pipes ();
+    bool try_write_unobserved_multipart_record (
+      pipe_t *pipe_,
+      msg_t *parts_,
+      size_t part_count_,
+      bool set_more_flags_,
+      pipe_message_admission_t *admission_out_);
     bool try_write_complete_record (pipe_t *pipe_,
                                     msg_t *parts_,
                                     size_t part_count_,

@@ -284,6 +284,19 @@ zlink::pipe_t *zlink::lb_t::find_pipe_by_endpoint (
     return NULL;
 }
 
+bool zlink::lb_t::try_send_record_to (pipe_t *pipe_,
+                                      msg_t *parts_,
+                                      size_t part_count_)
+{
+    if (!pipe_ || !parts_ || part_count_ < 2 || _more || _dropping
+        || !_pipes.contains (pipe_)
+        || _entries[_pipes.index (pipe_)].weight == 0)
+        return false;
+
+    return try_write_unobserved_multipart_record (pipe_, parts_, part_count_,
+                                                  false, NULL);
+}
+
 int zlink::lb_t::sendpipe_to (
   pipe_t *pipe_, msg_t *msg_, pipe_message_admission_t *admission_out_,
   pipe_write_observer_fn observer_, void *observer_userdata_,
@@ -488,6 +501,32 @@ void zlink::lb_t::commit_weighted_candidate (
 
     _entries[selected_index_].running_value -=
       static_cast<int64_t> (total_weight_);
+}
+
+bool zlink::lb_t::try_write_unobserved_multipart_record (
+  pipe_t *pipe_,
+  msg_t *parts_,
+  size_t part_count_,
+  bool set_more_flags_,
+  pipe_message_admission_t *admission_out_)
+{
+    if (set_more_flags_) {
+        for (size_t i = 0; i != part_count_; ++i) {
+            parts_[i].reset_flags (msg_t::more);
+            if (i + 1 < part_count_)
+                parts_[i].set_flags (msg_t::more);
+        }
+    }
+    if (!pipe_->try_write_complete_record_and_flush (parts_, part_count_)) {
+        if (admission_out_)
+            *admission_out_ = pipe_->check_write_admission ();
+        return false;
+    }
+    for (size_t i = 0; i != part_count_; ++i) {
+        const int rc = parts_[i].init ();
+        errno_assert (rc == 0);
+    }
+    return true;
 }
 
 bool zlink::lb_t::try_write_complete_record (pipe_t *pipe_,
