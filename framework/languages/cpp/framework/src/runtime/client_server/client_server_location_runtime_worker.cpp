@@ -379,8 +379,7 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
                     ? std::chrono::milliseconds (-1)
                     : std::chrono::ceil<std::chrono::milliseconds> (wake_at - after_pump);
                 const offload_executor_t::receive_pause_t pause (*_transport_workers, role);
-                count =
-                  _transport_poller->wait (role.poll_events.data (), capacity, wait_timeout);
+                count = _transport_poller->wait (role.poll_events.data (), capacity, wait_timeout);
             }
             bool woke_by_timer = false;
             for (std::size_t i = 0; i < count; ++i) {

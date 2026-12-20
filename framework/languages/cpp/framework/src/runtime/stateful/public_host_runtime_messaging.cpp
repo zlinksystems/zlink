@@ -322,12 +322,12 @@ public_host_runtime_t::send_to_spot_from (std::string source_spot_id,
                                                     std::move (source_spot_id));
           return [] (std::shared_ptr<public_host_runtime_t> owner,
                      std::vector<std::uint8_t> target_rid, std::string source_spot,
-                     protocol::spot_route_fence_t route,
-                     protocol::application_payload_t payload) -> task_t<zlink::submit_result_t> {
+                     protocol::spot_route_fence_t route, protocol::application_payload_t payload)
+                   -> task_t<zlink::submit_result_t> {
               co_return co_await owner->transport ().send_to_spot_result (
                 target_rid, source_spot, route, std::move (payload));
           }(std::move (host), target_node_rid.to_bytes (), std::move (source_spot_id),
-            std::move (target), host->encode_application (parts, metadata));
+                   std::move (target), host->encode_application (parts, metadata));
       });
 }
 

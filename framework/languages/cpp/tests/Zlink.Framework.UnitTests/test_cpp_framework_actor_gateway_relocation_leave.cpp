@@ -157,8 +157,8 @@ int malformed_actor_left_does_not_abort_its_infrastructure_batch ()
     // Inject one malformed original into the same infrastructure owner queue
     // so both records are claimed in a single batch to exercise batch isolation.
     if (!transport.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
-          mesh::raw_mesh_node_owner_t::owner_key (rid), domain, {zlink::message_t::from (truncated)},
-          rid, std::nullopt, 1))
+          mesh::raw_mesh_node_owner_t::owner_key (rid), domain,
+          {zlink::message_t::from (truncated)}, rid, std::nullopt, 1))
         || !transport.send_actor_left (rid, std::move (frame)).result ().value ())
         return 1;
     if (transport.mailbox ().pending_messages (domain) != 2)
