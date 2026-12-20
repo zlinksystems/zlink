@@ -114,13 +114,13 @@ public final class ZLinkClientServerFailurePropagationTest {
             assertTrue(dispatcher.dispatchClientServerRaw("orders", valid, permit));
             assertTrue(
                     replied.await(5, TimeUnit.SECONDS), "Slot.reject must reply to valid request");
+            awaitClosedAndZeroPermits(valid, queue);
             ZLinkTelemetryTestFence.awaitIdle();
 
             assertEquals(1, replyCount.get(), "Slot.reject must reply once to parseable request");
             assertEquals("internal_failure", replyCode.get());
             assertEquals("corr-reject", replyCorr.get());
             assertEquals("null", replyBody.get());
-            awaitClosedAndZeroPermits(valid, queue);
             assertEquals(
                     1,
                     logs.stream()
