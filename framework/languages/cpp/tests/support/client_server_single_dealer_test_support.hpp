@@ -575,9 +575,10 @@ struct client_server_location_runtime_test_access_t
                                std::shared_ptr<raw_client_server_server_t> owner,
                                std::string channel)
     {
+        (void) channel;
         return runtime::handler_coroutine_executor ().submit<void> (
-          [&runtime, owner = std::move (owner), channel = std::move (channel)] () mutable {
-              return runtime.drain_server_owner (std::move (owner), std::move (channel));
+          [&runtime, owner = std::move (owner)] () mutable {
+              return runtime.drain_server_owner (std::move (owner));
           });
     }
 };

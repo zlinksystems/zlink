@@ -536,39 +536,26 @@ void client_server_location_runtime_t::start_server (
     auto &server = *_servers.emplace (channel.name, std::move (entry)).first->second;
     auto raw = _server_owners->start (channel, std::move (transport));
     server.owner = raw;
-    raw->mailbox ().bind_application_dispatch (
-      {},
-      [this, weak = std::weak_ptr<raw_client_server_server_t> (raw)] (const std::string &owner) {
+    raw->queue ().bind_dispatch (
+      [this, weak = std::weak_ptr<raw_client_server_server_t> (raw)] {
           auto server = weak.lock ();
           if (!server)
               return;
-          {
-              std::lock_guard lock (_server_progress_mutex);
-              ++_active_application_drains;
-          }
           std::optional<task_t<void>> task;
           try {
               task.emplace (runtime::handler_coroutine_executor ().submit<void> (
-                [this, server = std::move (server), owner] () mutable {
-                    return drain_server_owner (std::move (server), std::move (owner));
+                [this, server = std::move (server)] () mutable {
+                    return drain_server_owner (std::move (server));
                 }));
           }
           catch (const std::exception &) {
               _channel_runtime.runtime_failures ()->report (std::current_exception ());
-              std::lock_guard lock (_server_progress_mutex);
-              --_active_application_drains;
-              _server_progress_changed.notify_all ();
               return;
           }
           try {
               detail::observe_task_terminal (*task, [this] (const result_t<void> &result) {
                   if (!result)
                       _channel_runtime.runtime_failures ()->report (result.exception ());
-                  {
-                      std::lock_guard lock (_server_progress_mutex);
-                      --_active_application_drains;
-                      _server_progress_changed.notify_all ();
-                  }
               });
           }
           catch (const std::exception &) {
@@ -817,9 +804,8 @@ void client_server_location_runtime_t::seal_application_dispatch () noexcept
                       servers.push_back (std::move (owner));
           })
           .get ();
-        std::lock_guard dispatch_lock (_server_progress_mutex);
         for (auto &server : servers)
-            server->mailbox ().close ();
+            server->queue ().close ();
     }
     catch (const std::exception &) {
         _channel_runtime.runtime_failures ()->report (std::current_exception ());
@@ -867,22 +853,11 @@ bool client_server_location_runtime_t::wait_for_accepted_callbacks_until (
             if (!task->result_for (remaining))
                 return false;
         }
-        std::unique_lock lock (_server_progress_mutex);
-        const auto settled = [&] {
-            if (_active_application_drains != 0)
+        for (const auto &server : servers) {
+            if (!server.owner->queue ().wait_until_drained (deadline))
                 return false;
-            for (const auto &server : servers) {
-                if (server.owner->mailbox ().pending_messages (
-                      mesh::service_mailbox_domain_t::application)
-                    != 0)
-                    return false;
-            }
-            return true;
-        };
-        while (!settled () && std::chrono::steady_clock::now () < deadline) {
-            _server_progress_changed.wait_until (lock, deadline);
         }
-        return settled ();
+        return true;
     }
     catch (const std::exception &) {
         _channel_runtime.runtime_failures ()->report (std::current_exception ());
@@ -1000,7 +975,7 @@ void client_server_location_runtime_t::stop_servers (std::chrono::steady_clock::
       .get ();
     for (auto &[channel_name, server] : servers) {
         if (const auto raw = server->owner.lock ())
-            raw->mailbox ().bind_application_dispatch ({}, {});
+            raw->queue ().bind_dispatch ({});
         if (server->published_descriptor) {
             failures.capture ([&] {
                 (void) infrastructure_result ([this, descriptor = *server->published_descriptor,

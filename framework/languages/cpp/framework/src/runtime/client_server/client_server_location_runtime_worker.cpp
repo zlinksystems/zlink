@@ -128,12 +128,12 @@ using location_runtime_worker::next_transport_poller_slot;
 task_t<bool>
 pump_server_transport (std::shared_ptr<raw_client_server_server_t> server,
                        std::shared_ptr<application_job_queue_t> application_jobs,
-                       std::shared_ptr<application_job_queue_t::permit_t> application_permit,
+                       application_job_queue_t::permit_t application_permit,
                        receive_batch_budget_t budget,
                        const dispatch_options_t *dispatch_options)
 {
     bool progressed = (co_await server->drain_monitor_events_task ()) != 0;
-    std::vector<received_application_record_t> application_records;
+    std::vector<client_server_record_t> application_records;
     while (application_permit && budget.can_receive ()) {
         const auto result = co_await server->pump_one (std::move (application_permit), &budget,
                                                        &application_records, dispatch_options);
@@ -144,8 +144,7 @@ pump_server_transport (std::shared_ptr<raw_client_server_server_t> server,
         if (budget.exhausted ())
             break;
         if (auto next = application_jobs->try_reserve_supply ())
-            application_permit =
-              std::make_shared<application_job_queue_t::permit_t> (std::move (*next));
+            application_permit = std::move (*next);
     }
     (void) co_await server->enqueue_application_records (application_records, dispatch_options);
     co_return progressed;
@@ -728,11 +727,9 @@ task_t<void> client_server_location_runtime_t::pump ()
                         }
                     }
                     if (installed) {
-                        auto task = std::make_shared<task_t<bool>> (pump_server_transport (
-                          raw, _application_jobs,
-                          std::make_shared<application_job_queue_t::permit_t> (
-                            std::move (*reserved)),
-                          {}, &_channel_runtime.dispatch_options_ref ()));
+                        auto task = std::make_shared<task_t<bool>> (
+                          pump_server_transport (raw, _application_jobs, std::move (*reserved), {},
+                                                 &_channel_runtime.dispatch_options_ref ()));
                         {
                             std::lock_guard dispatch_lock (_server_progress_mutex);
                             state->task = task;

@@ -42,7 +42,7 @@ framework_runtime_state_t client_server_framework_state (mesh::service_node_stat
 task_t<bool>
 pump_server_transport (std::shared_ptr<raw_client_server_server_t> server,
                        std::shared_ptr<application_job_queue_t> application_jobs,
-                       std::shared_ptr<application_job_queue_t::permit_t> application_permit,
+                       application_job_queue_t::permit_t application_permit,
                        receive_batch_budget_t budget = {},
                        const dispatch_options_t *dispatch_options = nullptr);
 
@@ -129,9 +129,9 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     publish_snapshot_locked (client_server_channel_snapshot_t current,
                              const std::shared_ptr<observer_t> &initial_observer = {}) const;
     boost::asio::awaitable<result_t<void>>
-    drain_server_owner (std::shared_ptr<raw_client_server_server_t> server, std::string owner);
+    drain_server_owner (std::shared_ptr<raw_client_server_server_t> server);
     task_t<void> dispatch_server_record (std::shared_ptr<raw_client_server_server_t> server,
-                                         mesh::service_mailbox_record_t record);
+                                         client_server_dispatch_queue_t::active_record_t claimed);
     void stop_servers (std::chrono::steady_clock::time_point deadline);
     void stop_clients ();
 
@@ -198,12 +198,11 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     std::stop_source _stop;
     std::stop_token stop_token ();
     // Guards short updates only and is never held across a wait: queued worker
-    // requests, _active_application_drains, server_entry_t::pump_task and publication of
-    // pump_task_state_t::task. The worker owns poller changes and publication.
+    // requests, server_entry_t::pump_task and publication of pump_task_state_t::task.
+    // The worker owns poller changes and publication.
     std::mutex _server_progress_mutex;
     std::condition_variable _server_progress_changed;
     std::vector<std::shared_ptr<worker_request_t>> _worker_requests;
-    std::size_t _active_application_drains = 0;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     std::shared_ptr<raw_client_server_server_t>
     server_owner_for_tests (const std::string &channel_name) const;

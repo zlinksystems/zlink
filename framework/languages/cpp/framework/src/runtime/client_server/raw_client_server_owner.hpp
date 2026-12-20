@@ -18,7 +18,6 @@
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/client_server/client_server_dispatch_queue.hpp"
 #include "runtime/dispatch/application_job_queue.hpp"
-#include "runtime/mesh/service_mailbox.hpp"
 #include "runtime/protocol/record_envelope.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 
@@ -81,15 +80,6 @@ enum class client_server_pump_result_t
     protocol_error
 };
 
-// A received application record and its permit. The permit becomes a queued job only
-// when the owner mailbox admits the record (under the mailbox lock, before any claim),
-// so admission is the one acceptance point.
-struct received_application_record_t
-{
-    mesh::service_mailbox_record_t record;
-    std::shared_ptr<application_job_queue_t::permit_t> permit;
-};
-
 struct raw_client_server_server_options_t
 {
     protocol::client_server_server_admission_t descriptor;
@@ -129,9 +119,9 @@ class raw_client_server_server_t
     void close (std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
     std::string endpoint () const;
     std::string bound_endpoint () const;
+    const std::string &channel_name () const noexcept { return _options.descriptor.channel_name; }
     protocol::client_server_server_admission_t descriptor () const;
     client_server_dispatch_queue_t &queue () noexcept;
-    mesh::service_mailbox_t &mailbox () noexcept;
 
     std::size_t drain_monitor_events ();
     task_t<std::size_t> drain_monitor_events_task ();
@@ -139,26 +129,26 @@ class raw_client_server_server_t
     void fail_next_monitor_drain_for_tests ();
 #endif
     task_t<client_server_pump_result_t>
-    pump_one (std::shared_ptr<application_job_queue_t::permit_t> application_permit = {},
+    pump_one (application_job_queue_t::permit_t application_permit = {},
               receive_batch_budget_t *budget = nullptr,
-              std::vector<received_application_record_t> *application_records = nullptr,
+              std::vector<client_server_record_t> *application_records = nullptr,
               const dispatch_options_t *dispatch_options = nullptr);
     task_t<client_server_pump_result_t>
-    enqueue_application_records (std::vector<received_application_record_t> &records,
+    enqueue_application_records (std::vector<client_server_record_t> &records,
                                  const dispatch_options_t *dispatch_options = nullptr);
     // Shared inbound gate for Manual server_loop_t: enforces kind=0x02,
     // header syntax + reply-route-remains, and wrong-channel drop + per-message error log.
-    // Optionally moves the validated ChannelHeader into decoded_header_out so the
-    // dispatcher does not parse it a second time.
+    // Slices the wire payload into received.first_part() once and optionally moves the
+    // validated ChannelHeader into decoded_header_out so the worker does not decode again.
     bool accept_manual_inbound (zlink::received_t &received,
                                 const dispatch_options_t *dispatch_options = nullptr,
                                 messaging::envelope_header_t *decoded_header_out = nullptr);
-    task_t<bool> reply (const mesh::service_mailbox_record_t &request,
+    task_t<bool> reply (const client_server_record_t &request,
                         const protocol::application_payload_t &payload);
-    task_t<bool> reply (const mesh::service_mailbox_record_t &request,
+    task_t<bool> reply (const client_server_record_t &request,
                         zlink::message_t body,
                         std::string content_type);
-    task_t<bool> reply (const mesh::service_mailbox_record_t &request,
+    task_t<bool> reply (const client_server_record_t &request,
                         const framework_exception_t &error);
 
   private:
@@ -194,8 +184,8 @@ class raw_client_server_server_t
     task_t<client_server_pump_result_t> enqueue_application_record (
       detail::backend::raw_received_t received,
       messaging::envelope_header_t envelope,
-      std::shared_ptr<application_job_queue_t::permit_t> application_permit,
-      std::vector<received_application_record_t> *application_records,
+      application_job_queue_t::permit_t application_permit,
+      std::vector<client_server_record_t> *application_records,
       const dispatch_options_t *dispatch_options);
 
     struct byte_vector_less_t
@@ -217,10 +207,9 @@ class raw_client_server_server_t
     zlink::poller_t *_monitor_poller = nullptr;
     // start() sets _port on the lane before any record is received, and close()
     // keeps it: the port decides whether it is closed. A reply reads it off the
-    // lane because its record passed through the mailbox mutex after start().
+    // lane because its record passed through the queue mutex after start().
     std::shared_ptr<detail::backend::raw_route_port_t> _port;
     client_server_dispatch_queue_t _queue;
-    mesh::service_mailbox_t _mailbox;
     struct peer_addr_entry_t
     {
         std::uint64_t connection_id = 0;

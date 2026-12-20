@@ -38,7 +38,8 @@ namespace zlink::framework::runtime::client_server
 namespace
 {
 void report_client_server_dispatch_error (const dispatch_options_t &options,
-                                          const mesh::service_mailbox_record_t &record,
+                                          const std::string &channel_name,
+                                          const client_server_record_t &record,
                                           std::string_view packet_name,
                                           dispatch_message_kind_t message_kind,
                                           dispatch_error_action_t action,
@@ -46,15 +47,15 @@ void report_client_server_dispatch_error (const dispatch_options_t &options,
 {
     zlink::framework::detail::dispatch_error_reporter_t (options).report_lazy ([&] {
         std::optional<std::string> correlation;
-        if (record.correlation)
-            correlation = std::to_string (*record.correlation);
+        if (!record.header.correlation_id.empty ())
+            correlation = std::string (record.header.correlation_id);
         return message_dispatch_error_event_t{
           dispatch_error_surface_t::channel,
           message_kind,
           zlink::framework::detail::dispatch_reason_from_error (&error),
           action,
           std::string (packet_name),
-          record.owner,
+          channel_name,
           std::nullopt,
           std::nullopt,
           std::nullopt,
@@ -66,10 +67,13 @@ void report_client_server_dispatch_error (const dispatch_options_t &options,
 } // namespace
 
 task_t<void> client_server_location_runtime_t::dispatch_server_record (
-  std::shared_ptr<raw_client_server_server_t> owner, mesh::service_mailbox_record_t record)
+  std::shared_ptr<raw_client_server_server_t> owner,
+  client_server_dispatch_queue_t::active_record_t claimed)
 {
+    auto &record = claimed.record;
+    const auto &channel_name = owner->channel_name ();
     if (_stopping.load (std::memory_order_acquire)) {
-        if (record.reply_token ()) {
+        if (record.received.reply_token ()) {
             const framework_exception_t error (
               framework_error_kind_t::shutting_down,
               "ClientServer is shutting down and rejects application work");
@@ -77,19 +81,26 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
         }
         co_return;
     }
-    if (record.parts ().size () != 2)
+    if (!record.received.is_single_part ())
         co_return;
     std::optional<zlink::message_t> pending_reply;
     std::optional<framework_exception_t> pending_failure_reply;
     try {
         /* Ingress validates the envelope and captures flow fields.
          * The worker consumes its header and the native payload. */
-        auto &request_envelope = record.envelope_header;
-        auto message = std::move (record.body_parts ()[0]);
-        detail::inbound_message_context_t inbound{
-          .message = {.received_at = record.application_received_at ()}};
-        inbound.before_application_handler = record.before_application_handler;
-        inbound.message.channel_name = record.owner;
+        auto &request_envelope = record.header;
+        auto message = std::move (record.received.first_part ());
+        const auto received_at =
+          record.received_at == std::chrono::system_clock::time_point{}
+            ? std::chrono::system_clock::now ()
+            : record.received_at;
+        detail::inbound_message_context_t inbound{.message = {.received_at = received_at}};
+        if (record.permit) {
+            inbound.before_application_handler = [&record] {
+                record.permit.release_for_handler_entry ();
+            };
+        }
+        inbound.message.channel_name = channel_name;
         inbound.message.packet_name = request_envelope.message_name;
         inbound.message.content_type = request_envelope.content_type;
         inbound.message.metadata =
@@ -103,7 +114,7 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
         if (flow.enabled_for (message_flow_outcome_t::dispatched)) {
             inbound.before_application_handler = [before =
                                                     std::move (inbound.before_application_handler),
-                                                  &flow, &request_envelope, &record] {
+                                                  &flow, &request_envelope, &channel_name] {
                 if (before)
                     before ();
                 if (flow.enabled_for (message_flow_outcome_t::dispatched)) {
@@ -119,7 +130,7 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
                                         ? dispatch_message_kind_t::request
                                         : dispatch_message_kind_t::send,
                                       request_envelope.message_name,
-                                      record.owner,
+                                      channel_name,
                                       std::nullopt,
                                       request_envelope.correlation_id,
                                       std::nullopt,
@@ -135,9 +146,9 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
         }
         auto scope = zlink::framework::detail::service_scope_t::create (
           _services, zlink::framework::detail::service_scope_kind_t::handler_invocation);
-        if (record.reply_token ()) {
+        if (record.received.reply_token ()) {
             auto reply = co_await _channel_runtime.dispatch_request_on_handler_executor (
-              record.owner, {}, request_envelope.message_name, scope.provider (), *_serializers,
+              channel_name, {}, request_envelope.message_name, scope.provider (), *_serializers,
               *_handlers, std::move (message), inbound);
             if (reply) {
                 pending_reply.emplace (std::move (reply.value ()));
@@ -147,14 +158,15 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
                                                      ? reply.error ()->what ()
                                                      : "ClientServer request handler failed");
                 report_client_server_dispatch_error (
-                  _channel_runtime.dispatch_options_ref (), record, request_envelope.message_name,
-                  dispatch_message_kind_t::request, dispatch_error_action_t::reply_error, error);
+                  _channel_runtime.dispatch_options_ref (), channel_name, record,
+                  request_envelope.message_name, dispatch_message_kind_t::request,
+                  dispatch_error_action_t::reply_error, error);
                 pending_failure_reply = error;
             }
         } else {
             try {
                 co_await _channel_runtime.dispatch_send_on_handler_executor (
-                  record.owner, {}, request_envelope.message_name, scope.provider (), *_serializers,
+                  channel_name, {}, request_envelope.message_name, scope.provider (), *_serializers,
                   *_handlers, std::move (message), inbound);
                 if (flow.enabled_for (message_flow_outcome_t::completed)) {
                     flow.trace (message_flow_outcome_t::completed,
@@ -166,7 +178,7 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
                                                                dispatch_error_surface_t::channel,
                                                                dispatch_message_kind_t::send,
                                                                request_envelope.message_name,
-                                                               record.owner,
+                                                               channel_name,
                                                                std::nullopt,
                                                                inbound.message.correlation_id,
                                                                std::nullopt,
@@ -181,21 +193,23 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
             }
             catch (const framework_exception_t &error) {
                 report_client_server_dispatch_error (
-                  _channel_runtime.dispatch_options_ref (), record, request_envelope.message_name,
-                  dispatch_message_kind_t::send, dispatch_error_action_t::drop, error);
+                  _channel_runtime.dispatch_options_ref (), channel_name, record,
+                  request_envelope.message_name, dispatch_message_kind_t::send,
+                  dispatch_error_action_t::drop, error);
             }
         }
     }
     catch (const framework_exception_t &error) {
         report_client_server_dispatch_error (
-          _channel_runtime.dispatch_options_ref (), record,
-          record.parts ().size () > 1 ? zlink::framework::detail::diagnostic_decoded_value
-                                      : zlink::framework::detail::diagnostic_absent_value,
-          record.reply_token () ? dispatch_message_kind_t::request : dispatch_message_kind_t::send,
-          record.reply_token () ? dispatch_error_action_t::reply_error
-                                : dispatch_error_action_t::drop,
+          _channel_runtime.dispatch_options_ref (), channel_name, record,
+          record.header.message_name.empty () ? zlink::framework::detail::diagnostic_absent_value
+                                              : std::string_view (record.header.message_name),
+          record.received.reply_token () ? dispatch_message_kind_t::request
+                                         : dispatch_message_kind_t::send,
+          record.received.reply_token () ? dispatch_error_action_t::reply_error
+                                         : dispatch_error_action_t::drop,
           error);
-        if (record.reply_token ()) {
+        if (record.received.reply_token ()) {
             pending_reply.reset ();
             pending_failure_reply = error;
         }
@@ -204,14 +218,15 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
         const framework_exception_t failure (framework_error_kind_t::internal_failure,
                                              error.what ());
         report_client_server_dispatch_error (
-          _channel_runtime.dispatch_options_ref (), record,
-          record.parts ().size () > 1 ? zlink::framework::detail::diagnostic_decoded_value
-                                      : zlink::framework::detail::diagnostic_absent_value,
-          record.reply_token () ? dispatch_message_kind_t::request : dispatch_message_kind_t::send,
-          record.reply_token () ? dispatch_error_action_t::reply_error
-                                : dispatch_error_action_t::drop,
+          _channel_runtime.dispatch_options_ref (), channel_name, record,
+          record.header.message_name.empty () ? zlink::framework::detail::diagnostic_absent_value
+                                              : std::string_view (record.header.message_name),
+          record.received.reply_token () ? dispatch_message_kind_t::request
+                                         : dispatch_message_kind_t::send,
+          record.received.reply_token () ? dispatch_error_action_t::reply_error
+                                         : dispatch_error_action_t::drop,
           failure);
-        if (record.reply_token ()) {
+        if (record.received.reply_token ()) {
             pending_reply.reset ();
             pending_failure_reply = failure;
         }
@@ -220,21 +235,22 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
         const framework_exception_t failure (framework_error_kind_t::internal_failure,
                                              "ClientServer dispatch failed");
         report_client_server_dispatch_error (
-          _channel_runtime.dispatch_options_ref (), record,
-          record.parts ().size () > 1 ? zlink::framework::detail::diagnostic_decoded_value
-                                      : zlink::framework::detail::diagnostic_absent_value,
-          record.reply_token () ? dispatch_message_kind_t::request : dispatch_message_kind_t::send,
-          record.reply_token () ? dispatch_error_action_t::reply_error
-                                : dispatch_error_action_t::drop,
+          _channel_runtime.dispatch_options_ref (), channel_name, record,
+          record.header.message_name.empty () ? zlink::framework::detail::diagnostic_absent_value
+                                              : std::string_view (record.header.message_name),
+          record.received.reply_token () ? dispatch_message_kind_t::request
+                                         : dispatch_message_kind_t::send,
+          record.received.reply_token () ? dispatch_error_action_t::reply_error
+                                         : dispatch_error_action_t::drop,
           failure);
-        if (record.reply_token ()) {
+        if (record.received.reply_token ()) {
             pending_reply.reset ();
             pending_failure_reply = failure;
         }
     }
     if (pending_reply || pending_failure_reply) {
         detail::message_flow_tracer_t flow (_channel_runtime.dispatch_options_ref ());
-        const auto &header = record.envelope_header;
+        const auto &header = record.header;
         if (flow.enabled_for (message_flow_outcome_t::replied)) {
             flow.trace (
               message_flow_outcome_t::replied,
@@ -245,7 +261,7 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
                                                ? dispatch_message_kind_t::request
                                                : dispatch_message_kind_t::send,
                                              header.message_name,
-                                             record.owner,
+                                             channel_name,
                                              std::nullopt,
                                              header.correlation_id,
                                              std::nullopt,
@@ -274,7 +290,7 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
                                                     dispatch_error_reason_t::reply_path_missing,
                                                     dispatch_error_action_t::drop,
                                                     std::nullopt,
-                                                    record.owner,
+                                                    channel_name,
                                                     std::nullopt,
                                                     std::nullopt,
                                                     std::nullopt,
@@ -287,81 +303,37 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
 }
 
 boost::asio::awaitable<result_t<void>> client_server_location_runtime_t::drain_server_owner (
-  std::shared_ptr<raw_client_server_server_t> owner, std::string owner_name)
+  std::shared_ptr<raw_client_server_server_t> owner)
 {
-    auto &mailbox = owner->mailbox ();
-    if (!mailbox.begin_application_drain (owner_name))
-        co_return result_t<void>::success ();
+    auto &queue = owner->queue ();
     const auto deadline = std::chrono::steady_clock::now () + dispatch_limits::owner_time_budget;
-    std::shared_ptr<mesh::service_mailbox_claim_t> active_claim;
-    try {
-        for (;;) {
-            // P5: Reserve the active application drain count BEFORE claiming from the mailbox
-            // so wait_for_accepted_callbacks_until() cannot observe pending==0 && active==0
-            // in the window between try_claim_owner() and dispatch_server_record().
-            {
-                std::lock_guard lock (_server_progress_mutex);
-                ++_active_application_drains;
-            }
-            bool drain_owned_by_observer = false;
-            const auto release_drain = [&] () noexcept {
-                if (drain_owned_by_observer)
-                    return;
-                std::lock_guard lock (_server_progress_mutex);
-                if (--_active_application_drains == 0)
-                    _server_progress_changed.notify_all ();
-            };
-            try {
-                std::optional<mesh::service_mailbox_record_t> original;
-                active_claim = mailbox.try_claim_owner (
-                  mesh::service_mailbox_domain_t::application, owner_name, 1,
-                  dispatch_limits::receive_batch_bytes, [&] (const auto &claim) noexcept {
-                      original.emplace (std::move (*claim->records.front ()));
-                      claim->records.front ()->application.reset ();
-                  });
-                if (!active_claim) {
-                    release_drain ();
-                    break;
-                }
+    bool first = true;
+    for (;;) {
+        auto claimed = queue.try_pop (first);
+        first = false;
+        if (!claimed)
+            break;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-                if (_after_claim_hook_for_tests)
-                    _after_claim_hook_for_tests ();
+        if (_after_claim_hook_for_tests)
+            _after_claim_hook_for_tests ();
 #endif
-                // The hot task enters the pipeline in FIFO order and owns the original
-                // through its reply terminal. The claim only reserves the FIFO prefix.
-                auto terminal = [&] {
-                    // A suspended record retains its own flow through task continuations.
-                    // Restore the drain context before entering the next pipeline.
-                    runtime::flow_context_t::scope_t flow_scope (
-                      runtime::flow_context_t::current ());
-                    return dispatch_server_record (owner, std::move (*original));
-                }();
-                detail::observe_task_terminal (terminal, [this] (const result_t<void> &result) {
-                    if (!result)
-                        _channel_runtime.runtime_failures ()->report (result.exception ());
-                    std::lock_guard lock (_server_progress_mutex);
-                    if (--_active_application_drains == 0)
-                        _server_progress_changed.notify_all ();
-                });
-                drain_owned_by_observer = true;
-            }
-            catch (...) {
-                release_drain ();
-                throw;
-            }
-            (void) mailbox.release (*active_claim);
-            active_claim.reset ();
-            if (std::chrono::steady_clock::now () >= deadline)
-                break;
+        // The hot task enters the pipeline in FIFO order and holds claimed->active
+        // through its physical reply terminal.
+        auto terminal = [&] {
+            // A suspended record retains its own flow through task continuations.
+            // Restore the drain context before entering the next pipeline.
+            runtime::flow_context_t::scope_t flow_scope (runtime::flow_context_t::current ());
+            return dispatch_server_record (owner, std::move (*claimed));
+        }();
+        detail::observe_task_terminal (terminal, [this] (const result_t<void> &result) {
+            if (!result)
+                _channel_runtime.runtime_failures ()->report (result.exception ());
+        });
+        if (std::chrono::steady_clock::now () >= deadline) {
+            queue.notify_if_pending ();
+            break;
         }
     }
-    catch (...) {
-        if (active_claim)
-            (void) mailbox.release (*active_claim);
-        mailbox.end_application_drain (owner_name);
-        throw;
-    }
-    mailbox.end_application_drain (owner_name);
     co_return result_t<void>::success ();
 }
 

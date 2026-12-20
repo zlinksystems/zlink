@@ -141,8 +141,7 @@ raw_client_server_server_t::raw_client_server_server_t (
             return runtime::state_lane_t (*infrastructure_executor);
         return runtime::state_lane_t ();
     }()),
-    _context (context ? std::move (context) : std::make_shared<zlink::context_t> ()),
-    _mailbox (_options.descriptor.channel_name)
+    _context (context ? std::move (context) : std::make_shared<zlink::context_t> ())
 {
     if (!_options.runtime_failures)
         throw std::invalid_argument ("A host runtime failure collector is required");
@@ -265,7 +264,6 @@ void raw_client_server_server_t::close (
         .run_checked ([this, deadline] {
             _receive_flow_registration.close ();
             _queue.close ();
-            _mailbox.close ();
             // Spec 03-client-server-channel.ko.md §6 step 4:
             // Set listener linger to remaining shutdown deadline before closing
             // (0 if no deadline or already expired) so Core flushes submitted replies.
@@ -401,11 +399,6 @@ raw_client_server_server_t::revise_descriptor_task (mesh::service_node_state_t s
 client_server_dispatch_queue_t &raw_client_server_server_t::queue () noexcept
 {
     return _queue;
-}
-
-mesh::service_mailbox_t &raw_client_server_server_t::mailbox () noexcept
-{
-    return _mailbox;
 }
 
 std::size_t raw_client_server_server_t::drain_monitor_events ()
@@ -678,9 +671,8 @@ raw_client_server_server_t::validate_inbound_record (zlink::received_t &received
     // Spec 03-client-server-channel.ko.md §6:
     // Drain rejects newly arriving requests with Rejected and drops & records one-way sends,
     // while already-accepted requests finish and reply. Once the host closes the application
-    // queue (_mailbox.is_closed()), newly arriving requests end with ShuttingDown instead.
-    if (_draining.load (std::memory_order_acquire) && !_mailbox.is_closed ()
-        && !_queue.is_closed ()) {
+    // queue (_queue.is_closed()), newly arriving requests end with ShuttingDown instead.
+    if (_draining.load (std::memory_order_acquire) && !_queue.is_closed ()) {
         const framework_exception_t draining_error (framework_error_kind_t::rejected,
                                                     "ClientServer server is draining");
         if (has_reply_token && received.routing_id ()) {
@@ -691,6 +683,8 @@ raw_client_server_server_t::validate_inbound_record (zlink::received_t &received
         }
         return result;
     }
+    received.first_part () =
+      protocol::take_record_payload (std::move (received.first_part ()), result.wire);
     result.accepted = true;
     result.header = std::move (envelope);
     return result;
@@ -706,8 +700,6 @@ bool raw_client_server_server_t::accept_manual_inbound (
       dispatch_options && detail::message_flow_tracer_t (*dispatch_options).flow_tracing ();
     auto validated = validate_inbound_record (received, capture_flow, dispatch_options);
     if (validated.accepted) {
-        received.first_part () =
-          protocol::take_record_payload (std::move (received.first_part ()), validated.wire);
         if (decoded_header_out && validated.header)
             *decoded_header_out = std::move (*validated.header);
         return true;
@@ -730,15 +722,14 @@ bool raw_client_server_server_t::accept_manual_inbound (
 }
 
 task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
-  std::shared_ptr<application_job_queue_t::permit_t> application_permit,
+  application_job_queue_t::permit_t application_permit,
   receive_batch_budget_t *budget,
-  std::vector<received_application_record_t> *application_records,
+  std::vector<client_server_record_t> *application_records,
   const dispatch_options_t *dispatch_options)
 {
     // start() publishes these before receive; updates preserve channel_name,
     // and close() retains _port while in-flight receives finish.
     auto port = _port;
-    const auto &channel_name = _options.descriptor.channel_name;
     if (!port) {
         co_return client_server_pump_result_t::no_data;
     }
@@ -759,7 +750,6 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
       dispatch_options && detail::message_flow_tracer_t (*dispatch_options).flow_tracing ();
     auto validated = validate_inbound_record (*received, capture_flow, dispatch_options);
     if (validated.accepted) {
-        protocol::retain_record_fields (received->parts (), validated.wire, true);
         co_return co_await enqueue_application_record (
           std::move (*received), std::move (*validated.header), std::move (application_permit),
           application_records, dispatch_options);
@@ -767,9 +757,8 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
     if (application_records && !application_records->empty ())
         (void) co_await enqueue_application_records (*application_records, dispatch_options);
     if (validated.error_reply && validated.reply_context && received->reply_token ()) {
-        auto rejected = mesh::service_mailbox_record_t::from_received (
-          channel_name, mesh::service_mailbox_domain_t::application, std::move (*received));
-        rejected.envelope_header = std::move (*validated.reply_context);
+        client_server_record_t rejected{std::move (*received), std::move (*validated.reply_context),
+                                        {}, {}};
         (void) co_await reply (rejected, *validated.error_reply);
     }
     co_return client_server_pump_result_t::protocol_error;
@@ -778,8 +767,8 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
 task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_application_record (
   detail::backend::raw_received_t received,
   messaging::envelope_header_t envelope,
-  std::shared_ptr<application_job_queue_t::permit_t> application_permit,
-  std::vector<received_application_record_t> *application_records,
+  application_job_queue_t::permit_t application_permit,
+  std::vector<client_server_record_t> *application_records,
   const dispatch_options_t *dispatch_options)
 {
     trace_client_server_lazy ("server-received", [&] {
@@ -789,116 +778,112 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
                + routing_id_label (received.routing_id ()->to_bytes ()) + " reply_token="
                + (received.reply_token () ? std::string ("present") : std::string ("-"));
     });
-    auto record = mesh::service_mailbox_record_t::from_received (
-      envelope.channel_name, mesh::service_mailbox_domain_t::application, std::move (received));
-    record.before_application_handler = [permit = application_permit] () mutable {
-        if (!permit)
-            return;
-        permit->release_for_handler_entry ();
-        permit.reset ();
-    };
-    record.envelope_header = std::move (envelope);
-    received_application_record_t received_record{std::move (record),
-                                                  std::move (application_permit)};
+    client_server_record_t record{std::move (received), std::move (envelope),
+                                  std::move (application_permit), {}};
     if (application_records) {
-        application_records->push_back (std::move (received_record));
+        application_records->push_back (std::move (record));
         co_return client_server_pump_result_t::application;
     }
-    std::vector<received_application_record_t> one;
-    one.push_back (std::move (received_record));
+    std::vector<client_server_record_t> one;
+    one.push_back (std::move (record));
     co_return co_await enqueue_application_records (one, dispatch_options);
 }
 
 task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_application_records (
-  std::vector<received_application_record_t> &records, const dispatch_options_t *dispatch_options)
+  std::vector<client_server_record_t> &records, const dispatch_options_t *dispatch_options)
 {
     if (records.empty ())
         co_return client_server_pump_result_t::no_data;
-    auto results = co_await _lane.run_task ([this, &records, dispatch_options] {
-        std::vector<client_server_pump_result_t> results;
-        results.reserve (records.size ());
-        for (auto &received : records) {
-            if (_mailbox.try_enqueue (std::move (received.record), [&received, dispatch_options] {
-                    // From here the admitted record alone owns its permit.
-                    if (received.permit)
-                        received.permit->mark_queued ();
-                    if (dispatch_options) {
-                        detail::message_flow_tracer_t flow (*dispatch_options);
-                        auto &header = received.record.envelope_header;
-                        auto scope =
-                          flow_context_t::enter (header.flow_id, header.flow_origin, flow.mode (),
-                                                 flow_origin_t::inbound, std::nullopt);
-                        if (!header.flow_id && flow_context_t::current ()) {
-                            header.flow_id = flow_context_t::current ()->flow_id;
-                            header.flow_origin = flow_context_t::current ()->origin;
-                        }
-                        if (flow.enabled_for (message_flow_outcome_t::received)) {
-                            flow.trace (message_flow_outcome_t::received,
-                                        header.flow_id ? std::string_view (*header.flow_id)
-                                                       : std::string_view{},
-                                        [&] {
-                                            message_flow_event_t event{
-                                              message_flow_outcome_t::received,
-                                              dispatch_error_surface_t::channel,
-                                              header.kind == messaging::message_kind_t::request
-                                                ? dispatch_message_kind_t::request
-                                                : dispatch_message_kind_t::send,
-                                              header.message_name,
-                                              received.record.owner,
-                                              std::nullopt,
-                                              header.correlation_id,
-                                              std::nullopt,
-                                              std::nullopt,
-                                              std::nullopt,
-                                              std::nullopt};
-                                            event.flow_id = header.flow_id;
-                                            event.flow_origin = header.flow_origin;
-                                            return event;
-                                        });
-                        }
-                        if (flow.enabled_for (message_flow_outcome_t::admitted)) {
-                            flow.trace (message_flow_outcome_t::admitted,
-                                        header.flow_id ? std::string_view (*header.flow_id)
-                                                       : std::string_view{},
-                                        [&] {
-                                            message_flow_event_t event{
-                                              message_flow_outcome_t::admitted,
-                                              dispatch_error_surface_t::channel,
-                                              header.kind == messaging::message_kind_t::request
-                                                ? dispatch_message_kind_t::request
-                                                : dispatch_message_kind_t::send,
-                                              header.message_name,
-                                              received.record.owner,
-                                              std::nullopt,
-                                              header.correlation_id,
-                                              std::nullopt,
-                                              std::nullopt,
-                                              std::nullopt,
-                                              std::nullopt};
-                                            event.flow_id = header.flow_id;
-                                            event.flow_origin = header.flow_origin;
-                                            return event;
-                                        });
-                        }
-                    }
-                    received.permit.reset ();
-                })) {
-                results.push_back (client_server_pump_result_t::application);
-            } else {
-                results.push_back (client_server_pump_result_t::backpressured);
-            }
+    const auto &channel = _options.descriptor.channel_name;
+    std::vector<bool> accepted;
+    accepted.reserve (records.size ());
+    _queue.begin_receive_turn ();
+    struct receive_turn_guard_t
+    {
+        client_server_dispatch_queue_t &queue;
+        bool active = true;
+        ~receive_turn_guard_t ()
+        {
+            if (active)
+                queue.end_receive_turn ();
         }
-        return results;
-    });
+    } turn_guard{_queue};
+    const auto on_admitted = [&channel, dispatch_options] (client_server_record_t &admitted) {
+        if (!dispatch_options)
+            return;
+        detail::message_flow_tracer_t flow (*dispatch_options);
+        if (!flow.enabled_for (message_flow_outcome_t::received)
+            && !flow.enabled_for (message_flow_outcome_t::admitted))
+            return;
+        auto &header = admitted.header;
+        auto scope = flow_context_t::enter (header.flow_id, header.flow_origin, flow.mode (),
+                                            flow_origin_t::inbound, std::nullopt);
+        if (!header.flow_id && flow_context_t::current ()) {
+            header.flow_id = flow_context_t::current ()->flow_id;
+            header.flow_origin = flow_context_t::current ()->origin;
+        }
+        if (flow.enabled_for (message_flow_outcome_t::received)) {
+            flow.trace (message_flow_outcome_t::received,
+                        header.flow_id ? std::string_view (*header.flow_id) : std::string_view{},
+                        [&] {
+                            message_flow_event_t event{
+                              message_flow_outcome_t::received,
+                              dispatch_error_surface_t::channel,
+                              header.kind == messaging::message_kind_t::request
+                                ? dispatch_message_kind_t::request
+                                : dispatch_message_kind_t::send,
+                              header.message_name,
+                              channel,
+                              std::nullopt,
+                              header.correlation_id,
+                              std::nullopt,
+                              std::nullopt,
+                              std::nullopt,
+                              std::nullopt};
+                            event.flow_id = header.flow_id;
+                            event.flow_origin = header.flow_origin;
+                            return event;
+                        });
+        }
+        if (flow.enabled_for (message_flow_outcome_t::admitted)) {
+            flow.trace (message_flow_outcome_t::admitted,
+                        header.flow_id ? std::string_view (*header.flow_id) : std::string_view{},
+                        [&] {
+                            message_flow_event_t event{
+                              message_flow_outcome_t::admitted,
+                              dispatch_error_surface_t::channel,
+                              header.kind == messaging::message_kind_t::request
+                                ? dispatch_message_kind_t::request
+                                : dispatch_message_kind_t::send,
+                              header.message_name,
+                              channel,
+                              std::nullopt,
+                              header.correlation_id,
+                              std::nullopt,
+                              std::nullopt,
+                              std::nullopt,
+                              std::nullopt};
+                            event.flow_id = header.flow_id;
+                            event.flow_origin = header.flow_origin;
+                            return event;
+                        });
+        }
+    };
+    for (auto &record : records)
+        accepted.push_back (_queue.try_enqueue (record, on_admitted));
+    turn_guard.active = false;
+    _queue.end_receive_turn ();
+
     auto result = client_server_pump_result_t::application;
-    for (std::size_t index = 0; index < results.size (); ++index) {
-        if (results[index] == client_server_pump_result_t::backpressured) {
+    for (std::size_t index = 0; index < accepted.size (); ++index) {
+        if (!accepted[index]) {
             result = client_server_pump_result_t::backpressured;
-            if (records[index].record.reply_token ()) {
+            records[index].permit.release_without_handler ();
+            if (records[index].received.reply_token ()) {
                 const framework_exception_t error (
                   framework_error_kind_t::shutting_down,
                   "ClientServer is shutting down and rejects application work");
-                (void) co_await reply (records[index].record, error);
+                (void) co_await reply (records[index], error);
             }
         }
     }
@@ -906,23 +891,20 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
     co_return result;
 }
 
-task_t<bool> raw_client_server_server_t::reply (const mesh::service_mailbox_record_t &request,
+task_t<bool> raw_client_server_server_t::reply (const client_server_record_t &request,
                                                 const protocol::application_payload_t &payload)
 {
     return reply (request, zlink::message_t::from (payload.payload_bytes ()),
                   payload.content_type ());
 }
 
-task_t<bool> raw_client_server_server_t::reply (const mesh::service_mailbox_record_t &request,
+task_t<bool> raw_client_server_server_t::reply (const client_server_record_t &request,
                                                 zlink::message_t body,
                                                 std::string content_type)
 {
-    if (request.source_routing_id.empty () || !request.reply_token ())
+    if (!request.received.routing_id () || !request.received.reply_token ())
         co_return false;
-    if (request.parts ().empty ()) {
-        throw std::invalid_argument ("ClientServer reply requires request context");
-    }
-    const auto &request_header = request.envelope_header;
+    const auto &request_header = request.header;
     const auto port = _port;
     if (!port)
         co_return false;
@@ -932,8 +914,9 @@ task_t<bool> raw_client_server_server_t::reply (const mesh::service_mailbox_reco
     header.content_type = std::move (content_type);
     std::vector<zlink::message_t> parts;
     parts.push_back (messaging::envelope_codec_t{}.encode_channel_record (header, body.bytes ()));
-    const auto outcome =
-      port->reply_with_outcome (request.source_rid (), *request.reply_token (), std::move (parts));
+    const auto outcome = port->reply_with_outcome (*request.received.routing_id (),
+                                                   *request.received.reply_token (),
+                                                   std::move (parts));
     if (outcome == detail::backend::raw_reply_outcome_t::message_too_large) {
         // Spec 06-wire-protocol.ko.md:211-212: when a Server reply exceeds Client's
         // max_message_size (EMSGSIZE), reply Rejected so the Client does not wait for timeout.
@@ -944,28 +927,25 @@ task_t<bool> raw_client_server_server_t::reply (const mesh::service_mailbox_reco
     const bool delivered = outcome == detail::backend::raw_reply_outcome_t::delivered;
     trace_client_server_lazy ("server-reply", [&] {
         return "channel=" + request_header.channel_name + " packet=" + request_header.message_name
-               + " client=" + routing_id_label (request.source_routing_id) + " reply_token="
-               + (request.reply_token () ? std::string ("present") : std::string ("-"))
+               + " client=" + request.received.routing_id ()->to_string () + " reply_token="
+               + (request.received.reply_token () ? std::string ("present") : std::string ("-"))
                + " delivered=" + (delivered ? "true" : "false");
     });
     co_return delivered;
 }
 
-task_t<bool> raw_client_server_server_t::reply (const mesh::service_mailbox_record_t &request,
+task_t<bool> raw_client_server_server_t::reply (const client_server_record_t &request,
                                                 const framework_exception_t &error)
 {
-    if (request.source_routing_id.empty () || !request.reply_token ())
+    if (!request.received.routing_id () || !request.received.reply_token ())
         co_return false;
-    if (request.parts ().empty ()) {
-        throw std::invalid_argument ("ClientServer reply requires request context");
-    }
-    const auto &decoded_header = request.envelope_header;
+    const auto &decoded_header = request.header;
     const auto port = _port;
     if (!port)
         co_return false;
     zlink::framework::detail::channel_reply_writer_t writer;
     auto parts = writer.reply_error_record (decoded_header.channel_name, decoded_header, error);
-    co_return port->reply (request.source_rid (), *request.reply_token (),
+    co_return port->reply (*request.received.routing_id (), *request.received.reply_token (),
                            std::move (parts).take_items ());
 }
 

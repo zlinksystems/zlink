@@ -68,17 +68,16 @@ stateful::object_ref_t create_ready (stateful::stateful_object_runtime_t &object
 
 std::pair<bool, bool> submit_client_server_reply_and_release_claim (
   client_server::raw_client_server_server_t &server,
-  std::shared_ptr<zlink::framework::test::mailbox_claim_t> claim)
+  client_server::client_server_dispatch_queue_t::active_record_t claimed)
 {
-    const auto &request = *claim->records.front ();
     const auto delivered =
       server
-        .reply (request, protocol::application_payload_t{"ClientServerReply", "application/json",
-                                                         bytes ("reply")})
+        .reply (claimed.record, protocol::application_payload_t{"ClientServerReply",
+                                                                "application/json", bytes ("reply")})
         .result ()
         .value ();
-    const auto released = server.mailbox ().release (**claim);
-    return std::make_pair (delivered, released);
+    claimed.active.reset ();
+    return std::make_pair (delivered, server.queue ().in_flight_count () == 0u);
 }
 
 void verify_stateful_claim_releases_after_one_shot_reply_terminal ()
@@ -202,39 +201,27 @@ void verify_client_server_claim_releases_after_one_shot_reply_terminal ()
     server.start ();
 
     const std::string source_routing_id_text = "client-server-reply-claim-source";
-    const auto source_routing_id = bytes (source_routing_id_text);
-    constexpr std::uint64_t request_sequence = 51;
-    constexpr std::uint64_t correlation = 61;
-    const std::string mailbox_owner = descriptor.channel_name;
-    /* The synthetic record carries the ingress header and its wire frame. */
-    messaging::envelope_header_t request_header;
-    request_header.kind = messaging::message_kind_t::request;
-    request_header.channel_name = descriptor.channel_name;
-    request_header.message_name = "ClientServerRequest";
-    request_header.correlation_id = "reply-claim-corr";
-    const auto request_header_bytes =
-      messaging::envelope_codec_t{}.encode_header (request_header).to_bytes ();
-    auto request_record = mesh::service_mailbox_record_t::from_parts (
-      mailbox_owner, mesh::service_mailbox_domain_t::application,
-      zlink::framework::detail::backend::materialize_binding_parts (
-        {request_header_bytes, bytes ("request")}),
-      source_routing_id, correlation);
-    request_record.envelope_header = request_header;
-    assert (server.mailbox ().try_enqueue (std::move (request_record)));
-    assert (server.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
-      mailbox_owner, mesh::service_mailbox_domain_t::application,
-      zlink::framework::detail::backend::materialize_binding_parts ({{0x02}}))));
-    auto claim = std::make_shared<zlink::framework::test::mailbox_claim_t> (
-      zlink::framework::test::claim_mailbox_owner (
-        server.mailbox (), mesh::service_mailbox_domain_t::application, mailbox_owner, 1, 1024));
-    assert (claim && claim->records.size () == 1);
-    auto retained_claim = claim;
+    /* The synthetic record carries the decoded ingress header and payload. */
+    client_server::client_server_record_t request_record{};
+    request_record.header.kind = messaging::message_kind_t::request;
+    request_record.header.channel_name = descriptor.channel_name;
+    request_record.header.message_name = "ClientServerRequest";
+    request_record.header.correlation_id = "reply-claim-corr";
+    request_record.received.parts ().push_back (zlink::message_t::from ("request"));
+    assert (server.queue ().try_enqueue (request_record));
+    client_server::client_server_record_t next_record{};
+    next_record.received.parts ().push_back (
+      zlink::message_t::from (std::vector<std::uint8_t>{0x02}));
+    assert (server.queue ().try_enqueue (next_record));
+    auto claimed = server.queue ().try_pop (true);
+    assert (claimed.has_value ());
+    assert (server.queue ().in_flight_count () == 1u);
 
     std::atomic<int> terminal_count{0};
-    auto completion =
-      std::async (std::launch::async, [&server, retained_claim, &terminal_count] () mutable {
+    auto completion = std::async (
+      std::launch::async, [&server, claimed = std::move (*claimed), &terminal_count] () mutable {
           const auto result =
-            submit_client_server_reply_and_release_claim (server, std::move (retained_claim));
+            submit_client_server_reply_and_release_claim (server, std::move (claimed));
           terminal_count.fetch_add (1, std::memory_order_relaxed);
           return result;
       });
@@ -245,10 +232,10 @@ void verify_client_server_claim_releases_after_one_shot_reply_terminal ()
     assert (claim_released);
     assert (terminal_count.load (std::memory_order_relaxed) == 1);
 
-    auto released = zlink::framework::test::claim_mailbox_owner (
-      server.mailbox (), mesh::service_mailbox_domain_t::application, mailbox_owner, 1, 1024);
-    assert (released && released->records.size () == 1);
-    assert (server.mailbox ().release (*released));
+    auto released = server.queue ().try_pop (true);
+    assert (released.has_value ());
+    released.reset ();
+    assert (server.queue ().in_flight_count () == 0u);
 
     zlink::dealer_socket_t source (*context);
     source.set_routing_id (zlink::routing_id_t::from (source_routing_id_text));
