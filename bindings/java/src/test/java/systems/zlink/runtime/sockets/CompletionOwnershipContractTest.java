@@ -4,11 +4,14 @@ package systems.zlink.runtime.sockets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.util.AbstractList;
 import java.util.Arrays;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import systems.zlink.CompletionPollerDriver;
@@ -62,6 +65,55 @@ final class CompletionOwnershipContractTest {
             sender.submitSend(null, List.of(first)).admitted()
                 .toCompletableFuture().get(
                 TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    @Test
+    void stagingFailureClosesOnlyTheCopiedPrefix() throws Exception {
+        CompletionNativeFixture.runProbe(StagingFailureProbe.class);
+    }
+
+    static class StagingFailureProbe {
+        public static void main(String[] args) throws Throwable {
+            driveStagingFailure(new CompletionNativeFixture(Set.of("zlink_multipart_close")));
+        }
+    }
+
+    private static void driveStagingFailure(CompletionNativeFixture core) {
+        try (Context context = Zlink.createContext();
+             NativeSocketRuntime sender = new NativeSocketRuntime(context, SocketType.PAIR);
+             Message first = new Message(1024);
+             Message second = new Message(1024);
+             Message fault = new Message(1024);
+             Message suffix = new Message(1024)) {
+            var originals = List.of(first, second, fault, suffix);
+            var initial = originals.stream().map(Message::refCount).toList();
+            var failure = new IllegalStateException("third part unavailable during staging");
+            var reads = new int[originals.size()];
+            var parts = new AbstractList<Message>() {
+                @Override
+                public Message get(int index) {
+                    if (++reads[index] == 2 && index == 2) {
+                        assertEquals(initial.get(0) + 1, first.refCount());
+                        assertEquals(initial.get(1) + 1, second.refCount());
+                        assertEquals(initial.get(2).intValue(), fault.refCount());
+                        assertEquals(initial.get(3).intValue(), suffix.refCount());
+                        throw failure;
+                    }
+                    return originals.get(index);
+                }
+
+                @Override
+                public int size() {
+                    return originals.size();
+                }
+            };
+            assertSame(failure,
+                assertThrows(IllegalStateException.class, () -> sender.submitSend(null, parts)));
+            assertEquals(initial, originals.stream().map(Message::refCount).toList());
+            assertEquals(1, reads[3], "suffix was inspected only during provisional validation");
+            assertEquals(2, core.closedStagingSlots.size());
+            assertEquals(2, core.closedStagingSlots.stream().distinct().count());
         }
     }
 

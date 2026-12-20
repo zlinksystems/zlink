@@ -30,9 +30,16 @@ internal static class ZLinkActorHandoffIngress
             IsBoundSessionRoute: ingress.BoundSession is not null,
             BoundSession: ingress.BoundSession
         );
-        return ingress.EarlyAdmission is not null
-            || state.Handoff.CapturesSourceIngress
-            || ZLinkActorMessageFollowDispatcher.CanFollow(state, actor, route);
+        return CanHandleStaleIngress(
+            runtime,
+            state,
+            actor,
+            route,
+            ingress.SourceNodeRid,
+            ingress,
+            out _,
+            out _
+        );
     }
 
     internal static bool TryCaptureOrFollowStaleManagedIngress(
@@ -48,22 +55,16 @@ internal static class ZLinkActorHandoffIngress
         if (!runtime.TryGetActorState(headerPart.Actor.ActorId, out var state))
             return false;
         var earlyAdmission = ingress?.EarlyAdmission;
-        var target = earlyAdmission is null
-            ? null
-            : runtime.Services.GetService<ZLinkSpotRetireTargetRuntime>();
-        var stage = ingress is { } candidate
-            ? target?.FindActorAdmissionStage(state, candidate)
-            : null;
         if (
-            stage is null
-            && (
-                earlyAdmission is not null && headerPart.SourceNodeRid == headerPart.Actor.NodeRid
-                || !state.Handoff.CapturesSourceIngress
-                    && !ZLinkActorMessageFollowDispatcher.CanFollow(
-                        state,
-                        headerPart.Actor,
-                        headerPart.RouteContext
-                    )
+            !CanHandleStaleIngress(
+                runtime,
+                state,
+                headerPart.Actor,
+                headerPart.RouteContext,
+                headerPart.SourceNodeRid,
+                ingress,
+                out var target,
+                out var stage
             )
         )
             return false;
@@ -97,16 +98,13 @@ internal static class ZLinkActorHandoffIngress
                 var admission = earlyAdmission!;
                 // Reserve in arrival order. The Store check completes outside the
                 // state lane, before replay may fill this frame's queue position.
-                var authorization = new TaskCompletionSource<bool>(
-                    TaskCreationOptions.RunContinuationsAsynchronously
-                );
-                frame.TargetAdmission = authorization.Task;
                 if (
                     frame.RequestSource is { } source
                     && state.Handoff.TryCaptureTargetIngress(
                         stage.Envelope.AggregateId.ToString("N"),
                         frame,
-                        runtime
+                        runtime,
+                        out var authorization
                     ) == ZLinkActorHandoffCaptureResult.Captured
                 )
                 {
@@ -117,7 +115,7 @@ internal static class ZLinkActorHandoffIngress
                         frame.RouteContext.AuthorityOwnerGeneration,
                         source,
                         admission,
-                        authorization,
+                        authorization!,
                         runtime
                     );
                     return true;
@@ -188,6 +186,30 @@ internal static class ZLinkActorHandoffIngress
             for (; index < parts.Count; index++)
                 parts[index].Message.Dispose();
         }
+    }
+
+    private static bool CanHandleStaleIngress(
+        ZLinkFrameworkRuntime runtime,
+        ZLinkActorRuntimeState state,
+        ZLinkBackendActorRef actor,
+        ZLinkBackendActorRouteContext route,
+        RoutingId sourceNodeRid,
+        ActorMessageFollowIngress? ingress,
+        out ZLinkSpotRetireTargetRuntime? target,
+        out TargetStage? stage
+    )
+    {
+        var earlyAdmission = ingress?.EarlyAdmission;
+        target = earlyAdmission is null
+            ? null
+            : runtime.Services.GetService<ZLinkSpotRetireTargetRuntime>();
+        stage = ingress is { } candidate ? target?.FindActorAdmissionStage(state, candidate) : null;
+        if (stage is not null)
+            return true;
+        if (earlyAdmission is not null && sourceNodeRid == actor.NodeRid)
+            return false;
+        return state.Handoff.CapturesSourceIngress
+            || ZLinkActorMessageFollowDispatcher.CanFollow(state, actor, route);
     }
 
     private static bool TryDispatch(

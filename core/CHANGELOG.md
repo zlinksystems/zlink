@@ -22,6 +22,28 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 - The yojimbo UDP client release assets: `zlink_udp_client` in the Windows, Linux, and macOS archives, the iOS and Android `zlink-udp-client-*.tar.gz`, and `zlink_udp_client.dll` / `libzlink_udp_client.so` in the .NET binding package.
 - The Framework 0.36.0 Core STREAM listener options `ZLINK_STREAM_OPT_UDP_PRIVATE_KEY` (`0x3503`), `ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY` (`0x3504`), `ZLINK_STREAM_OPT_UDP_PROTOCOL_ID` (`0x3505`), and `ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS` (`0x3507`). Framework validates the connect token on the first reliable authentication request.
 
+## [1.32.0]
+
+### Added
+
+- STREAM unreliable submits work on INPROC routes too; an INPROC body is queued like on other non-UDP connections, within the 890 B unreliable body limit (#30).
+
+### Changed
+
+- The Core I/O thread runs one due timer between Asio handlers, so timers and mailbox commands keep progressing under a busy socket (#29).
+- A credit edge or a correlation reservation return wakes a target's WRITABLE waiters in FIFO order only while they fit, sized in accounted bytes; credit and correlation waiters wait in separate FIFOs, and a waiter that took woken records without resubmitting is rechecked when it finds its completion queue empty (#56).
+- A refused `DONTWAIT` SEND or REQUEST takes the socket's public-API sync once instead of twice (#56).
+- Auto-HWM extends a plan whose automatic directions have mixed roles (ROUTER and STREAM on one context) at attach instead of recalculating it in full (#26).
+
+### Fixed
+
+- A timed REPLY whose progress wait expired registers `POLLOUT` recovery for the source routing ID before returning `EAGAIN` (#25).
+- WebSocket read completions are bounded so a kqueue drain shutdown finishes (#29).
+- The WebSocket read immediate executor builds with MSVC (#29).
+- A multi-part ROUTER `zlink_reply()` whose last part hits the application pipe byte HWM now waits for credit within `SNDTIMEO` and resubmits the whole record, instead of ending with `EIO` after the first part's admission was kept (#56; #450).
+
+Public API and ABI are unchanged (`core/include/zlink/socket/api.h` changes a comment only); linker SOVERSION remains 0.
+
 ## [1.31.0]
 
 ### Added

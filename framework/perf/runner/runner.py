@@ -74,6 +74,8 @@ def options(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--package-source", choices=("published", "local"), default="published")
     parser.add_argument("--binding-result", type=Path,
                         help="validated binding DEALER/ROUTER result for a comparison cell")
+    parser.add_argument("--print-cell-identity", action="store_true",
+                        help="print comparison runId and cellId as JSON using the prepared Framework build")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--run-id", default=time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:10])
     args = parser.parse_args(argv)
@@ -89,7 +91,10 @@ def options(argv: list[str]) -> argparse.Namespace:
     problem = check(args, matrix)
     if problem:
         parser.error(problem)
-    if any(s.comparison for s in selected(args)) != (args.binding_result is not None):
+    is_comparison = any(s.comparison for s in selected(args))
+    if args.print_cell_identity and (not is_comparison or args.binding_result is not None):
+        parser.error("--print-cell-identity requires a comparison cell without --binding-result")
+    if not args.print_cell_identity and is_comparison != (args.binding_result is not None):
         parser.error("--binding-result is required only for stream-clientserver-comparison")
     for scenario in selected(args):
         consumed = values(scenario, args)
@@ -197,11 +202,13 @@ class OwnedProcesses:
         # Popen handles are the only process authority. Never search by process name or prefix.
         termination_requested = set()
         killed = set()
+        # A target starts before the process that sends to it. Stop one at a time from the last
+        # start, so requests still in flight at the window end get their replies.
         for _, process in reversed(self.processes):
-            if process.poll() is None:
-                termination_requested.add(process)
-                process.terminate()
-        for _, process in reversed(self.processes):
+            if process.poll() is not None:
+                continue
+            termination_requested.add(process)
+            process.terminate()
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -511,17 +518,33 @@ def comparison(args: argparse.Namespace, cell: Cell, env: dict) -> tuple[dict, s
     return comparable, exact
 
 
-def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunStore) -> dict:
-    scenario, language = cell_spec.scenario, launcher(args.language)
+def cell_configuration(args: argparse.Namespace, cell_spec: Cell, env: dict) -> dict:
     comparable, exact = comparison(args, cell_spec, env)
     config_hash = hashlib.sha256(exact.encode("utf-8")).hexdigest()
-    cell_id = cell_spec.cell_id(config_hash)
+    return {"schemaVersion": 2, "runId": args.run_id, "cellId": cell_spec.cell_id(config_hash),
+            "configHash": config_hash, "configHashInputUtf8": exact, **comparable,
+            "environmentFile": "../../../env.json"}
+
+
+IDENTITY_FIELDS = ("runId", "cellId")
+
+
+def check_binding_identity(binding: dict, config: dict) -> None:
+    for key in IDENTITY_FIELDS:
+        if binding["observation"].get(key) != config[key]:
+            raise ValueError(f"binding result {key} must equal {config[key]!r}")
+
+
+def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunStore) -> dict:
+    scenario, language = cell_spec.scenario, launcher(args.language)
+    config = cell_configuration(args, cell_spec, env)
+    if scenario.comparison:
+        check_binding_identity(args.binding_input, config)
+    cell_id, config_hash = config["cellId"], config["configHash"]
     cell = args.output / cell_id
     cell.mkdir(parents=True, exist_ok=False)
     for folder in ("logs", "tmp", "role-configs"):
         (cell / folder).mkdir()
-    config = {"schemaVersion": 2, "runId": args.run_id, "cellId": cell_id, "configHash": config_hash,
-              "configHashInputUtf8": exact, **comparable, "environmentFile": "../../../env.json"}
     write_json(cell / "config.json", config)
     owned = OwnedProcesses(cell, store.container_id if scenario.store else None)
     clients: list[ClientControl] = []
@@ -534,7 +557,7 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
     try:
         common = {"runId": args.run_id, "cellId": cell_id, "configHash": config_hash, "language": args.language,
                   "workload": config["workload"],
-                  "worker": comparable["worker"], "store": store.config(config_hash) if scenario.store else None,
+                  "worker": config["worker"], "store": store.config(config_hash) if scenario.store else None,
                   "diagnostics": lambda name: {"level": "Normal", "flowFile": str(cell / "logs" / ("message-flow-" + name.removeprefix("server-") + ".log"))}
                   if config["diagnostics"] == "Normal" else None,
                   "provenance": {"environmentFile": str(args.output / "env.json"), "buildMode": "Release",
@@ -739,18 +762,20 @@ def run_exit_code(results: list[dict], store: RunStore) -> int:
 
 def main(argv: list[str]) -> int:
     args = options(argv)
-    if args.binding_result is not None:
+    executables = role_executables(args)
+    env = collect(args.language, args.perf_dir, executables, require_versions=False)
+    if args.print_cell_identity or args.binding_result is not None:
         cell = expand(args, False)[0]
+        config = cell_configuration(args, cell, env)
+        if args.print_cell_identity:
+            print(json.dumps({key: config[key] for key in IDENTITY_FIELDS}))
+            return 0
         args.binding_input = read_binding_result(args.binding_result, args.language, cell.mode,
-                                                   {"payloadSize": cell.payload,
-                                                    "logicalStreams": values(cell.scenario, args)["logical_streams"],
-                                                    "warmupSeconds": args.warmup_seconds,
-                                                    "durationSeconds": args.duration_seconds})
+                                                config["workload"])
+        check_binding_identity(args.binding_input, config)
     if args.output.exists():
         raise FileExistsError("Refusing to overwrite an existing run root: " + str(args.output))
     args.output.mkdir(parents=True)
-    executables = role_executables(args)
-    env = collect(args.language, args.perf_dir, executables, require_versions=False)
     preflight(args, env)
     print("run_root=" + str(args.output), flush=True)
     build(args, executables)

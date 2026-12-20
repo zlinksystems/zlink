@@ -329,8 +329,11 @@ async def scenario(server_lang, connector_lang, transport, cell):
         down_reader, down_writer = await asyncio.wait_for(connected, TIMEOUT)
         stack.callback(down_writer.close)
         capture = stack.enter_context((cell / "server.bin").open("w+b"))
+        client_probe = (server_lang, connector_lang, transport) == ("cpp", "cpp", "tcp")
+        client_capture = (stack.enter_context((cell / "client.bin").open("w+b"))
+                          if client_probe else None)
         downstream = asyncio.create_task(relay(up_reader, down_writer, capture))
-        upstream = asyncio.create_task(relay(down_reader, up_writer))
+        upstream = asyncio.create_task(relay(down_reader, up_writer, client_capture))
         stack.callback(downstream.cancel)
         stack.callback(upstream.cancel)
         client = await client_launch
@@ -346,6 +349,16 @@ async def scenario(server_lang, connector_lang, transport, cell):
             await server.expect("ACCEPT", value["value"])
             return time.monotonic_ns()
 
+        if client_probe:
+            await client.command("SEND_UNRELIABLE", "cpp-client")
+            await server.expect("CLIENT_PUSH", "cpp-client")
+            client_capture.seek(0)
+            header_size, body_size = struct.unpack("!HI", client_capture.read(6))
+            header = client_capture.read(header_size)
+            if (header != b"\xf2\x06\x01\x00\xff\x00\x00\x10Kind6ClientProbe"
+                    or json.loads(client_capture.read(body_size)) != {"value": "cpp-client"}):
+                raise ValueError("C++ connector did not send the expected kind 6 packet")
+            client_capture.seek(0, os.SEEK_END)
         await echo("hello")
         mark = time.monotonic_ns()
         up_writer.transport.pause_reading()

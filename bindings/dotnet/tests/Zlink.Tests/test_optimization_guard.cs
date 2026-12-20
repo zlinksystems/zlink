@@ -186,6 +186,24 @@ public sealed class test_optimization_guard
     }
 
     [Fact]
+    public void completion_poller_halves_the_registration_range_on_each_comparison()
+    {
+        string file = Path.Combine(BindingRoot(), "src", "Zlink", "Runtime",
+            "Eventing", "Poller.cs");
+        string source = ReadSourceForOrderedChecks(file);
+        Assert.Contains("FindCompletion(items, nativeEvent.Socket)", source);
+        AssertSourceOrder(source, file,
+            "private static CompletionOwner? FindCompletion(",
+            "while (low <= high)",
+            "int middle = low + (high - low) / 2;",
+            "low = middle + 1;",
+            "high = middle - 1;");
+        AssertSourceOrder(source, file,
+            "Array.Sort(next,",
+            "Interlocked.CompareExchange(ref _items, next, current)");
+    }
+
+    [Fact]
     public void async_send_retains_payload_only_after_backpressure()
     {
         string path = Path.Combine(BindingRoot(), "src", "Zlink", "Runtime",
@@ -201,6 +219,48 @@ public sealed class test_optimization_guard
 
         Assert.True(firstAttempt >= 0);
         Assert.True(retainedSnapshot > firstAttempt);
+    }
+
+    [Fact]
+    public void async_request_reuses_completed_admission_until_backpressured()
+    {
+        string file = Path.Combine(BindingRoot(), "src", "Zlink", "Runtime",
+            "Messaging", "CompletionOwner.cs");
+        string source = ReadSourceForOrderedChecks(file);
+        AssertSourceOrder(source, file,
+            "internal RequestSubmission RequestAsync(",
+            "return new RequestSubmission(SubmitResult.Ok, entry.Admitted, entry.Task);",
+            "if (IsWritableWait(attempt))",
+            "entry.PrepareAdmissionWait();",
+            "entry.Arm(attempt.CompletionId, retained);");
+        AssertSourceOrder(source, file,
+            "private static readonly TaskCompletionSource CompletedAdmission = CreateCompletedAdmission();",
+            "_admitted = cancellation.CanBeCanceled ? new(TaskCreationOptions.RunContinuationsAsynchronously) : CompletedAdmission;",
+            "private static TaskCompletionSource CreateCompletedAdmission()",
+            "admission.SetResult();",
+            "internal void PrepareAdmissionWait()",
+            "if (ReferenceEquals(_admitted, CompletedAdmission))",
+            "_admitted = new(TaskCreationOptions.RunContinuationsAsynchronously);");
+    }
+
+    [Fact]
+    public void completion_receive_does_not_marshal_record_size_per_receive()
+    {
+        string source = File.ReadAllText(Path.Combine(BindingRoot(), "src",
+            "Zlink", "Runtime", "Messaging", "CompletionOwner.cs"));
+
+        Assert.Empty(Regex.Matches(source, @"\bMarshal\.SizeOf<ZlinkCompletion>\(\)"));
+    }
+
+    [Fact]
+    public void completion_reply_and_receive_share_part_adoption()
+    {
+        string root = Path.Combine(BindingRoot(), "src", "Zlink", "Runtime",
+            "Messaging");
+        string completion = File.ReadAllText(Path.Combine(root, "CompletionOwner.cs"));
+        string vector = File.ReadAllText(Path.Combine(root, "Message.NativeVector.cs"));
+
+        Assert.Single(Regex.Matches(completion + vector, @"\bresult\[i\]\s*=\s*(?:Message\.)?MoveFromNative\("));
     }
 
     [Fact]
@@ -434,6 +494,28 @@ public sealed class test_optimization_guard
             "poller.Add(server, inputEvents, 0);",
             "SendSubmission submission = server.Send(packet.Route) .Message(packet.Payload).Async(cancellationToken);",
             "await submission.Admitted.ConfigureAwait(false);");
+    }
+
+    [Fact]
+    public void multi_request_perf_advances_sequence_only_on_admission()
+    {
+        string file = Path.Combine(BindingRoot(), "perf", "multi",
+            "Zlink.BindingBench.Multi", "src", "PerfMultiSocketReqRep.cs");
+        string source = ReadSourceForOrderedChecks(file);
+        AssertSourceOrder(source, file,
+            "void RecordAdmission(ClientSlot slot)",
+            "slot.NextSeq++;",
+            "schedule?.Accepted(",
+            "RequestSubmission Submit(ClientSlot slot)");
+        Assert.DoesNotContain("slot.NextSeq = seq + 1", source);
+        AssertSourceOrder(source, file,
+            "await submission.Admitted.ConfigureAwait(false);",
+            "RecordAdmission(slot);",
+            "slot.CompleteAdmission();");
+        AssertSourceOrder(source, file,
+            "if (submission.Result == SubmitResult.Ok)",
+            "RecordAdmission(slot);",
+            "else if (submission.Result == SubmitResult.Backpressured)");
     }
 
     [Fact]

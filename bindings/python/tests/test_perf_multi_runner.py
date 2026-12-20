@@ -488,6 +488,9 @@ class PerfMultiRunnerTests(unittest.TestCase):
             def __init__(self, data):
                 self.data = data
 
+            def __len__(self):
+                return len(self.data)
+
         class Received:
             parts = [Part(STOP_TOKEN)]
 
@@ -495,6 +498,9 @@ class PerfMultiRunnerTests(unittest.TestCase):
                 return iter(self.parts)
 
         self.assertTrue(received_has_stop_token(Received()))
+
+        Received.parts = [Part(b"x" * len(STOP_TOKEN))]
+        self.assertFalse(received_has_stop_token(Received()))
 
         Received.parts = [Part(STOP_TOKEN), Part(b"")]
         self.assertFalse(received_has_stop_token(Received()))

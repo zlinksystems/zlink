@@ -176,7 +176,7 @@ bool run_recv_duration (const std::vector<void *> &sockets,
                               + std::chrono::duration_cast<std::chrono::steady_clock::duration> (
                                 std::chrono::duration<double> (seconds));
         const auto drain_deadline =
-          deadline + std::chrono::milliseconds (perf_multi_measurement::pubsub_drain_limit_ms);
+          deadline + std::chrono::milliseconds (perf_multi_measurement::phase_drain_limit_ms);
         auto last_payload = std::chrono::steady_clock::now ();
         std::set<void *> stopped;
         while (!perf_stop_requested ().load (std::memory_order_acquire)) {

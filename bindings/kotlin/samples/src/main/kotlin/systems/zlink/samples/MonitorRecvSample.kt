@@ -1,5 +1,5 @@
 // 자립형 가이드 예제: 소켓 모니터로 connection-ready 이벤트를 recv한다.
-//   bindings/java/gradlew -p . :kotlin-samples:runMonitorRecvSample --no-daemon
+//   bindings/java/gradlew -p bindings/java :kotlin-samples:runMonitorRecvSample --no-daemon
 package systems.zlink.samples
 
 import systems.zlink.contracts.core.Zlink

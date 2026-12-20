@@ -332,20 +332,8 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
         if (lane_count == 0u && !transport_validated_ && !completion) {
             // The staged Application pipe is nevertheless a real physical
             // queue and owns the same atomic Auto-HWM minimum reservation as a
-            // bind-first pipe. Publish that topology synchronously when the
-            // policy is enabled so an immediate budget snapshot observes it.
-            if (get_ctx ()) {
-                bool auto_hwm_policy_enabled = false;
-                {
-                    scoped_lock_t lock (_auto_hwm_sync);
-                    auto_hwm_policy_enabled = _auto_hwm_policy_enabled;
-                }
-                if (auto_hwm_policy_enabled) {
-                    if (!auto_hwm_extend_plan_for_attached_pipe (pipe_))
-                        (void) get_ctx ()->auto_hwm_recalculate_now ();
-                } else
-                    get_ctx ()->schedule_auto_hwm_recalculate ();
-            }
+            // bind-first pipe, so an immediate budget snapshot observes it.
+            plan_auto_hwm_for_attached_pipe (pipe_, already_attached);
             return;
         }
 
@@ -662,21 +650,7 @@ void zlink::socket_base_t::attach_pipe (pipe_t *pipe_,
             read_activated (pipe_);
         }
     }
-    if (get_ctx ()) {
-        const bool recalculate_application_attach =
-          attach_application
-          && pipe_->get_transport_lane () == transport_lane_application;
-        bool auto_hwm_policy_enabled = false;
-        {
-            scoped_lock_t lock (_auto_hwm_sync);
-            auto_hwm_policy_enabled = _auto_hwm_policy_enabled;
-        }
-        if (recalculate_application_attach && auto_hwm_policy_enabled) {
-            if (!auto_hwm_extend_plan_for_attached_pipe (pipe_))
-                (void) get_ctx ()->auto_hwm_recalculate_now ();
-        } else
-            get_ctx ()->schedule_auto_hwm_recalculate ();
-    }
+    plan_auto_hwm_for_attached_pipe (pipe_, already_attached);
 }
 
 int zlink::socket_base_t::setsockopt (int option_, const void *optval_, size_t optvallen_)
@@ -1210,6 +1184,10 @@ bool zlink::socket_base_t::completion_blocked_by_public_delivery (pipe_t *pipe_)
 bool zlink::socket_base_t::reclassify_transport_pair_application_head (
   pipe_t *pipe_, bool claim_private_head_)
 {
+#ifdef ZLINK_BUILD_TESTS
+    _test_reclassify_application_head_count.fetch_add (
+      1, std::memory_order_release);
+#endif
     if (!pipe_ || pipe_->get_transport_pair_id () == 0
         || pipe_->get_transport_lane () != transport_lane_application
         || pipe_->get_transport_lane_count () != 1u
@@ -1251,10 +1229,50 @@ bool zlink::socket_base_t::reclassify_transport_pair_application_head (
     return queued;
 }
 
+void zlink::socket_base_t::enable_private_inbound_possible ()
+{
+    if (_private_inbound_possible.exchange (true, std::memory_order_acq_rel))
+        return;
+
+    //  An inproc DEALER that previously drained DATA with private inbound
+    //  disabled skipped reclassify_transport_pair_application_head(), leaving
+    //  _head_reclassify_wake unarmed on attached count-1 application pipes.
+    //  Reclassify them once under the current socket turn before the first
+    //  REQUEST is written so a subsequent REPLY arriving on an empty pipe
+    //  wakes read_activated() and the completion owner.
+    //
+    //  ROUTER does not need this pass: any pipe attached while this flag was
+    //  false is inproc, inproc controls travel via mailbox commands rather
+    //  than the physical FIFO, and ROUTER never receives REPLY/error replies
+    //  on an application FIFO. A newly attached network pipe is reclassified
+    //  immediately after xattach_pipe() in attach_pipe().
+    if (options.type != ZLINK_CORE_SOCKET_DEALER)
+        return;
+
+    std::vector<pipe_t *> application_pipes;
+    {
+        scoped_lock_t lock (_transport_pairs_sync);
+        for (transport_pairs_t::const_iterator it = _transport_pairs.begin (),
+                                               end = _transport_pairs.end ();
+             it != end; ++it) {
+            if (it->second.ready && it->second.expected_lane_count == 1u
+                && it->second.application)
+                application_pipes.push_back (it->second.application);
+        }
+    }
+    for (size_t i = 0; i < application_pipes.size (); ++i)
+        (void) reclassify_transport_pair_application_head (
+          application_pipes[i]);
+}
+
 int zlink::socket_base_t::begin_public_part_receive_delivery_hold ()
 {
     scoped_lock_t lock (_transport_pairs_sync);
     zlink_assert (!_public_part_receive_delivery_hold_active);
+#ifdef ZLINK_BUILD_TESTS
+    _test_public_part_delivery_hold_begin_count.fetch_add (
+      1, std::memory_order_release);
+#endif
     _public_part_receive_delivery_hold_active = true;
     _public_part_receive_delivery_hold_pipe = NULL;
     _public_part_receive_delivery_hold_key = transport_pair_key_t (0, 0);

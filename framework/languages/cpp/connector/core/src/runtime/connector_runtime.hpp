@@ -138,8 +138,8 @@ struct pending_request_t
  * transport_mutex; std::mutex is not recursive, so such a call deadlocks. The
  * runtime therefore copies the handler list (or the candidate predicates)
  * under the lock, releases it, and only then runs the user callable.
- * Compression and frame encoding stay outside transport_mutex for the same
- * reason in reverse: they are slow, and the read pump needs that lock. */
+ * Compression and encoding of reliable frames stay outside transport_mutex
+ * so the read pump can run during expensive work. */
 
 /* Handler registrations carry an id so a subscription_t can remove exactly its
  * own registration (stream-connector §7). */

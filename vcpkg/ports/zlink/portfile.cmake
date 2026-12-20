@@ -3,8 +3,8 @@
 # Core release tag instead of compiling Core here -- it was the longest step of
 # the three-port build. zlink-cpp and zlink-framework do put C++ types on their
 # boundary and keep building from source.
-set(ZLINK_RELEASE_TAG "core/v1.31.0")
-set(ZLINK_RELEASE_VERSION "1.31.0")
+set(ZLINK_RELEASE_TAG "core/v1.32.0")
+set(ZLINK_RELEASE_VERSION "1.32.0")
 
 # Which prebuilt archive fits this triplet, and why not when none does. The
 # archives are built by the Core release workflow for these four targets only.
@@ -36,22 +36,22 @@ if(NOT VCPKG_LIBRARY_LINKAGE STREQUAL "dynamic")
 elseif(VCPKG_TARGET_IS_LINUX)
     if(VCPKG_TARGET_ARCHITECTURE STREQUAL "x64")
         set(ZLINK_ARCHIVE_PLATFORM "linux-x64")
-        set(ZLINK_ARCHIVE_SHA512 "c91315adc25f3639a63fdeed9397ede226dfd5b1823782b3e239e7fd701b5b1a8e533b671bfef60fb65d902e13c24b90ff7d9705b801410c9a3f22c34282204c")
+        set(ZLINK_ARCHIVE_SHA512 "cd2892527dde3576d1191f543ceefb70b0a72f534b81288f9091ac673418746394681c2caecb426f78df8c865ec82dc8dc8ed1298f2dc1f201d3305b1b7f204a")
     elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
         set(ZLINK_ARCHIVE_PLATFORM "linux-arm64")
-        set(ZLINK_ARCHIVE_SHA512 "588f601b432bb18fb561e0791f23c196da9d72cc6adbd1a459280eee74d4cf948e72d463e383d11680585663745412560748e35aedc1ed0ed3e7e6758edcd145")
+        set(ZLINK_ARCHIVE_SHA512 "920af579abed01f8890b2c8a5f73ac3ec17529135c72bdc6aa92fd101378bcb203c3c71cdc46a3a3015bcb62fe415df777ae4f5ec6be5977ac048d6cda5c61ca")
     endif()
 elseif(VCPKG_TARGET_IS_OSX)
     if(VCPKG_TARGET_ARCHITECTURE STREQUAL "arm64")
         set(ZLINK_ARCHIVE_PLATFORM "macos-arm64")
-        set(ZLINK_ARCHIVE_SHA512 "95fcf040a3efc22ec9f7531ad5f77284b4545bae7ad9a9433324d4731c56d0cfa3774e646f1b65698ca38650281b31ed0c20ee03c1afb4921c5bcd02844cf5db")
+        set(ZLINK_ARCHIVE_SHA512 "4a3a022b595047f8fd6b662d9b22f1c2568b336f8a74fafaa8e65d08168e683ceafc97aad4009aa9c67280f6d7a78246e250218c3ec4490466db50a526894722")
     endif()
 elseif(VCPKG_TARGET_IS_WINDOWS AND NOT VCPKG_TARGET_IS_MINGW AND NOT VCPKG_TARGET_IS_UWP)
     # zlink.dll in the Windows archive is an MSVC v143 build against the
     # dynamic CRT, so a triplet on the static CRT would mix runtimes.
     if(VCPKG_TARGET_ARCHITECTURE STREQUAL "x64" AND VCPKG_CRT_LINKAGE STREQUAL "dynamic")
         set(ZLINK_ARCHIVE_PLATFORM "windows-x64")
-        set(ZLINK_ARCHIVE_SHA512 "a1d9ee22cb53210ce883bbab39cf8d02aa5635eb1ad40069da8e58b18997d3c1be9d4dd597e8a65d36693d701bdfef2d8b95602ae855e8cdd452a1aeb690dae7")
+        set(ZLINK_ARCHIVE_SHA512 "8e6e55ccebe43184f4cddaf2a2dcc2fe9b7da67cd861c0eb3637d148fbc61c8c7e3a355979c1e90f61db8835ef539403964ffd8964b2c148776e5ab3ffde3ada")
     elseif(VCPKG_TARGET_ARCHITECTURE STREQUAL "x64")
         set(ZLINK_NO_ARCHIVE_REASON "zlink.dll in the prebuilt Core archive needs the dynamic CRT, and this triplet asks for CRT ${VCPKG_CRT_LINKAGE}")
     endif()
@@ -173,7 +173,7 @@ else()
         OUT_SOURCE_PATH SOURCE_PATH
         REPO zlinksystems/zlink
         REF "${ZLINK_RELEASE_TAG}"
-        SHA512 c50bd98f955b7709e59d3cd91ef434d251688a3ba408ba66f99dc90c78eb9c05f5f69369585cb8ee2a2223c0c6d76d2b1c2034c165433df607bd2f059d48f000
+        SHA512 93dcdaa571a75cc9f5af11156eee9583ef06507d824bbc9d79c58660b094501b9708e4689200f60a5a32202faca473655a06d967d50ac24e7ce3f4160cca39df
         HEAD_REF main
     )
 

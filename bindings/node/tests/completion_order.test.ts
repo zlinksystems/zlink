@@ -13,6 +13,8 @@ for (const transport of ['inproc', 'tcp']) {
     const dealer = zlink.createDealerSocket(ctx);
     const completions = new CompletionPollerDriver(ctx, dealer);
     const received = new zlink.Received();
+    const readiness = zlink.createPoller();
+    const events = zlink.createPollEvents(1);
     router.bind(transport === 'tcp' ? 'tcp://127.0.0.1:*' : 'inproc://completion-order');
     dealer.connect(router.options.lastEndpoint);
     try {
@@ -38,6 +40,7 @@ for (const transport of ['inproc', 'tcp']) {
       // Queue replies in request submission order and observe public-poller
       // completion delivery.
       completed.length = 0;
+      readiness.add(router, [zlink.PollEventFlag.PollIn], 0);
       const requests = expected.map(index => dealer.request()
         .message(String(index)).timeout(1000).submit().reply.then(parts => {
           try {
@@ -49,7 +52,9 @@ for (const transport of ['inproc', 'tcp']) {
         }));
       const replies: Promise<unknown>[] = [];
       for (const index of expected) {
-        while (!router.recv(received, zlink.RecvFlags.DontWait)) completions.wait();
+        while (!router.recv(received, zlink.RecvFlags.DontWait)) {
+          assert.equal(readiness.wait(events, 1000), 1);
+        }
         assert.equal(received.parts[0].getString(), String(index));
         replies.push(received.reply().message(String(index)).submit());
         received.close();
@@ -57,6 +62,8 @@ for (const transport of ['inproc', 'tcp']) {
       await completions.settle(Promise.all([...requests, ...replies]));
       assert.deepEqual(completed, expected);
     } finally {
+      readiness.close();
+      events.close();
       completions.close(); received.close(); dealer.close(); router.close(); ctx.close();
     }
   });

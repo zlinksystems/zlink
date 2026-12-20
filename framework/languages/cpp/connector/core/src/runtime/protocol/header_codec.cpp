@@ -186,13 +186,6 @@ result_t<std::vector<std::uint8_t>> header_codec_t::encode (const stream_header_
     } else {
         clear_flag (flags, header_flags_t::has_actor_slot);
     }
-    if (header.unreliable
-        && (header.kind != message_kind_t::send
-            || !zlink::detail::stream_wire::valid_unreliable_fields (
-              *header.unreliable, static_cast<std::uint8_t> (flags)))) {
-        return result_t<std::vector<std::uint8_t>>::failure (error_code_t::validation_failed,
-                                                             "Invalid unreliable STREAM header.");
-    }
     if (header.correlation_id.size () > std::numeric_limits<std::uint8_t>::max ()) {
         return result_t<std::vector<std::uint8_t>>::failure (error_code_t::validation_failed,
                                                              "Correlation id is too large.");
@@ -205,6 +198,14 @@ result_t<std::vector<std::uint8_t>> header_codec_t::encode (const stream_header_
         return result_t<std::vector<std::uint8_t>>::failure (validation.error ()->code,
                                                              validation.error ()->message);
     }
+    namespace wire = zlink::detail::stream_wire;
+    if (header.unreliable
+        && (header.kind != message_kind_t::send
+            || !wire::valid_unreliable_fields (*header.unreliable,
+                                               static_cast<std::uint8_t> (flags)))) {
+        return result_t<std::vector<std::uint8_t>>::failure (error_code_t::validation_failed,
+                                                             "Invalid unreliable STREAM header.");
+    }
     auto metadata = metadata_codec_t::encode (header.metadata);
     if (!metadata) {
         return result_t<std::vector<std::uint8_t>>::failure (metadata.error ()->code,
@@ -215,7 +216,6 @@ result_t<std::vector<std::uint8_t>> header_codec_t::encode (const stream_header_
           error_code_t::validation_failed, "Metadata payload exceeds fixed limit.");
     }
 
-    namespace wire = zlink::detail::stream_wire;
     std::vector<std::uint8_t> bytes;
     bytes.reserve (4 + (header.unreliable ? wire::unreliable_fields_size : 0)
                    + (header.request_seq ? 8 : 0) + 1 + header.name.size ()

@@ -98,9 +98,9 @@ option(ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST
   "Use packaged Boost instead of the repository's vendored Boost" ${_zlink_use_system_boost})
 set(ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT "$ENV{ZLINK_LOCAL_PACKAGE_ROOT}" CACHE PATH
   "Root directory containing local package outputs")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.30.1" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.32.0" CACHE STRING
   "Exact local zlink_cpp package version consumed by the C++ framework")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.31.0" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.32.0" CACHE STRING
   "Exact local zlink Core package version embedded by zlink_cpp")
 # The binding and Core package prefixes have three sources, in this order: the
 # two ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_*_PREFIX options, the repository's local
@@ -4605,6 +4605,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   endif()
   target_sources(test_cpp_framework_completion_allocations PRIVATE
     tests/support/allocation_counter.cpp)
+  # Core entry points that tests/support/native_call_counter.cpp counts on Linux.
+  # The C++ binding closes multipart send views with zlink_multipart_close (06b3c3dc6a).
+  set(ZLINK_FRAMEWORK_CPP_NATIVE_CALL_WRAPS
+    zlink_msg_init zlink_msg_init_size zlink_msg_init_data zlink_msg_copy zlink_msg_close
+    zlink_multipart_close zlink_poller_wait)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ZLINK_FRAMEWORK_CPP_TEST_PROBES
       AND NOT ZLINK_FRAMEWORK_CPP_SHARED)
     add_zlink_framework_test(
@@ -4616,7 +4621,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     target_sources(test_cpp_framework_receive_record PRIVATE
       tests/support/native_call_counter.cpp
       tests/support/allocation_counter.cpp)
-    foreach(_native_call IN ITEMS zlink_msg_init zlink_msg_init_size zlink_msg_init_data zlink_msg_copy zlink_msg_close zlink_poller_wait)
+    foreach(_native_call IN LISTS ZLINK_FRAMEWORK_CPP_NATIVE_CALL_WRAPS)
       target_link_options(test_cpp_framework_receive_record PRIVATE "-Wl,--wrap=${_native_call}")
     endforeach()
     target_include_directories(test_cpp_framework_receive_record PRIVATE
@@ -4732,7 +4737,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       ${CMAKE_CURRENT_BINARY_DIR} ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
     add_dependencies(test_cpp_framework_request_native_counts zlink_framework_service_wire_proto)
     target_link_libraries(test_cpp_framework_request_native_counts PRIVATE protobuf::libprotobuf)
-    foreach(_native_call IN ITEMS zlink_msg_init zlink_msg_init_size zlink_msg_init_data zlink_msg_copy zlink_msg_close zlink_poller_wait)
+    foreach(_native_call IN LISTS ZLINK_FRAMEWORK_CPP_NATIVE_CALL_WRAPS)
       target_link_options(test_cpp_framework_request_native_counts PRIVATE "-Wl,--wrap=${_native_call}")
     endforeach()
   endif()
@@ -4768,7 +4773,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       target_sources(${_allocation_test} PRIVATE tests/support/native_call_counter.cpp)
       target_compile_definitions(${_allocation_test} PRIVATE ZLINK_TEST_COUNT_NATIVE_COPIES)
       if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT ZLINK_FRAMEWORK_CPP_SHARED)
-        foreach(_native_call IN ITEMS zlink_msg_init zlink_msg_init_size zlink_msg_init_data zlink_msg_copy zlink_msg_close zlink_poller_wait)
+        foreach(_native_call IN LISTS ZLINK_FRAMEWORK_CPP_NATIVE_CALL_WRAPS)
           target_link_options(${_allocation_test} PRIVATE "-Wl,--wrap=${_native_call}")
         endforeach()
       endif()

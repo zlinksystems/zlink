@@ -5966,7 +5966,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             );
             if (!MatchesStatefulTarget(stateful))
                 throw new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected);
-            if (!TryGetCurrentActorRequestRoute(stateful.TargetActor, authority, out var actor))
+            if (!TryGetCurrentActorRoute(stateful.TargetActor, authority, out var actor))
                 throw new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotFound);
 
             Func<IReadOnlyList<Message>, SubmitResult>? reply = complete is null
@@ -6194,41 +6194,36 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             );
             if (hasLocalAuthority && !MatchesActorAuthority(actor, localAuthority))
             {
-                if (request && operation is not null)
-                {
-                    var replyRoute = new LocalActorReplyRoute(this, operation, physicalCompletion);
-                    var ingress = new ActorMessageFollowIngress(
+                LocalActorReplyRoute? replyRoute =
+                    request && operation is not null
+                        ? new LocalActorReplyRoute(this, operation, physicalCompletion)
+                        : null;
+                var outcome = TryAdmitStaleActorIngress(
+                    new ActorMessageFollowIngress(
                         _routingId,
                         _lifecycleGeneration,
                         string.Empty,
                         actorRef,
                         routedOperationId,
-                        operation.OperationId.Low,
+                        operation?.OperationId.Low ?? 0,
                         localAuthority.TargetNodeGeneration,
                         localAuthority.AuthorityOwnerGeneration,
                         localAuthority.OwnerLeaseGeneration,
                         0,
-                        operation.DeadlineUnixMs,
+                        operation?.DeadlineUnixMs ?? 0,
                         default,
                         parts,
-                        replyRoute.Reply
-                    )
-                    {
-                        EarlyAdmission = new EarlyActorIngressAdmission(
-                            () => TryGetCurrentActorRequestRoute(actorRef, localAuthority, out _),
-                            replyRoute.RejectNotFound,
-                            requestAdmission is null ? null : requestAdmission.Complete,
-                            operation.Token
-                        ),
-                    };
-                    if (TryRouteStaleActorIngress(ingress))
-                        return SubmitResult.Ok;
-                    // Publication can install the backend fence between the
-                    // initial read and the stage lookup.
-                }
-                if (
-                    !request || !TryGetCurrentActorRequestRoute(actorRef, localAuthority, out actor)
-                )
+                        replyRoute is null ? null : replyRoute.Reply
+                    ),
+                    localAuthority,
+                    replyRoute is null ? null : replyRoute.RejectNotFound,
+                    requestAdmission is null ? null : requestAdmission.Complete,
+                    operation?.Token ?? _stop?.Token ?? CancellationToken.None,
+                    out actor
+                );
+                if (outcome == StaleActorIngressOutcome.HandledByStalePath)
+                    return SubmitResult.Ok;
+                if (outcome == StaleActorIngressOutcome.Rejected)
                     return SubmitResult.NotFound;
             }
             if (!hasLocalAuthority)
@@ -6290,13 +6285,22 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
     }
 
+    private static readonly Action NoOpReject = static () => { };
+
+    private enum StaleActorIngressOutcome
+    {
+        Rejected,
+        HandledByStalePath,
+        CurrentRouteAvailable,
+    }
+
     private bool MatchesActorAuthority(ManagedActor actor, ObservedAuthority authority) =>
         authority.TargetNodeGeneration == _lifecycleGeneration
         && authority.AuthorityOwnerGeneration == actor.AuthorityOwnerGeneration
         && authority.OwnerLeaseGeneration
             == checked((ulong)Volatile.Read(ref _localOwnerLeaseGeneration));
 
-    private bool TryGetCurrentActorRequestRoute(
+    private bool TryGetCurrentActorRoute(
         ActorRef actorRef,
         ObservedAuthority authority,
         out ManagedActor actor
@@ -6304,6 +6308,43 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private bool TryRouteStaleActorIngress(ActorMessageFollowIngress ingress) =>
         RunState(() => _actorMessageFollowIngressTarget)?.TryFollow(ingress) == true;
+
+    private StaleActorIngressOutcome TryAdmitStaleActorIngress(
+        ActorMessageFollowIngress ingress,
+        ObservedAuthority authority,
+        Action? rejectAsync,
+        Action? onAccepted,
+        CancellationToken cancellationToken,
+        out ManagedActor actor
+    )
+    {
+        var followed = TryRouteStaleActorIngress(
+            ingress with
+            {
+                EarlyAdmission = new EarlyActorIngressAdmission(
+                    () => TryGetCurrentActorRoute(ingress.TargetActor, authority, out _),
+                    rejectAsync ?? NoOpReject,
+                    onAccepted,
+                    cancellationToken
+                ),
+            }
+        );
+        //  Follow taking responsibility without replying and the stale
+        //  reply below are indistinguishable from the caller's side.
+        ZLinkFrameworkDebugLog.SpotDiscovery(
+            $"actor_stale_path actor={ingress.TargetActor} followed={followed} request={ingress.Reply is not null}"
+        );
+        if (followed)
+        {
+            actor = null!;
+            return StaleActorIngressOutcome.HandledByStalePath;
+        }
+        // Publication can install the backend fence between the initial read
+        // and the stage lookup.
+        if (TryGetCurrentActorRoute(ingress.TargetActor, authority, out actor))
+            return StaleActorIngressOutcome.CurrentRouteAvailable;
+        return StaleActorIngressOutcome.Rejected;
+    }
 
     private SubmitResult SubmitNativeDurableRequest(
         RoutingId targetRid,
@@ -9541,7 +9582,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     stateful.AuthorityOwnerGeneration,
                     stateful.OwnerLeaseGeneration
                 );
-                var followed = TryRouteStaleActorIngress(
+                //  Spec 06 §13.1 separates two outcomes. No Actor incarnation
+                //  under this reference means the authority is gone, which is
+                //  `NotFound`. An incarnation that is here under a different
+                //  authority or owner lease generation is a stale reference the
+                //  caller can re-resolve, which stays `ActorLocationStale`. A
+                //  relocation in flight is carried by the follow target above,
+                //  so reaching here with no Actor is a real absence.
+                var outcome = TryAdmitStaleActorIngress(
                     new ActorMessageFollowIngress(
                         sourceRid,
                         sourceGeneration,
@@ -9562,52 +9610,18 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         PayloadView = rawPayload,
                         WireMetadata = rawMetadata,
                         BoundSession = stateful.BoundSession,
-                        EarlyAdmission =
-                            request || stateful.MessageFollowHopCount != 0
-                                ? new EarlyActorIngressAdmission(
-                                    () =>
-                                        TryGetCurrentActorRequestRoute(
-                                            stateful.TargetActor,
-                                            requestAuthority,
-                                            out _
-                                        ),
-                                    () =>
-                                    {
-                                        if (request)
-                                            Reply(
-                                                rejectedResult,
-                                                (uint)rejectedCode,
-                                                Array.Empty<Message>()
-                                            );
-                                    },
-                                    null,
-                                    _stop?.Token ?? CancellationToken.None
-                                )
-                                : null,
-                    }
+                    },
+                    requestAuthority,
+                    request
+                        ? () => Reply(rejectedResult, (uint)rejectedCode, Array.Empty<Message>())
+                        : null,
+                    null,
+                    _stop?.Token ?? CancellationToken.None,
+                    out actor
                 );
-                //  Follow taking responsibility without replying and the stale
-                //  reply below are indistinguishable from the caller's side.
-                ZLinkFrameworkDebugLog.SpotDiscovery(
-                    $"actor_stale_path actor={stateful.TargetActor} followed={followed} request={request}"
-                );
-                if (followed)
+                if (outcome == StaleActorIngressOutcome.HandledByStalePath)
                     return false;
-                //  Spec 06 §13.1 separates two outcomes. No Actor incarnation
-                //  under this reference means the authority is gone, which is
-                //  `NotFound`. An incarnation that is here under a different
-                //  authority or owner lease generation is a stale reference the
-                //  caller can re-resolve, which stays `ActorLocationStale`. A
-                //  relocation in flight is carried by the follow target above,
-                //  so reaching here with no Actor is a real absence.
-                if (
-                    !request
-                    || !TryGetCurrentActorRequestRoute(
-                        stateful.TargetActor,
-                        requestAuthority,
-                        out actor
-                    )
-                )
+                if (outcome == StaleActorIngressOutcome.Rejected)
                 {
                     if (request)
                         Reply(rejectedResult, (uint)rejectedCode, Array.Empty<Message>());

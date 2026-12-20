@@ -209,7 +209,8 @@ struct public_part_delivery_hold_admission_t
       socket_base_t *socket_,
       public_part_delivery_hold_failure_guard_t *failure_guard_) :
         socket (socket_),
-        failure_guard (failure_guard_)
+        failure_guard (failure_guard_),
+        began (false)
     {
     }
 
@@ -221,10 +222,16 @@ struct public_part_delivery_hold_admission_t
             errno = EFAULT;
             return -1;
         }
+        // Runs in the receive attempt turn: a REQUEST admitted after this
+        // check cannot have its REPLY in the FIFO during this attempt.
+        self->began = false;
+        if (!self->socket->private_inbound_possible ())
+            return 0;
         const int rc =
           self->socket->begin_public_part_receive_delivery_hold ();
         if (rc == 0 && self->failure_guard)
             self->failure_guard->arm ();
+        self->began = rc == 0;
         return rc;
     }
 
@@ -232,15 +239,17 @@ struct public_part_delivery_hold_admission_t
     {
         public_part_delivery_hold_admission_t *self =
           static_cast<public_part_delivery_hold_admission_t *> (userdata_);
-        if (self && self->socket) {
+        if (self && self->socket && self->began) {
             self->socket->end_public_part_receive_delivery_hold ();
             if (self->failure_guard)
                 self->failure_guard->release ();
+            self->began = false;
         }
     }
 
     socket_base_t *socket;
     public_part_delivery_hold_failure_guard_t *failure_guard;
+    bool began;
 };
 
 typedef reply_target_store_t<router_reply_target_t>
@@ -1228,7 +1237,7 @@ int recv_dealer_record (
     received_pipe_pin_t source_pipe_pin (source_pipe);
     if (first_recv_rc != 0)
         return -1;
-    if (public_part_receive_)
+    if (public_part_receive_ && public_delivery_hold_admission.began)
         handle_.socket->bind_public_part_receive_delivery_hold (source_pipe);
 
     const bool first_has_more =
@@ -1257,7 +1266,7 @@ int recv_dealer_record (
     }
     if (export_rc != 0)
         return -1;
-    if (public_part_receive_) {
+    if (public_part_receive_ && public_delivery_hold_admission.began) {
         *public_part_delivery_hold_out_ = true;
         public_delivery_hold_guard.release ();
     }
@@ -1375,14 +1384,15 @@ zlink::pipe_t *retain_reply_completion_pipe (
     return completion;
 }
 
-int send_completion_staged_frames_on_pipe (
-  zlink::pipe_t *completion_, zlink_msg_t *staged_parts_,
-  size_t staged_part_count_, zlink_msg_t *final_part_,
-  bool preserve_initial_failure_,
-  zlink::pipe_message_admission_t *first_admission_out_)
+int send_completion_staged_frames_on_pipe (zlink::pipe_t *completion_,
+                                           zlink_msg_t *staged_parts_,
+                                           size_t staged_part_count_,
+                                           zlink_msg_t *final_part_,
+                                           bool preserve_admission_failure_,
+                                           zlink::pipe_message_admission_t *admission_out_)
 {
-    if (first_admission_out_)
-        *first_admission_out_ = zlink::pipe_message_admission_invalid;
+    if (admission_out_)
+        *admission_out_ = zlink::pipe_message_admission_invalid;
     const bool valid_staged_range =
       staged_part_count_ == 0 || staged_parts_ != NULL;
     if (!completion_ || !valid_staged_range || !final_part_
@@ -1429,9 +1439,8 @@ int send_completion_staged_frames_on_pipe (
           completion_->get_transport_connection_id ();
         if (transport_connection_id == 0
             || !completion_->is_lifecycle_active ()) {
-            if (first_admission_out_)
-                *first_admission_out_ =
-                  zlink::pipe_message_admission_inactive;
+            if (admission_out_)
+                *admission_out_ = zlink::pipe_message_admission_inactive;
             errno = EAGAIN;
             rc = -1;
         }
@@ -1453,31 +1462,27 @@ int send_completion_staged_frames_on_pipe (
 #ifdef ZLINK_BUILD_TESTS
             const bool force_failure =
               i != 0 && test_take_request_reply_write_failure_after_prefix ();
-            if (!force_failure)
+            if (!force_failure) {
 #endif
-                written = i + 1 < total_part_count
-                            ? completion_->write (
-                                msg, i == 0 ? &admission : NULL,
-                                zlink::pipe_write_complete_record)
-                          : total_part_count > 1
-                            ? completion_->write_and_flush (
-                                msg, i == 0 ? &admission : NULL,
-                                zlink::pipe_write_complete_record)
-                            : completion_->write_and_flush_if_transport_connection (
-                                msg, transport_connection_id,
-                                i == 0 ? &admission : NULL);
-            if (i == 0 && first_admission_out_)
-                *first_admission_out_ = admission;
+                if (i + 1 < total_part_count)
+                    written =
+                      completion_->write (msg, &admission, zlink::pipe_write_complete_record);
+                else if (total_part_count > 1)
+                    written = completion_->write_and_flush (msg, &admission,
+                                                            zlink::pipe_write_complete_record);
+                else
+                    written = completion_->write_and_flush_if_transport_connection (
+                      msg, transport_connection_id, &admission);
+#ifdef ZLINK_BUILD_TESTS
+            }
+#endif
             if (!written) {
                 const int write_errno = errno;
                 completion_->rollback ();
-                // Before the first frame moves, a disappearing completion
-                // route is retryable within the caller's SNDTIMEO budget.
-                // Once a prefix moved, rollback prevents wire admission.
-                // Surface the exact runtime failure while the caller's
-                // complete original reply remains retained outside this
-                // physical attempt.
-                if (preserve_initial_failure_ && i == 0) {
+                // The caller retains the whole reply for another attempt.
+                if (admission_out_)
+                    *admission_out_ = admission;
+                if (preserve_admission_failure_) {
                     switch (admission) {
                         case zlink::pipe_message_admission_hwm_full:
                         case zlink::pipe_message_admission_transport_wait:
@@ -1488,7 +1493,7 @@ int send_completion_staged_frames_on_pipe (
                             errno = EMSGSIZE;
                             break;
                         default:
-                            errno = write_errno != 0 ? write_errno : EIO;
+                            errno = i == 0 && write_errno != 0 ? write_errno : EIO;
                             break;
                     }
                 } else

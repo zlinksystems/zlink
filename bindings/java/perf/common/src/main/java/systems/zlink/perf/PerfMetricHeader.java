@@ -64,6 +64,11 @@ final class PerfMetricHeader {
         return new PerfUtil.Header((byte) phase, latencyNanos, sentTsNs);
     }
 
+    static boolean isActivePubSubPayload(Message message, int expectedSize) {
+        return phase(message, expectedSize) == PerfUtil.PHASE_ACTIVE
+            && message.readLongLe(SENT_TIMESTAMP_OFFSET) != 0;
+    }
+
     static boolean recordActiveLatency(PerfUtil.Metrics metrics, Message message,
                                        int expectedSize, long start, long receivedAt) {
         if (!hasValidHeader(message, expectedSize)
@@ -115,7 +120,8 @@ final class PerfMetricHeader {
         if (phase != PerfUtil.PHASE_WARMUP
             && phase != PerfUtil.PHASE_ACTIVE
             && phase != PerfUtil.PHASE_LATENCY
-            && phase != PerfUtil.PHASE_COOLDOWN) {
+            && phase != PerfUtil.PHASE_COOLDOWN
+            && phase != PerfUtil.PHASE_DRAIN_FENCE) {
             return false;
         }
         return true;

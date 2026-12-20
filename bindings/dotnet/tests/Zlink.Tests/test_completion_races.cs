@@ -527,6 +527,71 @@ public sealed class CompletionRaceTests
     }
 
     [Fact]
+    public async Task Immediately_admitted_request_exposes_a_successful_admission()
+    {
+        using var context = Zlink.CreateContext();
+        using var router = context.CreateRouterSocket();
+        using var dealer = context.CreateDealerSocket();
+        using var poller = Zlink.CreatePoller();
+        string endpoint = CoreTestSupport.NewEndpoint("inproc", "immediate-admission");
+        router.Bind(endpoint);
+        dealer.Connect(endpoint);
+        poller.Add(dealer, PollEventFlags.PollCompletion, 0);
+
+        using var request = Message.From("request");
+        var submission = dealer.Request().Message(request).Timeout(Deadline).Async();
+        Assert.Equal(SubmitResult.Ok, submission.Result);
+        Assert.True(submission.Admitted.IsCompletedSuccessfully);
+        using var received = Received.Create();
+        Assert.True(router.Recv(received));
+        received.Reply().Message(received.FirstPart()).Submit();
+        poller.Wait(new PollEvent[1], Deadline);
+        foreach (var part in await submission.Reply.WaitAsync(Deadline))
+            part.Dispose();
+    }
+
+    [Fact]
+    public async Task Received_reply_builder_allocates_no_more_than_router_reply_builder()
+    {
+        using var context = Zlink.CreateContext();
+        using var router = context.CreateRouterSocket();
+        using var dealer = context.CreateDealerSocket();
+        using var poller = Zlink.CreatePoller();
+        string endpoint = CoreTestSupport.NewEndpoint("inproc", "reply-builder-allocation");
+        router.Bind(endpoint);
+        dealer.SetRoutingId(RoutingId.From(new byte[] { 1 }));
+        dealer.Connect(endpoint);
+        poller.Add(dealer, PollEventFlags.PollCompletion, 0);
+
+        using var request = Message.From("request");
+        var submission = dealer.Request().Message(request).Timeout(Deadline).Async();
+        using var received = Received.Create();
+        Assert.True(router.Recv(received));
+        var route = received.RoutingId!.Value;
+        var token = received.ReplyToken!;
+        long routerBytes = BuilderAllocation(() => router.Reply(route, token));
+        long receivedBytes = BuilderAllocation(received.Reply);
+
+        received.Reply().Message(received.FirstPart()).Submit();
+        poller.Wait(new PollEvent[1], Deadline);
+        foreach (var part in await submission.Reply.WaitAsync(Deadline))
+            part.Dispose();
+
+        Assert.InRange(receivedBytes, 1, routerBytes);
+
+        static long BuilderAllocation(Func<ReplyOperation> create)
+        {
+            // Warm each path before comparing builders on the running CLR.
+            GC.KeepAlive(create());
+            const int count = 128;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < count; i++)
+                GC.KeepAlive(create());
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+    }
+
+    [Fact]
     public async Task Wait_publishes_every_reply_without_running_continuations_inline()
     {
         using var context = Zlink.CreateContext();
@@ -805,34 +870,33 @@ public sealed class CompletionRaceTests
         var entryType = owner.GetType().GetNestedType("SendCompletionEntry",
             System.Reflection.BindingFlags.NonPublic)!;
         var entry = Create(entryType, owner, null, new CancellationToken(true));
-        Assert.ThrowsAny<OperationCanceledException>(() => Invoke(owner, "Register", entry, (IntPtr)1));
+        Assert.ThrowsAny<OperationCanceledException>(() => Invoke(owner, "Register", entry));
         Assert.Empty(Entries(owner));
     }
 
     [Fact]
-    public async Task Colliding_entries_survive_middle_removal_and_seal()
+    public async Task Registered_entries_survive_middle_removal_and_close_seal()
     {
         using var context = Zlink.CreateContext();
         using var dealer = context.CreateDealerSocket();
         var owner = Owner(dealer);
         var entryType = owner.GetType().GetNestedType("SendCompletionEntry",
             System.Reflection.BindingFlags.NonPublic)!;
-        int width = CompletionRegistrationAccess.Width(owner);
-        object Register(int index)
+        object Register()
         {
             var entry = Create(entryType, owner, null, CancellationToken.None);
-            Invoke(owner, "Register", entry, (IntPtr)(index * width + 1));
+            Invoke(owner, "Register", entry);
             return entry;
         }
 
-        var first = Register(1);
-        var middle = Register(2);
-        var head = Register(3);
-        // The remove starts from the pre-insert head. Its first CAS must
-        // lose to the insertion and rebuild the prefix from the new head.
-        var remove = CompletionRegistrationAccess.CaptureRemoval(owner, middle);
-        var last = Register(4);
-        remove();
+        var first = Register();
+        var middle = Register();
+        var head = Register();
+        var last = Register();
+        Invoke(owner, "Remove", middle);
+        // Removing an already removed entry must not affect other entries or
+        // push the slot to the free list twice.
+        Invoke(owner, "Remove", middle);
         var remaining = Entries(owner);
         Assert.Equal(3, remaining.Length);
         Assert.Contains(first, remaining);
@@ -848,7 +912,7 @@ public sealed class CompletionRaceTests
         Assert.True(payload.IsEmpty);
         Assert.Equal(ZlinkSubmitException.ErrorCode.Terminated,
             (await Assert.ThrowsAsync<ZlinkSubmitException>(() => (Task)Property(head, "Task"))).Result);
-        Assert.Throws<ZlinkSubmitException>(() => Register(5));
+        Assert.Throws<ZlinkSubmitException>(() => Register());
         foreach (var entry in new[] { first, last })
         {
             Assert.False(((Task)Property(entry, "Task")).IsCompleted);

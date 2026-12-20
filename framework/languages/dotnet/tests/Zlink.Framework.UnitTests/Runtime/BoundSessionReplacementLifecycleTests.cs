@@ -1889,6 +1889,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
     private sealed class HostedReplacementFixture : IAsyncDisposable
     {
         private readonly ServiceProvider _provider;
+        private readonly ZLinkLocationRuntime? _locationRuntime;
 
         private HostedReplacementFixture(
             ServiceProvider provider,
@@ -1900,10 +1901,12 @@ public sealed partial class BoundSessionReplacementLifecycleTests
             ZLinkStreamSessionRuntime session,
             ReplacementLifetime lifetime,
             RoutingId sessionRid,
-            ulong bindingGeneration
+            ulong bindingGeneration,
+            ZLinkLocationRuntime? locationRuntime
         )
         {
             _provider = provider;
+            _locationRuntime = locationRuntime;
             Runtime = runtime;
             Node = node;
             Endpoint = node.Status().LocalEndpoint;
@@ -1960,6 +1963,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
                 .AddSingleton(registration)
                 .AddSingleton(lifetime)
                 .AddSingleton(_ => runtime);
+            ZLinkLocationRuntime? locationRuntime = null;
             if (withLocationStore)
             {
                 // A live host publishes its owner token through the Location Store.
@@ -1977,7 +1981,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
                     leaseTracker,
                     options: locationOptions
                 );
-                var locationRuntime = new ZLinkLocationRuntime(
+                locationRuntime = new ZLinkLocationRuntime(
                     locationOptions,
                     locationStore,
                     locationTime
@@ -2027,7 +2031,8 @@ public sealed partial class BoundSessionReplacementLifecycleTests
                 session,
                 lifetime,
                 sessionRid,
-                bindingGeneration: 7
+                bindingGeneration: 7,
+                locationRuntime
             );
         }
 
@@ -2061,6 +2066,8 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         {
             await Session.DisposeAsync();
             await Runtime.StopAsync(CancellationToken.None);
+            if (_locationRuntime is not null)
+                await _locationRuntime.DisposeAsync();
             await _provider.DisposeAsync();
         }
     }

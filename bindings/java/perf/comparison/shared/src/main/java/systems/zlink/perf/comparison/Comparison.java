@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.cfg.CoercionAction;
 import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.type.LogicalType;
 import com.sun.management.OperatingSystemMXBean;
 
@@ -43,6 +44,41 @@ final class Comparison {
                                                     CoercionInputShape.Boolean,
                                                     CoercionAction.Fail))
                     .build();
+
+    static ObjectNode streamRequest(
+            String run, String cell, int stream, String domain, String payload) {
+        return JSON.valueToTree(
+                EchoRequest.create(run, cell, "warmup", stream, 0, "0", domain, payload));
+    }
+
+    static void setPhase(ObjectNode dto, String phase) {
+        dto.put("phase", phase);
+        dto.put("resetSeq", phase.equals("warmup") ? "0" : "1");
+    }
+
+    static byte[] encodeOperation(
+            ObjectNode dto, String cell, String phase, int stream, String serial, long ticks)
+            throws IOException {
+        dto.put("sequence", serial);
+        dto.put("correlationId", cell + "/" + phase + "/" + stream + "/" + serial);
+        dto.put("sentTicks", Long.toString(ticks));
+        return JSON.writeValueAsBytes(dto);
+    }
+
+    static void validateReply(ObjectNode request, EchoReply echo) {
+        if (!request.path("runId").asText().equals(echo.runId())
+                || !request.path("cellId").asText().equals(echo.cellId())
+                || !request.path("resetSeq").asText().equals(echo.resetSeq())
+                || !request.path("phase").asText().equals(echo.phase())
+                || request.path("clientId").asInt() != echo.clientId()
+                || !request.path("sequence").asText().equals(echo.sequence())
+                || !request.path("correlationId").asText().equals(echo.correlationId())
+                || !request.path("payload").asText().equals(echo.payload())
+                || !validTicks(echo.receivedTicks())
+                || echo.clockDomainId() == null
+                || echo.clockDomainId().isEmpty())
+            throw new IllegalStateException("invalid reply identity or payload");
+    }
 
     record EchoRequest(
             String runId,
@@ -120,14 +156,6 @@ final class Comparison {
                     ticks,
                     domain,
                     payload);
-        }
-
-        void validateReply(EchoReply echo) {
-            if (!echo.equals(reply(echo.receivedTicks, echo.clockDomainId))
-                    || !validTicks(echo.receivedTicks)
-                    || echo.clockDomainId == null
-                    || echo.clockDomainId.isEmpty())
-                throw new IllegalStateException("invalid reply identity or payload");
         }
     }
 
@@ -233,7 +261,7 @@ final class Comparison {
         private final OperatingSystemMXBean cpu =
                 ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
         private final int payloadSize;
-        String runId;
+        final String runId;
         int streams;
         String phase = "warmup";
         private long total;
@@ -244,8 +272,9 @@ final class Comparison {
         private long expected;
         private Runnable acknowledge;
 
-        PeerWindow(int payloadSize) {
+        PeerWindow(int payloadSize, String runId) {
             this.payloadSize = payloadSize;
+            this.runId = runId;
         }
 
         void control(String text, Runnable reply) {
@@ -254,16 +283,15 @@ final class Comparison {
                 throw new IllegalStateException("duplicate comparison barrier");
             switch (words[0]) {
                 case "!start" -> {
-                    if (words.length != 3 || runId != null || words[1].isEmpty())
+                    if (words.length != 3 || streams != 0 || !runId.equals(words[1]))
                         throw new IllegalStateException("invalid comparison start");
-                    runId = words[1];
                     streams = Integer.parseInt(words[2]);
                     if (streams <= 0) throw new IllegalStateException("invalid stream count");
                     reply.run();
                 }
                 case "!reset", "!stop" -> {
                     String command = phase.equals("warmup") ? "!reset" : "!stop";
-                    if (words.length != 2 || runId == null || !words[0].equals(command))
+                    if (words.length != 2 || streams == 0 || !words[0].equals(command))
                         throw new IllegalStateException("unexpected comparison barrier");
                     expected = Long.parseLong(words[1]);
                     acknowledge = reply;

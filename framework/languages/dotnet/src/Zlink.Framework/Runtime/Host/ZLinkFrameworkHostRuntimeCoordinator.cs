@@ -14,11 +14,11 @@ internal sealed class ZLinkFrameworkHostRuntimeCoordinator(
 {
     internal async Task StartAsync(CancellationToken cancellationToken)
     {
-        using var startupCancellation = cancellationToken.Register(
-            maintenance.RequestStartupCancellation
-        );
         try
         {
+            using var startupCancellation = cancellationToken.Register(
+                maintenance.RequestStartupCancellation
+            );
             if (locationRuntime is not null)
                 await locationRuntime
                     .StartAsync(

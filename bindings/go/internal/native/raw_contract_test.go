@@ -42,7 +42,7 @@ func TestRawCore11AllowlistMatchesHeadersAndCgo(t *testing.T) {
 	if err := json.Unmarshal(body, &allowlist); err != nil {
 		t.Fatal(err)
 	}
-	if allowlist.Schema != 1 || allowlist.CoreVersion != "1.31.0" {
+	if allowlist.Schema != 1 || allowlist.CoreVersion != "1.32.0" {
 		t.Fatalf("unexpected raw Core allowlist identity: schema=%d version=%q", allowlist.Schema, allowlist.CoreVersion)
 	}
 
@@ -118,6 +118,7 @@ func TestRawCore11AllowlistMatchesHeadersAndCgo(t *testing.T) {
 
 	var source strings.Builder
 	var preambles strings.Builder
+	preambles.WriteString(nativeShimHeaders(t))
 	for _, path := range implementationGoFiles(t) {
 		content, readErr := os.ReadFile(path)
 		if readErr != nil {

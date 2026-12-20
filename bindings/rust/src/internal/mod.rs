@@ -10,8 +10,12 @@ mod message_storage;
 mod routed_handle;
 
 pub(crate) use completion_state::{
-    Bucket, CompletionEntry, CompletionEntryKind, CompletionOutcome, CompletionOwner, Slot,
+    CompletionEntry, CompletionEntryKind, CompletionOutcome, CompletionOwner, CompletionSlot,
+    FIRST_SEGMENT, INDEX_MASK, MAX_SEGMENT_COUNT, Slot, TAG_STEP, WaiterNode, decode_key,
+    encode_key, next_generation, segment_of_index, slot_limit_for,
 };
+#[cfg(test)]
+pub(crate) use completion_state::{GENERATION_BITS, GENERATION_MASK, INDEX_BITS, TAG_BITS};
 pub(crate) use handle_storage::{
     AtomicCounterStorage, ContextStorage, CoreUtilities, MonitorStorage, PollerStorage,
     SocketStorage, StopwatchStorage, ThreadStorage, TimerStorage,

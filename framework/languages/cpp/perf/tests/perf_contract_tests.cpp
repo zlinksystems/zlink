@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../channel_server/channel_echo_only_scenario.hpp"
 #include "../subscriber_server/fanout_receipts.hpp"
 #include <perf/server/fanout_support.hpp>
 #include <perf/server/stream_loops.hpp>
@@ -26,6 +27,38 @@ void require (bool condition, const char *message)
         throw std::runtime_error (message);
 }
 
+void comparison_json_reuse ()
+{
+    auto serializer = fw::serializer_registry_t ().get<echo_request_t> ();
+    echo_request_t request{
+      "run", "cell",  "0",          "warmup",     3,     "0", "cell/warmup/3/0",
+      "0",   "clock", std::nullopt, std::nullopt, "YWJj"};
+    for (const auto phase : {"warmup", "measured"}) {
+        const bool warmup = std::string_view (phase) == "warmup";
+        const auto reset = warmup ? "0" : "1";
+        const std::uint64_t sequence = warmup ? 7 : 8;
+        const std::int64_t sent = warmup ? 101 : 202;
+        const echo_request_t fresh{"run",
+                                   "cell",
+                                   reset,
+                                   phase,
+                                   3,
+                                   dec (sequence),
+                                   std::string ("cell/") + phase + "/3/" + dec (sequence),
+                                   dec (sent),
+                                   "clock",
+                                   std::nullopt,
+                                   std::nullopt,
+                                   "YWJj"};
+        request.phase = phase;
+        request.reset_seq = reset;
+        update_comparison_operation (request, sequence, sent);
+        require (serializer.serialize (fresh).to_bytes ()
+                   == serializer.serialize (request).to_bytes (),
+                 "comparison request JSON changed");
+    }
+}
+
 role_config_t config ()
 {
     role_config_t out;
@@ -34,6 +67,7 @@ role_config_t config ()
     out.role = "client";
     out.source = true;
     out.workload.payload_size = 4;
+    out.workload.logical_streams = 1;
     out.workload.warmup_seconds = 0.001;
     out.workload.duration_seconds = 0.040;
     return out;
@@ -41,11 +75,10 @@ role_config_t config ()
 
 trigger_request_t trigger (const std::string &phase, const std::string &reset_seq);
 
-void test_request_stream_boundary (bool wait_for_completion)
+void test_request_stream_admission_rotation ()
 {
     auto cfg = config ();
-    cfg.scenario = wait_for_completion ? "stream-clientserver-comparison" : "channel-echo-only";
-    cfg.workload.logical_streams = 1;
+    cfg.scenario = "channel-echo-only";
     cfg.workload.warmup_seconds = 0.4;
     role_t role (cfg, false);
     auto loops = std::make_shared<loop_group_t> ();
@@ -71,10 +104,7 @@ void test_request_stream_boundary (bool wait_for_completion)
     std::this_thread::sleep_for (std::chrono::milliseconds (30));
     const bool waited_for_admission = issued.load () == 1;
     admission->complete (fw::result_t<void>::success ());
-    const auto reply_check = wait_for_completion
-      ? std::chrono::steady_clock::now () + std::chrono::milliseconds (80)
-      : deadline;
-    while (issued.load () < 2 && std::chrono::steady_clock::now () < reply_check)
+    while (issued.load () < 2 && std::chrono::steady_clock::now () < deadline)
         std::this_thread::sleep_for (std::chrono::milliseconds (1));
     const int before_reply = issued.load ();
     first_reply->complete (fw::result_t<void>::success ());
@@ -82,8 +112,7 @@ void test_request_stream_boundary (bool wait_for_completion)
     loops->wait_idle ();
     require (waited_for_admission, "second request started before admission");
     require (issued.load () == 2, "stream was not reused after the reply");
-    require (before_reply == (wait_for_completion ? 1 : 2),
-             wait_for_completion ? "request in-flight count exceeded one slot" : "second request waited for reply");
+    require (before_reply == 2, "second request waited for reply");
 }
 
 trigger_request_t trigger (const std::string &phase, const std::string &reset_seq)
@@ -99,6 +128,90 @@ trigger_request_t trigger (const std::string &phase, const std::string &reset_se
 json measured_snapshot (measurement_t &measurement)
 {
     return measurement.snapshot (json::object ());
+}
+
+void test_comparison_stream_boundary_and_validation ()
+{
+    auto cfg = config ();
+    cfg.scenario = "stream-clientserver-comparison";
+    cfg.workload.warmup_seconds = 0.5;
+    measurement_t measurement (cfg, true);
+    auto request = measurement.request (0, 0, true);
+    std::uint64_t sequence = 0;
+    auto admission = std::make_shared<fw::task_completion_source_t<void>> ();
+    fw::task_completion_source_t<echo_reply_t> first, invalid, late;
+    const auto reply_for = [&] (std::uint64_t number) {
+        auto expected = request;
+        update_comparison_operation (expected, number, 0);
+        return payload_pattern_t::reply (expected, now_ticks ());
+    };
+    const auto good = reply_for (1);
+    auto bad = reply_for (2);
+    bad.payload[0] = bad.payload[0] == 'A' ? 'B' : 'A';
+    const auto last = reply_for (3);
+    // A public request task settles admission when its physical reply succeeds.
+    // Separate the stages here to observe the runner waiting on admission itself.
+    struct independent_stages_t : fw::task_t<echo_reply_t>
+    {
+        fw::task_t<void> admission;
+        fw::task_t<void> admitted () { return std::move (admission); }
+    };
+    std::atomic<int> issued{0};
+    auto submit = [&] (const echo_request_t &) {
+        switch (++issued) {
+            case 1:
+                return independent_stages_t{first.task (), admission->task ()};
+            case 2:
+                return independent_stages_t{invalid.task (), admission->task ()};
+            default:
+                return independent_stages_t{late.task (), admission->task ()};
+        }
+    };
+    require (measurement
+               .start (trigger ("warmup", "0"),
+                       [&] (const loops_t &loops) {
+                           loops->spawn (run_comparison_stream (measurement, request, sequence,
+                                                                direction_t::request, submit));
+                       })
+               .accepted,
+             "comparison warmup did not start");
+    const auto wait_for_issue = [&] (int expected) {
+        const auto limit = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+        while (issued.load () < expected && std::chrono::steady_clock::now () < limit)
+            std::this_thread::sleep_for (std::chrono::milliseconds (1));
+        return issued.load () >= expected;
+    };
+    const bool started = wait_for_issue (1);
+    first.complete (fw::result_t<echo_reply_t>::success (good));
+    std::this_thread::sleep_for (std::chrono::milliseconds (20));
+    const bool waited_for_admission =
+      issued.load () == 1
+      && measured_snapshot (measurement).at ("metrics").at ("messages.completed") == "0";
+    admission->complete (fw::result_t<void>::success ());
+    const bool reused_after_reply = wait_for_issue (2);
+    std::this_thread::sleep_for (std::chrono::milliseconds (20));
+    const bool waited_for_reply = issued.load () == 2;
+    invalid.complete (fw::result_t<echo_reply_t>::success (bad));
+    const bool reused_after_failure = wait_for_issue (3);
+    while (now_ticks () <= measurement.end_ticks ())
+        std::this_thread::sleep_for (std::chrono::milliseconds (1));
+    const bool waited_to_drain = measurement.phase () != "complete";
+    late.complete (fw::result_t<echo_reply_t>::success (last));
+    measurement.wait_phase ();
+
+    require (started && waited_for_admission,
+             "comparison started a second request before admission");
+    require (waited_for_reply, "comparison exceeded one outstanding request per stream");
+    require (reused_after_reply && reused_after_failure,
+             "comparison did not reuse a terminal slot");
+    require (waited_to_drain, "comparison finished warmup with an unresolved reply");
+    const auto metrics = measured_snapshot (measurement).at ("metrics");
+    require (metrics.at ("messages.sent") == "3", "comparison admitted work outside its window");
+    require (metrics.at ("messages.completed") == "1", "invalid or late reply counted as success");
+    require (metrics.at ("messages.failed") == "1", "corrupt payload did not count as failure");
+    require (metrics.at ("errors.harness").at ("PayloadMismatch") == "1",
+             "comparison did not report the payload validation error");
+    require (metrics.at ("messages.inflightAtEnd") == "1", "late reply lost from end balance");
 }
 
 void test_warmup_waits_for_operations_and_handlers ()
@@ -168,6 +281,36 @@ void test_phase_deadlines ()
     measurement.wait_phase ();
 }
 
+void test_echo_handler_reset_epoch ()
+{
+    measurement_t measurement (config (), false);
+    require (measurement.start (trigger ("warmup", "0"), {}).accepted, "warmup did not start");
+    measurement.wait_phase ();
+    const auto reset_to = [&] (const char *sequence) {
+        return measurement.reset (reset_request_t{"test-run", "cpp-perf-contract-test", sequence}, {})
+          .second;
+    };
+    require (reset_to ("1") == 200, "first reset failed");
+    auto request = measurement.request (0, 1);
+    {
+        const handler_scope_t scope (measurement);
+        require (reset_to ("2") == 409, "reset changed the epoch of a running handler");
+        scope.validate_echo (request);
+    }
+    require (reset_to ("2") == 200, "reset after handler exit failed");
+    const handler_scope_t scope (measurement);
+    bool rejected = false;
+    try {
+        scope.validate_echo (request);
+    }
+    catch (const validation_error_t &error) {
+        rejected = error.kind () == "PhaseMismatch";
+    }
+    require (rejected, "handler accepted a stale measured resetSeq");
+    request.reset_seq = "2";
+    scope.validate_echo (request);
+}
+
 void test_terminal_window_and_inflight_accounting (const char *scenario)
 {
     auto cfg = config ();
@@ -193,7 +336,7 @@ void test_terminal_window_and_inflight_accounting (const char *scenario)
              "an unsealed success before endTicks must return true");
     require (measurement.begin_operation (after),
              "late-terminal operation was rejected before the end");
-    require (!measurement.complete_operation (after, nullptr, measurement.end_ticks () + 1),
+    require (!measurement.complete_operation (after, nullptr, measurement.end_ticks ()),
              "a terminal at or after endTicks must return false");
     measurement.wait_phase ();
 
@@ -429,7 +572,7 @@ void test_correlation_owner_completes_once ()
     require (measurement.start (trigger ("measured", "1"), {}).accepted, "measured did not start");
 
     std::int64_t started = 0;
-    require (measurement.begin_operation (started, "send"), "correlation did not start");
+    require (measurement.begin_operation (started, direction_t::send), "correlation did not start");
     auto request = measurement.request (0, 1);
     auto entry = correlations.register_request (request, started);
     correlations.reply (payload_pattern_t::reply (request, now_ticks ()));
@@ -449,7 +592,7 @@ void test_correlation_owner_completes_once ()
              "duplicate family counter must count");
 
     std::int64_t raced_started = 0;
-    require (measurement.begin_operation (raced_started, "send"),
+    require (measurement.begin_operation (raced_started, direction_t::send),
              "raced correlation did not start");
     auto raced = measurement.request (0, 3);
     auto raced_entry = correlations.register_request (raced, raced_started);
@@ -469,7 +612,7 @@ void test_correlation_owner_completes_once ()
              "the losing simultaneous reply must count as duplicate");
 
     std::int64_t late_started = 0;
-    require (measurement.begin_operation (late_started, "send"),
+    require (measurement.begin_operation (late_started, direction_t::send),
              "second correlation did not start");
     auto late = measurement.request (0, 2);
     auto late_entry = correlations.register_request (late, late_started);
@@ -565,12 +708,14 @@ int main ()
 {
     zlink::framework::completion_owner_t completion_owner;
     try {
+        comparison_json_reuse ();
         test_terminal_window_and_inflight_accounting ("stream-clientserver-comparison");
         test_terminal_window_and_inflight_accounting ("channel-echo-only");
-        test_request_stream_boundary (false);
-        test_request_stream_boundary (true);
+        test_request_stream_admission_rotation ();
+        test_comparison_stream_boundary_and_validation ();
         test_warmup_waits_for_operations_and_handlers ();
         test_phase_deadlines ();
+        test_echo_handler_reset_epoch ();
         test_driver_latency_uses_result_window ();
         test_public_error_classification ();
         test_histogram_percentile_cap ();

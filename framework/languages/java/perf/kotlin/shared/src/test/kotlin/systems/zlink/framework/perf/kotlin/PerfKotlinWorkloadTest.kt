@@ -5,10 +5,61 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
+import systems.zlink.framework.perf.PerfEchoRequest
+import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer
 
 class PerfKotlinWorkloadTest {
+    @Test
+    fun comparisonRequestRetainsJsonAcrossPhases() {
+        val serializer = ZLinkJsonMessageSerializer()
+        val payload = java.util.Base64.getEncoder().encodeToString(ByteArray(1024))
+        val reused =
+            PerfEchoRequest(
+                "run",
+                "cell",
+                "0",
+                "warmup",
+                3,
+                "0",
+                "cell/warmup/3/0",
+                "0",
+                "clock",
+                null,
+                null,
+                payload,
+            )
+        for ((index, phase) in listOf("warmup", "measured").withIndex()) {
+            val reset = index.toString()
+            val sequence = (7 + index).toString()
+            val ticks = 101L * (index + 1)
+            val correlation = "cell/$phase/3/$sequence"
+            val fresh =
+                PerfEchoRequest(
+                    "run",
+                    "cell",
+                    reset,
+                    phase,
+                    3,
+                    sequence,
+                    correlation,
+                    ticks.toString(),
+                    "clock",
+                    null,
+                    null,
+                    payload,
+                )
+            reused.updatePhase(phase, reset)
+            reused.updateOperation(sequence.toLong(), ticks)
+            assertArrayEquals(
+                serializer.serialize(fresh).bytes(),
+                serializer.serialize(reused).bytes(),
+            )
+        }
+    }
+
     @Test
     fun localStreamsAdvanceOnlyAfterTheirOwnTerminal() = runBlocking {
         withTimeout(2000) {

@@ -243,11 +243,12 @@ class router_router_client_bench_t
         const auto deadline_ns =
           std::chrono::duration_cast<std::chrono::nanoseconds> (deadline.time_since_epoch ())
             .count ();
+        const bool fence = phase == perf_metric::phase_drain_fence;
         perf_multi_measurement::message_burst_t burst;
         for (;;) {
             const auto now = perf_metric::now_ns ();
             if (now >= deadline_ns)
-                break;
+                co_return !fence;
             if (schedule && !schedule->due (now)) {
                 co_await ready_queue.keep_turn ();
                 continue;
@@ -275,19 +276,20 @@ class router_router_client_bench_t
                 const auto admitted_ns = perf_metric::now_ns ();
                 if (schedule)
                     schedule->accepted (admitted_ns);
-                else if (admitted_ns < deadline_ns)
+                else if (!fence && admitted_ns < deadline_ns)
                     ++count;
             }
             catch (const zlink::submit_error_t &) {
                 replies.finished (slot);
                 co_return false;
             }
+            if (fence)
+                co_return true;
             if (blocked || burst.complete ()) {
                 burst.reset ();
                 co_await ready_queue.schedule ();
             }
         }
-        co_return true;
     }
 
     int recv_reply (socket_state_t &state, perf_metric::header_t *header_out)
@@ -297,11 +299,12 @@ class router_router_client_bench_t
             return -1;
         }
 
-        zlink::received_t received;
+        auto &received = _receive_record;
         const int rc = state.sock->recv (received, zlink::recv_flags_t::dontwait);
         if (rc != 0) {
             return -1;
         }
+        const perf::multi::close_receive_record_t close_record{received};
         if (!received.routing_id ().has_value () || received.routing_id ()->size () == 0
             || received.reply_token ().has_value ()
             || !perf::multi::measurement_parts_valid (received.parts ())) {
@@ -364,16 +367,15 @@ class router_router_client_bench_t
 
             perf::application_poller_coordinator_t coordinator (
               _poller, _socket_states.size ());
-            std::vector<perf::async_task_t<bool>> senders;
-            senders.reserve (_socket_states.size ());
-            for (size_t i = 0; i < _socket_states.size (); ++i)
-                senders.emplace_back (run_sender (coordinator.ready_queue (), _socket_states[i],
-                                                  replies, i, phase, deadline, active_sends,
-                                                  schedule));
-
-            const auto dispatch_ready = [this, phase, deadline, &latency, &count, &replies,
-                                         schedule, &coordinator] (const zlink::poll_event_t *events_,
-                                                    size_t ready_count) {
+            const auto launch = [this, &coordinator, &replies, &active_sends, schedule] (
+                                  size_t slot, perf_metric::phase_t send_phase, auto send_deadline) {
+                return run_sender (coordinator.ready_queue (), _socket_states[slot],
+                                   replies, slot, send_phase, send_deadline, active_sends, schedule);
+            };
+            const auto dispatch_ready = [this, deadline, &latency, &count, &replies,
+                                         schedule, &coordinator] (
+                                          perf_metric::phase_t reply_phase,
+                                          const zlink::poll_event_t *events_, size_t ready_count) {
                 replies.begin_dispatch ();
                 for (size_t i = 0; i < ready_count; ++i) {
                     const size_t slot_index = events_[i].slot;
@@ -404,7 +406,7 @@ class router_router_client_bench_t
                                            + std::to_string (recv_rc));
                                 continue;
                             }
-                            if (perf_metric::is_expected (header, _run_id, phase, _msg_size)
+                            if (perf_metric::is_expected (header, _run_id, reply_phase, _msg_size)
                                 && !replies.record_echo (slot_index, header, deadline, schedule,
                                                          _settings.latency_duration_seconds,
                                                          count, latency))
@@ -414,14 +416,10 @@ class router_router_client_bench_t
                 }
                 return true;
             };
-            if (!coordinator.run_until_senders_drained (
-                  deadline, drain_timeout, senders, dispatch_ready, schedule, [&] { return replies.empty (); }))
+            if (!co_await perf::multi::run_echo_senders (
+                  coordinator, _socket_states.size (), phase, deadline, drain_timeout,
+                  schedule, replies, launch, dispatch_ready))
                 co_return false;
-
-            for (size_t i = 0; i < senders.size (); ++i) {
-                if (!co_await std::move (senders[i]))
-                    co_return false;
-            }
 
             if (!schedule && (count == 0 || active_sends == 0))
                 co_return false;
@@ -464,6 +462,7 @@ class router_router_client_bench_t
 
     phase_config_t _phase_cfg;
     bench_result_t _result;
+    zlink::received_t _receive_record;
 };
 
 } // namespace

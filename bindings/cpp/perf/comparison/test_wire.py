@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "perf/comparison"))
-from test_target import check_target
+from test_target import CELL_ID, RUN_ID, check_target
 
 CELL = Path(__file__).resolve().parents[3] / "perf/comparison/run_cell.py"
 
@@ -28,6 +28,7 @@ def main():
                 "--build-provenance", str(args.runner) + ".build.json", "--mode", mode,
                 "--payload-size", "1024", "--concurrency", "4",
                 "--warmup-seconds", "1", "--duration-seconds", "1", "--output", str(output),
+                "--run-id", RUN_ID, "--cell-id", CELL_ID,
             ], check=True)
             result = json.loads(output.read_bytes())
             assert result["peerFramesTotal"] == result["submitted"]

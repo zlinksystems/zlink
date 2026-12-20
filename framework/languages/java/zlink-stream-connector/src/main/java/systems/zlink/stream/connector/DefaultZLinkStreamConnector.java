@@ -322,19 +322,32 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
     }
 
     CompletionStage<Void> submit(ZLinkStreamEncodedPayload payload, boolean compress) {
-        return submit(payload, compress, null);
+        return submit(payload, compress, null, null);
     }
 
     CompletionStage<Void> submit(
             ZLinkStreamEncodedPayload payload,
             boolean compress,
-            ZLinkStreamActorRegistry.DefaultActor actor) {
+            ZLinkStreamActorRegistry.DefaultActor actor,
+            Integer unreliableChannel) {
         //  Spec 32 9.2: submit() is the asynchronous surface, so a Send that
         //  is not accepted - no connection, an unbound Actor, a payload the
         //  codec rejects - fails its stage, as a Request does, and does not
         //  throw.
         try {
+            if (unreliableChannel != null && compress) {
+                throw ZLinkStreamException.validationFailed(
+                        "unreliable packet must not be compressed");
+            }
             Integer actorSlot = actorSlot(actor);
+            ZLinkStreamWireProtocol.Unreliable unreliable =
+                    unreliableChannel == null
+                            ? null
+                            : new ZLinkStreamWireProtocol.Unreliable(
+                                    unreliableChannel,
+                                    actor == null
+                                            ? 0
+                                            : actorRegistry.currentBindingGeneration(actor));
             byte[] body = payloadCodec.encode(payload, compress);
             //  Spec 27 §2: a one-way Send has no reply, so no correlation_id is
             //  created and header flag 0x08 stays clear.
@@ -354,7 +367,8 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
                             null,
                             null,
                             0,
-                            actorSlot);
+                            actorSlot,
+                            unreliable);
             return sendFrame(header, body);
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
@@ -676,7 +690,10 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
     }
 
     private CompletionStage<Void> sendFrame(ZLinkStreamWireProtocol.Header header, byte[] payload) {
-        return traceWrite(header, sendFrame(header, payload, sendChain::enqueueDeferred));
+        var unreliable = header.unreliable();
+        CompletionStage<Void> submitted =
+                sendFrame(header, payload, lifecycle.oneWayEnqueue(sendChain, unreliable));
+        return unreliable == null ? traceWrite(header, submitted) : submitted;
     }
 
     private <T> CompletionStage<T> sendFrame(
@@ -691,6 +708,14 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
         byte[] frame;
         try {
             encodedHeader = ZLinkStreamWireProtocol.encodeHeader(header);
+            if (header.unreliable() != null
+                    && payload.length
+                            > ZLinkStreamWireProtocol.MAX_UNRELIABLE_BODY - encodedHeader.length) {
+                throw ZLinkStreamException.validationFailed(
+                        "unreliable header and payload exceed "
+                                + ZLinkStreamWireProtocol.MAX_UNRELIABLE_BODY
+                                + " bytes");
+            }
             frame = ZLinkStreamWireProtocol.encodeFrame(encodedHeader, payload);
         } catch (ZLinkStreamException alreadyCoded) {
             throw alreadyCoded;

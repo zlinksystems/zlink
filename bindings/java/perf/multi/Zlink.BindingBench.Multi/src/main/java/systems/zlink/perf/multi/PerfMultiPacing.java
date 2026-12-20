@@ -2,6 +2,9 @@
 
 package systems.zlink.perf.multi;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -15,9 +18,22 @@ final class PerfMultiPacing {
     static final long NS_PER_MS = 1_000_000L;
     static final long SETTLE_NS = 500_000_000L;
     static final long NS_PER_SECOND = 1_000_000_000L;
+    static final long PHASE_DRAIN_LIMIT_NS = readPhaseDrainLimitNs();
     private static final double TARGET_RATE_FRACTION = 0.8d;
 
     private PerfMultiPacing() {}
+
+    private static long readPhaseDrainLimitNs() {
+        try (var resource = PerfMultiPacing.class.getResourceAsStream("/phase_drain_limit_ms.txt")) {
+            if (resource == null) {
+                throw new IllegalStateException("missing phase drain limit resource");
+            }
+            return TimeUnit.MILLISECONDS.toNanos(Long.parseLong(
+                new String(resource.readAllBytes(), StandardCharsets.US_ASCII).strip()));
+        } catch (IOException error) {
+            throw new UncheckedIOException("cannot read phase drain limit", error);
+        }
+    }
 
     static long latencyDurationNs(PerfUtil.Config config) {
         int seconds =

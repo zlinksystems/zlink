@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Elastic-2.0
 """Import and validate a same-language binding comparison observation."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -12,8 +14,11 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "framework/perf/runner"))
 from results import attach_binding_comparison, read_binding_result
+import runner
 
 TOOLS = ROOT / "bindings/perf/comparison"
+RUN_ID = "matched-run"
+CELL_ID = "stream-clientserver-comparison/1024/send-echo-none-snone-nnone-" + "a" * 64
 HWM_FIELDS = {
     "sourceSendHwmBytes": 65536,
     "targetSendHwmBytes": 131072,
@@ -43,18 +48,89 @@ class BindingComparisonTests(unittest.TestCase):
                       "runtimeSha256": {str(p): driver.sha256(p) for p in (self.binary, self.core)}}
         self.sidecar.write_text(json.dumps(self.build))
 
-    def args(self, mode="send", language="cpp", peer=None):
+    def args(self, mode="send", language="cpp", peer=None, missing=None):
         return driver.parse_args([
             "--language", language, "--launcher", str(self.binary), "--peer-binary", str(peer or self.binary),
             "--binary", str(self.binary), "--build-provenance", str(self.sidecar),
             "--mode", mode, "--payload-size", "1024", "--concurrency", "2",
             "--warmup-seconds", "2", "--duration-seconds", "5", "--output", str(self.output),
+            *(["--run-id", RUN_ID] if missing != "runId" else []),
+            *(["--cell-id", CELL_ID] if missing != "cellId" else []),
         ])
 
     def runtime(self):
         return driver.runtime_provenance(self.args(), self.build, {
             "loadedCoreFile": str(self.core), "loadedBindingFile": str(self.binary),
         })
+
+    def test_missing_binding_identity_is_rejected(self):
+        for key in ("runId", "cellId"):
+            with self.subTest(key=key), self.assertRaises(SystemExit):
+                self.args(missing=key)
+
+    def test_framework_rejects_mismatched_identity_before_build(self):
+        result = self.result()
+        config = {"runId": RUN_ID, "cellId": CELL_ID, "workload": {
+            "payloadSize": 1024, "logicalStreams": 2, "warmupSeconds": 2, "durationSeconds": 5,
+        }}
+        output = self.folder / "framework"
+        argv = [
+            "single", "--language", "cpp", "--perf-dir", str(self.folder),
+            "--scenario", "stream-clientserver-comparison", "--mode", "send",
+            "--logical-streams", "2", "--payload-size", "1024",
+            "--warmup-seconds", "2", "--duration-seconds", "5",
+            "--run-id", RUN_ID, "--binding-result", str(self.output),
+            "--output", str(output),
+        ]
+        for key in ("runId", "cellId"):
+            with self.subTest(key=key), patch.object(runner, "collect"), \
+                    patch.object(runner, "preflight"), \
+                    patch.object(runner, "build", side_effect=AssertionError("build started")) as build, \
+                    patch.object(runner, "cell_configuration", return_value=config):
+                self.output.write_text(json.dumps(
+                    result | {"runId": RUN_ID, "cellId": CELL_ID} | {key: "different"}))
+                with self.assertRaisesRegex(ValueError, key):
+                    runner.main(argv)
+                build.assert_not_called()
+                self.assertFalse(output.exists())
+
+    def test_binding_processes_receive_framework_identity(self):
+        args = self.args()
+        source, target = Mock(), Mock()
+        source.poll.return_value = target.poll.return_value = 0
+        source.returncode = target.returncode = 0
+        source.communicate.return_value = target.communicate.return_value = (b"{}", None)
+        ready = {"loadedCoreFile": str(self.core), "loadedBindingFile": str(self.binary)}
+        with patch.object(driver.subprocess, "Popen", side_effect=[target, source]) as popen, \
+                patch.object(driver, "ready_record", side_effect=[ready | {"endpoint": "tcp://127.0.0.1:9999"}, ready]):
+            driver.run(args, self.build, self.folder / "source.json", self.folder / "target.json")
+        for call in popen.call_args_list:
+            self.assertEqual(call.args[0][-2:], [RUN_ID, CELL_ID])
+
+    def test_preview_uses_cell_configuration_and_creates_no_run(self):
+        output = self.folder / "framework"
+        argv = [
+            "single", "--language", "cpp", "--perf-dir", str(self.folder),
+            "--scenario", "stream-clientserver-comparison", "--mode", "send",
+            "--logical-streams", "2", "--payload-size", "1024",
+            "--warmup-seconds", "2", "--duration-seconds", "5",
+            "--run-id", RUN_ID, "--print-cell-identity", "--output", str(output),
+        ]
+        env = dict.fromkeys(("cpuModel", "effectiveProcessorCount", "cpuQuota", "cpuset",
+                             "cpuAffinity", "memoryLimit", "runtimeOptions"))
+        env["serializer"] = {"name": "typed JSON"}
+        args = runner.options(argv)
+        cell = runner.expand(args, False)[0]
+        config = runner.cell_configuration(args, cell, env)
+        stdout = io.StringIO()
+        with (patch.object(runner, "collect", return_value=env),
+              patch.object(runner, "build") as build,
+              contextlib.redirect_stdout(stdout)):
+            self.assertEqual(runner.main(argv), 0)
+        self.assertEqual(json.loads(stdout.getvalue()), {"runId": RUN_ID, "cellId": config["cellId"]})
+        self.assertEqual(config["cellId"], cell.cell_id(config["configHash"]))
+        build.assert_not_called()
+        self.assertFalse(output.exists())
 
     def result(self, mode="send", **changes):
         source = self.folder / "source.json"
@@ -88,6 +164,7 @@ class BindingComparisonTests(unittest.TestCase):
         for mode in ("send", "request"):
             result = self.result(mode)
             imported = self.read(result)
+            self.assertEqual((result["runId"], result["cellId"]), (RUN_ID, CELL_ID))
             self.assertEqual(imported["observation"]["operationsPerSecond"], 5)
             final = {"status": "valid", "baselineEligible": True, "metrics": {"throughput.kops": 1}}
             attach_binding_comparison(final, imported)
@@ -200,13 +277,14 @@ class BindingComparisonTests(unittest.TestCase):
             scripts = [peer, client]
             launcher_check = (
                 "script = sys.argv.pop(1)\n"
-                f"assert script == ({str(peer)!r} if len(sys.argv) == 3 else {str(client)!r})\n"
+                f"assert script == ({str(peer)!r} if len(sys.argv) == 5 else {str(client)!r})\n"
             )
         self.binary.write_text(
             "#!/usr/bin/env python3\n"
             "import sys\n"
             + launcher_check
-            + "target = len(sys.argv) == 3\n"
+            + "target = len(sys.argv) == 5\n"
+            + f"assert sys.argv[-2:] == {[RUN_ID, CELL_ID]!r}\n"
             + f"print({json.dumps(target_ready)!r} if target else {json.dumps(ready)!r}, flush=True)\n"
             "if not target:\n"
             "    assert sys.stdin.readline() == 'START\\n'\n"

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 "use strict";
 
-const { randomUUID } = require("node:crypto");
 const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
 const {
@@ -9,12 +8,13 @@ const {
   createContext,
   runtime,
   payloadPattern,
-  identity,
+  streamRequest,
+  setPhase,
+  encodeOperation,
   validateIdentity,
   validTicks,
   request,
   print,
-  clockDomainId,
   ticks,
   seconds,
 } = require("./common");
@@ -27,6 +27,8 @@ async function run(
   durationSeconds,
   drainTimeoutMs,
   endpoint,
+  runId,
+  cellId,
 ) {
   const context = createContext();
   const socket = zlink.createDealerSocket(context);
@@ -44,10 +46,11 @@ async function run(
     if (start !== "START")
       throw new Error("comparison start was not authorized");
 
-    const runId = randomUUID();
-    const cellId = [mode, size].join("-");
     const payload = payloadPattern(size);
     const sequences = Array(concurrency).fill(0);
+    const streamRequests = sequences.map((_, clientId) =>
+      streamRequest(runId, cellId, clientId, payload),
+    );
     let submitted = 0;
     let peakInFlight = 0;
     const nsPerMs = 1000000n;
@@ -93,22 +96,10 @@ async function run(
         context.getCoreHwmBudgetSnapshot().totalAppliedHwmBytes,
       );
       const lanes = sequences.map(async (_, clientId) => {
+        const message = streamRequests[clientId];
+        setPhase(message, phase);
         for (let issued = ticks(); issued < end; issued = ticks()) {
-          const message = {
-            ...identity(
-              runId,
-              cellId,
-              phase,
-              clientId,
-              String(++sequences[clientId]),
-            ),
-            sentTicks: String(issued),
-            clockDomainId,
-            returnSpotId: null,
-            returnChannel: null,
-            payload,
-          };
-          const body = JSON.stringify(message);
+          const body = encodeOperation(message, ++sequences[clientId], issued);
           peak = Math.max(peak, ++active);
           submitted++;
           try {
@@ -188,12 +179,26 @@ async function run(
   }
 }
 
-const [mode, size, streams, warmup, duration, timeout, endpoint] =
-  process.argv.slice(2);
+const args = process.argv.slice(2);
+const [
+  mode,
+  size,
+  streams,
+  warmup,
+  duration,
+  timeout,
+  endpoint,
+  runId,
+  cellId,
+] = args;
+if (args.length !== 9 || !runId.trim() || !cellId.trim())
+  throw new Error("expected source workload arguments with run and cell IDs");
 run(
   mode,
   ...[size, streams, warmup, duration, timeout].map(Number),
   endpoint,
+  runId,
+  cellId,
 ).catch((error) => {
   console.error(error);
   process.exitCode = 1;

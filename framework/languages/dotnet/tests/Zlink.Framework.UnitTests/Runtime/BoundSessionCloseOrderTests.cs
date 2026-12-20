@@ -223,8 +223,13 @@ public sealed class BoundSessionCloseOrderTests
             );
             var runtime = app.Services.GetRequiredService<IZLinkFrameworkRuntime>();
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            // A stalled login reports which phase stalled and the pool state, so a
+            // slow machine (starved thread pool) is told apart from a listener
+            // that never answers. The deadline and what is asserted are unchanged.
             async Task<ZlinkStreamMessageKind> LoginAsync(string transport, Uri? alternate = null)
             {
+                var phase = "locate";
+                var clock = System.Diagnostics.Stopwatch.StartNew();
                 var endpoint =
                     alternate
                     ?? new Uri(
@@ -233,57 +238,76 @@ public sealed class BoundSessionCloseOrderTests
                             .Endpoint
                     );
                 Assert.Equal(transport, endpoint.Scheme);
-                var connection =
-                    transport == "udp"
-                        ? await UdpStreamConnection.ConnectAsync(
-                            ZlinkUdpNativeClient.Create(
-                                endpoint,
-                                Path.Combine(certs, "ca.crt"),
-                                "localhost"
+                try
+                {
+                    phase = "connect";
+                    var connection =
+                        transport == "udp"
+                            ? await UdpStreamConnection.ConnectAsync(
+                                ZlinkUdpNativeClient.Create(
+                                    endpoint,
+                                    Path.Combine(certs, "ca.crt"),
+                                    "localhost"
+                                ),
+                                deadline.Token
+                            )
+                            : await ZlinkStreamTransportFactory.ConnectAsync(
+                                new ZlinkStreamConnectorOptions
+                                {
+                                    Endpoint = endpoint,
+                                    SkipServerCertificateValidation = true,
+                                },
+                                deadline.Token
+                            );
+                    opened.Add(connection);
+                    async Task<ZlinkStreamMessageKind> RequestAsync(string name, ulong sequence)
+                    {
+                        phase = sequence == 1 ? "send login" : "send " + name;
+                        var header = new ZlinkStreamHeader(
+                            ZlinkStreamMessageKind.Request,
+                            ZlinkStreamCodec.Json,
+                            ZlinkStreamHeaderFlags.HasRequestSeq,
+                            new ZlinkStreamRequestSeq(sequence),
+                            name,
+                            ZlinkStreamMetadata.Empty
+                        );
+                        await connection.WriteAsync(
+                            ZLinkStreamFrameCodec.Encode(
+                                ZLinkStreamProtocolDefaults.EncodeHeader(header).Span,
+                                ZLinkFrameworkJsonPayloadCodec.Serialize(
+                                    new DTokenNodeLogin(token, 42, transport)
+                                )
                             ),
                             deadline.Token
-                        )
-                        : await ZlinkStreamTransportFactory.ConnectAsync(
-                            new ZlinkStreamConnectorOptions
-                            {
-                                Endpoint = endpoint,
-                                SkipServerCertificateValidation = true,
-                            },
-                            deadline.Token
                         );
-                opened.Add(connection);
-                async Task<ZlinkStreamMessageKind> RequestAsync(string name, ulong sequence)
-                {
-                    var header = new ZlinkStreamHeader(
-                        ZlinkStreamMessageKind.Request,
-                        ZlinkStreamCodec.Json,
-                        ZlinkStreamHeaderFlags.HasRequestSeq,
-                        new ZlinkStreamRequestSeq(sequence),
-                        name,
-                        ZlinkStreamMetadata.Empty
-                    );
-                    await connection.WriteAsync(
-                        ZLinkStreamFrameCodec.Encode(
-                            ZLinkStreamProtocolDefaults.EncodeHeader(header).Span,
-                            ZLinkFrameworkJsonPayloadCodec.Serialize(
-                                new DTokenNodeLogin(token, 42, transport)
-                            )
-                        ),
-                        deadline.Token
-                    );
-                    while (true)
-                    {
-                        var frame = await connection.ReadFrameAsync(deadline.Token);
-                        var kind = ZLinkStreamProtocolDefaults.DecodeHeader(frame.Header).Kind;
-                        if (kind != ZlinkStreamMessageKind.Control)
-                            return kind;
+                        phase = sequence == 1 ? "read reply" : "read " + name;
+                        while (true)
+                        {
+                            var frame = await connection.ReadFrameAsync(deadline.Token);
+                            var kind = ZLinkStreamProtocolDefaults.DecodeHeader(frame.Header).Kind;
+                            if (kind != ZlinkStreamMessageKind.Control)
+                                return kind;
+                        }
                     }
-                }
 
-                var login = await RequestAsync(nameof(DTokenNodeLogin), 1);
-                if (transport == "udp" && login == ZlinkStreamMessageKind.Response)
-                    Assert.Equal(ZlinkStreamMessageKind.Response, await RequestAsync("Barrier", 2));
-                return login;
+                    var login = await RequestAsync(nameof(DTokenNodeLogin), 1);
+                    if (transport == "udp" && login == ZlinkStreamMessageKind.Response)
+                        Assert.Equal(
+                            ZlinkStreamMessageKind.Response,
+                            await RequestAsync("Barrier", 2)
+                        );
+                    return login;
+                }
+                catch (OperationCanceledException canceled) when (deadline.IsCancellationRequested)
+                {
+                    throw new TimeoutException(
+                        $"{transport} login stalled in '{phase}' for {clock.ElapsedMilliseconds} ms at {endpoint}; "
+                            + $"thread pool: {ThreadPool.ThreadCount} threads, "
+                            + $"{ThreadPool.PendingWorkItemCount} queued work items, "
+                            + $"{Environment.ProcessorCount} processors",
+                        canceled
+                    );
+                }
             }
 
             // The spec confirms a token only after the authentication handler returns, and a disconnect

@@ -7,13 +7,14 @@ const { currentEpochNs, summarizeMetrics } = require('../common/perf_metrics');
 
 const NS_PER_MS = 1_000_000n;
 const MAX_PACED_WAIT_MS = 50;
-// PERF_MULTI_TEST_POLICY.md §5.1: multi receive drain watchdog and burst size.
-const MULTI_DRAIN_LIMIT_NS = 60_000_000_000n;
+// PERF_MULTI_TEST_POLICY.md §5.1: phase drain watchdog and burst size.
+const PHASE_DRAIN_LIMIT_NS = 60_000_000_000n;
 const MAX_BURST_PER_SENDER = 64;
 const SETTLE_NS = 500_000_000n;
 const PHASE_WARMUP = 0;
 const PHASE_ACTIVE = 1;
 const PHASE_LATENCY = 3;
+const PHASE_DRAIN_FENCE = 4;
 
 function targetRate(activeReceived, activeSeconds) {
   return activeSeconds > 0 ? activeReceived / activeSeconds * 0.8 : 0;
@@ -214,8 +215,9 @@ module.exports = {
   SenderRotation,
   PHASE_ACTIVE,
   PHASE_LATENCY,
+  PHASE_DRAIN_FENCE,
   PHASE_WARMUP,
-  MULTI_DRAIN_LIMIT_NS,
+  PHASE_DRAIN_LIMIT_NS,
   SETTLE_NS,
   SharedSchedule,
   latencySampleNs,

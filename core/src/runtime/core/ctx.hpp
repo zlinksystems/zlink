@@ -131,12 +131,13 @@ class ctx_t ZLINK_FINAL
     //  request.
     void schedule_auto_hwm_convergence ();
     int auto_hwm_recalculate_now ();
+    bool auto_hwm_request_pending () const;
     //  Attach-path replacement for auto_hwm_recalculate_now(). Records a new
     //  plan that differs from the last one only in the attaching pipe's
-    //  directions, in O(log n). Like the full pass it publishes the plan to
-    //  the pipe before recording the new budget generation, and holds the
-    //  recalculation mutex across both. Returns false when the plan cannot be
-    //  extended that way and the caller must run the full recalculation.
+    //  directions. Like the full pass it publishes the plan to the pipe
+    //  before recording the new budget generation, and holds the recalculation
+    //  mutex across both. Returns false when the plan cannot be extended that
+    //  way and the caller must run the full recalculation.
     bool auto_hwm_extend_plan_for_attach (
       const physical_queue_endpoint_policy_t *policies_, size_t policy_count_,
       socket_base_t *socket_, pipe_t *pipe_);

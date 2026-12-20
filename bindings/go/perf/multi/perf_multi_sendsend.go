@@ -95,6 +95,10 @@ func runMultiEcho(cfg multiConfig, sockets []multiEchoSocket, send func(int, []b
 							return fmt.Errorf("unexpected echo on socket %d", event.Slot)
 						}
 						pending[event.Slot]--
+						if phase == perfcommon.PhaseDrainFence {
+							_ = received.Close()
+							continue
+						}
 						now := perfcommon.MonotonicNowNs()
 						if schedule == nil {
 							if now < window.StopAtNs {
@@ -114,15 +118,40 @@ func runMultiEcho(cfg multiConfig, sockets []multiEchoSocket, send func(int, []b
 			}
 			return nil
 		}
-		accepted, err := runMultiSendTurns(len(sockets), window, schedule, cfg.pattern, submit, progress,
-			func() bool {
-				for _, n := range pending {
-					if n > 0 {
-						return true
-					}
+		hasEchoes := func() bool {
+			for _, n := range pending {
+				if n > 0 {
+					return true
 				}
-				return false
-			})
+			}
+			return false
+		}
+		finish := func(coordinator *multiSendTurnCoordinator) error {
+			deadline := window.StopAt.Add(phaseDrainLimit)
+			if schedule != nil {
+				deadline = time.Now().Add(max(multiSendDrainTimeout(), 3*window.StopAt.Sub(window.ActiveAt)))
+			}
+			if err := coordinator.drain(deadline, cfg.pattern, progress, hasEchoes); err != nil || schedule != nil {
+				return err
+			}
+			phase = perfcommon.PhaseDrainFence
+			for index := range sockets {
+				if !time.Now().Before(deadline) {
+					return fmt.Errorf("%s drain fence deadline expired before socket %d", cfg.pattern, index)
+				}
+				if err := coordinator.submitOne(index, submit); err != nil {
+					return err
+				}
+			}
+			if err := coordinator.drain(deadline, cfg.pattern+" fence", progress, hasEchoes); err != nil {
+				return err
+			}
+			if !time.Now().Before(deadline) {
+				return fmt.Errorf("%s drain fence deadline expired", cfg.pattern)
+			}
+			return nil
+		}
+		accepted, err := runMultiSendTurns(len(sockets), window, schedule, cfg.pattern, submit, progress, finish)
 		perfcommon.Must(err)
 		return accepted, pacedReceived, stats.Snapshot(cfg.duration, cfg.msgSize)
 	}

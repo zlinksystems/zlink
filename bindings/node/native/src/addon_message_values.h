@@ -186,46 +186,16 @@ inline napi_value create_native_message_value (napi_env env, native_message_fram
     return out;
 }
 
-inline napi_value move_message_to_native_value (napi_env env, zlink_msg_t *source)
+inline napi_value adopt_message_as_native_frame_value (napi_env env, zlink_msg_t *source)
 {
     native_message_frame_t *frame = acquire_native_message_frame ();
     if (!frame) {
         napi_throw_error (env, NULL, "native message frame allocation failed");
         return NULL;
     }
-    const int init_result = zlink_msg_init (&frame->message);
-    if (init_result != ZLINK_CONFIG_OK) {
-        napi_value failure = throw_result_error (env, "native message frame init failed", init_result);
-        recycle_native_message_frame (frame);
-        return failure;
-    }
-    const int move_result = zlink_msg_move (&frame->message, source);
-    if (move_result != ZLINK_CONFIG_OK) {
-        napi_value failure = throw_result_error (env, "native message frame move failed", move_result);
-        zlink_msg_close (&frame->message);
-        recycle_native_message_frame (frame);
-        return failure;
-    }
-    return create_native_message_value (env, frame);
-}
-
-inline napi_value move_message_to_native_frame_value (napi_env env, zlink_msg_t *source)
-{
-    native_message_frame_t *frame = acquire_native_message_frame ();
-    if (!frame) {
-        napi_throw_error (env, NULL, "native message frame allocation failed");
-        return NULL;
-    }
-    const int init_result = zlink_msg_init (&frame->message);
-    if (init_result != ZLINK_CONFIG_OK) {
-        napi_value failure = throw_result_error (env, "native message frame init failed", init_result);
-        recycle_native_message_frame (frame);
-        return failure;
-    }
-    const int move_result = zlink_msg_move (&frame->message, source);
-    if (move_result != ZLINK_CONFIG_OK) {
-        napi_value failure = throw_result_error (env, "native message frame move failed", move_result);
-        zlink_msg_close (&frame->message);
+    const int result = zlink_msg_adopt (&frame->message, source);
+    if (result != ZLINK_CONFIG_OK) {
+        napi_value failure = throw_result_error (env, "native message frame adoption failed", result);
         recycle_native_message_frame (frame);
         return failure;
     }
@@ -247,9 +217,9 @@ inline napi_value create_buffer_copy_or_empty (napi_env env, const void *data, s
 }
 
 // Fill the Node-owned Buffer before releasing the received frame.
-inline bool copy_received_message_buffer (napi_env env, zlink_msg_t *msg, napi_value buffer)
+inline bool copy_received_message_buffer (napi_env env, zlink_msg_t *msg, size_t size,
+                                          napi_value buffer)
 {
-    const size_t size = zlink_msg_size (msg);
     void *bytes = NULL;
     size_t capacity = 0;
     if (napi_get_buffer_info (env, buffer, &bytes, &capacity) != napi_ok
@@ -257,8 +227,9 @@ inline bool copy_received_message_buffer (napi_env env, zlink_msg_t *msg, napi_v
         napi_throw_error (env, NULL, "message buffer allocation failed");
         return false;
     }
-    std::copy_n (static_cast<const unsigned char *> (zlink_msg_data (msg)),
-                 size, static_cast<unsigned char *> (bytes));
+    if (size != 0)
+        std::copy_n (static_cast<const unsigned char *> (zlink_msg_data (msg)),
+                     size, static_cast<unsigned char *> (bytes));
     return true;
 }
 
@@ -266,13 +237,14 @@ inline napi_value create_received_message_buffer (napi_env env, zlink_msg_t *msg
                                                   napi_value allocator)
 {
     napi_value out, length, receiver;
-    napi_create_double (env, static_cast<double> (zlink_msg_size (msg)), &length);
+    const size_t size = zlink_msg_size (msg);
+    napi_create_double (env, static_cast<double> (size), &length);
     napi_get_undefined (env, &receiver);
     if (napi_call_function (env, receiver, allocator, 1, &length, &out) != napi_ok) {
         napi_throw_error (env, NULL, "message buffer allocation failed");
         return NULL;
     }
-    return copy_received_message_buffer (env, msg, out) ? out : NULL;
+    return copy_received_message_buffer (env, msg, size, out) ? out : NULL;
 }
 
 inline napi_value create_received_message_buffers (napi_env env, zlink_msg_t *parts,
@@ -281,12 +253,16 @@ inline napi_value create_received_message_buffers (napi_env env, zlink_msg_t *pa
     napi_value receiver, buffers;
     napi_get_undefined (env, &receiver);
     napi_status status;
-    if (count <= k_inline_message_part_count) {
+    const bool inline_parts = count <= k_inline_message_part_count;
+    size_t inline_sizes[k_inline_message_part_count];
+    if (inline_parts) {
         // Inline records pass sizes directly and avoid N-API array writes.
         napi_value args[1 + k_inline_message_part_count];
         args[0] = receiver;
-        for (size_t i = 0; i < count; ++i)
-            napi_create_double (env, static_cast<double> (zlink_msg_size (&parts[i])), &args[i + 1]);
+        for (size_t i = 0; i < count; ++i) {
+            inline_sizes[i] = zlink_msg_size (&parts[i]);
+            napi_create_double (env, static_cast<double> (inline_sizes[i]), &args[i + 1]);
+        }
         status = napi_call_function (env, receiver, allocator, count + 1, args, &buffers);
     } else {
         // Keep the argument count bounded for records with arbitrary part counts.
@@ -307,8 +283,9 @@ inline napi_value create_received_message_buffers (napi_env env, zlink_msg_t *pa
     }
     for (size_t i = 0; i < count; ++i) {
         napi_value buffer;
+        const size_t size = inline_parts ? inline_sizes[i] : zlink_msg_size (&parts[i]);
         if (napi_get_element (env, buffers, static_cast<uint32_t> (i), &buffer) != napi_ok
-            || !copy_received_message_buffer (env, &parts[i], buffer))
+            || !copy_received_message_buffer (env, &parts[i], size, buffer))
             return NULL;
     }
     return buffers;

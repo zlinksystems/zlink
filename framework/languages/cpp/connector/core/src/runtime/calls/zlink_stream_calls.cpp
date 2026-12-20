@@ -429,6 +429,7 @@ encode_packet_header (message_kind_t kind,
         }
         header_data.actor_slot = actor_binding->slot;
     }
+    header_data.unreliable = unreliable;
     if (kind == message_kind_t::request) {
         /* correlation_id links a request to its terminal reply. */
         header_data.correlation_id = correlation_id;
@@ -2062,6 +2063,10 @@ result_t<void> send_unreliable (const std::shared_ptr<connector_state_t> &state,
                                 std::uint8_t channel,
                                 const std::optional<actor_binding_ref_t> &binding)
 {
+    if (packet.compressed) {
+        return result_t<void>::failure (error_code_t::validation_failed,
+                                        "Unreliable packet must not be compressed.");
+    }
     std::shared_ptr<stream_connection_t> connection;
     std::uint16_t generation = 0;
     {
@@ -2069,10 +2074,6 @@ result_t<void> send_unreliable (const std::shared_ptr<connector_state_t> &state,
         if (state->close_requested.load () || !is_transport_connected (*state)) {
             return result_t<void>::failure (error_code_t::disconnected,
                                             "stream connector is not connected");
-        }
-        if (packet.compressed) {
-            return result_t<void>::failure (error_code_t::validation_failed,
-                                            "Unreliable packet must not be compressed.");
         }
         if (auto validation = validate_packet_limits (*state, packet); !validation)
             return validation;

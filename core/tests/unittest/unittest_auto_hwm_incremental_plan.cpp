@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
-#include "../testutil_unity.hpp"
+#include "contract_socket_pair_fixture.hpp"
 #include "core/ctx_physical_queue_registry.hpp"
 
 #include <atomic>
@@ -12,6 +12,36 @@
 #include <vector>
 
 SETUP_TEARDOWN_TESTCONTEXT
+
+namespace zlink
+{
+class session_termination_test_access_t
+{
+  public:
+    //  A network connector attaches its Application pipe before the peer is
+    //  known. The lane count arrives with the handshake, and the bind command
+    //  then brings the same pipe back.
+    static void stage_application (socket_base_t *socket_, pipe_t *pipe_)
+    {
+        const unsigned char lane_count = pipe_->get_transport_lane_count ();
+        pipe_->_transport_lane_count.store (0);
+        socket_->attach_pipe (pipe_, false, true, false);
+        pipe_->set_transport_lane_count (lane_count);
+    }
+
+    //  The limit the writer enforces, which the pipe caches from the plan.
+    static uint64_t application_send_window (socket_base_t *socket_)
+    {
+        scoped_lock_t lock (socket_->monitor_runtime ().sync);
+        for (size_t i = 0; i != socket_->endpoint_runtime ().attached_pipe_count (); ++i) {
+            pipe_t *const pipe = socket_->endpoint_runtime ().attached_pipe (i);
+            if (pipe && pipe->get_transport_lane () == transport_lane_application)
+                return pipe->_hwm.load ();
+        }
+        return 0;
+    }
+};
+}
 
 namespace
 {
@@ -427,20 +457,42 @@ void test_mixed_remainder_reaches_first_new_id_in_reverse_policy_order ()
     fixture.compare_extension (pair, 56 * kib, 56 * kib + 1, budget);
 }
 
-void test_unplanned_older_id_falls_back ()
+//  Connections complete out of ID order. The remainder still goes out in that
+//  order, so the attaching pair ranks after the directions below it and before
+//  those above it. Saturated directions take no remainder and no rank.
+void test_unplanned_older_id_extends_at_its_own_rank ()
 {
-    registry_plan_fixture_t fixture (ZLINK_AUTO_HWM_PROFILE_COMPACT, 200 * kib);
-    physical_queue_endpoint_policy_t older[2];
-    fixture.create_pair (older, auto_hwm_role_stream, auto_hwm_role_stream);
-    physical_queue_endpoint_policy_t newer[2];
-    fixture.create_pair (newer, auto_hwm_role_routed, auto_hwm_role_routed);
-    fixture.full_recalculation (newer);
-    TEST_ASSERT_EQUAL_UINT64 (2, fixture.plan.active_directional_queue_count);
-    TEST_ASSERT_FALSE (fixture.registry.extend_application_plan (&fixture.plan, older, 2));
-
-    fixture.full_recalculation (older);
-    TEST_ASSERT_EQUAL_UINT64 (4, fixture.plan.active_directional_queue_count);
-    TEST_ASSERT_EQUAL_UINT64 (200 * kib, fixture.plan.total_planned_hwm_bytes);
+    struct layout_t
+    {
+        auto_hwm_role_t below;
+        auto_hwm_role_t above;
+    };
+    const layout_t layouts[] = {{auto_hwm_role_routed, auto_hwm_role_routed},
+                                {auto_hwm_role_routed, auto_hwm_role_stream},
+                                {auto_hwm_role_stream, auto_hwm_role_routed}};
+    for (size_t i = 0; i != sizeof (layouts) / sizeof (layouts[0]); ++i) {
+        //  A stream direction saturates at 32 KiB; a routed one does not.
+        const uint64_t below = layouts[i].below == auto_hwm_role_routed ? 2 : 0;
+        const uint64_t above = layouts[i].above == auto_hwm_role_routed ? 2 : 0;
+        const uint64_t unsaturated = below + 2 + above;
+        for (uint64_t remainder = 0; remainder != unsaturated; ++remainder) {
+            const uint64_t saturated_bytes = (6 - unsaturated) * 32 * kib;
+            const uint64_t budget = saturated_bytes + unsaturated * 56 * kib + remainder;
+            registry_plan_fixture_t fixture (ZLINK_AUTO_HWM_PROFILE_COMPACT, budget);
+            physical_queue_endpoint_policy_t oldest[2];
+            fixture.create_pair (oldest, layouts[i].below, layouts[i].below);
+            physical_queue_endpoint_policy_t older[2];
+            fixture.create_pair (older, auto_hwm_role_routed, auto_hwm_role_routed);
+            physical_queue_endpoint_policy_t newer[2];
+            fixture.create_pair (newer, layouts[i].above, layouts[i].above);
+            fixture.full_recalculation (oldest);
+            fixture.full_recalculation (newer);
+            TEST_ASSERT_EQUAL_UINT64 (4, fixture.plan.active_directional_queue_count);
+            fixture.compare_extension (older, 56 * kib + (remainder > below ? 1 : 0),
+                                       56 * kib + (remainder > below + 1 ? 1 : 0), budget);
+            TEST_ASSERT_FALSE (fixture.registry.extend_application_plan (&fixture.plan, older, 2));
+        }
+    }
 }
 
 void test_weighted_remainder_skips_entry_that_cannot_take_one_byte_per_queue ()
@@ -487,8 +539,7 @@ void test_mixed_attach_with_zero_debounce_converges_immediately ()
 }
 
 //  A completed inproc pair attaches its second endpoint to directions the plan
-//  already covers. That endpoint cannot be told apart from an unplanned one in
-//  O(1), so it falls back — and the plan it records must be exact.
+//  already counts, so it falls back — and the plan it records must be exact.
 void test_completed_inproc_pair_falls_back_to_full_recalculation ()
 {
     void *ctx = get_test_context ();
@@ -745,6 +796,274 @@ void test_concurrent_attach_records_one_plan_per_attach ()
         test_context_socket_close_zero_linger (sockets[i]);
 }
 
+//  06-auto-hwm.ko.md §2: an attaching direction records its target at once.
+//  Every test below sets a debounce far beyond its own duration, so only the
+//  attach itself can replace the socket default the pipes start with.
+namespace
+{
+const int long_debounce_ms = 60000;
+const uint64_t ample_budget = 16 * 1024 * kib;
+
+uint64_t routed_maximum ()
+{
+    return auto_hwm_profile_maximum_bytes (ZLINK_AUTO_HWM_PROFILE_BALANCED, auto_hwm_role_routed);
+}
+
+void assert_application_target_applied (const contract_socket_pair_t &pair_)
+{
+    TEST_ASSERT_TRUE (routed_maximum () < ZLINK_HWM_BYTES_DFLT);
+    for (size_t i = 0; i != 2; ++i) {
+        TEST_ASSERT_EQUAL_UINT64 (routed_maximum (), pair_.application[i]->applied_out_hwm ());
+        TEST_ASSERT_EQUAL_UINT64 (routed_maximum (), pair_.application[i]->applied_in_hwm ());
+        if (pair_.completion[i])
+            TEST_ASSERT_EQUAL_UINT64 (0, pair_.completion[i]->applied_out_hwm ());
+    }
+}
+
+//  One pair is two Application directions in the plan, whatever its lane count.
+void assert_planned_directions (void *ctx_, uint64_t directions_)
+{
+    const zlink_auto_hwm_budget_snapshot_t attached = read_auto_hwm_budget_snapshot (ctx_);
+    TEST_ASSERT_EQUAL_UINT64 (directions_, attached.active_directional_queue_count);
+    TEST_ASSERT_EQUAL_UINT64 (directions_ * routed_maximum (), attached.total_planned_hwm_bytes);
+    settle (ctx_);
+    assert_plan_equal (attached, read_auto_hwm_budget_snapshot (ctx_), false, "attached pair");
+}
+
+void check_pair_target (int second_type_, bool completion_first_)
+{
+    void *ctx = get_test_context ();
+    configure (ctx, ample_budget, long_debounce_ms);
+    void *first = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *second = test_context_socket (second_type_);
+    contract_socket_pair_t pair (first, second, 1, 1, false, ZLINK_HWM_BYTES_DFLT);
+    pair.attach (completion_first_);
+    assert_application_target_applied (pair);
+    assert_planned_directions (ctx, 2);
+    test_context_socket_close_zero_linger (second);
+    test_context_socket_close_zero_linger (first);
+}
+}
+
+void test_router_pair_target_applied_when_completion_attaches_last ()
+{
+    check_pair_target (ZLINK_SOCKET_ROUTER, false);
+}
+
+void test_router_pair_target_applied_when_application_attaches_last ()
+{
+    check_pair_target (ZLINK_SOCKET_ROUTER, true);
+}
+
+void test_dealer_router_target_applied_at_attach ()
+{
+    check_pair_target (ZLINK_SOCKET_DEALER, false);
+}
+
+//  The same pair id comes back with a new generation after a reconnect. The
+//  retired pipe's directions leave the plan and the new pipe's enter it.
+void test_replacement_router_pair_is_planned_once ()
+{
+    void *ctx = get_test_context ();
+    configure (ctx, ample_budget, long_debounce_ms);
+    void *first = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *second = test_context_socket (ZLINK_SOCKET_ROUTER);
+    contract_socket_pair_t pair (first, second, 1, 1, true, ZLINK_HWM_BYTES_DFLT);
+    pair.application[0]->terminate (false);
+    pair.pump ();
+    contract_socket_pair_t replacement (first, second, 1, 2, true, ZLINK_HWM_BYTES_DFLT);
+    assert_application_target_applied (replacement);
+    assert_planned_directions (ctx, 2);
+    test_context_socket_close_zero_linger (second);
+    test_context_socket_close_zero_linger (first);
+}
+
+//  Bind-first inproc attaches Application then Completion; connect-first
+//  stages the Application pipe and creates its Completion lane at bind. That
+//  bind also rewrites the staged pipe's HWM with the socket option, so the
+//  binder's own attach has to put the target back on both ends.
+void test_inproc_router_pair_is_planned_by_connect_and_bind ()
+{
+    void *ctx = get_test_context ();
+    configure (ctx, ample_budget, long_debounce_ms);
+    std::vector<void *> sockets;
+    for (size_t i = 0; i != 4; ++i) {
+        const zlink_socket_type_t type = i < 2 ? ZLINK_SOCKET_ROUTER : ZLINK_SOCKET_PAIR;
+        void *server = test_context_socket (type);
+        void *client = test_context_socket (type);
+        sockets.push_back (client);
+        sockets.push_back (server);
+        const std::string endpoint = endpoint_for ("auto-hwm-router-pair", i);
+        const bool bind_first = i % 2 == 0;
+        if (bind_first)
+            TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server, endpoint.c_str ()));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (client, endpoint.c_str ()));
+        if (!bind_first)
+            TEST_ASSERT_SUCCESS_ERRNO (zlink_bind (server, endpoint.c_str ()));
+        //  Each socket admits the lanes its peer sent when it runs its mailbox.
+        void *const pair[] = {server, client};
+        for (size_t side = 0; side != 2; ++side)
+            contract_socket_pair_t::pump_owner (as_socket_handle (pair[side]).socket);
+        for (size_t side = 0; side != 2; ++side)
+            TEST_ASSERT_EQUAL_UINT64 (
+              routed_maximum (), zlink::session_termination_test_access_t::application_send_window (
+                                   as_socket_handle (pair[side]).socket));
+        assert_planned_directions (ctx, 2 * (i + 1));
+    }
+    for (size_t i = 0; i != sockets.size (); ++i)
+        test_context_socket_close_zero_linger (sockets[i]);
+}
+
+//  Only the Application lane records a plan, exactly one, at its own attach.
+//  The gap between applied and planned totals is the proof that the plan was
+//  extended: a Completion attach that made a planning request of its own would
+//  push the Application attach after it onto the full pass, which closes it.
+void test_router_pair_extends_the_plan_once_in_either_lane_order ()
+{
+    void *ctx = get_test_context ();
+    configure (ctx, 1024 * kib + 3, long_debounce_ms);
+    void *anchor = test_context_socket (ZLINK_SOCKET_ROUTER);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                           zlink_connect (anchor, "inproc://auto-hwm-router-pair-anchor"));
+    std::vector<void *> sockets (1, anchor);
+    for (size_t order = 0; order != 2; ++order) {
+        void *first = test_context_socket (ZLINK_SOCKET_ROUTER);
+        void *second = test_context_socket (ZLINK_SOCKET_ROUTER);
+        sockets.push_back (first);
+        sockets.push_back (second);
+        settle (ctx);
+        contract_socket_pair_t pair (first, second, 1 + order, 1, false, ZLINK_HWM_BYTES_DFLT);
+        const size_t application_step = order;
+        for (size_t side = 0; side != 2; ++side) {
+            const uint64_t before = read_auto_hwm_budget_snapshot (ctx).budget_generation;
+            for (size_t step = 0; step != 2; ++step) {
+                contract_socket_pair_t::bind_pipe (pair.cores[side], step == application_step
+                                                                       ? pair.application[side]
+                                                                       : pair.completion[side]);
+                TEST_ASSERT_EQUAL_UINT64 (before + (step >= application_step ? 1 : 0),
+                                          read_auto_hwm_budget_snapshot (ctx).budget_generation);
+            }
+            //  Both pipes of this local pair share their directions, so the
+            //  second side finds them planned already and replans in full.
+            const bool extended = side == 0;
+            const zlink_auto_hwm_budget_snapshot_t attached = read_auto_hwm_budget_snapshot (ctx);
+            if (extended)
+                TEST_ASSERT_GREATER_THAN_UINT64 (attached.total_planned_hwm_bytes,
+                                                 attached.total_applied_hwm_bytes);
+            TEST_ASSERT_EQUAL_UINT64 (4 + 2 * order, attached.active_directional_queue_count);
+            settle (ctx);
+            assert_plan_equal (attached, read_auto_hwm_budget_snapshot (ctx), extended,
+                               "router pair lane order");
+        }
+        pair.pump ();
+    }
+    for (size_t i = 0; i != sockets.size (); ++i)
+        test_context_socket_close_zero_linger (sockets[i]);
+}
+
+//  A network connector attaches the same Application pipe twice: staged at
+//  connect and again once the handshake validated it. Another connection that
+//  attached in between has lowered the plan; the staged pipe follows on the
+//  debounce, not on its own re-entry.
+namespace
+{
+void check_validated_reentry (int type_, bool request_pending_)
+{
+    void *ctx = get_test_context ();
+    configure (ctx, 1024 * kib + 3, long_debounce_ms);
+    void *first = test_context_socket (type_);
+    void *second = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *other = test_context_socket (ZLINK_SOCKET_DEALER);
+    settle (ctx);
+    contract_socket_pair_t pair (first, second, 1, 1, false, ZLINK_HWM_BYTES_DFLT);
+    zlink::pipe_t *const pipe = pair.application[0];
+    zlink::session_termination_test_access_t::stage_application (pair.cores[0], pipe);
+    const uint64_t target = pipe->planned_out_hwm ();
+    TEST_ASSERT_LESS_THAN_UINT64 (ZLINK_HWM_BYTES_DFLT, target);
+    TEST_ASSERT_EQUAL_UINT64 (target, pipe->applied_out_hwm ());
+    attach_pending_connect (ctx, other, "inproc://auto-hwm-reentry-other");
+    void *const requested = request_pending_ ? test_context_socket (ZLINK_SOCKET_DEALER) : NULL;
+
+    const uint64_t before = read_auto_hwm_budget_snapshot (ctx).budget_generation;
+    contract_socket_pair_t::bind_pipe (pair.cores[0], pipe);
+    if (pair.completion[0])
+        contract_socket_pair_t::bind_pipe (pair.cores[0], pair.completion[0]);
+    const zlink_auto_hwm_budget_snapshot_t attached = read_auto_hwm_budget_snapshot (ctx);
+    TEST_ASSERT_EQUAL_UINT64 (before + (request_pending_ ? 1 : 0), attached.budget_generation);
+    if (!request_pending_)
+        TEST_ASSERT_EQUAL_UINT64 (target, pipe->applied_out_hwm ());
+    TEST_ASSERT_EQUAL_UINT64 (4, attached.active_directional_queue_count);
+    settle (ctx);
+    assert_plan_equal (attached, read_auto_hwm_budget_snapshot (ctx), !request_pending_,
+                       "validated re-entry");
+    //  The full pass reaches the pipe that skipped its own re-entry.
+    TEST_ASSERT_LESS_THAN_UINT64 (target, pipe->applied_out_hwm ());
+
+    contract_socket_pair_t::bind_pipe (pair.cores[1], pair.application[1]);
+    if (pair.completion[1])
+        contract_socket_pair_t::bind_pipe (pair.cores[1], pair.completion[1]);
+    pair.pump ();
+    if (requested)
+        test_context_socket_close_zero_linger (requested);
+    test_context_socket_close_zero_linger (other);
+    test_context_socket_close_zero_linger (second);
+    test_context_socket_close_zero_linger (first);
+}
+}
+
+void test_router_validated_reentry_records_no_plan ()
+{
+    check_validated_reentry (ZLINK_SOCKET_ROUTER, false);
+}
+
+void test_dealer_validated_reentry_records_no_plan ()
+{
+    check_validated_reentry (ZLINK_SOCKET_DEALER, false);
+}
+
+void test_validated_reentry_serves_a_pending_request ()
+{
+    check_validated_reentry (ZLINK_SOCKET_ROUTER, true);
+}
+
+//  A listener admits connections in the order their handshakes finish, not in
+//  the order their pipes were created. The late one still extends the plan:
+//  the gap the first attach left open stays open until the debounce.
+void test_connections_attaching_out_of_id_order_extend_the_plan ()
+{
+    void *ctx = get_test_context ();
+    configure (ctx, 1024 * kib + 3, long_debounce_ms);
+    void *anchor = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealers[] = {test_context_socket (ZLINK_SOCKET_DEALER),
+                       test_context_socket (ZLINK_SOCKET_DEALER)};
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                           zlink_connect (anchor, "inproc://auto-hwm-out-of-order-anchor"));
+    settle (ctx);
+    contract_socket_pair_t early (router, dealers[0], 1, 1, false, ZLINK_HWM_BYTES_DFLT);
+    contract_socket_pair_t late (router, dealers[1], 2, 1, false, ZLINK_HWM_BYTES_DFLT);
+    contract_socket_pair_t *const order[] = {&late, &early};
+    const uint64_t before = read_auto_hwm_budget_snapshot (ctx).budget_generation;
+    for (size_t i = 0; i != 2; ++i) {
+        contract_socket_pair_t::bind_pipe (order[i]->cores[0], order[i]->application[0]);
+        const zlink_auto_hwm_budget_snapshot_t attached = read_auto_hwm_budget_snapshot (ctx);
+        TEST_ASSERT_EQUAL_UINT64 (before + i + 1, attached.budget_generation);
+        TEST_ASSERT_GREATER_THAN_UINT64 (attached.total_planned_hwm_bytes,
+                                         attached.total_applied_hwm_bytes);
+    }
+    const zlink_auto_hwm_budget_snapshot_t attached = read_auto_hwm_budget_snapshot (ctx);
+    settle (ctx);
+    assert_plan_equal (attached, read_auto_hwm_budget_snapshot (ctx), true, "out of ID order");
+    for (size_t i = 0; i != 2; ++i)
+        contract_socket_pair_t::bind_pipe (order[i]->cores[1], order[i]->application[1]);
+    early.pump ();
+    late.pump ();
+    test_context_socket_close_zero_linger (dealers[1]);
+    test_context_socket_close_zero_linger (dealers[0]);
+    test_context_socket_close_zero_linger (router);
+    test_context_socket_close_zero_linger (anchor);
+}
+
 int main ()
 {
     setup_test_environment ();
@@ -759,7 +1078,7 @@ int main ()
     RUN_TEST (test_mixed_extension_uses_balanced_ingress_maximum);
     RUN_TEST (test_single_role_remainder_reaches_first_new_id);
     RUN_TEST (test_mixed_remainder_reaches_first_new_id_in_reverse_policy_order);
-    RUN_TEST (test_unplanned_older_id_falls_back);
+    RUN_TEST (test_unplanned_older_id_extends_at_its_own_rank);
     RUN_TEST (test_weighted_remainder_skips_entry_that_cannot_take_one_byte_per_queue);
     RUN_TEST (test_mixed_attach_with_zero_debounce_converges_immediately);
     RUN_TEST (test_completed_inproc_pair_falls_back_to_full_recalculation);
@@ -767,5 +1086,15 @@ int main ()
     RUN_TEST (test_deferred_shrink_does_not_keep_replanning);
     RUN_TEST (test_planning_request_between_attaches_forces_full_recalculation);
     RUN_TEST (test_concurrent_attach_records_one_plan_per_attach);
+    RUN_TEST (test_router_pair_target_applied_when_completion_attaches_last);
+    RUN_TEST (test_router_pair_target_applied_when_application_attaches_last);
+    RUN_TEST (test_dealer_router_target_applied_at_attach);
+    RUN_TEST (test_replacement_router_pair_is_planned_once);
+    RUN_TEST (test_inproc_router_pair_is_planned_by_connect_and_bind);
+    RUN_TEST (test_router_pair_extends_the_plan_once_in_either_lane_order);
+    RUN_TEST (test_router_validated_reentry_records_no_plan);
+    RUN_TEST (test_dealer_validated_reentry_records_no_plan);
+    RUN_TEST (test_validated_reentry_serves_a_pending_request);
+    RUN_TEST (test_connections_attaching_out_of_id_order_extend_the_plan);
     return UNITY_END ();
 }

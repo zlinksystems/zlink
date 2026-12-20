@@ -12,6 +12,11 @@ internal sealed class ZLinkEntrySpotDispatchPump : IAsyncDisposable
         ActorLane
     > _actorLanes;
     private readonly ZLinkActorInboundPipeline _actorPipeline;
+    private readonly Func<
+        ZLinkSpotActorFrameBatch,
+        ZLinkInboundOperationAdmission,
+        bool
+    > _enqueueActorBatch;
     private int _stopping;
     private IZLinkBackendSpot? _entrySpot;
 
@@ -31,6 +36,7 @@ internal sealed class ZLinkEntrySpotDispatchPump : IAsyncDisposable
             new ZLinkEntrySpotActorInboundEndpoint(runtime),
             receiverMeshName
         );
+        _enqueueActorBatch = TryEnqueueActorBatch;
     }
 
     public void Attach(IZLinkBackendSpot entrySpot)
@@ -125,20 +131,7 @@ internal sealed class ZLinkEntrySpotDispatchPump : IAsyncDisposable
             actorParts,
             info.ActorPayloadOwner
         );
-        if (dispatchable.Count == 0)
-        {
-            dispatchable.Dispose();
-            return (ValueTask.CompletedTask, null);
-        }
-
-        var actorAdmission = _runtime.TryEnterInboundOperation(countAsRequest: false);
-        if (!actorAdmission.Accepted)
-        {
-            dispatchable.Dispose();
-            return (ValueTask.CompletedTask, null);
-        }
-
-        EnqueueActorBatch(dispatchable.WithCompletion(actorAdmission.Lease.Dispose));
+        _actorPipeline.AdmitInbound(dispatchable, _enqueueActorBatch);
         return (ValueTask.CompletedTask, null);
     }
 
@@ -215,51 +208,38 @@ internal sealed class ZLinkEntrySpotDispatchPump : IAsyncDisposable
             await completion.ConfigureAwait(false);
     }
 
-    private void EnqueueActorBatch(ZLinkSpotActorFrameBatch frames)
+    private bool TryEnqueueActorBatch(
+        ZLinkSpotActorFrameBatch frames,
+        ZLinkInboundOperationAdmission operationAdmission
+    )
     {
         if (Volatile.Read(ref _stopping) != 0)
-        {
-            RejectActorBatch(frames, ZLinkFrameworkErrorKind.ShuttingDown);
-            return;
-        }
+            return false;
 
         var actorId = frames.Count > 0 ? frames[0].Actor.ActorId : string.Empty;
         if (string.IsNullOrWhiteSpace(actorId))
         {
+            operationAdmission.Lease.Dispose();
             frames.Dispose();
-            return;
+            return true;
         }
 
-        while (true)
+        var batched = operationAdmission.Lease.IsActive
+            ? frames.WithCompletion(operationAdmission.Lease.Dispose)
+            : frames;
+        while (Volatile.Read(ref _stopping) == 0)
         {
             var lane = _actorLanes.GetOrAdd(
                 actorId,
                 static (id, pump) => new ActorLane(pump, id),
                 this
             );
-            var admission = lane.TryEnqueue(frames);
+            var admission = lane.TryEnqueue(batched);
             if (admission == ZLinkSerialPostAdmission.Accepted)
-                return;
-            continue;
+                return true;
         }
-    }
 
-    private void RejectActorBatch(
-        ZLinkSpotActorFrameBatch frames,
-        ZLinkFrameworkErrorKind errorKind
-    )
-    {
-        var error = new ZLinkFrameworkException(
-            errorKind,
-            "Entry Actor dispatch is shutting down."
-        );
-        if (
-            !_taskRunner.TryRunDetached(
-                "entry-spot-actor-reject",
-                cancellationToken => _actorPipeline.RejectAsync(frames, error, cancellationToken)
-            )
-        )
-            frames.Dispose();
+        return false;
     }
 
     private async Task ObserveActorDispatchAsync(ValueTask dispatch)

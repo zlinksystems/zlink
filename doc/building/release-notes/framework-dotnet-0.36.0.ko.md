@@ -36,7 +36,12 @@ Framework 0.36.0은 .NET binding 1.30.1과 Core 1.30.0을 사용합니다.
 
 릴리스 태그는 [`framework-dotnet/v0.36.0`](https://github.com/zlink-systems/zlink/releases/tag/framework-dotnet%2Fv0.36.0)입니다.
 
+## 공개 API 변경
+
+- `ZlinkStreamConnectorOptions`의 `MaxSendPayloadSize`·`MaxReceivePayloadSize`를 제거했습니다. Unity WebGL connector의 같은 옵션도 제거했습니다. connector는 메시지 한 건의 크기에 한도를 두지 않고, 메시지 크기 상한은 서버 `MaxMessageSize`만 둡니다(stream-connector 공통 스펙 §4.7). 0.35.x에서 이 옵션을 쓰던 코드는 그 설정을 지워야 합니다. (#6793, ed0bf8cb4d)
+- 같은 변경으로 오류 코드 `ZlinkStreamErrorCode.FrameTooLarge`를 제거했고, `IZlinkStreamCompressionCodec.Decompress(payload, maxDecompressedPayloadSize)`는 `Decompress(payload)`가 됐습니다. 압축 해제 결과에도 크기 상한을 두지 않습니다. (#6793, 556836de58)
+
 ## 동작 변화 후보
 
-- 확인된 공개 API 파괴 변경은 없습니다. #6601은 UDP issuer 파일을 Framework 패키지에서 binding 패키지로 옮깁니다. Framework nupkg의 native 파일을 직접 참조하는 배포 절차는 확인해야 합니다. 일반적인 `Zlink` 의존성 사용에 미치는 영향은 확인되지 않았습니다.
+- 위 connector 크기 옵션 제거 말고는 확인된 공개 API 파괴 변경이 없습니다. #6601은 UDP issuer 파일을 Framework 패키지에서 binding 패키지로 옮깁니다. Framework nupkg의 native 파일을 직접 참조하는 배포 절차는 확인해야 합니다. 일반적인 `Zlink` 의존성 사용에 미치는 영향은 확인되지 않았습니다.
 - #6621은 .NET binding의 send 예약을 제거하고 close 경합 판정을 Core에 맡깁니다. 고정된 .NET binding 1.30.1에는 이 변경이 포함됩니다. 사용자에게 오류 차이가 보이는지는 확인되지 않았습니다.

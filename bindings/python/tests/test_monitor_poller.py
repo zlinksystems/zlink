@@ -34,20 +34,24 @@ def test_monitor_poller_lifecycle(transport, monitor_alias):
         assert poller.size() == 1
         modify(monitor, zlink.PollEventFlag.POLLIN)
 
-        def drain(expected):
-            assert poller.wait(events, 2000) == 1
-            assert events.slot(0) == 42
-            assert events.source_kind(0) == zlink.PollSourceKind.SOCKET
-            assert events.revents(0) == zlink.PollEventFlag.POLLIN
-            received = []
-            while (event := monitor.recv(flags=zlink.RecvFlags.DONT_WAIT)) is not None:
-                received.append(event.event)
-            assert expected in received
+        def drain(*expected):
+            # Core queues each record separately, so NO_DATA only means that the
+            # next one has not arrived yet. Drain until every expected event is in.
+            remaining = list(expected)
+            while remaining:
+                assert poller.wait(events, 2000) == 1, remaining
+                assert events.slot(0) == 42
+                assert events.source_kind(0) == zlink.PollSourceKind.SOCKET
+                assert events.revents(0) == zlink.PollEventFlag.POLLIN
+                while (event := monitor.recv(flags=zlink.RecvFlags.DONT_WAIT)) is not None:
+                    if remaining and event.event == remaining[0]:
+                        remaining.pop(0)
             assert poller.wait(events, 0) == 0
 
         drain(zlink.MonitorEventMask.CONNECTION_READY)
         server.close()
-        drain(zlink.MonitorEventMask.DISCONNECTED)
+        # A disconnect is followed by a snapshot of the ready peer count.
+        drain(zlink.MonitorEventMask.DISCONNECTED, zlink.MonitorEventMask.CONNECTION_READY)
         remove(monitor)
         assert poller.size() == 0
         # Queue a fresh READY event after removal, then use re-registration to

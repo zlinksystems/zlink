@@ -3,6 +3,8 @@ package systems.zlink.perf.comparison;
 
 import static systems.zlink.perf.comparison.Comparison.JSON;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.eventing.PollEventFlags;
@@ -11,7 +13,6 @@ import systems.zlink.contracts.eventing.Poller;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.DealerSocket;
 import systems.zlink.perf.comparison.Comparison.EchoReply;
-import systems.zlink.perf.comparison.Comparison.EchoRequest;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -20,7 +21,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 public final class JavaComparison {
@@ -34,33 +34,47 @@ public final class JavaComparison {
     private final int size;
     private final Duration timeout;
     private final String payload;
-    private final String runId = UUID.randomUUID().toString();
+    private final String runId;
     private final String cellId;
     private final long[] sequences;
+    private final ObjectNode[] streamRequests;
     private long submitted;
     private int peak;
 
-    private JavaComparison(String mode, int size, int streams, int timeout) {
+    private JavaComparison(
+            String mode, int size, int streams, int timeout, String runId, String cellId) {
         this.mode = mode;
         this.size = size;
         this.timeout = Duration.ofMillis(timeout);
         payload = Comparison.payload(size);
-        cellId = mode + "-" + size;
+        this.runId = runId;
+        this.cellId = cellId;
         sequences = new long[streams];
+        streamRequests = new ObjectNode[streams];
+        for (int stream = 0; stream < streams; stream++) {
+            streamRequests[stream] =
+                    Comparison.streamRequest(runId, cellId, stream, CLOCK, payload);
+        }
     }
 
     public static void main(String[] args) throws Exception {
-        if (args.length == 2) {
-            JavaRouterPeer.run(args[0], Integer.parseInt(args[1]));
-        } else if (args.length == 7) {
+        if ((args.length != 4 && args.length != 9)
+                || args[args.length - 2].isBlank()
+                || args[args.length - 1].isBlank()) {
+            throw new IllegalArgumentException(
+                    "expected target or source workload arguments with run and cell IDs");
+        }
+        if (args.length == 4) {
+            JavaRouterPeer.run(args[0], Integer.parseInt(args[1]), args[2], args[3]);
+        } else {
             new JavaComparison(
                             args[0],
                             Integer.parseInt(args[1]),
                             Integer.parseInt(args[2]),
-                            Integer.parseInt(args[5]))
+                            Integer.parseInt(args[5]),
+                            args[7],
+                            args[8])
                     .run(Integer.parseInt(args[3]), Integer.parseInt(args[4]), args[6]);
-        } else {
-            throw new IllegalArgumentException("expected target or source workload arguments");
         }
     }
 
@@ -142,6 +156,9 @@ public final class JavaComparison {
         var inflight = new InflightWindow(start, end);
         long completed = 0;
         int active = 0;
+        for (int stream = 0; stream < streamRequests.length; stream++) {
+            Comparison.setPhase(streamRequests[stream], phase);
+        }
         while (System.nanoTime() < end || active > 0) {
             Integer stream;
             while ((stream = settled.poll()) != null) {
@@ -154,17 +171,12 @@ public final class JavaComparison {
             while (!ready.isEmpty() && System.nanoTime() < end) {
                 int slot = ready.remove();
                 long issued = System.nanoTime();
-                var dto =
-                        EchoRequest.create(
-                                runId,
-                                cellId,
-                                phase,
-                                slot,
-                                ++sequences[slot],
-                                Long.toString(issued),
-                                CLOCK,
-                                payload);
-                try (var message = Message.from(JSON.writeValueAsBytes(dto))) {
+                ObjectNode dto = streamRequests[slot];
+                String serial = Long.toUnsignedString(++sequences[slot]);
+                try (var message =
+                        Message.from(
+                                Comparison.encodeOperation(
+                                        dto, cellId, phase, slot, serial, issued))) {
                     CompletableFuture<Long> terminal;
                     if (mode.equals("request")) {
                         terminal =
@@ -175,10 +187,11 @@ public final class JavaComparison {
                                                         if (parts.size() != 1)
                                                             throw new IllegalStateException(
                                                                     "expected one reply part");
-                                                        dto.validateReply(
+                                                        EchoReply echo =
                                                                 JSON.readValue(
                                                                         parts.getFirst().data(),
-                                                                        EchoReply.class));
+                                                                        EchoReply.class);
+                                                        Comparison.validateReply(dto, echo);
                                                         return System.nanoTime();
                                                     } catch (java.io.IOException error) {
                                                         throw new java.io.UncheckedIOException(

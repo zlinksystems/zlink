@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.eventing.PollEventFlags;
 import systems.zlink.contracts.messaging.SendSubmission;
@@ -40,18 +41,12 @@ final class PerfMultiRoutedSendCoordinator {
                           PerfSocketPollSet pollSet,
                           Submitter submitter,
                           ReplyDrainer replyDrainer,
-                          Duration terminalTimeout,
+                          LongSupplier drainDeadline,
                           String label,
                           PerfMultiPacing.Schedule schedule) {
         var submissions = new BackpressureCoordinator(socketCount, phaseEnd, submitter,
             schedule);
-        ReplyDrainer checked = (index, draining, onReply) -> {
-            int count = replyDrainer.drain(index, draining, onReply);
-            if ((submissions.owed[index] -= count) < 0) {
-                throw new IllegalStateException(label + " excess echo on socket " + index);
-            }
-            return count;
-        };
+        ReplyDrainer checked = submissions.trackEchoes(replyDrainer, label);
         PacedReplyTurn replyTurn = schedule == null ? null
             : new PacedReplyTurn(submissions::submitRound);
 
@@ -77,10 +72,28 @@ final class PerfMultiRoutedSendCoordinator {
             + submissions.admittedCount() + ",received=" + received
             + ",outstanding=" + (submissions.admittedCount() - received)
             + ",label=" + label);
-        submissions.awaitPendingWhileReceiving(terminalTimeout, label, received,
+        submissions.awaitPendingWhileReceiving(drainDeadline.getAsLong(), label, received,
             waitMillis -> pollAndDrain(pollSet, checked, waitMillis, true, null));
         submissions.throwIfFailed(label);
         return submissions.phaseStats();
+    }
+
+    static void drainFences(int socketCount, long deadline, PerfSocketPollSet pollSet,
+                            Submitter submitter, ReplyDrainer replyDrainer, String label) {
+        var submissions = new BackpressureCoordinator(socketCount, deadline, submitter);
+        for (int index = 0; index < socketCount && !submissions.hasFailure(); index++) {
+            if (System.nanoTime() >= deadline) {
+                throw new IllegalStateException(label + " timed out");
+            }
+            submissions.submitOnce(index);
+        }
+        ReplyDrainer checked = submissions.trackEchoes(replyDrainer, label);
+        submissions.awaitPendingWhileReceiving(deadline, label, 0L,
+            waitMillis -> pollAndDrain(pollSet, checked, waitMillis, true, null));
+        submissions.throwIfFailed(label);
+        if (System.nanoTime() >= deadline) {
+            throw new IllegalStateException(label + " timed out");
+        }
     }
 
     record PhaseStats(long admittedCount, long lateCount) {}
@@ -355,16 +368,25 @@ final class PerfMultiRoutedSendCoordinator {
             }
         }
 
+        private ReplyDrainer trackEchoes(ReplyDrainer drainer, String label) {
+            return (index, draining, onReply) -> {
+                int count = drainer.drain(index, draining, onReply);
+                if ((owed[index] -= count) < 0) {
+                    throw new IllegalStateException(label + " excess echo on socket " + index);
+                }
+                return count;
+            };
+        }
+
         /**
          * Awaits BACKPRESSURED admissions while continuing to consume echo
          * replies. The caller classifies paced samples by their send stamp
          * even when they arrive during this drain.
          */
-        long awaitPendingWhileReceiving(Duration timeout, String label,
+        long awaitPendingWhileReceiving(long deadline, String label,
                                          long activeReceived,
                                          TeardownReceiver receiver) {
             long drainStart = System.nanoTime();
-            long deadline = drainStart + timeout.toNanos();
             long drained = 0L;
             try {
                 while (!hasFailure()) {

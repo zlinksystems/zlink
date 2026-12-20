@@ -66,7 +66,7 @@ export function messageToNativeValue(message: Message): unknown {
   return messageToSnapshot(message);
 }
 
-// The addon releases the native handle before returning an accepted SEND.
-export function consumeAcceptedSendMessage(message: Message): void {
+// The addon releases the native handle before returning an accepted operation.
+export function consumeAcceptedNativeMessage(message: Message): void {
   consumeSubmittedNativeMessage(message);
 }

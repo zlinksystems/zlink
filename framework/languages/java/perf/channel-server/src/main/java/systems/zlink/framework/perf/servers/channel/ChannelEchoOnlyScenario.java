@@ -34,12 +34,14 @@ import java.util.concurrent.atomic.AtomicReference;
 // apply.
 public final class ChannelEchoOnlyScenario {
     private final RoleConfig config;
+    private final boolean comparison;
     private final ZLinkRouteClient client;
     private final Measurement measurement;
     private final ZLinkRouteMeshRuntime meshRuntime;
     private final ZLinkClientServerRuntime channelRuntime;
     private final ObjectsReadiness readiness;
     private AtomicLongArray sequences = new AtomicLongArray(0);
+    private PerfEchoRequest[] comparisonRequests = new PerfEchoRequest[0];
 
     public ChannelEchoOnlyScenario(
             ZLinkRouteClient client,
@@ -48,6 +50,7 @@ public final class ChannelEchoOnlyScenario {
             ZLinkClientServerRuntime channelRuntime,
             ObjectsReadiness readiness) {
         this.config = measurement.config();
+        this.comparison = "stream-clientserver-comparison".equals(config.scenario());
         this.client = client;
         this.measurement = measurement;
         this.meshRuntime = meshRuntime;
@@ -90,11 +93,24 @@ public final class ChannelEchoOnlyScenario {
                                         if (config.source()) {
                                             channel.client().connect(config.peerEndpoint());
                                         } else {
-                                            var server = channel.server().listen(URI.create(config.listenerEndpoint()).getPort());
-                                            if ("stream-clientserver-comparison".equals(config.scenario()) && "send".equals(config.mode())) {
-                                                server.addSendHandler(ChannelSendHandler.class, PerfEchoRequest.class);
+                                            var server =
+                                                    channel.server()
+                                                            .listen(
+                                                                    URI.create(
+                                                                                    config
+                                                                                            .listenerEndpoint())
+                                                                            .getPort());
+                                            if ("stream-clientserver-comparison"
+                                                            .equals(config.scenario())
+                                                    && "send".equals(config.mode())) {
+                                                server.addSendHandler(
+                                                        ChannelSendHandler.class,
+                                                        PerfEchoRequest.class);
                                             } else {
-                                                server.addRequestHandler(ChannelEchoHandler.class, PerfEchoRequest.class, PerfEchoReply.class);
+                                                server.addRequestHandler(
+                                                        ChannelEchoHandler.class,
+                                                        PerfEchoRequest.class,
+                                                        PerfEchoReply.class);
                                             }
                                         }
                                     } else {
@@ -157,14 +173,37 @@ public final class ChannelEchoOnlyScenario {
                 .thenCompose(
                         ignored -> {
                             sequences = new AtomicLongArray(config.workload().logicalStreams());
+                            if (comparison) {
+                                comparisonRequests =
+                                        new PerfEchoRequest[config.workload().logicalStreams()];
+                                for (int stream = 0; stream < comparisonRequests.length; stream++)
+                                    comparisonRequests[stream] =
+                                            measurement.request(stream, 0, false);
+                            }
                             PerfEchoRequest request =
                                     measurement.request(0, sequences.incrementAndGet(0), true);
-                            if ("stream-clientserver-comparison".equals(config.scenario()) && "send".equals(config.mode())) {
-                                return client.sendToChannel(config.channelName(), request).submit()
-                                        .thenAccept(admitted -> {
-                                            measurement.setupEvidence(List.of(Evidence.of("sendAdmission", "ZLinkRouteClient.sendToChannel.submit", request.correlationId())));
-                                            readiness.set(true, "", List.of(Evidence.of("channelTarget", "ZLinkClientServerRuntime.snapshot", channelTargetStatus.get())));
-                                        });
+                            if (comparison && "send".equals(config.mode())) {
+                                return client.sendToChannel(config.channelName(), request)
+                                        .submit()
+                                        .thenAccept(
+                                                admitted -> {
+                                                    measurement.setupEvidence(
+                                                            List.of(
+                                                                    Evidence.of(
+                                                                            "sendAdmission",
+                                                                            "ZLinkRouteClient.sendToChannel.submit",
+                                                                            request
+                                                                                    .correlationId())));
+                                                    readiness.set(
+                                                            true,
+                                                            "",
+                                                            List.of(
+                                                                    Evidence.of(
+                                                                            "channelTarget",
+                                                                            "ZLinkClientServerRuntime.snapshot",
+                                                                            channelTargetStatus
+                                                                                    .get())));
+                                                });
                             }
                             return client.requestToChannel(config.channelName(), request)
                                     .timeout(measurement.callTimeout())
@@ -211,6 +250,11 @@ public final class ChannelEchoOnlyScenario {
     }
 
     public CompletionStage<Void> run() {
+        String phase = measurement.phase();
+        String resetSeq = measurement.resetSeq();
+        for (PerfEchoRequest request : comparisonRequests) {
+            request.updatePhase(phase, resetSeq);
+        }
         return Streams.launchRequests(config, measurement, this::issue);
     }
 
@@ -218,20 +262,30 @@ public final class ChannelEchoOnlyScenario {
         if (!measurement.canIssue()) {
             return Optional.empty();
         }
+        long sequence = sequences.incrementAndGet(stream);
         PerfEchoRequest request =
-                measurement.request(stream, sequences.incrementAndGet(stream), false);
-        long started = measurement.beginOperation("send".equals(config.mode()) ? "send" : "request");
+                comparison
+                        ? comparisonRequests[stream]
+                        : measurement.request(stream, sequence, false);
+        long started =
+                measurement.beginOperation("send".equals(config.mode()) ? "send" : "request");
         if (started < 0) {
             return Optional.empty();
         }
-        PerfEchoRequest sent = request.withSentTicks(started);
+        if (comparison) {
+            request.updateOperation(sequence, started);
+        }
+        PerfEchoRequest sent = comparison ? request : request.withSentTicks(started);
         CompletionStage<PerfEchoReply> call;
         try {
-            call = "stream-clientserver-comparison".equals(config.scenario()) && "send".equals(config.mode())
-                    ? client.sendToChannel(config.channelName(), sent).submit().thenApply(ignored -> null)
-                    : client.requestToChannel(config.channelName(), sent)
-                            .timeout(measurement.callTimeout())
-                            .submit(PerfEchoReply.class);
+            call =
+                    comparison && "send".equals(config.mode())
+                            ? client.sendToChannel(config.channelName(), sent)
+                                    .submit()
+                                    .thenApply(ignored -> null)
+                            : client.requestToChannel(config.channelName(), sent)
+                                    .timeout(measurement.callTimeout())
+                                    .submit(PerfEchoReply.class);
         } catch (RuntimeException error) {
             call = CompletableFuture.failedFuture(error);
         }
@@ -241,7 +295,7 @@ public final class ChannelEchoOnlyScenario {
                         (reply, error) -> {
                             if (error == null) {
                                 try {
-                                    if (!("stream-clientserver-comparison".equals(config.scenario()) && "send".equals(config.mode()))) {
+                                    if (!(comparison && "send".equals(config.mode()))) {
                                         PayloadPattern.validateIdentity(sent, reply);
                                         measurement.pattern().validate(reply.payload());
                                     }

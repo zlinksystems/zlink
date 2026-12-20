@@ -16,7 +16,9 @@ enum phase_t
     phase_warmup = 0,
     phase_active = 1,
     phase_cooldown = 2,
-    phase_latency = 3
+    phase_latency = 3,
+    // The peer echoes this measurement record unchanged on the same connection.
+    phase_drain_fence = 4
 };
 
 struct header_t

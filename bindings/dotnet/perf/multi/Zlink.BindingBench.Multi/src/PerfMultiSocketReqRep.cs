@@ -133,8 +133,9 @@ internal static class PerfMultiSocketReqRep
         }
     }
 
-    private static async Task<int> RunClientAsync(PerfOptions options,
-        bool routerRouter)
+    internal static async Task<int> RunClientAsync(PerfOptions options,
+        bool routerRouter, Action<PerfPhase>? onAdmission = null,
+        Action<PerfPhase, ZlinkRequestException.ErrorCode?>? onReply = null)
     {
         int size = Math.Max(1, options.Size);
         int durationSeconds = ResolveMultiDurationSeconds(options);
@@ -218,7 +219,7 @@ internal static class PerfMultiSocketReqRep
 
             var active = await RunClientWindowAsync(slots, routerRouter,
                 size, durationSeconds, latencySeconds, latencySampleCap,
-                PerfPhase.Active, null).ConfigureAwait(false);
+                PerfPhase.Active, null, onAdmission, onReply).ConfigureAwait(false);
             if (active.completed <= 0 || active.accepted <= 0)
             {
                 DebugLogLimited(ref s_debugClientReplyLogs,
@@ -229,7 +230,7 @@ internal static class PerfMultiSocketReqRep
                 MultiTargetRate(active.completed, durationSeconds));
             var paced = await RunClientWindowAsync(slots, routerRouter,
                 size, durationSeconds, latencySeconds, latencySampleCap,
-                PerfPhase.Latency, schedule).ConfigureAwait(false);
+                PerfPhase.Latency, schedule, onAdmission, onReply).ConfigureAwait(false);
             PrintMultiBenchDiag(options.Pattern, size, active.accepted,
                 durationSeconds, schedule, active.completed,
                 paced.pacedReceived / (double)latencySeconds);
@@ -261,7 +262,8 @@ internal static class PerfMultiSocketReqRep
         List<double> latencySamples, long latencyCount, double latencySum)>
         RunClientWindowAsync(List<ClientSlot> slots, bool routerRouter,
         int msgSize, int durationSeconds, int latencySeconds, int latencyCap,
-        PerfPhase phase, MultiPacedSchedule? schedule)
+        PerfPhase phase, MultiPacedSchedule? schedule, Action<PerfPhase>? onAdmission,
+        Action<PerfPhase, ZlinkRequestException.ErrorCode?>? onReply)
     {
         var samples = new List<double>(Math.Max(0, latencyCap));
         object gate = new();
@@ -277,7 +279,9 @@ internal static class PerfMultiSocketReqRep
         long windowTicks = schedule == null ? durationSeconds * Stopwatch.Frequency
             : latencySeconds * Stopwatch.Frequency + Stopwatch.Frequency / 2;
         long metricDeadline = Stopwatch.GetTimestamp() + windowTicks;
-        TimeSpan requestTimeout = ResolveReqRepTimeout();
+        TimeSpan requestTimeout = schedule == null
+            ? TimeSpan.FromSeconds(PhaseDrainLimitSeconds)
+            : ResolveReqRepTimeout();
         using var completionPoller = Zlink.CreatePoller();
         var completionEvents = new PollEvent[Math.Max(1, slots.Count)];
         for (int i = 0; i < slots.Count; i++)
@@ -288,8 +292,12 @@ internal static class PerfMultiSocketReqRep
         }
         bool HasCompletionError() => Volatile.Read(ref hasCompletionError) != 0;
 
-        void RecordAdmission()
+        void RecordAdmission(ClientSlot slot)
         {
+            slot.NextSeq++;
+            if (phase == PerfPhase.DrainFence)
+                return;
+            onAdmission?.Invoke(phase);
             long nowTicks = Stopwatch.GetTimestamp();
             schedule?.Accepted(EpochNsFromTimestamp(nowTicks));
             if (nowTicks < metricDeadline)
@@ -331,7 +339,6 @@ internal static class PerfMultiSocketReqRep
                     request = request.Message(tail);
                 submission = request.Timeout(requestTimeout).Async();
             }
-            slot.NextSeq = seq + 1;
             if (s_debugEnabled)
                 DebugLogLimited(ref s_debugClientSubmitLogs,
                     $"socket_reqrep_client: submitted seq={seq}");
@@ -347,7 +354,7 @@ internal static class PerfMultiSocketReqRep
                 try
                 {
                     await submission.Admitted.ConfigureAwait(false);
-                    RecordAdmission();
+                    RecordAdmission(slot);
                 }
                 catch (Exception ex)
                 {
@@ -363,19 +370,28 @@ internal static class PerfMultiSocketReqRep
             try
             {
                 parts = await submission.Reply.ConfigureAwait(false);
+                onReply?.Invoke(phase, null);
                 if (s_debugEnabled)
                 {
                     DebugLogLimited(ref s_debugClientReplyLogs,
                         $"socket_reqrep_client: completion parts={parts.Count}");
                 }
-                if (PerfSocketIo.TryMeasurementPayload(parts,
+                PerfMetricHeader header = default;
+                bool matches = PerfSocketIo.TryMeasurementPayload(parts,
                         out Message replyPayload)
                     && PerfShared.TryDecodeMetricHeader(
                         replyPayload.AsReadOnlySpan(),
-                        out PerfMetricHeader header)
+                        out header)
                     && header.RunId == RunId
                     && header.MsgSize == (uint)msgSize
-                    && header.Phase == (uint)phase)
+                    && header.Phase == (uint)phase;
+                if (phase == PerfPhase.DrainFence)
+                {
+                    if (!matches || replyPayload.AsReadOnlySpan().Length != slot.Payload.Length)
+                        throw new InvalidOperationException("Invalid request/reply drain fence response.");
+                    return;
+                }
+                if (matches)
                 {
                     long completionTicks = Stopwatch.GetTimestamp();
                     ulong nowNs = EpochNsFromTimestamp(completionTicks);
@@ -404,10 +420,12 @@ internal static class PerfMultiSocketReqRep
                 }
             }
             catch (ZlinkRequestException ex)
-                when (ex.Result == ZlinkRequestException.ErrorCode.TimedOut
+                when (phase != PerfPhase.DrainFence
+                    && (ex.Result == ZlinkRequestException.ErrorCode.TimedOut
                     || (ex.Result == ZlinkRequestException.ErrorCode.Terminated
-                        && Stopwatch.GetTimestamp() >= metricDeadline))
+                        && Stopwatch.GetTimestamp() >= metricDeadline)))
             {
+                onReply?.Invoke(phase, ex.Result);
                 if (s_debugEnabled)
                     DebugLogLimited(ref s_debugClientReplyLogs,
                         $"socket_reqrep_client: completion excluded: {ex.Result}");
@@ -422,6 +440,18 @@ internal static class PerfMultiSocketReqRep
                     Zlink.MultipartClose(parts);
                 Interlocked.Decrement(ref pendingRequests);
             }
+        }
+
+        bool SubmitAndObserve(ClientSlot slot)
+        {
+            RequestSubmission submission = Submit(slot);
+            if (submission.Result == SubmitResult.Ok)
+                RecordAdmission(slot);
+            else if (submission.Result == SubmitResult.Backpressured)
+                slot.BeginAdmission();
+            Interlocked.Increment(ref pendingRequests);
+            _ = ObserveRequestAsync(slot, submission);
+            return submission.Result == SubmitResult.Ok;
         }
 
         // Submit once per socket per turn, then explicitly progress both
@@ -448,14 +478,7 @@ internal static class PerfMultiSocketReqRep
                     continue;
                 try
                 {
-                    RequestSubmission submission = Submit(slot);
-                    if (submission.Result == SubmitResult.Ok)
-                        RecordAdmission();
-                    else if (submission.Result == SubmitResult.Backpressured)
-                        slot.BeginAdmission();
-                    Interlocked.Increment(ref pendingRequests);
-                    _ = ObserveRequestAsync(slot, submission);
-                    submittedAny |= submission.Result == SubmitResult.Ok;
+                    submittedAny |= SubmitAndObserve(slot);
                 }
                 catch (Exception ex)
                 {
@@ -475,23 +498,46 @@ internal static class PerfMultiSocketReqRep
                 schedule!.RecordPollWait(waitMs, waitStart);
         }
 
-        long drainDeadline = Stopwatch.GetTimestamp()
-            + (long)(Math.Max(ResolveMultiSendDrainTimeoutMs(), requestTimeout.TotalMilliseconds * 4)
-                * Stopwatch.Frequency / 1000);
-        while (Volatile.Read(ref pendingRequests) > 0)
+        bool active = phase == PerfPhase.Active;
+        long drainDeadline = active
+            ? deadlineTicks + PhaseDrainLimitSeconds * Stopwatch.Frequency
+            : Stopwatch.GetTimestamp()
+                + (long)(Math.Max(ResolveMultiSendDrainTimeoutMs(), requestTimeout.TotalMilliseconds * 4)
+                    * Stopwatch.Frequency / 1000);
+
+        void DrainRequests()
         {
-            int waitMs = RemainingPollTimeoutMs(drainDeadline);
-            if (waitMs <= 0)
-                throw new TimeoutException(
-                    "multi request/reply operations did not drain");
-            _ = completionPoller.Wait(completionEvents,
-                TimeSpan.FromMilliseconds(waitMs));
+            while (Volatile.Read(ref pendingRequests) > 0)
+            {
+                int waitMs = RemainingPollTimeoutMs(drainDeadline);
+                if (waitMs == 0)
+                    throw new TimeoutException("Multi request/reply operations did not drain.");
+                _ = completionPoller.Wait(completionEvents, TimeSpan.FromMilliseconds(waitMs));
+            }
+            lock (gate)
+            {
+                if (completionError != null)
+                    throw completionError;
+            }
         }
 
-        lock (gate)
+        DrainRequests();
+        if (active)
         {
-            if (completionError != null)
-                throw completionError;
+            // The active observers have retired before switching the shared
+            // submission and completion path to the fence phase.
+            phase = PerfPhase.DrainFence;
+            foreach (ClientSlot slot in slots)
+            {
+                int remainingMs = PerfMultiAdmissionSignal.RemainingTimeoutMilliseconds(drainDeadline);
+                if (remainingMs == 0)
+                    throw new TimeoutException("Multi request/reply drain fence timed out.");
+                requestTimeout = TimeSpan.FromMilliseconds(remainingMs);
+                _ = SubmitAndObserve(slot);
+            }
+            DrainRequests();
+            if (Stopwatch.GetTimestamp() >= drainDeadline)
+                throw new TimeoutException("Multi request/reply drain fence timed out.");
         }
         return Task.FromResult((Volatile.Read(ref completed),
             Volatile.Read(ref accepted), Volatile.Read(ref pacedReceived),
@@ -564,6 +610,7 @@ internal static class PerfMultiSocketReqRep
 
     private static TimeSpan ResolveReqRepTimeout()
     {
+        // PERF_MULTI_REQREP_TIMEOUT_MS configures paced requests only.
         int ms = PerfEnv.ReadPositive("PERF_MULTI_REQREP_TIMEOUT_MS", 200);
         return TimeSpan.FromMilliseconds(ms);
     }

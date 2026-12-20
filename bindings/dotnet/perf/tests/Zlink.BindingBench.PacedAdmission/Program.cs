@@ -3,6 +3,23 @@
 using Systems.Zlink;
 using static PerfRunner;
 
+if (args.Length != 0)
+    return await DrainFenceCheck.Run(args[0], args.Length > 1 && args[1] != "timeouts",
+        checkTimeouts: args is [_, "timeouts"]);
+
+foreach (string pattern in new[]
+{
+    "DEALER_ROUTER_REQREP", "ROUTER_ROUTER_REQREP",
+    "DEALER_ROUTER_SENDSEND", "ROUTER_ROUTER_SENDSEND",
+})
+{
+    Require(await DrainFenceCheck.Run(pattern, false) == 0, $"{pattern} control failed");
+    Require(await DrainFenceCheck.Run(pattern, true) == 0, $"{pattern} delayed fence failed");
+    if (pattern.EndsWith("_REQREP", StringComparison.Ordinal))
+        Require(await DrainFenceCheck.Run(pattern, false, checkTimeouts: true) == 0,
+            $"{pattern} phase timeout check failed");
+}
+
 CheckRotation();
 CheckReplyTurn();
 CheckLaggingSubscriberLatency();

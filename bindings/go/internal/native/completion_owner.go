@@ -4,7 +4,18 @@ package native
 
 /*
 #include <stdint.h>
-#include "zlink.h"
+#include "received_slot.h"
+
+#cgo noescape go_release_completion
+#cgo nocallback go_release_completion
+static inline zlink_config_result_t go_release_completion(
+    zlink_completion_t *completion, go_received_slot_t *slots, size_t count) {
+    zlink_config_result_t result = go_adopt_received_slots(completion->reply_parts, slots, count);
+    const int saved_errno = errno;
+    zlink_completion_close(completion);
+    errno = saved_errno;
+    return result;
+}
 */
 import "C"
 
@@ -341,16 +352,12 @@ func (o *completionOwner) consume(c *C.zlink_completion_t, key uintptr) *complet
 	var kind C.zlink_completion_kind_t = c.kind
 	var result C.zlink_send_complete_result_t = c.send_result
 	id, errno := uint64(c.completion_id), int(c.send_terminal_errno)
-	var parts []*Message
-	var err error
-	if e != nil && kind == C.ZLINK_COMPLETION_REQUEST {
-		if result := RequestResult(c.request_result); result != RequestOK {
-			err = requestCompletionError(result)
-		} else {
-			parts, err = adoptCompletionParts(c)
-		}
+	request := e != nil && kind == C.ZLINK_COMPLETION_REQUEST
+	resultCode := RequestResult(c.request_result)
+	parts, err := releaseCompletion(c, request && resultCode == RequestOK)
+	if request && resultCode != RequestOK {
+		err = requestCompletionError(resultCode)
 	}
-	C.zlink_completion_close(c)
 	if e == nil {
 		return nil
 	}
@@ -476,21 +483,30 @@ func sendCompletionError(sendResult SendCompleteResult, terminalErrno int) error
 	return newSubmitError(result, nativeErrno)
 }
 
-func adoptCompletionParts(completion *C.zlink_completion_t) ([]*Message, error) {
-	count := int(completion.reply_part_count)
-	if count == 0 || completion.reply_parts == nil {
+func releaseCompletion(completion *C.zlink_completion_t, takeReply bool) ([]*Message, error) {
+	var inline [nativeRecvInitialCapacity]C.go_received_slot_t
+	var slots []C.go_received_slot_t
+	if takeReply && completion.reply_parts != nil {
+		count := int(completion.reply_part_count)
+		if count <= len(inline) {
+			slots = inline[:count]
+		} else {
+			slots = make([]C.go_received_slot_t, count)
+		}
+	}
+
+	result, cerr := C.go_release_completion(completion, unsafe.SliceData(slots), C.size_t(len(slots)))
+	if err := configErrorFromCall(result, cerr); err != nil {
+		return nil, err
+	}
+	if len(slots) == 0 {
 		return nil, nil
 	}
-	raw := unsafe.Slice(completion.reply_parts, count)
-	parts := make([]*Message, 0, count)
-	for i := range raw {
-		message := &Message{}
-		nativeResult0, nativeErr0 := C.zlink_msg_adopt(&message.msg, &raw[i])
-		if err := configErrorFromCall(nativeResult0, nativeErr0); err != nil {
-			MultipartClose(parts)
-			return nil, err
-		}
-		parts = append(parts, message)
+	parts := make([]*Message, len(slots))
+	for i := range slots {
+		msg := &Message{}
+		msg.setReceivedSlot(&slots[i])
+		parts[i] = msg
 	}
 	return parts, nil
 }

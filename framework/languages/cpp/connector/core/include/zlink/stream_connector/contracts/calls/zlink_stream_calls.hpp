@@ -192,7 +192,7 @@ class send_call_t
     send_call_t &compress ();
 
     /// Selects an unreliable channel (0-255). Only the latest unsent packet per channel is kept.
-    /// Compression is forbidden. Header and payload must fit in 890 bytes.
+    /// Incompatible with compress(). Header and payload must fit in 890 bytes.
     /// QUIC also applies the current path limit.
     send_call_t &unreliable (std::uint8_t channel);
 

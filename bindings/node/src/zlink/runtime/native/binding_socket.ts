@@ -15,7 +15,7 @@ import type {
   NativeSubmitResult,
   NativeSyncRequestResult,
 } from '../messaging/completion_owner';
-import type { createNativeCompletion, NativeCompletion } from '../messaging/native_completion';
+import type { createNativeCompletion } from '../messaging/native_completion';
 
 export interface SocketNativeBinding {
   socketSubmitSend: (
@@ -38,15 +38,15 @@ export interface SocketNativeBinding {
     target: Buffer | null,
     parts: unknown,
     timeoutMs: number,
-    allocator: typeof Buffer.allocUnsafe,
+    allocator: typeof allocateReceiveBuffers,
     createCompletion: typeof createNativeCompletion
   ) => NativeSyncRequestResult;
-  socketCompletionRecv: (
+  socketCompletionDrain: (
     socket: NativeHandle,
-    flags: number,
-    allocator: typeof Buffer.allocUnsafe,
-    createCompletion: typeof createNativeCompletion
-  ) => NativeCompletion | null;
+    allocator: typeof allocateReceiveBuffers,
+    // Return the current socket handle for the next pull, or null if capture closed it.
+    captureAndGetNextHandle: (...args: Parameters<typeof createNativeCompletion>) => NativeHandle | null
+  ) => number;
   socketReadableWatchStart: (
     socket: NativeHandle,
     callback: (status: number, nativeErrno?: number) => void

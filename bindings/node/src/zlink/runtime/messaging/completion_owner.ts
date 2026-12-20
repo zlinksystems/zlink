@@ -18,8 +18,8 @@ import type {
   RequestSubmission,
   SendSubmission,
 } from '../../contracts/messaging/operations';
-import { normalizeOperationPayload } from '../buffers/message_conversion';
-import { consumeAcceptedSendMessage } from './message_snapshot';
+import { allocateReceiveBuffers, normalizeOperationPayload } from '../buffers/message_conversion';
+import { consumeAcceptedNativeMessage } from './message_snapshot';
 import { createError } from '../errors/error_mapping';
 import { withRuntimeErrorMessage } from '../errors/error_state';
 import { constants } from 'node:os';
@@ -187,21 +187,23 @@ export class CompletionEntry<T> {
     this.settleIfJoined();
   }
 
-  capture(completion: NativeCompletion): void {
+  capture(
+    kind: number, completionId: bigint, userContext: bigint, requestResult: number, parts?: Buffer[]
+  ): void {
     if (this.captured) return;
-    this.capturedCompletionId = completion.completionId;
+    this.capturedCompletionId = completionId;
     try {
-      if (this.kind !== 'request' || completion.kind !== COMPLETION_REQUEST) {
+      if (this.kind !== 'request' || kind !== COMPLETION_REQUEST) {
         throw requestError(RequestResult.InternalError, 'request completion kind mismatch');
       }
       const expectedContext = this.expectsUserContext ? this.token : 0n;
-      if (completion.userContext !== expectedContext) {
+      if (userContext !== expectedContext) {
         throw requestError(RequestResult.InternalError, 'request completion context mismatch');
       }
-      if (completion.requestResult !== RequestResult.Ok) {
-        throw requestError(completion.requestResult, 'request failed');
+      if (requestResult !== RequestResult.Ok) {
+        throw requestError(requestResult, 'request failed');
       }
-      this.value = messagesFromNativeBuffers(completion.parts) as T;
+      this.value = messagesFromNativeBuffers(parts) as T;
     } catch (error) {
       this.error = error;
     }
@@ -312,7 +314,7 @@ export class CompletionOwner {
     }
 
     if (result.result === SubmitResult.Ok) {
-      consumeSubmittedMessages(payload, consumeAcceptedSendMessage);
+      consumeSubmittedMessages(payload, consumeAcceptedNativeMessage);
       if (result.completionId !== 0n) {
         throw submitError(
           SubmitResult.InternalError,
@@ -403,7 +405,7 @@ export class CompletionOwner {
           'successful request returned no completion id'
         );
       }
-      consumeSubmittedMessages(payload);
+      consumeSubmittedMessages(payload, consumeAcceptedNativeMessage);
       const entry = this.createEntry<Message[]>('request', token, true, 'admitted');
       this.publish(entry, result.completionId);
       return {
@@ -456,7 +458,7 @@ export class CompletionOwner {
         target,
         normalizeOperationPayload(payload),
         timeoutMs,
-        Buffer.allocUnsafe,
+        allocateReceiveBuffers,
         createNativeCompletion
       ) as NativeSyncRequestResult;
     } catch (error) {
@@ -469,7 +471,10 @@ export class CompletionOwner {
     }
     consumeSubmittedMessages(payload);
     this.publish(entry, result.completionId);
-    for (const completion of result.completions) this.capture(completion);
+    for (const record of result.completions) {
+      this.capture(record.kind, record.completionId, record.userContext,
+        record.sendResult, record.terminalErrno, record.requestResult, record.parts);
+    }
     this.drain();
     if (!entry.settled) {
       this.failEntry(entry, requestError(RequestResult.InternalError, 'request completion missing'));
@@ -494,7 +499,7 @@ export class CompletionOwner {
     if (result.result !== SubmitResult.Ok) {
       throw submitError(result.result, result.nativeErrno, 'send failed');
     }
-    consumeSubmittedMessages(payload, consumeAcceptedSendMessage);
+    consumeSubmittedMessages(payload, consumeAcceptedNativeMessage);
     if (result.completionId !== 0n) {
       throw submitError(
         SubmitResult.InternalError,
@@ -520,15 +525,9 @@ export class CompletionOwner {
 
   drain(caller?: object): number {
     if (this.publicOwner !== null && this.publicOwner !== caller) return 0;
-    let processed = 0;
-    for (;;) {
-      const completion = this.native.socketCompletionRecv(
-        this.handle, DONTWAIT, Buffer.allocUnsafe, createNativeCompletion
-      ) as NativeCompletion | null;
-      if (!completion) break;
-      this.capture(completion);
-      processed += 1;
-    }
+    const processed = this.native.socketCompletionDrain(
+      this.handle, allocateReceiveBuffers, this.captureDrained
+    );
     // Resubmission can enqueue another WRITABLE immediately. It belongs to
     // the next drain, after this queue has reached NO_DATA.
     try {
@@ -538,6 +537,14 @@ export class CompletionOwner {
     }
     return processed;
   }
+
+  private readonly captureDrained = (
+    kind: number, completionId: bigint, userContext: bigint, _peer: Buffer | null | undefined,
+    sendResult: number, terminalErrno: number, requestResult: number, parts?: Buffer[]
+  ): unknown => {
+    this.capture(kind, completionId, userContext, sendResult, terminalErrno, requestResult, parts);
+    return this.handle;
+  };
 
   hasManagedWritableWait(): boolean {
     return this.managedWritableWaitCount !== 0;
@@ -615,45 +622,46 @@ export class CompletionOwner {
     this.removeIfSettled(entry);
   }
 
-  private capture(completion: NativeCompletion): void {
-    const entry = completion.userContext !== 0n
-      ? this.byToken.get(completion.userContext)
-      : this.byId.get(completion.completionId);
+  private capture(
+    kind: number, completionId: bigint, userContext: bigint,
+    sendResult: number, terminalErrno: number, requestResult: number, parts?: Buffer[]
+  ): void {
+    const entry = userContext !== 0n ? this.byToken.get(userContext) : this.byId.get(completionId);
     if (!entry) return; // Native already closed the unclaimed completion.
     if (this.retries.has(entry.token)) {
-      this.captureWritable(entry, completion);
+      this.captureWritable(entry, kind, completionId, userContext, sendResult, terminalErrno);
       return;
     }
-    entry.capture(completion);
+    entry.capture(kind, completionId, userContext, requestResult, parts);
     this.removeIfSettled(entry);
   }
 
   private captureWritable(
     entry: CompletionEntry<unknown>,
-    completion: NativeCompletion
+    kind: number, completionId: bigint, userContext: bigint, sendResult: number, terminalErrno: number
   ): void {
-    if (completion.kind !== COMPLETION_WRITABLE
-        || completion.completionId !== entry.completionId
-        || completion.userContext !== entry.token) {
+    if (kind !== COMPLETION_WRITABLE
+        || completionId !== entry.completionId
+        || userContext !== entry.token) {
       this.failEntry(entry, submitError(
         SubmitResult.InternalError,
-        completion.terminalErrno,
+        terminalErrno,
         'writable completion did not match the pending operation'
       ));
       return;
     }
 
     this.byId.delete(entry.completionId);
-    if (completion.sendResult !== SEND_ADMITTED) {
-      const result = completion.sendResult === SEND_NOT_FOUND
+    if (sendResult !== SEND_ADMITTED) {
+      const result = sendResult === SEND_NOT_FOUND
         ? SubmitResult.NotFound
-        : completion.sendResult === SEND_NOT_CONNECTED
+        : sendResult === SEND_NOT_CONNECTED
           ? SubmitResult.NotConnected
           : SubmitResult.InternalError;
       const error = submitError(result,
         result === SubmitResult.InternalError
           ? constants.errno.EPROTO!
-          : completion.terminalErrno,
+          : terminalErrno,
         'submit target became unavailable');
       this.failEntry(entry, error);
       return;

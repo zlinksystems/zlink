@@ -15,6 +15,9 @@
 namespace zlink::stream_connector::detail
 {
 
+inline constexpr std::size_t max_unreliable_body_size =
+  zlink::detail::stream_wire::max_unreliable_body_bytes;
+
 inline constexpr const char *heartbeat_ping_name = "$zlink.heartbeat.ping";
 inline constexpr const char *heartbeat_pong_name = "$zlink.heartbeat.pong";
 

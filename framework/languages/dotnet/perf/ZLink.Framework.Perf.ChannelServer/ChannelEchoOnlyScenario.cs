@@ -16,7 +16,10 @@ public sealed class ChannelEchoOnlyScenario(
 )
 {
     private readonly RoleConfig config = measurement.Config;
+    private readonly bool comparison =
+        measurement.Config.scenario == "stream-clientserver-comparison";
     private long[] sequences = [];
+    private PerfEchoRequest[] comparisonRequests = [];
 
     public async Task PrepareAsync(CancellationToken stopping)
     {
@@ -54,15 +57,33 @@ public sealed class ChannelEchoOnlyScenario(
                 await Task.Yield();
             }
             sequences = new long[config.workload.logicalStreams!.Value];
+            if (comparison)
+            {
+                comparisonRequests = new PerfEchoRequest[sequences.Length];
+                for (var stream = 0; stream < sequences.Length; stream++)
+                    comparisonRequests[stream] = measurement.Request(stream, 0);
+            }
             var request = measurement.Request(
                 0,
                 (ulong)Interlocked.Increment(ref sequences[0]),
                 probe: true
             );
-            if (config.scenario == "stream-clientserver-comparison" && config.mode == "send")
+            if (comparison && config.mode == "send")
             {
-                await client.SendToChannel(config.channelName!, request).Async().AsTask().WaitAsync(timeout.Token);
-                measurement.SetupEvidence = [new { kind = "sendAdmission", source = "IZLinkRouteClient.SendToChannel.Async", observedValue = request.correlationId }];
+                await client
+                    .SendToChannel(config.channelName!, request)
+                    .Async()
+                    .AsTask()
+                    .WaitAsync(timeout.Token);
+                measurement.SetupEvidence =
+                [
+                    new
+                    {
+                        kind = "sendAdmission",
+                        source = "IZLinkRouteClient.SendToChannel.Async",
+                        observedValue = request.correlationId,
+                    },
+                ];
             }
             else
             {
@@ -78,7 +99,12 @@ public sealed class ChannelEchoOnlyScenario(
                     {
                         kind = "typedProbeEcho",
                         source = "IZLinkRouteClient.RequestToChannel.Async<PerfEchoReply>",
-                        observedValue = new { request.correlationId, reply.receivedTicks, reply.clockDomainId },
+                        observedValue = new
+                        {
+                            request.correlationId,
+                            reply.receivedTicks,
+                            reply.clockDomainId,
+                        },
                     },
                 ];
             }
@@ -103,23 +129,39 @@ public sealed class ChannelEchoOnlyScenario(
         }
     }
 
-    public Task RunAsync() =>
-        ServerDrivenStreams.RunRequestsAsync(measurement, config.workload.logicalStreams!.Value, Issue);
+    public Task RunAsync()
+    {
+        var phase = measurement.Phase;
+        var resetSeq = measurement.ResetSeq;
+        foreach (var request in comparisonRequests)
+        {
+            request.phase = phase;
+            request.resetSeq = resetSeq;
+        }
+        return ServerDrivenStreams.RunRequestsAsync(
+            measurement,
+            config.workload.logicalStreams!.Value,
+            Issue
+        );
+    }
 
     private (ValueTask Admitted, Task Completed) Issue(int stream)
     {
-        if (!measurement.BeginOperation(out var started, config.mode == "send" ? "send" : "request"))
+        if (
+            !measurement.BeginOperation(out var started, config.mode == "send" ? "send" : "request")
+        )
             return (ValueTask.CompletedTask, Task.CompletedTask);
-        var request = measurement.Request(
-            stream,
-            checked((ulong)Interlocked.Increment(ref sequences[stream]))
-        ) with
-        {
-            sentTicks = DecimalText.Of(started),
-        };
+        var sequence = checked((ulong)Interlocked.Increment(ref sequences[stream]));
+        var request = comparison
+            ? comparisonRequests[stream]
+            : measurement.Request(stream, sequence);
+        if (comparison)
+            request.UpdateComparisonOperation(sequence, started);
+        else
+            request.sentTicks = DecimalText.Of(started);
         try
         {
-            if (config.scenario == "stream-clientserver-comparison" && config.mode == "send")
+            if (comparison && config.mode == "send")
                 return (new ValueTask(CompleteSendAsync(request, started)), Task.CompletedTask);
             var pending = client
                 .RequestToChannel(config.channelName!, request)
@@ -169,7 +211,11 @@ public sealed class ChannelEchoOnlyScenario(
 
 public sealed class ChannelSendHandler(Measurement measurement) : IZLinkSendHandler<PerfEchoRequest>
 {
-    public ValueTask HandleAsync(PerfEchoRequest request, IZLinkMessageContext context, CancellationToken cancellationToken)
+    public ValueTask HandleAsync(
+        PerfEchoRequest request,
+        IZLinkMessageContext context,
+        CancellationToken cancellationToken
+    )
     {
         measurement.HandlerEnter();
         try
@@ -183,7 +229,10 @@ public sealed class ChannelSendHandler(Measurement measurement) : IZLinkSendHand
             measurement.RecordDiagnostic(error);
             throw;
         }
-        finally { measurement.HandlerExit(); }
+        finally
+        {
+            measurement.HandlerExit();
+        }
     }
 }
 

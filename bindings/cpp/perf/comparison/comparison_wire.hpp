@@ -65,6 +65,13 @@ struct json_t
         yyjson_mut_obj_add_strn (doc.get (), root, "payload", value.data (), value.size ());
     }
 
+    void replace_text (const char *key, std::string_view value)
+    {
+        auto *field = yyjson_mut_obj_get (root, key);
+        if (!field || !yyjson_mut_set_strn (field, value.data (), value.size ()))
+            throw std::runtime_error ("could not update comparison JSON field");
+    }
+
     void number (const char *key, uint64_t value)
     {
         yyjson_mut_obj_add_uint (doc.get (), root, key, value);
@@ -148,6 +155,41 @@ struct identity_t
     }
 };
 
+class stream_request_t
+{
+  public:
+    stream_request_t (const identity_t &id, std::string_view payload)
+    {
+        id.encode (_dto);
+        _dto.text ("sentTicks", "0");
+        _dto.text ("clockDomainId", clock_domain);
+        _dto.null ("returnSpotId");
+        _dto.null ("returnChannel");
+        _dto.payload (payload);
+    }
+
+    void set_phase (std::string_view phase, std::string_view reset)
+    {
+        _dto.replace_text ("phase", phase);
+        _dto.replace_text ("resetSeq", reset);
+    }
+
+    std::string serialize (const identity_t &id, int64_t sent)
+    {
+        _sequence = std::to_string (id.sequence);
+        _correlation = id.correlation ();
+        _sent_ticks = std::to_string (sent);
+        _dto.replace_text ("sequence", _sequence);
+        _dto.replace_text ("correlationId", _correlation);
+        _dto.replace_text ("sentTicks", _sent_ticks);
+        return _dto.serialize ();
+    }
+
+  private:
+    json_t _dto;
+    std::string _sequence, _correlation, _sent_ticks;
+};
+
 inline std::string payload_pattern (int size)
 {
     static constexpr char alphabet[] =
@@ -203,5 +245,5 @@ inline void configure_hwm (zlink::context_t &context)
     options.core_hwm_profile (zlink::auto_hwm_profile::balanced);
 }
 
-void run_peer (const std::string &mode, int size);
+void run_peer (const std::string &mode, int size, const std::string &run, const std::string &cell);
 } // namespace perf::comparison

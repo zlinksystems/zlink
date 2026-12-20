@@ -3,6 +3,7 @@
 package systems.zlink.perf.multi;
 
 import static systems.zlink.perf.PerfUtil.PHASE_ACTIVE;
+import static systems.zlink.perf.PerfUtil.PHASE_DRAIN_FENCE;
 import static systems.zlink.perf.PerfUtil.PHASE_LATENCY;
 
 import systems.zlink.contracts.messaging.Message;
@@ -27,6 +28,10 @@ final class PerfMultiRoutedReplyMetrics {
         this.latencyNs = latencyNs;
     }
 
+    void startFence() {
+        phase = PHASE_DRAIN_FENCE;
+    }
+
     long startPaced(long epoch) {
         phase = PHASE_LATENCY;
         sampleStart = epoch + PerfMultiPacing.SETTLE_NS;
@@ -42,6 +47,13 @@ final class PerfMultiRoutedReplyMetrics {
             }
             if (receivedAt < activeEnd) {
                 metrics.recordEvent();
+            }
+            return true;
+        }
+
+        if (phase == PHASE_DRAIN_FENCE) {
+            if (PerfUtil.headerPhase(payload, size) != PHASE_DRAIN_FENCE) {
+                throw new IllegalStateException("invalid drain fence echo");
             }
             return true;
         }

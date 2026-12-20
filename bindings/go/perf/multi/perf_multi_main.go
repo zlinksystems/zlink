@@ -75,26 +75,33 @@ func (c *multiSendTurnCoordinator) submitRound(
 			visited++
 			continue
 		}
-		submission, err := submit(index)
-		if err != nil {
+		if err := c.submitOne(index, submit); err != nil {
 			return submitted, err
 		}
 		submitted++
 		c.burst++
-		if submission == nil {
-			return submitted, fmt.Errorf("multi send returned no submission")
-		}
-		switch submission.Result() {
-		case zlink.SubmitOK:
-			c.recordAdmission()
-		case zlink.SubmitBackpressured:
-			c.pending[index] = submission
-			c.count++
-		default:
-			return submitted, fmt.Errorf("multi send returned submit result %d", submission.Result())
-		}
 	}
 	return submitted, nil
+}
+
+func (c *multiSendTurnCoordinator) submitOne(index int, submit func(int) (zlink.SendSubmission, error)) error {
+	submission, err := submit(index)
+	if err != nil {
+		return err
+	}
+	if submission == nil {
+		return fmt.Errorf("multi send returned no submission")
+	}
+	switch submission.Result() {
+	case zlink.SubmitOK:
+		c.recordAdmission()
+	case zlink.SubmitBackpressured:
+		c.pending[index] = submission
+		c.count++
+	default:
+		return fmt.Errorf("multi send returned submit result %d", submission.Result())
+	}
+	return nil
 }
 
 func (c *multiSendTurnCoordinator) recordAdmission() {
@@ -174,7 +181,7 @@ func runMultiSendTurns(
 	label string,
 	submit func(int) (zlink.SendSubmission, error),
 	progress func(time.Duration, func() error) error,
-	hasDrainWork func() bool,
+	finish func(*multiSendTurnCoordinator) error,
 ) (uint64, error) {
 	coordinator := newMultiSendTurnCoordinator(socketCount)
 	coordinator.schedule = schedule
@@ -202,7 +209,7 @@ func runMultiSendTurns(
 			until = schedule.next()
 		}
 		wait := multiWait(now, until)
-		if schedule != nil && hasDrainWork == nil {
+		if schedule != nil && finish == nil {
 			if schedule.due(now) {
 				wait = 0
 			}
@@ -213,24 +220,33 @@ func runMultiSendTurns(
 			return 0, err
 		}
 	}
-	drainWindow := 5 * time.Second
-	if hasDrainWork != nil {
-		drainWindow = max(multiSendDrainTimeout(), 3*window.StopAt.Sub(window.ActiveAt))
+	if finish != nil {
+		err := finish(coordinator)
+		return coordinator.accepted, err
 	}
-	deadline := time.Now().Add(drainWindow)
-	for coordinator.count > 0 || (hasDrainWork != nil && hasDrainWork()) {
+	err := coordinator.drain(time.Now().Add(5*time.Second), label, progress, nil)
+	return coordinator.accepted, err
+}
+
+func (c *multiSendTurnCoordinator) drain(
+	deadline time.Time,
+	label string,
+	progress func(time.Duration, func() error) error,
+	hasEchoes func() bool,
+) error {
+	for c.count > 0 || (hasEchoes != nil && hasEchoes()) {
 		now := time.Now()
 		if !now.Before(deadline) {
-			return 0, fmt.Errorf("%s send drain timed out", label)
+			return fmt.Errorf("%s send drain timed out", label)
 		}
 		if err := progress(multiWait(now, deadline), func() error { return nil }); err != nil {
-			return 0, err
+			return err
 		}
-		if _, err := coordinator.resumeReady(); err != nil {
-			return 0, err
+		if _, err := c.resumeReady(); err != nil {
+			return err
 		}
 	}
-	return coordinator.accepted, nil
+	return nil
 }
 
 var (

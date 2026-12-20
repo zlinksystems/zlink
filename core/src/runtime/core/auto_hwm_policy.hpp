@@ -70,9 +70,6 @@ struct auto_hwm_context_plan_t
     //  everything the last planning pass decided.
     //  Counts by role preserve every profile boundary, including ingress.
     std::array<uint64_t, auto_hwm_role_count> application_auto_counts;
-    //  Highest queue ID this plan covers. A new ID above it follows every
-    //  existing direction in the remainder assignment order.
-    uint64_t max_planned_queue_id;
     bool budget_insufficient;
     bool aggregate_hwm_valid;
     bool aggregate_overflow;

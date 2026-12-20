@@ -29,12 +29,17 @@ public final class PerfUtil {
     public static final int PHASE_ACTIVE = 1;
     public static final int PHASE_COOLDOWN = 2;
     public static final int PHASE_LATENCY = 3;
+    public static final int PHASE_DRAIN_FENCE = 4;
     public static final int HEADER_SIZE = PerfMetricHeader.HEADER_SIZE;
     private static final int MEASUREMENT_PART_COUNT =
         "1".equals(System.getenv("PERF_PART_COUNT")) ? 1 : 2;
 
     public static int measurementPartCount() {
         return MEASUREMENT_PART_COUNT;
+    }
+
+    public static long measurementSequence(Message message) {
+        return message.readLongLe(PerfMetricHeader.SEQUENCE_OFFSET);
     }
 
     public static Message measurementTail() {
@@ -214,6 +219,11 @@ public final class PerfUtil {
         PerfMeasurement.writePayload(payload, size, phase, sentNanoTime);
     }
 
+    public static void writePayload(Message payload, int size, byte phase,
+                                    long sequence, long sentNanoTime) {
+        PerfMeasurement.writePayload(payload, size, phase, sequence, sentNanoTime);
+    }
+
     public static Header decodeHeader(Message message, int expectedSize) {
         return PerfMetricHeader.decode(message, expectedSize);
     }
@@ -231,6 +241,10 @@ public final class PerfUtil {
 
     public static boolean isPubSubMarker(Message message, int size, int phase) {
         return PerfMetricHeader.isPubSubMarker(message, size, phase);
+    }
+
+    public static boolean isActivePubSubPayload(Message message, int expectedSize) {
+        return PerfMetricHeader.isActivePubSubPayload(message, expectedSize);
     }
 
     public static int headerPhase(Message message, int expectedSize) {

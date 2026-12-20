@@ -32,7 +32,12 @@ dependencies {
 
 The release tag is [`framework-java/v0.36.0`](https://github.com/zlink-systems/zlink/releases/tag/framework-java%2Fv0.36.0).
 
+## Public API Changes
+
+- Removed `maxSendPayloadSize` and `maxReceivePayloadSize` from `ZLinkStreamConnectorOptions`, together with the constructors that took them as `int` arguments. The connector puts no limit on the size of a message; only the server `MaxMessageSize` limits message size (stream-connector common spec §4.7). Code that used these options on 0.35.x must remove them. (#6793, e621f9a79d)
+- The same change removed the error code `ZLinkStreamErrorCode.FRAME_TOO_LARGE`, and `ZLinkStreamCompressionCodec.decompress(byte[] payload, int maxDecompressedSize)` became `decompress(byte[] payload)`. Decompressed results have no size limit either. (#6793)
+
 ## Behavior Change Candidates
 
-- No confirmed public API breaking change was identified. #6607 tries the issuer in this order: `ZLINK_UDP_NATIVE_DIR`, JAR resource, then `java.library.path`. Configurations with different native issuers in both the JAR and `java.library.path` should check compatibility.
+- Apart from the connector size options removal above, no confirmed public API breaking change was identified. #6607 tries the issuer in this order: `ZLINK_UDP_NATIVE_DIR`, JAR resource, then `java.library.path`. Configurations with different native issuers in both the JAR and `java.library.path` should check compatibility.
 - #6620 removes the send reservation gate in the Java binding and preserves the exception type for a multipart send on a closed socket. The pinned Java binding 1.30.0 includes this change; other user-visible error differences have not been confirmed.

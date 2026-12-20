@@ -417,7 +417,7 @@ Verified sample code lives at
 | `PairRecvSample` | PAIR socket send/receive |
 | `DealerRouterRecvSample` | DEALER/ROUTER send/receive |
 | `RequestReplyAsyncSample` | Async request/reply |
-| `PubSubRecvSample` | PUB/SUB publish/subscribe |
+| `PubSubRecvSample` | XPUB/SUB publish/subscribe |
 | `StreamRecvSample` | STREAM raw TCP |
 | `StreamPacketCallbackSample` | STREAM PACKET pull (legacy class name) |
 | `MonitorRecvSample` | Monitor event receive |

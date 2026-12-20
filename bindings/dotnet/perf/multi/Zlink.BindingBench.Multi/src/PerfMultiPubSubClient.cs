@@ -7,7 +7,6 @@ using static PerfRunner;
 internal static class PerfMultiPubSubClient
 {
     // PERF_MULTI_TEST_POLICY.md §5.1: Multi PUBSUB receive drain watchdog.
-    internal const int DrainLimitSeconds = 60;
     private const ulong DrainQuietNs = 50_000_000;
 
     internal static int Run(PerfOptions options)
@@ -126,7 +125,7 @@ internal static class PerfMultiPubSubClient
                     + (long)(paced ? latencyDurationSeconds : durationSeconds) * Stopwatch.Frequency
                     + (paced ? (long)MultiSettleNs * Stopwatch.Frequency / 1_000_000_000L : 0);
                 long drainDeadlineTicks = deadlineTicks
-                    + DrainLimitSeconds * Stopwatch.Frequency;
+                    + PhaseDrainLimitSeconds * Stopwatch.Frequency;
                 long lastPayloadTicks = startTicks;
                 string donePhase = paced ? "PHASE_DONE,3" : "PHASE_DONE,1";
                 bool drained = false;
