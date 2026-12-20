@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "client_server_single_dealer_test_support.hpp"
+#include "runtime/channels/channel_host_service.hpp"
+#include "runtime/client_server/server_owner_registry.hpp"
 
 namespace
 {
@@ -1259,6 +1261,115 @@ TEST (ClientServerSingleDealer,
       << "poller-chan-b request hung (starved by poller-chan-a on shared _transport_poller)";
     ASSERT_TRUE (*rb) << (rb->error () ? rb->error ()->what () : "poller-chan-b failed");
     EXPECT_EQ ("PB", rb->value ().server_tag);
+}
+
+// Regression for 850df1396b: a same-process Server that starts AFTER client_server_location_runtime
+// completes its initial reconcile() must still be connected immediately via
+// server_owner_registry_t::bind_started_listener -> request_reconcile() -> reconcile_channel_task()
+// and become Ready well before the default 1s polling interval.
+TEST (ClientServerSingleDealer,
+      LateSameProcessServerStartedAfterInitialReconcileConnectsAndBecomesReady)
+{
+    const std::string channel = "late-local-srv";
+    auto context = std::make_shared<zlink::context_t> ();
+    auto failures = std::make_shared<fw::runtime::runtime_failure_collector_t> ();
+    auto listeners = std::make_shared<fw::runtime::listener_status_registry_t> ();
+
+    auto builder = fw::test::runtime_failure_builder ();
+    builder.channel (channel).enable_client ();
+    builder.channel (channel).enable_server ().bind ("tcp://127.0.0.1:0");
+    auto channel_runtime = fw::detail::channel_runtime_t::from (builder.message_bus ());
+    channel_runtime.bind_core_context (context);
+
+    fw::serializer_registry_t serializers;
+    serializers.add<cs_echo_request_t> (
+      [] (const cs_echo_request_t &req) {
+          nlohmann::json j{{"seq", req.seq}, {"payload", req.payload}};
+          return fw::encoded_payload_t::from_string (j.dump ());
+      },
+      [] (const fw::encoded_payload_t &payload) { return parse_echo_request (payload.bytes ()); },
+      "application/json");
+    serializers.add<cs_echo_reply_t> (
+      [] (const cs_echo_reply_t &rep) {
+          nlohmann::json j{
+            {"seq", rep.seq}, {"server_tag", rep.server_tag}, {"payload_size", rep.payload_size}};
+          return fw::encoded_payload_t::from_string (j.dump ());
+      },
+      [] (const fw::encoded_payload_t &payload) {
+          const auto j = nlohmann::json::parse (payload.to_string ());
+          return cs_echo_reply_t{j.value ("seq", 0), j.value ("server_tag", std::string{}),
+                                 j.value ("payload_size", std::size_t{0})};
+      },
+      "application/json");
+    channel_runtime.bind_serializers (serializers);
+
+    auto state = std::make_shared<tagged_server_state_t> ();
+    state->tag = "LATE-LOCAL";
+    fw::service_collection_t services;
+    services.add_factory<tagged_server_state_t> (
+      [state] (fw::service_provider_t &) { return state; }, fw::service_lifetime_t::singleton);
+    auto provider = services.build_provider ();
+
+    fw::handler_registry_t handlers;
+    handlers.on_request<tagged_request_handler_t, cs_echo_request_t, cs_echo_reply_t> (
+      channel, "late-local-echo", &tagged_request_handler_t::handle,
+      {.packet_name = cs_echo_request_t::packet_name});
+
+    auto server_owners = std::make_shared<cs::server_owner_registry_t> (
+      builder.message_bus (), false, std::map<std::string, std::string>{}, listeners);
+
+    // Start the Client runtime FIRST with no same-process Server listening yet.
+    cs::client_server_location_runtime_t cs_runtime (
+      builder.message_bus (), channel_runtime.channel_snapshots (), nullptr, nullptr, nullptr,
+      provider, serializers, handlers, [] { return fw::framework_runtime_state_t::serving; }, {},
+      listeners, {}, server_owners);
+    cs_runtime.start ();
+
+    struct runtime_stop_guard_t
+    {
+        cs::client_server_location_runtime_t &runtime;
+        ~runtime_stop_guard_t () { runtime.stop (); }
+    } stop_client{cs_runtime};
+
+    // Initial reconcile() has already completed with no Server -> not ready, 0 targets.
+    std::this_thread::sleep_for (50ms);
+    EXPECT_FALSE (cs_runtime.is_ready (channel));
+    EXPECT_TRUE (cs_runtime.snapshot (channel).targets.empty ());
+
+    // Start the same-process Server LATER (after initial reconcile and while receive() sleeps
+    // on the default 1s polling interval).
+    fw::runtime::channel_host_service_t server_host (failures, builder.message_bus (),
+                                                     channel_runtime.channel_snapshots (), handlers,
+                                                     serializers, {}, {}, listeners, server_owners);
+    server_host.start (provider).result ().value ();
+
+    struct server_stop_guard_t
+    {
+        fw::runtime::channel_host_service_t &host;
+        ~server_stop_guard_t ()
+        {
+            host.request_stop ();
+            host.stop ();
+        }
+    } stop_server{server_host};
+
+    // _started_listener -> request_reconcile() -> reconcile_channel_task() must connect
+    // well before the 1s default polling interval.
+    ASSERT_TRUE (wait_until ([&] { return cs_runtime.is_ready (channel); }, 500ms))
+      << "Client did not connect to late-started same-process Server within 500ms";
+    const auto snap = cs_runtime.snapshot (channel);
+    EXPECT_EQ (1u, snap.targets.size ());
+    EXPECT_EQ (1u, snap.ready_target_count);
+
+    fw::channel_client_t client (builder.message_bus ());
+    const auto res = client.request (channel, cs_echo_request_t{7, "late-ping"})
+                       .timeout (2s)
+                       .async<cs_echo_reply_t> ()
+                       .result_for (3s);
+    ASSERT_TRUE (res.has_value ());
+    ASSERT_TRUE (*res) << (res->error () ? res->error ()->what () : "late-local request failed");
+    EXPECT_EQ ("LATE-LOCAL", res->value ().server_tag);
+    EXPECT_EQ (7, res->value ().seq);
 }
 
 } // namespace
