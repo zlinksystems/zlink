@@ -172,6 +172,10 @@ bool publish_pending_pair_before_flush (zlink::pipe_t *pipe_,
                 try {
                     std::shared_ptr<zlink::pipe_t> refused (
                       pipe_, [] (zlink::pipe_t *p_) { p_->release_lifetime_ref (); });
+                    // Each candidate pipe is attempted at most once per submit
+                    // (lb_t deactivates request_full pipes for the rest of the
+                    // loop; ROUTER attempts one target), so request_wait holds
+                    // distinct pipes.
                     observer->request_wait->push_back (
                       std::make_pair (refused, release_epoch));
                 } catch (const std::bad_alloc &) {
