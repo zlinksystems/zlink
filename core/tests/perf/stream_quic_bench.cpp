@@ -92,6 +92,24 @@ constexpr uint64_t udp_receive_io_blocks_per_connection = 41;
 constexpr uint64_t udp_receive_io_bytes_per_connection =
   udp_receive_io_block_bytes * udp_receive_io_blocks_per_connection;
 #else
+// Windows Winsock URO receive IO block size (Release x64):
+//   RecvDatagramLength = sizeof(DATAPATH_RX_IO_BLOCK)
+//     + URO_MAX_DATAGRAMS_PER_INDICATION(64) * DatagramStride
+//     + MAX_URO_PAYLOAD_LENGTH(65527) = 75,079 B (1,952 B without URO),
+//   plus sizeof(CXPLAT_POOL_HEADER) = 16 B => 75,095 B/block (1,968 B without URO)
+//   (msquic/src/platform/datapath_winuser.c:48-64,731-747;
+//    msquic/src/inc/quic_platform_winuser.h:301-308,406).
+// Code-derived per-connection block bound with ConnFlowControlWindow = 128 KiB
+// (quic_listener.cpp:47-51,586-589):
+//   128 receive queue (connection.c:3274-3305; one URO indication shares one
+//       DATAPATH_RX_IO_BLOCK via ReferenceCount at datapath_winuser.c:3340)
+//   + 100 worker flush batch (connection.c:3308-3318,6062-6098; quicdef.h:219-223)
+//   + 45 key-pending spaces (connection.c:3780-3837,4087-4095; quicdef.h:50,225-230)
+//   = 273 blocks/conn => 20,500,935 B/conn (~82 GB at 4K, ~205 GB at 10K under URO).
+// Like Linux's 325-block code bound, 20.5 MB/conn is too large to catch memory
+// regressions, and unlike Linux's s5mem/s5asm 200,164-block measurement there is
+// no measured Windows live DATAPATH_RX_IO_BLOCK count yet. Keep 0 instead of
+// fabricating a watch value.
 constexpr uint64_t udp_receive_io_bytes_per_connection = 0;
 #endif
 
@@ -565,9 +583,11 @@ struct quic_peer
     std::atomic<bool> connected{false}, stopped{false}, closing{false};
     std::atomic<QUIC_STATUS> stream_status{QUIC_STATUS_PENDING};
     std::atomic<unsigned> outstanding{0};
+    std::atomic<bool> send_completed{false};
     std::atomic<uint64_t> received{0}, canceled{0};
     uint64_t sent = 0;
     bool blocked = false;
+    bool flow_blocked = false;
     uint64_t flow_blocked_us = 0;
 
     static QUIC_STATUS QUIC_API on_connection (HQUIC, void *context, QUIC_CONNECTION_EVENT *e)
@@ -593,6 +613,7 @@ struct quic_peer
             case QUIC_STREAM_EVENT_SEND_COMPLETE:
                 if (e->SEND_COMPLETE.Canceled)
                     ++p.canceled;
+                p.send_completed.store (true, std::memory_order_release);
                 --p.outstanding;
                 break;
             default:
@@ -1319,12 +1340,18 @@ void run_quic_client (const options &o, const control &ctl)
             samples.tick ("opening", cycle, end);
         }
         ctl.expect ("open");
-        // Stop keep-alive traffic before exercising the scenario.
-        QUIC_SETTINGS settings = {};
-        settings.IsSet.KeepAliveIntervalMs = TRUE;
-        for (size_t i = 0; i < count; ++i)
-            quic_check (client.api->SetParam (peers[i].connection, QUIC_PARAM_CONN_SETTINGS,
-                                              sizeof settings, &settings), "stop opening keep-alive");
+        // Stop keep-alive traffic before non-pressure scenarios. V9 pressure
+        // scenarios keep IdleTimeoutMs/3 PINGs enabled so already-filled routes
+        // do not hit MsQuic's 30 s idle timeout during the 90 s fill window;
+        // PING carries no stream data and does not release flow control
+        // (msquic/src/core/connection.c:6326,4991; stream_recv.c:694).
+        if (!o.pressure ()) {
+            QUIC_SETTINGS settings = {};
+            settings.IsSet.KeepAliveIntervalMs = TRUE;
+            for (size_t i = 0; i < count; ++i)
+                quic_check (client.api->SetParam (peers[i].connection, QUIC_PARAM_CONN_SETTINGS,
+                                                  sizeof settings, &settings), "stop opening keep-alive");
+        }
         stats = {};
         samples.sample ("open", cycle, count);
         const auto start = clock_type::now ();
@@ -1391,28 +1418,78 @@ void run_quic_client (const options &o, const control &ctl)
                 }
             };
             size_t no_outstanding = 0, flow_time_unchanged = 0;
-            for (size_t i = 0; i < count; ++i)
+            for (size_t i = 0; i < count; ++i) {
                 peers[i].sent = 0; // Exclude bootstrap sends.
+                peers[i].flow_blocked = false;
+                peers[i].send_completed.store (false, std::memory_order_relaxed);
+            }
             const auto fill = [&] {
                 if (sends) {
-                    stats.blocked_us = stats.blocked_routes = 0;
-                    no_outstanding = flow_time_unchanged = 0;
+                    stats.blocked_routes = 0;
                     for (size_t i = 0; i < count; ++i) {
                         auto &peer = peers[i];
+                        if (peer.flow_blocked) {
+                            // Re-open the route if it closed or any send completed
+                            // (flow control advanced) since blocking was observed.
+                            if (peer.stopped.load ()
+                                || peer.send_completed.exchange (false, std::memory_order_acq_rel)
+                                || peer.outstanding.load () < depth) {
+                                peer.flow_blocked = false;
+                            } else {
+                                ++stats.blocked_routes;
+                                continue;
+                            }
+                        }
+                        peer.send_completed.store (false, std::memory_order_release);
                         client.send_frame (peer, buffer, depth, stats);
-                        const auto blocked = client.blocked_us (peer);
-                        const bool outstanding = peer.outstanding.load () > 0;
-                        const bool flow_time_increased = blocked > peer.flow_blocked_us;
-                        no_outstanding += !outstanding;
-                        flow_time_unchanged += !flow_time_increased;
-                        stats.blocked_routes += flow_time_increased && outstanding;
-                        stats.blocked_us += blocked;
-                        peer.flow_blocked_us = blocked;
+                        if (!peer.stopped.load () && peer.outstanding.load () >= depth) {
+                            const auto blocked = client.blocked_us (peer);
+                            const bool flow_time_increased = blocked > peer.flow_blocked_us;
+                            peer.flow_blocked_us = blocked;
+                            if (flow_time_increased
+                                && !peer.send_completed.load (std::memory_order_acquire)
+                                && peer.outstanding.load () >= depth) {
+                                peer.flow_blocked = true;
+                                ++stats.blocked_routes;
+                            }
+                        }
+                    }
+                    // Before declaring fill complete, confirm all routes are
+                    // simultaneously alive, holding outstanding sends, and still
+                    // accumulating flow-control blocked time right now.
+                    if (stats.blocked_routes == count) {
+                        std::this_thread::sleep_for (2ms);
+                        stats.blocked_us = stats.blocked_routes = 0;
+                        for (size_t i = 0; i < count; ++i) {
+                            auto &peer = peers[i];
+                            const bool alive = !peer.stopped.load ();
+                            const bool outstanding = peer.outstanding.load () > 0;
+                            const bool send_done =
+                              peer.send_completed.exchange (false, std::memory_order_acq_rel);
+                            uint64_t blocked = peer.flow_blocked_us;
+                            bool flow_time_increased = false;
+                            if (alive && outstanding && !send_done) {
+                                blocked = client.blocked_us (peer);
+                                flow_time_increased = blocked > peer.flow_blocked_us;
+                                peer.flow_blocked_us = blocked;
+                            }
+                            peer.flow_blocked = alive && outstanding && !send_done && flow_time_increased;
+                            stats.blocked_routes += peer.flow_blocked;
+                            stats.blocked_us += blocked;
+                        }
                     }
                 }
                 read_bytes ();
             };
             const auto fill_failure = [&] {
+                no_outstanding = flow_time_unchanged = 0;
+                stats.blocked_us = 0;
+                for (size_t i = 0; i < count; ++i) {
+                    const auto &peer = peers[i];
+                    no_outstanding += (peer.outstanding.load () == 0);
+                    flow_time_unchanged += !peer.flow_blocked;
+                    stats.blocked_us += peer.flow_blocked_us;
+                }
                 print_fill_unblocked (cycle, "client", "no_outstanding_send", no_outstanding);
                 print_fill_unblocked (cycle, "client", "flow_time_not_increased",
                                       flow_time_unchanged);
