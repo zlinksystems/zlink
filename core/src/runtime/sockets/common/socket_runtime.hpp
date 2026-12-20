@@ -205,10 +205,16 @@ struct socket_endpoint_runtime_t
     socket_inprocs_t inprocs;
     attached_pipes_t attached_pipes;
     zlink_routing_id_t last_recv_source_rid;
+    uint8_t last_recv_source_rid_dirty_size;
     bool last_recv_source_rid_valid;
     std::string last_endpoint;
 
-    socket_endpoint_runtime_t () : last_recv_source_rid (), last_recv_source_rid_valid (false) {}
+    socket_endpoint_runtime_t () :
+        last_recv_source_rid (),
+        last_recv_source_rid_dirty_size (0),
+        last_recv_source_rid_valid (false)
+    {
+    }
 
     void attach_pipe (pipe_t *pipe_);
     void detach_pipe (pipe_t *pipe_);

@@ -590,6 +590,7 @@ class socket_base_t : public own_t,
       uint64_t record_bytes_ = 0);
     bool has_send_writable_wait () const;
     bool has_send_credit_wait () const;
+    bool has_send_correlation_wait () const;
     // The recheck points of the WRITABLE wake budget (05-polling §3): once the
     // caller that took woken records finds the completion queue empty (a
     // NO_DATA receive, a blocking receive or a poller about to wait), and an
@@ -827,12 +828,15 @@ class socket_base_t : public own_t,
       bool writer_) const;
     void apply_physical_auto_hwm_plan (const auto_hwm_context_plan_t &context_,
                                        uint32_t recalc_reason_);
-    //  Attach-path plan publication. Extends the recorded context plan with
-    //  this pipe's two directions and applies it to that pipe alone, so
-    //  accepting a connection costs O(log n) instead of a context-wide
-    //  replan. Returns false when the plan cannot be extended and the caller
-    //  must fall back to auto_hwm_recalculate_now().
-    bool auto_hwm_extend_plan_for_attached_pipe (pipe_t *pipe_);
+    //  The one planning decision an attach makes. An Application pipe gets
+    //  its target here, whichever lane of its pair arrives first: the
+    //  recorded context plan is extended with this pipe's two directions, or
+    //  replanned in full when it cannot be extended. A
+    //  Completion pipe holds no planned direction and asks for nothing.
+    //  Neither does a pipe that was attached before: its first attach planned
+    //  it, and validation changes no planning input. Only a request that is
+    //  still pending makes that re-entry replan.
+    void plan_auto_hwm_for_attached_pipe (pipe_t *pipe_, bool already_attached_);
     //  Publishes an extended plan to one pipe. Called by the context while it
     //  holds the recalculation mutex, before the plan is recorded.
     void apply_extended_auto_hwm_plan (const auto_hwm_context_plan_t &context_,
@@ -867,6 +871,22 @@ class socket_base_t : public own_t,
     // Keep a following REPLY private until a DATA record retained after
     // BUFFER_TOO_SMALL is delivered to its caller.
     int begin_public_part_receive_delivery_hold ();
+    // A DEALER inbound FIFO can carry a private head (REPLY, error reply, or
+    // network control frame) only after this socket admitted a REQUEST or
+    // attached a network pipe. A ROUTER application FIFO never receives REPLY
+    // or error replies, so it can carry a private head (network control frame)
+    // only after attaching a network or peer-less pipe. Sticky.
+    bool private_inbound_possible () const
+    {
+        return _private_inbound_possible.load (std::memory_order_acquire);
+    }
+    void mark_private_inbound_possible ()
+    {
+        if (unlikely (
+              !_private_inbound_possible.load (std::memory_order_relaxed)))
+            enable_private_inbound_possible ();
+    }
+    void enable_private_inbound_possible ();
     void bind_public_part_receive_delivery_hold (pipe_t *source_pipe_);
     void end_public_part_receive_delivery_hold ();
 
@@ -929,6 +949,10 @@ class socket_base_t : public own_t,
     // ROUTER and STREAM override this for one logical RID.
     virtual uint64_t xsend_writable_target_room (
       const zlink_routing_id_t *target_rid_or_null_);
+    virtual uint64_t
+    xsend_writable_request_pipe_room (pipe_t *pipe_,
+                                      socket_completion::correlation_room_t *corr_room_out_);
+    virtual void xwake_send_writable_correlation_other_pipes ();
     // Whether the logical target can ever become writable. A ROUTER/STREAM
     // RID without a route fails immediately instead of holding a token.
     virtual bool xsend_writable_target_known (
@@ -987,6 +1011,14 @@ class socket_base_t : public own_t,
                                      pipe_write_observer_fn observer_,
                                      void *observer_userdata_,
                                      pipe_write_mode_t write_mode_ = pipe_write_incremental);
+    //  DONTWAIT unrouted complete-record REQUEST admission (DEALER): shares
+    //  lb_t's weighted selection, writability/request-limit skip and
+    //  commit-on-write path with ordinary send.
+    virtual int xsend_request_record (zlink_msg_t *parts_,
+                                      size_t part_count_,
+                                      pipe_message_admission_t *admission_out_,
+                                      pipe_write_observer_fn observer_,
+                                      void *observer_userdata_);
     virtual int xsend_configured_endpoint (
       const std::string &endpoint_, zlink::msg_t *msg_, int flags_,
       bool request_only_,
@@ -1130,6 +1162,8 @@ class socket_base_t : public own_t,
     // state says a retry is worthwhile. Passing a pipe derives the routed key;
     // PAIR/DEALER use their socket-wide candidate target.
     void notify_send_writable (pipe_t *pipe_);
+    void publish_send_writable_correlation_other_pipe (
+      const socket_completion::correlation_room_t &corr_room_, uint64_t write_room_bytes_);
     void flush_deferred_peer_controls ();
     void mark_deferred_peer_controls ();
     // A route ended: retire writable tokens and wake blocking submitters.
@@ -1404,6 +1438,26 @@ class socket_base_t : public own_t,
     void test_set_receive_command_sync_probe_hook (
       receive_runtime_t::command_sync_probe_hook_fn hook_, void *userdata_);
     bool test_resume_deferred_transport_pair_owner_request ();
+    uint64_t test_public_part_delivery_hold_begin_count () const
+    {
+        return _test_public_part_delivery_hold_begin_count.load (
+          std::memory_order_acquire);
+    }
+    uint64_t test_reclassify_application_head_count () const
+    {
+        return _test_reclassify_application_head_count.load (
+          std::memory_order_acquire);
+    }
+    uint64_t test_admit_send_parts_scoped_count () const
+    {
+        return _test_admit_send_parts_scoped_count.load (
+          std::memory_order_acquire);
+    }
+    uint64_t test_send_attempt_part_copy_count () const
+    {
+        return _test_send_attempt_part_copy_count.load (
+          std::memory_order_acquire);
+    }
   private:
 #endif
     void fail_all_blocking_send_waits (int terminal_errno_);
@@ -1411,7 +1465,7 @@ class socket_base_t : public own_t,
       zlink_msg_t *parts_, size_t part_count_,
       const routed_send_target_key_t &target_, bool has_target_,
       socket_public_send_scope_t &scope_,
-      zlink::pipe_t **attempted_pipe_out_ = NULL,
+      bool preserve_parts_for_retry_ = true,
       bool commands_already_processed_ = false,
       pipe_write_observer_fn observer_ = NULL,
       void *observer_userdata_ = NULL,
@@ -1425,12 +1479,12 @@ class socket_base_t : public own_t,
     struct submit_timeout_budget_t;
     struct completion_submit_wait_context_t;
     struct request_submit_selection_t;
-    enum dealer_completion_fast_result_t
+    enum completion_submit_fast_result_t
     {
-        dealer_completion_fast_failed = -1,
-        dealer_completion_fast_select_required,
-        dealer_completion_fast_admitted,
-        dealer_completion_fast_target_committed
+        completion_submit_fast_failed = -1,
+        completion_submit_fast_select_required,
+        completion_submit_fast_admitted,
+        completion_submit_fast_target_committed
     };
     enum request_admission_fast_result_t
     {
@@ -1439,7 +1493,7 @@ class socket_base_t : public own_t,
         request_admission_fast_admitted,
         request_admission_fast_target_selected
     };
-    dealer_completion_fast_result_t try_dealer_completion_submit_fast (
+    completion_submit_fast_result_t try_completion_submit_selected_pipe_fast (
       zlink_msg_t *parts_, size_t part_count_,
       std::optional<routed_send_target_key_t> *target_out_);
     int wait_for_dealer_completion_submit_target (
@@ -1570,6 +1624,13 @@ class socket_base_t : public own_t,
     //  bounded owner turn.
     std::atomic<pipe_t *> _ready_count1_completion_pipes;
     std::atomic<bool> _public_part_receive_delivery_hold_active;
+    std::atomic<bool> _private_inbound_possible;
+#ifdef ZLINK_BUILD_TESTS
+    std::atomic<uint64_t> _test_public_part_delivery_hold_begin_count;
+    std::atomic<uint64_t> _test_reclassify_application_head_count;
+    std::atomic<uint64_t> _test_admit_send_parts_scoped_count;
+    std::atomic<uint64_t> _test_send_attempt_part_copy_count;
+#endif
     pipe_t *_public_part_receive_delivery_hold_pipe;
     transport_pair_key_t _public_part_receive_delivery_hold_key;
     //  Socket-wide local receive-flow state, guarded by _transport_pairs_sync

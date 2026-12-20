@@ -96,6 +96,7 @@ endif()
 set(tests
   ${INTEGRATION_TEST_ROOT}/test_pair_tcp_bindtodevice
   ${INTEGRATION_TEST_ROOT}/test_request_writable_credit
+  ${INTEGRATION_TEST_ROOT}/test_dealer_request_backpressure_bypass
   ${INTEGRATION_TEST_ROOT}/test_writable_wake_by_room
   ${INTEGRATION_TEST_ROOT}/test_ready_empty_pipe_first_data
   ${INTEGRATION_TEST_ROOT}/test_option_type_public
@@ -152,6 +153,7 @@ set(tests
   ${INTEGRATION_TEST_ROOT}/test_request_writable_contract
   ${INTEGRATION_TEST_ROOT}/test_writable_resubmit_from_other_thread_while_sequence_open
   ${INTEGRATION_TEST_ROOT}/test_dealer_router_single_lane_contract
+  ${INTEGRATION_TEST_ROOT}/test_core_receive_wake_races
   ${INTEGRATION_TEST_ROOT}/test_zmp_request_reply
   ${INTEGRATION_TEST_ROOT}/test_router_handover
   ${INTEGRATION_TEST_ROOT}/test_connection_attempts
