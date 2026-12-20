@@ -277,7 +277,7 @@ final class ChannelMessagingTest {
     }
 
     @Test
-    void processLocalClientServer_withZeroWeightIsNotSelected() {
+    void processLocalClientServer_withZeroWeightIsNotSelected() throws InterruptedException {
         String endpoint = "inproc://zlink-java-zero-weight-" + UUID.randomUUID();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.addClientServerChannel("profile").client();
@@ -287,6 +287,19 @@ final class ChannelMessagingTest {
 
         try (ZLinkFrameworkRuntime runtime =
                 RuntimeTestSupport.startFramework(options, new ZLinkJavaBackendAdapterFactory())) {
+            // A peer's weight arrives after the connection is ready, so a request sent before that
+            // may still reach the server. Send only after the client has seen weight 0.
+            long weightDeadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            var status = runtime.clientServerRuntime().snapshot("profile");
+            while (status.targets().stream().noneMatch(target -> target.weight() == 0)
+                    && System.nanoTime() < weightDeadline) {
+                Thread.sleep(5);
+                status = runtime.clientServerRuntime().snapshot("profile");
+            }
+            assertTrue(
+                    status.targets().stream().anyMatch(target -> target.weight() == 0),
+                    "client did not observe weight 0: " + status);
+
             // 03-client-server-channel §4: weight 0 waits until positive weight or deadline
             // instead of failing immediately with Unavailable.
             CompletionException failure =
