@@ -105,7 +105,7 @@ Which terminator closes a worker call decides **whether the Spot's turn is held 
 | --- | --- | --- |
 | `Yield` | **Given back** while waiting | The default choice. Other work in the same Spot runs meanwhile |
 | `Async` | **Held** while waiting | When the work is short and Spot state must not change meanwhile |
-| `Submit` | Returns at once | When the result is not awaited and the work is only submitted |
+| `Submit` | Cannot be called inside a handler or Spot turn | Synchronous blocking terminator for application threads only; fails immediately with `InvalidOperation` in a runtime execution context |
 
 For the difference between `Yield` and `Async`, checking state after a `Yield`, copying values
 before it, and the Spots where it is available, see
