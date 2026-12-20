@@ -282,8 +282,10 @@ zlink::pipe_t::pipe_t (object_t *parent_,
     _published_msgs_read (0),
     _published_bytes_read (0),
     _published_incomplete_bytes_read (0),
-    _published_outbound_total_bytes (0),
     _published_outbound_provisional_bytes (0),
+#ifdef ZLINK_BUILD_TESTS
+    _test_outbound_provisional_publish_count (0),
+#endif
     _last_credit_bytes_read (0),
     _in_generation (1),
     _out_generation (1),

@@ -513,9 +513,8 @@ void test_t1_recv_tick_counted_inside_receive_turn ()
 
     zlink::socket_base_t *const recv_core = as_socket_handle (receiver).socket;
     TEST_ASSERT_NOT_NULL (recv_core);
-    const uint64_t drains_before =
-      recv_core->receive_runtime ().public_mailbox_drains.load (
-        std::memory_order_acquire);
+    uint64_t drains_before = 0;
+    recv_core->test_receive_owner_snapshot (NULL, &drains_before, NULL);
     const uint64_t sync_before =
       zlink::socket_lifecycle_coordinator_t::
         test_current_thread_sync_acquisitions ();
@@ -532,9 +531,8 @@ void test_t1_recv_tick_counted_inside_receive_turn ()
     const uint64_t sync_after =
       zlink::socket_lifecycle_coordinator_t::
         test_current_thread_sync_acquisitions ();
-    const uint64_t drains_after =
-      recv_core->receive_runtime ().public_mailbox_drains.load (
-        std::memory_order_acquire);
+    uint64_t drains_after = 0;
+    recv_core->test_receive_owner_snapshot (NULL, &drains_after, NULL);
 
     // Periodic command poll still ran, and took 0 extra socket turns.
     TEST_ASSERT_GREATER_THAN_UINT64 (drains_before, drains_after);
@@ -716,6 +714,147 @@ void test_l1a_seqlock_ledger_publish_consistent_and_credit_wake ()
     test_context_socket_close (pa);
     test_context_socket_close (pb);
 }
+
+// L1b: Committed outbound bytes are published once via _bytes_written; single-
+// part sends perform 0 provisional publishes, multipart provisional/commit/
+// rollback snapshots are exact, and concurrent snapshots never double-count.
+void test_l1b_unified_outbound_accounting_no_double_count ()
+{
+    void *owner_sock = test_context_socket (ZLINK_SOCKET_PAIR);
+    configure_socket (owner_sock);
+    zlink::object_t *owner =
+      static_cast<zlink::object_t *> (as_socket_handle (owner_sock).socket);
+    zlink::object_t *parents[2] = {owner, owner};
+    const uint64_t hwms[2] = {64u * 1024u * 1024u, 64u * 1024u * 1024u};
+    const bool conflates[2] = {false, false};
+    zlink::pipe_t *pipes[2] = {NULL, NULL};
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink::pipepair (parents, pipes, hwms, conflates));
+    ledger_test_sink_t sink_w;
+    ledger_test_sink_t sink_r;
+    pipes[0]->set_event_sink (&sink_w);
+    pipes[1]->set_event_sink (&sink_r);
+
+    // 1. Single-part writes perform 0 provisional publishes and report exact
+    // committed bytes through _bytes_written.
+    const uint64_t prov_pub_before =
+      pipes[0]->test_outbound_provisional_publish_count ();
+    zlink::msg_t single;
+    TEST_ASSERT_EQUAL_INT (0, single.init_size (100));
+    memset (single.data (), 'A', 100);
+    TEST_ASSERT_TRUE (
+      pipes[0]->write_single_message_and_flush_no_recursive_hwm_check (
+        &single));
+    TEST_ASSERT_EQUAL_INT (0, single.close ());
+    TEST_ASSERT_EQUAL_UINT64 (
+      prov_pub_before, pipes[0]->test_outbound_provisional_publish_count ());
+
+    uint64_t provisional = 999;
+    uint64_t committed = 999;
+    pipes[0]->test_snapshot_outbound_queue_accounting (
+      pipes[1], &provisional, &committed);
+    TEST_ASSERT_EQUAL_UINT64 (0, provisional);
+    TEST_ASSERT_TRUE (committed >= 100);
+    const uint64_t single_frame_bytes = committed;
+
+    // 2. Multipart part 0 (more) -> provisional > 0, committed unchanged.
+    zlink::msg_t p0;
+    TEST_ASSERT_EQUAL_INT (0, p0.init_size (100));
+    p0.set_flags (zlink::msg_t::more);
+    TEST_ASSERT_TRUE (pipes[0]->write (&p0));
+    TEST_ASSERT_EQUAL_INT (0, p0.close ());
+    TEST_ASSERT_EQUAL_UINT64 (
+      prov_pub_before + 1,
+      pipes[0]->test_outbound_provisional_publish_count ());
+    pipes[0]->test_snapshot_outbound_queue_accounting (
+      pipes[1], &provisional, &committed);
+    TEST_ASSERT_EQUAL_UINT64 (single_frame_bytes, provisional);
+    TEST_ASSERT_EQUAL_UINT64 (single_frame_bytes, committed);
+
+    // 3. Multipart part 1 (final) -> provisional cleared to 0 before ledger
+    // advances, committed == 3 * single_frame_bytes.
+    zlink::msg_t p1;
+    TEST_ASSERT_EQUAL_INT (0, p1.init_size (100));
+    TEST_ASSERT_TRUE (pipes[0]->write (&p1));
+    pipes[0]->flush ();
+    TEST_ASSERT_EQUAL_INT (0, p1.close ());
+    TEST_ASSERT_EQUAL_UINT64 (
+      prov_pub_before + 2,
+      pipes[0]->test_outbound_provisional_publish_count ());
+    pipes[0]->test_snapshot_outbound_queue_accounting (
+      pipes[1], &provisional, &committed);
+    TEST_ASSERT_EQUAL_UINT64 (0, provisional);
+    TEST_ASSERT_EQUAL_UINT64 (3 * single_frame_bytes, committed);
+
+    // 4. Staged part 0 followed by rollback clears provisional back to 0.
+    zlink::msg_t p_rb;
+    TEST_ASSERT_EQUAL_INT (0, p_rb.init_size (100));
+    p_rb.set_flags (zlink::msg_t::more);
+    TEST_ASSERT_TRUE (pipes[0]->write (&p_rb));
+    TEST_ASSERT_EQUAL_INT (0, p_rb.close ());
+    pipes[0]->test_snapshot_outbound_queue_accounting (
+      pipes[1], &provisional, &committed);
+    TEST_ASSERT_EQUAL_UINT64 (single_frame_bytes, provisional);
+    pipes[0]->rollback ();
+    pipes[0]->test_snapshot_outbound_queue_accounting (
+      pipes[1], &provisional, &committed);
+    TEST_ASSERT_EQUAL_UINT64 (0, provisional);
+    TEST_ASSERT_EQUAL_UINT64 (3 * single_frame_bytes, committed);
+
+    // 5. Concurrent multipart commit vs snapshot reader: never double-counts
+    // the staged prefix during commit.
+    std::atomic<uint64_t> max_possible_total (3 * single_frame_bytes);
+    std::atomic<bool> writer_done (false);
+    std::atomic<bool> double_counted (false);
+
+    std::thread reader ([&] () {
+        while (!writer_done.load (std::memory_order_acquire)) {
+            uint64_t pr = 0;
+            uint64_t cm = 0;
+            pipes[0]->test_snapshot_outbound_queue_accounting (pipes[1], &pr,
+                                                               &cm);
+            const uint64_t bound =
+              max_possible_total.load (std::memory_order_acquire);
+            if (pr + cm > bound) {
+                double_counted.store (true, std::memory_order_release);
+                break;
+            }
+        }
+    });
+
+    const uint64_t rounds = 500;
+    for (uint64_t r = 0; r != rounds; ++r) {
+        // Advance upper bound before writing the next 2-part record.
+        max_possible_total.fetch_add (2 * single_frame_bytes,
+                                      std::memory_order_release);
+        zlink::msg_t a;
+        zlink::msg_t b;
+        TEST_ASSERT_EQUAL_INT (0, a.init_size (100));
+        a.set_flags (zlink::msg_t::more);
+        TEST_ASSERT_EQUAL_INT (0, b.init_size (100));
+        TEST_ASSERT_TRUE (pipes[0]->write (&a));
+        TEST_ASSERT_TRUE (pipes[0]->write (&b));
+        pipes[0]->flush ();
+        TEST_ASSERT_EQUAL_INT (0, a.close ());
+        TEST_ASSERT_EQUAL_INT (0, b.close ());
+    }
+    writer_done.store (true, std::memory_order_release);
+    reader.join ();
+    TEST_ASSERT_FALSE (double_counted.load (std::memory_order_acquire));
+
+    pipes[0]->test_snapshot_outbound_queue_accounting (
+      pipes[1], &provisional, &committed);
+    TEST_ASSERT_EQUAL_UINT64 (0, provisional);
+    TEST_ASSERT_EQUAL_UINT64 ((3 + 2 * rounds) * single_frame_bytes, committed);
+
+    pipes[0]->terminate (false);
+    pipes[1]->terminate (false);
+    zlink_msg_t rparts[2];
+    size_t rcount = 0;
+    (void) zlink_recv (owner_sock, NULL, rparts, 2, &rcount,
+                       ZLINK_RECV_FLAGS_DONTWAIT);
+    test_context_socket_close (owner_sock);
+}
 } // namespace
 
 int main ()
@@ -728,5 +867,6 @@ int main ()
     RUN_TEST (test_p1_unified_source_pipe_pin_rule_dealer_and_router);
     RUN_TEST (test_t1_recv_tick_counted_inside_receive_turn);
     RUN_TEST (test_l1a_seqlock_ledger_publish_consistent_and_credit_wake);
+    RUN_TEST (test_l1b_unified_outbound_accounting_no_double_count);
     return UNITY_END ();
 }
