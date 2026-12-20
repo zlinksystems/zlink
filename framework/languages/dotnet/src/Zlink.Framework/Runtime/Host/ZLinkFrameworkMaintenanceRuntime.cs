@@ -577,7 +577,7 @@ internal sealed class ZLinkFrameworkMaintenanceRuntime
         catch (Exception error)
         {
             _failureReporter.ReportRuntimeTaskException(nameof(ExecuteShutdownAsync), error);
-            drained = new ForceStopped(ZLinkDrainForceReason.TeardownFailed);
+            drained = new ForceStopped(_lifecycle.ResolveForceReason(deadlineToken));
         }
 
         var result = drained switch
