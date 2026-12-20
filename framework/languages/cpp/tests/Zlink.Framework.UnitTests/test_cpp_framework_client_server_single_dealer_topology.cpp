@@ -1276,8 +1276,9 @@ TEST (ClientServerSingleDealer,
     auto listeners = std::make_shared<fw::runtime::listener_status_registry_t> ();
 
     auto builder = fw::test::runtime_failure_builder ();
-    builder.channel (channel).enable_client ();
-    builder.channel (channel).enable_server ().bind ("tcp://127.0.0.1:0");
+    auto ch = builder.channel (channel);
+    ch.enable_client ();
+    ch.enable_server ().bind ("tcp://127.0.0.1:0");
     auto channel_runtime = fw::detail::channel_runtime_t::from (builder.message_bus ());
     channel_runtime.bind_core_context (context);
 
