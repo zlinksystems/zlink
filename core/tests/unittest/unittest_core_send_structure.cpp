@@ -1663,17 +1663,25 @@ void test_4_5_router_complete_record_handover ()
     test_context_socket_close (router);
 }
 
+void snapshot_socket_attached_pipes (zlink::socket_base_t *socket_,
+                                     std::vector<zlink::pipe_t *> *out_)
+{
+    struct socket_probe_t : zlink::socket_base_t
+    {
+        using zlink::socket_base_t::snapshot_attached_pipes;
+    };
+    (socket_->*&socket_probe_t::snapshot_attached_pipes) (out_);
+}
+
 void await_monitor_event (void *monitor_, uint64_t expected_event_)
 {
-    for (int i = 0; i < 2000; ++i) {
+    const auto deadline =
+      std::chrono::steady_clock::now () + std::chrono::milliseconds (2000);
+    while (std::chrono::steady_clock::now () < deadline) {
         zlink_monitor_event_t ev;
         memset (&ev, 0, sizeof (ev));
         const zlink_recv_result_t rc = zlink_socket_monitor_recv (
-          monitor_, &ev, ZLINK_RECV_FLAGS_DONTWAIT);
-        if (rc == ZLINK_RECV_NO_DATA) {
-            msleep (1);
-            continue;
-        }
+          monitor_, &ev, ZLINK_RECV_FLAGS_NONE);
         TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
         if (ev.event == expected_event_)
             return;
@@ -1681,11 +1689,11 @@ void await_monitor_event (void *monitor_, uint64_t expected_event_)
     TEST_FAIL_MESSAGE ("timed out waiting for expected monitor event");
 }
 
-// 후속 10 Item 1: DEALER 2-part and 3-part ZLINK_SEND_FLAGS_NONE sends (over
-// inproc and TCP) use the shared complete-record fast path with zero retry
-// copies and exact single-free ownership. Reverting dealer_t::xtry_send_complete_record
-// causes the test_complete_record_fast_count assertions below to fail.
-void test_f10_dealer_complete_record_two_and_three_parts ()
+// DEALER 2-part and 3-part ZLINK_SEND_FLAGS_NONE sends (over inproc and TCP)
+// use the shared complete-record fast path with zero retry copies and exact
+// single-free ownership. Reverting dealer_t::xtry_send_complete_record causes
+// the test_complete_record_fast_count assertions below to fail.
+void test_dealer_complete_record_two_and_three_parts ()
 {
     const bool transports[2] = {false, true}; // inproc, tcp
     for (int t = 0; t != 2; ++t) {
@@ -1701,7 +1709,8 @@ void test_f10_dealer_complete_record_two_and_three_parts ()
             TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
                                    zlink_connect (sender, endpoint));
         } else {
-            snprintf (endpoint, sizeof (endpoint), "inproc://test_f10_d_%d", t);
+            snprintf (endpoint, sizeof (endpoint),
+                      "inproc://test_dealer_cr_%d", t);
             TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK,
                                    zlink_bind (receiver, endpoint));
             TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
@@ -1823,10 +1832,10 @@ void test_f10_dealer_complete_record_two_and_three_parts ()
     }
 }
 
-// 후속 10 Item 1: DEALER 3-part NONE send hitting byte HWM refuses cleanly
-// without exposing any partial record to the peer, frees heap parts exactly
-// once, and resumes fast-path delivery after the peer drains.
-void test_f10_dealer_complete_record_hwm_refusal_no_partial_record ()
+// DEALER 3-part NONE send hitting byte HWM refuses cleanly without exposing
+// any partial record to the peer, frees heap parts exactly once, and resumes
+// fast-path delivery after the peer drains.
+void test_dealer_complete_record_hwm_refusal_no_partial_record ()
 {
     void *sender = test_context_socket (ZLINK_SOCKET_DEALER);
     void *receiver = test_context_socket (ZLINK_SOCKET_DEALER);
@@ -1848,10 +1857,11 @@ void test_f10_dealer_complete_record_hwm_refusal_no_partial_record ()
       zlink_set_option (sender, ZLINK_OPT_SNDTIMEO, &short_sndtimeo,
                         sizeof (short_sndtimeo)));
 
-    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK,
-                           zlink_bind (receiver, "inproc://test_f10_d_hwm"));
     TEST_ASSERT_EQUAL_INT (
-      ZLINK_CONNECT_OK, zlink_connect (sender, "inproc://test_f10_d_hwm"));
+      ZLINK_BIND_OK, zlink_bind (receiver, "inproc://test_dealer_cr_hwm"));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONNECT_OK,
+      zlink_connect (sender, "inproc://test_dealer_cr_hwm"));
 
     // 400B filler leaves ~560B of the 1024B inproc byte HWM.
     zlink_msg_t filler;
@@ -1892,7 +1902,7 @@ void test_f10_dealer_complete_record_hwm_refusal_no_partial_record ()
     TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
     TEST_ASSERT_EQUAL_INT (1, t2.free_count.load (std::memory_order_acquire));
 
-    // Peer must see ONLY the 400B filler — zero partial frames.
+    // Peer must see ONLY the 400B filler -- zero partial frames.
     zlink_msg_t rparts[4];
     size_t rcount = 0;
     TEST_ASSERT_EQUAL_INT (
@@ -1939,10 +1949,10 @@ void test_f10_dealer_complete_record_hwm_refusal_no_partial_record ()
     test_context_socket_close (receiver);
 }
 
-// 후속 10 Item 1: lb_t::try_send_record_to() and end-to-end DEALER multipart
-// complete-record behavior when weight changes to 0, a selected peer
-// disconnects, or an in-progress multipart record is active.
-void test_f10_dealer_complete_record_weight_zero_and_disconnect_fallback ()
+// lb_t::try_send_record_to() and end-to-end DEALER multipart complete-record
+// behavior when weight changes to 0, a selected peer disconnects, or an
+// in-progress multipart record is active.
+void test_dealer_complete_record_weight_zero_and_disconnect_fallback ()
 {
     // 1) Direct lb_t::try_send_record_to() boundary checks:
     //    - active + weight > 0 succeeds and detaches parts
@@ -2052,6 +2062,10 @@ void test_f10_dealer_complete_record_weight_zero_and_disconnect_fallback ()
                        | ZLINK_EVENT_DISCONNECTED;
         void *mon = zlink_socket_monitor_open (sender, &mopts);
         TEST_ASSERT_NOT_NULL (mon);
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
+          zlink_set_option (mon, ZLINK_OPT_RCVTIMEO, &test_timeout_ms,
+                            sizeof (test_timeout_ms)));
 
         char ep_a[MAX_SOCKET_STRING];
         char ep_b[MAX_SOCKET_STRING];
@@ -2112,12 +2126,33 @@ void test_f10_dealer_complete_record_weight_zero_and_disconnect_fallback ()
           zlink_recv (peer_a, NULL, rparts, 4, &rcount,
                       ZLINK_RECV_FLAGS_DONTWAIT));
 
-        // Disconnect peer_b; only weight-0 peer_a remains -> 2-part NONE send
-        // refuses with ZLINK_SUBMIT_NOT_ADMITTED (ECONNREFUSED), exact
-        // single-free ownership, and no partial frame.
+        // Disconnect peer_b; wait until sender detaches peer_b's pipe so only
+        // weight-0 peer_a remains, then verify 2-part NONE send refuses with
+        // ZLINK_SUBMIT_NOT_ADMITTED (ECONNREFUSED), exact single-free
+        // ownership, and no partial frame.
+        std::vector<zlink::pipe_t *> attached;
+        snapshot_socket_attached_pipes (sender_core, &attached);
+        const size_t pipes_before_close = attached.size ();
+        TEST_ASSERT_TRUE (pipes_before_close >= 2);
+
         test_context_socket_close (peer_b);
         await_monitor_event (mon, ZLINK_EVENT_DISCONNECTED);
         TEST_ASSERT_SUCCESS_ERRNO (zlink_monitor_close (&mon));
+
+        const auto detach_deadline =
+          std::chrono::steady_clock::now () + std::chrono::milliseconds (2000);
+        while (std::chrono::steady_clock::now () < detach_deadline) {
+            int events = 0;
+            size_t events_size = sizeof (events);
+            (void) zlink_get_option (sender, ZLINK_OPT_EVENTS, &events,
+                                     &events_size);
+            attached.clear ();
+            snapshot_socket_attached_pipes (sender_core, &attached);
+            if (attached.size () <= pipes_before_close / 2)
+                break;
+            std::this_thread::yield ();
+        }
+        TEST_ASSERT_EQUAL_UINT (pipes_before_close / 2, attached.size ());
 
         const int short_sndtimeo = 60;
         TEST_ASSERT_EQUAL_INT (
@@ -2150,10 +2185,10 @@ void test_f10_dealer_complete_record_weight_zero_and_disconnect_fallback ()
     }
 }
 
-// 후속 11: Public-API DEALER multipart send larger than byte HWM into an empty
-// pipe refuses the whole-record fast path and falls back to the per-frame path,
+// Public-API DEALER multipart send larger than byte HWM into an empty pipe
+// refuses the whole-record fast path and falls back to the per-frame path,
 // where the empty-pipe oversize exception admits the complete record intact.
-void test_f11_dealer_multipart_empty_pipe_oversize_fallback ()
+void test_dealer_multipart_empty_pipe_oversize_fallback ()
 {
     void *sender = test_context_socket (ZLINK_SOCKET_DEALER);
     void *receiver = test_context_socket (ZLINK_SOCKET_DEALER);
@@ -2176,10 +2211,11 @@ void test_f11_dealer_multipart_empty_pipe_oversize_fallback ()
                         sizeof (unlimited_maxmsg)));
 
     TEST_ASSERT_EQUAL_INT (
-      ZLINK_BIND_OK, zlink_bind (receiver, "inproc://test_f11_d_oversize"));
+      ZLINK_BIND_OK,
+      zlink_bind (receiver, "inproc://test_dealer_cr_oversize"));
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONNECT_OK,
-      zlink_connect (sender, "inproc://test_f11_d_oversize"));
+      zlink_connect (sender, "inproc://test_dealer_cr_oversize"));
 
     zlink::socket_base_t *const sender_core = as_socket_handle (sender).socket;
     TEST_ASSERT_NOT_NULL (sender_core);
@@ -2228,10 +2264,10 @@ void test_f11_dealer_multipart_empty_pipe_oversize_fallback ()
     test_context_socket_close (receiver);
 }
 
-// 후속 11: When the whole-record fast path refuses due to byte HWM, fallback
-// must register the HWM credit waiter so a peer read promptly wakes the blocked
-// DEALER multipart send (missing waiter registration stalls until SNDTIMEO).
-void test_f11_dealer_multipart_hwm_refusal_wakes_on_peer_read ()
+// When the whole-record fast path refuses due to byte HWM, fallback must
+// register the HWM credit waiter so a peer read wakes the blocked DEALER
+// multipart send (missing waiter registration stalls until SNDTIMEO).
+void test_dealer_multipart_hwm_refusal_wakes_on_peer_read ()
 {
     void *sender = test_context_socket (ZLINK_SOCKET_DEALER);
     void *receiver = test_context_socket (ZLINK_SOCKET_DEALER);
@@ -2254,10 +2290,11 @@ void test_f11_dealer_multipart_hwm_refusal_wakes_on_peer_read ()
                         sizeof (send_timeout_ms)));
 
     TEST_ASSERT_EQUAL_INT (
-      ZLINK_BIND_OK, zlink_bind (receiver, "inproc://test_f11_d_hwm_wake"));
+      ZLINK_BIND_OK,
+      zlink_bind (receiver, "inproc://test_dealer_cr_hwm_wake"));
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONNECT_OK,
-      zlink_connect (sender, "inproc://test_f11_d_hwm_wake"));
+      zlink_connect (sender, "inproc://test_dealer_cr_hwm_wake"));
 
     // Fill 400B so a 3-part 700B record exceeds the 1024B inproc byte HWM.
     zlink_msg_t filler;
@@ -2267,34 +2304,69 @@ void test_f11_dealer_multipart_hwm_refusal_wakes_on_peer_read ()
       ZLINK_SUBMIT_OK,
       zlink_send (sender, &filler, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
 
+    zlink::socket_base_t *const sender_core = as_socket_handle (sender).socket;
+    TEST_ASSERT_NOT_NULL (sender_core);
+    std::vector<zlink::pipe_t *> sender_pipes;
+    snapshot_socket_attached_pipes (sender_core, &sender_pipes);
+    TEST_ASSERT_EQUAL_UINT (1, sender_pipes.size ());
+    zlink::pipe_t *const out_pipe = sender_pipes[0];
+    TEST_ASSERT_NOT_NULL (out_pipe);
+
+    const uint64_t fast_before =
+      sender_core->test_complete_record_fast_count ();
+    const uint64_t admit_before =
+      sender_core->test_admit_send_parts_scoped_count ();
+    const uint64_t copy_before =
+      sender_core->test_send_attempt_part_copy_count ();
+
     tracked_buffer_t t0;
     tracked_buffer_t t1;
     tracked_buffer_t t2;
     std::atomic<int> send_rc (-1);
-    std::atomic<int64_t> send_elapsed_ms (-1);
     std::thread sender_thread ([&] {
         zlink_msg_t parts[3];
         init_tracked_heap_msg (&parts[0], 200, 'W', &t0);
         init_tracked_heap_msg (&parts[1], 250, 'K', &t1);
         init_tracked_heap_msg (&parts[2], 250, 'E', &t2);
-        const auto start = std::chrono::steady_clock::now ();
         const int rc =
           zlink_send (sender, parts, 3, ZLINK_SEND_FLAGS_NONE, NULL, NULL);
-        send_elapsed_ms.store (
-          std::chrono::duration_cast<std::chrono::milliseconds> (
-            std::chrono::steady_clock::now () - start)
-            .count (),
-          std::memory_order_release);
         send_rc.store (rc, std::memory_order_release);
         (void) zlink_msg_close (&parts[0]);
         (void) zlink_msg_close (&parts[1]);
         (void) zlink_msg_close (&parts[2]);
     });
 
-    // Let the sender thread hit HWM refusal and park on the pipe credit waiter.
-    msleep (60);
+    // Wait until the sender thread has refused the whole-record fast path,
+    // entered the per-frame HWM fallback, deactivated the pipe under _out_sync
+    // (after arm_hwm_credit_wait_unlocked), and reached the admission wait
+    // loop before letting the receiver drain. The deadline is only for failure.
+    const auto wait_deadline =
+      std::chrono::steady_clock::now () + std::chrono::milliseconds (2000);
+    bool sender_blocked = false;
+    bool saw_credit_waiter = false;
+    while (std::chrono::steady_clock::now () < wait_deadline) {
+        bool out_active = true;
+        bool byte_credit_waiter = false;
+        out_pipe->test_flow_probe (&out_active, NULL, NULL,
+                                   &byte_credit_waiter, NULL);
+        if (!out_active
+            && sender_core->test_send_attempt_part_copy_count () > copy_before
+            && sender_core->test_admit_send_parts_scoped_count ()
+                 >= admit_before + 2) {
+            sender_blocked = true;
+            saw_credit_waiter = byte_credit_waiter;
+            break;
+        }
+        std::this_thread::yield ();
+    }
+    if (!sender_blocked) {
+        sender_thread.join ();
+        TEST_FAIL_MESSAGE ("sender thread did not block after HWM refusal");
+    }
+    TEST_ASSERT_EQUAL_UINT64 (fast_before,
+                              sender_core->test_complete_record_fast_count ());
 
-    // Drain the filler: must wake the blocked sender promptly.
+    // Drain the filler: must wake the blocked sender via the pipe credit wait.
     zlink_msg_t rparts[4];
     size_t rcount = 0;
     TEST_ASSERT_EQUAL_INT (
@@ -2304,10 +2376,16 @@ void test_f11_dealer_multipart_hwm_refusal_wakes_on_peer_read ()
     TEST_ASSERT_EQUAL_UINT (400, zlink_msg_size (&rparts[0]));
     zlink_multipart_close (rparts, rcount);
 
-    // Receive the awakened 3-part record intact.
-    TEST_ASSERT_EQUAL_INT (
-      ZLINK_RECV_OK,
-      zlink_recv (receiver, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_NONE));
+    // Receive the awakened 3-part record, joining sender_thread before
+    // asserting so a missing wake reports a clean test failure.
+    const zlink_recv_result_t recv_rc =
+      zlink_recv (receiver, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_NONE);
+    sender_thread.join ();
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
+                           send_rc.load (std::memory_order_acquire));
+    TEST_ASSERT_TRUE (saw_credit_waiter);
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, recv_rc);
     TEST_ASSERT_EQUAL_UINT (3, rcount);
     TEST_ASSERT_EQUAL_UINT (200, zlink_msg_size (&rparts[0]));
     TEST_ASSERT_EQUAL_UINT (250, zlink_msg_size (&rparts[1]));
@@ -2319,11 +2397,6 @@ void test_f11_dealer_multipart_hwm_refusal_wakes_on_peer_read ()
     TEST_ASSERT_EQUAL_UINT8 (
       'E', static_cast<unsigned char *> (zlink_msg_data (&rparts[2]))[0]);
     zlink_multipart_close (rparts, rcount);
-
-    sender_thread.join ();
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
-                           send_rc.load (std::memory_order_acquire));
-    TEST_ASSERT_TRUE (send_elapsed_ms.load (std::memory_order_acquire) < 1000);
     TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
     TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
     TEST_ASSERT_EQUAL_INT (1, t2.free_count.load (std::memory_order_acquire));
@@ -2332,11 +2405,11 @@ void test_f11_dealer_multipart_hwm_refusal_wakes_on_peer_read ()
     test_context_socket_close (receiver);
 }
 
-// 후속 11: Public-API DEALER multipart record exceeding ZLINK_OPT_MAXMSGSIZE
-// refuses the whole-record fast path, falls back to report EMSGSIZE without
-// leaking partial frames or disabling the peer, and subsequent valid records
-// still take the fast path.
-void test_f11_dealer_multipart_maxmsgsize_refusal_preserves_errno ()
+// Public-API DEALER multipart record exceeding ZLINK_OPT_MAXMSGSIZE refuses
+// the whole-record fast path, falls back to report EMSGSIZE without leaking
+// partial frames or disabling the peer, and subsequent valid records still
+// take the fast path.
+void test_dealer_multipart_maxmsgsize_refusal_preserves_errno ()
 {
     void *sender = test_context_socket (ZLINK_SOCKET_DEALER);
     void *receiver = test_context_socket (ZLINK_SOCKET_DEALER);
@@ -2350,9 +2423,10 @@ void test_f11_dealer_multipart_maxmsgsize_refusal_preserves_errno ()
                         sizeof (max_msg_size)));
 
     TEST_ASSERT_EQUAL_INT (
-      ZLINK_BIND_OK, zlink_bind (receiver, "inproc://test_f11_d_maxmsg"));
+      ZLINK_BIND_OK, zlink_bind (receiver, "inproc://test_dealer_cr_maxmsg"));
     TEST_ASSERT_EQUAL_INT (
-      ZLINK_CONNECT_OK, zlink_connect (sender, "inproc://test_f11_d_maxmsg"));
+      ZLINK_CONNECT_OK,
+      zlink_connect (sender, "inproc://test_dealer_cr_maxmsg"));
 
     zlink::socket_base_t *const sender_core = as_socket_handle (sender).socket;
     TEST_ASSERT_NOT_NULL (sender_core);
@@ -2421,13 +2495,13 @@ void test_f11_dealer_multipart_maxmsgsize_refusal_preserves_errno ()
     test_context_socket_close (receiver);
 }
 
-// 후속 10 Item 2 & 3: DEALER DONTWAIT multipart zlink_request():
+// DEALER DONTWAIT multipart zlink_request():
 // 1) All ROUTERs HWM-blocked -> ZLINK_SUBMIT_BACKPRESSURED / EAGAIN, heap
 //    parts freed exactly once even after caller closes them, no partial frame.
 // 2) One ROUTER HWM-blocked ("RA") and one open ("RB") -> 2-part and 3-part
 //    DONTWAIT requests bypass "RA" cleanly and deliver to "RB" with exact
 //    single-free ownership and zero leaked/partial frames on "RA".
-void test_f10_dealer_dontwait_request_multipart_hwm_bypass_and_ownership ()
+void test_dealer_dontwait_request_multipart_hwm_bypass_and_ownership ()
 {
     void *router_a = test_context_socket (ZLINK_SOCKET_ROUTER);
     void *router_b = test_context_socket (ZLINK_SOCKET_ROUTER);
@@ -2458,13 +2532,17 @@ void test_f10_dealer_dontwait_request_multipart_hwm_bypass_and_ownership ()
                         sizeof (half_hwm)));
 
     TEST_ASSERT_EQUAL_INT (
-      ZLINK_BIND_OK, zlink_bind (router_a, "inproc://f10-req-router-a"));
+      ZLINK_BIND_OK,
+      zlink_bind (router_a, "inproc://test_dealer_req_bypass_a"));
     TEST_ASSERT_EQUAL_INT (
-      ZLINK_BIND_OK, zlink_bind (router_b, "inproc://f10-req-router-b"));
+      ZLINK_BIND_OK,
+      zlink_bind (router_b, "inproc://test_dealer_req_bypass_b"));
     TEST_ASSERT_EQUAL_INT (
-      ZLINK_CONNECT_OK, zlink_connect (dealer, "inproc://f10-req-router-a"));
+      ZLINK_CONNECT_OK,
+      zlink_connect (dealer, "inproc://test_dealer_req_bypass_a"));
     TEST_ASSERT_EQUAL_INT (
-      ZLINK_CONNECT_OK, zlink_connect (dealer, "inproc://f10-req-router-b"));
+      ZLINK_CONNECT_OK,
+      zlink_connect (dealer, "inproc://test_dealer_req_bypass_b"));
 
     // Send one 400B filler to each ROUTER.
     for (int i = 0; i < 2; ++i) {
@@ -2630,14 +2708,14 @@ int main ()
     RUN_TEST (test_4_5_router_complete_record_two_and_three_parts);
     RUN_TEST (test_4_5_router_complete_record_hwm_refusal_and_no_route);
     RUN_TEST (test_4_5_router_complete_record_handover);
-    RUN_TEST (test_f10_dealer_complete_record_two_and_three_parts);
-    RUN_TEST (test_f10_dealer_complete_record_hwm_refusal_no_partial_record);
+    RUN_TEST (test_dealer_complete_record_two_and_three_parts);
+    RUN_TEST (test_dealer_complete_record_hwm_refusal_no_partial_record);
     RUN_TEST (
-      test_f10_dealer_complete_record_weight_zero_and_disconnect_fallback);
-    RUN_TEST (test_f11_dealer_multipart_empty_pipe_oversize_fallback);
-    RUN_TEST (test_f11_dealer_multipart_hwm_refusal_wakes_on_peer_read);
-    RUN_TEST (test_f11_dealer_multipart_maxmsgsize_refusal_preserves_errno);
+      test_dealer_complete_record_weight_zero_and_disconnect_fallback);
+    RUN_TEST (test_dealer_multipart_empty_pipe_oversize_fallback);
+    RUN_TEST (test_dealer_multipart_hwm_refusal_wakes_on_peer_read);
+    RUN_TEST (test_dealer_multipart_maxmsgsize_refusal_preserves_errno);
     RUN_TEST (
-      test_f10_dealer_dontwait_request_multipart_hwm_bypass_and_ownership);
+      test_dealer_dontwait_request_multipart_hwm_bypass_and_ownership);
     return UNITY_END ();
 }
