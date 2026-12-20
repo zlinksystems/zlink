@@ -544,6 +544,7 @@ class raw_mesh_node_owner_t
     void signal_activity () noexcept;
     // Wake the receive role for its own task completion or supply.
     void wake_activity_waiter () noexcept;
+    static std::string owner_key (const std::vector<std::uint8_t> &routing_id);
     std::size_t last_pump_bytes () const;
     // A rotation with no probe, timeout or admission retry due returns at once (spec 08
     // section 4.2); the liveness registry owns that decision.
@@ -612,7 +613,6 @@ class raw_mesh_node_owner_t
                                     std::exception_ptr failure = {}) noexcept;
     task_t<service_liveness_tick_t>
     tick_due_liveness (service_liveness_registry_t::clock_t::time_point now);
-    static std::string owner_key (const std::vector<std::uint8_t> &routing_id);
     static foundation::call_id_t operation_id (std::uint64_t lifecycle_generation,
                                                std::uint64_t correlation);
     std::uint64_t
