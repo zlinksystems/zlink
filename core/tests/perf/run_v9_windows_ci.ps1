@@ -429,6 +429,67 @@ function Wait-CleanIdle([int] $IdleUdpBaseline, [int] $MaxWaitSec = 60) {
     return $udp
 }
 
+function Measure-DirectionVerdict {
+    param(
+        [string] $Direction,
+        [bool] $Active,
+        [object] $SenderTraffic,
+        [object] $ReceiverTraffic,
+        [object] $SenderFill,
+        [object] $ReceiverDrainTimeout,
+        [scriptblock] $LogFn
+    )
+
+    $accepted = if ($null -ne $SenderTraffic) { [int64]$SenderTraffic.AcceptedTxBytes } else { $null }
+    $received = if ($null -ne $ReceiverTraffic) { [int64]($ReceiverTraffic.RxBeforeResume + $ReceiverTraffic.RxAfterResume) } else { $null }
+    $sendErrors = if ($null -ne $SenderTraffic) { [int64]$SenderTraffic.SendErrors } else { $null }
+
+    if ($null -ne $ReceiverDrainTimeout -and $null -ne $accepted -and $null -ne $received) {
+        if ($ReceiverDrainTimeout.ReceivedBytes -ne $received -or $ReceiverDrainTimeout.ExpectedBytes -ne $accepted) {
+            & $LogFn "WARNING $Direction drain_timeout mismatch: timeout=($($ReceiverDrainTimeout.ReceivedBytes)/$($ReceiverDrainTimeout.ExpectedBytes)) traffic=($received/$accepted)"
+        }
+    }
+
+    $missing = if ($null -ne $accepted -and $null -ne $received) { $accepted - $received } else { $null }
+    $stalled = if ($null -ne $ReceiverDrainTimeout) {
+        [int64]$ReceiverDrainTimeout.StalledRoutes
+    } elseif ($Active -and $null -ne $missing -and $missing -eq 0 -and $accepted -gt 0) {
+        [int64]0
+    } else {
+        $null
+    }
+
+    $fillOk = ($null -ne $SenderFill) -and ($SenderFill.Result -eq 'complete')
+    $fillText = if ($null -ne $SenderFill) {
+        "$($SenderFill.BlockedRoutes)/$($SenderFill.ExpectedBlockedRoutes) ($($SenderFill.Result))"
+    } else {
+        '—'
+    }
+
+    $passed = if (-not $Active) {
+        $true
+    } else {
+        $fillOk -and
+        ($null -ne $accepted) -and ($accepted -gt 0) -and
+        ($null -ne $received) -and ($received -eq $accepted) -and
+        ($null -ne $stalled) -and ($stalled -eq 0) -and
+        ($null -ne $sendErrors) -and ($sendErrors -eq 0)
+    }
+
+    return [pscustomobject]@{
+        Direction     = $Direction
+        Active        = $Active
+        FillOk        = $fillOk
+        FillResult    = $fillText
+        AcceptedBytes = $accepted
+        ReceivedBytes = $received
+        MissingBytes  = $missing
+        StalledRoutes = $stalled
+        SendErrors    = $sendErrors
+        Passed        = $passed
+    }
+}
+
 function Invoke-V9Trial {
     param(
         [string] $RunName,
@@ -620,25 +681,19 @@ function Invoke-V9Trial {
     $serverTraffic = if ($serverData.TrafficRows.Count -gt 0) { $serverData.TrafficRows[$serverData.TrafficRows.Count - 1] } else { $null }
     $clientTraffic = if ($clientData.TrafficRows.Count -gt 0) { $clientData.TrafficRows[$clientData.TrafficRows.Count - 1] } else { $null }
     $serverFill = if ($serverData.FillRows.Count -gt 0) { $serverData.FillRows[$serverData.FillRows.Count - 1] } else { $null }
-    $drainTimeout = if ($clientData.DrainTimeoutRows.Count -gt 0) { $clientData.DrainTimeoutRows[$clientData.DrainTimeoutRows.Count - 1] } else { $null }
+    $clientFill = if ($clientData.FillRows.Count -gt 0) { $clientData.FillRows[$clientData.FillRows.Count - 1] } else { $null }
+    $serverDrainTimeout = if ($serverData.DrainTimeoutRows.Count -gt 0) { $serverData.DrainTimeoutRows[$serverData.DrainTimeoutRows.Count - 1] } else { $null }
+    $clientDrainTimeout = if ($clientData.DrainTimeoutRows.Count -gt 0) { $clientData.DrainTimeoutRows[$clientData.DrainTimeoutRows.Count - 1] } else { $null }
 
-    $acceptedBytes = if ($null -ne $serverTraffic) { [int64]$serverTraffic.AcceptedTxBytes } else { $null }
-    $receivedBytes = if ($null -ne $clientTraffic) { [int64]($clientTraffic.RxBeforeResume + $clientTraffic.RxAfterResume) } else { $null }
-
-    if ($null -ne $drainTimeout -and $null -ne $acceptedBytes -and $null -ne $receivedBytes) {
-        if ($drainTimeout.ReceivedBytes -ne $receivedBytes -or $drainTimeout.ExpectedBytes -ne $acceptedBytes) {
-            LogRun "WARNING drain_timeout mismatch: timeout=($($drainTimeout.ReceivedBytes)/$($drainTimeout.ExpectedBytes)) traffic=($receivedBytes/$acceptedBytes)"
-        }
-    }
-
-    $missingBytes = if ($null -ne $acceptedBytes -and $null -ne $receivedBytes) { $acceptedBytes - $receivedBytes } else { $null }
-    $stalledRoutes = if ($null -ne $drainTimeout) {
-        [int64]$drainTimeout.StalledRoutes
-    } elseif ($null -ne $missingBytes -and $missingBytes -eq 0 -and $acceptedBytes -gt 0) {
-        [int64]0
-    } else {
-        $null
-    }
+    $checkS2C = ($Scenario -ne 'pause-server')
+    $checkC2S = ($Scenario -ne 'pause-client')
+    $logCb = { param($m) LogRun $m }
+    $s2c = Measure-DirectionVerdict -Direction 'S->C' -Active $checkS2C `
+        -SenderTraffic $serverTraffic -ReceiverTraffic $clientTraffic `
+        -SenderFill $serverFill -ReceiverDrainTimeout $clientDrainTimeout -LogFn $logCb
+    $c2s = Measure-DirectionVerdict -Direction 'C->S' -Active $checkC2S `
+        -SenderTraffic $clientTraffic -ReceiverTraffic $serverTraffic `
+        -SenderFill $clientFill -ReceiverDrainTimeout $serverDrainTimeout -LogFn $logCb
 
     $serverPeakCsvBytes = [int64]0
     foreach ($s in $serverData.SampleRows) {
@@ -664,20 +719,24 @@ function Invoke-V9Trial {
     $clientStderrText = if (Test-Path -LiteralPath $clientStderr) { Get-Content -LiteralPath $clientStderr -Raw -ErrorAction SilentlyContinue } else { '' }
     $serverStderrText = if (Test-Path -LiteralPath $serverStderr) { Get-Content -LiteralPath $serverStderr -Raw -ErrorAction SilentlyContinue } else { '' }
     $openingStopped = [bool]($clientStderrText -and ($clientStderrText -match 'QUIC connection stopped during open'))
+    $fillTimedOut = ($checkS2C -and $null -ne $serverFill -and $serverFill.Result -ne 'complete') -or
+                    ($checkC2S -and $null -ne $clientFill -and $clientFill.Result -ne 'complete')
     $lastOpening = $clientData.SampleRows | Where-Object { $_.Phase -eq 'opening' } | Select-Object -Last 1
 
-    # Exact v9w6 drain verdict:
-    # 1) accepted_tx_bytes > 0 and accepted_tx_bytes == received_bytes
-    # 2) stalled_routes (>5 s) == 0
-    # 3) server_exit == 0 and client_exit == 0
-    # 4) no UDP guard abort, watchdog timeout, or Tcpip 4266
+    # Direction-aware V9 drain verdict (v9w6 rules applied to every active direction):
+    # - pause-client: S->C accepted == received (>0), stalled (>5 s) == 0, fill complete
+    # - pause-server: C->S accepted == received (>0), stalled (>5 s) == 0, fill complete
+    # - pause-both:   both S->C and C->S meet the same criterion
+    # plus send_errors == 0, server_exit == 0, client_exit == 0, no UDP/watchdog/4266 abort.
     $drainPass = (
-        ($null -ne $acceptedBytes) -and ($acceptedBytes -gt 0) -and
-        ($null -ne $receivedBytes) -and ($receivedBytes -eq $acceptedBytes) -and
-        ($null -ne $stalledRoutes) -and ($stalledRoutes -eq 0) -and
+        $s2c.Passed -and
+        $c2s.Passed -and
         ($serverExit -eq 0) -and ($clientExit -eq 0) -and
         (-not $udpGuardAborted) -and (-not $watchdogTimeout) -and (-not $tcpip4266New)
     )
+
+    $primaryDir = if ($Scenario -eq 'pause-server') { $c2s } else { $s2c }
+    $fillUnblocked = @($serverData.FillUnblocked) + @($clientData.FillUnblocked)
 
     $result = [pscustomobject]@{
         RunName               = $RunName
@@ -687,11 +746,15 @@ function Invoke-V9Trial {
         Port                  = $Port
         ControlPort           = $ControlPort
         ElapsedSeconds        = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 2)
-        FillResult            = if ($serverFill) { "$($serverFill.BlockedRoutes)/$($serverFill.ExpectedBlockedRoutes) ($($serverFill.Result))" } else { '—' }
-        AcceptedBytes         = $acceptedBytes
-        ReceivedBytes         = $receivedBytes
-        MissingBytes          = $missingBytes
-        StalledRoutes         = $stalledRoutes
+        FillResult            = if ($Scenario -eq 'pause-both') { "S:$($s2c.FillResult) / C:$($c2s.FillResult)" } else { $primaryDir.FillResult }
+        FillTimedOut          = $fillTimedOut
+        FillUnblocked         = $fillUnblocked
+        S2C                   = $s2c
+        C2S                   = $c2s
+        AcceptedBytes         = $primaryDir.AcceptedBytes
+        ReceivedBytes         = $primaryDir.ReceivedBytes
+        MissingBytes          = $primaryDir.MissingBytes
+        StalledRoutes         = $primaryDir.StalledRoutes
         ServerExit            = $serverExit
         ClientExit            = $clientExit
         DrainPass             = $drainPass
@@ -717,7 +780,14 @@ function Invoke-V9Trial {
     }
 
     $verdictLabel = if ($drainPass) { 'PASS' } else { 'FAIL' }
-    Write-SeriesLog "end $RunName verdict=$verdictLabel accepted=$acceptedBytes received=$receivedBytes missing=$missingBytes stalled=$stalledRoutes exit=$serverExit/$clientExit server_ws=$(Format-GiB $serverPeakWsBytes) client_ws=$(Format-GiB $clientPeakWsBytes) udp_peak=$udpPeak elapsed=$($result.ElapsedSeconds)s"
+    $dirLog = if ($Scenario -eq 'pause-both') {
+        "s2c=$($s2c.AcceptedBytes)/$($s2c.ReceivedBytes)(miss=$($s2c.MissingBytes),stall=$($s2c.StalledRoutes)) c2s=$($c2s.AcceptedBytes)/$($c2s.ReceivedBytes)(miss=$($c2s.MissingBytes),stall=$($c2s.StalledRoutes))"
+    } elseif ($Scenario -eq 'pause-server') {
+        "c2s=$($c2s.AcceptedBytes)/$($c2s.ReceivedBytes)(miss=$($c2s.MissingBytes),stall=$($c2s.StalledRoutes))"
+    } else {
+        "s2c=$($s2c.AcceptedBytes)/$($s2c.ReceivedBytes)(miss=$($s2c.MissingBytes),stall=$($s2c.StalledRoutes))"
+    }
+    Write-SeriesLog "end $RunName verdict=$verdictLabel $dirLog exit=$serverExit/$clientExit server_ws=$(Format-GiB $serverPeakWsBytes) client_ws=$(Format-GiB $clientPeakWsBytes) udp_peak=$udpPeak elapsed=$($result.ElapsedSeconds)s"
     return $result
 }
 
@@ -868,7 +938,7 @@ $md.Add("- Runner: ``$($osInfo.Caption)`` | Logical CPUs: ``$logicalProcessors``
 $md.Add("- IPv4 dynamic UDP range: ``$($dynUdp.StartPort)..$($dynUdp.EndPort)`` (``$($dynUdp.Count)`` total, ``$($runnerEnv.ExcludedUdpCount)`` excluded, ``$($dynUdp.Count - $runnerEnv.ExcludedUdpCount)`` usable, idle endpoints ``$idleUdpBaseline``)")
 $md.Add("- Baseline build: ``$($baselineInfo.BuildSha)`` (dirty=``$($baselineInfo.BuildDirty)``, ``zlinkquic.dll`` SHA-256 ``$($baselineInfo.Sha256['zlinkquic.dll'])``)")
 $md.Add("- Patched build (0004): ``$($patchedInfo.BuildSha)`` (dirty=``$($patchedInfo.BuildDirty)``, ``zlinkquic.dll`` SHA-256 ``$($patchedInfo.Sha256['zlinkquic.dll'])``)")
-$md.Add('- Verdict criterion (v9w6): `accepted_tx_bytes == received_bytes` (> 0), `stalled_routes (>5 s) == 0`, `server_exit == 0`, `client_exit == 0`, no UDP guard abort / Tcpip 4266.')
+$md.Add("- Verdict criterion (v9w6, direction-aware for ``$Scenario``): every active direction has fill complete, ``accepted_tx_bytes == received_bytes`` (> 0), ``stalled_routes (>5 s) == 0``, ``send_errors == 0``; ``server_exit == 0``, ``client_exit == 0``, no UDP guard abort / Tcpip 4266.")
 $md.Add('')
 
 foreach ($tier in $tierSummaries) {
@@ -884,17 +954,36 @@ foreach ($tier in $tierSummaries) {
     }
     $md.Add("- Drain pass count: baseline ``$($tier.BaselinePass)/$($tier.Pairs)``, patched ``$($tier.PatchedPass)/$($tier.Pairs)``.")
     $md.Add('')
-    $md.Add('| Run | Variant | Verdict | Accepted B | Received B | Missing B | Stalled (>5s) | Exit S/C | Server Peak WS | vs §2.13 Configured | Client Peak WS | UDP Peak | Elapsed |')
-    $md.Add('|---|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|')
-    foreach ($r in $tier.Runs) {
-        $vLabel = if ($r.DrainPass) { 'PASS' } elseif ($r.OpeningStopped) { 'FAIL (open)' } elseif ($r.UdpGuardAborted) { 'ABORT (UDP)' } elseif ($r.WatchdogTimeout) { 'ABORT (timeout)' } else { 'FAIL' }
-        $wsRatio = if ($r.ConfiguredBudgetBytes -gt 0) {
-            $pct = [Math]::Round(($r.ServerPeakWsBytes * 100.0) / $r.ConfiguredBudgetBytes, 1)
-            $tag = if ($r.WsWithinConfigured) { 'OK' } else { 'OVER' }
-            "$tag ($pct%)"
-        } else { '—' }
-        $stalledText = if ($null -eq $r.StalledRoutes) { '—' } else { Format-Bytes $r.StalledRoutes }
-        $md.Add("| $($r.RunName) | $($r.Variant) | $vLabel | $(Format-Bytes $r.AcceptedBytes) | $(Format-Bytes $r.ReceivedBytes) | $(Format-Bytes $r.MissingBytes) | $stalledText | $($r.ServerExit)/$($r.ClientExit) | $(Format-GiB $r.ServerPeakWsBytes) | $wsRatio | $(Format-GiB $r.ClientPeakWsBytes) | $($r.UdpPeak) | $($r.ElapsedSeconds)s |")
+    if ($Scenario -eq 'pause-both') {
+        $md.Add('| Run | Variant | Verdict | Fill (S / C) | S->C Accepted / Recv (Miss, Stall) | C->S Accepted / Recv (Miss, Stall) | Exit S/C | Server Peak WS | vs §2.13 Configured | Client Peak WS | UDP Peak | Elapsed |')
+        $md.Add('|---|---|---|---|---|---|---:|---:|---|---:|---:|---:|')
+        foreach ($r in $tier.Runs) {
+            $vLabel = if ($r.DrainPass) { 'PASS' } elseif ($r.OpeningStopped) { 'FAIL (open)' } elseif ($r.FillTimedOut) { 'FAIL (fill)' } elseif ($r.UdpGuardAborted) { 'ABORT (UDP)' } elseif ($r.WatchdogTimeout) { 'ABORT (timeout)' } else { 'FAIL' }
+            $wsRatio = if ($r.ConfiguredBudgetBytes -gt 0) {
+                $pct = [Math]::Round(($r.ServerPeakWsBytes * 100.0) / $r.ConfiguredBudgetBytes, 1)
+                $tag = if ($r.WsWithinConfigured) { 'OK' } else { 'OVER' }
+                "$tag ($pct%)"
+            } else { '—' }
+            $s2cStall = if ($null -eq $r.S2C.StalledRoutes) { '—' } else { Format-Bytes $r.S2C.StalledRoutes }
+            $c2sStall = if ($null -eq $r.C2S.StalledRoutes) { '—' } else { Format-Bytes $r.C2S.StalledRoutes }
+            $s2cCell = "$(Format-Bytes $r.S2C.AcceptedBytes) / $(Format-Bytes $r.S2C.ReceivedBytes) ($(Format-Bytes $r.S2C.MissingBytes), $s2cStall)"
+            $c2sCell = "$(Format-Bytes $r.C2S.AcceptedBytes) / $(Format-Bytes $r.C2S.ReceivedBytes) ($(Format-Bytes $r.C2S.MissingBytes), $c2sStall)"
+            $md.Add("| $($r.RunName) | $($r.Variant) | $vLabel | $($r.FillResult) | $s2cCell | $c2sCell | $($r.ServerExit)/$($r.ClientExit) | $(Format-GiB $r.ServerPeakWsBytes) | $wsRatio | $(Format-GiB $r.ClientPeakWsBytes) | $($r.UdpPeak) | $($r.ElapsedSeconds)s |")
+        }
+    } else {
+        $dirTag = if ($Scenario -eq 'pause-server') { 'C->S' } else { 'S->C' }
+        $md.Add("| Run | Variant | Verdict | Fill ($dirTag) | $dirTag Accepted B | $dirTag Received B | Missing B | Stalled (>5s) | Exit S/C | Server Peak WS | vs §2.13 Configured | Client Peak WS | UDP Peak | Elapsed |")
+        $md.Add('|---|---|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|')
+        foreach ($r in $tier.Runs) {
+            $vLabel = if ($r.DrainPass) { 'PASS' } elseif ($r.OpeningStopped) { 'FAIL (open)' } elseif ($r.FillTimedOut) { 'FAIL (fill)' } elseif ($r.UdpGuardAborted) { 'ABORT (UDP)' } elseif ($r.WatchdogTimeout) { 'ABORT (timeout)' } else { 'FAIL' }
+            $wsRatio = if ($r.ConfiguredBudgetBytes -gt 0) {
+                $pct = [Math]::Round(($r.ServerPeakWsBytes * 100.0) / $r.ConfiguredBudgetBytes, 1)
+                $tag = if ($r.WsWithinConfigured) { 'OK' } else { 'OVER' }
+                "$tag ($pct%)"
+            } else { '—' }
+            $stalledText = if ($null -eq $r.StalledRoutes) { '—' } else { Format-Bytes $r.StalledRoutes }
+            $md.Add("| $($r.RunName) | $($r.Variant) | $vLabel | $($r.FillResult) | $(Format-Bytes $r.AcceptedBytes) | $(Format-Bytes $r.ReceivedBytes) | $(Format-Bytes $r.MissingBytes) | $stalledText | $($r.ServerExit)/$($r.ClientExit) | $(Format-GiB $r.ServerPeakWsBytes) | $wsRatio | $(Format-GiB $r.ClientPeakWsBytes) | $($r.UdpPeak) | $($r.ElapsedSeconds)s |")
+        }
     }
     $md.Add('')
 }
