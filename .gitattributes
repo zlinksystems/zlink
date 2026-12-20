@@ -3,3 +3,6 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
+# Vendored upstream sources keep their original whitespace.
+core/third_party/msquic/** -whitespace
+core/third_party/ngtcp2/** -whitespace
