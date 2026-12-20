@@ -54,6 +54,30 @@ bool msg_equals (zlink_msg_t *msg_, const char *text_)
            && (len == 0 || memcmp (zlink_msg_data (msg_), text_, len) == 0);
 }
 
+struct tracked_buffer_t
+{
+    std::atomic<int> free_count;
+    tracked_buffer_t () : free_count (0) {}
+};
+
+void tracked_buffer_free (void *data_, void *hint_)
+{
+    delete[] static_cast<unsigned char *> (data_);
+    if (hint_)
+        static_cast<tracked_buffer_t *> (hint_)->free_count.fetch_add (
+          1, std::memory_order_acq_rel);
+}
+
+void init_tracked_heap_msg (zlink_msg_t *msg_, size_t size_, char fill_,
+                            tracked_buffer_t *tracker_)
+{
+    unsigned char *const buf = new unsigned char[size_];
+    memset (buf, fill_, size_);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_msg_init_data (msg_, buf, size_, &tracked_buffer_free, tracker_));
+}
+
 class lb_pipe_cleanup_sink_t : public zlink::i_pipe_events
 {
   public:
@@ -677,6 +701,343 @@ void test_item5_consolidated_validation_preserves_fault_and_zero_weight ()
     test_context_socket_close (dealer);
     test_context_socket_close (router);
 }
+
+//  S3 behavioral invariance (DEALER): a 2-part DONTWAIT send whose first part
+//  enters the pipe and whose second part exceeds byte HWM must atomically roll
+//  back part 0, return ZLINK_SUBMIT_BACKPRESSURED / EAGAIN, free each heap
+//  buffer exactly once even after caller closes parts, never surface a partial
+//  record on the peer, and fire the registered SEND_WRITABLE wait token once
+//  the filler drains. Must pass identically with or without S3 retry copies.
+void test_s3_dealer_dontwait_multipart_mid_hwm_rollback_and_writable_token ()
+{
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (router);
+    configure_basic_socket (dealer);
+
+    //  inproc pipe HWM = sndhwm + rcvhwm = 1024 bytes.
+    //  Filler (400B + 64B = 464B) leaves 560B; part 0 (200B + 64B = 264B)
+    //  enters the pipe (728B <= 1024B); part 1 (400B + 64B = 464B) exceeds
+    //  byte HWM (1192B > 1024B) and rolls part 0 back. record_bytes = 728B.
+    const uint64_t half_hwm = 512;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDHWM, &half_hwm,
+                        sizeof (half_hwm)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_RCVHWM, &half_hwm,
+                        sizeof (half_hwm)));
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK,
+                           zlink_bind (router, "inproc://s3-dealer-mid-hwm"));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONNECT_OK, zlink_connect (dealer, "inproc://s3-dealer-mid-hwm"));
+
+    zlink_msg_t filler;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init_size (&filler, 400));
+    memset (zlink_msg_data (&filler), 'L', 400);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (dealer, &filler, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+
+    tracked_buffer_t t0;
+    tracked_buffer_t t1;
+    zlink_msg_t parts[2];
+    init_tracked_heap_msg (&parts[0], 200, 'P', &t0);
+    init_tracked_heap_msg (&parts[1], 400, 'Q', &t1);
+
+    int user_tag = 42;
+    zlink_completion_id_t cid = 0;
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_BACKPRESSURED,
+      zlink_send (dealer, parts, 2, ZLINK_SEND_FLAGS_DONTWAIT, &user_tag,
+                  &cid));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
+    TEST_ASSERT_TRUE (cid != 0);
+
+    //  Both heap buffers must have been freed exactly once (part 0 by rollback,
+    //  part 1 by consume_send_part), and explicit caller close must be safe.
+    TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[0]));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[1]));
+    TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
+
+    //  Peer must see only the 400B filler and NO partial part 0.
+    const zlink_routing_id_t *src = NULL;
+    zlink_reply_token_t tok = 0;
+    zlink_msg_t rparts[4];
+    size_t rcount = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (1, rcount);
+    TEST_ASSERT_EQUAL_UINT (400, zlink_msg_size (&rparts[0]));
+    zlink_multipart_close (rparts, rcount);
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_NO_DATA,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_DONTWAIT));
+
+    //  Draining the filler frees 1024B >= record_bytes (728B), so the exact
+    //  SEND_WRITABLE token must arrive with matching completion_id & context.
+    zlink_completion_t completion;
+    memset (&completion, 0, sizeof (completion));
+    completion.struct_size = sizeof (completion);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_completion_recv (dealer, &completion, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, completion.kind);
+    TEST_ASSERT_EQUAL_UINT64 (cid, completion.completion_id);
+    TEST_ASSERT_EQUAL_PTR (&user_tag, completion.user_context);
+    zlink_completion_close (&completion);
+
+    //  Subsequent 2-part DONTWAIT send of the same size succeeds cleanly.
+    tracked_buffer_t t2;
+    tracked_buffer_t t3;
+    init_tracked_heap_msg (&parts[0], 200, 'A', &t2);
+    init_tracked_heap_msg (&parts[1], 400, 'B', &t3);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (dealer, parts, 2, ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[0]));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[1]));
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (2, rcount);
+    TEST_ASSERT_EQUAL_UINT (200, zlink_msg_size (&rparts[0]));
+    TEST_ASSERT_EQUAL_UINT (400, zlink_msg_size (&rparts[1]));
+    zlink_multipart_close (rparts, rcount);
+    TEST_ASSERT_EQUAL_INT (1, t2.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (1, t3.free_count.load (std::memory_order_acquire));
+
+    test_context_socket_close (dealer);
+    test_context_socket_close (router);
+}
+
+//  S3 behavioral invariance (ROUTER no-route): zlink_send_rid DONTWAIT
+//  multipart to an unknown RID must free every heap part exactly once with no
+//  double-free or leak under both mandatory=1 (EHOSTUNREACH) and mandatory=0
+//  (silent drop). Must pass identically with or without S3 retry copies.
+void test_s3_router_dontwait_multipart_no_route_mandatory_and_non_mandatory ()
+{
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    configure_basic_socket (router);
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK,
+                           zlink_bind (router, "inproc://s3-router-no-route"));
+
+    zlink_routing_id_t unknown_rid;
+    memset (&unknown_rid, 0, sizeof (unknown_rid));
+    unknown_rid.size = 12;
+    memcpy (unknown_rid.data, "no-such-peer", 12);
+
+    //  1) mandatory = 1 -> ZLINK_SUBMIT_NOT_CONNECTED / EHOSTUNREACH
+    {
+        const int mandatory = 1;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
+          zlink_set_router_option (router, ZLINK_ROUTER_OPT_MANDATORY,
+                                   &mandatory, sizeof (mandatory)));
+
+        tracked_buffer_t t0;
+        tracked_buffer_t t1;
+        zlink_msg_t parts[2];
+        init_tracked_heap_msg (&parts[0], 128, 'M', &t0);
+        init_tracked_heap_msg (&parts[1], 128, 'N', &t1);
+
+        int user_tag = 7;
+        zlink_completion_id_t cid = UINT64_MAX;
+        errno = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_NOT_CONNECTED,
+          zlink_send_rid (router, &unknown_rid, parts, 2,
+                          ZLINK_SEND_FLAGS_DONTWAIT, &user_tag, &cid));
+        TEST_ASSERT_EQUAL_INT (EHOSTUNREACH, zlink_errno ());
+        TEST_ASSERT_EQUAL_UINT64 (0, cid);
+        TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[0]));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[1]));
+        TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
+    }
+
+    //  2) mandatory = 0 -> silent drop, ZLINK_SUBMIT_OK, parts freed once
+    {
+        const int mandatory = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
+          zlink_set_router_option (router, ZLINK_ROUTER_OPT_MANDATORY,
+                                   &mandatory, sizeof (mandatory)));
+
+        tracked_buffer_t t0;
+        tracked_buffer_t t1;
+        zlink_msg_t parts[2];
+        init_tracked_heap_msg (&parts[0], 128, 'X', &t0);
+        init_tracked_heap_msg (&parts[1], 128, 'Y', &t1);
+
+        zlink_completion_id_t cid = UINT64_MAX;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send_rid (router, &unknown_rid, parts, 2,
+                          ZLINK_SEND_FLAGS_DONTWAIT, NULL, &cid));
+        TEST_ASSERT_EQUAL_UINT64 (0, cid);
+        TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[0]));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[1]));
+        TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
+    }
+
+    test_context_socket_close (router);
+}
+
+//  S3 behavioral invariance (ROUTER mid-record HWM): zlink_send_rid DONTWAIT
+//  2-part send whose first part enters the pipe and whose second part exceeds
+//  byte HWM must roll back part 0, free both heap buffers once, emit no
+//  partial record to DEALER, and deliver SEND_WRITABLE for the exact peer RID
+//  and token once the filler drains.
+void test_s3_router_dontwait_multipart_mid_hwm_rollback_and_writable_token ()
+{
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (router);
+    configure_basic_socket (dealer);
+
+    const char *dealer_id = "dealer-r";
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_routing_id (dealer, dealer_id, strlen (dealer_id)));
+
+    const uint64_t half_hwm = 512;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_SNDHWM, &half_hwm,
+                        sizeof (half_hwm)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_RCVHWM, &half_hwm,
+                        sizeof (half_hwm)));
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK,
+                           zlink_bind (router, "inproc://s3-router-mid-hwm"));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONNECT_OK, zlink_connect (dealer, "inproc://s3-router-mid-hwm"));
+
+    //  Prime route from DEALER -> ROUTER so ROUTER learns dealer_rid.
+    zlink_msg_t hello;
+    init_msg_str (&hello, "hi");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (dealer, &hello, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+
+    const zlink_routing_id_t *src = NULL;
+    zlink_reply_token_t tok = 0;
+    zlink_msg_t rparts[4];
+    size_t rcount = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_NOT_NULL (src);
+    zlink_routing_id_t dealer_rid = *src;
+    zlink_multipart_close (rparts, rcount);
+
+    //  Queue 400B filler on ROUTER -> DEALER (464B in flight, 560B remaining).
+    zlink_msg_t filler;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init_size (&filler, 400));
+    memset (zlink_msg_data (&filler), 'R', 400);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send_rid (router, &dealer_rid, &filler, 1,
+                      ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL));
+
+    //  2-part DONTWAIT: part 0 (200B -> 264B) enters pipe, part 1 (400B -> 464B)
+    //  exceeds 1024B byte HWM and rolls part 0 back.
+    tracked_buffer_t t0;
+    tracked_buffer_t t1;
+    zlink_msg_t parts[2];
+    init_tracked_heap_msg (&parts[0], 200, 'S', &t0);
+    init_tracked_heap_msg (&parts[1], 400, 'T', &t1);
+
+    int user_tag = 99;
+    zlink_completion_id_t cid = 0;
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_BACKPRESSURED,
+      zlink_send_rid (router, &dealer_rid, parts, 2, ZLINK_SEND_FLAGS_DONTWAIT,
+                      &user_tag, &cid));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
+    TEST_ASSERT_TRUE (cid != 0);
+
+    TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[0]));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[1]));
+    TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
+
+    //  DEALER must receive only the 400B filler and NO partial part 0.
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (dealer, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (1, rcount);
+    TEST_ASSERT_EQUAL_UINT (400, zlink_msg_size (&rparts[0]));
+    zlink_multipart_close (rparts, rcount);
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_NO_DATA,
+      zlink_recv (dealer, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_DONTWAIT));
+
+    //  ROUTER must receive the exact SEND_WRITABLE token for dealer_rid.
+    zlink_completion_t completion;
+    memset (&completion, 0, sizeof (completion));
+    completion.struct_size = sizeof (completion);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_completion_recv (router, &completion, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, completion.kind);
+    TEST_ASSERT_EQUAL_UINT64 (cid, completion.completion_id);
+    TEST_ASSERT_EQUAL_PTR (&user_tag, completion.user_context);
+    TEST_ASSERT_EQUAL_UINT8 (dealer_rid.size, completion.peer_rid.size);
+    TEST_ASSERT_EQUAL_MEMORY (dealer_rid.data, completion.peer_rid.data,
+                              dealer_rid.size);
+    zlink_completion_close (&completion);
+
+    //  Subsequent 2-part routed send delivers cleanly.
+    tracked_buffer_t t2;
+    tracked_buffer_t t3;
+    init_tracked_heap_msg (&parts[0], 200, 'U', &t2);
+    init_tracked_heap_msg (&parts[1], 400, 'V', &t3);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send_rid (router, &dealer_rid, parts, 2, ZLINK_SEND_FLAGS_DONTWAIT,
+                      NULL, NULL));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[0]));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[1]));
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (dealer, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (2, rcount);
+    TEST_ASSERT_EQUAL_UINT (200, zlink_msg_size (&rparts[0]));
+    TEST_ASSERT_EQUAL_UINT (400, zlink_msg_size (&rparts[1]));
+    zlink_multipart_close (rparts, rcount);
+    TEST_ASSERT_EQUAL_INT (1, t2.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (1, t3.free_count.load (std::memory_order_acquire));
+
+    test_context_socket_close (dealer);
+    test_context_socket_close (router);
+}
 } // namespace
 
 int main ()
@@ -690,5 +1051,11 @@ int main ()
     RUN_TEST (test_s1_weighted_order_100_300_and_tiebreak_match_both_modes);
     RUN_TEST (test_s1_ordinary_hwm_fallback_and_none_endpoint_pinning);
     RUN_TEST (test_item5_consolidated_validation_preserves_fault_and_zero_weight);
+    RUN_TEST (
+      test_s3_dealer_dontwait_multipart_mid_hwm_rollback_and_writable_token);
+    RUN_TEST (
+      test_s3_router_dontwait_multipart_no_route_mandatory_and_non_mandatory);
+    RUN_TEST (
+      test_s3_router_dontwait_multipart_mid_hwm_rollback_and_writable_token);
     return UNITY_END ();
 }
