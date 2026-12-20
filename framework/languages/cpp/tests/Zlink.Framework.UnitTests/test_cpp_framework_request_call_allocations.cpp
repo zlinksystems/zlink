@@ -424,12 +424,12 @@ void encode_request_primitive (fw::serializer_registry_t &serializers,
                                std::string channel_name,
                                std::string packet_name,
                                std::chrono::milliseconds timeout,
-                               fw::channel_request_call_t::metadata_map_t metadata)
+                               const fw::channel_request_call_t::metadata_map_t &metadata)
 {
     fw::runtime::messaging::client_call_codec_t codec;
     auto header = codec.create_envelope (fw::runtime::messaging::message_kind_t::request,
                                          channel_name, packet_name, timeout);
-    header.metadata = std::move (metadata);
+    header.metadata = metadata;
     (void) codec.encode_payload_parts (
       std::move (header), serializers.get<payload_t> ().serialize_with_content_type (payload_t{}));
 }
