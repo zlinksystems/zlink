@@ -209,7 +209,8 @@ struct public_part_delivery_hold_admission_t
       socket_base_t *socket_,
       public_part_delivery_hold_failure_guard_t *failure_guard_) :
         socket (socket_),
-        failure_guard (failure_guard_)
+        failure_guard (failure_guard_),
+        began (false)
     {
     }
 
@@ -221,10 +222,16 @@ struct public_part_delivery_hold_admission_t
             errno = EFAULT;
             return -1;
         }
+        // Runs in the receive attempt turn: a REQUEST admitted after this
+        // check cannot have its REPLY in the FIFO during this attempt.
+        self->began = false;
+        if (!self->socket->private_inbound_possible ())
+            return 0;
         const int rc =
           self->socket->begin_public_part_receive_delivery_hold ();
         if (rc == 0 && self->failure_guard)
             self->failure_guard->arm ();
+        self->began = rc == 0;
         return rc;
     }
 
@@ -232,15 +239,17 @@ struct public_part_delivery_hold_admission_t
     {
         public_part_delivery_hold_admission_t *self =
           static_cast<public_part_delivery_hold_admission_t *> (userdata_);
-        if (self && self->socket) {
+        if (self && self->socket && self->began) {
             self->socket->end_public_part_receive_delivery_hold ();
             if (self->failure_guard)
                 self->failure_guard->release ();
+            self->began = false;
         }
     }
 
     socket_base_t *socket;
     public_part_delivery_hold_failure_guard_t *failure_guard;
+    bool began;
 };
 
 typedef reply_target_store_t<router_reply_target_t>
@@ -1228,7 +1237,7 @@ int recv_dealer_record (
     received_pipe_pin_t source_pipe_pin (source_pipe);
     if (first_recv_rc != 0)
         return -1;
-    if (public_part_receive_)
+    if (public_part_receive_ && public_delivery_hold_admission.began)
         handle_.socket->bind_public_part_receive_delivery_hold (source_pipe);
 
     const bool first_has_more =
@@ -1257,7 +1266,7 @@ int recv_dealer_record (
     }
     if (export_rc != 0)
         return -1;
-    if (public_part_receive_) {
+    if (public_part_receive_ && public_delivery_hold_admission.began) {
         *public_part_delivery_hold_out_ = true;
         public_delivery_hold_guard.release ();
     }

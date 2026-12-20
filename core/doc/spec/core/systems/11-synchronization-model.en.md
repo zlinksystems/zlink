@@ -343,7 +343,7 @@ guarding state.
 
 | Section | Order |
 |---|---|
-| Command drain | socket turn → mailbox lock (short snapshot) → submit-progress lock when a waiter exists |
+| Command drain | socket turn → mailbox lock (only while a poller or descriptor consumer is registered) → submit-progress lock when a waiter exists. Registering and ending a command-wait observation uses seq_cst atomics and a fence, not the mailbox lock |
 | First publication of an attach | socket turn → monitor lock |
 | Auto-HWM full replan | recalculation lock → state lock / socket-pin lock (released right after pinning) / option lock → socket Auto-HWM lock → monitor lock → pipe endpoint lock |
 | Auto-HWM incremental extension | recalculation lock → state lock → option lock → registry lock → (registry released) pipe endpoint lock → socket Auto-HWM lock → state lock |
@@ -357,7 +357,11 @@ mutex in the pipe or the fair queue. A ROUTER or DEALER multipart record keeps o
 record scope, while PAIR, SUB, and STREAM acquire the turn per frame. Either way, the receive bit
 blocks another data-receive call. At each message boundary the C3 ledger writer issues one sequence exchange and three
 release stores. A mailbox producer takes the lock once per command and signals only on the
-transition above.
+transition above. When no poller and no descriptor consumer is registered, the command owner does not take the
+mailbox lock in `signal_pollers`. That check and poller registration are ordered by a seq_cst fence on each side
+(owner: change readiness → fence → check registration; poller: register → fence → check readiness). Before it
+sleeps, the command owner rechecks the command-arrival hint within a short bound (256 pauses) and sleeps under the
+mailbox lock only if nothing arrived.
 
 ## 7. Change procedure
 
