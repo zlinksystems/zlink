@@ -85,13 +85,18 @@ test('different Spot subscription registrations remain independent', () => {
 
 for (const kind of ['spotPacketHandlers', 'spotSubscriptionHandlers', 'spotActorSendHandlers', 'spotActorRequestHandlers', 'entrySpotPacketHandlers', 'entrySpotActorSendHandlers']) {
   test(`${kind} rejects a base owner at startup and accepts an exact owner`, () => {
-    const { createFrameworkRegistration, ZLinkConfigurationException } = require('../../packages/framework/dist/internal');
+    const {
+      createFrameworkRegistration,
+      ZLinkConfigurationException,
+      ZLinkInMemoryProviderLocationStore
+    } = require('../../packages/framework/dist/internal');
     class BaseSpot {}
     class DerivedSpot extends BaseSpot {}
     class OwnerHandler {}
     class PlayerActor {}
     const entry = kind.startsWith('entry');
     const options = (concrete) => ({
+      locations: { storeInstance: new ZLinkInMemoryProviderLocationStore() },
       spotNodes: { owner: {
         router: { bind: 'tcp://127.0.0.1:0' },
         ...(entry ? { entrySpotType: concrete } : { spotFactories: [concrete] }),
@@ -120,7 +125,10 @@ test('Nest handler scan rejects a base Spot owner through the startup validator'
   require('reflect-metadata');
   const { createDiscoveredRegistration } = require('../../packages/nestjs/dist/registration-composer');
   const { zlinkSpotPacketHandler } = require('../../packages/nestjs/dist/decorators');
-  const { ZLinkConfigurationException } = require('../../packages/framework/dist/internal');
+  const {
+    ZLinkConfigurationException,
+    ZLinkInMemoryProviderLocationStore
+  } = require('../../packages/framework/dist/internal');
   class BaseSpot {}
   class DerivedSpot extends BaseSpot {}
   class ScannedOwnerHandler { async handle() {} }
@@ -128,6 +136,7 @@ test('Nest handler scan rejects a base Spot owner through the startup validator'
   const discovery = { getProviders: () => [{ token: ScannedOwnerHandler, metatype: ScannedOwnerHandler }] };
   const moduleRef = { get: () => undefined };
   const registration = (concrete) => createDiscoveredRegistration({
+    locations: { storeInstance: new ZLinkInMemoryProviderLocationStore() },
     spotNodes: { owner: { router: { bind: 'tcp://127.0.0.1:0' }, spotFactories: [concrete] } }
   }, discovery, moduleRef);
   assert.throws(() => registration(DerivedSpot), (error) => {
@@ -138,6 +147,7 @@ test('Nest handler scan rejects a base Spot owner through the startup validator'
   assert.doesNotThrow(() => registration(BaseSpot));
   for (const sameNode of [false, true]) {
     assert.doesNotThrow(() => createDiscoveredRegistration({
+      locations: { storeInstance: new ZLinkInMemoryProviderLocationStore() },
       spotNodes: {
         owner: { router: { bind: 'tcp://127.0.0.1:0' }, spotFactories: sameNode ? [BaseSpot, DerivedSpot] : [BaseSpot] },
         ...(sameNode ? {} : { derived: { router: { bind: 'tcp://127.0.0.1:0' }, spotFactories: [DerivedSpot] } })
