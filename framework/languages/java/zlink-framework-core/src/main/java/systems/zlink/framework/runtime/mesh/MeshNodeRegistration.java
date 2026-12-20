@@ -287,7 +287,7 @@ public final class MeshNodeRegistration implements ZLinkMeshNodeBuilder {
     }
 
     public boolean requiresRelocationStore() {
-        return !relocatableInstanceSpotFactories.isEmpty();
+        return !relocatableInstanceSpotFactories.isEmpty() || hasRelocatableFactories();
     }
 
     public boolean hasRelocatableFactories() {
