@@ -176,10 +176,10 @@ int zlink::pair_t::xsend (
     return 0;
 }
 
-bool zlink::pair_t::xtry_send_complete_record (
-  const zlink_routing_id_t *target_rid_, msg_t *parts_, size_t part_count_)
+bool zlink::pair_t::xtry_send_complete_record (msg_t *parts_,
+                                               size_t part_count_)
 {
-    if (target_rid_ || !parts_ || part_count_ < 2 || !_pipe)
+    if (!parts_ || part_count_ < 2 || !_pipe)
         return false;
 #ifdef ZLINK_BUILD_TESTS
     // Preserve the per-frame test interception contract by falling back to
