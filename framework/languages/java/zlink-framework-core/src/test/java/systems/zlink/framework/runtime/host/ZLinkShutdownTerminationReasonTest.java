@@ -1,15 +1,13 @@
 package systems.zlink.framework.runtime.host;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 
+import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.ZLinkMessageContext;
+import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.channels.ZLinkRequestHandler;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
@@ -22,82 +20,64 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkMeshBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMonitoringBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkSpotBackendAdapter;
 import systems.zlink.framework.runtime.internal.backend.ZLinkStreamBackendAdapter;
-import systems.zlink.framework.runtime.internal.execution.ZLinkDrainDeadline;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.spots.*;
+import systems.zlink.framework.testsupport.ZLinkHostServing;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ExecutionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Verifies the centralized shutdown termination reason rule (05-host-relocation-flow.ko.md §14):
- * handed-off Store call -> TeardownFailed, else expired deadline -> DeadlineExceeded, else
- * TeardownFailed.
+ * Verifies the centralized shutdown termination reason rule through the public {@link
+ * ZLinkFrameworkRuntime#shutdown(Duration)} path (05-host-relocation-flow.ko.md §14): handed-off
+ * Store call -> TeardownFailed, else expired deadline -> DeadlineExceeded, else TeardownFailed.
  */
 final class ZLinkShutdownTerminationReasonTest {
     private static final long WAIT_SECONDS = 15;
-    private static final long DEADLINE_NANOS = TimeUnit.SECONDS.toNanos(60);
+    private static final Duration LONG_DEADLINE = Duration.ofSeconds(15);
+    private static final Duration SHORT_DEADLINE = Duration.ofMillis(80);
 
-    enum Case {
-        PRE_DEADLINE(ZLinkTerminationReason.TEARDOWN_FAILED),
-        POST_DEADLINE(ZLinkTerminationReason.DEADLINE_EXCEEDED),
-        HANDED_OFF(ZLinkTerminationReason.TEARDOWN_FAILED);
+    private static volatile SpotProbe activeProbe;
 
-        final ZLinkTerminationReason expected;
-
-        Case(ZLinkTerminationReason expected) {
-            this.expected = expected;
-        }
-    }
-
-    @ParameterizedTest
-    @EnumSource(Case.class)
-    void synchronousDrainStartFailureClassifiesBySingleRule(Case scenario) throws Exception {
-        var store = new ControlledStore();
+    @Test
+    void normalShutdownReturnsStoppedNone() throws Exception {
         var options = new DefaultZLinkFrameworkOptions();
         configureQuietLease(options);
-        options.addLocationStore(store);
-        options.addRouteMesh("sync-drain-" + UUID.randomUUID())
-                .listen("inproc://sync-drain-" + UUID.randomUUID());
-        var runtime = ZLinkFrameworkRuntimeTestAccess.start(options, failingDrainStartProvider());
-        try {
-            runtime.startupCompletion().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
-            var fakeNow = installFakeDeadline(runtime, scenario);
-            var activeCall = scenario == Case.HANDED_OFF ? holdStoreCall(runtime, store) : null;
-            try {
-                if (scenario == Case.HANDED_OFF) {
-                    runtime.registration.locations().expireStores();
-                }
-                var completion = new CompletableFuture<ZLinkTerminationResult>();
-                runtime.activeTermination.set(completion);
-                runtime.startTermination(completion, null);
-                var terminal = completion.get(WAIT_SECONDS, TimeUnit.SECONDS);
-                assertEquals(ZLinkTerminationOutcome.FORCE_STOPPED, terminal.outcome());
-                assertEquals(scenario.expected, terminal.reason());
-                assertTrue(fakeNow.get() >= 0);
-            } finally {
-                releaseStoreCall(activeCall);
-            }
-        } finally {
-            closeIgnoringExpectedFailure(runtime);
+        options.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+        options.addClientServerChannel("normal-cs-" + UUID.randomUUID())
+                .server()
+                .listen(0)
+                .addRequestHandler(EchoHandler.class, String.class, String.class);
+        options.addRouteMesh("normal-mesh-" + UUID.randomUUID())
+                .listen("inproc://normal-mesh-" + UUID.randomUUID());
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            ZLinkHostServing.await(runtime);
+            var result =
+                    runtime.shutdown(LONG_DEADLINE)
+                            .toCompletableFuture()
+                            .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(ZLinkFrameworkTerminationOutcome.STOPPED, result.outcome());
+            assertEquals(ZLinkFrameworkTerminationReason.NONE, result.reason());
+            assertEquals(result, runtime.status().terminationResult().orElseThrow());
         }
     }
 
-    @ParameterizedTest
-    @EnumSource(Case.class)
-    void markerPublishedFailureClassifiesBySingleRule(Case scenario) throws Exception {
+    @Test
+    void drainingPublicationFailureBeforeDeadlineReportsTeardownFailed() throws Exception {
         var store = new ControlledStore();
         var options = new DefaultZLinkFrameworkOptions();
         configureQuietLease(options);
@@ -106,252 +86,331 @@ final class ZLinkShutdownTerminationReasonTest {
                 .server()
                 .listen(0)
                 .addRequestHandler(EchoHandler.class, String.class, String.class);
-        var runtime = ZLinkFrameworkRuntimeTestAccess.start(options);
-        try {
-            runtime.startupCompletion().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
-            installFakeDeadline(runtime, scenario);
-            if (scenario == Case.PRE_DEADLINE) {
-                store.failDrainingWrite.set(true);
-            } else if (scenario == Case.POST_DEADLINE) {
-                // Expire with no active Store calls: subsequent markDraining() submission fails
-                // with ZLinkStoreLifetime.Handoff (CancellationException) and handedOff == false.
-                runtime.registration.locations().expireStores();
-                assertFalse(runtime.registration.locations().handedOffStoreCalls());
-            } else {
-                store.holdDrainingWrite.set(true);
-            }
-            var completion = new CompletableFuture<ZLinkTerminationResult>();
-            runtime.activeTermination.set(completion);
-            runtime.startTermination(completion, null);
-            try {
-                if (scenario == Case.HANDED_OFF) {
-                    store.drainingWriteEntered.get(WAIT_SECONDS, TimeUnit.SECONDS);
-                    runtime.registration.locations().expireStores();
-                    assertTrue(runtime.registration.locations().handedOffStoreCalls());
-                }
-                var terminal = completion.get(WAIT_SECONDS, TimeUnit.SECONDS);
-                assertEquals(ZLinkTerminationOutcome.FORCE_STOPPED, terminal.outcome());
-                assertEquals(scenario.expected, terminal.reason());
-                if (scenario == Case.POST_DEADLINE) {
-                    assertFalse(runtime.registration.locations().handedOffStoreCalls());
-                }
-            } finally {
-                store.releaseDrainingWrite.complete(new ZLinkStoreWriteConflict(Instant.now()));
-            }
-        } finally {
-            closeIgnoringExpectedFailure(runtime);
-        }
-    }
-
-    @ParameterizedTest
-    @EnumSource(Case.class)
-    void ownerCleanupFailureClassifiesBySingleRule(Case scenario) throws Exception {
-        var store = new ControlledStore();
-        var options = new DefaultZLinkFrameworkOptions();
-        configureQuietLease(options);
-        options.addLocationStore(store);
-        var executor = Executors.newVirtualThreadPerTaskExecutor();
-        var runtime =
-                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
-                        options,
-                        new ZLinkJavaBackendAdapterFactory(),
-                        ZLinkHandlerActivator.reflection(),
-                        null,
-                        new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                .channelInfrastructureExecutor(failChannelCleanup(executor)));
-        try {
-            runtime.startupCompletion().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
-            installFakeDeadline(runtime, scenario);
-            var activeCall = scenario == Case.HANDED_OFF ? holdStoreCall(runtime, store) : null;
-            try {
-                if (scenario == Case.HANDED_OFF) {
-                    runtime.registration.locations().expireStores();
-                }
-                runtime.completeDrainOnTeardownThread();
-                var result = runtime.drained.get(WAIT_SECONDS, TimeUnit.SECONDS);
-                assertEquals(
-                        scenario.expected == ZLinkTerminationReason.DEADLINE_EXCEEDED
-                                ? ZLinkFrameworkRuntime.InternalDrainForceReason.DEADLINE_EXCEEDED
-                                : ZLinkFrameworkRuntime.InternalDrainForceReason.TEARDOWN_FAILED,
-                        ((ZLinkFrameworkRuntime.InternalForceStopped) result).reason());
-            } finally {
-                releaseStoreCall(activeCall);
-            }
-        } finally {
-            closeIgnoringExpectedFailure(runtime);
-        }
-    }
-
-    @ParameterizedTest
-    @EnumSource(Case.class)
-    void forceStopOnTeardownThreadWithCloseFailureClassifiesBySingleRule(Case scenario)
-            throws Exception {
-        var store = new ControlledStore();
-        var options = new DefaultZLinkFrameworkOptions();
-        configureQuietLease(options);
-        options.addLocationStore(store);
-        var executor = Executors.newVirtualThreadPerTaskExecutor();
-        var runtime =
-                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
-                        options,
-                        new ZLinkJavaBackendAdapterFactory(),
-                        ZLinkHandlerActivator.reflection(),
-                        null,
-                        new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                .channelInfrastructureExecutor(failChannelCleanup(executor)));
-        try {
-            runtime.startupCompletion().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
-            installFakeDeadline(runtime, scenario);
-            var activeCall = scenario == Case.HANDED_OFF ? holdStoreCall(runtime, store) : null;
-            try {
-                if (scenario == Case.HANDED_OFF) {
-                    runtime.registration.locations().expireStores();
-                }
-                var failure =
-                        scenario == Case.POST_DEADLINE
-                                ? null
-                                : new IllegalStateException("pre-deadline failure");
-                runtime.forceStop(failure);
-                var result = runtime.drained.get(WAIT_SECONDS, TimeUnit.SECONDS);
-                assertEquals(
-                        scenario.expected == ZLinkTerminationReason.DEADLINE_EXCEEDED
-                                ? ZLinkFrameworkRuntime.InternalDrainForceReason.DEADLINE_EXCEEDED
-                                : ZLinkFrameworkRuntime.InternalDrainForceReason.TEARDOWN_FAILED,
-                        ((ZLinkFrameworkRuntime.InternalForceStopped) result).reason());
-            } finally {
-                releaseStoreCall(activeCall);
-            }
-        } finally {
-            closeIgnoringExpectedFailure(runtime);
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            ZLinkHostServing.await(runtime);
+            store.failDrainingWrite.set(true);
+            var result =
+                    runtime.shutdown(LONG_DEADLINE)
+                            .toCompletableFuture()
+                            .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
+            assertEquals(ZLinkFrameworkTerminationReason.TEARDOWN_FAILED, result.reason());
+            assertEquals(result, runtime.status().terminationResult().orElseThrow());
         }
     }
 
     @Test
-    void preDeadlineForceStopLatchesTeardownFailedEvenIfDeadlineExpiresDuringTeardown()
-            throws Exception {
-        var entered = new CompletableFuture<Void>();
-        var release = new CompletableFuture<Void>();
+    void drainingPublicationHandedOffStoreCallReportsTeardownFailed() throws Exception {
+        var store = new ControlledStore();
+        var options = new DefaultZLinkFrameworkOptions();
+        configureQuietLease(options);
+        options.addLocationStore(store);
+        options.addClientServerChannel("marker-cs-" + UUID.randomUUID())
+                .server()
+                .listen(0)
+                .addRequestHandler(EchoHandler.class, String.class, String.class);
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            ZLinkHostServing.await(runtime);
+            store.holdDrainingWrite.set(true);
+            var shutdown = runtime.shutdown(SHORT_DEADLINE).toCompletableFuture();
+            try {
+                store.drainingWriteEntered.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                var result = shutdown.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
+                assertEquals(ZLinkFrameworkTerminationReason.TEARDOWN_FAILED, result.reason());
+                assertEquals(result, runtime.status().terminationResult().orElseThrow());
+            } finally {
+                store.releaseDrainingWrite.complete(new ZLinkStoreWriteConflict(Instant.now()));
+            }
+        }
+    }
+
+    @Test
+    void synchronousDrainStartFailureBeforeDeadlineReportsTeardownFailed() throws Exception {
+        var options = new DefaultZLinkFrameworkOptions();
+        configureQuietLease(options);
+        options.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+        options.addRouteMesh("sync-drain-" + UUID.randomUUID())
+                .listen("inproc://sync-drain-" + UUID.randomUUID());
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.start(
+                        options, meshAdapterProvider(true, new CompletableFuture<>()))) {
+            ZLinkHostServing.await(runtime);
+            var result =
+                    runtime.shutdown(LONG_DEADLINE)
+                            .toCompletableFuture()
+                            .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
+            assertEquals(ZLinkFrameworkTerminationReason.TEARDOWN_FAILED, result.reason());
+            assertEquals(result, runtime.status().terminationResult().orElseThrow());
+        }
+    }
+
+    @Test
+    void ownerCleanupFailureBeforeDeadlineReportsTeardownFailed() throws Exception {
+        var options = new DefaultZLinkFrameworkOptions();
+        configureQuietLease(options);
+        options.addLocationStore(new ZLinkInMemoryProviderLocationStore());
         var executor = Executors.newVirtualThreadPerTaskExecutor();
-        var blockedExecutor =
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                        options,
+                        new ZLinkJavaBackendAdapterFactory(),
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                .channelInfrastructureExecutor(
+                                        failChannelCleanup(
+                                                executor,
+                                                new IllegalStateException(
+                                                        "injected executor cleanup failure"))))) {
+            ZLinkHostServing.await(runtime);
+            var result =
+                    runtime.shutdown(LONG_DEADLINE)
+                            .toCompletableFuture()
+                            .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
+            assertEquals(ZLinkFrameworkTerminationReason.TEARDOWN_FAILED, result.reason());
+            assertEquals(result, runtime.status().terminationResult().orElseThrow());
+        }
+    }
+
+    @Test
+    void ownerCleanupHandedOffStoreCallReportsTeardownFailed() throws Exception {
+        var store = new ControlledStore();
+        var options = new DefaultZLinkFrameworkOptions();
+        configureQuietLease(options);
+        options.addLocationStore(store);
+        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+            ZLinkHostServing.await(runtime);
+            store.holdAuthorityScan.set(true);
+            var shutdown = runtime.shutdown(SHORT_DEADLINE).toCompletableFuture();
+            try {
+                store.authorityScanEntered.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                var result = shutdown.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
+                assertEquals(ZLinkFrameworkTerminationReason.TEARDOWN_FAILED, result.reason());
+                assertEquals(result, runtime.status().terminationResult().orElseThrow());
+            } finally {
+                store.releaseAuthorityScan.complete(
+                        new ZLinkStoreScanPageResult(
+                                new ZLinkStoreScanPage(List.of(), null, Instant.now())));
+            }
+        }
+    }
+
+    @Test
+    void ownerCleanupFailureAfterDeadlineWithoutHandoffReportsDeadlineExceeded() throws Exception {
+        var deadlineFired = new CompletableFuture<Void>();
+        var options = new DefaultZLinkFrameworkOptions();
+        configureQuietLease(options);
+        options.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+        options.addRouteMesh("owner-after-" + UUID.randomUUID())
+                .listen("inproc://owner-after-" + UUID.randomUUID());
+        var executor = Executors.newVirtualThreadPerTaskExecutor();
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                        options,
+                        meshAdapterProvider(false, deadlineFired),
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                .channelInfrastructureExecutor(
+                                        failChannelCleanupAfter(executor, deadlineFired)))) {
+            ZLinkHostServing.await(runtime);
+            var result =
+                    runtime.shutdown(SHORT_DEADLINE)
+                            .toCompletableFuture()
+                            .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
+            assertEquals(ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED, result.reason());
+            assertEquals(result, runtime.status().terminationResult().orElseThrow());
+        }
+    }
+
+    @Test
+    void forceStopAfterDeadlineWithCloseFailureAndNoHandoffReportsDeadlineExceeded()
+            throws Exception {
+        exerciseForceStopAfterDeadline(false);
+    }
+
+    @Test
+    void forceStopAfterDeadlineWithHandedOffStoreCallReportsTeardownFailed() throws Exception {
+        exerciseForceStopAfterDeadline(true);
+    }
+
+    private void exerciseForceStopAfterDeadline(boolean handoff) throws Exception {
+        var probe = new SpotProbe();
+        activeProbe = probe;
+        var deadlineFired = new CompletableFuture<Void>();
+        var store = new ControlledStore();
+        var options = new DefaultZLinkFrameworkOptions();
+        configureQuietLease(options);
+        options.addLocationStore(store);
+        if (handoff) {
+            options.addClientServerChannel("marker-cs-" + UUID.randomUUID())
+                    .server()
+                    .listen(0)
+                    .addRequestHandler(EchoHandler.class, String.class, String.class);
+        }
+        String meshName = "force-stop-" + UUID.randomUUID();
+        options.addRouteMesh(meshName)
+                .listen("tcp://127.0.0.1:0")
+                .setRoutingId(RoutingId.from("node-" + UUID.randomUUID()))
+                .objects()
+                .server()
+                .addSpotFactory("target", TargetSpot.class, factory -> factory.disableRelocation())
+                .addSpotFactory("source", SourceSpot.class, factory -> factory.disableRelocation());
+        var construction = new ZLinkFrameworkRuntimeTestAccess.Construction();
+        if (!handoff) {
+            // Avoid combining ClientServer's live receive loop with a proxy throwing before
+            // ZLinkChannelRuntime.closeCore's finally block closes receiveLoops.
+            var executor = Executors.newVirtualThreadPerTaskExecutor();
+            construction.channelInfrastructureExecutor(
+                    failChannelCleanupAfter(executor, deadlineFired));
+        }
+        var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                        options,
+                        meshAdapterProvider(false, deadlineFired),
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        construction);
+        CompletableFuture<ZLinkFrameworkTerminationResult> shutdown = null;
+        try {
+            ZLinkHostServing.await(runtime);
+            probe.target =
+                    runtime.spotManager()
+                            .create("target")
+                            .inMesh(meshName)
+                            .submit()
+                            .toCompletableFuture()
+                            .get(WAIT_SECONDS, TimeUnit.SECONDS)
+                            .spot()
+                            .spotId();
+            runtime.spotManager()
+                    .create("source")
+                    .inMesh(meshName)
+                    .submit()
+                    .toCompletableFuture()
+                    .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            probe.entered.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            if (handoff) {
+                store.holdDrainingWrite.set(true);
+            }
+            shutdown = runtime.shutdown(SHORT_DEADLINE).toCompletableFuture();
+            if (handoff) {
+                store.drainingWriteEntered.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            }
+            var result = shutdown.get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
+            assertEquals(
+                    handoff
+                            ? ZLinkFrameworkTerminationReason.TEARDOWN_FAILED
+                            : ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED,
+                    result.reason());
+            assertEquals(result, runtime.status().terminationResult().orElseThrow());
+        } finally {
+            store.releaseDrainingWrite.complete(new ZLinkStoreWriteConflict(Instant.now()));
+            probe.release.complete("late reply");
+            if (shutdown != null && shutdown.isDone()) {
+                runtime.close();
+            } else if (shutdown == null) {
+                runtime.close();
+            }
+        }
+    }
+
+    @Test
+    void preDeadlineTimeoutExceptionReportsTeardownFailed() throws Exception {
+        var options = new DefaultZLinkFrameworkOptions();
+        configureQuietLease(options);
+        options.addLocationStore(new ZLinkInMemoryProviderLocationStore());
+        var executor = Executors.newVirtualThreadPerTaskExecutor();
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                        options,
+                        new ZLinkJavaBackendAdapterFactory(),
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        new ZLinkFrameworkRuntimeTestAccess.Construction()
+                                .channelInfrastructureExecutor(
+                                        failChannelCleanup(
+                                                executor,
+                                                new CompletionException(
+                                                        new TimeoutException(
+                                                                "unrelated inner timeout")))))) {
+            ZLinkHostServing.await(runtime);
+            var result =
+                    runtime.shutdown(LONG_DEADLINE)
+                            .toCompletableFuture()
+                            .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
+            assertEquals(ZLinkFrameworkTerminationReason.TEARDOWN_FAILED, result.reason());
+            assertEquals(result, runtime.status().terminationResult().orElseThrow());
+        }
+    }
+
+    @Test
+    void preDeadlineFailureLatchesTeardownFailedEvenIfTeardownRunsPastDeadline() throws Exception {
+        var store = new ControlledStore();
+        var options = new DefaultZLinkFrameworkOptions();
+        configureQuietLease(options);
+        options.addLocationStore(store);
+        options.addClientServerChannel("marker-cs-" + UUID.randomUUID())
+                .server()
+                .listen(0)
+                .addRequestHandler(EchoHandler.class, String.class, String.class);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var executor = Executors.newVirtualThreadPerTaskExecutor();
+        var firstWait = new AtomicBoolean(true);
+        var slowExecutor =
                 (ExecutorService)
                         Proxy.newProxyInstance(
                                 ExecutorService.class.getClassLoader(),
                                 new Class<?>[] {ExecutorService.class},
                                 (proxy, method, args) -> {
-                                    if (method.getName().equals("awaitTermination")) {
-                                        entered.complete(null);
-                                        release.get(WAIT_SECONDS, TimeUnit.SECONDS);
-                                    }
                                     try {
-                                        return method.invoke(executor, args);
+                                        Object out = method.invoke(executor, args);
+                                        if (method.getName().equals("awaitTermination")
+                                                && firstWait.getAndSet(false)) {
+                                            release.countDown();
+                                        }
+                                        return out;
                                     } catch (InvocationTargetException error) {
                                         throw error.getCause();
                                     }
                                 });
         try (var runtime =
                 ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
-                        new DefaultZLinkFrameworkOptions(),
+                        options,
                         new ZLinkJavaBackendAdapterFactory(),
                         ZLinkHandlerActivator.reflection(),
                         null,
                         new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                .channelInfrastructureExecutor(blockedExecutor))) {
-            runtime.startupCompletion().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
-            long base = System.nanoTime();
-            long deadlineNanos = base + DEADLINE_NANOS;
-            var fakeNow = new AtomicLong(base);
-            runtime.terminationDeadline.set(
-                    new ZLinkDrainDeadline(Instant.EPOCH, deadlineNanos, fakeNow::get));
+                                .channelInfrastructureExecutor(slowExecutor))) {
+            ZLinkHostServing.await(runtime);
             executor.execute(
                     () -> {
+                        entered.countDown();
                         try {
-                            release.get(WAIT_SECONDS, TimeUnit.SECONDS);
-                        } catch (Exception ignored) {
+                            release.await();
+                        } catch (InterruptedException interrupted) {
                             Thread.currentThread().interrupt();
                         }
                     });
-            runtime.forceStop(new IllegalStateException("pre-deadline failure"));
-            try {
-                entered.get(WAIT_SECONDS, TimeUnit.SECONDS);
-                fakeNow.set(deadlineNanos);
-            } finally {
-                release.complete(null);
-            }
-            var result = runtime.drained.get(WAIT_SECONDS, TimeUnit.SECONDS);
-            assertEquals(
-                    ZLinkFrameworkRuntime.InternalDrainForceReason.TEARDOWN_FAILED,
-                    ((ZLinkFrameworkRuntime.InternalForceStopped) result).reason());
-        }
-    }
-
-    @ParameterizedTest
-    @EnumSource(Case.class)
-    void completeForcedStopIgnoresExceptionTypeAndUsesCentralizedRule(Case scenario)
-            throws Exception {
-        var store = new ControlledStore();
-        var options = new DefaultZLinkFrameworkOptions();
-        configureQuietLease(options);
-        options.addLocationStore(store);
-        var runtime = ZLinkFrameworkRuntimeTestAccess.start(options);
-        try {
-            runtime.startupCompletion().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
-            installFakeDeadline(runtime, scenario);
-            var activeCall = scenario == Case.HANDED_OFF ? holdStoreCall(runtime, store) : null;
-            try {
-                if (scenario == Case.HANDED_OFF) {
-                    runtime.registration.locations().expireStores();
-                }
-                Throwable failure =
-                        scenario == Case.PRE_DEADLINE
-                                ? new TimeoutException("unrelated inner timeout before deadline")
-                                : new IllegalStateException("non-timeout failure after deadline");
-                runtime.completeForcedStop(null, failure);
-                var result = runtime.drained.get(WAIT_SECONDS, TimeUnit.SECONDS);
-                assertEquals(
-                        scenario.expected == ZLinkTerminationReason.DEADLINE_EXCEEDED
-                                ? ZLinkFrameworkRuntime.InternalDrainForceReason.DEADLINE_EXCEEDED
-                                : ZLinkFrameworkRuntime.InternalDrainForceReason.TEARDOWN_FAILED,
-                        ((ZLinkFrameworkRuntime.InternalForceStopped) result).reason());
-            } finally {
-                releaseStoreCall(activeCall);
-            }
+            assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
+            store.failDrainingWrite.set(true);
+            var result =
+                    runtime.shutdown(SHORT_DEADLINE)
+                            .toCompletableFuture()
+                            .get(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, result.outcome());
+            assertEquals(ZLinkFrameworkTerminationReason.TEARDOWN_FAILED, result.reason());
+            assertEquals(result, runtime.status().terminationResult().orElseThrow());
         } finally {
-            closeIgnoringExpectedFailure(runtime);
-        }
-    }
-
-    @Test
-    void directCloseAfterDeadlineReportsDeadlineExceededWithoutHandoffAndTeardownFailedWithHandoff()
-            throws Exception {
-        for (boolean handoff : new boolean[] {false, true}) {
-            var store = new ControlledStore();
-            var options = new DefaultZLinkFrameworkOptions();
-            configureQuietLease(options);
-            options.addLocationStore(store);
-            try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
-                runtime.startupCompletion()
-                        .toCompletableFuture()
-                        .get(WAIT_SECONDS, TimeUnit.SECONDS);
-                var activeCall = handoff ? holdStoreCall(runtime, store) : null;
-                try {
-                    var closing = runtime.closeAsync(Duration.ZERO).toCompletableFuture();
-                    var failure =
-                            assertThrows(
-                                    ExecutionException.class,
-                                    () -> closing.get(WAIT_SECONDS, TimeUnit.SECONDS));
-                    assertFalse(failure.getCause() == null);
-                    var terminal = runtime.status().terminationResult().orElseThrow();
-                    assertEquals(
-                            ZLinkFrameworkTerminationOutcome.FORCE_STOPPED, terminal.outcome());
-                    assertEquals(
-                            handoff
-                                    ? ZLinkFrameworkTerminationReason.TEARDOWN_FAILED
-                                    : ZLinkFrameworkTerminationReason.DEADLINE_EXCEEDED,
-                            terminal.reason());
-                } finally {
-                    releaseStoreCall(activeCall);
-                }
-            }
+            release.countDown();
         }
     }
 
@@ -361,38 +420,8 @@ final class ZLinkShutdownTerminationReasonTest {
         options.configureLocations().setOwnerLeaseFencingMargin(Duration.ofNanos(1));
     }
 
-    private static void closeIgnoringExpectedFailure(ZLinkFrameworkRuntime runtime) {
-        try {
-            runtime.close();
-        } catch (ZLinkFrameworkShutdown.Failure ignored) {
-            // Expected when a test injects a teardown failure or expires the Store lifetime.
-        }
-    }
-
-    private static AtomicLong installFakeDeadline(ZLinkFrameworkRuntime runtime, Case scenario) {
-        long base = System.nanoTime();
-        long deadlineNanos = base + DEADLINE_NANOS;
-        var fakeNow = new AtomicLong(scenario == Case.PRE_DEADLINE ? base : deadlineNanos);
-        runtime.terminationDeadline.set(
-                new ZLinkDrainDeadline(Instant.EPOCH, deadlineNanos, fakeNow::get));
-        return fakeNow;
-    }
-
-    private static CompletableFuture<ZLinkStoreReadResult> holdStoreCall(
-            ZLinkFrameworkRuntime runtime, ControlledStore store) {
-        var held = new CompletableFuture<ZLinkStoreReadResult>();
-        runtime.registration.locations().lifetime(store).submit(() -> false, c -> held);
-        return held;
-    }
-
-    private static void releaseStoreCall(CompletableFuture<ZLinkStoreReadResult> held) {
-        if (held != null) {
-            held.complete(new ZLinkStoreReadMissing(Instant.now()));
-        }
-    }
-
-    private static ExecutorService failChannelCleanup(ExecutorService executor) {
-        var failure = new IllegalStateException("injected executor cleanup failure");
+    private static ExecutorService failChannelCleanup(
+            ExecutorService executor, RuntimeException failure) {
         return (ExecutorService)
                 Proxy.newProxyInstance(
                         ExecutorService.class.getClassLoader(),
@@ -409,7 +438,30 @@ final class ZLinkShutdownTerminationReasonTest {
                         });
     }
 
-    private static ZLinkBackendAdapterProvider failingDrainStartProvider() {
+    private static ExecutorService failChannelCleanupAfter(
+            ExecutorService executor, CompletableFuture<Void> condition) {
+        var failure = new IllegalStateException("injected executor cleanup failure");
+        return (ExecutorService)
+                Proxy.newProxyInstance(
+                        ExecutorService.class.getClassLoader(),
+                        new Class<?>[] {ExecutorService.class},
+                        (proxy, method, args) -> {
+                            if (method.getName().equals("isTerminated")) return false;
+                            try {
+                                var result = method.invoke(executor, args);
+                                if (method.getName().equals("awaitTermination")) {
+                                    condition.get(WAIT_SECONDS, TimeUnit.SECONDS);
+                                    throw failure;
+                                }
+                                return result;
+                            } catch (InvocationTargetException error) {
+                                throw error.getCause();
+                            }
+                        });
+    }
+
+    private static ZLinkBackendAdapterProvider meshAdapterProvider(
+            boolean failDrainStart, CompletableFuture<Void> cancelObserved) {
         var delegate = new ZLinkJavaBackendAdapterFactory();
         return new ZLinkBackendAdapterProvider() {
             @Override
@@ -433,8 +485,12 @@ final class ZLinkShutdownTerminationReasonTest {
                                     ZLinkInternalMeshNode.class.getClassLoader(),
                                     new Class<?>[] {ZLinkInternalMeshNode.class},
                                     (proxy, method, args) -> {
-                                        if (method.getName().equals("markServiceDraining")) {
+                                        if (failDrainStart
+                                                && method.getName().equals("markServiceDraining")) {
                                             throw new IllegalStateException("drain start failed");
+                                        }
+                                        if (method.getName().equals("cancelPendingOperations")) {
+                                            cancelObserved.complete(null);
                                         }
                                         try {
                                             return method.invoke(node, args);
@@ -466,13 +522,106 @@ final class ZLinkShutdownTerminationReasonTest {
         }
     }
 
+    static final class SpotProbe {
+        final CompletableFuture<Void> entered = new CompletableFuture<>();
+        final CompletableFuture<String> release = new CompletableFuture<>();
+        String target;
+    }
+
+    public record HoldRequest(String value) {}
+
+    public static final class TargetSpot implements ZLinkSpot<ZLinkActor> {
+        private final ZLinkSpotContext context;
+
+        public TargetSpot(ZLinkSpotContext context) {
+            this.context = context;
+        }
+
+        @Override
+        public ZLinkSpotContext context() {
+            return context;
+        }
+
+        @Override
+        public void configure() {
+            context.handlers().addHandler(HoldHandler.class);
+        }
+
+        @Override
+        public CompletionStage<Void> onJoinedActor(ZLinkActor actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> onLeaveActor(ZLinkActor actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class SourceSpot implements ZLinkSpot<ZLinkActor> {
+        private final ZLinkSpotContext context;
+        private ZLinkTimer timer;
+
+        public SourceSpot(ZLinkSpotContext context) {
+            this.context = context;
+        }
+
+        @Override
+        public ZLinkSpotContext context() {
+            return context;
+        }
+
+        @Override
+        public CompletionStage<Void> onJoinedActor(ZLinkActor actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> onLeaveActor(ZLinkActor actor) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletionStage<Void> onInitialize() {
+            return context.addTimer("request", Duration.ofMillis(10), RequestTimer.class, null)
+                    .thenAccept(created -> timer = created);
+        }
+    }
+
+    public static final class HoldHandler
+            implements ZLinkSpotRequestHandler<TargetSpot, HoldRequest, String> {
+        @Override
+        public CompletionStage<String> handle(TargetSpot spot, HoldRequest request) {
+            SpotProbe probe = activeProbe;
+            probe.entered.complete(null);
+            return probe.release;
+        }
+    }
+
+    public static final class RequestTimer implements ZLinkSpotTimerHandler<SourceSpot> {
+        @Override
+        public CompletionStage<Void> handle(SourceSpot spot, ZLinkTimerTick tick) {
+            SpotProbe probe = activeProbe;
+            spot.timer.cancel();
+            return spot.context()
+                    .outbound()
+                    .requestToSpot(probe.target, new HoldRequest("hold"))
+                    .submit(String.class)
+                    .handle((reply, error) -> null);
+        }
+    }
+
     private static final class ControlledStore implements ZLinkLocationStore {
         private final ZLinkInMemoryProviderLocationStore inner =
                 new ZLinkInMemoryProviderLocationStore();
         final AtomicBoolean failDrainingWrite = new AtomicBoolean();
         final AtomicBoolean holdDrainingWrite = new AtomicBoolean();
+        final AtomicBoolean holdAuthorityScan = new AtomicBoolean();
         final CompletableFuture<Void> drainingWriteEntered = new CompletableFuture<>();
         final CompletableFuture<ZLinkStoreWriteResult> releaseDrainingWrite =
+                new CompletableFuture<>();
+        final CompletableFuture<Void> authorityScanEntered = new CompletableFuture<>();
+        final CompletableFuture<ZLinkStoreScanResult> releaseAuthorityScan =
                 new CompletableFuture<>();
 
         @Override
@@ -489,7 +638,7 @@ final class ZLinkShutdownTerminationReasonTest {
                             .anyMatch(
                                     mutation ->
                                             mutation instanceof ZLinkStorePut put
-                                                    && isClientServerDescriptor(put.key()));
+                                                    && put.key().value().contains("marker-cs"));
             if (matches) {
                 if (failDrainingWrite.get()) {
                     return CompletableFuture.failedFuture(
@@ -506,11 +655,11 @@ final class ZLinkShutdownTerminationReasonTest {
         @Override
         public CompletionStage<ZLinkStoreScanResult> scan(
                 ZLinkStoreScanRequest request, ZLinkStoreCancellation cancellation) {
+            if (holdAuthorityScan.get() && request.prefix().startsWith("authority")) {
+                authorityScanEntered.complete(null);
+                return releaseAuthorityScan;
+            }
             return inner.scan(request, cancellation);
-        }
-
-        private static boolean isClientServerDescriptor(ZLinkStoreKey key) {
-            return key != null && key.value().contains("marker-cs");
         }
     }
 }

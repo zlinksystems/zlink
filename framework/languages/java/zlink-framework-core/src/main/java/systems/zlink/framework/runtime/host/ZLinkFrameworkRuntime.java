@@ -171,7 +171,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
     private long capacityMeasurementEpoch;
     private systems.zlink.framework.monitoring.ZLinkCoreHwmStatus lastCoreHwmStatus;
     private final AtomicBoolean coreHwmContextActive = new AtomicBoolean(false);
-    final ZLinkFrameworkRegistration registration;
+    private final ZLinkFrameworkRegistration registration;
     private final systems.zlink.framework.runtime.channels.ZLinkTopologyRuntimeViews
             topologyRuntime;
     private ZLinkRegisteredLocationStores locationStores;
@@ -190,7 +190,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
     private final CompletableFuture<Void> startupReady = new CompletableFuture<>();
     private final AtomicReference<ZLinkFrameworkRuntimeState> runtimeState =
             new AtomicReference<>(ZLinkFrameworkRuntimeState.PREPARING);
-    final AtomicReference<CompletableFuture<ZLinkTerminationResult>> activeTermination =
+    private final AtomicReference<CompletableFuture<ZLinkTerminationResult>> activeTermination =
             new AtomicReference<>();
     private final AtomicReference<RelocationOperation> activeRelocation = new AtomicReference<>();
     final AtomicReference<ZLinkDrainDeadline> terminationDeadline = new AtomicReference<>();
@@ -208,7 +208,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
     private final AtomicBoolean drainStarted = new AtomicBoolean(false);
     private final CompletableFuture<Throwable> forcedDrain = new CompletableFuture<>();
     private final ZLinkCloseGate closeGate = new ZLinkCloseGate();
-    final CompletableFuture<InternalDrainResult> drained = new CompletableFuture<>();
+    private final CompletableFuture<InternalDrainResult> drained = new CompletableFuture<>();
     // Shared, runtime-mutable message-flow mode cell, installed into the diagnostics
     // options so every surface observes setMessageFlowMode live.
     private final AtomicReference<ZLinkMessageFlowLogMode> messageFlowMode;
@@ -1942,7 +1942,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         return independentWaiter(candidate);
     }
 
-    void startTermination(
+    private void startTermination(
             CompletableFuture<ZLinkTerminationResult> completion,
             ZLinkTerminationReason forcedReason) {
         if (locationRuntime != null) {
@@ -2896,7 +2896,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         ZLinkTeardownExecutor.execute(this::completeDrainOnTeardownThread);
     }
 
-    void completeDrainOnTeardownThread() {
+    private void completeDrainOnTeardownThread() {
         if (drained.isDone()) {
             return;
         }
@@ -2906,7 +2906,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                 drained.complete(resolveShutdownResult(true, null, failure)));
     }
 
-    void forceStop(Throwable failure) {
+    private void forceStop(Throwable failure) {
         if (drained.isDone() || forcedDrain.isDone()) {
             return;
         }
@@ -2922,7 +2922,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         ZLinkTeardownExecutor.execute(() -> forceStopOnTeardownThread(initialReason, failure));
     }
 
-    void forceStopOnTeardownThread(
+    private void forceStopOnTeardownThread(
             InternalDrainForceReason initialReason, Throwable initialFailure) {
         if (drained.isDone()) {
             return;
@@ -2949,7 +2949,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
                                         }));
     }
 
-    void completeForcedStop(InternalDrainForceReason initialReason, Throwable failure) {
+    private void completeForcedStop(InternalDrainForceReason initialReason, Throwable failure) {
         drained.complete(resolveShutdownResult(false, initialReason, failure));
     }
 
@@ -3048,14 +3048,14 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         }
     }
 
-    sealed interface InternalDrainResult permits InternalDrained, InternalForceStopped {}
+    private sealed interface InternalDrainResult permits InternalDrained, InternalForceStopped {}
 
-    record InternalDrained() implements InternalDrainResult {}
+    private record InternalDrained() implements InternalDrainResult {}
 
-    record InternalForceStopped(InternalDrainForceReason reason, Throwable failure)
+    private record InternalForceStopped(InternalDrainForceReason reason, Throwable failure)
             implements InternalDrainResult {}
 
-    enum InternalDrainForceReason {
+    private enum InternalDrainForceReason {
         DEADLINE_EXCEEDED,
         TEARDOWN_FAILED
     }
