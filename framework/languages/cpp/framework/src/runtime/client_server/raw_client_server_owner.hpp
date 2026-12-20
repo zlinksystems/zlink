@@ -16,6 +16,7 @@
 #include "runtime/foundation/operation_registry.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/dispatch/receive_batch_budget.hpp"
+#include "runtime/client_server/client_server_dispatch_queue.hpp"
 #include "runtime/dispatch/application_job_queue.hpp"
 #include "runtime/mesh/service_mailbox.hpp"
 #include "runtime/protocol/record_envelope.hpp"
@@ -129,6 +130,7 @@ class raw_client_server_server_t
     std::string endpoint () const;
     std::string bound_endpoint () const;
     protocol::client_server_server_admission_t descriptor () const;
+    client_server_dispatch_queue_t &queue () noexcept;
     mesh::service_mailbox_t &mailbox () noexcept;
 
     std::size_t drain_monitor_events ();
@@ -217,6 +219,7 @@ class raw_client_server_server_t
     // keeps it: the port decides whether it is closed. A reply reads it off the
     // lane because its record passed through the mailbox mutex after start().
     std::shared_ptr<detail::backend::raw_route_port_t> _port;
+    client_server_dispatch_queue_t _queue;
     mesh::service_mailbox_t _mailbox;
     struct peer_addr_entry_t
     {

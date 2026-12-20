@@ -806,4 +806,193 @@ TEST (ClientServerServerQueue, CancellationAndTimeoutCleanUpWithoutStallingServe
     }
 }
 
+// 7. Direct unit tests for client_server_record_t and client_server_dispatch_queue_t invariants.
+TEST (ClientServerServerQueue, DispatchQueueMaintainsFifoPermitsInFlightAndCoalescedWake)
+{
+    auto jobs = std::make_shared<fw::runtime::application_job_queue_t> (
+      fw::runtime::application_job_queue_configuration_t{
+        fw::application_job_queue_profile_t::balanced, std::nullopt, 1, 16});
+    const auto fixed_time =
+      std::chrono::system_clock::time_point{std::chrono::seconds (1'800'000'000)};
+    cs::client_server_dispatch_queue_t queue ([&] { return fixed_time; });
+
+    std::atomic_int ready_calls{0};
+    queue.bind_dispatch ([&] { ready_calls.fetch_add (1, std::memory_order_acq_rel); });
+
+    // Coalesce a batch of 4 enqueues into 1 wake notification.
+    queue.begin_receive_turn ();
+    for (int i = 0; i < 4; ++i) {
+        auto permit = jobs->try_reserve_supply ();
+        ASSERT_TRUE (permit.has_value ());
+        cs::client_server_record_t record{};
+        record.header.correlation_id = std::to_string (i);
+        record.permit = std::move (*permit);
+        ASSERT_TRUE (queue.try_enqueue (record));
+    }
+    EXPECT_EQ (0, ready_calls.load ());
+    EXPECT_EQ (4u, queue.pending_count ());
+    EXPECT_EQ (0u, queue.in_flight_count ());
+    EXPECT_EQ (4u, jobs->snapshot ().queued_application_jobs);
+    EXPECT_FALSE (queue.wait_until_drained (std::chrono::steady_clock::now ()));
+
+    queue.end_receive_turn ();
+    EXPECT_EQ (1, ready_calls.load ());
+
+    // Popping head atomically decrements pending and increments in-flight;
+    // entering drain schedules at most one successor while more records remain.
+    auto first = queue.try_pop (true);
+    ASSERT_TRUE (first.has_value ());
+    EXPECT_EQ ("0", std::string_view (first->record.header.correlation_id));
+    EXPECT_EQ (fixed_time, first->record.received_at);
+    EXPECT_EQ (3u, queue.pending_count ());
+    EXPECT_EQ (1u, queue.in_flight_count ());
+    EXPECT_EQ (2, ready_calls.load ());
+
+    // Subsequent pops within the same drain do not post duplicate wakes while one is pending.
+    std::vector<cs::client_server_dispatch_queue_t::active_record_t> active;
+    active.push_back (std::move (*first));
+    for (int i = 1; i < 4; ++i) {
+        auto next = queue.try_pop (false);
+        ASSERT_TRUE (next.has_value ());
+        EXPECT_EQ (std::to_string (i), std::string_view (next->record.header.correlation_id));
+        active.push_back (std::move (*next));
+    }
+    EXPECT_EQ (2, ready_calls.load ());
+    EXPECT_EQ (0u, queue.pending_count ());
+    EXPECT_EQ (4u, queue.in_flight_count ());
+    EXPECT_FALSE (queue.try_pop (false).has_value ());
+
+    // Still not drained while active guards remain live.
+    EXPECT_FALSE (queue.wait_until_drained (std::chrono::steady_clock::now ()));
+
+    // Releasing records releases both permits and in-flight count.
+    active.clear ();
+    EXPECT_EQ (0u, queue.in_flight_count ());
+    EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
+    EXPECT_TRUE (queue.wait_until_drained (std::chrono::steady_clock::now ()));
+
+    // Closed queue rejects without marking permit queued or modifying record.
+    queue.close ();
+    EXPECT_TRUE (queue.is_closed ());
+    auto rejected_permit = jobs->try_reserve_supply ();
+    ASSERT_TRUE (rejected_permit.has_value ());
+    cs::client_server_record_t rejected{};
+    rejected.header.correlation_id = "after-close";
+    rejected.permit = std::move (*rejected_permit);
+    EXPECT_FALSE (queue.try_enqueue (rejected));
+    EXPECT_EQ ("after-close", std::string_view (rejected.header.correlation_id));
+    EXPECT_EQ (0u, queue.pending_count ());
+    EXPECT_EQ (0u, jobs->snapshot ().queued_application_jobs);
+    EXPECT_EQ (1u, jobs->snapshot ().permits_in_use);
+    rejected.permit.release_without_handler ();
+    EXPECT_EQ (0u, jobs->snapshot ().permits_in_use);
+}
+
+// 8. Stress test for atomic close + enqueue invariant:
+// Every record accepted by try_enqueue MUST execute before wait_until_drained returns;
+// every record rejected by try_enqueue MUST NOT execute; no record may be stranded after close.
+TEST (ClientServerServerQueue, DispatchQueueConcurrentCloseAndEnqueueIsAtomic)
+{
+    constexpr int kRounds = 120;
+    constexpr int kProducers = 3;
+    constexpr int kRecordsPerProducer = 64;
+
+    fw::runtime::offload_executor_t executor (4, "cs-queue-race");
+    for (int round = 0; round < kRounds; ++round) {
+        auto jobs = std::make_shared<fw::runtime::application_job_queue_t> (
+          fw::runtime::application_job_queue_configuration_t{
+            fw::application_job_queue_profile_t::balanced, std::nullopt, 1,
+            static_cast<std::uint32_t> (kProducers * kRecordsPerProducer + 8)});
+        cs::client_server_dispatch_queue_t queue;
+
+        std::mutex state_mutex;
+        std::set<int> executed;
+        std::atomic_bool drained_flag{false};
+        std::atomic_int executed_after_drain{0};
+
+        std::function<void ()> drain = [&] {
+            bool first = true;
+            for (;;) {
+                auto claimed = queue.try_pop (first);
+                first = false;
+                if (!claimed)
+                    break;
+                const int id = std::stoi (std::string (claimed->record.header.correlation_id));
+                if (drained_flag.load (std::memory_order_acquire))
+                    executed_after_drain.fetch_add (1, std::memory_order_acq_rel);
+                claimed->record.permit.release_for_handler_entry ();
+                {
+                    std::lock_guard lock (state_mutex);
+                    EXPECT_TRUE (executed.insert (id).second) << "duplicate id=" << id;
+                }
+            }
+        };
+
+        queue.bind_dispatch ([&] { (void) executor.try_submit_internal (drain); });
+
+        std::atomic_int ready_producers{0};
+        std::promise<void> go_promise;
+        auto go = go_promise.get_future ().share ();
+        std::vector<std::set<int>> accepted (kProducers);
+        std::vector<std::set<int>> rejected (kProducers);
+        std::vector<std::thread> producers;
+        producers.reserve (kProducers);
+
+        for (int p = 0; p < kProducers; ++p) {
+            producers.emplace_back ([&, p] {
+                ready_producers.fetch_add (1, std::memory_order_acq_rel);
+                go.wait ();
+                for (int i = 0; i < kRecordsPerProducer; ++i) {
+                    const int id = p * kRecordsPerProducer + i;
+                    auto permit = jobs->try_reserve_supply ();
+                    ASSERT_TRUE (permit.has_value ());
+                    cs::client_server_record_t record{};
+                    record.header.correlation_id = std::to_string (id);
+                    record.permit = std::move (*permit);
+                    if (queue.try_enqueue (record)) {
+                        accepted[p].insert (id);
+                    } else {
+                        rejected[p].insert (id);
+                    }
+                }
+            });
+        }
+
+        while (ready_producers.load (std::memory_order_acquire) < kProducers)
+            std::this_thread::yield ();
+        go_promise.set_value ();
+
+        // Close while producers are actively hammering try_enqueue.
+        std::this_thread::yield ();
+        queue.close ();
+        ASSERT_TRUE (queue.wait_until_drained (std::chrono::steady_clock::now () + 5s));
+        drained_flag.store (true, std::memory_order_release);
+        queue.bind_dispatch ({});
+
+        for (auto &t : producers)
+            t.join ();
+        ASSERT_TRUE (executor.wait_for_application_until (std::chrono::steady_clock::now () + 5s));
+
+        EXPECT_EQ (0u, queue.pending_count ()) << "round=" << round << " stranded pending record";
+        EXPECT_EQ (0u, queue.in_flight_count ()) << "round=" << round;
+        EXPECT_EQ (0, executed_after_drain.load ()) << "round=" << round;
+        EXPECT_EQ (0u, jobs->snapshot ().permits_in_use) << "round=" << round;
+
+        std::set<int> all_accepted;
+        std::set<int> all_rejected;
+        for (int p = 0; p < kProducers; ++p) {
+            all_accepted.insert (accepted[p].begin (), accepted[p].end ());
+            all_rejected.insert (rejected[p].begin (), rejected[p].end ());
+        }
+        {
+            std::lock_guard lock (state_mutex);
+            EXPECT_EQ (all_accepted, executed) << "round=" << round;
+            for (int id : all_rejected)
+                EXPECT_FALSE (executed.contains (id))
+                  << "round=" << round << " rejected id=" << id << " executed";
+        }
+    }
+    executor.drain ();
+}
+
 } // namespace

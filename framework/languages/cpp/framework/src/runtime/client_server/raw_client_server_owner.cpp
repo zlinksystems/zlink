@@ -264,6 +264,7 @@ void raw_client_server_server_t::close (
       _lane
         .run_checked ([this, deadline] {
             _receive_flow_registration.close ();
+            _queue.close ();
             _mailbox.close ();
             // Spec 03-client-server-channel.ko.md §6 step 4:
             // Set listener linger to remaining shutdown deadline before closing
@@ -395,6 +396,11 @@ raw_client_server_server_t::revise_descriptor_task (mesh::service_node_state_t s
 {
     return _lane.run_task (
       [this, state, weight] { return revise_descriptor_owned (state, weight); });
+}
+
+client_server_dispatch_queue_t &raw_client_server_server_t::queue () noexcept
+{
+    return _queue;
 }
 
 mesh::service_mailbox_t &raw_client_server_server_t::mailbox () noexcept
