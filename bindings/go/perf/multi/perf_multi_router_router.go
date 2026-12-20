@@ -232,39 +232,50 @@ func runMultiRelay(server *zlink.RouterSocket, stop <-chan struct{}) error {
 		if !deadline.IsZero() || event.Revents&zlink.PollIn == 0 {
 			continue
 		}
-	receive:
-		for {
-			select {
-			case <-stop:
-				break receive
-			default:
-			}
-			ok, err := server.Recv(&received, zlink.RecvFlagsDontWait)
-			if err != nil && !perfcommon.IsTransient(err) {
-				return err
-			}
-			if !ok || err != nil {
-				break
-			}
-			if _, token := received.ReplyToken(); token || !received.HasRoutingID() {
-				return fmt.Errorf("invalid relay request metadata")
-			}
-			if _, err := perfcommon.MeasurementPayload(received.Parts()); err != nil {
-				return err
-			}
-			relayReplySubmitStart.Add(1)
-			submission, err := submitMultiRouterReply(&received)
-			_ = received.Close()
-			if err != nil {
-				return err
-			}
-			if submission != nil {
-				pending = append(pending, submission)
-			} else {
-				relayReplySubmitEnd.Add(1)
-			}
+		if _, err := drainMultiRelayBurst(server, &received, stop, &pending); err != nil {
+			return err
 		}
 	}
+}
+
+func drainMultiRelayBurst(
+	server *zlink.RouterSocket,
+	received *zlink.Received,
+	stop <-chan struct{},
+	pending *[]zlink.SendSubmission,
+) (bool, error) {
+	for burst := 0; burst < maxBurstPerSender; burst++ {
+		select {
+		case <-stop:
+			return false, nil
+		default:
+		}
+		ok, err := server.Recv(received, zlink.RecvFlagsDontWait)
+		if err != nil && !perfcommon.IsTransient(err) {
+			return false, err
+		}
+		if !ok || err != nil {
+			return true, nil
+		}
+		if _, token := received.ReplyToken(); token || !received.HasRoutingID() {
+			return false, fmt.Errorf("invalid relay request metadata")
+		}
+		if _, err := perfcommon.MeasurementPayload(received.Parts()); err != nil {
+			return false, err
+		}
+		relayReplySubmitStart.Add(1)
+		submission, err := submitMultiRouterReply(received)
+		_ = received.Close()
+		if err != nil {
+			return false, err
+		}
+		if submission != nil {
+			*pending = append(*pending, submission)
+		} else {
+			relayReplySubmitEnd.Add(1)
+		}
+	}
+	return false, nil
 }
 
 func submitMultiRouterReply(

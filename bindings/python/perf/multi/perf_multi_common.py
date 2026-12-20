@@ -677,6 +677,17 @@ class RoutedReplySender:
         self.raise_if_failed()
 
 
+def drain_relay_recv_burst(router, replies, storage, stop):
+    for _ in range(MAX_BURST_PER_SENDER):
+        if stop.is_set():
+            return storage, False
+        received = recv_nonblocking(router, storage=storage)
+        if received is None:
+            return storage, True
+        storage = enqueue_received_reply(replies, received)
+    return storage, False
+
+
 async def relay_until_stop(router, stop):
     zlink_mod = _require_zlink()
     flags = zlink_mod.PollEventFlag
@@ -689,11 +700,7 @@ async def relay_until_stop(router, stop):
             while not stop.is_set():
                 ready = safe_poll(poller, events, PERF_MULTI_AUX_POLL_WAIT_MS)
                 if ready and events.has_event(0, flags.POLLIN):
-                    while not stop.is_set():
-                        received = recv_nonblocking(router, storage=storage)
-                        if received is None:
-                            break
-                        storage = enqueue_received_reply(replies, received)
+                    storage, _ = drain_relay_recv_burst(router, replies, storage, stop)
                 await asyncio.sleep(0)
                 replies.raise_if_failed()
             poller.modify_socket(router, flags.POLLCOMPLETION)

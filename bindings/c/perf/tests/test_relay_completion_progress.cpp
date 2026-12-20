@@ -227,9 +227,110 @@ bool run_test ()
     return true;
 }
 
+bool run_burst_yield_test ()
+{
+    using namespace perf_multi_relay_server;
+
+    ctx_guard_t context;
+    REQUIRE_TRUE (context.valid ());
+    REQUIRE_TRUE (zlink_ctx_set (context.get (), ZLINK_CTX_OPT_AUTO_HWM_ENABLE, 0)
+                  == ZLINK_CONFIG_OK);
+
+    socket_guard_t server (context.get (), ZLINK_SOCKET_ROUTER);
+    socket_guard_t blocked_client (context.get (), ZLINK_SOCKET_DEALER);
+    socket_guard_t burst_client (context.get (), ZLINK_SOCKET_DEALER);
+    REQUIRE_TRUE (server.valid ());
+    REQUIRE_TRUE (blocked_client.valid ());
+    REQUIRE_TRUE (burst_client.valid ());
+
+    const int zero_linger = 0;
+    const int mandatory = 1;
+    const uint64_t blocked_hwm = 1;
+    const uint64_t burst_hwm = 8u * 1024u * 1024u;
+    const uint64_t request_hwm = 8u * 1024u * 1024u;
+    REQUIRE_TRUE (zlink_set_option (server.get (), ZLINK_OPT_LINGER, &zero_linger,
+                                    sizeof (zero_linger)) == ZLINK_CONFIG_OK);
+    REQUIRE_TRUE (zlink_set_option (blocked_client.get (), ZLINK_OPT_LINGER, &zero_linger,
+                                    sizeof (zero_linger)) == ZLINK_CONFIG_OK);
+    REQUIRE_TRUE (zlink_set_option (burst_client.get (), ZLINK_OPT_LINGER, &zero_linger,
+                                    sizeof (zero_linger)) == ZLINK_CONFIG_OK);
+    REQUIRE_TRUE (zlink_set_router_option (server.get (), ZLINK_ROUTER_OPT_MANDATORY,
+                                           &mandatory, sizeof (mandatory))
+                  == ZLINK_CONFIG_OK);
+    REQUIRE_TRUE (set_hwm (server.get (), ZLINK_OPT_SNDHWM, blocked_hwm));
+    REQUIRE_TRUE (set_hwm (blocked_client.get (), ZLINK_OPT_RCVHWM, blocked_hwm));
+    REQUIRE_TRUE (set_hwm (burst_client.get (), ZLINK_OPT_RCVHWM, burst_hwm));
+    REQUIRE_TRUE (set_hwm (blocked_client.get (), ZLINK_OPT_SNDHWM, request_hwm));
+    REQUIRE_TRUE (set_hwm (burst_client.get (), ZLINK_OPT_SNDHWM, request_hwm));
+    REQUIRE_TRUE (set_hwm (server.get (), ZLINK_OPT_RCVHWM, request_hwm));
+    REQUIRE_TRUE (zlink_set_routing_id (blocked_client.get (), "blocked-peer", 12)
+                  == ZLINK_CONFIG_OK);
+    REQUIRE_TRUE (zlink_set_routing_id (burst_client.get (), "burst-peer", 10)
+                  == ZLINK_CONFIG_OK);
+
+    const char *endpoint = "inproc://perf-relay-burst-yield";
+    REQUIRE_TRUE (zlink_bind (server.get (), endpoint) == ZLINK_BIND_OK);
+    REQUIRE_TRUE (zlink_connect (blocked_client.get (), endpoint) == ZLINK_CONNECT_OK);
+    REQUIRE_TRUE (zlink_connect (burst_client.get (), endpoint) == ZLINK_CONNECT_OK);
+
+    const size_t burst_total = perf_multi_measurement::max_burst_per_sender + 5;
+    for (size_t i = 0; i < 4; ++i)
+        REQUIRE_TRUE (send_request (blocked_client.get (), static_cast<uint64_t> (i)));
+
+    pending_replies_t pending;
+    std::unique_ptr<pending_reply_t> reservation_full;
+    std::vector<pending_reply_t> ready;
+    poller_guard_t completion_poller;
+    REQUIRE_TRUE (completion_poller.get () != NULL);
+    REQUIRE_TRUE (zlink_poller_add (completion_poller.get (), server.get (), &pending,
+                                    ZLINK_POLLIN | ZLINK_POLLCOMPLETION)
+                  == ZLINK_CONFIG_OK);
+    REQUIRE_TRUE (wait_for_event (completion_poller.get (), ZLINK_POLLIN));
+
+    bool recv_drained = false;
+    perf_stop_requested ().store (false, std::memory_order_release);
+    REQUIRE_TRUE (drain_recv_and_relay (server.get (), &pending, &reservation_full, &recv_drained));
+    REQUIRE_TRUE (recv_drained);
+    REQUIRE_TRUE (!pending.empty ());
+
+    // Queue more than max_burst_per_sender requests while blocked_client's replies wait.
+    for (size_t i = 0; i < burst_total; ++i)
+        REQUIRE_TRUE (send_request (burst_client.get (), static_cast<uint64_t> (i)));
+    REQUIRE_TRUE (wait_for_event (completion_poller.get (), ZLINK_POLLIN));
+
+    // A single burst must return before draining all queued requests so completions run first.
+    recv_drained = true;
+    REQUIRE_TRUE (drain_recv_and_relay (server.get (), &pending, &reservation_full, &recv_drained));
+    REQUIRE_TRUE (!recv_drained);
+    REQUIRE_TRUE (!reservation_full);
+    REQUIRE_TRUE (!pending.empty ());
+
+    // Drain blocked_client so WRITABLE arrives and verify the pending reply is retried and received.
+    std::array<bool, request_count> seen = {};
+    size_t echo_count = 0;
+    for (size_t turn = 0; turn < 16 && echo_count < 4; ++turn) {
+        REQUIRE_TRUE (drain_echoes (blocked_client.get (), &seen, &echo_count));
+        if (echo_count == 4)
+            break;
+        REQUIRE_TRUE (wait_for_event (completion_poller.get (), ZLINK_POLLCOMPLETION));
+        REQUIRE_TRUE (drain_reply_writable (server.get (), &pending, &ready));
+        REQUIRE_TRUE (!ready.empty ());
+        REQUIRE_TRUE (flush_pending_replies (server.get (), &pending, &reservation_full, &ready));
+    }
+    REQUIRE_TRUE (echo_count == 4);
+    REQUIRE_TRUE (pending.empty ());
+
+    // Remaining burst requests stay queued and drain cleanly on the next turn.
+    recv_drained = false;
+    REQUIRE_TRUE (drain_recv_and_relay (server.get (), &pending, &reservation_full, &recv_drained));
+    REQUIRE_TRUE (recv_drained);
+    REQUIRE_TRUE (pending.empty ());
+    return true;
+}
+
 } // namespace
 
 int main ()
 {
-    return run_test () ? 0 : 1;
+    return (run_test () && run_burst_yield_test ()) ? 0 : 1;
 }
