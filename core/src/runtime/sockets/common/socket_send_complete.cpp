@@ -405,14 +405,9 @@ int zlink::socket_base_t::try_admit_send_parts_scoped (
             return -1;
         }
         if (!submit_commands_processed) {
-            // ROUTER/DEALER DATA sends use the same throttled pump as legacy
-            // send_direct_with_retry(): unthrottled process_submit_commands()
-            // was added for request-reply commit readiness (563e11d614,
-            // 3b60f15410) and shrinks TCP I/O batching on relays.
-            // Selected-pipe DEALER callers (try_completion_submit_selected_pipe_fast)
-            // already ran process_submit_commands() before selection and pass
-            // commands_already_processed_ = true, so no record polls twice.
-            // PAIR keeps process_submit_commands() unchanged.
+            // ROUTER/DEALER data sends use throttled command polling to keep
+            // TCP relay I/O batches intact; selected-pipe DEALER already polled
+            // before selection, and PAIR polls unthrottled.
             const int cmd_rc = (complete_record_router || complete_record_dealer)
                                  ? process_commands (0, true)
                                  : process_submit_commands ();
