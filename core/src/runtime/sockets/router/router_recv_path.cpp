@@ -84,6 +84,17 @@ void zlink::router_t::xattach_pipe (pipe_t *pipe_, bool subscribe_to_all_, bool 
 
     zlink_assert (pipe_);
 
+    //  A ROUTER application FIFO never carries REPLY or error_reply frames
+    //  (ROUTER requests only ROUTER peers and replies return on the
+    //  Completion lane). Only a network session pipe (or a peer-less pipe
+    //  whose transport kind cannot be ruled out as inproc) can deliver a
+    //  private head such as a network control frame.
+    {
+        pipe_t *const peer = pipe_->get_peer ();
+        if (!peer || peer->is_session_pipe ())
+            mark_private_inbound_possible ();
+    }
+
     bool probe_router = false;
     {
         std::lock_guard<std::mutex> route_lifecycle_lock (
@@ -232,7 +243,8 @@ void zlink::router_t::finish_current_in_record ()
         _terminate_current_in = false;
     }
     _current_in = NULL;
-    (void) reclassify_transport_pair_application_head (completed_pipe);
+    if (private_inbound_possible ())
+        (void) reclassify_transport_pair_application_head (completed_pipe);
 }
 
 #if defined(_MSC_VER)
@@ -260,7 +272,8 @@ void zlink::router_t::discard_unselected_record (msg_t *first_, pipe_t *pipe_)
     errno_assert (rc == 0);
     if (_current_in == pipe_)
         reset_current_in_after_multipart_abort ();
-    (void) reclassify_transport_pair_application_head (pipe_);
+    if (private_inbound_possible ())
+        (void) reclassify_transport_pair_application_head (pipe_);
 }
 
 uint64_t zlink::router_t::recv_selected (

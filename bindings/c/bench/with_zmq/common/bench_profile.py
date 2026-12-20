@@ -1,9 +1,18 @@
 """Default message sizes shared by the single and multi comparison runners."""
 
+import os
+
 DEFAULT_MSG_SIZES = (64, 256, 1024, 4096, 16384, 65536)
 
 
 RESULT_METRICS = ("throughput", "bandwidth", "latency", "latency_p95", "latency_p99")
+
+
+def measurement_order(default):
+    first = os.environ.get("BENCH_FIRST", default)
+    if first not in ("zlink", "libzmq"):
+        raise ValueError("BENCH_FIRST must be zlink or libzmq")
+    return (first, "zlink" if first == "libzmq" else "libzmq")
 
 
 def display_pattern(pattern):
@@ -57,7 +66,8 @@ def print_completion(total, failures, result_lines):
     print(f"- success: {total - len(counts)}")
     for name in ("unsupported", "skip", "fail"):
         print(f"- {name}: {counts.count(name)}")
-    print(f"- status: {'complete' if result_lines == expected else 'partial'}")
+    failed = "fail" in counts or result_lines != expected
+    print(f"- status: {'partial' if failed else 'complete'}")
     print(f"- expected_result_lines: {expected}")
     print(f"- actual_result_lines: {result_lines}")
-    return "fail" in counts
+    return failed

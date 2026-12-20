@@ -16,6 +16,21 @@
 
 namespace
 {
+inline void cpu_spin_pause ()
+{
+#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+    _mm_pause ();
+#elif defined(_MSC_VER) && (defined(_M_ARM64) || defined(_M_ARM))
+    __yield ();
+#elif defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause ();
+#elif defined(__aarch64__) || defined(__arm__)
+    __asm__ __volatile__ ("yield" ::: "memory");
+#else
+    std::atomic_signal_fence (std::memory_order_seq_cst);
+#endif
+}
+
 zlink::socket_base_t *&async_mailbox_dispatch_socket_tls ()
 {
     static thread_local zlink::socket_base_t *socket = NULL;
@@ -636,6 +651,22 @@ int zlink::socket_base_t::process_commands (int timeout_,
         int wait_timeout = 0;
         if (!wait_budget.remaining (&wait_timeout))
             return 0;
+        // Re-check the mailbox enqueue hint briefly before parking on the
+        // mutex/CV. Only an observed command skips the wait; otherwise
+        // wait_for_command_signal below re-checks every progress source under
+        // the mailbox mutex, so no wake can be lost.
+        bool command_pending = false;
+        for (int spin = 0; spin < 256; ++spin) {
+            cpu_spin_pause ();
+            if (mailbox->has_command_pending_hint ()) {
+                command_pending = true;
+                break;
+            }
+        }
+        if (command_pending) {
+            woke_since_last_claim = true;
+            continue;
+        }
         if (mailbox->wait_for_command_signal (
               wait_timeout,
               observed_receive_epoch_ ? receive_wait.epoch ()

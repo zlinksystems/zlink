@@ -22,23 +22,6 @@ zlink::dealer_t::~dealer_t ()
 {
 }
 
-int zlink::dealer_t::sendpipe_to (
-  pipe_t *pipe_, msg_t *msg_, int flags_,
-  pipe_message_admission_t *admission_out_,
-  pipe_write_observer_fn observer_, void *observer_userdata_,
-  pipe_write_mode_t write_mode_)
-{
-    if (!pipe_ || !msg_ || !msg_->check ()) {
-        errno = EFAULT;
-        return -1;
-    }
-    msg_->reset_flags (msg_t::more);
-    if ((flags_ & ZLINK_SNDMORE) != 0)
-        msg_->set_flags (msg_t::more);
-    return _lb.sendpipe_to (pipe_, msg_, admission_out_, observer_,
-                            observer_userdata_, write_mode_);
-}
-
 bool zlink::dealer_t::active_submit_candidate (dealer_t *dealer_, pipe_t *pipe_)
 {
     return pipe_->is_lifecycle_active ()
@@ -85,6 +68,9 @@ void zlink::dealer_t::xattach_pipe (pipe_t *pipe_, bool subscribe_to_all_, bool 
 
     _fq.attach (pipe_);
     _lb.attach (pipe_);
+    pipe_t *const peer = pipe_->get_peer ();
+    if (!peer || peer->is_session_pipe ())
+        mark_private_inbound_possible ();
     remember_request_route (pipe_, _lb.weight (pipe_));
     apply_recorded_peer_weight (pipe_);
     // Paired pipes remain held here and publish from the one pair-ready resync;
@@ -209,10 +195,8 @@ int zlink::dealer_t::xsend_routed (
           pipe->get_transport_pair_generation ();
         attempt_identity_out_->transport_connection_id = connection_id;
     }
-    return sendpipe_to (
-      pipe, msg_,
-      (msg_->flags () & msg_t::more) != 0 ? ZLINK_SNDMORE : 0,
-      admission_out_, observer_, observer_userdata_, write_mode_);
+    return _lb.sendpipe_to (
+      pipe, msg_, admission_out_, observer_, observer_userdata_, write_mode_);
 }
 
 int zlink::dealer_t::xselect_routed_submit_target (
@@ -280,8 +264,20 @@ int zlink::dealer_t::xsend_selected_pipe (
   void *observer_userdata_,
   pipe_write_mode_t write_mode_)
 {
-    return send_selected_pipe (pipe_, msg_, flags_, request_only_, NULL,
-                               admission_out_, observer_, observer_userdata_, write_mode_);
+    if (!pipe_) {
+        errno = EAGAIN;
+        return -1;
+    }
+    //  Selection (xselect_routed_submit_pipe / find_pipe_by_endpoint) already
+    //  filtered for peer type and application readiness inside this socket
+    //  turn; lb_t::sendpipe_to owns membership, weight > 0, and msg->check().
+    zlink_assert (!request_only_
+                  || pipe_->get_peer_socket_type () == ZLINK_CORE_SOCKET_ROUTER);
+    zlink_assert (transport_pair_application_ready (pipe_));
+    LIBZLINK_UNUSED (request_only_);
+    return _lb.sendpipe_to (
+      pipe_, msg_, admission_out_, observer_, observer_userdata_, write_mode_,
+      flags_);
 }
 
 int zlink::dealer_t::xsend_request_record (zlink_msg_t *parts_,
@@ -293,35 +289,6 @@ int zlink::dealer_t::xsend_request_record (zlink_msg_t *parts_,
     return _lb.sendpipe_record (reinterpret_cast<msg_t *> (parts_), part_count_, NULL,
                                 &dealer_t::request_submit_candidate, this, admission_out_,
                                 observer_, observer_userdata_, pipe_write_complete_record);
-}
-
-int zlink::dealer_t::send_selected_pipe (
-  pipe_t *pipe_, msg_t *msg_, int flags_, bool request_only_,
-  pipe_t **pipe_out_, pipe_message_admission_t *admission_out_,
-  pipe_write_observer_fn observer_, void *observer_userdata_,
-  pipe_write_mode_t write_mode_)
-{
-    if (!pipe_) {
-        errno = EAGAIN;
-        return -1;
-    }
-    if (request_only_
-        && pipe_->get_peer_socket_type () != ZLINK_CORE_SOCKET_ROUTER) {
-        errno = EPROTOTYPE;
-        return -1;
-    }
-    if (_lb.weight (pipe_) == 0) {
-        errno = ECONNREFUSED;
-        return -1;
-    }
-    if (!transport_pair_application_ready (pipe_)) {
-        errno = EAGAIN;
-        return -1;
-    }
-    if (pipe_out_)
-        *pipe_out_ = pipe_;
-    return sendpipe_to (
-      pipe_, msg_, flags_, admission_out_, observer_, observer_userdata_, write_mode_);
 }
 
 int zlink::dealer_t::xsend_configured_endpoint (
@@ -340,8 +307,11 @@ int zlink::dealer_t::xsend_configured_endpoint (
         errno = EAGAIN;
         return -1;
     }
-    return send_selected_pipe (pipe, msg_, flags_, request_only_, pipe_out_,
-                               admission_out_, observer_, observer_userdata_, write_mode_);
+    if (pipe_out_)
+        *pipe_out_ = pipe;
+    return xsend_selected_pipe (
+      pipe, msg_, flags_, request_only_, admission_out_, observer_,
+      observer_userdata_, write_mode_);
 }
 
 int zlink::dealer_t::xselect_request_submit_target (
@@ -526,7 +496,8 @@ int zlink::dealer_t::recvpipe (msg_t *msg_, pipe_t **pipe_)
     if (pipe_)
         *pipe_ = rc == 0 ? source : NULL;
     if (rc == 0 && source
-        && (msg_->flags () & msg_t::more) == 0)
+        && (msg_->flags () & msg_t::more) == 0
+        && private_inbound_possible ())
         (void) reclassify_transport_pair_application_head (source);
     return rc;
 }
