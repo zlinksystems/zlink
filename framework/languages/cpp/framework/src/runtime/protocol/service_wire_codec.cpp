@@ -23,6 +23,11 @@
 #include <string_view>
 #include <type_traits>
 
+// windows.h defines GetMessage as a macro, which renames protobuf's Reflection::GetMessage.
+#ifdef GetMessage
+#undef GetMessage
+#endif
+
 namespace zlink::framework::runtime::protocol
 {
 
