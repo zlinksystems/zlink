@@ -44,6 +44,7 @@ final class ZLinkApplicationExecutionScheduler {
     }
 
     private final Executor executor;
+
     Executor executor() {
         return executor;
     }

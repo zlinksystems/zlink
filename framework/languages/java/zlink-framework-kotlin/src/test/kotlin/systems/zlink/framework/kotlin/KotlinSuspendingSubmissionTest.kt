@@ -14,7 +14,6 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
-import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
 import kotlinx.coroutines.runBlocking
@@ -74,7 +73,10 @@ final class KotlinSuspendingSubmissionTest {
             @Volatile var latch: CountDownLatch? = null
         }
 
-        override fun handle(message: KtNotice, context: ZLinkMessageContext): CompletableFuture<Void> {
+        override fun handle(
+            message: KtNotice,
+            context: ZLinkMessageContext,
+        ): CompletableFuture<Void> {
             latch?.countDown()
             return CompletableFuture.completedFuture(null)
         }
@@ -84,8 +86,11 @@ final class KotlinSuspendingSubmissionTest {
     fun immediateCompletedSendDoesNotSuspendOrInterceptContinuation() {
         val intercepts = AtomicInteger()
         val interceptor =
-            object : AbstractCoroutineContextElement(ContinuationInterceptor), ContinuationInterceptor {
-                override fun <T> interceptContinuation(continuation: Continuation<T>): Continuation<T> {
+            object :
+                AbstractCoroutineContextElement(ContinuationInterceptor), ContinuationInterceptor {
+                override fun <T> interceptContinuation(
+                    continuation: Continuation<T>
+                ): Continuation<T> {
                     intercepts.incrementAndGet()
                     return continuation
                 }
@@ -103,7 +108,7 @@ final class KotlinSuspendingSubmissionTest {
                     override fun resumeWith(result: Result<Unit>) {
                         result.getOrThrow()
                     }
-                },
+                }
             )
         assertNotSame(
             COROUTINE_SUSPENDED,
@@ -172,7 +177,7 @@ final class KotlinSuspendingSubmissionTest {
                                 AbstractCoroutineContextElement(ContinuationInterceptor),
                                 ContinuationInterceptor {
                                 override fun <T> interceptContinuation(
-                                    continuation: Continuation<T>,
+                                    continuation: Continuation<T>
                                 ): Continuation<T> {
                                     intercepts.incrementAndGet()
                                     return continuation
@@ -189,7 +194,7 @@ final class KotlinSuspendingSubmissionTest {
                                     override fun resumeWith(result: Result<Unit>) {
                                         result.getOrThrow()
                                     }
-                                },
+                                }
                             )
                         assertNotSame(COROUTINE_SUSPENDED, sendOutcome)
                         assertEquals(0, intercepts.get())

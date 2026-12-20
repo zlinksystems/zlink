@@ -21,7 +21,8 @@ final class FakeRouterSocketRecvTest {
     @Test
     void dispatchRouteMeshSpotRequestDeliversThroughRecvAndRecordsReply() throws Exception {
         FakeZLinkBackendAdapterFactory factory = new FakeZLinkBackendAdapterFactory();
-        ZLinkBackendRouterSocket router = factory.createChannelAdapter(null).createRouterSocket(null);
+        ZLinkBackendRouterSocket router =
+                factory.createChannelAdapter(null).createRouterSocket(null);
         try (Received target = new Received()) {
             assertFalse(router.recv(target, ZLinkBackendRecvMode.DONT_WAIT));
 

@@ -133,11 +133,7 @@ final class ZLinkChannelCallRuntimeTest {
                 replies.add(
                         clientRuntime
                                 .requestRecord(
-                                        Message.from(new byte[0]),
-                                        timeout,
-                                        parts -> null,
-                                        null,
-                                        0L)
+                                        Message.from(new byte[0]), timeout, parts -> null, null, 0L)
                                 .toCompletableFuture());
             }
             CompletableFuture.allOf(replies.toArray(CompletableFuture[]::new))
@@ -357,12 +353,7 @@ final class ZLinkChannelCallRuntimeTest {
                         System::nanoTime);
         try {
             var operation =
-                    client.requestRecord(
-                                    Message.from("req"),
-                                    timeout,
-                                    parts -> "ok",
-                                    null,
-                                    0L)
+                    client.requestRecord(Message.from("req"), timeout, parts -> "ok", null, 0L)
                             .toCompletableFuture();
             assertFalse(operation.isDone());
             client.close();
@@ -380,11 +371,7 @@ final class ZLinkChannelCallRuntimeTest {
 
             var rejected =
                     client.requestRecord(
-                                    Message.from("after-close"),
-                                    timeout,
-                                    parts -> "ok",
-                                    null,
-                                    0L)
+                                    Message.from("after-close"), timeout, parts -> "ok", null, 0L)
                             .toCompletableFuture();
             CompletionException closed = assertThrows(CompletionException.class, rejected::join);
             assertEquals(

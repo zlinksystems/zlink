@@ -242,10 +242,6 @@ final class ZLinkChannelAdmissionTimeoutTest {
                                                             method.getName());
                                         });
         return new ZLinkClientServerClientRuntime(
-                "work",
-                dealer,
-                () -> {},
-                (ignoredChannel, ignoredFailure) -> {},
-                nanoTime);
+                "work", dealer, () -> {}, (ignoredChannel, ignoredFailure) -> {}, nanoTime);
     }
 }

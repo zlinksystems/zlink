@@ -157,7 +157,9 @@ public final class ZLinkServerReceiveDeferredParseCostTest {
             ZLinkTelemetryTestFence.awaitIdle();
 
             assertEquals(
-                    2, replyPartCount.get(), "valid correlation must receive 2-part RouteMesh reply");
+                    2,
+                    replyPartCount.get(),
+                    "valid correlation must receive 2-part RouteMesh reply");
             assertEquals("protocol_error", replyErrorCode.get());
             assertEquals("corr-valid", replyCorrelation.get());
             assertEquals("null", replyBody.get());
@@ -256,7 +258,8 @@ public final class ZLinkServerReceiveDeferredParseCostTest {
                                 closeCount::incrementAndGet);
                 var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
                 assertTrue(dispatcher.dispatchClientServerRaw("orders", rec, permit));
-                assertEquals(0, replyPartCount.get(), "header must not be decoded before worker runs");
+                assertEquals(
+                        0, replyPartCount.get(), "header must not be decoded before worker runs");
                 assertFalse(ReceivedTesting.isClosed(rec));
                 workers.drain();
                 ZLinkTelemetryTestFence.awaitIdle();
@@ -391,7 +394,8 @@ public final class ZLinkServerReceiveDeferredParseCostTest {
                                 workers,
                                 List.of());
                 var dispatcher =
-                        new ZLinkChannelMessageDispatcher(registry, invoker, reporter, errors.flow());
+                        new ZLinkChannelMessageDispatcher(
+                                registry, invoker, reporter, errors.flow());
                 var start = new CountDownLatch(1);
                 var receivedList = new CopyOnWriteArrayList<Received>();
                 var futures = new ArrayList<java.util.concurrent.Future<?>>();
@@ -434,7 +438,8 @@ public final class ZLinkServerReceiveDeferredParseCostTest {
                 for (Received r : receivedList) {
                     assertTrue(ReceivedTesting.isClosed(r), "every received must be closed");
                 }
-                assertEquals(0, queue.snapshot().permitsInUse(), "permits after shutdown must be 0");
+                assertEquals(
+                        0, queue.snapshot().permitsInUse(), "permits after shutdown must be 0");
                 assertEquals(0, queue.snapshot().reservedSupplyPermits());
                 assertEquals(0, queue.snapshot().queuedApplicationJobs());
             }
@@ -537,11 +542,13 @@ public final class ZLinkServerReceiveDeferredParseCostTest {
                                 workers,
                                 List.of());
                 var dispatcher =
-                        new ZLinkChannelMessageDispatcher(registry, invoker, reporter, errors.flow());
+                        new ZLinkChannelMessageDispatcher(
+                                registry, invoker, reporter, errors.flow());
                 var loops = new ZLinkChannelReceiveLoops(queue);
                 var noDataDone = new CountDownLatch(1);
                 var calls = new AtomicInteger();
-                byte[] unexpectedServiceKindRecord = new byte[] {ZLinkRecordCodec.SERVICE, 0, 0, 0, 0};
+                byte[] unexpectedServiceKindRecord =
+                        new byte[] {ZLinkRecordCodec.SERVICE, 0, 0, 0, 0};
                 var scriptedRouter =
                         new ScriptedRouter() {
                             @Override
@@ -606,7 +613,8 @@ public final class ZLinkServerReceiveDeferredParseCostTest {
                 // Allow at most the single initial spare Received created before the loop runs.
                 long receivedAllocs =
                         JfrAllocations.count(
-                                noDataControlEvents, e -> e.type().equals(Received.class.getName()));
+                                noDataControlEvents,
+                                e -> e.type().equals(Received.class.getName()));
                 long backendAllocs =
                         JfrAllocations.count(
                                 noDataControlEvents,
@@ -699,11 +707,7 @@ public final class ZLinkServerReceiveDeferredParseCostTest {
 
     private static Message channelFrame(byte[] head) {
         return ZLinkRecordCodec.message(
-                ZLinkRecordCodec.CHANNEL,
-                head.length,
-                target -> target.put(head),
-                0,
-                target -> {});
+                ZLinkRecordCodec.CHANNEL, head.length, target -> target.put(head), 0, target -> {});
     }
 
     private static Message encodedSend(String channel, String packetName) {

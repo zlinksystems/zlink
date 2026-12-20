@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
@@ -136,15 +137,18 @@ class ZLinkClientServerProtocolTest {
             // Live native verification: real DEALER connects -> Server monitor-first poller records
             // peer address.
             RoutingId liveRid = RoutingId.from(UUID.randomUUID());
-            String endpoint =
-                    runtime.listenerEndpoint(ZLinkListenerKind.CLIENT_SERVER, "orders");
+            String endpoint = runtime.listenerEndpoint(ZLinkListenerKind.CLIENT_SERVER, "orders");
             dealer.options().linger(Duration.ZERO);
             dealer.setRoutingId(liveRid);
             dealer.connect(endpoint);
             awaitReady(monitor);
 
             // Send one request to ensure at least one receive turn has run.
-            sendRequest(dealer, "orders", ZLinkChannelEnvelope.KIND_REQUEST, Ping.class.getSimpleName());
+            sendRequest(
+                    dealer,
+                    "orders",
+                    ZLinkChannelEnvelope.KIND_REQUEST,
+                    Ping.class.getSimpleName());
 
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             String address = serverState.senderAddress(liveRid);
@@ -201,8 +205,7 @@ class ZLinkClientServerProtocolTest {
                 SocketMonitor monitor = dealer.monitorOpen(MonitorEventType.CONNECTION_READY);
                 AutoCloseable dealerPoller = startDealerPoller(dealer)) {
             RoutingId liveRid = RoutingId.from(UUID.randomUUID());
-            String endpoint =
-                    runtime.listenerEndpoint(ZLinkListenerKind.CLIENT_SERVER, "orders");
+            String endpoint = runtime.listenerEndpoint(ZLinkListenerKind.CLIENT_SERVER, "orders");
             dealer.options().linger(Duration.ZERO);
             dealer.setRoutingId(liveRid);
             dealer.connect(endpoint);
@@ -219,7 +222,8 @@ class ZLinkClientServerProtocolTest {
             assertNotNull(err1);
             assertEquals(ZLinkFrameworkErrorKind.PROTOCOL_ERROR, err1.kind());
 
-            // Second wrong-channel request from SAME peer -> must ALSO log (log #2, no suppression).
+            // Second wrong-channel request from SAME peer -> must ALSO log (log #2, no
+            // suppression).
             ZLinkChannelEnvelope.Header reply2 =
                     sendRequest(
                             dealer,
@@ -294,8 +298,7 @@ class ZLinkClientServerProtocolTest {
                 DealerSocket dealer = rawCtx.createDealerSocket();
                 SocketMonitor monitor = dealer.monitorOpen(MonitorEventType.CONNECTION_READY);
                 AutoCloseable dealerPoller = startDealerPoller(dealer)) {
-            String endpoint =
-                    runtime.listenerEndpoint(ZLinkListenerKind.CLIENT_SERVER, "orders");
+            String endpoint = runtime.listenerEndpoint(ZLinkListenerKind.CLIENT_SERVER, "orders");
             dealer.options().linger(Duration.ZERO);
             dealer.setRoutingId(RoutingId.from(UUID.randomUUID()));
             dealer.connect(endpoint);
@@ -323,7 +326,8 @@ class ZLinkClientServerProtocolTest {
             assertNotNull(respErr);
             assertEquals(ZLinkFrameworkErrorKind.PROTOCOL_ERROR, respErr.kind());
 
-            // One-way send (without ReplyToken) carrying KIND_REQUEST -> drop + 1 report, no handler.
+            // One-way send (without ReplyToken) carrying KIND_REQUEST -> drop + 1 report, no
+            // handler.
             long errorsBefore = runtime.reportedDispatchErrorCount();
             sendOneWay(
                     dealer,
@@ -364,8 +368,7 @@ class ZLinkClientServerProtocolTest {
                 DealerSocket dealer = rawCtx.createDealerSocket();
                 SocketMonitor monitor = dealer.monitorOpen(MonitorEventType.CONNECTION_READY);
                 AutoCloseable dealerPoller = startDealerPoller(dealer)) {
-            String endpoint =
-                    runtime.listenerEndpoint(ZLinkListenerKind.CLIENT_SERVER, "orders");
+            String endpoint = runtime.listenerEndpoint(ZLinkListenerKind.CLIENT_SERVER, "orders");
             dealer.options().linger(Duration.ZERO);
             // Small client maxMessageSize forces Core to reject the 4096-byte reply with EMSGSIZE.
             dealer.options().maxMessageSize(256);
@@ -385,15 +388,16 @@ class ZLinkClientServerProtocolTest {
         }
     }
 
-    static void sendOneWay(
-            DealerSocket dealer, String channelName, int kind, String messageName) {
+    static void sendOneWay(DealerSocket dealer, String channelName, int kind, String messageName) {
         ZLinkChannelEnvelope.Header header =
                 new ZLinkChannelEnvelope.Header(
                         kind,
                         channelName,
                         messageName,
                         "application/json",
-                        kind == ZLinkChannelEnvelope.KIND_REQUEST ? UUID.randomUUID().toString() : null,
+                        kind == ZLinkChannelEnvelope.KIND_REQUEST
+                                ? UUID.randomUUID().toString()
+                                : null,
                         null,
                         null,
                         null,

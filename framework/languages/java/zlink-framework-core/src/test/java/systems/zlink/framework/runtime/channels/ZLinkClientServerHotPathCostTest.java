@@ -103,7 +103,11 @@ public final class ZLinkClientServerHotPathCostTest {
                 CountDownLatch warmSends = new CountDownLatch(WARMUP);
                 CostSendHandler.latch = warmSends;
                 for (int i = 0; i < WARMUP; i++) {
-                    cli.client().sendToChannel("cost", new CostSend("w")).submit().toCompletableFuture().join();
+                    cli.client()
+                            .sendToChannel("cost", new CostSend("w"))
+                            .submit()
+                            .toCompletableFuture()
+                            .join();
                 }
                 assertTrue(warmSends.await(5, TimeUnit.SECONDS));
                 for (int i = 0; i < WARMUP; i++) {
@@ -159,7 +163,8 @@ public final class ZLinkClientServerHotPathCostTest {
 
                 long sendList12 = countType(callerSend, "java.util.ImmutableCollections$List12");
                 long sendHeaderBuilder =
-                        countType(callerSend, ChannelHeaderV1.ChannelHeader.Builder.class.getName());
+                        countType(
+                                callerSend, ChannelHeaderV1.ChannelHeader.Builder.class.getName());
                 long sendMultipart =
                         countType(callerSend, ZLinkFrameworkMultipartView.class.getName());
                 long sendWorkItem =
@@ -172,7 +177,8 @@ public final class ZLinkClientServerHotPathCostTest {
                                 ZLinkServiceOperationRegistry.class.getName() + "$Entry");
 
                 long reqList12 = countType(callerReq, "java.util.ImmutableCollections$List12");
-                long reqBackendReceived = countType(callerReq, ZLinkBackendReceived.class.getName());
+                long reqBackendReceived =
+                        countType(callerReq, ZLinkBackendReceived.class.getName());
                 long reqMultipart =
                         countType(callerReq, ZLinkFrameworkMultipartView.class.getName());
                 long reqWorkItem =
@@ -208,8 +214,10 @@ public final class ZLinkClientServerHotPathCostTest {
                 printTopAllocations("SEND_TOP", callerSend);
                 printTopAllocations("REQ_TOP", callerReq);
 
-                assertEquals(0, sendOpEntry, "immediate send must allocate 0 OperationRegistry$Entry");
-                assertEquals(0, sendWorkItem, "immediate send must allocate 0 ZLinkStateLane$WorkItem");
+                assertEquals(
+                        0, sendOpEntry, "immediate send must allocate 0 OperationRegistry$Entry");
+                assertEquals(
+                        0, sendWorkItem, "immediate send must allocate 0 ZLinkStateLane$WorkItem");
                 assertEquals(0, sendList12, "immediate send must allocate 0 List12 wrappers");
                 assertEquals(
                         0,
@@ -220,10 +228,20 @@ public final class ZLinkClientServerHotPathCostTest {
                         sendMultipart,
                         "immediate send must allocate at most 1 MultipartView (payload only, not #2)");
 
-                assertEquals(0, bpAfter - bpBefore, "immediate request must register 0 backpressured entries");
-                assertEquals(0, reqOpEntry, "immediate request must allocate 0 OperationRegistry$Entry");
-                assertEquals(0, reqBackendReceived, "immediate request must allocate 0 ZLinkBackendReceived");
-                assertEquals(0, reqWorkItem, "immediate request must allocate 0 ZLinkStateLane$WorkItem");
+                assertEquals(
+                        0,
+                        bpAfter - bpBefore,
+                        "immediate request must register 0 backpressured entries");
+                assertEquals(
+                        0, reqOpEntry, "immediate request must allocate 0 OperationRegistry$Entry");
+                assertEquals(
+                        0,
+                        reqBackendReceived,
+                        "immediate request must allocate 0 ZLinkBackendReceived");
+                assertEquals(
+                        0,
+                        reqWorkItem,
+                        "immediate request must allocate 0 ZLinkStateLane$WorkItem");
                 assertEquals(0, reqList12, "immediate request must allocate 0 List12 wrappers");
                 assertEquals(
                         SAMPLES,

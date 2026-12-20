@@ -166,7 +166,8 @@ public final class ZLinkServerSchedulerLockBudgetTest {
                                 workers,
                                 List.of());
                 var dispatcher =
-                        new ZLinkChannelMessageDispatcher(registry, invoker, reporter, errors.flow());
+                        new ZLinkChannelMessageDispatcher(
+                                registry, invoker, reporter, errors.flow());
                 // Warmup 100 messages.
                 var warmup = new CountDownLatch(100);
                 NoopSendHandler.latch = warmup;

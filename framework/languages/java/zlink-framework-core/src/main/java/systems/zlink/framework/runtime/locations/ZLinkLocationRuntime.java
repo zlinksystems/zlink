@@ -962,8 +962,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     /**
      * Subscribes to owner admission open/fenced transitions ({@code true} when open, {@code false}
-     * when fenced/closed). Notifications run outside {@link #stateLane} in strict FIFO order and
-     * do not wait for in-flight Store calls.
+     * when fenced/closed). Notifications run outside {@link #stateLane} in strict FIFO order and do
+     * not wait for in-flight Store calls.
      */
     public AutoCloseable addOwnerAdmissionListener(Consumer<Boolean> listener) {
         Objects.requireNonNull(listener, "listener");

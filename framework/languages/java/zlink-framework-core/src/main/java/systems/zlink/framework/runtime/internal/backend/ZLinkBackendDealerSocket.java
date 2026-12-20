@@ -61,9 +61,7 @@ public interface ZLinkBackendDealerSocket
     ZLinkBackendReceived recv(ZLinkBackendRecvMode mode);
 
     CompletionStage<ZLinkBackendReceived> request(
-            List<Message> parts,
-            Duration timeout,
-            CompletableFuture<Void> requestAdmission);
+            List<Message> parts, Duration timeout, CompletableFuture<Void> requestAdmission);
 
     /** Reports to an existing logical request entry without registering another one. */
     default CompletionStage<?> requestTo(

@@ -778,7 +778,8 @@ final class ZLinkChannelSocketRegistry {
         return inStateLane(
                 () -> {
                     Map<String, ZLinkBackendSocket> sources = new HashMap<>();
-                    clientServerClients.forEach((name, client) -> sources.put(name, client.dealer()));
+                    clientServerClients.forEach(
+                            (name, client) -> sources.put(name, client.dealer()));
                     sources.putAll(servers);
                     sources.putAll(publishers);
                     sources.putAll(subscribers);
@@ -931,7 +932,8 @@ final class ZLinkChannelSocketRegistry {
                             List.of()));
         }
         if (channel.clientEnabled()) {
-            ZLinkClientServerClientRuntime client = snapshot.clientServerClients().get(channel.name());
+            ZLinkClientServerClientRuntime client =
+                    snapshot.clientServerClients().get(channel.name());
             surfaces.add(
                     new ZLinkChannelRuntime.AutoConnectSurface(
                             ZLinkAutoConnectType.CLIENT_SERVER,

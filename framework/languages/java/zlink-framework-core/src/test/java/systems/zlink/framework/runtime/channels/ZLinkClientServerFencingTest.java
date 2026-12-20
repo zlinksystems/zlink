@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
@@ -186,7 +187,8 @@ class ZLinkClientServerFencingTest {
             awaitWeight(channelRuntime, "orders", 0);
             assertFalse(hungRenew.isDone());
 
-            // In-transit request arriving during fencing receives REJECTED without invoking handler.
+            // In-transit request arriving during fencing receives REJECTED without invoking
+            // handler.
             ZLinkChannelEnvelope.Header fencedReply =
                     dispatchInTransitRequest(channelRuntime, "orders");
             ZLinkFrameworkException fencedError = ZLinkFrameworkErrorReply.failure(fencedReply);
@@ -194,7 +196,8 @@ class ZLinkClientServerFencingTest {
             assertEquals(ZLinkFrameworkErrorKind.REJECTED, fencedError.kind());
             assertEquals(1, requestCount.get());
 
-            // In-transit one-way send during fencing is dropped and reported once without invoking handler.
+            // In-transit one-way send during fencing is dropped and reported once without invoking
+            // handler.
             long errorsBeforeSend = channelRuntime.reportedDispatchErrorCount();
             dispatchInTransitSend(channelRuntime, "orders");
             long errorDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
@@ -403,7 +406,8 @@ class ZLinkClientServerFencingTest {
                         null,
                         null);
         Message body = Message.from("{\"value\":\"hi\"}".getBytes(StandardCharsets.UTF_8));
-        List<Message> record = ZLinkRecordCodec.channelMessage(ZLinkChannelEnvelope.encode(header, body));
+        List<Message> record =
+                ZLinkRecordCodec.channelMessage(ZLinkChannelEnvelope.encode(header, body));
         try {
             List<Message> replyParts =
                     router.request(serverRid)
@@ -440,7 +444,8 @@ class ZLinkClientServerFencingTest {
                         null,
                         null);
         Message body = Message.from("{\"value\":\"n\"}".getBytes(StandardCharsets.UTF_8));
-        List<Message> record = ZLinkRecordCodec.channelMessage(ZLinkChannelEnvelope.encode(header, body));
+        List<Message> record =
+                ZLinkRecordCodec.channelMessage(ZLinkChannelEnvelope.encode(header, body));
         try {
             router.send(serverRid)
                     .message(record.get(0))

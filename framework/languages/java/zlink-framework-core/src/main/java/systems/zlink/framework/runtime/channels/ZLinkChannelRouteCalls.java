@@ -21,7 +21,6 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEven
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
-import systems.zlink.framework.runtime.internal.service.ZLinkRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
@@ -625,16 +624,7 @@ final class ChannelSendCall
             String packetName,
             String contentType,
             ZLinkApplicationMetadata metadata) {
-        this(
-                runtime,
-                channelName,
-                sockets,
-                payload,
-                packetName,
-                contentType,
-                null,
-                null,
-                metadata);
+        this(runtime, channelName, sockets, payload, packetName, contentType, null, null, metadata);
     }
 
     ChannelSendCall(
@@ -694,16 +684,7 @@ final class ChannelSendCall
             String packetName,
             String contentType,
             ZLinkApplicationMetadata metadata) {
-        this(
-                host,
-                channelName,
-                sockets,
-                payload,
-                packetName,
-                contentType,
-                null,
-                null,
-                metadata);
+        this(host, channelName, sockets, payload, packetName, contentType, null, null, metadata);
     }
 
     ChannelSendCall(
