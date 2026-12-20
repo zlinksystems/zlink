@@ -8,9 +8,11 @@
 #include "core/msg.hpp"
 #include "core/pipe.hpp"
 #include "sockets/common/socket_base.hpp"
+#include "sockets/dealer/dealer.hpp"
 #include "sockets/internal/lb.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -21,7 +23,27 @@ SETUP_TEARDOWN_TESTCONTEXT
 namespace
 {
 const int test_timeout_ms = 2000;
+const int test_condition_timeout_ms = 5000;
 const uint64_t large_hwm = 64u * 1024u * 1024u;
+
+template <typename Predicate>
+bool wait_until_condition (Predicate pred_, int timeout_ms_)
+{
+    const auto deadline = std::chrono::steady_clock::now ()
+                          + std::chrono::milliseconds (timeout_ms_);
+    unsigned spins = 0;
+    while (!pred_ ()) {
+        if (std::chrono::steady_clock::now () >= deadline)
+            return false;
+        if (spins < 64u) {
+            ++spins;
+            std::this_thread::yield ();
+        } else {
+            std::this_thread::sleep_for (std::chrono::microseconds (200));
+        }
+    }
+    return true;
+}
 
 void configure_basic_socket (void *socket_)
 {
@@ -378,6 +400,8 @@ void test_s3_dontwait_multipart_skips_retry_copies_while_blocking_preserves_them
 
     //  Blocking NONE multipart on the full pipe must preserve retry copies and
     //  deliver intact once the receiver drains.
+    const uint64_t s3_admit_before =
+      dealer_core->test_admit_send_parts_scoped_count ();
     std::atomic<int> blocking_rc (-1);
     std::thread sender ([&] {
         zlink_msg_t bparts[2];
@@ -388,7 +412,13 @@ void test_s3_dontwait_multipart_skips_retry_copies_while_blocking_preserves_them
           std::memory_order_release);
     });
 
-    msleep (20);
+    TEST_ASSERT_TRUE (wait_until_condition (
+      [&] () {
+          return dealer_core->test_send_attempt_part_copy_count () >= 2
+                 && dealer_core->test_admit_send_parts_scoped_count ()
+                      >= s3_admit_before + 2;
+      },
+      test_condition_timeout_ms));
     for (int i = 0; i < queued; ++i) {
         TEST_ASSERT_EQUAL_INT (
           ZLINK_RECV_OK,
@@ -555,15 +585,85 @@ void test_s1_ordinary_hwm_fallback_and_none_endpoint_pinning ()
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
                            zlink_connect (dealer, "inproc://s1-mode-rb"));
 
-    //  Prime both connections so peer weights (100 / 300) are applied on DEALER.
-    //  Wait briefly for inproc weight control commands to arrive on DEALER.
-    msleep (20);
+    //  Wait until both inproc transport pairs (RA and RB) are ready on both
+    //  DEALER and ROUTER sides (routing-id preamble consumed on RA and RB) and
+    //  peer weights (100 / 300) are applied on DEALER.
+    zlink::dealer_t *const dealer_core =
+      static_cast<zlink::dealer_t *> (as_socket_handle (dealer).socket);
+    zlink::socket_base_t *const router_a_core =
+      as_socket_handle (router_a).socket;
+    zlink::socket_base_t *const router_b_core =
+      as_socket_handle (router_b).socket;
+    TEST_ASSERT_NOT_NULL (dealer_core);
+    TEST_ASSERT_NOT_NULL (router_a_core);
+    TEST_ASSERT_NOT_NULL (router_b_core);
+    const uintptr_t dealer_instance = reinterpret_cast<uintptr_t> (dealer_core);
+    const uintptr_t ra_instance = reinterpret_cast<uintptr_t> (router_a_core);
+    const uintptr_t rb_instance = reinterpret_cast<uintptr_t> (router_b_core);
+    uint64_t pa_id = 0, pa_gen = 0, pb_id = 0, pb_gen = 0;
+    uint64_t ra_peer_id = 0, ra_peer_gen = 0, rb_peer_id = 0, rb_peer_gen = 0;
+    TEST_ASSERT_TRUE (wait_until_condition (
+      [&] () {
+          (void) router_a_core->test_process_commands_only ();
+          (void) router_b_core->test_process_commands_only ();
+          (void) dealer_core->test_process_commands_only ();
+          bool ra_ready = false, rb_ready = false;
+          bool ra_peer_ready = false, rb_peer_ready = false;
+          const bool found_a = dealer_core->test_pair_identity_for_peer (
+            reinterpret_cast<const unsigned char *> (&ra_instance),
+            sizeof (ra_instance), &pa_id, &pa_gen, &ra_ready);
+          const bool found_b = dealer_core->test_pair_identity_for_peer (
+            reinterpret_cast<const unsigned char *> (&rb_instance),
+            sizeof (rb_instance), &pb_id, &pb_gen, &rb_ready);
+          const bool found_ra_peer = router_a_core->test_pair_identity_for_peer (
+            reinterpret_cast<const unsigned char *> (&dealer_instance),
+            sizeof (dealer_instance), &ra_peer_id, &ra_peer_gen,
+            &ra_peer_ready);
+          const bool found_rb_peer = router_b_core->test_pair_identity_for_peer (
+            reinterpret_cast<const unsigned char *> (&dealer_instance),
+            sizeof (dealer_instance), &rb_peer_id, &rb_peer_gen,
+            &rb_peer_ready);
+          return found_a && ra_ready && found_b && rb_ready && found_ra_peer
+                 && ra_peer_ready && found_rb_peer && rb_peer_ready
+                 && dealer_core->test_peer_weight_count (weight_a) == 1
+                 && dealer_core->test_peer_weight_count (weight_b) == 1;
+      },
+      test_condition_timeout_ms));
 
-    //  Send 4 DONTWAIT messages (200B each so RB fills after 1-2 messages
-    //  while we drain RA to keep RA writable).
+    zlink::pipe_t *const dealer_ra_pipe =
+      dealer_core->test_retain_application_pipe (pa_id, pa_gen);
+    zlink::pipe_t *const dealer_rb_pipe =
+      dealer_core->test_retain_application_pipe (pb_id, pb_gen);
+    zlink::pipe_t *const router_a_pipe =
+      router_a_core->test_retain_application_pipe (ra_peer_id, ra_peer_gen);
+    zlink::pipe_t *const router_b_pipe =
+      router_b_core->test_retain_application_pipe (rb_peer_id, rb_peer_gen);
+    TEST_ASSERT_NOT_NULL (dealer_ra_pipe);
+    TEST_ASSERT_NOT_NULL (dealer_rb_pipe);
+    TEST_ASSERT_NOT_NULL (router_a_pipe);
+    TEST_ASSERT_NOT_NULL (router_b_pipe);
+
+    //  Ensure both routers have consumed the initial routing-id preamble frame
+    //  so both pipes start empty before sending oversize (264B > 256B) frames.
+    TEST_ASSERT_TRUE (wait_until_condition (
+      [&] () {
+          (void) router_a_core->test_process_commands_only ();
+          (void) router_b_core->test_process_commands_only ();
+          return router_a_pipe->get_rcv_pending_bytes_approx () == 0
+                 && router_b_pipe->get_rcv_pending_bytes_approx () == 0;
+      },
+      test_condition_timeout_ms));
+
+    //  Send 12 DONTWAIT messages (200B payload / 264B accounted > 256B HWM so
+    //  each pipe holds at most one message via empty-pipe admission). Drain
+    //  every message routed to RA and wait until its credit reaches DEALER
+    //  before issuing the next send, while leaving RB full.
     int rb_queued = 0;
     int ra_received = 0;
     for (int i = 0; i < 12; ++i) {
+        const uint64_t ra_written_before = dealer_ra_pipe->get_msgs_written ();
+        const uint64_t rb_written_before = dealer_rb_pipe->get_msgs_written ();
+
         zlink_msg_t msg;
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init_size (&msg, 200));
         memset (zlink_msg_data (&msg), 'D', 200);
@@ -571,16 +671,31 @@ void test_s1_ordinary_hwm_fallback_and_none_endpoint_pinning ()
           dealer, &msg, 1, ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL);
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, s_rc);
 
-        //  Drain RA immediately so RA always has credit, while leaving RB full.
-        const zlink_routing_id_t *src = NULL;
-        zlink_reply_token_t tok = 0;
-        zlink_msg_t rparts[2];
-        size_t rcount = 0;
-        if (zlink_router_recv (router_a, &src, &tok, rparts, 2, &rcount,
-                               ZLINK_RECV_FLAGS_DONTWAIT)
-            == ZLINK_RECV_OK) {
+        const uint64_t ra_written_after = dealer_ra_pipe->get_msgs_written ();
+        const uint64_t rb_written_after = dealer_rb_pipe->get_msgs_written ();
+        TEST_ASSERT_EQUAL_UINT64 (
+          1, (ra_written_after - ra_written_before)
+               + (rb_written_after - rb_written_before));
+
+        if (ra_written_after > ra_written_before) {
+            const zlink_routing_id_t *src = NULL;
+            zlink_reply_token_t tok = 0;
+            zlink_msg_t rparts[2];
+            size_t rcount = 0;
+            TEST_ASSERT_EQUAL_INT (
+              ZLINK_RECV_OK,
+              zlink_router_recv (router_a, &src, &tok, rparts, 2, &rcount,
+                                 ZLINK_RECV_FLAGS_NONE));
             ++ra_received;
             zlink_multipart_close (rparts, rcount);
+
+            TEST_ASSERT_TRUE (wait_until_condition (
+              [&] () {
+                  (void) dealer_core->test_process_commands_only ();
+                  return router_a_pipe->get_rcv_pending_bytes_approx () == 0
+                         && dealer_ra_pipe->check_write_room () >= small_hwm;
+              },
+              test_condition_timeout_ms));
         } else {
             ++rb_queued;
         }
@@ -595,6 +710,8 @@ void test_s1_ordinary_hwm_fallback_and_none_endpoint_pinning ()
     //  Because RA's running_value was decreased during fallback, RB has the
     //  largest running_value and is selected immediately by the very next
     //  select_connected_pipe!
+    const uint64_t s1_admit_before =
+      dealer_core->test_admit_send_parts_scoped_count ();
     std::atomic<int> pinned_rc (-1);
     std::thread pinned_sender ([&] {
         zlink_msg_t msg;
@@ -604,7 +721,15 @@ void test_s1_ordinary_hwm_fallback_and_none_endpoint_pinning ()
           std::memory_order_release);
     });
 
-    msleep (40);
+    TEST_ASSERT_TRUE (wait_until_condition (
+      [&] () {
+          return dealer_core->test_admit_send_parts_scoped_count ()
+                   > s1_admit_before
+                 || pinned_rc.load (std::memory_order_acquire) != -1;
+      },
+      test_condition_timeout_ms));
+    TEST_ASSERT_EQUAL_INT (-1, pinned_rc.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_UINT64 (0, router_a_pipe->get_rcv_pending_msgs_approx ());
     //  RA must NOT receive "pinned-to-rb" while RB is full.
     {
         const zlink_routing_id_t *src = NULL;
@@ -638,6 +763,11 @@ void test_s1_ordinary_hwm_fallback_and_none_endpoint_pinning ()
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
                            pinned_rc.load (std::memory_order_acquire));
     TEST_ASSERT_TRUE (got_pinned_on_rb);
+
+    dealer_core->test_release_pipe (dealer_ra_pipe);
+    dealer_core->test_release_pipe (dealer_rb_pipe);
+    router_a_core->test_release_pipe (router_a_pipe);
+    router_b_core->test_release_pipe (router_b_pipe);
 
     test_context_socket_close (dealer);
     test_context_socket_close (router_b);
@@ -674,7 +804,18 @@ void test_item5_consolidated_validation_preserves_fault_and_zero_weight ()
       ZLINK_CONFIG_OK,
       zlink_set_router_option (router, ZLINK_ROUTER_OPT_WEIGHT, &zero_weight,
                                sizeof (zero_weight)));
-    msleep (20);
+    zlink::dealer_t *const dealer_core =
+      static_cast<zlink::dealer_t *> (as_socket_handle (dealer).socket);
+    zlink::socket_base_t *const router_core = as_socket_handle (router).socket;
+    TEST_ASSERT_NOT_NULL (dealer_core);
+    TEST_ASSERT_NOT_NULL (router_core);
+    TEST_ASSERT_TRUE (wait_until_condition (
+      [&] () {
+          (void) router_core->test_process_commands_only ();
+          (void) dealer_core->test_process_commands_only ();
+          return dealer_core->test_peer_weight_count (zero_weight) == 1;
+      },
+      test_condition_timeout_ms));
 
     zlink_msg_t msg;
     init_msg_str (&msg, "blocked-by-weight-0");
@@ -733,6 +874,25 @@ void test_s3_dealer_dontwait_multipart_mid_hwm_rollback_and_writable_token ()
                            zlink_bind (router, "inproc://s3-dealer-mid-hwm"));
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONNECT_OK, zlink_connect (dealer, "inproc://s3-dealer-mid-hwm"));
+
+    //  Prime the inproc route so ROUTER consumes the initial routing-id
+    //  preamble frame and the pipe starts empty before queuing the filler.
+    {
+        zlink_msg_t hi;
+        init_msg_str (&hi, "hi");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send (dealer, &hi, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+        const zlink_routing_id_t *prime_src = NULL;
+        zlink_reply_token_t prime_tok = 0;
+        zlink_msg_t prime_parts[2];
+        size_t prime_count = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_router_recv (router, &prime_src, &prime_tok, prime_parts, 2,
+                             &prime_count, ZLINK_RECV_FLAGS_NONE));
+        zlink_multipart_close (prime_parts, prime_count);
+    }
 
     zlink_msg_t filler;
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init_size (&filler, 400));
@@ -1038,6 +1198,636 @@ void test_s3_router_dontwait_multipart_mid_hwm_rollback_and_writable_token ()
     test_context_socket_close (dealer);
     test_context_socket_close (router);
 }
+
+// 4.6a: send_timeout_ms() reads atomic options.sndtimeo without taking a
+// socket turn. Reverting send_timeout_ms() to take socket_receive_entry_scope_t
+// causes the sync-acquisition assertions below to fail.
+void test_4_6a_sndtimeo_read_takes_no_socket_turn ()
+{
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    void *peer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (dealer);
+    configure_basic_socket (peer);
+
+    const char *endpoint = "inproc://test_4_6a_sndtimeo_no_turn";
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_bind (peer, endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_connect (dealer, endpoint));
+
+    // Warm up the connection so pipe admission is ready.
+    zlink_msg_t warm;
+    init_msg_str (&warm, "warm");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (dealer, &warm, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    zlink_msg_t rparts[2];
+    size_t rcount = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (peer, NULL, rparts, 2, &rcount, ZLINK_RECV_FLAGS_NONE));
+    zlink_multipart_close (rparts, rcount);
+
+    const int new_timeout = 345;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDTIMEO, &new_timeout,
+                        sizeof (new_timeout)));
+
+    {
+        socket_handle_t handle = as_socket_handle (dealer);
+        TEST_ASSERT_NOT_NULL (handle.socket);
+        const uint64_t before =
+          zlink::socket_lifecycle_coordinator_t::
+            test_current_thread_sync_acquisitions ();
+        const int observed = handle.socket->send_timeout_ms ();
+        const uint64_t after =
+          zlink::socket_lifecycle_coordinator_t::
+            test_current_thread_sync_acquisitions ();
+        TEST_ASSERT_EQUAL_INT (new_timeout, observed);
+        TEST_ASSERT_EQUAL_UINT64 (0, after - before);
+    }
+
+    // Blocking DEALER send fast path must acquire only the single send turn,
+    // not an extra turn for send_timeout_ms().
+    zlink_msg_t msg;
+    init_msg_str (&msg, "fast");
+    const uint64_t send_sync_before =
+      zlink::socket_lifecycle_coordinator_t::
+        test_current_thread_sync_acquisitions ();
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (dealer, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    const uint64_t send_sync_after =
+      zlink::socket_lifecycle_coordinator_t::
+        test_current_thread_sync_acquisitions ();
+    TEST_ASSERT_EQUAL_UINT64 (1, send_sync_after - send_sync_before);
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (peer, NULL, rparts, 2, &rcount, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (1, rcount);
+    TEST_ASSERT_TRUE (msg_equals (&rparts[0], "fast"));
+    zlink_multipart_close (rparts, rcount);
+
+    test_context_socket_close (dealer);
+    test_context_socket_close (peer);
+}
+
+// 4.6a: A send started after changing ZLINK_OPT_SNDTIMEO observes the new
+// timeout (README.ko.md:1119), both on the same thread and across threads
+// synchronized via happens-before, and concurrent option updates are race-free.
+void test_4_6a_sndtimeo_option_change_ordering ()
+{
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    const int linger = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_LINGER, &linger, sizeof (linger)));
+
+    zlink::socket_base_t *const dealer_core = as_socket_handle (dealer).socket;
+    TEST_ASSERT_NOT_NULL (dealer_core);
+
+    // 1. Same-thread ordering: 0ms returns immediately; 80ms waits; 0ms again.
+    int timeout = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDTIMEO, &timeout, sizeof (timeout)));
+    TEST_ASSERT_EQUAL_INT (0, dealer_core->send_timeout_ms ());
+    {
+        zlink_msg_t msg;
+        init_msg_str (&msg, "t0");
+        const auto t0 = std::chrono::steady_clock::now ();
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_BACKPRESSURED,
+          zlink_send (dealer, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+        const auto elapsed_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds> (
+            std::chrono::steady_clock::now () - t0)
+            .count ();
+        TEST_ASSERT_TRUE (elapsed_ms < 50);
+    }
+
+    timeout = 80;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDTIMEO, &timeout, sizeof (timeout)));
+    TEST_ASSERT_EQUAL_INT (80, dealer_core->send_timeout_ms ());
+    {
+        zlink_msg_t msg;
+        init_msg_str (&msg, "t80");
+        const auto t0 = std::chrono::steady_clock::now ();
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_BACKPRESSURED,
+          zlink_send (dealer, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+        const auto elapsed_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds> (
+            std::chrono::steady_clock::now () - t0)
+            .count ();
+        TEST_ASSERT_TRUE (elapsed_ms >= 50);
+    }
+
+    timeout = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDTIMEO, &timeout, sizeof (timeout)));
+    TEST_ASSERT_EQUAL_INT (0, dealer_core->send_timeout_ms ());
+    {
+        zlink_msg_t msg;
+        init_msg_str (&msg, "t0_again");
+        const auto t0 = std::chrono::steady_clock::now ();
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_BACKPRESSURED,
+          zlink_send (dealer, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+        const auto elapsed_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds> (
+            std::chrono::steady_clock::now () - t0)
+            .count ();
+        TEST_ASSERT_TRUE (elapsed_ms < 50);
+    }
+
+    // 2. Cross-thread happens-before ordering: setter writes SNDTIMEO=70,
+    // publishes ready flag; sender observes 70ms timeout.
+    std::atomic<bool> option_published (false);
+    std::thread setter ([dealer, &option_published] () {
+        const int next_timeout = 70;
+        const zlink_config_result_t rc = zlink_set_option (
+          dealer, ZLINK_OPT_SNDTIMEO, &next_timeout, sizeof (next_timeout));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, rc);
+        option_published.store (true, std::memory_order_release);
+    });
+    TEST_ASSERT_TRUE (wait_until_condition (
+      [&] () { return option_published.load (std::memory_order_acquire); },
+      test_condition_timeout_ms));
+    setter.join ();
+
+    TEST_ASSERT_EQUAL_INT (70, dealer_core->send_timeout_ms ());
+    {
+        zlink_msg_t msg;
+        init_msg_str (&msg, "t70");
+        const auto t0 = std::chrono::steady_clock::now ();
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_BACKPRESSURED,
+          zlink_send (dealer, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+        const auto elapsed_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds> (
+            std::chrono::steady_clock::now () - t0)
+            .count ();
+        TEST_ASSERT_TRUE (elapsed_ms >= 45);
+    }
+
+    // 3. Concurrent setsockopt(SNDTIMEO) + send on a connected socket must be
+    // race-free under TSan.
+    void *peer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (peer);
+    const char *endpoint = "inproc://test_4_6a_sndtimeo_concurrent";
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_bind (peer, endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_connect (dealer, endpoint));
+
+    std::atomic<bool> stop (false);
+    std::atomic<uint64_t> opt_updates (0);
+    std::thread opt_writer ([dealer, &stop, &opt_updates] () {
+        for (int i = 0; !stop.load (std::memory_order_acquire); ++i) {
+            const int val = (i & 1) ? 500 : 1000;
+            (void) zlink_set_option (dealer, ZLINK_OPT_SNDTIMEO, &val,
+                                     sizeof (val));
+            opt_updates.fetch_add (1, std::memory_order_release);
+        }
+    });
+    TEST_ASSERT_TRUE (wait_until_condition (
+      [&] () { return opt_updates.load (std::memory_order_acquire) >= 1; },
+      test_condition_timeout_ms));
+    for (int i = 0; i != 64; ++i) {
+        zlink_msg_t msg;
+        init_msg_str (&msg, "c");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send (dealer, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+        zlink_msg_t rparts[2];
+        size_t rcount = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_recv (peer, NULL, rparts, 2, &rcount, ZLINK_RECV_FLAGS_NONE));
+        zlink_multipart_close (rparts, rcount);
+    }
+    stop.store (true, std::memory_order_release);
+    opt_writer.join ();
+
+    test_context_socket_close (dealer);
+    test_context_socket_close (peer);
+}
+
+// 4.5: ROUTER 2-part and 3-part zlink_send_rid (both DONTWAIT and NONE, over
+// inproc and TCP) uses the shared try_write_complete_record_and_flush path.
+// Reverting router_t::xtry_send_complete_record causes the fast-count
+// assertions below to fail.
+void test_4_5_router_complete_record_two_and_three_parts ()
+{
+    const bool transports[2] = {false, true}; // inproc, tcp
+    for (int t = 0; t != 2; ++t) {
+        const bool use_tcp = transports[t];
+        void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+        void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+        configure_basic_socket (router);
+        configure_basic_socket (dealer);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                               zlink_set_routing_id (dealer, "R45-D", 5));
+
+        char endpoint[MAX_SOCKET_STRING];
+        if (use_tcp) {
+            bind_loopback_ipv4 (router, endpoint, sizeof (endpoint));
+            TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                                   zlink_connect (dealer, endpoint));
+        } else {
+            snprintf (endpoint, sizeof (endpoint), "inproc://test_4_5_multi_%d",
+                      t);
+            TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (router, endpoint));
+            TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                                   zlink_connect (dealer, endpoint));
+        }
+
+        // Handshake via DEALER -> ROUTER so the route is adopted and ready.
+        zlink_msg_t hello;
+        init_msg_str (&hello, "hi");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send (dealer, &hello, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+
+        const zlink_routing_id_t *src = NULL;
+        zlink_reply_token_t tok = 0;
+        zlink_msg_t rparts[4];
+        size_t rcount = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                             ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_NOT_NULL (src);
+        zlink_routing_id_t dealer_rid = *src;
+        zlink_multipart_close (rparts, rcount);
+
+        zlink::socket_base_t *const router_core =
+          as_socket_handle (router).socket;
+        TEST_ASSERT_NOT_NULL (router_core);
+
+        // Single-part send does NOT use the multipart complete-record path.
+        const uint64_t before_single =
+          router_core->test_complete_record_fast_count ();
+        zlink_msg_t single;
+        init_msg_str (&single, "one");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send_rid (router, &dealer_rid, &single, 1,
+                          ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL));
+        TEST_ASSERT_EQUAL_UINT64 (
+          before_single, router_core->test_complete_record_fast_count ());
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_recv (dealer, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT (1, rcount);
+        TEST_ASSERT_TRUE (msg_equals (&rparts[0], "one"));
+        zlink_multipart_close (rparts, rcount);
+
+        // 2-part DONTWAIT -> uses complete-record fast path.
+        const uint64_t before_2_dw =
+          router_core->test_complete_record_fast_count ();
+        zlink_msg_t parts2[2];
+        init_msg_str (&parts2[0], "p2-a");
+        init_msg_str (&parts2[1], "p2-b");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send_rid (router, &dealer_rid, parts2, 2,
+                          ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL));
+        TEST_ASSERT_EQUAL_UINT64 (
+          before_2_dw + 1, router_core->test_complete_record_fast_count ());
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_recv (dealer, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT (2, rcount);
+        TEST_ASSERT_TRUE (msg_equals (&rparts[0], "p2-a"));
+        TEST_ASSERT_TRUE (msg_equals (&rparts[1], "p2-b"));
+        zlink_multipart_close (rparts, rcount);
+
+        // 3-part NONE -> uses complete-record fast path.
+        const uint64_t before_3_none =
+          router_core->test_complete_record_fast_count ();
+        zlink_msg_t parts3[3];
+        init_msg_str (&parts3[0], "p3-0");
+        init_msg_str (&parts3[1], "p3-1");
+        init_msg_str (&parts3[2], "p3-2");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send_rid (router, &dealer_rid, parts3, 3, ZLINK_SEND_FLAGS_NONE,
+                          NULL, NULL));
+        TEST_ASSERT_EQUAL_UINT64 (
+          before_3_none + 1, router_core->test_complete_record_fast_count ());
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_recv (dealer, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT (3, rcount);
+        TEST_ASSERT_TRUE (msg_equals (&rparts[0], "p3-0"));
+        TEST_ASSERT_TRUE (msg_equals (&rparts[1], "p3-1"));
+        TEST_ASSERT_TRUE (msg_equals (&rparts[2], "p3-2"));
+        zlink_multipart_close (rparts, rcount);
+
+        test_context_socket_close (dealer);
+        test_context_socket_close (router);
+    }
+}
+
+// 4.5: HWM refusal and no-route (mandatory=1 and mandatory=0) fall back cleanly
+// without partial writes or fast-count increments, preserving errno and
+// WRITABLE publication.
+void test_4_5_router_complete_record_hwm_refusal_and_no_route ()
+{
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (router);
+    configure_basic_socket (dealer);
+
+    const uint64_t hwm_bytes = 1024;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_SNDHWM, &hwm_bytes,
+                        sizeof (hwm_bytes)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_RCVHWM, &hwm_bytes,
+                        sizeof (hwm_bytes)));
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK,
+                           zlink_bind (router, "inproc://test_4_5_hwm_noroute"));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONNECT_OK,
+      zlink_connect (dealer, "inproc://test_4_5_hwm_noroute"));
+
+    // No-route (mandatory=1 default) on 3-part send.
+    zlink::socket_base_t *const router_core = as_socket_handle (router).socket;
+    TEST_ASSERT_NOT_NULL (router_core);
+
+    zlink_routing_id_t missing_rid;
+    memset (&missing_rid, 0, sizeof (missing_rid));
+    missing_rid.size = 4;
+    memcpy (missing_rid.data, "NONE", 4);
+
+    const uint64_t fast_before_missing =
+      router_core->test_complete_record_fast_count ();
+    zlink_msg_t mparts[3];
+    init_msg_str (&mparts[0], "m0");
+    init_msg_str (&mparts[1], "m1");
+    init_msg_str (&mparts[2], "m2");
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_NOT_CONNECTED,
+      zlink_send_rid (router, &missing_rid, mparts, 3,
+                      ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL));
+    TEST_ASSERT_EQUAL_INT (EHOSTUNREACH, zlink_errno ());
+    TEST_ASSERT_EQUAL_UINT64 (fast_before_missing,
+                              router_core->test_complete_record_fast_count ());
+
+    // No-route (mandatory=0) silently drops without using fast path.
+    const int non_mandatory = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_router_option (router, ZLINK_ROUTER_OPT_MANDATORY,
+                               &non_mandatory, sizeof (non_mandatory)));
+    init_msg_str (&mparts[0], "d0");
+    init_msg_str (&mparts[1], "d1");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send_rid (router, &missing_rid, mparts, 2,
+                      ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL));
+    TEST_ASSERT_EQUAL_UINT64 (fast_before_missing,
+                              router_core->test_complete_record_fast_count ());
+
+    const int mandatory = 1;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_router_option (router, ZLINK_ROUTER_OPT_MANDATORY, &mandatory,
+                               sizeof (mandatory)));
+
+    // Adopt dealer route.
+    zlink_msg_t hello;
+    init_msg_str (&hello, "hi");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (dealer, &hello, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    const zlink_routing_id_t *src = NULL;
+    zlink_reply_token_t tok = 0;
+    zlink_msg_t rparts[4];
+    size_t rcount = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    zlink_routing_id_t dealer_rid = *src;
+    zlink_multipart_close (rparts, rcount);
+
+    // Fill 400B filler so a 3-part 700B record exceeds 1024B byte HWM.
+    zlink_msg_t filler;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init_size (&filler, 400));
+    memset (zlink_msg_data (&filler), 'F', 400);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send_rid (router, &dealer_rid, &filler, 1,
+                      ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL));
+
+    const uint64_t fast_before_hwm =
+      router_core->test_complete_record_fast_count ();
+    zlink_msg_t hparts[3];
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_msg_init_size (&hparts[0], 200));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_msg_init_size (&hparts[1], 250));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_msg_init_size (&hparts[2], 250));
+    int tag = 77;
+    zlink_completion_id_t cid = 0;
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_BACKPRESSURED,
+      zlink_send_rid (router, &dealer_rid, hparts, 3, ZLINK_SEND_FLAGS_DONTWAIT,
+                      &tag, &cid));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
+    TEST_ASSERT_TRUE (cid != 0);
+    TEST_ASSERT_EQUAL_UINT64 (fast_before_hwm,
+                              router_core->test_complete_record_fast_count ());
+
+    // Drain filler -> no partial record, WRITABLE published.
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (dealer, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (1, rcount);
+    TEST_ASSERT_EQUAL_UINT (400, zlink_msg_size (&rparts[0]));
+    zlink_multipart_close (rparts, rcount);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_NO_DATA,
+      zlink_recv (dealer, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_DONTWAIT));
+
+    zlink_completion_t comp;
+    memset (&comp, 0, sizeof (comp));
+    comp.struct_size = sizeof (comp);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_completion_recv (router, &comp, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, comp.kind);
+    TEST_ASSERT_EQUAL_UINT64 (cid, comp.completion_id);
+    TEST_ASSERT_EQUAL_PTR (&tag, comp.user_context);
+    zlink_completion_close (&comp);
+
+    // Retry 3-part send now fits and uses fast path.
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_msg_init_size (&hparts[0], 100));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_msg_init_size (&hparts[1], 100));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_msg_init_size (&hparts[2], 100));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send_rid (router, &dealer_rid, hparts, 3, ZLINK_SEND_FLAGS_DONTWAIT,
+                      NULL, NULL));
+    TEST_ASSERT_EQUAL_UINT64 (fast_before_hwm + 1,
+                              router_core->test_complete_record_fast_count ());
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (dealer, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (3, rcount);
+    zlink_multipart_close (rparts, rcount);
+
+    test_context_socket_close (dealer);
+    test_context_socket_close (router);
+}
+
+// 4.5: Under HANDOVER, ROUTER complete-record sends follow the newly selected
+// route (07-router §10.1) and never deliver to the demoted peer.
+void test_4_5_router_complete_record_handover ()
+{
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer1 = test_context_socket (ZLINK_SOCKET_DEALER);
+    void *dealer2 = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (router);
+    configure_basic_socket (dealer1);
+    configure_basic_socket (dealer2);
+
+    const int handover = ZLINK_RID_DUPLICATE_HANDOVER;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_RID_DUPLICATE_POLICY, &handover,
+                        sizeof (handover)));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_set_routing_id (dealer1, "HO-PEER", 7));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_set_routing_id (dealer2, "HO-PEER", 7));
+
+    char endpoint[MAX_SOCKET_STRING];
+    bind_loopback_ipv4 (router, endpoint, sizeof (endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer1, endpoint));
+
+    // Adopt dealer1.
+    zlink_msg_t hello1;
+    init_msg_str (&hello1, "d1");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (dealer1, &hello1, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+
+    const zlink_routing_id_t *src = NULL;
+    zlink_reply_token_t tok = 0;
+    zlink_msg_t rparts[4];
+    size_t rcount = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    zlink_routing_id_t peer_rid = *src;
+    zlink_multipart_close (rparts, rcount);
+
+    zlink_router_route_t routes[4];
+    size_t route_count = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_router_routes_snapshot (router, routes, 4, &route_count));
+    TEST_ASSERT_EQUAL_UINT (1, route_count);
+    const uint64_t gen1 = routes[0].route_generation;
+    TEST_ASSERT_TRUE (gen1 != 0);
+
+    zlink::socket_base_t *const router_core = as_socket_handle (router).socket;
+    TEST_ASSERT_NOT_NULL (router_core);
+
+    // 2-part send before handover goes to dealer1 via fast path.
+    const uint64_t before_ho = router_core->test_complete_record_fast_count ();
+    zlink_msg_t p1[2];
+    init_msg_str (&p1[0], "before-0");
+    init_msg_str (&p1[1], "before-1");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send_rid (router, &peer_rid, p1, 2, ZLINK_SEND_FLAGS_DONTWAIT, NULL,
+                      NULL));
+    TEST_ASSERT_EQUAL_UINT64 (before_ho + 1,
+                              router_core->test_complete_record_fast_count ());
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (dealer1, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (2, rcount);
+    TEST_ASSERT_TRUE (msg_equals (&rparts[0], "before-0"));
+    TEST_ASSERT_TRUE (msg_equals (&rparts[1], "before-1"));
+    zlink_multipart_close (rparts, rcount);
+
+    // Connect dealer2 with the same RID and trigger handover.
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer2, endpoint));
+    zlink_msg_t hello2;
+    init_msg_str (&hello2, "d2");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (dealer2, &hello2, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_TRUE (msg_equals (&rparts[0], "d2"));
+    zlink_multipart_close (rparts, rcount);
+
+    // Verify route generation advanced to the newly selected pipe.
+    uint64_t gen2 = gen1;
+    TEST_ASSERT_TRUE (wait_until_condition (
+      [&] () {
+          route_count = 0;
+          if (zlink_router_routes_snapshot (router, routes, 4, &route_count)
+                == ZLINK_CONFIG_OK
+              && route_count == 1)
+              gen2 = routes[0].route_generation;
+          return gen2 != gen1;
+      },
+      test_condition_timeout_ms));
+    TEST_ASSERT_TRUE (gen2 != gen1);
+
+    // 3-part send after handover hits fast path and lands exclusively on dealer2.
+    const uint64_t after_ho = router_core->test_complete_record_fast_count ();
+    zlink_msg_t p2[3];
+    init_msg_str (&p2[0], "after-0");
+    init_msg_str (&p2[1], "after-1");
+    init_msg_str (&p2[2], "after-2");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send_rid (router, &peer_rid, p2, 3, ZLINK_SEND_FLAGS_DONTWAIT, NULL,
+                      NULL));
+    TEST_ASSERT_EQUAL_UINT64 (after_ho + 1,
+                              router_core->test_complete_record_fast_count ());
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (dealer2, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (3, rcount);
+    TEST_ASSERT_TRUE (msg_equals (&rparts[0], "after-0"));
+    TEST_ASSERT_TRUE (msg_equals (&rparts[1], "after-1"));
+    TEST_ASSERT_TRUE (msg_equals (&rparts[2], "after-2"));
+    zlink_multipart_close (rparts, rcount);
+
+    // Demoted dealer1 must receive nothing.
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_NO_DATA,
+      zlink_recv (dealer1, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_DONTWAIT));
+
+    test_context_socket_close (dealer2);
+    test_context_socket_close (dealer1);
+    test_context_socket_close (router);
+}
 } // namespace
 
 int main ()
@@ -1057,5 +1847,10 @@ int main ()
       test_s3_router_dontwait_multipart_no_route_mandatory_and_non_mandatory);
     RUN_TEST (
       test_s3_router_dontwait_multipart_mid_hwm_rollback_and_writable_token);
+    RUN_TEST (test_4_6a_sndtimeo_read_takes_no_socket_turn);
+    RUN_TEST (test_4_6a_sndtimeo_option_change_ordering);
+    RUN_TEST (test_4_5_router_complete_record_two_and_three_parts);
+    RUN_TEST (test_4_5_router_complete_record_hwm_refusal_and_no_route);
+    RUN_TEST (test_4_5_router_complete_record_handover);
     return UNITY_END ();
 }

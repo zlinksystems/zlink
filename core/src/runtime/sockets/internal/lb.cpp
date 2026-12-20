@@ -490,6 +490,212 @@ void zlink::lb_t::commit_weighted_candidate (
       static_cast<int64_t> (total_weight_);
 }
 
+bool zlink::lb_t::try_write_complete_record (pipe_t *pipe_,
+                                             msg_t *parts_,
+                                             size_t part_count_,
+                                             pipe_message_admission_t *admission_out_,
+                                             pipe_write_observer_fn observer_,
+                                             void *observer_userdata_,
+                                             pipe_write_mode_t write_mode_)
+{
+    if (part_count_ == 1) {
+        msg_t *const msg = &parts_[0];
+        msg->reset_flags (msg_t::more);
+        const bool ok =
+          observer_
+            ? pipe_->write_message_observed (msg, observer_, observer_userdata_, admission_out_,
+                                             write_mode_)
+            : pipe_->write_single_message_and_flush_no_recursive_hwm_check (msg, admission_out_);
+        if (!ok)
+            return false;
+        const int rc = msg->init ();
+        errno_assert (rc == 0);
+        return true;
+    }
+
+    for (size_t i = 0; i != part_count_; ++i) {
+        msg_t attempt;
+        if (attempt.init_copy (parts_[i]) != 0) {
+            const int saved_errno = errno;
+            if (i != 0)
+                pipe_->rollback ();
+            if (admission_out_)
+                *admission_out_ = pipe_message_admission_invalid;
+            errno = saved_errno;
+            return false;
+        }
+        const bool more = i + 1 < part_count_;
+        attempt.reset_flags (msg_t::more);
+        if (more)
+            attempt.set_flags (msg_t::more);
+        const bool ok = more ? pipe_->write (&attempt, admission_out_, write_mode_)
+                        : observer_
+                          ? pipe_->write_message_observed (&attempt, observer_, observer_userdata_,
+                                                           admission_out_, write_mode_)
+                          : pipe_->write_single_message_and_flush_no_recursive_hwm_check (
+                              &attempt, admission_out_);
+        if (!ok) {
+            const int saved_errno = errno;
+            if (attempt.check ()) {
+                const int close_rc = attempt.close ();
+                errno_assert (close_rc == 0);
+            }
+            if (i != 0)
+                pipe_->rollback ();
+            errno = saved_errno;
+            return false;
+        }
+        const int rc = attempt.init ();
+        errno_assert (rc == 0);
+    }
+    return true;
+}
+
+template <bool Filtered, bool CompleteRecord>
+int zlink::lb_t::sendpipe_weighted_impl (msg_t *msg_,
+                                         msg_t *parts_,
+                                         size_t part_count_,
+                                         pipe_t **pipe_,
+                                         connected_pipe_filter_fn filter_,
+                                         void *filter_userdata_,
+                                         pipe_message_admission_t *admission_out_,
+                                         pipe_write_observer_fn observer_,
+                                         void *observer_userdata_,
+                                         pipe_write_mode_t write_mode_)
+{
+    _request_limited_scratch.clear ();
+    while (_active > 0) {
+        const std::vector<pipes_t::size_type> *candidates = &_ordered;
+        if constexpr (Filtered) {
+            _select_scratch.clear ();
+            for (size_t i = 0; i != _ordered.size (); ++i) {
+                const pipes_t::size_type idx = _ordered[i];
+                if (!filter_ || filter_ (_pipes[idx], filter_userdata_))
+                    _select_scratch.push_back (idx);
+            }
+            candidates = &_select_scratch;
+        }
+        pipes_t::size_type selected_index = 0;
+        uint32_t total_weight = 0;
+        if (!pick_weighted_candidate (
+              *candidates, true, &selected_index, &total_weight))
+            break;
+        pipe_t *const pipe = _pipes[selected_index];
+
+        pipe_message_admission_t write_admission = pipe_message_admission_invalid;
+        bool ok = false;
+        bool more = false;
+        if constexpr (CompleteRecord) {
+            ok = try_write_complete_record (pipe, parts_, part_count_, &write_admission, observer_,
+                                            observer_userdata_, write_mode_);
+        } else {
+            more = (msg_->flags () & msg_t::more) != 0;
+            ok = observer_ ? pipe->write_message_observed (msg_, observer_, observer_userdata_,
+                                                           &write_admission, write_mode_)
+                 : more    ? pipe->write (msg_, &write_admission, write_mode_)
+                           : pipe->write_single_message_and_flush_no_recursive_hwm_check (
+                            msg_, &write_admission);
+        }
+        if (ok) {
+            //  Running values move only for a write that happened, so a
+            //  retried selection never applies the same step twice.
+            commit_weighted_candidate (*candidates, selected_index, total_weight);
+            restore_request_limited_pipes ();
+            if (pipe_)
+                *pipe_ = pipe;
+            if constexpr (!CompleteRecord) {
+                _more = more;
+                _weighted_multipart_pipe = more ? pipe : NULL;
+                const int rc = msg_->init ();
+                errno_assert (rc == 0);
+            }
+            return 0;
+        }
+
+        if (observer_ && errno == ECANCELED && write_admission == pipe_message_admission_invalid) {
+            restore_request_limited_pipes ();
+            if (admission_out_)
+                *admission_out_ = write_admission;
+            return -1;
+        }
+
+        if constexpr (CompleteRecord) {
+            if (errno == ENOMEM && write_admission == pipe_message_admission_invalid) {
+                restore_request_limited_pipes ();
+                if (admission_out_)
+                    *admission_out_ = write_admission;
+                return -1;
+            }
+        }
+
+        //  An oversized message is rejected by every candidate, so trying
+        //  the next one would only drop healthy pipes.
+        if (write_admission == pipe_message_admission_too_large) {
+            restore_request_limited_pipes ();
+            if (admission_out_)
+                *admission_out_ = pipe_message_admission_too_large;
+            return -1;
+        }
+
+        if (write_admission == pipe_message_admission_request_full) {
+            _request_limited_scratch.push_back (pipe);
+            deactivate (pipe);
+            rebuild_selection_order ();
+            continue;
+        }
+
+        if (admission_out_ && write_admission == pipe_message_admission_hwm_full)
+            *admission_out_ = pipe_message_admission_hwm_full;
+
+        // A failed write changes current writability, not the peer's
+        // advertised routing policy. Preserve the configured weight so
+        // write activation can restore this pipe.
+        deactivate (pipe);
+        rebuild_selection_order ();
+    }
+
+    const bool request_limited = !_request_limited_scratch.empty ();
+    restore_request_limited_pipes ();
+    if (admission_out_) {
+        if (request_limited)
+            *admission_out_ = pipe_message_admission_request_full;
+        else if (any_hwm_blocked_pipe ())
+            *admission_out_ = pipe_message_admission_hwm_full;
+    }
+    if constexpr (Filtered)
+        errno =
+          has_positive_weight_matching_pipe (filter_, filter_userdata_) ? EAGAIN : ECONNREFUSED;
+    else
+        errno = has_positive_weight_pipe () ? EAGAIN : ECONNREFUSED;
+    return -1;
+}
+
+int zlink::lb_t::sendpipe_record (msg_t *parts_,
+                                  size_t part_count_,
+                                  pipe_t **pipe_,
+                                  connected_pipe_filter_fn filter_,
+                                  void *filter_userdata_,
+                                  pipe_message_admission_t *admission_out_,
+                                  pipe_write_observer_fn observer_,
+                                  void *observer_userdata_,
+                                  pipe_write_mode_t write_mode_)
+{
+    if (admission_out_)
+        *admission_out_ = pipe_message_admission_ready;
+    if (!parts_ || part_count_ == 0) {
+        errno = EFAULT;
+        return -1;
+    }
+    if (_more || _dropping) {
+        errno = EFSM;
+        return -1;
+    }
+    rebuild_selection_order ();
+    return sendpipe_weighted_impl<true, true> (NULL, parts_, part_count_, pipe_, filter_,
+                                               filter_userdata_, admission_out_, observer_,
+                                               observer_userdata_, write_mode_);
+}
+
 int zlink::lb_t::sendpipe (
   msg_t *msg_, pipe_t **pipe_,
   pipe_message_admission_t *admission_out_,
@@ -606,89 +812,10 @@ int zlink::lb_t::sendpipe (
 
     //  Every first frame runs the same selection procedure. Equal weights are
     //  not a special case: the procedure alternates on its own.
-    if (!_more) {
-        _request_limited_scratch.clear ();
-        while (_active > 0) {
-            pipes_t::size_type selected_index = 0;
-            uint32_t total_weight = 0;
-            if (!pick_weighted_candidate (
-                  _ordered, true, &selected_index, &total_weight))
-                break;
-            pipe_t *const pipe = _pipes[selected_index];
-
-            const bool more = (msg_->flags () & msg_t::more) != 0;
-            pipe_message_admission_t write_admission =
-              pipe_message_admission_invalid;
-            const bool ok =
-              observer_
-                ? pipe->write_message_observed (
-                    msg_, observer_, observer_userdata_, &write_admission, write_mode_)
-                : more ? pipe->write (msg_, &write_admission, write_mode_)
-                       : pipe
-                           ->write_single_message_and_flush_no_recursive_hwm_check (
-                             msg_, &write_admission);
-            if (ok) {
-                //  Running values move only for a write that happened, so a
-                //  retried selection never applies the same step twice.
-                commit_weighted_candidate (
-                  _ordered, selected_index, total_weight);
-                restore_request_limited_pipes ();
-                if (pipe_)
-                    *pipe_ = pipe;
-                _more = more;
-                _weighted_multipart_pipe = more ? pipe : NULL;
-                const int rc = msg_->init ();
-                errno_assert (rc == 0);
-                return 0;
-            }
-
-            if (observer_ && errno == ECANCELED
-                && write_admission == pipe_message_admission_invalid) {
-                restore_request_limited_pipes ();
-                if (admission_out_)
-                    *admission_out_ = write_admission;
-                return -1;
-            }
-
-            //  An oversized message is rejected by every candidate, so trying
-            //  the next one would only drop healthy pipes.
-            if (write_admission == pipe_message_admission_too_large)
-            {
-                restore_request_limited_pipes ();
-                if (admission_out_)
-                    *admission_out_ = pipe_message_admission_too_large;
-                return -1;
-            }
-
-            if (write_admission == pipe_message_admission_request_full) {
-                _request_limited_scratch.push_back (pipe);
-                deactivate (pipe);
-                rebuild_selection_order ();
-                continue;
-            }
-
-            if (admission_out_
-                && write_admission == pipe_message_admission_hwm_full)
-                *admission_out_ = pipe_message_admission_hwm_full;
-
-            // A failed write changes current writability, not the peer's
-            // advertised routing policy. Preserve the configured weight so
-            // write activation can restore this pipe.
-            deactivate (pipe);
-            rebuild_selection_order ();
-        }
-
-        const bool request_limited = !_request_limited_scratch.empty ();
-        restore_request_limited_pipes ();
-        if (admission_out_) {
-            if (request_limited)
-                *admission_out_ = pipe_message_admission_request_full;
-            else if (any_hwm_blocked_pipe ())
-                *admission_out_ = pipe_message_admission_hwm_full;
-        }
-        errno = has_positive_weight_pipe () ? EAGAIN : ECONNREFUSED;
-        return -1;
-    }
+    if (!_more)
+        return sendpipe_weighted_impl<false, false> (msg_, NULL, 0, pipe_, NULL, NULL,
+                                                     admission_out_, observer_, observer_userdata_,
+                                                     write_mode_);
 
     while (_active > 0) {
         const bool more = (msg_->flags () & msg_t::more) != 0;
@@ -757,6 +884,25 @@ int zlink::lb_t::sendpipe (
     errno_assert (rc == 0);
 
     return 0;
+}
+
+bool zlink::lb_t::has_positive_weight_matching_pipe (connected_pipe_filter_fn filter_,
+                                                     void *filter_userdata_) const
+{
+    for (pipes_t::size_type i = 0; i < _pipes.size (); ++i) {
+        if (_entries[i].weight > 0
+            && (!filter_ || filter_ (_pipes[i], filter_userdata_)))
+            return true;
+    }
+    return false;
+}
+
+void zlink::lb_t::visit_active_pipes (active_pipe_visitor_fn visitor_, void *userdata_) const
+{
+    if (!visitor_)
+        return;
+    for (pipes_t::size_type i = 0; i != _active; ++i)
+        visitor_ (_pipes[i], userdata_);
 }
 
 bool zlink::lb_t::any_hwm_blocked_pipe ()

@@ -48,7 +48,9 @@ application이 그 기록을 직접 읽는 방법을 다루며, Store가 무엇�
 한다. 등록 코드는 [Store plugin 설정](#store-setup)에 있다.
 
 Spot도 Actor도 실행하지 않고 호출만 하는 node라면 Location Store 하나로 충분하다. Relocation
-Store는 factory를 등록한 node에만 요구된다.
+Store는 Instance Spot factory가 있거나 `RecreateOnRelocation`·`PreserveStateWith` policy를 쓰는
+factory가 하나라도 있는 node에만 요구된다. Instance Spot factory가 없고 모든 factory가
+`DisableRelocation`이면 생략할 수 있다.
 
 ### 2.1 Store plugin 설정 {#store-setup}
 

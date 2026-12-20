@@ -132,6 +132,8 @@ zlink::socket_base_t::socket_base_t (ctx_t *parent_, uint32_t tid_, int sid_) :
     _test_reclassify_application_head_count (0),
     _test_admit_send_parts_scoped_count (0),
     _test_send_attempt_part_copy_count (0),
+    _test_complete_record_fast_count (0),
+    _test_received_source_pipe_pin_count (0),
 #endif
     _public_part_receive_delivery_hold_pipe (NULL),
     _public_part_receive_delivery_hold_key (0, 0),
@@ -300,7 +302,6 @@ void zlink::socket_base_t::apply_physical_auto_hwm_plan (
             if (!pipe
                 || pipe->get_transport_lane () == transport_lane_completion)
                 continue;
-            pipe->apply_physical_queue_hwm_plan ();
             const uint64_t send = pipe->planned_out_hwm ();
             const uint64_t receive = pipe->planned_in_hwm ();
             planned_send = std::max (planned_send, send);
@@ -361,9 +362,6 @@ void zlink::socket_base_t::apply_extended_auto_hwm_plan (
 {
     if (!pipe_)
         return;
-    //  Only the attaching pipe can have a new target: the extension leaves
-    //  every other direction's published target untouched.
-    pipe_->apply_physical_queue_hwm_plan ();
 
     scoped_lock_t auto_hwm_lock (_auto_hwm_sync);
     _auto_hwm_context_plan = context_;
@@ -551,6 +549,22 @@ int zlink::socket_base_t::xsend_selected_pipe (
     LIBZLINK_UNUSED (msg_);
     LIBZLINK_UNUSED (flags_);
     LIBZLINK_UNUSED (request_only_);
+    LIBZLINK_UNUSED (observer_);
+    LIBZLINK_UNUSED (observer_userdata_);
+    if (admission_out_)
+        *admission_out_ = pipe_message_admission_invalid;
+    errno = ENOTSUP;
+    return -1;
+}
+
+int zlink::socket_base_t::xsend_request_record (zlink_msg_t *parts_,
+                                                size_t part_count_,
+                                                pipe_message_admission_t *admission_out_,
+                                                pipe_write_observer_fn observer_,
+                                                void *observer_userdata_)
+{
+    LIBZLINK_UNUSED (parts_);
+    LIBZLINK_UNUSED (part_count_);
     LIBZLINK_UNUSED (observer_);
     LIBZLINK_UNUSED (observer_userdata_);
     if (admission_out_)

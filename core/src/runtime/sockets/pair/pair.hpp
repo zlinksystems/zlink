@@ -25,7 +25,8 @@ class pair_t ZLINK_FINAL : public socket_base_t
     int xsend (zlink::msg_t *msg_,
                pipe_message_admission_t *admission_out_ = NULL,
                pipe_write_mode_t write_mode_ = pipe_write_incremental);
-    bool xtry_send_complete_record (zlink::msg_t *parts_,
+    bool xtry_send_complete_record (const zlink_routing_id_t *target_rid_,
+                                    zlink::msg_t *parts_,
                                     size_t part_count_) ZLINK_OVERRIDE;
     int xrollback () ZLINK_OVERRIDE;
     int xrecv (zlink::msg_t *msg_);

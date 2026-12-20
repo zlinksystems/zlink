@@ -1781,7 +1781,15 @@ void zlink::socket_base_t::in_event ()
             check_destroy ();
             return;
         }
-    } while (static_cast<mailbox_t *> (_mailbox)->reschedule_if_needed ());
+    } while ([&] () {
+        // Serialize _cpipe.check_read() inside reschedule_if_needed() with a
+        // waking blocking receiver's final process_commands() turn, matching
+        // process_async_mailbox().
+        socket_public_api_lock_scope_t command_owner (
+          lifecycle_coordinator (),
+          !lifecycle_coordinator ().public_api_sync_owned_by_current_thread ());
+        return static_cast<mailbox_t *> (_mailbox)->reschedule_if_needed ();
+    } ());
 }
 
 void zlink::socket_base_t::process_async_mailbox ()

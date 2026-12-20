@@ -280,6 +280,17 @@ int zlink::dealer_t::xsend_selected_pipe (
       flags_);
 }
 
+int zlink::dealer_t::xsend_request_record (zlink_msg_t *parts_,
+                                           size_t part_count_,
+                                           pipe_message_admission_t *admission_out_,
+                                           pipe_write_observer_fn observer_,
+                                           void *observer_userdata_)
+{
+    return _lb.sendpipe_record (reinterpret_cast<msg_t *> (parts_), part_count_, NULL,
+                                &dealer_t::request_submit_candidate, this, admission_out_,
+                                observer_, observer_userdata_, pipe_write_complete_record);
+}
+
 int zlink::dealer_t::xsend_configured_endpoint (
   const std::string &endpoint_, msg_t *msg_, int flags_, bool request_only_,
   pipe_t **pipe_out_, pipe_message_admission_t *admission_out_,
@@ -416,6 +427,39 @@ uint64_t zlink::dealer_t::xsend_writable_target_room (
   const zlink_routing_id_t *target_rid_or_null_)
 {
     return target_rid_or_null_ ? 0 : _lb.out_room ();
+}
+
+uint64_t zlink::dealer_t::xsend_writable_request_pipe_room (
+  pipe_t *pipe_, socket_completion::correlation_room_t *corr_room_out_)
+{
+    if (!pipe_ || !_lb.contains (pipe_) || _lb.weight (pipe_) == 0
+        || !request_submit_candidate (pipe_, this))
+        return 0;
+    const uint64_t write_room = pipe_->check_write_room ();
+    if (write_room == 0)
+        return 0;
+    if (corr_room_out_) {
+        corr_room_out_->route = pipe_;
+        pipe_->take_request_correlation_room (&corr_room_out_->count, &corr_room_out_->work,
+                                              &corr_room_out_->empty);
+    }
+    return write_room;
+}
+
+void zlink::dealer_t::wake_correlation_other_pipe_visitor (pipe_t *pipe_, void *userdata_)
+{
+    dealer_t *const dealer = static_cast<dealer_t *> (userdata_);
+    if (!dealer)
+        return;
+    socket_completion::correlation_room_t corr_room;
+    const uint64_t room = dealer->xsend_writable_request_pipe_room (pipe_, &corr_room);
+    if (room != 0)
+        dealer->publish_send_writable_correlation_other_pipe (corr_room, room);
+}
+
+void zlink::dealer_t::xwake_send_writable_correlation_other_pipes ()
+{
+    _lb.visit_active_pipes (&dealer_t::wake_correlation_other_pipe_visitor, this);
 }
 
 int zlink::dealer_t::xrollback ()

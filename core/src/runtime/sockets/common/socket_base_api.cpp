@@ -726,8 +726,15 @@ int zlink::socket_base_t::receive_timeout_ms () const
 
 int zlink::socket_base_t::send_timeout_ms () const
 {
-    const socket_receive_entry_scope_t turn (_runtime.receive_runtime);
-    return options.sndtimeo;
+    // Snapshot SNDTIMEO once on send entry without taking a socket turn.
+    // setsockopt() writes options.sndtimeo with memory_order_release
+    // (atomic_value_t::store) and this load uses memory_order_acquire
+    // (atomic_value_t::load):
+    // - Same-thread setsockopt -> send is sequenced-before, so write-read
+    //   coherence guarantees the new value is observed (README.ko.md:1119).
+    // - Cross-thread setsockopt -> send synchronized by the caller observes
+    //   the new value via happens-before, and concurrent updates are race-free.
+    return options.sndtimeo.load ();
 }
 
 int zlink::socket_base_t::getsockopt (int option_, void *optval_, size_t *optvallen_)
