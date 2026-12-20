@@ -109,6 +109,22 @@ struct shutdown_forced_t
 
 using shutdown_progress_t = std::variant<shutdown_completed_t, shutdown_forced_t>;
 
+termination_result_t resolve_shutdown_termination (const shutdown_progress_t &progress,
+                                                   bool store_release_failed,
+                                                   bool store_calls_handed_off) noexcept
+{
+    if (store_release_failed || store_calls_handed_off) {
+        return {termination_outcome_t::force_stopped, termination_reason_t::teardown_failed};
+    }
+    if (const auto *forced = std::get_if<shutdown_forced_t> (&progress)) {
+        return {termination_outcome_t::force_stopped,
+                forced->reason == shutdown_force_reason_t::deadline_exceeded
+                  ? termination_reason_t::deadline_exceeded
+                  : termination_reason_t::teardown_failed};
+    }
+    return {termination_outcome_t::stopped, termination_reason_t::none};
+}
+
 struct relocation_preflight_t
 {
     std::optional<relocation_reason_t> blocker;
@@ -940,10 +956,16 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
     auto monitoring = detail::monitoring_runtime_t (state.monitoring);
     monitoring.publish_drain (detail::drain_state_t::draining);
 
+    const auto deadline_expired = [&] {
+        return state.termination_operation.cleanup_cancellation.stop_requested ()
+               || std::chrono::steady_clock::now () >= deadline_at;
+    };
     shutdown_progress_t result = shutdown_completed_t{};
-    auto force = [&] (shutdown_force_reason_t reason) {
+    auto force = [&] {
         if (!std::holds_alternative<shutdown_completed_t> (result))
             return;
+        const auto reason = deadline_expired () ? shutdown_force_reason_t::deadline_exceeded
+                                                : shutdown_force_reason_t::teardown_failed;
         result = shutdown_forced_t{reason};
         if (reason == shutdown_force_reason_t::deadline_exceeded)
             state.termination_operation.cleanup_cancellation.request_stop ();
@@ -963,7 +985,7 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
     {
         std::lock_guard lock (state.relocation_operation.mutex);
         if (state.relocation_operation.started && !state.relocation_operation.terminal) {
-            force (shutdown_force_reason_t::deadline_exceeded);
+            force ();
         }
     }
 
@@ -1002,7 +1024,7 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
             }
         }
         if (!marker_published) {
-            force (shutdown_force_reason_t::teardown_failed);
+            force ();
             return;
         }
     };
@@ -1014,7 +1036,7 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
         publish_draining_markers ();
         if (std::holds_alternative<shutdown_completed_t> (result)
             && !publish_mesh_descriptor_state (state, framework_runtime_state_t::draining)) {
-            force (shutdown_force_reason_t::teardown_failed);
+            force ();
         }
     }
 
@@ -1034,12 +1056,12 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
         while (outbound_pending () && std::chrono::steady_clock::now () < deadline_at)
             std::this_thread::sleep_for (std::chrono::milliseconds (50));
         if (outbound_pending ()) {
-            force (shutdown_force_reason_t::deadline_exceeded);
+            force ();
         } else {
             for (const auto &service : state.hosted_services) {
                 auto *lifecycle = detail::lifecycle_of (service.get ());
                 if (lifecycle && !lifecycle->wait_for_accepted_callbacks_until (deadline_at)) {
-                    force (shutdown_force_reason_t::deadline_exceeded);
+                    force ();
                     break;
                 }
             }
@@ -1049,20 +1071,8 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
     if (std::holds_alternative<shutdown_completed_t> (result)) {
         for (const auto &service : state.hosted_services) {
             auto *lifecycle = detail::lifecycle_of (service.get ());
-            if (lifecycle && !lifecycle->wait_for_accepted_callbacks_until (deadline_at)) {
-                force (shutdown_force_reason_t::deadline_exceeded);
-                break;
-            }
-        }
-    }
-
-    if (std::holds_alternative<shutdown_completed_t> (result)) {
-        for (const auto &service : state.hosted_services) {
-            auto *lifecycle = detail::lifecycle_of (service.get ());
             if (lifecycle && !lifecycle->drain_sessions_until (deadline_at)) {
-                force (std::chrono::steady_clock::now () >= deadline_at
-                         ? shutdown_force_reason_t::deadline_exceeded
-                         : shutdown_force_reason_t::teardown_failed);
+                force ();
                 break;
             }
         }
@@ -1090,9 +1100,7 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
               std::string ("Host shutdown Spot teardown failed: ") + error.what ());
         }
         if (!spots_closed)
-            force (std::chrono::steady_clock::now () >= deadline_at
-                     ? shutdown_force_reason_t::deadline_exceeded
-                     : shutdown_force_reason_t::teardown_failed);
+            force ();
     }
 
     {
@@ -1100,14 +1108,12 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
             auto provider = state.services.build_provider ();
             if (auto location_runtime = provider.get<runtime::location_runtime_t> ()) {
                 if (!location_runtime->get ().cleanup_owner (deadline_at)) {
-                    force (std::chrono::steady_clock::now () >= deadline_at
-                             ? shutdown_force_reason_t::deadline_exceeded
-                             : shutdown_force_reason_t::teardown_failed);
+                    force ();
                 }
             }
         }
         catch (...) {
-            force (shutdown_force_reason_t::teardown_failed);
+            force ();
         }
     }
 
@@ -1122,8 +1128,7 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
                     if (node)
                         node->cancel_pending_dispatch_waits ();
                 });
-                if (!lifecycle->wait_for_accepted_callbacks_until (deadline_at))
-                    force (shutdown_force_reason_t::teardown_failed);
+                (void) lifecycle->wait_for_accepted_callbacks_until (deadline_at);
             }
         }
         /* graceful-drain-handoff §7: active sessions receive the reason code
@@ -1153,7 +1158,7 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
         if (force_stopped)
             state.termination_operation.cleanup_cancellation.request_stop ();
         else
-            force (shutdown_force_reason_t::deadline_exceeded);
+            force ();
         std::unique_lock lock (state.termination_teardown_mutex);
         state.termination_teardown_changed.wait (lock, [&] { return state.teardown_complete; });
     }
@@ -1161,21 +1166,9 @@ void app_t::run_shared_shutdown (detail::app_state_t &state) noexcept
     state.delays.finish_shutdown_deadline ();
     const auto store_release_failure = state.release_termination_stores ();
 
-    termination_result_t terminal{termination_outcome_t::stopped, termination_reason_t::none};
-    if (const auto *forced = std::get_if<shutdown_forced_t> (&result)) {
-        terminal.outcome = termination_outcome_t::force_stopped;
-        switch (forced->reason) {
-            case shutdown_force_reason_t::deadline_exceeded:
-                terminal.reason = termination_reason_t::deadline_exceeded;
-                break;
-            case shutdown_force_reason_t::teardown_failed:
-                terminal.reason = termination_reason_t::teardown_failed;
-                break;
-        }
-    }
-    if (store_release_failure || state.termination_operation.store_calls_handed_off->load ()) {
-        terminal = {termination_outcome_t::force_stopped, termination_reason_t::teardown_failed};
-    }
+    const auto terminal =
+      resolve_shutdown_termination (result, static_cast<bool> (store_release_failure),
+                                    state.termination_operation.store_calls_handed_off->load ());
     if (store_release_failure)
         state.monitoring->runtime_failures->report_diagnostic (store_release_failure);
     runtime::runtime_metrics_t metrics (state.monitoring);

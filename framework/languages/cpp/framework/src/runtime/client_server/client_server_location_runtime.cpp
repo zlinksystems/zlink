@@ -909,7 +909,7 @@ bool client_server_location_runtime_t::wait_for_accepted_callbacks_until (
                     return false;
                 task = server.pump->task;
             }
-            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
+            const auto remaining = std::chrono::ceil<std::chrono::milliseconds> (
               std::max (std::chrono::steady_clock::duration::zero (),
                         deadline - std::chrono::steady_clock::now ()));
             if (!task->result_for (remaining))
