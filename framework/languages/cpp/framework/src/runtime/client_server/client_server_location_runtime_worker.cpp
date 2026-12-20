@@ -335,10 +335,6 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
         const bool pending = pending_maintenance || pending_reconcile || pending_worker_snapshot;
         if (_stopping.load (std::memory_order_acquire) && !pending)
             return false;
-        if ((pending_maintenance && pending_maintenance->await_ready ())
-            || (pending_reconcile && pending_reconcile->await_ready ())
-            || (pending_worker_snapshot && pending_worker_snapshot->await_ready ()))
-            continue;
 
         const auto after_pump = std::chrono::steady_clock::now ();
         // In-flight work owns expired deadlines and signals when it completes.
@@ -362,6 +358,14 @@ bool client_server_location_runtime_t::receive (transport_role_t &role)
                 }
             }
         }
+        const bool pending_ready =
+          (pending_maintenance && pending_maintenance->await_ready ())
+          || (pending_reconcile && pending_reconcile->await_ready ())
+          || (pending_worker_snapshot && pending_worker_snapshot->await_ready ());
+        if (pending_ready
+            && (wake_at == std::chrono::steady_clock::time_point::max ()
+                || _stopping.load (std::memory_order_acquire)))
+            continue;
         if (wake_at <= after_pump || !_transport_poller)
             continue;
         try {
