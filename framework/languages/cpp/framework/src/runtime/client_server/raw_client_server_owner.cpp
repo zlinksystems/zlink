@@ -679,7 +679,8 @@ raw_client_server_server_t::validate_inbound_record (zlink::received_t &received
     // Drain rejects newly arriving requests with Rejected and drops & records one-way sends,
     // while already-accepted requests finish and reply. Once the host closes the application
     // queue (_mailbox.is_closed()), newly arriving requests end with ShuttingDown instead.
-    if (_draining.load (std::memory_order_acquire) && !_mailbox.is_closed ()) {
+    if (_draining.load (std::memory_order_acquire) && !_mailbox.is_closed ()
+        && !_queue.is_closed ()) {
         const framework_exception_t draining_error (framework_error_kind_t::rejected,
                                                     "ClientServer server is draining");
         if (has_reply_token && received.routing_id ()) {
@@ -705,6 +706,8 @@ bool raw_client_server_server_t::accept_manual_inbound (
       dispatch_options && detail::message_flow_tracer_t (*dispatch_options).flow_tracing ();
     auto validated = validate_inbound_record (received, capture_flow, dispatch_options);
     if (validated.accepted) {
+        received.first_part () =
+          protocol::take_record_payload (std::move (received.first_part ()), validated.wire);
         if (decoded_header_out && validated.header)
             *decoded_header_out = std::move (*validated.header);
         return true;

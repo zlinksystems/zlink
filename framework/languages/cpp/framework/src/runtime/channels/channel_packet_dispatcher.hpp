@@ -41,6 +41,20 @@ class channel_packet_dispatcher_t
       std::chrono::system_clock::time_point received_at = std::chrono::system_clock::now (),
       std::optional<runtime::messaging::envelope_header_t> predecoded_header = std::nullopt) const;
 
+    task_t<runtime::messaging::message_parts_t> dispatch_client_server_message_in_handler (
+      std::string channel_name,
+      runtime::messaging::envelope_header_t header,
+      zlink::message_t body,
+      service_provider_t &services,
+      serializer_registry_t &serializers,
+      const handler_registry_t &handlers,
+      std::function<void ()> before_application_handler = {},
+      std::optional<service_scope_t> scope = {},
+      runtime::offload_executor_t *executor = nullptr,
+      std::function<void (const result_t<runtime::messaging::message_parts_t> &,
+                          const runtime::messaging::envelope_header_t &)> complete = {},
+      std::chrono::system_clock::time_point received_at = std::chrono::system_clock::now ()) const;
+
   private:
     channel_runtime_t _runtime;
 };
