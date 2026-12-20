@@ -446,12 +446,20 @@ final class NodesAndServicesTest {
     @Test
     void objectRoleRequiresLocationStore() {
         var clientOptions = new DefaultZLinkFrameworkOptions();
-        clientOptions.addRouteMesh("client").listen("inproc://missing-loc-client").objects().client();
+        clientOptions
+                .addRouteMesh("client")
+                .listen("inproc://missing-loc-client")
+                .objects()
+                .client();
         var clientError = assertThrows(ZLinkConfigurationException.class, clientOptions::validate);
         assertTrue(clientError.getMessage().contains("Location Store"));
 
         var serverOptions = new DefaultZLinkFrameworkOptions();
-        serverOptions.addRouteMesh("server").listen("inproc://missing-loc-server").objects().server();
+        serverOptions
+                .addRouteMesh("server")
+                .listen("inproc://missing-loc-server")
+                .objects()
+                .server();
         var serverError = assertThrows(ZLinkConfigurationException.class, serverOptions::validate);
         assertTrue(serverError.getMessage().contains("Location Store"));
     }
