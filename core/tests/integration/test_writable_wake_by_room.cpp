@@ -57,6 +57,24 @@ struct pair_t
     void *dealer;
 };
 
+void wait_completion_ready (void *socket_)
+{
+    void *poller = zlink_poller_new ();
+    TEST_ASSERT_NOT_NULL (poller);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_poller_add (poller, socket_, NULL, ZLINK_POLLCOMPLETION));
+    zlink_poller_event_t ev;
+    memset (&ev, 0, sizeof (ev));
+    zlink_config_result_t err = ZLINK_CONFIG_INTERNAL_ERROR;
+    const int rc = zlink_poller_wait (poller, &ev, 1, receive_timeout_ms, &err);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, err);
+    TEST_ASSERT_EQUAL_INT (1, rc);
+    TEST_ASSERT_TRUE ((ev.events & ZLINK_POLLCOMPLETION) != 0);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_poller_remove (poller, socket_));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_poller_destroy (&poller));
+}
+
 pair_t connect_pair (const char *endpoint_,
                      zlink_socket_type_t sender_type_ = ZLINK_SOCKET_DEALER,
                      zlink_socket_type_t peer_type_ = ZLINK_SOCKET_ROUTER)
@@ -81,6 +99,13 @@ pair_t connect_pair (const char *endpoint_,
     TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (pair.router, endpoint_));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
                            zlink_connect (pair.dealer, endpoint_));
+    if (peer_type_ == ZLINK_SOCKET_ROUTER) {
+        // Consume the inproc routing-id preamble frame so fill() measures the
+        // full pipe HWM rather than racing router's async bind/identify_peer.
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK,
+                               send_payload (pair.dealer, NULL, NULL));
+        receive_payload (pair.router);
+    }
     return pair;
 }
 
@@ -428,8 +453,12 @@ void test_dealer_room_spans_pipes ()
         TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (routers[i], endpoint));
         TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, endpoint));
     }
-    // Let both pipes attach before filling.
-    msleep (SETTLE_TIME);
+    // Prime both inproc routes so both pipes are attached and their
+    // routing-id preamble frames are consumed before filling.
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_payload (dealer, NULL, NULL));
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_payload (dealer, NULL, NULL));
+    receive_payload (routers[0]);
+    receive_payload (routers[1]);
     const int filled = fill (dealer);
     std::vector<int> contexts (static_cast<size_t> (filled) * 4);
     register_waiters (dealer, &contexts);
@@ -495,8 +524,8 @@ void test_removed_target_after_wake ()
                                send_to (router, &rid, &contexts[i]));
     for (int i = 0; i != filled; ++i)
         receive_on_dealer (dealer);
-    // Credit woke the head; remove the target before the records are taken.
-    msleep (SETTLE_TIME);
+    // Wait until credit woke the head, then remove the target before taking records.
+    wait_completion_ready (router);
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_disconnect_rid (router, &rid));
 
     size_t admitted = 0;
@@ -537,7 +566,7 @@ void test_close_with_woken_unreceived_records ()
     register_waiters (pair.dealer, &contexts);
     for (int i = 0; i != filled; ++i)
         receive_payload (pair.router);
-    msleep (SETTLE_TIME);
+    wait_completion_ready (pair.dealer);
     test_context_socket_close_zero_linger (pair.dealer);
     test_context_socket_close_zero_linger (pair.router);
 }

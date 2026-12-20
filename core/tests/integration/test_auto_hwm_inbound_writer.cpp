@@ -504,13 +504,88 @@ void test_tcp_inbound_recalc_grow_wakes_blocked_writer ()
     wait_receiver_plan (pair.receiver_ctx, pair.receiver_monitor, 2, grown_target);
 
     //  Receiver still has not read a single message. The blocked session
-    //  writer must wake up, pull from TCP, and deliver WRITABLE on the armed
-    //  sender token.
-    TEST_ASSERT_TRUE_MESSAGE (wait_writable_token (pair.sender, blocked_token, 3000),
-                              "sender did not become writable after inbound target grew");
+    //  writer must wake up and pull buffered TCP data into the inbound queue.
+    //  When OS loopback buffers exceed (grown_target - small_target) (e.g.
+    //  macOS XNU), pulling 192 KiB fills the inbound queue straight to
+    //  grown_target without freeing the sender pipe; when OS buffers are
+    //  smaller, pulling them frees the sender so the armed token wakes and
+    //  additional sends fill the queue to grown_target.
+    void *poller = zlink_poller_new ();
+    TEST_ASSERT_NOT_NULL (poller);
+    g_pollers.push_back (poller);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_poller_add (poller, pair.sender, NULL,
+                        static_cast<short> (ZLINK_POLLOUT | ZLINK_POLLCOMPLETION)));
 
-    const size_t extra_sent = send_until_blocked (pair.sender, exact_payload_bytes, 4096, 200);
-    TEST_ASSERT_GREATER_THAN_UINT64 (0, extra_sent);
+    bool sender_woke = false;
+    uint64_t bytes_after_wake = bytes_before;
+    uint64_t rcv_in_flight_after_wake = 0;
+    const clock_type::time_point wake_deadline = clock_type::now () + std::chrono::seconds (3);
+    while (clock_type::now () < wake_deadline) {
+        if (!sender_woke) {
+            zlink_completion_t completion;
+            memset (&completion, 0, sizeof (completion));
+            completion.struct_size = sizeof (completion);
+            const zlink_recv_result_t recv_rc =
+              zlink_completion_recv (pair.sender, &completion, ZLINK_RECV_FLAGS_DONTWAIT);
+            if (recv_rc == ZLINK_RECV_OK) {
+                TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, completion.kind);
+                TEST_ASSERT_EQUAL_UINT64 (blocked_token, completion.completion_id);
+                TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, completion.send_result);
+                zlink_completion_close (&completion);
+                sender_woke = true;
+            } else {
+                TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA, recv_rc);
+            }
+        }
+        bytes_after_wake =
+          read_auto_hwm_budget_snapshot (pair.receiver_ctx).current_accounted_bytes;
+        rcv_in_flight_after_wake = read_monitor_status (pair.receiver_monitor).rcv_bytes_in_flight;
+        if (bytes_after_wake >= grown_target - exact_frame_bytes
+            && rcv_in_flight_after_wake >= grown_target - exact_frame_bytes)
+            break;
+        if (sender_woke && bytes_after_wake > bytes_before
+            && rcv_in_flight_after_wake > bytes_before)
+            break;
+        zlink_poller_event_t ev = {};
+        zlink_config_result_t err = ZLINK_CONFIG_INTERNAL_ERROR;
+        const int poll_rc = zlink_poller_wait (poller, &ev, 1, 10, &err);
+        TEST_ASSERT_TRUE (poll_rc >= 0);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, err);
+    }
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_poller_remove (poller, pair.sender));
+    g_pollers.pop_back ();
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_poller_destroy (&poller));
+
+    const zlink_monitor_status_t recv_wake_status = read_monitor_status (pair.receiver_monitor);
+    const zlink_monitor_status_t send_wake_status = read_monitor_status (pair.sender_monitor);
+    char wake_diag[384];
+    snprintf (wake_diag, sizeof (wake_diag),
+              "blocked session writer did not wake after inbound target grew: "
+              "before_sent=%zu bytes_before=%llu bytes_after_wake=%llu "
+              "rcv_in_flight=%llu planned_rcvhwm=%llu applied_rcvhwm=%llu "
+              "sender_in_flight=%llu sender_woke=%d sndbuf=%d rcvbuf=%d",
+              before_sent, static_cast<unsigned long long> (bytes_before),
+              static_cast<unsigned long long> (bytes_after_wake),
+              static_cast<unsigned long long> (recv_wake_status.rcv_bytes_in_flight),
+              static_cast<unsigned long long> (recv_wake_status.auto_hwm_planned_rcvhwm_bytes),
+              static_cast<unsigned long long> (recv_wake_status.auto_hwm_applied_rcvhwm_bytes),
+              static_cast<unsigned long long> (send_wake_status.snd_bytes_in_flight),
+              sender_woke ? 1 : 0, recv_wake_status.auto_hwm_effective_sndbuf,
+              recv_wake_status.auto_hwm_effective_rcvbuf);
+    TEST_ASSERT_TRUE_MESSAGE (bytes_after_wake > bytes_before, wake_diag);
+    TEST_ASSERT_TRUE_MESSAGE (recv_wake_status.rcv_bytes_in_flight > bytes_before, wake_diag);
+
+    if (bytes_after_wake < grown_target - exact_frame_bytes) {
+        if (!sender_woke)
+            sender_woke = wait_writable_token (pair.sender, blocked_token, 3000);
+        TEST_ASSERT_TRUE_MESSAGE (sender_woke, wake_diag);
+        const size_t extra_sent = send_until_blocked (pair.sender, exact_payload_bytes, 4096, 200);
+        TEST_ASSERT_GREATER_THAN_UINT64 (0, extra_sent);
+    }
+
     const uint64_t bytes_after =
       read_auto_hwm_budget_snapshot (pair.receiver_ctx).current_accounted_bytes;
     TEST_ASSERT_GREATER_THAN_UINT64 (bytes_before, bytes_after);
