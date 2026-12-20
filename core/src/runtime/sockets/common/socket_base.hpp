@@ -1379,6 +1379,10 @@ class socket_base_t : public own_t,
                       bool locally_initiated_ = false,
                       bool transport_validated_ = true);
 
+    //  Periodic in-turn command poll for public receive. Runs before the
+    //  receive attempt records its progress epoch and arms a delivery hold.
+    int poll_receive_tick_in_turn ();
+
     //  Processes commands sent to this socket (if any). If timeout is -1,
     //  returns only after at least one command was processed.
     //  If throttle argument is true, commands are processed at most once

@@ -748,6 +748,14 @@ int zlink::socket_base_t::rollback_scoped (socket_public_send_scope_t &scope_)
     return rc;
 }
 
+int zlink::socket_base_t::poll_receive_tick_in_turn ()
+{
+    if (command_runtime ().tick_recv_in_turn (inbound_poll_rate)
+        && unlikely (process_commands (0, false) != 0))
+        return -1;
+    return 0;
+}
+
 int zlink::socket_base_t::recv (msg_t *msg_, int flags_,
                                 bool *multipart_aborted_out_)
 {
@@ -766,12 +774,7 @@ int zlink::socket_base_t::recv (msg_t *msg_, int flags_,
         return -1;
     }
 
-    const auto poll_tick_once = [&] () -> int {
-        if (command_runtime ().tick_recv_in_turn (inbound_poll_rate)
-            && unlikely (process_commands (0, false) != 0))
-            return -1;
-        return 0;
-    };
+    const auto poll_tick_once = [this] () -> int { return poll_receive_tick_in_turn (); };
     const auto recv_once = [&] () -> int { return xrecv (msg_); };
     uint64_t observed_epoch = 0;
     int rc = receive_once_guarded_with_pre (
@@ -868,12 +871,7 @@ int zlink::socket_base_t::recv_common (
         return -1;
     }
 
-    const auto poll_tick_once = [&] () -> int {
-        if (command_runtime ().tick_recv_in_turn (inbound_poll_rate)
-            && unlikely (process_commands (0, false) != 0))
-            return -1;
-        return 0;
-    };
+    const auto poll_tick_once = [this] () -> int { return poll_receive_tick_in_turn (); };
     const auto recv_once = [&] () -> int {
         int rc = 0;
         if (mode_ == receive_runtime_t::mode_pipe)
@@ -1019,12 +1017,7 @@ int zlink::socket_base_t::recv_routed (msg_t *msg_,
         return -1;
     }
 
-    const auto poll_tick_once = [&] () -> int {
-        if (command_runtime ().tick_recv_in_turn (inbound_poll_rate)
-            && unlikely (process_commands (0, false) != 0))
-            return -1;
-        return 0;
-    };
+    const auto poll_tick_once = [this] () -> int { return poll_receive_tick_in_turn (); };
     const auto recv_once = [&] () -> int {
         const int rc = xrecv_routed (msg_, source_rid_out_, connection_id_out_,
                                      source_pipe_out_, admission_,
