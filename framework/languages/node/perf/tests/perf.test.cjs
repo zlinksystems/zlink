@@ -143,6 +143,46 @@ test('comparison request streams advance after admission without waiting for rep
   }
 });
 
+test('comparison request streams submit on every stream when completed immediately', async () => {
+  const streams = 1000;
+  const counts = new Array(streams).fill(0);
+  const end = process.hrtime.bigint() + 500_000_000n;
+  await runRequestStreams(
+    streams,
+    () => process.hrtime.bigint() < end,
+    (stream) => {
+      counts[stream]++;
+      return { admitted: Promise.resolve(), completed: Promise.resolve() };
+    },
+    (error) => {
+      throw error;
+    },
+    true
+  );
+  const zeroStreams = counts.filter((count) => count === 0).length;
+  assert.equal(zeroStreams, 0, `${zeroStreams} of ${streams} streams never submitted`);
+});
+
+test('comparison send streams submit on every stream when admitted immediately', async () => {
+  const streams = 1000;
+  const counts = new Array(streams).fill(0);
+  const end = process.hrtime.bigint() + 500_000_000n;
+  await runRequestStreams(
+    streams,
+    () => process.hrtime.bigint() < end,
+    (stream) => {
+      counts[stream]++;
+      return Promise.resolve();
+    },
+    (error) => {
+      throw error;
+    },
+    true
+  );
+  const zeroStreams = counts.filter((count) => count === 0).length;
+  assert.equal(zeroStreams, 0, `${zeroStreams} of ${streams} streams never submitted`);
+});
+
 test('comparison Channel send has an independent pending admission per stream', async (t) => {
   const roleConfig = config({
     role: 'channel', scenario: 'stream-clientserver-comparison', mode: 'send',

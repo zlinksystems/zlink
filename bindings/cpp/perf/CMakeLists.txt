@@ -149,6 +149,12 @@ if(UNIX AND NOT APPLE)
     configure_perf_target(cpp_binding_comparison_json_test "comparison")
     target_link_libraries(cpp_binding_comparison_json_test PRIVATE yyjson::yyjson)
     add_test(NAME perf_cpp_binding_comparison_json COMMAND cpp_binding_comparison_json_test)
+    add_executable(cpp_binding_comparison_fairness_test
+      "${PERF_ROOT_DIR}/comparison/comparison_fairness_test.cpp")
+    configure_perf_target(cpp_binding_comparison_fairness_test "comparison")
+    target_link_libraries(cpp_binding_comparison_fairness_test PRIVATE yyjson::yyjson)
+    add_test(NAME perf_cpp_binding_comparison_fairness
+      COMMAND cpp_binding_comparison_fairness_test)
     add_test(NAME perf_cpp_binding_comparison_wire
       COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/comparison/test_wire.py"
         --runner $<TARGET_FILE:cpp_binding_stream_comparison>)
