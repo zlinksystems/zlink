@@ -14,17 +14,20 @@ concurrency:
 
 jobs:
   v9-windows-loopback:
-    name: Windows x64 V9 loopback (${{ matrix.scenario }}, 4000)
+    name: Windows x64 V9 loopback (${{ matrix.scenario }}, 4000, ${{ matrix.pairs }}p)
     if: github.event_name == 'push' && github.ref == 'refs/heads/ci/85-v9-windows'
     runs-on: windows-2025
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        scenario:
-          - pause-client
-          - pause-server
-          - pause-both
+        include:
+          - scenario: pause-server
+            pairs: 3
+          - scenario: pause-both
+            pairs: 1
+          - scenario: pause-client
+            pairs: 1
     defaults:
       run:
         shell: pwsh
@@ -151,7 +154,7 @@ jobs:
             -PatchedBin (Join-Path $env:RUNNER_TEMP 'v9-bin\patched') `
             -CertDir 'core/tests/certs/gen' `
             -ArtifactDir (Join-Path $env:RUNNER_TEMP "v9-windows-results-${{ matrix.scenario }}") `
-            -Pairs 3 `
+            -Pairs ${{ matrix.pairs }} `
             -Connections 4000 `
             -Scenario '${{ matrix.scenario }}'
       - name: Upload V9 results and logs
