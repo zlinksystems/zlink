@@ -145,11 +145,9 @@ class raw_client_server_server_t
                                 messaging::envelope_header_t *decoded_header_out = nullptr);
     task_t<bool> reply (const client_server_record_t &request,
                         const protocol::application_payload_t &payload);
-    task_t<bool> reply (const client_server_record_t &request,
-                        zlink::message_t body,
-                        std::string content_type);
-    task_t<bool> reply (const client_server_record_t &request,
-                        const framework_exception_t &error);
+    task_t<bool>
+    reply (const client_server_record_t &request, zlink::message_t body, std::string content_type);
+    task_t<bool> reply (const client_server_record_t &request, const framework_exception_t &error);
 
   private:
     struct validated_inbound_t
@@ -181,12 +179,12 @@ class raw_client_server_server_t
     validated_inbound_t validate_inbound_record (zlink::received_t &received,
                                                  bool capture_flow,
                                                  const dispatch_options_t *dispatch_options);
-    task_t<client_server_pump_result_t> enqueue_application_record (
-      detail::backend::raw_received_t received,
-      messaging::envelope_header_t envelope,
-      application_job_queue_t::permit_t application_permit,
-      std::vector<client_server_record_t> *application_records,
-      const dispatch_options_t *dispatch_options);
+    task_t<client_server_pump_result_t>
+    enqueue_application_record (detail::backend::raw_received_t received,
+                                messaging::envelope_header_t envelope,
+                                application_job_queue_t::permit_t application_permit,
+                                std::vector<client_server_record_t> *application_records,
+                                const dispatch_options_t *dispatch_options);
 
     struct byte_vector_less_t
     {

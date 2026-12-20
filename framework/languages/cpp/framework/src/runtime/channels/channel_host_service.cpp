@@ -60,20 +60,20 @@ void report_dispatch_failure (const detail::channel_runtime_t &runtime,
                               std::exception_ptr failure)
 {
     detail::dispatch_error_reporter_t (runtime.dispatch_options_ref ()).report_lazy ([&] {
-        message_dispatch_error_event_t event{
-          dispatch_error_surface_t::channel,
-          header.kind == messaging::message_kind_t::request ? dispatch_message_kind_t::request
-                                                            : dispatch_message_kind_t::send,
-          dispatch_error_reason_t::handler_exception,
-          dispatch_error_action_t::drop,
-          std::optional<std::string> (header.message_name),
-          channel_name,
-          std::nullopt,
-          std::nullopt,
-          std::nullopt,
-          std::nullopt,
-          std::optional<std::string> (header.correlation_id),
-          failure};
+        message_dispatch_error_event_t event{dispatch_error_surface_t::channel,
+                                             header.kind == messaging::message_kind_t::request
+                                               ? dispatch_message_kind_t::request
+                                               : dispatch_message_kind_t::send,
+                                             dispatch_error_reason_t::handler_exception,
+                                             dispatch_error_action_t::drop,
+                                             std::optional<std::string> (header.message_name),
+                                             channel_name,
+                                             std::nullopt,
+                                             std::nullopt,
+                                             std::nullopt,
+                                             std::nullopt,
+                                             std::optional<std::string> (header.correlation_id),
+                                             failure};
         event.flow_id = header.flow_id;
         event.flow_origin = header.flow_origin;
         return event;
@@ -318,60 +318,56 @@ class channel_host_service_t::server_loop_t
             auto &header = admitted.header;
             if (header.kind == messaging::message_kind_t::publish)
                 return;
-            auto flow_scope = flow_context_t::enter (header.flow_id, header.flow_origin,
-                                                     flow.mode (), flow_origin_t::inbound,
-                                                     std::nullopt);
+            auto flow_scope =
+              flow_context_t::enter (header.flow_id, header.flow_origin, flow.mode (),
+                                     flow_origin_t::inbound, std::nullopt);
             if (!header.flow_id && flow_context_t::current ()) {
                 header.flow_id = flow_context_t::current ()->flow_id;
                 header.flow_origin = flow_context_t::current ()->origin;
             }
             if (flow.enabled_for (message_flow_outcome_t::received)) {
-                flow.trace (message_flow_outcome_t::received,
-                            header.flow_id ? std::string_view (*header.flow_id)
-                                           : std::string_view{},
-                            [&] {
-                                message_flow_event_t event{
-                                  message_flow_outcome_t::received,
-                                  dispatch_error_surface_t::channel,
-                                  header.kind == messaging::message_kind_t::request
-                                    ? dispatch_message_kind_t::request
-                                    : dispatch_message_kind_t::send,
-                                  header.message_name,
-                                  _channel_name,
-                                  std::nullopt,
-                                  header.correlation_id,
-                                  std::nullopt,
-                                  std::nullopt,
-                                  std::nullopt,
-                                  std::nullopt};
-                                event.flow_id = header.flow_id;
-                                event.flow_origin = header.flow_origin;
-                                return event;
-                            });
+                flow.trace (
+                  message_flow_outcome_t::received,
+                  header.flow_id ? std::string_view (*header.flow_id) : std::string_view{}, [&] {
+                      message_flow_event_t event{message_flow_outcome_t::received,
+                                                 dispatch_error_surface_t::channel,
+                                                 header.kind == messaging::message_kind_t::request
+                                                   ? dispatch_message_kind_t::request
+                                                   : dispatch_message_kind_t::send,
+                                                 header.message_name,
+                                                 _channel_name,
+                                                 std::nullopt,
+                                                 header.correlation_id,
+                                                 std::nullopt,
+                                                 std::nullopt,
+                                                 std::nullopt,
+                                                 std::nullopt};
+                      event.flow_id = header.flow_id;
+                      event.flow_origin = header.flow_origin;
+                      return event;
+                  });
             }
             if (flow.enabled_for (message_flow_outcome_t::admitted)) {
-                flow.trace (message_flow_outcome_t::admitted,
-                            header.flow_id ? std::string_view (*header.flow_id)
-                                           : std::string_view{},
-                            [&] {
-                                message_flow_event_t event{
-                                  message_flow_outcome_t::admitted,
-                                  dispatch_error_surface_t::channel,
-                                  header.kind == messaging::message_kind_t::request
-                                    ? dispatch_message_kind_t::request
-                                    : dispatch_message_kind_t::send,
-                                  header.message_name,
-                                  _channel_name,
-                                  std::nullopt,
-                                  header.correlation_id,
-                                  std::nullopt,
-                                  std::nullopt,
-                                  std::nullopt,
-                                  std::nullopt};
-                                event.flow_id = header.flow_id;
-                                event.flow_origin = header.flow_origin;
-                                return event;
-                            });
+                flow.trace (
+                  message_flow_outcome_t::admitted,
+                  header.flow_id ? std::string_view (*header.flow_id) : std::string_view{}, [&] {
+                      message_flow_event_t event{message_flow_outcome_t::admitted,
+                                                 dispatch_error_surface_t::channel,
+                                                 header.kind == messaging::message_kind_t::request
+                                                   ? dispatch_message_kind_t::request
+                                                   : dispatch_message_kind_t::send,
+                                                 header.message_name,
+                                                 _channel_name,
+                                                 std::nullopt,
+                                                 header.correlation_id,
+                                                 std::nullopt,
+                                                 std::nullopt,
+                                                 std::nullopt,
+                                                 std::nullopt};
+                      event.flow_id = header.flow_id;
+                      event.flow_origin = header.flow_origin;
+                      return event;
+                  });
             }
         };
         if (!_source->queue ().try_enqueue (record, on_admitted))
@@ -418,7 +414,8 @@ class channel_host_service_t::server_loop_t
         }
     }
 
-    void dispatch_application (client_server::client_server_dispatch_queue_t::active_record_t claimed)
+    void
+    dispatch_application (client_server::client_server_dispatch_queue_t::active_record_t claimed)
     {
         auto routing_id = claimed.record.received.routing_id ();
         auto reply_token = claimed.record.received.reply_token ();
@@ -427,10 +424,8 @@ class channel_host_service_t::server_loop_t
         const auto received_at = claimed.record.received_at;
         std::function<void ()> before_handler;
         if (claimed.record.permit) {
-            before_handler = [job = std::make_shared<application_job_queue_t::permit_t> (
-                                std::move (claimed.record.permit))] {
-                job->release_for_handler_entry ();
-            };
+            before_handler = [job = std::make_shared<application_job_queue_t::permit_t> (std::move (
+                                claimed.record.permit))] { job->release_for_handler_entry (); };
         }
         auto active =
           std::make_shared<client_server::client_server_dispatch_queue_t::active_guard_t> (
@@ -526,10 +521,7 @@ class channel_host_service_t::server_loop_t
                     auto err_parts =
                       writer.reply_error_record (_channel_name, *request_header, rejected);
                     auto err_wire = err_parts[0];
-                    _source->router ()
-                      .reply (routing_id, reply_token)
-                      .message (err_wire)
-                      .submit ();
+                    _source->router ().reply (routing_id, reply_token).message (err_wire).submit ();
                     return;
                 }
                 catch (...) {

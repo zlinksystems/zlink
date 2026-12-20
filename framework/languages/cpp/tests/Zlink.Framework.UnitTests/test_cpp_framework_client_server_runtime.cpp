@@ -69,11 +69,10 @@ struct client_server_location_runtime_test_access_t
         assert (owner_token.has_value ());
         auto descriptor =
           client_server_location_runtime_t::to_descriptor (server->descriptor (), *owner_token);
-        const auto written = runtime._store
-                               ->update_client_server (descriptor,
-                                                       location_write_intent_t::new_claim)
-                               .result ()
-                               .value ();
+        const auto written =
+          runtime._store->update_client_server (descriptor, location_write_intent_t::new_claim)
+            .result ()
+            .value ();
         assert (written.status == location_write_status_t::stored);
         runtime._lane
           .run_checked ([&runtime, key = std::move (key), server = std::move (server),
@@ -1603,9 +1602,8 @@ void verify_empty_server_receive_turn_has_no_progress ()
     auto jobs = std::make_shared<application_job_queue_t> (application_job_queue_configuration_t{});
     auto permit = jobs->try_reserve_supply ();
     assert (permit);
-    assert (!client_server::pump_server_transport (server, jobs, std::move (*permit))
-               .result ()
-               .value ());
+    assert (
+      !client_server::pump_server_transport (server, jobs, std::move (*permit)).result ().value ());
     assert (jobs->snapshot ().permits_in_use == 0);
     server->close ();
 }

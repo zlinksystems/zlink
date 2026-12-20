@@ -206,11 +206,11 @@ void verify_client_server_independent_raw_path ()
     auto request_claim = server.queue ().try_pop (true);
     assert (request_claim.has_value ());
     assert (request_claim->record.received.reply_token ());
-    assert (server
-              .reply (request_claim->record,
-                      {"ClientServerReply", "application/json", bytes ("reply")})
-              .result ()
-              .value ());
+    assert (
+      server
+        .reply (request_claim->record, {"ClientServerReply", "application/json", bytes ("reply")})
+        .result ()
+        .value ());
     request_claim.reset ();
     while (!request_task.await_ready () && std::chrono::steady_clock::now () < deadline) {
         const auto pump = client.pump_one ().result ().value ();
@@ -239,10 +239,9 @@ void verify_client_server_independent_raw_path ()
     request_claim = server.queue ().try_pop (true);
     assert (request_claim.has_value ());
     assert (server
-              .reply (request_claim->record,
-                      zlink::framework::framework_exception_t (
-                        zlink::framework::framework_error_kind_t::rejected,
-                        "ClientServer request was rejected."))
+              .reply (request_claim->record, zlink::framework::framework_exception_t (
+                                               zlink::framework::framework_error_kind_t::rejected,
+                                               "ClientServer request was rejected."))
               .result ()
               .value ());
     request_claim.reset ();
@@ -274,10 +273,10 @@ void verify_client_server_independent_raw_path ()
     }
     assert (large_claim.has_value ());
     const auto large_reply = bytes ("large payload accepted");
-    assert (server
-              .reply (large_claim->record, {"LargePayloadReply", "application/json", large_reply})
-              .result ()
-              .value ());
+    assert (
+      server.reply (large_claim->record, {"LargePayloadReply", "application/json", large_reply})
+        .result ()
+        .value ());
     large_claim.reset ();
     while (!large_task.await_ready () && std::chrono::steady_clock::now () < large_deadline) {
         const auto pump = client.pump_one ().result ().value ();

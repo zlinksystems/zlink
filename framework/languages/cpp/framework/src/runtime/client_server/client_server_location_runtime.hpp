@@ -39,12 +39,11 @@ framework_runtime_state_t client_server_framework_state (mesh::service_node_stat
  * batch budget, or the Application Job Queue supply stops it, as the client turn does. Each
  * record takes its own permit: the first is `application_permit`, the rest are reserved only
  * while the queue has room. */
-task_t<bool>
-pump_server_transport (std::shared_ptr<raw_client_server_server_t> server,
-                       std::shared_ptr<application_job_queue_t> application_jobs,
-                       application_job_queue_t::permit_t application_permit,
-                       receive_batch_budget_t budget = {},
-                       const dispatch_options_t *dispatch_options = nullptr);
+task_t<bool> pump_server_transport (std::shared_ptr<raw_client_server_server_t> server,
+                                    std::shared_ptr<application_job_queue_t> application_jobs,
+                                    application_job_queue_t::permit_t application_permit,
+                                    receive_batch_budget_t budget = {},
+                                    const dispatch_options_t *dispatch_options = nullptr);
 
 struct client_server_location_runtime_test_access_t;
 

@@ -357,10 +357,10 @@ task_t<runtime::messaging::message_parts_t> dispatch_decoded_channel_message (
                 if (!pending.await_ready ()) {
                     auto physical_work = executor ? executor->retain_internal_work ()
                                                   : runtime::offload_executor_t::retained_work_t{};
-                    return await_pending_channel_send (
-                      runtime, std::move (channel_name), std::move (header), inbound_kind,
-                      std::move (scope), std::move (physical_work), std::move (complete),
-                      std::move (pending));
+                    return await_pending_channel_send (runtime, std::move (channel_name),
+                                                       std::move (header), inbound_kind,
+                                                       std::move (scope), std::move (physical_work),
+                                                       std::move (complete), std::move (pending));
                 }
                 auto completed = std::move (pending).result ();
                 if (!completed)
@@ -486,18 +486,18 @@ channel_packet_dispatcher_t::dispatch_server_message_in_handler (
                             const runtime::messaging::envelope_header_t &)>
           wrapped_complete;
         if (complete) {
-            auto held_parts = std::make_shared<runtime::messaging::message_parts_t> (
-              std::move (parts));
-            wrapped_complete = [finish = std::move (complete), held_parts = std::move (held_parts)] (
-                                 const result_t<runtime::messaging::message_parts_t> &result,
-                                 const runtime::messaging::envelope_header_t &) {
-                finish (result, *held_parts);
-            };
+            auto held_parts =
+              std::make_shared<runtime::messaging::message_parts_t> (std::move (parts));
+            wrapped_complete =
+              [finish = std::move (complete), held_parts = std::move (held_parts)] (
+                const result_t<runtime::messaging::message_parts_t> &result,
+                const runtime::messaging::envelope_header_t &) { finish (result, *held_parts); };
         }
         return dispatch_decoded_channel_message (
-          _runtime, std::move (channel_name), std::move (header.value ()), std::move (body.value ()),
-          services, serializers, handlers, std::move (before_application_handler),
-          std::move (scope), executor, std::move (wrapped_complete), received_at);
+          _runtime, std::move (channel_name), std::move (header.value ()),
+          std::move (body.value ()), services, serializers, handlers,
+          std::move (before_application_handler), std::move (scope), executor,
+          std::move (wrapped_complete), received_at);
     }
     catch (...) {
         return finish_result (current_exception_result<runtime::messaging::message_parts_t> ());

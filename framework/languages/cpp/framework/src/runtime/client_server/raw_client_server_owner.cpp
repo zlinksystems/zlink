@@ -715,11 +715,11 @@ bool raw_client_server_server_t::accept_manual_inbound (
     return false;
 }
 
-task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
-  application_job_queue_t::permit_t application_permit,
-  receive_batch_budget_t *budget,
-  std::vector<client_server_record_t> *application_records,
-  const dispatch_options_t *dispatch_options)
+task_t<client_server_pump_result_t>
+raw_client_server_server_t::pump_one (application_job_queue_t::permit_t application_permit,
+                                      receive_batch_budget_t *budget,
+                                      std::vector<client_server_record_t> *application_records,
+                                      const dispatch_options_t *dispatch_options)
 {
     // start() publishes these before receive; updates preserve channel_name,
     // and close() retains _port while in-flight receives finish.
@@ -751,8 +751,8 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
     if (application_records && !application_records->empty ())
         (void) co_await enqueue_application_records (*application_records, dispatch_options);
     if (validated.error_reply && validated.reply_context && received->reply_token ()) {
-        client_server_record_t rejected{std::move (*received), std::move (*validated.reply_context),
-                                        {}, {}};
+        client_server_record_t rejected{
+          std::move (*received), std::move (*validated.reply_context), {}, {}};
         (void) co_await reply (rejected, *validated.error_reply);
     }
     co_return client_server_pump_result_t::protocol_error;
@@ -768,12 +768,12 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
     trace_client_server_lazy ("server-received", [&] {
         return "channel=" + envelope.channel_name
                + " kind=" + std::to_string (static_cast<int> (envelope.kind))
-               + " packet=" + envelope.message_name + " client="
-               + received.routing_id ()->to_string () + " reply_token="
+               + " packet=" + envelope.message_name
+               + " client=" + received.routing_id ()->to_string () + " reply_token="
                + (received.reply_token () ? std::string ("present") : std::string ("-"));
     });
-    client_server_record_t record{std::move (received), std::move (envelope),
-                                  std::move (application_permit), {}};
+    client_server_record_t record{
+      std::move (received), std::move (envelope), std::move (application_permit), {}};
     if (application_records) {
         application_records->push_back (std::move (record));
         co_return client_server_pump_result_t::application;
@@ -817,50 +817,48 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_applicat
             header.flow_origin = flow_context_t::current ()->origin;
         }
         if (flow.enabled_for (message_flow_outcome_t::received)) {
-            flow.trace (message_flow_outcome_t::received,
-                        header.flow_id ? std::string_view (*header.flow_id) : std::string_view{},
-                        [&] {
-                            message_flow_event_t event{
-                              message_flow_outcome_t::received,
-                              dispatch_error_surface_t::channel,
-                              header.kind == messaging::message_kind_t::request
-                                ? dispatch_message_kind_t::request
-                                : dispatch_message_kind_t::send,
-                              header.message_name,
-                              channel,
-                              std::nullopt,
-                              header.correlation_id,
-                              std::nullopt,
-                              std::nullopt,
-                              std::nullopt,
-                              std::nullopt};
-                            event.flow_id = header.flow_id;
-                            event.flow_origin = header.flow_origin;
-                            return event;
-                        });
+            flow.trace (
+              message_flow_outcome_t::received,
+              header.flow_id ? std::string_view (*header.flow_id) : std::string_view{}, [&] {
+                  message_flow_event_t event{message_flow_outcome_t::received,
+                                             dispatch_error_surface_t::channel,
+                                             header.kind == messaging::message_kind_t::request
+                                               ? dispatch_message_kind_t::request
+                                               : dispatch_message_kind_t::send,
+                                             header.message_name,
+                                             channel,
+                                             std::nullopt,
+                                             header.correlation_id,
+                                             std::nullopt,
+                                             std::nullopt,
+                                             std::nullopt,
+                                             std::nullopt};
+                  event.flow_id = header.flow_id;
+                  event.flow_origin = header.flow_origin;
+                  return event;
+              });
         }
         if (flow.enabled_for (message_flow_outcome_t::admitted)) {
-            flow.trace (message_flow_outcome_t::admitted,
-                        header.flow_id ? std::string_view (*header.flow_id) : std::string_view{},
-                        [&] {
-                            message_flow_event_t event{
-                              message_flow_outcome_t::admitted,
-                              dispatch_error_surface_t::channel,
-                              header.kind == messaging::message_kind_t::request
-                                ? dispatch_message_kind_t::request
-                                : dispatch_message_kind_t::send,
-                              header.message_name,
-                              channel,
-                              std::nullopt,
-                              header.correlation_id,
-                              std::nullopt,
-                              std::nullopt,
-                              std::nullopt,
-                              std::nullopt};
-                            event.flow_id = header.flow_id;
-                            event.flow_origin = header.flow_origin;
-                            return event;
-                        });
+            flow.trace (
+              message_flow_outcome_t::admitted,
+              header.flow_id ? std::string_view (*header.flow_id) : std::string_view{}, [&] {
+                  message_flow_event_t event{message_flow_outcome_t::admitted,
+                                             dispatch_error_surface_t::channel,
+                                             header.kind == messaging::message_kind_t::request
+                                               ? dispatch_message_kind_t::request
+                                               : dispatch_message_kind_t::send,
+                                             header.message_name,
+                                             channel,
+                                             std::nullopt,
+                                             header.correlation_id,
+                                             std::nullopt,
+                                             std::nullopt,
+                                             std::nullopt,
+                                             std::nullopt};
+                  event.flow_id = header.flow_id;
+                  event.flow_origin = header.flow_origin;
+                  return event;
+              });
         }
     };
     for (auto &record : records)
@@ -908,9 +906,8 @@ task_t<bool> raw_client_server_server_t::reply (const client_server_record_t &re
     header.content_type = std::move (content_type);
     std::vector<zlink::message_t> parts;
     parts.push_back (messaging::envelope_codec_t{}.encode_channel_record (header, body.bytes ()));
-    const auto outcome = port->reply_with_outcome (*request.received.routing_id (),
-                                                   *request.received.reply_token (),
-                                                   std::move (parts));
+    const auto outcome = port->reply_with_outcome (
+      *request.received.routing_id (), *request.received.reply_token (), std::move (parts));
     if (outcome == detail::backend::raw_reply_outcome_t::message_too_large) {
         // Spec 06-wire-protocol.ko.md:211-212: when a Server reply exceeds Client's
         // max_message_size (EMSGSIZE), reply Rejected so the Client does not wait for timeout.

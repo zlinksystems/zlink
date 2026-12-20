@@ -536,32 +536,31 @@ void client_server_location_runtime_t::start_server (
     auto &server = *_servers.emplace (channel.name, std::move (entry)).first->second;
     auto raw = _server_owners->start (channel, std::move (transport));
     server.owner = raw;
-    raw->queue ().bind_dispatch (
-      [this, weak = std::weak_ptr<raw_client_server_server_t> (raw)] {
-          auto server = weak.lock ();
-          if (!server)
-              return;
-          std::optional<task_t<void>> task;
-          try {
-              task.emplace (runtime::handler_coroutine_executor ().submit<void> (
-                [this, server = std::move (server)] () mutable {
-                    return drain_server_owner (std::move (server));
-                }));
-          }
-          catch (const std::exception &) {
-              _channel_runtime.runtime_failures ()->report (std::current_exception ());
-              return;
-          }
-          try {
-              detail::observe_task_terminal (*task, [this] (const result_t<void> &result) {
-                  if (!result)
-                      _channel_runtime.runtime_failures ()->report (result.exception ());
-              });
-          }
-          catch (const std::exception &) {
-              _channel_runtime.runtime_failures ()->report (std::current_exception ());
-          }
-      });
+    raw->queue ().bind_dispatch ([this, weak = std::weak_ptr<raw_client_server_server_t> (raw)] {
+        auto server = weak.lock ();
+        if (!server)
+            return;
+        std::optional<task_t<void>> task;
+        try {
+            task.emplace (runtime::handler_coroutine_executor ().submit<void> (
+              [this, server = std::move (server)] () mutable {
+                  return drain_server_owner (std::move (server));
+              }));
+        }
+        catch (const std::exception &) {
+            _channel_runtime.runtime_failures ()->report (std::current_exception ());
+            return;
+        }
+        try {
+            detail::observe_task_terminal (*task, [this] (const result_t<void> &result) {
+                if (!result)
+                    _channel_runtime.runtime_failures ()->report (result.exception ());
+            });
+        }
+        catch (const std::exception &) {
+            _channel_runtime.runtime_failures ()->report (std::current_exception ());
+        }
+    });
     if (publication_owner) {
         auto descriptor = to_descriptor (raw->descriptor (), *publication_owner);
         const auto stored = infrastructure_result ([&] {

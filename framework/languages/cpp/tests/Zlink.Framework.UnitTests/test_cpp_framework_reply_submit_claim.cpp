@@ -70,12 +70,12 @@ std::pair<bool, bool> submit_client_server_reply_and_release_claim (
   client_server::raw_client_server_server_t &server,
   client_server::client_server_dispatch_queue_t::active_record_t claimed)
 {
-    const auto delivered =
-      server
-        .reply (claimed.record, protocol::application_payload_t{"ClientServerReply",
-                                                                "application/json", bytes ("reply")})
-        .result ()
-        .value ();
+    const auto delivered = server
+                             .reply (claimed.record,
+                                     protocol::application_payload_t{
+                                       "ClientServerReply", "application/json", bytes ("reply")})
+                             .result ()
+                             .value ();
     claimed.active.reset ();
     return std::make_pair (delivered, server.queue ().in_flight_count () == 0u);
 }

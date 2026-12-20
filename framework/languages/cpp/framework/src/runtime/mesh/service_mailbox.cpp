@@ -213,11 +213,6 @@ std::string service_mailbox_t::application_owner (host::owner_kind_t kind, std::
     throw std::invalid_argument ("unknown application owner kind");
 }
 
-service_mailbox_t::service_mailbox_t (std::string channel_owner)
-{
-    _state->application.owners.try_emplace (std::move (channel_owner), host::owner_kind_t::channel);
-}
-
 std::optional<host::owner_kind_t> service_mailbox_t::application_owner_kind (std::string_view owner)
 {
     if (owner == "node")

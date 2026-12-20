@@ -472,9 +472,8 @@ TEST (ClientServerSingleDealer, MalformedHeaderRequestReceivesNoReplyAndRecordsE
                         return true;
                     }
                 } else {
-                    const auto res = server.pump_one ({}, nullptr, nullptr, &dispatch_options)
-                                       .result ()
-                                       .value ();
+                    const auto res =
+                      server.pump_one ({}, nullptr, nullptr, &dispatch_options).result ().value ();
                     if (res != cs::client_server_pump_result_t::no_data) {
                         EXPECT_EQ (cs::client_server_pump_result_t::protocol_error, res);
                         return true;
@@ -1245,9 +1244,8 @@ TEST (ClientServerSingleDealer,
                         return accepted;
                     }
                 } else {
-                    const auto r = server.pump_one ({}, nullptr, nullptr, &dispatch_opts)
-                                     .result ()
-                                     .value ();
+                    const auto r =
+                      server.pump_one ({}, nullptr, nullptr, &dispatch_opts).result ().value ();
                     if (r != cs::client_server_pump_result_t::no_data)
                         return r == cs::client_server_pump_result_t::application;
                 }

@@ -125,12 +125,11 @@ using location_runtime_worker::default_security_identity;
 using location_runtime_worker::location_options_of;
 using location_runtime_worker::next_transport_poller_slot;
 
-task_t<bool>
-pump_server_transport (std::shared_ptr<raw_client_server_server_t> server,
-                       std::shared_ptr<application_job_queue_t> application_jobs,
-                       application_job_queue_t::permit_t application_permit,
-                       receive_batch_budget_t budget,
-                       const dispatch_options_t *dispatch_options)
+task_t<bool> pump_server_transport (std::shared_ptr<raw_client_server_server_t> server,
+                                    std::shared_ptr<application_job_queue_t> application_jobs,
+                                    application_job_queue_t::permit_t application_permit,
+                                    receive_batch_budget_t budget,
+                                    const dispatch_options_t *dispatch_options)
 {
     bool progressed = (co_await server->drain_monitor_events_task ()) != 0;
     std::vector<client_server_record_t> application_records;

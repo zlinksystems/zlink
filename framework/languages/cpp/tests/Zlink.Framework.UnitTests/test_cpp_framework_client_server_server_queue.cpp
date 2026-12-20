@@ -60,8 +60,8 @@ struct queue_behavior_request_handler_t
             std::unique_lock lock (state.mutex);
             state.executed_requests.push_back (req.seq);
             should_throw = state.throw_on_negative && req.seq < 0;
-            const bool should_block =
-              (state.block_first_request && !state.first_request_entered) || state.hold_all_requests;
+            const bool should_block = (state.block_first_request && !state.first_request_entered)
+                                      || state.hold_all_requests;
             if (should_block) {
                 state.first_request_entered = true;
                 ++state.held_entered_count;
@@ -172,9 +172,8 @@ TEST (ClientServerServerQueue, FifoOrderingOnManualAndStore)
         serializers.add<cs_echo_reply_t> (
           [] (const cs_echo_reply_t &v) {
               return fw::encoded_payload_t::from_string (
-                nlohmann::json ({{"seq", v.seq},
-                                 {"server_tag", v.server_tag},
-                                 {"payload_size", v.payload_size}})
+                nlohmann::json (
+                  {{"seq", v.seq}, {"server_tag", v.server_tag}, {"payload_size", v.payload_size}})
                   .dump ());
           },
           [] (const fw::encoded_payload_t &p) {
@@ -219,9 +218,10 @@ TEST (ClientServerServerQueue, FifoOrderingOnManualAndStore)
         std::vector<fw::task_t<std::vector<zlink::message_t>>> replies;
         replies.reserve (kCount);
         for (int i = 0; i < kCount; ++i) {
-            auto rec = make_channel_record (
-              messaging::message_kind_t::request, "fifo-manual", cs_echo_request_t::packet_name,
-              nlohmann::json ({{"seq", i}, {"payload", "p"}}).dump (), "fifo-" + std::to_string (i));
+            auto rec = make_channel_record (messaging::message_kind_t::request, "fifo-manual",
+                                            cs_echo_request_t::packet_name,
+                                            nlohmann::json ({{"seq", i}, {"payload", "p"}}).dump (),
+                                            "fifo-" + std::to_string (i));
             auto submission = dealer.request ().message (rec).timeout (5s).async ();
             auto admitted = await_native_result (std::move (submission.admitted)).result_for (5s);
             ASSERT_TRUE (admitted && *admitted);
@@ -250,7 +250,8 @@ TEST (ClientServerServerQueue, FifoOrderingOnManualAndStore)
               protocol::decode_record (reply->value (), protocol::record_kind_t::channel);
             const auto header = messaging::envelope_codec_t{}.decode_header (wire.head, false);
             ASSERT_TRUE (header);
-            EXPECT_EQ ("fifo-" + std::to_string (i), std::string_view (header.value ().correlation_id));
+            EXPECT_EQ ("fifo-" + std::to_string (i),
+                       std::string_view (header.value ().correlation_id));
         }
 
         std::vector<int> expected (kCount);
@@ -260,8 +261,7 @@ TEST (ClientServerServerQueue, FifoOrderingOnManualAndStore)
             std::lock_guard lock (state->mutex);
             EXPECT_EQ (expected, state->executed_requests);
         }
-        EXPECT_TRUE (
-          wait_until ([&] { return jobs->snapshot ().permits_in_use == 0u; }, 2s));
+        EXPECT_TRUE (wait_until ([&] { return jobs->snapshot ().permits_in_use == 0u; }, 2s));
 
         mon.close ();
         dealer.close ();
@@ -395,9 +395,9 @@ TEST (ClientServerServerQueue, ConcurrentCloseAndEnqueueExecutesOnlyAccepted)
                 auto sub = dealer.request ().message (rec).timeout (3s).async ();
                 pending.push_back (await_raw_reply (std::move (sub.reply)));
                 // Also interleave one-way sends during the close race.
-                auto ow = make_channel_record (messaging::message_kind_t::command, "race-close",
-                                               cs_oneway_t::packet_name,
-                                               nlohmann::json ({{"seq", i}, {"payload", "ow"}}).dump ());
+                auto ow = make_channel_record (
+                  messaging::message_kind_t::command, "race-close", cs_oneway_t::packet_name,
+                  nlohmann::json ({{"seq", i}, {"payload", "ow"}}).dump ());
                 (void) dealer.send ().message (ow).async ();
             }
 
@@ -490,10 +490,9 @@ TEST (ClientServerServerQueue, ShutdownWaitsForRemainingAcceptedWorkWithinDeadli
                 ~release_guard_t () { state->release (); }
             } release_guard{state};
             ASSERT_TRUE (run_srv.wait_ready ());
-            const auto ep =
-              prov.get_required<fw::framework_runtime_t> ()
-                .listener_status (fw::listener_kind_t::client_server, "shutdown-wait")
-                .endpoint;
+            const auto ep = prov.get_required<fw::framework_runtime_t> ()
+                              .listener_status (fw::listener_kind_t::client_server, "shutdown-wait")
+                              .endpoint;
 
             zlink::context_t ctx;
             zlink::dealer_socket_t dealer (ctx);
@@ -515,8 +514,8 @@ TEST (ClientServerServerQueue, ShutdownWaitsForRemainingAcceptedWorkWithinDeadli
             // Condition wait: peer_weight_changed=0 proves shutdown entered draining and is
             // actively waiting for accepted callbacks.
             std::uint64_t weight = 999;
-            ASSERT_TRUE (wait_for_monitor (mon, zlink::monitor_event::peer_weight_changed, 3s,
-                                           &weight));
+            ASSERT_TRUE (
+              wait_for_monitor (mon, zlink::monitor_event::peer_weight_changed, 3s, &weight));
             EXPECT_EQ (0u, weight);
             EXPECT_FALSE (shutdown_task.await_ready ())
               << "shutdown finished while accepted handler was still blocked";
@@ -554,7 +553,8 @@ TEST (ClientServerServerQueue, StorePathHandlesRequestsSendsAndShutdown)
           .server ()
           .listen ()
           .set_weight (100)
-          .add_request_handler<queue_behavior_request_handler_t, cs_echo_request_t, cs_echo_reply_t> ()
+          .add_request_handler<queue_behavior_request_handler_t, cs_echo_request_t,
+                               cs_echo_reply_t> ()
           .add_send_handler<queue_behavior_send_handler_t, cs_oneway_t> ();
     });
     auto prov_s = srv.advanced ().services ().build_provider ();
@@ -574,7 +574,8 @@ TEST (ClientServerServerQueue, StorePathHandlesRequestsSendsAndShutdown)
 
     auto &channels = prov_c.get_required<fw::channel_client_t> ();
     for (int i = 0; i < 8; ++i) {
-        const auto send_res = channels.send ("store-path", cs_oneway_t{i, "s"}).async ().result_for (5s);
+        const auto send_res =
+          channels.send ("store-path", cs_oneway_t{i, "s"}).async ().result_for (5s);
         ASSERT_TRUE (send_res && *send_res);
         const auto req_res = channels.request ("store-path", cs_echo_request_t{i, "r"})
                                .timeout (5s)
@@ -637,12 +638,14 @@ TEST (ClientServerServerQueue, HandlerExceptionContinuesProcessingSubsequentWork
         EXPECT_FALSE (*bad_req);
 
         // Failing one-way send must be recorded as a drop without stalling the server.
-        const auto bad_send = channels.send ("ex-cont", cs_oneway_t{-2, "boom"}).async ().result_for (5s);
+        const auto bad_send =
+          channels.send ("ex-cont", cs_oneway_t{-2, "boom"}).async ().result_for (5s);
         ASSERT_TRUE (bad_send && *bad_send);
         ASSERT_TRUE (errors.wait_for_count (2u, 5s));
 
         // Subsequent valid request and send must succeed normally.
-        const auto ok_send = channels.send ("ex-cont", cs_oneway_t{7, "ok"}).async ().result_for (5s);
+        const auto ok_send =
+          channels.send ("ex-cont", cs_oneway_t{7, "ok"}).async ().result_for (5s);
         ASSERT_TRUE (ok_send && *ok_send);
         const auto ok_req = channels.request ("ex-cont", cs_echo_request_t{8, "ok"})
                               .timeout (5s)
