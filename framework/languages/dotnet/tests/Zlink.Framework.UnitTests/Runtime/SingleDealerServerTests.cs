@@ -412,7 +412,7 @@ public sealed class SingleDealerServerTests
         dealer.SetRoutingId(RoutingId.From("fence-dealer"));
         dealer.Options.Linger = TimeSpan.Zero;
         dealer.Connect(router.Options.LastEndpoint);
-        await using var dealerPoller = ZLinkBackendSocketPoller.Create(dealer);
+        await using var dealerPoller = await ZLinkBackendSocketPoller.CreateRegisteredAsync(dealer);
         using var pollCts = new CancellationTokenSource();
         var dealerPump = Task.Run(async () =>
         {
@@ -767,7 +767,7 @@ public sealed class SingleDealerServerTests
         dealer.Options.Linger = TimeSpan.Zero;
         dealer.Connect(router.Options.LastEndpoint);
 
-        await using var dealerPoller = ZLinkBackendSocketPoller.Create(dealer);
+        await using var dealerPoller = await ZLinkBackendSocketPoller.CreateRegisteredAsync(dealer);
         using var pollCts = new CancellationTokenSource();
         var dealerPump = Task.Run(async () =>
         {
@@ -987,7 +987,7 @@ public sealed class SingleDealerServerTests
         dealer.Options.Linger = TimeSpan.Zero;
         dealer.Connect(router.Options.LastEndpoint);
 
-        await using var dealerPoller = ZLinkBackendSocketPoller.Create(dealer);
+        await using var dealerPoller = await ZLinkBackendSocketPoller.CreateRegisteredAsync(dealer);
         using var pollCts = new CancellationTokenSource();
         var dealerPump = Task.Run(async () =>
         {
@@ -1199,7 +1199,7 @@ public sealed class SingleDealerServerTests
         dealer.Options.Linger = TimeSpan.Zero;
         dealer.Connect(router.Options.LastEndpoint);
 
-        await using var dealerPoller = ZLinkBackendSocketPoller.Create(dealer);
+        await using var dealerPoller = await ZLinkBackendSocketPoller.CreateRegisteredAsync(dealer);
         using var pollCts = new CancellationTokenSource();
         var dealerPump = Task.Run(async () =>
         {
@@ -1483,7 +1483,9 @@ public sealed class SingleDealerServerTests
         }
         Assert.True(rawConnected);
 
-        await using var rawPoller = ZLinkBackendSocketPoller.Create(postDrainDealer);
+        await using var rawPoller = await ZLinkBackendSocketPoller.CreateRegisteredAsync(
+            postDrainDealer
+        );
         using var rawPollCts = new CancellationTokenSource();
         var rawPump = Task.Run(async () =>
         {
@@ -2022,6 +2024,177 @@ public sealed class SingleDealerServerTests
             await clientRuntime.StopAsync(CancellationToken.None);
             await serverRuntime.StopAsync(CancellationToken.None);
         }
+    }
+
+    // Forces the exact race of 380dd0b3e8 deterministically: the receive thread is
+    // paused before ApplySourceUnderLock runs Poller.Add(dealer, PollCompletion).
+    // Without WaitRegisteredAsync, dealer.Request() throws SubmitResult.InvalidState;
+    // with it, CreateRegisteredAsync waits for PollCompletion ownership and the reply
+    // completes even without calling dealerPoller.WaitAsync().
+    [Fact]
+    public async Task RawDealer_CreateRegisteredAsync_WaitsForPollerRegistrationBeforeRequestSubmit()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(SingleDealerServerTests),
+                nameof(
+                    RawDealer_CreateRegisteredAsync_WaitsForPollerRegistrationBeforeRequestSubmit
+                )
+            )
+        )
+            return;
+
+        var poller = new MeshReceiveWakeTests.ControlledReceivePoller();
+        var keepAlive = ZLinkProcessExecutionPool.CreateReceiveSource(() => poller);
+        try
+        {
+            await poller.FirstWait.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            await using var ctx = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+            await using var router = ctx.CreateRouterSocket();
+            await using var dealer = ctx.CreateDealerSocket();
+            router.SetRoutingId(RoutingId.From("rtr-reg-race"));
+            using var routerMonitor = router.MonitorOpen(SocketEvent.ConnectionReady);
+            router.Bind("tcp://127.0.0.1:*");
+            dealer.SetRoutingId(RoutingId.From("dlr-reg-race"));
+            dealer.Options.Linger = TimeSpan.Zero;
+            dealer.Connect(router.Options.LastEndpoint!);
+
+            var connected = false;
+            var connectDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (DateTime.UtcNow < connectDeadline)
+            {
+                var evt = routerMonitor.Recv(RecvFlags.DontWait);
+                if (evt is { Event: MonitorEventType.ConnectionReady })
+                {
+                    connected = true;
+                    break;
+                }
+                await Task.Delay(5);
+            }
+            Assert.True(connected);
+
+            var pollerTask = ZLinkBackendSocketPoller.CreateRegisteredAsync(dealer).AsTask();
+            var releaseTask = Task.Run(async () =>
+            {
+                await Task.Delay(150);
+                poller.AllowWait();
+            });
+
+            try
+            {
+                await using var dealerPoller = await pollerTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+                using var reqMsg = Message.From("ping"u8);
+                var submission = dealer
+                    .Request()
+                    .Message(reqMsg)
+                    .Timeout(TimeSpan.FromSeconds(5))
+                    .Async();
+
+                using var received = Received.Create();
+                var recvDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+                while (!router.Recv(received, RecvFlags.DontWait) && DateTime.UtcNow < recvDeadline)
+                    await Task.Delay(5);
+                Assert.Single(received.Parts);
+                Assert.Equal(
+                    "ping",
+                    System.Text.Encoding.UTF8.GetString(received.Parts[0].AsReadOnlySpan())
+                );
+
+                using var replyMsg = Message.From("pong"u8);
+                received.Reply().Message(replyMsg).Submit();
+
+                // Do not call dealerPoller.WaitAsync(): PollCompletion stays active on the
+                // receive loop even before the first WaitAsync, so the reply must complete.
+                var replyParts = await submission.Reply.WaitAsync(TimeSpan.FromSeconds(5));
+                try
+                {
+                    Assert.Single(replyParts);
+                    Assert.Equal(
+                        "pong",
+                        System.Text.Encoding.UTF8.GetString(replyParts[0].AsReadOnlySpan())
+                    );
+                }
+                finally
+                {
+                    foreach (var part in replyParts)
+                        part.Dispose();
+                }
+            }
+            finally
+            {
+                poller.AllowWait();
+                await releaseTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+        finally
+        {
+            poller.ReleaseWait();
+            await keepAlive.DisposeAsync();
+        }
+    }
+
+    // Verifies Core/Binding level-triggered readiness: a message already queued on
+    // the native socket before ReceiveSource.Add is returned immediately on the first
+    // WaitAsync without losing the event.
+    [Fact]
+    public async Task ReceiveSource_DeliversPreQueuedMessageOnFirstWait_LevelTriggered()
+    {
+        await using var ctx = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var router = ctx.CreateRouterSocket();
+        await using var dealer = ctx.CreateDealerSocket();
+        router.SetRoutingId(RoutingId.From("rtr-prequeued"));
+        using var routerMonitor = router.MonitorOpen(SocketEvent.ConnectionReady);
+        router.Bind("tcp://127.0.0.1:*");
+        dealer.SetRoutingId(RoutingId.From("dlr-prequeued"));
+        dealer.Options.Linger = TimeSpan.Zero;
+        dealer.Connect(router.Options.LastEndpoint!);
+
+        var connected = false;
+        var connectDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < connectDeadline)
+        {
+            var evt = routerMonitor.Recv(RecvFlags.DontWait);
+            if (evt is { Event: MonitorEventType.ConnectionReady })
+            {
+                connected = true;
+                break;
+            }
+            await Task.Delay(5);
+        }
+        Assert.True(connected);
+
+        using (var payload = Message.From("pre-queued"u8))
+            dealer.Send().Message(payload).Submit();
+
+        // Confirm the message is already queued in Core before registering with ReceiveSource.
+        using (var probe = Systems.Zlink.Zlink.CreatePoller())
+        {
+            probe.Add(router, PollEventFlags.PollIn, 1);
+            var probeEvents = new PollEvent[1];
+            var ready = probe.Wait(probeEvents, TimeSpan.FromSeconds(5));
+            Assert.Equal(1, ready);
+            Assert.True((probeEvents[0].Revents & PollEventFlags.PollIn) != 0);
+            probe.Remove(router);
+        }
+
+        await using var source = ZLinkProcessExecutionPool.CreateReceiveSource();
+        source.Add(router, PollEventFlags.PollIn | PollEventFlags.PollCompletion, 1);
+        await source.WaitRegisteredAsync();
+
+        var events = new ZLinkProcessExecutionPool.ReceiveEvent[1];
+        var count = await source.WaitAsync(events, TimeSpan.FromSeconds(5));
+        Assert.Equal(1, count);
+        Assert.True((events[0].Revents & PollEventFlags.PollIn) != 0);
+
+        using var received = Received.Create();
+        Assert.True(router.Recv(received, RecvFlags.DontWait));
+        Assert.Single(received.Parts);
+        Assert.Equal(
+            "pre-queued",
+            System.Text.Encoding.UTF8.GetString(received.Parts[0].AsReadOnlySpan())
+        );
     }
 
     private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
