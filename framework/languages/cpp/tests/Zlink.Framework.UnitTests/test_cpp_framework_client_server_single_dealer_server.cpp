@@ -39,6 +39,11 @@ TEST (ClientServerSingleDealer, StoreServerDrainPublishesRouterWeightZeroAndPres
     auto prov_b = srv_b.advanced ().services ().build_provider ();
     running_app_t run_a (srv_a);
     running_app_t run_b (srv_b);
+    struct release_guard_t
+    {
+        std::shared_ptr<tagged_server_state_t> state;
+        ~release_guard_t () { state->release (); }
+    } release_a_guard{state_a};
     ASSERT_TRUE (run_a.wait_ready ());
     ASSERT_TRUE (run_b.wait_ready ());
     const auto ep_a = prov_a.get_required<fw::framework_runtime_t> ()
@@ -74,16 +79,22 @@ TEST (ClientServerSingleDealer, StoreServerDrainPublishesRouterWeightZeroAndPres
     ASSERT_TRUE (
       wait_until ([&] { return cs_runtime.snapshot ("drain-weight").ready_target_count == 2u; }));
 
-    // Send requests through Framework client until one lands in Server A's blocked handler.
+    // Send requests one at a time until one enters Server A's blocked handler.
+    // Waiting on observed server counts eliminates fixed-sleep routing assumptions.
     auto &channels = prov_c.get_required<fw::channel_client_t> ();
     std::vector<fw::request_task_t<cs_echo_reply_t>> inflight;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 8; ++i) {
         inflight.push_back (channels.request ("drain-weight", cs_echo_request_t{i, "inflight"})
                               .timeout (5s)
                               .async<cs_echo_reply_t> ());
+        const int sent = static_cast<int> (inflight.size ());
+        ASSERT_TRUE (wait_until ([&] {
+            return state_a->request_count.load (std::memory_order_acquire)
+                     + state_b->request_count.load (std::memory_order_acquire)
+                   >= sent;
+        }));
         if (state_a->request_count.load (std::memory_order_acquire) > 0)
             break;
-        std::this_thread::sleep_for (10ms);
     }
     ASSERT_GT (state_a->request_count.load (std::memory_order_acquire), 0);
     state_a->wait_entered (3s);
@@ -98,15 +109,25 @@ TEST (ClientServerSingleDealer, StoreServerDrainPublishesRouterWeightZeroAndPres
       << "Store server did not set ZLINK_ROUTER_OPT_WEIGHT=0 on drain";
     EXPECT_EQ (0u, weight_val);
 
-    // Wait for any non-blocked inflight request on Server B to finish before snapshotting b_before.
-    const int expected_initial_b = static_cast<int> (inflight.size ()) - 1;
+    // Wait until the Framework client's DEALER has also observed weight 0 while keeping
+    // the draining target connected, and all initial requests are accounted for on A or B.
     ASSERT_TRUE (wait_until ([&] {
-        return state_b->request_count.load (std::memory_order_acquire) >= expected_initial_b;
+        const auto snap = cs_runtime.snapshot ("drain-weight");
+        return snap.ready_target_count == 2u
+               && std::any_of (snap.targets.begin (), snap.targets.end (),
+                               [] (const auto &t) { return t.weight == 0; });
+    }));
+    const int initial_sent = static_cast<int> (inflight.size ());
+    ASSERT_TRUE (wait_until ([&] {
+        return state_a->request_count.load (std::memory_order_acquire)
+                 + state_b->request_count.load (std::memory_order_acquire)
+               >= initial_sent;
     }));
 
     // Next 10 requests via Framework client must all go to Server B (0 new requests to A).
     const int a_before = state_a->request_count.load (std::memory_order_acquire);
     const int b_before = state_b->request_count.load (std::memory_order_acquire);
+    EXPECT_EQ (initial_sent, a_before + b_before);
     for (int i = 100; i < 110; ++i) {
         const auto res = channels.request ("drain-weight", cs_echo_request_t{i, "after-drain"})
                            .timeout (3s)
