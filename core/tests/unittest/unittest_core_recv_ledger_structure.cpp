@@ -338,6 +338,128 @@ void test_rx1_dealer_multipart_direct_adopt_exact_excess_and_short ()
     test_context_socket_close (dealer);
     test_context_socket_close (router);
 }
+
+// P1: Unified source-pipe lifetime pin rule ("pin only if pipe may outlive
+// receive turn"): DEALER 1-frame receive and ROUTER 1-frame receive both avoid
+// pinning while holding receive_record_scope; multipart and ROUTER REQUEST /
+// staging paths preserve pinning.
+void test_p1_unified_source_pipe_pin_rule_dealer_and_router ()
+{
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_socket (router);
+    configure_socket (dealer);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_set_routing_id (dealer, "P1-D", 4));
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK,
+                           zlink_bind (router, "inproc://p1_pin_rule"));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                           zlink_connect (dealer, "inproc://p1_pin_rule"));
+
+    zlink::socket_base_t *const router_core = as_socket_handle (router).socket;
+    zlink::socket_base_t *const dealer_core = as_socket_handle (dealer).socket;
+    TEST_ASSERT_NOT_NULL (router_core);
+    TEST_ASSERT_NOT_NULL (dealer_core);
+
+    // 1. ROUTER 1-frame DATA receive -> 0 source pipe pins.
+    const zlink_routing_id_t *src = NULL;
+    zlink_reply_token_t tok = 0;
+    zlink_msg_t rparts[4];
+    size_t rcount = 0;
+    {
+        zlink_msg_t msg;
+        init_msg_str (&msg, "one-r");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send (dealer, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+
+        const uint64_t before =
+          router_core->test_received_source_pipe_pin_count ();
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_router_recv (router, &src, &tok, rparts, 4, &rcount,
+                             ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT64 (
+          before, router_core->test_received_source_pipe_pin_count ());
+        TEST_ASSERT_EQUAL_UINT (1, rcount);
+        TEST_ASSERT_TRUE (msg_equals (&rparts[0], "one-r"));
+    }
+    zlink_routing_id_t dealer_rid = *src;
+    zlink_multipart_close (rparts, rcount);
+
+    // 2. DEALER 1-frame receive -> 0 source pipe pins (reverting P1 makes this 1).
+    {
+        zlink_msg_t msg;
+        init_msg_str (&msg, "one-d");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send_rid (router, &dealer_rid, &msg, 1, ZLINK_SEND_FLAGS_NONE,
+                          NULL, NULL));
+
+        const uint64_t before =
+          dealer_core->test_received_source_pipe_pin_count ();
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_recv (dealer, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT64 (
+          before, dealer_core->test_received_source_pipe_pin_count ());
+        TEST_ASSERT_EQUAL_UINT (1, rcount);
+        TEST_ASSERT_TRUE (msg_equals (&rparts[0], "one-d"));
+        zlink_multipart_close (rparts, rcount);
+    }
+
+    // 3. DEALER 2-part receive -> pins source pipe via the unified rule.
+    {
+        zlink_msg_t sparts[2];
+        init_msg_str (&sparts[0], "m-0");
+        init_msg_str (&sparts[1], "m-1");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send_rid (router, &dealer_rid, sparts, 2, ZLINK_SEND_FLAGS_NONE,
+                          NULL, NULL));
+
+        const uint64_t before =
+          dealer_core->test_received_source_pipe_pin_count ();
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_recv (dealer, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT64 (
+          before + 1, dealer_core->test_received_source_pipe_pin_count ());
+        TEST_ASSERT_EQUAL_UINT (2, rcount);
+        zlink_multipart_close (rparts, rcount);
+    }
+
+    // 4. ROUTER 2-part staging (ENOBUFS) keeps source pipe pin intact.
+    {
+        zlink_msg_t sparts[2];
+        init_msg_str (&sparts[0], "st-0");
+        init_msg_str (&sparts[1], "st-1");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send (dealer, sparts, 2, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+
+        const uint64_t before =
+          router_core->test_received_source_pipe_pin_count ();
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_BUFFER_TOO_SMALL,
+          zlink_router_recv (router, &src, &tok, rparts, 1, &rcount,
+                             ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT64 (
+          before + 1, router_core->test_received_source_pipe_pin_count ());
+        TEST_ASSERT_EQUAL_UINT (2, rcount);
+
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_router_recv (router, &src, &tok, rparts, 2, &rcount,
+                             ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT (2, rcount);
+        zlink_multipart_close (rparts, rcount);
+    }
+
+    test_context_socket_close (dealer);
+    test_context_socket_close (router);
+}
 } // namespace
 
 int main ()
@@ -347,5 +469,6 @@ int main ()
     UNITY_BEGIN ();
     RUN_TEST (test_rx1_router_multipart_direct_adopt_exact_excess_and_short);
     RUN_TEST (test_rx1_dealer_multipart_direct_adopt_exact_excess_and_short);
+    RUN_TEST (test_p1_unified_source_pipe_pin_rule_dealer_and_router);
     return UNITY_END ();
 }

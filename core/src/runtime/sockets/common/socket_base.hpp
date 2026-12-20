@@ -492,7 +492,9 @@ class socket_base_t : public own_t,
               bool *multipart_aborted_out_ = NULL);
     int recv_pipe (zlink::msg_t *msg_, zlink::pipe_t **pipe_out_, int flags_,
                    bool pin_pipe_out_ = false,
-                   zlink::socket_receive_record_scope_t *record_scope_ = NULL);
+                   zlink::socket_receive_record_scope_t *record_scope_ = NULL,
+                   bool pin_terminal_pipe_out_ = true,
+                   bool *pipe_pinned_out_ = NULL);
     int recv_routed (zlink::msg_t *msg_,
                      zlink_routing_id_t *source_rid_out_,
                      int flags_,
@@ -1144,7 +1146,17 @@ class socket_base_t : public own_t,
                      zlink_routing_id_t *source_rid_out_,
                      uint64_t *connection_id_out_,
                      bool pin_pipe_out_ = false,
-                     zlink::socket_receive_record_scope_t *record_scope_ = NULL);
+                     zlink::socket_receive_record_scope_t *record_scope_ = NULL,
+                     bool pin_terminal_pipe_out_ = true,
+                     bool *pipe_pinned_out_ = NULL);
+    void resolve_received_source_pipe_pin (
+      const msg_t &msg_,
+      socket_receive_record_scope_t *record_scope_,
+      bool defer_record_scope_,
+      bool pin_source_pipe_out_,
+      bool pin_terminal_source_pipe_out_,
+      pipe_t **source_pipe_out_,
+      bool *source_pipe_pinned_out_) const;
     // Publish every wait token for the exact target after scheduler/route
     // state says a retry is worthwhile. Passing a pipe derives the routed key;
     // PAIR/DEALER use their socket-wide candidate target.
@@ -1448,6 +1460,11 @@ class socket_base_t : public own_t,
         return _test_complete_record_fast_count.load (
           std::memory_order_acquire);
     }
+    uint64_t test_received_source_pipe_pin_count () const
+    {
+        return _test_received_source_pipe_pin_count.load (
+          std::memory_order_acquire);
+    }
   private:
 #endif
     void fail_all_blocking_send_waits (int terminal_errno_);
@@ -1621,6 +1638,7 @@ class socket_base_t : public own_t,
     std::atomic<uint64_t> _test_admit_send_parts_scoped_count;
     std::atomic<uint64_t> _test_send_attempt_part_copy_count;
     std::atomic<uint64_t> _test_complete_record_fast_count;
+    mutable std::atomic<uint64_t> _test_received_source_pipe_pin_count;
 #endif
     pipe_t *_public_part_receive_delivery_hold_pipe;
     transport_pair_key_t _public_part_receive_delivery_hold_key;

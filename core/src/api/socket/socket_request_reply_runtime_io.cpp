@@ -1291,9 +1291,12 @@ int recv_dealer_record (
         ? *reinterpret_cast<zlink::msg_t *> (terminal_part_out_)
         : current_storage;
     zlink::pipe_t *source_pipe = NULL;
+    bool source_pipe_pinned = false;
     const int first_recv_rc = handle_.socket->recv_pipe (
-      &current, &source_pipe, flags_, true, &receive_record_scope);
-    received_pipe_pin_t source_pipe_pin (source_pipe);
+      &current, &source_pipe, flags_, true, &receive_record_scope,
+      false, &source_pipe_pinned);
+    received_pipe_pin_t source_pipe_pin (source_pipe_pinned ? source_pipe
+                                                           : NULL);
     if (first_recv_rc != 0)
         return -1;
     if (public_part_receive_ && public_delivery_hold_admission.began)

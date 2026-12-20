@@ -128,6 +128,51 @@ bool zlink::socket_base_t::retain_received_source_pipe_ref (pipe_t *pipe_) const
     return pipe_->retain_lifetime_ref ();
 }
 
+void zlink::socket_base_t::resolve_received_source_pipe_pin (
+  const msg_t &msg_,
+  socket_receive_record_scope_t *record_scope_,
+  bool defer_record_scope_,
+  bool pin_source_pipe_out_,
+  bool pin_terminal_source_pipe_out_,
+  pipe_t **source_pipe_out_,
+  bool *source_pipe_pinned_out_) const
+{
+    if (!pin_source_pipe_out_ || !source_pipe_out_ || !*source_pipe_out_)
+        return;
+
+    // Unified pin rule for DEALER (recv_common/recv_pipe) and ROUTER
+    // (recv_routed): pin only when the source pipe may outlive the retained
+    // receive turn. All three pipe destruction paths (D1 term-ack at
+    // pipe_transport.cpp:357, D2 final release after terminal at pipe.cpp:484,
+    // D3 inbound queue cleanup at pipe_transport.cpp:349) run inside command
+    // drain under the socket turn (socket_base_lifecycle.cpp:479-487) or
+    // strictly after D1. A terminal single-frame record finished inside a
+    // retained receive turn therefore needs no lifetime ref.
+    const bool source_outlives_turn =
+      pin_terminal_source_pipe_out_ || (msg_.flags () & msg_t::more) != 0;
+    if (source_outlives_turn) {
+        if (retain_received_source_pipe_ref (*source_pipe_out_)) {
+            if (source_pipe_pinned_out_)
+                *source_pipe_pinned_out_ = true;
+#ifdef ZLINK_BUILD_TESTS
+            _test_received_source_pipe_pin_count.fetch_add (
+              1, std::memory_order_release);
+#endif
+        } else {
+            *source_pipe_out_ = NULL;
+        }
+        return;
+    }
+
+    const bool turn_retained =
+      record_scope_ != NULL
+      && (!defer_record_scope_
+          || record_scope_->owns (
+            const_cast<receive_runtime_t *> (&_runtime.receive_runtime)));
+    if (!turn_retained)
+        *source_pipe_out_ = NULL;
+}
+
 int zlink::socket_base_t::send (msg_t *msg_, int flags_)
 {
     // Hot path: every public single-part send pays this steady-state cost.
@@ -779,8 +824,12 @@ int zlink::socket_base_t::recv_common (
   receive_runtime_t::mode_t mode_, pipe_t **pipe_out_,
   zlink_routing_id_t *source_rid_out_,
   uint64_t *connection_id_out_, bool pin_pipe_out_,
-  socket_receive_record_scope_t *record_scope_)
+  socket_receive_record_scope_t *record_scope_,
+  bool pin_terminal_pipe_out_,
+  bool *pipe_pinned_out_)
 {
+    if (pipe_pinned_out_)
+        *pipe_pinned_out_ = false;
     if (pipe_out_)
         *pipe_out_ = NULL;
     if (source_rid_out_)
@@ -818,14 +867,10 @@ int zlink::socket_base_t::recv_common (
         // failure path look pinned to its caller.
         if (rc != 0 && pipe_out_)
             *pipe_out_ = NULL;
-        if (rc == 0 && pin_pipe_out_ && pipe_out_ && *pipe_out_
-            && !(*pipe_out_)->retain_lifetime_ref ()) {
-            *pipe_out_ = NULL;
-            // The frame was already consumed. Preserve successful receive
-            // ownership and let the request/reply reader reject a request
-            // without a live source pipe while draining the record tail.
-            return 0;
-        }
+        if (rc == 0)
+            resolve_received_source_pipe_pin (
+              *msg_, record_scope_, false, pin_pipe_out_,
+              pin_terminal_pipe_out_, pipe_out_, pipe_pinned_out_);
         return rc;
     };
 
@@ -903,10 +948,13 @@ int zlink::socket_base_t::recv_common (
 
 int zlink::socket_base_t::recv_pipe (msg_t *msg_, pipe_t **pipe_out_, int flags_,
                                      bool pin_pipe_out_,
-                                     socket_receive_record_scope_t *record_scope_)
+                                     socket_receive_record_scope_t *record_scope_,
+                                     bool pin_terminal_pipe_out_,
+                                     bool *pipe_pinned_out_)
 {
     return recv_common (msg_, flags_, receive_runtime_t::mode_pipe,
-                        pipe_out_, NULL, NULL, pin_pipe_out_, record_scope_);
+                        pipe_out_, NULL, NULL, pin_pipe_out_, record_scope_,
+                        pin_terminal_pipe_out_, pipe_pinned_out_);
 }
 
 int zlink::socket_base_t::recv_routed (msg_t *msg_,
@@ -968,26 +1016,11 @@ int zlink::socket_base_t::recv_routed (msg_t *msg_,
                 *transport_pair_generation_out_ =
                   (*source_pipe_out_)->get_transport_pair_generation ();
         }
-        if (rc == 0 && pin_source_pipe_out_ && source_pipe_out_
-            && *source_pipe_out_) {
-            // The held receive turn protects a terminal REQUEST through reply
-            // target publication. Only staging or multipart needs a pipe pin
-            // after that turn is released.
-            const bool source_outlives_turn =
-              pin_terminal_source_pipe_out_
-              || (msg_->flags () & msg_t::more) != 0;
-            if (source_outlives_turn) {
-                if (retain_received_source_pipe_ref (*source_pipe_out_)) {
-                    if (source_pipe_pinned_out_)
-                        *source_pipe_pinned_out_ = true;
-                } else
-                    *source_pipe_out_ = NULL;
-            } else if (!record_scope_
-                       || !record_scope_->owns (&receive_runtime ())) {
-                // Do not expose an unpinned pointer after the receive turn.
-                *source_pipe_out_ = NULL;
-            }
-        }
+        if (rc == 0)
+            resolve_received_source_pipe_pin (
+              *msg_, record_scope_, admission_ != NULL, pin_source_pipe_out_,
+              pin_terminal_source_pipe_out_, source_pipe_out_,
+              source_pipe_pinned_out_);
         return rc;
     };
     uint64_t observed_epoch = 0;
