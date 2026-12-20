@@ -545,6 +545,8 @@ public sealed class SingleDealerServerTests
                 await Task.Delay(5);
             Assert.Null(receivedSend.ReplyToken);
 
+            // Earlier records are delivered on another thread; count only after they arrive.
+            MessageFlowDeliveryTests.WaitForDelivery();
             var beforeCount = logger.Entries.Count;
             await dispatcher.DispatchAsync(
                 "work",
@@ -1106,6 +1108,8 @@ public sealed class SingleDealerServerTests
             {
                 ZLinkMessageParts.DisposeAll(reqParts);
             }
+            // Earlier records are delivered on another thread; count only after they arrive.
+            MessageFlowDeliveryTests.WaitForDelivery();
             var beforeDrop = dispatchLogger.Entries.Count;
             using (var rec = Received.Create())
             {
