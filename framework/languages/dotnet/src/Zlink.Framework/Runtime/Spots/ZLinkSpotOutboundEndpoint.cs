@@ -113,7 +113,9 @@ internal sealed class ZLinkSpotOutboundEndpoint(
         try
         {
             activation.EnsureOperationAllowed();
-            using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
+            using var operation = (
+                await runtime.AdmitOperationAsync().ConfigureAwait(false)
+            ).Enter();
             ownsRecord = false;
             return await runtime
                 .SendClientServerChannelAsync(channelName, record, cancellationToken)

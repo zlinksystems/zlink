@@ -467,7 +467,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                     )
                 );
 
-            submission = _dealer.Request().Message(record).Timeout(timeout).Async(cancellationToken);
+            submission = _dealer
+                .Request()
+                .Message(record)
+                .Timeout(timeout)
+                .Async(cancellationToken);
         }
         catch (ZlinkSubmitException error)
         {
@@ -502,7 +506,12 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             return AwaitImmediateReplyAsync(submission.Reply, cancellationToken);
         }
 
-        return AwaitBackpressuredReplyAsync(submission, timeout, cancellationToken, requestAdmission);
+        return AwaitBackpressuredReplyAsync(
+            submission,
+            timeout,
+            cancellationToken,
+            requestAdmission
+        );
     }
 
     private async ValueTask<IReadOnlyList<Message>> AwaitImmediateReplyAsync(
@@ -732,7 +741,12 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         failures.Capture(() => attachment?.Dispose());
         await failures.CaptureAsync(CloseSubmitGateAsync).ConfigureAwait(false);
         await failures
-            .CaptureAsync(() => _lane.RunAsync(() => { _disposing = true; }))
+            .CaptureAsync(() =>
+                _lane.RunAsync(() =>
+                {
+                    _disposing = true;
+                })
+            )
             .ConfigureAwait(false);
         await failures
             .CaptureAsync(async () =>
@@ -788,7 +802,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
                         if ((item.Revents & PollEventFlags.PollConnect) != 0)
                             connectChanged = true;
                     }
-                    else if (item.Slot == MonitorSlot && (item.Revents & PollEventFlags.PollIn) != 0)
+                    else if (
+                        item.Slot == MonitorSlot
+                        && (item.Revents & PollEventFlags.PollIn) != 0
+                    )
                     {
                         monitorReadable = true;
                     }
@@ -916,7 +933,10 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         var local = _localServer;
         foreach (var manual in _manualEndpoints)
         {
-            if (local is { } localInfo && IsSameProcessLoopbackMatch(manual, localInfo.BoundEndpoint))
+            if (
+                local is { } localInfo
+                && IsSameProcessLoopbackMatch(manual, localInfo.BoundEndpoint)
+            )
             {
                 // Spec 03-client-server-channel §3.1: multiple manual endpoints for the
                 // same-process Server share one connection using the first-registered

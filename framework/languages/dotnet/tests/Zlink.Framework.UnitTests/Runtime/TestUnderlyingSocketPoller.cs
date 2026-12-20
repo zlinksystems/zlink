@@ -12,7 +12,9 @@ internal sealed class TestUnderlyingSocketPoller : IPoller
     private readonly IPoller _inner = Systems.Zlink.Zlink.CreatePoller();
 
     internal static ZLinkProcessExecutionPool.ReceiveSource CreateLease() =>
-        ZLinkProcessExecutionPool.CreateReceiveSource(static () => new TestUnderlyingSocketPoller());
+        ZLinkProcessExecutionPool.CreateReceiveSource(static () =>
+            new TestUnderlyingSocketPoller()
+        );
 
     private static IZlinkSocket Unwrap(IZlinkSocket socket) =>
         socket is ITestUnderlyingSocket wrapped ? wrapped.UnderlyingSocket : socket;
@@ -25,8 +27,7 @@ internal sealed class TestUnderlyingSocketPoller : IPoller
     public void Add(ISocketMonitor monitor, PollEventFlags events, nuint slot) =>
         _inner.Add(monitor, events, slot);
 
-    public void AddFd(int fd, PollEventFlags events, nuint slot) =>
-        _inner.AddFd(fd, events, slot);
+    public void AddFd(int fd, PollEventFlags events, nuint slot) => _inner.AddFd(fd, events, slot);
 
     public void Add(IZlinkTimer timer, nuint slot) => _inner.Add(timer, slot);
 

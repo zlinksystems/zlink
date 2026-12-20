@@ -511,7 +511,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
     {
         var time = new ReadinessTimeProvider();
         using var errors = new ZLinkRuntimeErrorSink();
-        await using var backendContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var client = new ZLinkClientServerClientRuntime(
             "work",
             backendContext,
@@ -658,7 +659,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
     {
         var time = new ReadinessTimeProvider();
         using var errors = new ZLinkRuntimeErrorSink();
-        await using var backendContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         await using var client = new ZLinkClientServerClientRuntime(
             "work",
             backendContext,
@@ -672,7 +674,11 @@ public sealed partial class ClientServerChannelRuntimeTests(
             .Range(0, 1000)
             .Select(_ =>
                 client
-                    .RequestRecordAsync(new Message(0), TimeSpan.FromSeconds(1), CancellationToken.None)
+                    .RequestRecordAsync(
+                        new Message(0),
+                        TimeSpan.FromSeconds(1),
+                        CancellationToken.None
+                    )
                     .AsTask()
             )
             .ToArray();
@@ -738,7 +744,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
     public async Task RequestSourcePartsAreReleasedWhenRegistrationIsRejected()
     {
         using var errors = new ZLinkRuntimeErrorSink();
-        await using var backendContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var backendContext =
+            new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         var client = new ZLinkClientServerClientRuntime(
             "work",
             backendContext,
@@ -750,7 +757,9 @@ public sealed partial class ClientServerChannelRuntimeTests(
         await client.DisposeAsync();
         var part = Message.From("rejected-registration");
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-            client.RequestRecordAsync(part, TimeSpan.FromSeconds(1), CancellationToken.None).AsTask()
+            client
+                .RequestRecordAsync(part, TimeSpan.FromSeconds(1), CancellationToken.None)
+                .AsTask()
         );
         Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
         Assert.True(MessageTestAssertions.IsDisposed(part));
@@ -2543,9 +2552,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
             await WaitUntilAsync(
                 clientTransport,
                 () =>
-                    clientTransport
-                        .SnapshotConnections()
-                        .Count(static s => s.Ready && s.Weight > 0) == 1,
+                    clientTransport.SnapshotConnections().Count(static s => s.Ready && s.Weight > 0)
+                    == 1,
                 TimeSpan.FromSeconds(5)
             );
             for (var index = 0; index < 4; index++)

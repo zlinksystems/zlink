@@ -408,7 +408,8 @@ public sealed class RawPortCloseFailureTests
         Assert.Equal(2, socketProxy.CloseAttempts);
     }
 
-    private sealed class SubscriberPoller(IZlinkSocket proxySocket, IZlinkSocket nativeSocket) : IPoller
+    private sealed class SubscriberPoller(IZlinkSocket proxySocket, IZlinkSocket nativeSocket)
+        : IPoller
     {
         private readonly IPoller _inner = Systems.Zlink.Zlink.CreatePoller();
 

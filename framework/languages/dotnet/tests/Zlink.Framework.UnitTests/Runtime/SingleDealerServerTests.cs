@@ -57,7 +57,9 @@ public sealed class SingleDealerServerTests
         try
         {
             var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
-            var bundle = await state.RunStateAsync(() => state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]);
+            var bundle = await state.RunStateAsync(() =>
+                state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]
+            );
             var router = Assert.IsAssignableFrom<IRouterSocket>(bundle.Socket);
             var identity = bundle.ClientServerServer!;
 
@@ -141,7 +143,9 @@ public sealed class SingleDealerServerTests
             .GetListenerStatus(ZLinkListenerKind.ClientServer, "work")
             .Endpoint!;
         var state = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
-        var bundle = await state.RunStateAsync(() => state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]);
+        var bundle = await state.RunStateAsync(() =>
+            state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]
+        );
         var router = Assert.IsAssignableFrom<IRouterSocket>(bundle.Socket);
 
         var clientServices = new ServiceCollection();
@@ -245,8 +249,14 @@ public sealed class SingleDealerServerTests
             ZLinkClientServerServerDescriptor? draining = null;
             while (DateTime.UtcNow < deadline)
             {
-                var page = await repository.ListClientServersAsync("work", new ZLinkPageRequest(10));
-                if (page.Items.Count == 1 && page.Items[0].State == ZLinkFrameworkRuntimeState.Draining)
+                var page = await repository.ListClientServersAsync(
+                    "work",
+                    new ZLinkPageRequest(10)
+                );
+                if (
+                    page.Items.Count == 1
+                    && page.Items[0].State == ZLinkFrameworkRuntimeState.Draining
+                )
                 {
                     draining = page.Items[0];
                     break;
@@ -258,7 +268,10 @@ public sealed class SingleDealerServerTests
 
             // Descriptor must remain published while the accepted handler is still running.
             await Task.Delay(150);
-            var stillPresent = await repository.ListClientServersAsync("work", new ZLinkPageRequest(10));
+            var stillPresent = await repository.ListClientServersAsync(
+                "work",
+                new ZLinkPageRequest(10)
+            );
             Assert.Single(stillPresent.Items);
             Assert.Equal(ZLinkFrameworkRuntimeState.Draining, stillPresent.Items[0].State);
             Assert.False(stopTask.IsCompleted);
@@ -324,7 +337,9 @@ public sealed class SingleDealerServerTests
         try
         {
             var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
-            var bundle = await state.RunStateAsync(() => state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]);
+            var bundle = await state.RunStateAsync(() =>
+                state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]
+            );
             var router = Assert.IsAssignableFrom<IRouterSocket>(bundle.Socket);
             var identity = bundle.ClientServerServer!;
 
@@ -573,10 +588,9 @@ public sealed class SingleDealerServerTests
             Func<TState, Exception?, string> formatter
         )
         {
-            var props =
-                state is IEnumerable<KeyValuePair<string, object?>> pairs
-                    ? pairs.ToArray()
-                    : Array.Empty<KeyValuePair<string, object?>>();
+            var props = state is IEnumerable<KeyValuePair<string, object?>> pairs
+                ? pairs.ToArray()
+                : Array.Empty<KeyValuePair<string, object?>>();
             Entries.Enqueue((logLevel, eventId, formatter(state, exception), props));
         }
     }
@@ -657,7 +671,8 @@ public sealed class SingleDealerServerTests
     public async Task WrongChannelMessage_LogsPerMessageWithExactFields_RepliesProtocolErrorOnlyOnRequest_KeepsConnection_AndFencesHandoverDisconnect()
     {
         // Part 1: Verify ConnectionId fencing across same-RID handover in server monitor table.
-        var peerAddresses = new ConcurrentDictionary<RoutingId, ZLinkChannelReceiveLoop.PeerAddressEntry>();
+        var peerAddresses =
+            new ConcurrentDictionary<RoutingId, ZLinkChannelReceiveLoop.PeerAddressEntry>();
         var peerRid = RoutingId.From("peer-handover");
         ZLinkChannelReceiveLoop.ApplyServerMonitorEvent(
             new MonitorEvent(
@@ -1142,8 +1157,10 @@ public sealed class SingleDealerServerTests
             Assert.Equal(100, Assert.Single(initial.Targets).Weight);
 
             var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
-            var identity = await state.RunStateAsync(
-                () => state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")].ClientServerServer!
+            var identity = await state.RunStateAsync(() =>
+                state
+                    .ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]
+                    .ClientServerServer!
             );
 
             await identity.SetWeightAsync(0);
@@ -1370,6 +1387,7 @@ public sealed class SingleDealerServerTests
         }
 
         public Task BlockerEntered(int index) => _blockerEntered[index].Task;
+
         public Task QueuedGateEntered => _queuedGateEntered.Task;
 
         public void EnterBlocker(int index)
@@ -1536,9 +1554,7 @@ public sealed class SingleDealerServerTests
                 && DateTime.UtcNow < queueDeadline
             )
                 await Task.Delay(5);
-            Assert.True(
-                state.ApplicationJobQueue.GetStatus().QueuedApplicationJobs >= queuedCount
-            );
+            Assert.True(state.ApplicationJobQueue.GetStatus().QueuedApplicationJobs >= queuedCount);
 
             // 3. Begin drain while those requests are still queued.
             stopTask = hosted.StopAsync(CancellationToken.None);
@@ -1581,8 +1597,7 @@ public sealed class SingleDealerServerTests
 
             var postDrainQueueDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
             while (
-                state.ApplicationJobQueue.GetStatus().QueuedApplicationJobs
-                    < queuedCount + 1
+                state.ApplicationJobQueue.GetStatus().QueuedApplicationJobs < queuedCount + 1
                 && DateTime.UtcNow < postDrainQueueDeadline
             )
                 await Task.Delay(5);
@@ -1702,8 +1717,10 @@ public sealed class SingleDealerServerTests
 
                 // Enforce single-version CAS like ZLinkProviderLocationRepository: if a concurrent
                 // write advanced the row version while this update was in flight, reject as conflict.
-                if (Interlocked.CompareExchange(ref _version, observedVersion + 1, observedVersion)
-                    != observedVersion)
+                if (
+                    Interlocked.CompareExchange(ref _version, observedVersion + 1, observedVersion)
+                    != observedVersion
+                )
                     return ZLinkLocationWriteResult.RejectedConflict;
 
                 return await inner
@@ -1722,7 +1739,9 @@ public sealed class SingleDealerServerTests
             CancellationToken cancellationToken = default
         ) => inner.RemoveClientServerAsync(key, owner, cancellationToken);
 
-        public override ValueTask<ZLinkLocationPage<ZLinkClientServerServerDescriptor>> ListClientServersAsync(
+        public override ValueTask<
+            ZLinkLocationPage<ZLinkClientServerServerDescriptor>
+        > ListClientServersAsync(
             string channelName,
             ZLinkPageRequest page,
             CancellationToken cancellationToken = default
@@ -1772,7 +1791,9 @@ public sealed class SingleDealerServerTests
             var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
             var identity = (
                 await state.RunStateAsync(() =>
-                    state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]
+                    state.ClientServerServerBundles[
+                        ZLinkChannelName.FromBoundary("work", "channel")
+                    ]
                 )
             ).ClientServerServer!;
 
@@ -1867,7 +1888,9 @@ public sealed class SingleDealerServerTests
             CancellationToken cancellationToken = default
         ) => inner.RemoveClientServerAsync(key, owner, cancellationToken);
 
-        public override ValueTask<ZLinkLocationPage<ZLinkClientServerServerDescriptor>> ListClientServersAsync(
+        public override ValueTask<
+            ZLinkLocationPage<ZLinkClientServerServerDescriptor>
+        > ListClientServersAsync(
             string channelName,
             ZLinkPageRequest page,
             CancellationToken cancellationToken = default

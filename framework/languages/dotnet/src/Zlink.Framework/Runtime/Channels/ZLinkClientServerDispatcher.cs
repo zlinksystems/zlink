@@ -332,13 +332,12 @@ internal sealed class ZLinkClientServerDispatcher(
     {
         if (logger is null)
             return;
-        var senderRid = received.RoutingId is { Size: > 0 } rid
-            ? rid.ToString()
-            : UnknownPeerValue;
-        var senderAddress = received.RoutingId is { Size: > 0 } peerRid
+        var senderRid = received.RoutingId is { Size: > 0 } rid ? rid.ToString() : UnknownPeerValue;
+        var senderAddress =
+            received.RoutingId is { Size: > 0 } peerRid
             && resolvePeerAddress?.Invoke(peerRid) is { Length: > 0 } address
-            ? address
-            : UnknownPeerValue;
+                ? address
+                : UnknownPeerValue;
         logger.LogError(
             WrongChannelEventId,
             "zlink.runtime.client_server.wrong_channel server_channel={server_channel} message_channel={message_channel} sender_rid={sender_rid} sender_address={sender_address}",
