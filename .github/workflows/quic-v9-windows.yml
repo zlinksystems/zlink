@@ -1,4 +1,4 @@
-name: Windows QUIC V9 loopback (baseline vs 0004)
+name: Windows QUIC V9 URO diagnostic comparison (a/b/c)
 
 on:
   push:
@@ -13,21 +13,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  v9-windows-loopback:
-    name: Windows x64 V9 loopback (${{ matrix.scenario }}, 4000, ${{ matrix.pairs }}p)
+  build-and-smoke:
+    name: Build a/b/c + 4-conn smoke (Windows x64)
     if: github.event_name == 'push' && github.ref == 'refs/heads/ci/85-v9-windows'
     runs-on: windows-2025
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - scenario: pause-server
-            pairs: 3
-          - scenario: pause-both
-            pairs: 1
-          - scenario: pause-client
-            pairs: 1
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
@@ -53,77 +43,55 @@ jobs:
       - name: Build Windows static OpenSSL
         if: steps.quic-openssl.outputs.cache-hit != 'true'
         run: ./core/quic-client/run-v2-windows.ps1 -Step OpenSSL
-      - name: Resolve baseline and 0004 commits
+      - name: Build a/b/c diagnostic stream_quic_bench binaries
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $patchPath = 'core/third_party/msquic/patches/0004-use-partition-heaps-for-windows-receive.patch'
-          $patchCommit = (git log -n 1 --diff-filter=A --format=%H -- $patchPath).Trim()
-          if (-not $patchCommit) {
-            throw "Could not find the commit that added $patchPath"
-          }
-          $baselineCommit = (git rev-parse "${patchCommit}^").Trim()
+
           $headCommit = (git rev-parse HEAD).Trim()
-
-          $patchFiles = @(git diff --name-only $baselineCommit $patchCommit)
-          if ($patchFiles.Count -eq 0) {
-            throw 'Empty diff between baseline and 0004 commits'
-          }
-          $unexpectedPatchFiles = @($patchFiles | Where-Object { $_ -notlike 'core/third_party/msquic/*' })
-          if ($unexpectedPatchFiles.Count -gt 0) {
-            throw "0004 commit modified files outside core/third_party/msquic: $($unexpectedPatchFiles -join ', ')"
+          $patch0004 = 'core/third_party/msquic/patches/0004-use-partition-heaps-for-windows-receive.patch'
+          if (-not (Test-Path -LiteralPath $patch0004)) {
+            throw "Missing required 0004 patch in tree: $patch0004"
           }
 
-          $prodDiffAfterPatch = @(git diff --name-only $patchCommit HEAD -- `
-            core/src core/third_party core/builds core/CMakeLists.txt core/tests/CMakeLists.txt)
-          if ($prodDiffAfterPatch.Count -gt 0) {
-            throw "Unexpected production changes after 0004 commit: $($prodDiffAfterPatch -join ', ')"
-          }
+          $variants = @(
+            @{ Key = 'a'; Patch = $null; Label = 'default URO (0004 + diag)' },
+            @{ Key = 'b'; Patch = 'core/tests/perf/patches/0005-cap-windows-uro-recv-block.patch'; Label = 'capped URO 5888B (0004 + diag)' },
+            @{ Key = 'c'; Patch = 'core/tests/perf/patches/0005-disable-windows-recv-uro.patch'; Label = 'URO off 1472B (0004 + diag)' }
+          )
 
-          Write-Host "Baseline commit: $baselineCommit"
-          Write-Host "Patched commit:  $patchCommit"
-          Write-Host "HEAD commit:     $headCommit"
-          "V9_BASELINE_COMMIT=$baselineCommit" >> $env:GITHUB_ENV
-          "V9_PATCHED_COMMIT=$patchCommit" >> $env:GITHUB_ENV
-          "V9_HEAD_COMMIT=$headCommit" >> $env:GITHUB_ENV
-      - name: Build baseline and 0004 stream_quic_bench binaries
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $binRoot = Join-Path $env:RUNNER_TEMP 'v9-bin'
+          $binRoot = Join-Path $env:RUNNER_TEMP 'v9-uro-bin'
+          if (Test-Path -LiteralPath $binRoot) { Remove-Item -LiteralPath $binRoot -Recurse -Force }
           New-Item -ItemType Directory -Force -Path $binRoot | Out-Null
 
-          foreach ($name in @('baseline', 'patched')) {
-            $src = Join-Path $env:RUNNER_TEMP "src-$name"
-            $build = Join-Path $env:RUNNER_TEMP "build-$name"
-            $outBin = Join-Path $binRoot $name
+          foreach ($v in $variants) {
+            $key = $v.Key
+            $src = Join-Path $env:RUNNER_TEMP "src-$key"
+            $build = Join-Path $env:RUNNER_TEMP "build-$key"
+            $outBin = Join-Path $binRoot $key
 
             if (Test-Path -LiteralPath $src) { Remove-Item -LiteralPath $src -Recurse -Force }
             if (Test-Path -LiteralPath $build) { Remove-Item -LiteralPath $build -Recurse -Force }
             New-Item -ItemType Directory -Force -Path $outBin | Out-Null
 
-            git worktree add --detach $src $env:V9_HEAD_COMMIT
+            git worktree add --detach $src $headCommit
             try {
-              if ($name -eq 'baseline') {
-                # Revert only 0004 msquic files so both variants run the exact same HEAD V9 harness.
-                git -C $src rm -f core/third_party/msquic/patches/0004-use-partition-heaps-for-windows-receive.patch
-                git -C $src checkout $env:V9_BASELINE_COMMIT -- core/third_party/msquic
-                $prodCheck = @(git -C $src diff $env:V9_BASELINE_COMMIT -- core/src core/third_party core/builds)
-                if ($prodCheck.Count -gt 0) {
-                  throw 'Baseline worktree production code differs from baseline commit'
+              if ($null -ne $v.Patch) {
+                $patchFile = (Resolve-Path -LiteralPath $v.Patch).Path
+                git -C $src apply --directory=core/third_party/msquic $patchFile
+                $changed = @(git -C $src diff --name-only)
+                if ($changed.Count -ne 1 -or $changed[0] -ne 'core/third_party/msquic/src/platform/datapath_winuser.c') {
+                  throw "Variant $key patch modified unexpected files: $($changed -join ', ')"
                 }
-                $benchCheck = @(git -C $src diff $env:V9_HEAD_COMMIT -- core/tests/perf/stream_quic_bench.cpp)
-                if ($benchCheck.Count -gt 0) {
-                  throw 'Baseline worktree stream_quic_bench.cpp differs from HEAD'
-                }
-                git -C $src -c user.name=ci -c user.email=ci@local commit --quiet -m 'temp: baseline msquic without 0004'
+                git -C $src add core/third_party/msquic/src/platform/datapath_winuser.c
+                git -C $src -c user.name=ci -c user.email=ci@local commit --quiet -m "temp: variant $key ($($v.Label))"
               }
 
               $expectedSha = (git -C $src rev-parse HEAD).Trim()
 
               cmake -S (Join-Path $src 'core') -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
                 -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DENABLE_LTO=OFF -DBUILD_TESTS=ON -DZLINK_BUILD_TESTS=ON `
-                -DWITH_DOCS=OFF -DZLINK_WITH_QUIC_SERVER=ON `
+                -DWITH_DOCS=OFF -DZLINK_WITH_QUIC_SERVER=ON -DZLINK_QUIC_DIAG_RECV_POOL=ON `
                 "-DZLINK_QUIC_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX" `
                 "-DOPENSSL_ROOT_DIR=$env:QUIC_OPENSSL_PREFIX" -DOPENSSL_USE_STATIC_LIBS=TRUE
               cmake --build $build --parallel 4 --target stream_quic_bench
@@ -131,37 +99,250 @@ jobs:
               foreach ($artifact in @('stream_quic_bench.exe', 'zlink.dll', 'zlinkquic.dll')) {
                 $file = Join-Path $build "bin\$artifact"
                 if (-not (Test-Path -LiteralPath $file)) {
-                  throw "Missing built $name artifact: $file"
+                  throw "Missing built variant $key artifact: $file"
                 }
                 Copy-Item -LiteralPath $file -Destination $outBin
               }
 
               $info = & (Join-Path $outBin 'stream_quic_bench.exe') --build-info | Out-String
-              Write-Host "=== $name --build-info ==="
+              Write-Host "=== variant $key --build-info ==="
               Write-Host $info.Trim()
-              if ($info -notmatch "build_sha=$([regex]::Escape($expectedSha))" -or $info -notmatch 'build_dirty=0') {
-                throw "Unexpected build-info for ${name}: $info"
+              if ($info -notmatch "build_sha=$([regex]::Escape($expectedSha))" -or
+                  $info -notmatch 'build_dirty=0' -or
+                  $info -notmatch 'diag_recv_pool=1') {
+                throw "Unexpected build-info for variant ${key}: $info"
               }
             } finally {
               git worktree remove --force $src
               if (Test-Path -LiteralPath $build) { Remove-Item -LiteralPath $build -Recurse -Force }
             }
           }
-      - name: Run alternating Windows loopback V9 pairs
+      - name: Run 4-connection smoke check on a/b/c
         run: |
           ./core/tests/perf/run_v9_windows_ci.ps1 `
-            -BaselineBin (Join-Path $env:RUNNER_TEMP 'v9-bin\baseline') `
-            -PatchedBin (Join-Path $env:RUNNER_TEMP 'v9-bin\patched') `
+            -VariantABin (Join-Path $env:RUNNER_TEMP 'v9-uro-bin\a') `
+            -VariantBBin (Join-Path $env:RUNNER_TEMP 'v9-uro-bin\b') `
+            -VariantCBin (Join-Path $env:RUNNER_TEMP 'v9-uro-bin\c') `
+            -JobId 1 `
             -CertDir 'core/tests/certs/gen' `
-            -ArtifactDir (Join-Path $env:RUNNER_TEMP "v9-windows-results-${{ matrix.scenario }}") `
-            -Pairs ${{ matrix.pairs }} `
-            -Connections 4000 `
-            -Scenario '${{ matrix.scenario }}'
-      - name: Upload V9 results and logs
+            -ArtifactDir (Join-Path $env:RUNNER_TEMP 'v9-uro-smoke') `
+            -Scenario 'pause-server' `
+            -SmokeConnections 4 `
+            -SmokeOnly
+      - name: Upload built a/b/c binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: v9-uro-binaries
+          path: ${{ runner.temp }}/v9-uro-bin
+          if-no-files-found: error
+          retention-days: 2
+      - name: Upload smoke logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: quic-v9-windows-${{ matrix.scenario }}-results
-          path: ${{ runner.temp }}/v9-windows-results-${{ matrix.scenario }}
-          if-no-files-found: warn
+          name: v9-uro-smoke
+          path: ${{ runner.temp }}/v9-uro-smoke
+          if-no-files-found: ignore
+          retention-days: 14
+
+  v9-windows-uro:
+    name: Windows V9 pause-server 4000 (job ${{ matrix.job }}, ${{ matrix.order }})
+    needs: build-and-smoke
+    runs-on: windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - job: 1
+            order: a,b,c,c,b,a
+          - job: 2
+            order: b,c,a,a,c,b
+          - job: 3
+            order: c,a,b,b,a,c
+          - job: 4
+            order: a,c,b,b,c,a
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download built a/b/c binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: v9-uro-binaries
+          path: ${{ runner.temp }}/v9-uro-bin
+      - name: Run 6 rotated pause-server 4000 trials (a/b/c x2)
+        run: |
+          $orderList = '${{ matrix.order }}' -split ','
+          ./core/tests/perf/run_v9_windows_ci.ps1 `
+            -VariantABin (Join-Path $env:RUNNER_TEMP 'v9-uro-bin\a') `
+            -VariantBBin (Join-Path $env:RUNNER_TEMP 'v9-uro-bin\b') `
+            -VariantCBin (Join-Path $env:RUNNER_TEMP 'v9-uro-bin\c') `
+            -RunOrder $orderList `
+            -JobId ${{ matrix.job }} `
+            -CertDir 'core/tests/certs/gen' `
+            -ArtifactDir (Join-Path $env:RUNNER_TEMP "v9-uro-results-job-${{ matrix.job }}") `
+            -Connections 4000 `
+            -Scenario 'pause-server' `
+            -SkipSmoke
+      - name: Upload job ${{ matrix.job }} results and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v9-uro-results-job-${{ matrix.job }}
+          path: ${{ runner.temp }}/v9-uro-results-job-${{ matrix.job }}
+          if-no-files-found: ignore
+          retention-days: 14
+
+  aggregate:
+    name: Aggregate 24-run URO pre-registered verdict
+    needs: [build-and-smoke, v9-windows-uro]
+    if: always() && needs.build-and-smoke.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download all job results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: v9-uro-results-job-*
+          path: results
+      - name: Evaluate pre-registered verdicts across 24 runs (8 per variant)
+        run: |
+          python3 - <<'PY'
+          import glob, json, os, statistics
+
+          paths = sorted(glob.glob("results/**/summary.json", recursive=True))
+          runs = []
+          for p in paths:
+              with open(p, encoding="utf-8-sig") as f:
+                  data = json.load(f)
+              for r in data.get("Runs", []):
+                  runs.append(r)
+
+          by_var = {"a": [], "b": [], "c": []}
+          for r in runs:
+              v = r.get("Variant")
+              if v in by_var:
+                  by_var[v].append(r)
+
+          def gib(b):
+              return "—" if b is None else f"{b / (1024**3):.2f} GiB"
+
+          def mib(b):
+              return "—" if b is None else f"{b / (1024**2):.1f} MiB"
+
+          def pct(x):
+              return "—" if x is None else f"{x:.1f}%"
+
+          def med_range(vals, fmt):
+              xs = [v for v in vals if v is not None]
+              if not xs:
+                  return "—"
+              return f"{fmt(statistics.median(xs))} ({fmt(min(xs))}..{fmt(max(xs))})"
+
+          # 1. Pre-registered root-cause verdict on Variant a over-budget runs
+          a_runs = by_var["a"]
+          a_over = [r for r in a_runs if not r.get("WsWithinConfigured", True)]
+          if len(a_over) == 0:
+              cause_verdict = "이번에 재현 안 됨 (가 예산 초과 0/8)"
+          else:
+              shares = [r.get("LiveShareDeltaWsPct") for r in a_over if r.get("LiveShareDeltaWsPct") is not None]
+              if not shares:
+                  cause_verdict = "판정 불가 (live/ΔWS 표본 없음)"
+              else:
+                  med_share = statistics.median(shares)
+                  if med_share >= 70.0:
+                      cause_verdict = f"확정 (초과 {len(a_over)}/{len(a_runs)}, live/ΔWS 중앙값 {med_share:.1f}% >= 70%)"
+                  elif med_share < 30.0:
+                      cause_verdict = f"기각 (초과 {len(a_over)}/{len(a_runs)}, live/ΔWS 중앙값 {med_share:.1f}% < 30%)"
+                  else:
+                      cause_verdict = f"일부 (초과 {len(a_over)}/{len(a_runs)}, live/ΔWS 중앙값 {med_share:.1f}%)"
+
+          # 2. Pre-registered fix-effectiveness verdicts on b and c
+          def fix_verdict(v_runs, expected=8):
+              n = len(v_runs)
+              func_ok = sum(1 for r in v_runs if r.get("DrainPass"))
+              bud_ok = sum(1 for r in v_runs if r.get("WsWithinConfigured"))
+              both_ok = sum(1 for r in v_runs if r.get("DrainPass") and r.get("WsWithinConfigured"))
+              if n == expected and both_ok == expected:
+                  return f"막는다 ({both_ok}/{expected} 예산 안, 바이트 일치, 정상 종료)"
+              return f"미충족 (완료 {n}/{expected}, 기능통과 {func_ok}/{n}, 예산안 {bud_ok}/{n})"
+
+          verdict_b = fix_verdict(by_var["b"])
+          verdict_c = fix_verdict(by_var["c"])
+
+          lines = [
+              "# Windows V9 URO A/B/C 24-Run Pre-Registered Verdict (`pause-server`, 4,000 conn)",
+              "",
+              f"- **원인 확정 (가):** {cause_verdict}",
+              f"- **나 (URO 축소 5,888 B) 효과:** {verdict_b}",
+              f"- **다 (URO 끔 1,472 B) 효과:** {verdict_c}",
+              "",
+              "## Variant Summary (8 runs each)",
+              "",
+              "| Variant | Block B | Func Pass | Budget OK | Peak WS med (min..max) | Peak Pool B med (min..max) | Drain ms* med (min..max) | Server CPU s* med | Client CPU s* med |",
+              "|---|---:|---:|---:|---|---|---|---|---|",
+          ]
+          labels = {"a": "가 (URO default)", "b": "나 (URO 5888B)", "c": "다 (URO off)"}
+          for k in ("a", "b", "c"):
+              vr = by_var[k]
+              blk = vr[0].get("RecvPoolBlockBytes") if vr else None
+              f_ok = sum(1 for r in vr if r.get("DrainPass"))
+              b_ok = sum(1 for r in vr if r.get("WsWithinConfigured"))
+              lines.append(
+                  f"| {labels[k]} | {blk or '—'} | {f_ok}/{len(vr)} | {b_ok}/{len(vr)} "
+                  f"| {med_range([r.get('ServerPeakWsBytes') for r in vr], gib)} "
+                  f"| {med_range([r.get('PeakRecvPoolBytes') for r in vr], mib)} "
+                  f"| {med_range([r.get('ServerDrainMs') for r in vr], lambda x: f'{int(x)}')} "
+                  f"| {med_range([r.get('ServerCpuTotalSec') for r in vr], lambda x: f'{x:.2f}s')} "
+                  f"| {med_range([r.get('ClientCpuTotalSec') for r in vr], lambda x: f'{x:.2f}s')} |"
+              )
+
+          lines += [
+              "",
+              "## Over-Budget Runs Detail (for Root-Cause Check)",
+              "",
+              "| Job | Slot | Variant | Fill-end WS | Peak WS | ΔWS(sample) | live@max | live/ΔWS | PeakPool/ΔPeakWS | Private@max | HeapUnret@max | Partitions@max |",
+              "|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+          ]
+          over_all = [r for r in runs if not r.get("WsWithinConfigured", True)]
+          if not over_all:
+              lines.append("| — | — | (없음) | — | — | — | — | — | — | — | — | — |")
+          else:
+              for r in over_all:
+                  lines.append(
+                      f"| {r.get('JobId')} | {r.get('RunName')} | {r.get('Variant')} "
+                      f"| {gib(r.get('FillEndWsBytes'))} | {gib(r.get('ServerPeakWsBytes'))} "
+                      f"| {mib(r.get('DeltaSampleWsBytes'))} | {mib(r.get('MaxSampleLiveBytes'))} "
+                      f"| {pct(r.get('LiveShareDeltaWsPct'))} | {pct(r.get('PeakPoolShareDeltaPeakWsPct'))} "
+                      f"| {gib(r.get('MaxSamplePrivateBytes'))} | {mib(r.get('MaxSampleHeapUnreturnedBytes'))} "
+                      f"| `{r.get('MaxSamplePartitions', '-')}` |"
+                  )
+
+          lines += ["", "_* Drain ms and CPU times are secondary observations, not part of pass/fail._", ""]
+          os.makedirs("aggregate", exist_ok=True)
+          md = "\n".join(lines)
+          with open("aggregate/aggregate-summary.md", "w", encoding="utf-8") as f:
+              f.write(md)
+          with open("aggregate/aggregate-summary.json", "w", encoding="utf-8") as f:
+              json.dump({
+                  "cause_verdict": cause_verdict,
+                  "verdict_b": verdict_b,
+                  "verdict_c": verdict_c,
+                  "total_runs": len(runs),
+                  "runs": runs,
+              }, f, ensure_ascii=False, indent=2)
+          print(md)
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as f:
+                  f.write(md)
+          PY
+      - name: Upload aggregate verdict
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v9-uro-aggregate
+          path: aggregate
           retention-days: 14

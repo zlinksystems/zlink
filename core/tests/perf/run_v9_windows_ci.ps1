@@ -2,26 +2,44 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [string] $BaselineBin,
+    [string] $VariantABin,
     [Parameter(Mandatory)]
-    [string] $PatchedBin,
+    [string] $VariantBBin,
+    [Parameter(Mandatory)]
+    [string] $VariantCBin,
+    [string[]] $RunOrder = @('a', 'b', 'c', 'c', 'b', 'a'),
+    [ValidateRange(1, 16)]
+    [int] $JobId = 1,
     [string] $CertDir = (Join-Path $PSScriptRoot '..\certs\gen'),
     [Parameter(Mandatory)]
     [string] $ArtifactDir,
-    [ValidateRange(1, 10)]
-    [int] $Pairs = 3,
-    [int[]] $Connections = @(4000, 10000),
-    [ValidateSet('pause-client', 'pause-server', 'pause-both')]
-    [string] $Scenario = 'pause-client',
+    [ValidateRange(4, 10000)]
+    [int] $Connections = 4000,
+    [ValidateRange(2, 64)]
+    [int] $SmokeConnections = 4,
+    [ValidateSet('pause-server', 'pause-client', 'pause-both')]
+    [string] $Scenario = 'pause-server',
     [ValidateRange(1024, 48000)]
-    [int] $BasePort = 47100
+    [int] $BasePort = 47100,
+    [switch] $SmokeOnly,
+    [switch] $SkipSmoke
 )
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
-$BaselineBin = (Resolve-Path -LiteralPath $BaselineBin).Path
-$PatchedBin = (Resolve-Path -LiteralPath $PatchedBin).Path
+$variantMeta = [ordered]@{
+    'a' = [pscustomobject]@{ Key = 'a'; Label = '가 (URO default)'; Bin = (Resolve-Path -LiteralPath $VariantABin).Path; MinBlock = 65536; MaxBlock = 131072 }
+    'b' = [pscustomobject]@{ Key = 'b'; Label = '나 (URO capped 5888B)'; Bin = (Resolve-Path -LiteralPath $VariantBBin).Path; MinBlock = 5888; MaxBlock = 16368 }
+    'c' = [pscustomobject]@{ Key = 'c'; Label = '다 (URO off 1472B)'; Bin = (Resolve-Path -LiteralPath $VariantCBin).Path; MinBlock = 1472; MaxBlock = 4096 }
+}
+
+foreach ($entry in $RunOrder) {
+    if (-not $variantMeta.Contains($entry)) {
+        throw "Unknown variant '$entry' in -RunOrder (expected a, b, or c)"
+    }
+}
+
 $CertDir = (Resolve-Path -LiteralPath $CertDir).Path
 New-Item -ItemType Directory -Force -Path $ArtifactDir | Out-Null
 $ArtifactDir = (Resolve-Path -LiteralPath $ArtifactDir).Path
@@ -29,31 +47,37 @@ $ArtifactDir = (Resolve-Path -LiteralPath $ArtifactDir).Path
 $serverCert = Join-Path $CertDir 'server.crt'
 $serverKey = Join-Path $CertDir 'server.key'
 $caCert = Join-Path $CertDir 'ca.crt'
-foreach ($req in @(
-    (Join-Path $BaselineBin 'stream_quic_bench.exe'),
-    (Join-Path $BaselineBin 'zlink.dll'),
-    (Join-Path $BaselineBin 'zlinkquic.dll'),
-    (Join-Path $PatchedBin 'stream_quic_bench.exe'),
-    (Join-Path $PatchedBin 'zlink.dll'),
-    (Join-Path $PatchedBin 'zlinkquic.dll'),
-    $serverCert,
-    $serverKey,
-    $caCert
-)) {
+foreach ($req in @($serverCert, $serverKey, $caCert)) {
     if (-not (Test-Path -LiteralPath $req)) {
-        throw "Missing required test input: $req"
+        throw "Missing required certificate input: $req"
+    }
+}
+foreach ($v in $variantMeta.Values) {
+    foreach ($f in @('stream_quic_bench.exe', 'zlink.dll', 'zlinkquic.dll')) {
+        $p = Join-Path $v.Bin $f
+        if (-not (Test-Path -LiteralPath $p)) {
+            throw "Missing required test binary for variant $($v.Key): $p"
+        }
     }
 }
 
 $seriesLog = Join-Path $ArtifactDir 'series.log'
 function Write-SeriesLog([string] $Message) {
-    $line = "$(Get-Date -Format o) $Message"
+    $line = "$(Get-Date -Format o) [job=$JobId] $Message"
     Write-Host $line
     Add-Content -LiteralPath $seriesLog -Value $line -Encoding utf8
 }
 
 function Get-UdpEndpointCount {
     return @(Get-NetUDPEndpoint -ErrorAction Stop).Count
+}
+
+function Test-LocalPortBusy([int] $UdpPort, [int] $TcpPort) {
+    $udpHit = @(Get-NetUDPEndpoint -LocalPort $UdpPort -ErrorAction SilentlyContinue)
+    if ($udpHit.Count -gt 0) { return $true }
+    $tcpHit = @(Get-NetTCPConnection -LocalPort $TcpPort -ErrorAction SilentlyContinue |
+        Where-Object { $_.State -ne 'TimeWait' -and $_.State -ne 'Closed' })
+    return ($tcpHit.Count -gt 0)
 }
 
 function Get-LatestTcpip4266([Nullable[DateTime]] $Since = $null) {
@@ -76,7 +100,6 @@ function Get-DynamicUdpRange {
     $startMatch = [regex]::Match($raw, '(?im)Start Port\s*:\s*(\d+)')
     $countMatch = [regex]::Match($raw, '(?im)Number of Ports\s*:\s*(\d+)')
     if (-not $startMatch.Success -or -not $countMatch.Success) {
-        # Fallback for localized Windows output: grab the first two numeric values after ':' lines.
         $nums = @([regex]::Matches($raw, ':\s*(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
         if ($nums.Count -lt 2) {
             throw "Could not parse dynamic UDP port range from netsh output: $raw"
@@ -141,12 +164,13 @@ function Select-FreePortPair([int] $CandidatePort, [object[]] $ExcludedUdp, [obj
     $port = $CandidatePort
     while ($port + 1 -lt $DynamicStart) {
         if (-not (Test-PortExcluded $port $ExcludedUdp) -and
-            -not (Test-PortExcluded ($port + 1) $ExcludedTcp)) {
+            -not (Test-PortExcluded ($port + 1) $ExcludedTcp) -and
+            -not (Test-LocalPortBusy $port ($port + 1))) {
             return $port
         }
         $port += 2
     }
-    throw "No unexcluded port pair found between $CandidatePort and $DynamicStart"
+    throw "No unexcluded free port pair found between $CandidatePort and $DynamicStart"
 }
 
 function Get-BenchBuildInfo([string] $BinDir) {
@@ -157,30 +181,30 @@ function Get-BenchBuildInfo([string] $BinDir) {
     }
     $sha = ''
     $dirty = ''
+    $diag = ''
     foreach ($line in ($infoRaw -split "`r?`n")) {
         if ($line -match '^build_sha=(.+)$') { $sha = $Matches[1].Trim() }
         elseif ($line -match '^build_dirty=(.+)$') { $dirty = $Matches[1].Trim() }
+        elseif ($line -match '^diag_recv_pool=(.+)$') { $diag = $Matches[1].Trim() }
     }
     $hashes = [ordered]@{}
     foreach ($file in @('stream_quic_bench.exe', 'zlink.dll', 'zlinkquic.dll')) {
         $hashes[$file] = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $BinDir $file)).Hash
     }
     return [pscustomobject]@{
-        BinDir    = $BinDir
-        BuildSha  = $sha
-        BuildDirty = $dirty
-        Sha256    = $hashes
+        BinDir       = $BinDir
+        BuildSha     = $sha
+        BuildDirty   = $dirty
+        DiagRecvPool = $diag
+        Sha256       = $hashes
     }
 }
 
 function Get-ProposedBudgetBytes([int] $ConnCount) {
-    # Design §2.13 proposed: N * (64 KiB recv + 64 KiB send + 21 KiB fixed)
     return [int64]$ConnCount * (65536 + 65536 + 21 * 1024)
 }
 
 function Get-ConfiguredBudgetBytes([int] $ConnCount) {
-    # Stream_quic_bench configured (§2.13 updated for 128 KiB recv window + 64 KiB retired chunk):
-    # N * (128 KiB + 64 KiB + 64 KiB RCVHWM + 64 KiB SNDHWM + 21 KiB fixed)
     return [int64]$ConnCount * (131072 + 65536 + 65536 + 65536 + 21 * 1024)
 }
 
@@ -189,9 +213,24 @@ function Format-GiB([Nullable[int64]] $Bytes) {
     return ('{0:F2} GiB' -f ($Bytes / 1GB))
 }
 
+function Format-MiB([Nullable[int64]] $Bytes) {
+    if ($null -eq $Bytes) { return '—' }
+    return ('{0:F1} MiB' -f ($Bytes / 1MB))
+}
+
 function Format-Bytes([Nullable[int64]] $Bytes) {
     if ($null -eq $Bytes) { return '—' }
     return ('{0:N0}' -f $Bytes)
+}
+
+function Format-Pct([Nullable[double]] $Value) {
+    if ($null -eq $Value) { return '—' }
+    return ('{0:F1}%' -f $Value)
+}
+
+function Format-Sec([Nullable[double]] $Value) {
+    if ($null -eq $Value) { return '—' }
+    return ('{0:F2}s' -f $Value)
 }
 
 function Test-TierCapacity {
@@ -199,11 +238,7 @@ function Test-TierCapacity {
         [int] $ConnCount,
         [int] $LogicalProcessors,
         [object] $DynUdp,
-        [object] $ExcludedUdp,
-        [Nullable[int64]] $MaxObservedCombinedWs4k = $null,
-        [Nullable[int]] $MaxObservedUdpDelta4k = $null,
-        [bool] $Prior4266Observed = $false,
-        [int] $PriorPatchedPass4k = 0
+        [object] $ExcludedUdp
     )
 
     $os = Get-CimInstance Win32_OperatingSystem
@@ -216,51 +251,23 @@ function Test-TierCapacity {
 
     $udpReserve = [Math]::Max(2000, [int][Math]::Ceiling($ConnCount * 0.20))
     $requiredUdpPorts = $ConnCount + $LogicalProcessors + $currentUdp + $udpReserve
-    if ($ConnCount -gt 4000 -and $null -ne $MaxObservedUdpDelta4k -and $MaxObservedUdpDelta4k -gt 0) {
-        $scaledUdp = [int][Math]::Ceiling(($MaxObservedUdpDelta4k / 4000.0) * $ConnCount) + $currentUdp + 2000
-        if ($scaledUdp -gt $requiredUdpPorts) {
-            $requiredUdpPorts = $scaledUdp
-        }
-    }
-
     $configuredBudget = Get-ConfiguredBudgetBytes $ConnCount
     $proposedBudget = Get-ProposedBudgetBytes $ConnCount
-    $osHeadroomBytes = [int64](2.0 * 1GB)
-
-    if ($ConnCount -le 4000) {
-        # v9w6 4,000-conn Windows loopback peaked at ~0.46 GiB server + ~6.62 GiB client (~7.1 GiB combined).
-        $requiredMemBytes = [int64](9.0 * 1GB)
-    } else {
-        $floorCombined = $configuredBudget + [int64](4.0 * 1GB)
-        if ($null -ne $MaxObservedCombinedWs4k -and $MaxObservedCombinedWs4k -gt 0) {
-            $projected = [int64][Math]::Ceiling($MaxObservedCombinedWs4k * ($ConnCount / 4000.0))
-            $requiredMemBytes = [Math]::Max($projected, $floorCombined) + $osHeadroomBytes
-        } else {
-            # Without 4k observation, require conservative 10k combined URO headroom (~14 GiB + 2 GiB OS).
-            $requiredMemBytes = $configuredBudget + [int64](11.0 * 1GB) + $osHeadroomBytes
-        }
-    }
+    $requiredMemBytes = if ($ConnCount -le 4000) { [int64](9.0 * 1GB) } else { $configuredBudget + [int64](13.0 * 1GB) }
 
     $reasons = [System.Collections.Generic.List[string]]::new()
-    $portOk = ($requiredUdpPorts -le $usableDynPorts) -and (-not $Prior4266Observed)
-    if ($requiredUdpPorts -gt $usableDynPorts) {
+    $portOk = ($requiredUdpPorts -le $usableDynPorts)
+    if (-not $portOk) {
         $reasons.Add("UDP ports insufficient: required=$requiredUdpPorts > usable=$usableDynPorts (dynamic=$($DynUdp.Count), excluded=$excludedInDyn, current=$currentUdp)")
-    }
-    if ($Prior4266Observed) {
-        $reasons.Add('Tcpip 4266 ephemeral port exhaustion occurred in an earlier tier')
     }
     $memOk = ($freeMemBytes -ge $requiredMemBytes)
     if (-not $memOk) {
         $reasons.Add("Free RAM insufficient: free=$(Format-GiB $freeMemBytes) < required=$(Format-GiB $requiredMemBytes) (total=$(Format-GiB $totalMemBytes))")
     }
-    if ($ConnCount -gt 4000 -and $PriorPatchedPass4k -eq 0) {
-        $reasons.Add('4,000-connection tier had no passing patched baseline to justify scaling to 10,000')
-    }
 
-    $canRun = $portOk -and $memOk -and ($reasons.Count -eq 0)
     return [pscustomobject]@{
         Connections             = $ConnCount
-        CanRun                  = $canRun
+        CanRun                  = ($portOk -and $memOk)
         PortOk                  = $portOk
         MemoryOk                = $memOk
         Reasons                 = @($reasons)
@@ -276,22 +283,22 @@ function Test-TierCapacity {
         RequiredMemoryBytes     = $requiredMemBytes
         ProposedBudgetBytes     = $proposedBudget
         ConfiguredBudgetBytes   = $configuredBudget
-        MaxObservedCombinedWs4k = $MaxObservedCombinedWs4k
-        MaxObservedUdpDelta4k   = $MaxObservedUdpDelta4k
         LatestTcpip4266RecordId = if ($latest4266) { $latest4266.RecordId } else { $null }
     }
 }
 
 function Parse-BenchCsv([string] $Path) {
     $data = [ordered]@{
-        TrafficRows      = [System.Collections.Generic.List[object]]::new()
-        FillRows         = [System.Collections.Generic.List[object]]::new()
-        FillUnblocked    = [System.Collections.Generic.List[object]]::new()
-        DrainTimeoutRows = [System.Collections.Generic.List[object]]::new()
-        DrainRouteRows   = [System.Collections.Generic.List[object]]::new()
-        SampleRows       = [System.Collections.Generic.List[object]]::new()
-        LifetimeRows     = [System.Collections.Generic.List[object]]::new()
-        MonitorRows      = [System.Collections.Generic.List[object]]::new()
+        TrafficRows       = [System.Collections.Generic.List[object]]::new()
+        FillRows          = [System.Collections.Generic.List[object]]::new()
+        FillUnblocked     = [System.Collections.Generic.List[object]]::new()
+        DrainTimeoutRows  = [System.Collections.Generic.List[object]]::new()
+        DrainRouteRows    = [System.Collections.Generic.List[object]]::new()
+        DrainDoneRows     = [System.Collections.Generic.List[object]]::new()
+        FlowControlRows   = [System.Collections.Generic.List[object]]::new()
+        SampleRows        = [System.Collections.Generic.List[object]]::new()
+        LifetimeRows      = [System.Collections.Generic.List[object]]::new()
+        MonitorRows       = [System.Collections.Generic.List[object]]::new()
     }
     if (-not (Test-Path -LiteralPath $Path)) {
         return $data
@@ -360,8 +367,26 @@ function Parse-BenchCsv([string] $Path) {
                     })
                 }
             }
+            'drain_done' {
+                if ($cycle -eq '1' -and $cols.Count -ge 4) {
+                    $data.DrainDoneRows.Add([pscustomobject]@{
+                        Role    = $cols[2]
+                        DrainMs = [int64]$cols[3]
+                    })
+                }
+            }
+            'flow_control_sample' {
+                if ($cycle -eq '1' -and $cols.Count -ge 5) {
+                    $data.FlowControlRows.Add([pscustomobject]@{
+                        Route     = [int64]$cols[2]
+                        BlockedUs = [int64]$cols[3]
+                        Increased = ([int]$cols[4] -ne 0)
+                    })
+                }
+            }
             'sample' {
                 if ($cols.Count -ge 15) {
+                    $hasDiag = ($cols.Count -ge 26)
                     $data.SampleRows.Add([pscustomobject]@{
                         Cycle                 = [int]$cycle
                         Phase                 = $cols[2]
@@ -377,6 +402,17 @@ function Parse-BenchCsv([string] $Path) {
                         QuicHandshakeFail     = [int64]$cols[12]
                         ProposedBudgetBytes   = [int64]$cols[13]
                         ConfiguredBudgetBytes = [int64]$cols[14]
+                        ReceivedBytes         = if ($cols.Count -ge 16) { [int64]$cols[15] } else { [int64]0 }
+                        FillTxBytesPerS       = if ($cols.Count -ge 17) { [int64]$cols[16] } else { [int64]0 }
+                        PrivateUsageBytes     = if ($hasDiag) { [int64]$cols[17] } else { [int64]0 }
+                        CoreQueueBytes        = if ($hasDiag) { [int64]$cols[18] } else { [int64]0 }
+                        RecvPoolBlockBytes    = if ($hasDiag) { [int64]$cols[19] } else { [int64]0 }
+                        RecvPoolLiveBlocks    = if ($hasDiag) { [int64]$cols[20] } else { [int64]0 }
+                        RecvPoolPeakBlocks    = if ($hasDiag) { [int64]$cols[21] } else { [int64]0 }
+                        RecvPoolLiveBytes     = if ($hasDiag) { [int64]$cols[22] } else { [int64]0 }
+                        RecvPoolPeakBytes     = if ($hasDiag) { [int64]$cols[23] } else { [int64]0 }
+                        HeapUnreturnedBytes   = if ($hasDiag) { [int64]$cols[24] } else { [int64]0 }
+                        RecvPoolPartitions    = if ($hasDiag) { $cols[25] } else { '-' }
                     })
                 }
             }
@@ -412,18 +448,44 @@ function Parse-BenchCsv([string] $Path) {
     return $data
 }
 
-function Wait-CleanIdle([int] $IdleUdpBaseline, [int] $MaxWaitSec = 60) {
-    $remaining = @(Get-Process -Name 'stream_quic_bench' -ErrorAction SilentlyContinue)
-    if ($remaining.Count -gt 0) {
-        foreach ($proc in $remaining) {
-            try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
-        }
-        Start-Sleep -Seconds 2
-    }
+function Wait-CleanIdle {
+    param(
+        [int] $IdleUdpBaseline,
+        [int] $UdpPort = 0,
+        [int] $TcpPort = 0,
+        [int] $MaxWaitSec = 60
+    )
+
     $deadline = (Get-Date).AddSeconds($MaxWaitSec)
+
+    # Condition 1: no lingering stream_quic_bench processes remain.
+    $remaining = @(Get-Process -Name 'stream_quic_bench' -ErrorAction SilentlyContinue)
+    foreach ($proc in $remaining) {
+        try { $proc.Kill() } catch {}
+    }
+    foreach ($proc in $remaining) {
+        $leftMs = [int][Math]::Max(1, ($deadline - (Get-Date)).TotalMilliseconds)
+        try { [void]$proc.WaitForExit($leftMs) } catch {}
+    }
+    while (@(Get-Process -Name 'stream_quic_bench' -ErrorAction SilentlyContinue).Count -gt 0) {
+        if ((Get-Date) -ge $deadline) {
+            throw "Timed out after ${MaxWaitSec}s waiting for lingering stream_quic_bench processes to exit"
+        }
+        Start-Sleep -Milliseconds 100
+    }
+
+    # Condition 2: UDP endpoints returned near baseline and target ports are released.
     $udp = Get-UdpEndpointCount
-    while ($udp -gt ($IdleUdpBaseline + 100) -and (Get-Date) -lt $deadline) {
-        Start-Sleep -Seconds 2
+    while ($true) {
+        $udpSettled = ($udp -le ($IdleUdpBaseline + 100))
+        $portsFree = ($UdpPort -le 0) -or (-not (Test-LocalPortBusy $UdpPort $TcpPort))
+        if ($udpSettled -and $portsFree) {
+            break
+        }
+        if ((Get-Date) -ge $deadline) {
+            throw "Timed out after ${MaxWaitSec}s waiting for port release (udp=$udp baseline=$IdleUdpBaseline port=$UdpPort/$TcpPort)"
+        }
+        Start-Sleep -Milliseconds 200
         $udp = Get-UdpEndpointCount
     }
     return $udp
@@ -519,7 +581,7 @@ function Invoke-V9Trial {
     $serverMemCsv = Join-Path $runDir 'server-memory.csv'
     $clientMemCsv = Join-Path $runDir 'client-memory.csv'
 
-    $udpBefore = Wait-CleanIdle $IdleUdpBaseline 60
+    $udpBefore = Wait-CleanIdle -IdleUdpBaseline $IdleUdpBaseline -UdpPort $Port -TcpPort $ControlPort -MaxWaitSec 60
     $trialStart = Get-Date
     $udpPeak = $udpBefore
     $udpGuardAborted = $false
@@ -530,10 +592,16 @@ function Invoke-V9Trial {
     $clientPeakWsPolled = [int64]0
     $serverExit = $null
     $clientExit = $null
+    $serverCpuTotalSec = $null
+    $serverCpuUserSec = $null
+    $serverCpuKernelSec = $null
+    $clientCpuTotalSec = $null
+    $clientCpuUserSec = $null
+    $clientCpuKernelSec = $null
     $udpAfter = $null
 
     LogRun "start run=$RunName variant=$Variant connections=$ConnCount scenario=$Scenario port=$Port control_port=$ControlPort udp_before=$udpBefore udp_abort_limit=$UdpAbortLimit"
-    Write-SeriesLog "start $RunName ($Variant, $ConnCount conn, port=$Port/$ControlPort, udp_before=$udpBefore)"
+    Write-SeriesLog "start $RunName (variant=$Variant, $ConnCount conn, port=$Port/$ControlPort, udp_before=$udpBefore)"
 
     $commonArgs = @(
         $Scenario,
@@ -551,7 +619,7 @@ function Invoke-V9Trial {
     $serverProc = $null
     $clientProc = $null
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-    $watchdogMinutes = if ($ConnCount -le 4000) { 12 } else { 18 }
+    $watchdogMinutes = if ($ConnCount -le 64) { 2 } elseif ($ConnCount -le 4000) { 12 } else { 18 }
 
     try {
         $serverProc = Start-Process -FilePath $exe -ArgumentList $serverArgs `
@@ -561,13 +629,12 @@ function Invoke-V9Trial {
             -PassThru -WindowStyle Hidden
         LogRun "server_pid=$($serverProc.Id)"
 
+        # Condition wait: server announces listening socket on control port (30 s failure deadline).
         $readyPattern = [regex]::Escape("waiting for client on 127.0.0.1:$ControlPort")
         $readyDeadline = (Get-Date).AddSeconds(30)
         $ready = $false
         while ((Get-Date) -lt $readyDeadline) {
-            $serverProc.Refresh()
-            if ($serverProc.HasExited) {
-                $serverProc.WaitForExit()
+            if ($serverProc.WaitForExit(50)) {
                 throw "Server exited before listening (code=$($serverProc.ExitCode))"
             }
             $errText = Get-Content -LiteralPath $serverStderr -Raw -ErrorAction SilentlyContinue
@@ -575,7 +642,6 @@ function Invoke-V9Trial {
                 $ready = $true
                 break
             }
-            Start-Sleep -Milliseconds 100
         }
         if (-not $ready) {
             throw "Server did not listen on 127.0.0.1:$ControlPort within 30 s"
@@ -588,29 +654,33 @@ function Invoke-V9Trial {
             -PassThru -WindowStyle Hidden
         LogRun "client_pid=$($clientProc.Id)"
 
+        $nextMemSample = Get-Date
         $nextUdpCheck = Get-Date
         $singleExitAt = $null
         while ($true) {
             $serverProc.Refresh()
             $clientProc.Refresh()
             $now = Get-Date
-            $iso = $now.ToString('o')
 
-            if (-not $serverProc.HasExited) {
-                try {
-                    $ws = [int64]$serverProc.WorkingSet64
-                    $pk = [int64]$serverProc.PeakWorkingSet64
-                    if ($pk -gt $serverPeakWsPolled) { $serverPeakWsPolled = $pk }
-                    Add-Content -LiteralPath $serverMemCsv -Value "$iso,$ws,$pk" -Encoding utf8
-                } catch {}
-            }
-            if (-not $clientProc.HasExited) {
-                try {
-                    $ws = [int64]$clientProc.WorkingSet64
-                    $pk = [int64]$clientProc.PeakWorkingSet64
-                    if ($pk -gt $clientPeakWsPolled) { $clientPeakWsPolled = $pk }
-                    Add-Content -LiteralPath $clientMemCsv -Value "$iso,$ws,$pk" -Encoding utf8
-                } catch {}
+            if ($now -ge $nextMemSample) {
+                $iso = $now.ToString('o')
+                if (-not $serverProc.HasExited) {
+                    try {
+                        $ws = [int64]$serverProc.WorkingSet64
+                        $pk = [int64]$serverProc.PeakWorkingSet64
+                        if ($pk -gt $serverPeakWsPolled) { $serverPeakWsPolled = $pk }
+                        Add-Content -LiteralPath $serverMemCsv -Value "$iso,$ws,$pk" -Encoding utf8
+                    } catch {}
+                }
+                if (-not $clientProc.HasExited) {
+                    try {
+                        $ws = [int64]$clientProc.WorkingSet64
+                        $pk = [int64]$clientProc.PeakWorkingSet64
+                        if ($pk -gt $clientPeakWsPolled) { $clientPeakWsPolled = $pk }
+                        Add-Content -LiteralPath $clientMemCsv -Value "$iso,$ws,$pk" -Encoding utf8
+                    } catch {}
+                }
+                $nextMemSample = $now.AddSeconds(1)
             }
 
             if ($serverProc.HasExited -and $clientProc.HasExited) {
@@ -648,7 +718,12 @@ function Invoke-V9Trial {
                 break
             }
 
-            Start-Sleep -Seconds 1
+            # Wait directly on process exit event (up to 250 ms) instead of fixed sleep.
+            if (-not $serverProc.HasExited) {
+                [void]$serverProc.WaitForExit(250)
+            } elseif (-not $clientProc.HasExited) {
+                [void]$clientProc.WaitForExit(250)
+            }
         }
     } finally {
         foreach ($pair in @(@{ Name = 'client'; Proc = $clientProc }, @{ Name = 'server'; Proc = $serverProc })) {
@@ -662,8 +737,22 @@ function Invoke-V9Trial {
                 try { $p.WaitForExit() } catch {}
             }
         }
-        if ($null -ne $serverProc) { $serverExit = $serverProc.ExitCode }
-        if ($null -ne $clientProc) { $clientExit = $clientProc.ExitCode }
+        if ($null -ne $serverProc) {
+            $serverExit = $serverProc.ExitCode
+            try {
+                $serverCpuTotalSec = [Math]::Round($serverProc.TotalProcessorTime.TotalSeconds, 3)
+                $serverCpuUserSec = [Math]::Round($serverProc.UserProcessorTime.TotalSeconds, 3)
+                $serverCpuKernelSec = [Math]::Round($serverProc.PrivilegedProcessorTime.TotalSeconds, 3)
+            } catch {}
+        }
+        if ($null -ne $clientProc) {
+            $clientExit = $clientProc.ExitCode
+            try {
+                $clientCpuTotalSec = [Math]::Round($clientProc.TotalProcessorTime.TotalSeconds, 3)
+                $clientCpuUserSec = [Math]::Round($clientProc.UserProcessorTime.TotalSeconds, 3)
+                $clientCpuKernelSec = [Math]::Round($clientProc.PrivilegedProcessorTime.TotalSeconds, 3)
+            } catch {}
+        }
         $stopwatch.Stop()
 
         $finalIncident = Get-LatestTcpip4266 $trialStart
@@ -671,8 +760,8 @@ function Invoke-V9Trial {
             $tcpip4266New = $true
             $tcpip4266RecordId = $finalIncident.RecordId
         }
-        $udpAfter = Wait-CleanIdle $IdleUdpBaseline 60
-        LogRun "end server_exit=$serverExit client_exit=$clientExit elapsed_s=$([Math]::Round($stopwatch.Elapsed.TotalSeconds, 2)) udp_peak=$udpPeak udp_after=$udpAfter udp_guard_aborted=$udpGuardAborted watchdog_timeout=$watchdogTimeout tcpip4266=$tcpip4266RecordId"
+        $udpAfter = Wait-CleanIdle -IdleUdpBaseline $IdleUdpBaseline -UdpPort $Port -TcpPort $ControlPort -MaxWaitSec 60
+        LogRun "end server_exit=$serverExit client_exit=$clientExit elapsed_s=$([Math]::Round($stopwatch.Elapsed.TotalSeconds, 2)) server_cpu_s=$serverCpuTotalSec client_cpu_s=$clientCpuTotalSec udp_peak=$udpPeak udp_after=$udpAfter udp_guard_aborted=$udpGuardAborted watchdog_timeout=$watchdogTimeout tcpip4266=$tcpip4266RecordId"
     }
 
     $serverData = Parse-BenchCsv $serverCsv
@@ -684,6 +773,8 @@ function Invoke-V9Trial {
     $clientFill = if ($clientData.FillRows.Count -gt 0) { $clientData.FillRows[$clientData.FillRows.Count - 1] } else { $null }
     $serverDrainTimeout = if ($serverData.DrainTimeoutRows.Count -gt 0) { $serverData.DrainTimeoutRows[$serverData.DrainTimeoutRows.Count - 1] } else { $null }
     $clientDrainTimeout = if ($clientData.DrainTimeoutRows.Count -gt 0) { $clientData.DrainTimeoutRows[$clientData.DrainTimeoutRows.Count - 1] } else { $null }
+    $serverDrainDone = $serverData.DrainDoneRows | Where-Object { $_.Role -eq 'server' } | Select-Object -Last 1
+    $clientDrainDone = $clientData.DrainDoneRows | Where-Object { $_.Role -eq 'client' } | Select-Object -Last 1
 
     $checkS2C = ($Scenario -ne 'pause-server')
     $checkC2S = ($Scenario -ne 'pause-client')
@@ -696,9 +787,17 @@ function Invoke-V9Trial {
         -SenderFill $clientFill -ReceiverDrainTimeout $serverDrainTimeout -LogFn $logCb
 
     $serverPeakCsvBytes = [int64]0
+    $recvPoolBlockBytes = [int64]0
+    $peakRecvPoolBlocks = [int64]0
+    $peakRecvPoolBytes = [int64]0
+    $maxPrivateUsageBytes = [int64]0
     foreach ($s in $serverData.SampleRows) {
         $b = [int64]$s.PeakWorkingSetKiB * 1024
         if ($b -gt $serverPeakCsvBytes) { $serverPeakCsvBytes = $b }
+        if ($s.RecvPoolBlockBytes -gt $recvPoolBlockBytes) { $recvPoolBlockBytes = $s.RecvPoolBlockBytes }
+        if ($s.RecvPoolPeakBlocks -gt $peakRecvPoolBlocks) { $peakRecvPoolBlocks = $s.RecvPoolPeakBlocks }
+        if ($s.RecvPoolPeakBytes -gt $peakRecvPoolBytes) { $peakRecvPoolBytes = $s.RecvPoolPeakBytes }
+        if ($s.PrivateUsageBytes -gt $maxPrivateUsageBytes) { $maxPrivateUsageBytes = $s.PrivateUsageBytes }
     }
     $clientPeakCsvBytes = [int64]0
     foreach ($s in $clientData.SampleRows) {
@@ -708,6 +807,58 @@ function Invoke-V9Trial {
     $serverPeakWsBytes = [Math]::Max($serverPeakCsvBytes, $serverPeakWsPolled)
     $clientPeakWsBytes = [Math]::Max($clientPeakCsvBytes, $clientPeakWsPolled)
 
+    # Extract fill_end vs post-fill maximum WorkingSet sample for pre-registered root-cause check.
+    $fillEndSample = $serverData.SampleRows | Where-Object { $_.Phase -eq 'fill_end' } | Select-Object -Last 1
+    $postFillSamples = @()
+    if ($null -ne $fillEndSample) {
+        $postFillSamples = @($serverData.SampleRows | Where-Object {
+            $_.ElapsedMs -gt $fillEndSample.ElapsedMs -and $_.Phase -in @('drain', 'drain_end', 'closing', 'closed')
+        })
+    }
+    if ($postFillSamples.Count -eq 0) {
+        $postFillSamples = @($serverData.SampleRows)
+    }
+    $maxWsSample = $null
+    foreach ($s in $postFillSamples) {
+        if ($null -eq $maxWsSample -or $s.WorkingSetKiB -gt $maxWsSample.WorkingSetKiB) {
+            $maxWsSample = $s
+        }
+    }
+
+    $fillEndWsBytes = if ($null -ne $fillEndSample) { [int64]$fillEndSample.WorkingSetKiB * 1024 } else { $null }
+    $fillEndPrivateBytes = if ($null -ne $fillEndSample) { [int64]$fillEndSample.PrivateUsageBytes } else { $null }
+    $fillEndLiveBytes = if ($null -ne $fillEndSample) { [int64]$fillEndSample.RecvPoolLiveBytes } else { $null }
+    $fillEndHeapUnreturnedBytes = if ($null -ne $fillEndSample) { [int64]$fillEndSample.HeapUnreturnedBytes } else { $null }
+
+    $maxSampleWsBytes = if ($null -ne $maxWsSample) { [int64]$maxWsSample.WorkingSetKiB * 1024 } else { $null }
+    $maxSampleElapsedMs = if ($null -ne $maxWsSample) { [int64]$maxWsSample.ElapsedMs } else { $null }
+    $maxSamplePhase = if ($null -ne $maxWsSample) { $maxWsSample.Phase } else { '—' }
+    $maxSamplePrivateBytes = if ($null -ne $maxWsSample) { [int64]$maxWsSample.PrivateUsageBytes } else { $null }
+    $maxSampleCoreQueueBytes = if ($null -ne $maxWsSample) { [int64]$maxWsSample.CoreQueueBytes } else { $null }
+    $maxSampleLiveBlocks = if ($null -ne $maxWsSample) { [int64]$maxWsSample.RecvPoolLiveBlocks } else { $null }
+    $maxSampleLiveBytes = if ($null -ne $maxWsSample) { [int64]$maxWsSample.RecvPoolLiveBytes } else { $null }
+    $maxSamplePeakBytes = if ($null -ne $maxWsSample) { [int64]$maxWsSample.RecvPoolPeakBytes } else { $null }
+    $maxSampleHeapUnreturnedBytes = if ($null -ne $maxWsSample) { [int64]$maxWsSample.HeapUnreturnedBytes } else { $null }
+    $maxSamplePartitions = if ($null -ne $maxWsSample) { $maxWsSample.RecvPoolPartitions } else { '-' }
+
+    $deltaSampleWsBytes = if ($null -ne $maxSampleWsBytes -and $null -ne $fillEndWsBytes) { $maxSampleWsBytes - $fillEndWsBytes } else { $null }
+    $deltaPeakWsBytes = if ($null -ne $fillEndWsBytes) { $serverPeakWsBytes - $fillEndWsBytes } else { $null }
+    $deltaPrivateBytes = if ($null -ne $maxSamplePrivateBytes -and $null -ne $fillEndPrivateBytes) { $maxSamplePrivateBytes - $fillEndPrivateBytes } else { $null }
+    $deltaHeapUnreturnedBytes = if ($null -ne $maxSampleHeapUnreturnedBytes -and $null -ne $fillEndHeapUnreturnedBytes) { $maxSampleHeapUnreturnedBytes - $fillEndHeapUnreturnedBytes } else { $null }
+
+    $liveShareDeltaWsPct = if ($null -ne $deltaSampleWsBytes -and $deltaSampleWsBytes -gt 0 -and $null -ne $maxSampleLiveBytes) {
+        [Math]::Round(($maxSampleLiveBytes * 100.0) / $deltaSampleWsBytes, 1)
+    } else { $null }
+    $liveShareDeltaPeakWsPct = if ($null -ne $deltaPeakWsBytes -and $deltaPeakWsBytes -gt 0 -and $null -ne $maxSampleLiveBytes) {
+        [Math]::Round(($maxSampleLiveBytes * 100.0) / $deltaPeakWsBytes, 1)
+    } else { $null }
+    $peakPoolShareDeltaPeakWsPct = if ($null -ne $deltaPeakWsBytes -and $deltaPeakWsBytes -gt 0 -and $peakRecvPoolBytes -gt 0) {
+        [Math]::Round(($peakRecvPoolBytes * 100.0) / $deltaPeakWsBytes, 1)
+    } else { $null }
+    $liveShareDeltaPrivatePct = if ($null -ne $deltaPrivateBytes -and $deltaPrivateBytes -gt 0 -and $null -ne $maxSampleLiveBytes) {
+        [Math]::Round(($maxSampleLiveBytes * 100.0) / $deltaPrivateBytes, 1)
+    } else { $null }
+
     $proposedBudget = Get-ProposedBudgetBytes $ConnCount
     $configuredBudget = Get-ConfiguredBudgetBytes $ConnCount
     $budgetSample = $serverData.SampleRows | Where-Object { $_.ConfiguredBudgetBytes -gt 0 } | Select-Object -Last 1
@@ -716,18 +867,15 @@ function Invoke-V9Trial {
         $configuredBudget = [int64]$budgetSample.ConfiguredBudgetBytes
     }
 
+    $fcTotal = $clientData.FlowControlRows.Count
+    $fcIncreased = @($clientData.FlowControlRows | Where-Object { $_.Increased }).Count
+
     $clientStderrText = if (Test-Path -LiteralPath $clientStderr) { Get-Content -LiteralPath $clientStderr -Raw -ErrorAction SilentlyContinue } else { '' }
     $serverStderrText = if (Test-Path -LiteralPath $serverStderr) { Get-Content -LiteralPath $serverStderr -Raw -ErrorAction SilentlyContinue } else { '' }
     $openingStopped = [bool]($clientStderrText -and ($clientStderrText -match 'QUIC connection stopped during open'))
     $fillTimedOut = ($checkS2C -and $null -ne $serverFill -and $serverFill.Result -ne 'complete') -or
                     ($checkC2S -and $null -ne $clientFill -and $clientFill.Result -ne 'complete')
-    $lastOpening = $clientData.SampleRows | Where-Object { $_.Phase -eq 'opening' } | Select-Object -Last 1
 
-    # Direction-aware V9 drain verdict (v9w6 rules applied to every active direction):
-    # - pause-client: S->C accepted == received (>0), stalled (>5 s) == 0, fill complete
-    # - pause-server: C->S accepted == received (>0), stalled (>5 s) == 0, fill complete
-    # - pause-both:   both S->C and C->S meet the same criterion
-    # plus send_errors == 0, server_exit == 0, client_exit == 0, no UDP/watchdog/4266 abort.
     $drainPass = (
         $s2c.Passed -and
         $c2s.Passed -and
@@ -736,62 +884,86 @@ function Invoke-V9Trial {
     )
 
     $primaryDir = if ($Scenario -eq 'pause-server') { $c2s } else { $s2c }
-    $fillUnblocked = @($serverData.FillUnblocked) + @($clientData.FillUnblocked)
 
     $result = [pscustomobject]@{
-        RunName               = $RunName
-        Variant               = $Variant
-        Connections           = $ConnCount
-        Scenario              = $Scenario
-        Port                  = $Port
-        ControlPort           = $ControlPort
-        ElapsedSeconds        = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 2)
-        FillResult            = if ($Scenario -eq 'pause-both') { "S:$($s2c.FillResult) / C:$($c2s.FillResult)" } else { $primaryDir.FillResult }
-        FillTimedOut          = $fillTimedOut
-        FillUnblocked         = $fillUnblocked
-        S2C                   = $s2c
-        C2S                   = $c2s
-        AcceptedBytes         = $primaryDir.AcceptedBytes
-        ReceivedBytes         = $primaryDir.ReceivedBytes
-        MissingBytes          = $primaryDir.MissingBytes
-        StalledRoutes         = $primaryDir.StalledRoutes
-        ServerExit            = $serverExit
-        ClientExit            = $clientExit
-        DrainPass             = $drainPass
-        ServerPeakWsBytes     = $serverPeakWsBytes
-        ClientPeakWsBytes     = $clientPeakWsBytes
-        CombinedPeakWsBytes   = $serverPeakWsBytes + $clientPeakWsBytes
-        ProposedBudgetBytes   = $proposedBudget
-        ConfiguredBudgetBytes = $configuredBudget
-        WsWithinConfigured    = ($serverPeakWsBytes -le $configuredBudget)
-        WsWithinProposed      = ($serverPeakWsBytes -le $proposedBudget)
-        UdpBefore             = $udpBefore
-        UdpPeak               = $udpPeak
-        UdpDelta              = [Math]::Max(0, $udpPeak - $udpBefore)
-        UdpAfter              = $udpAfter
-        UdpGuardAborted       = $udpGuardAborted
-        WatchdogTimeout       = $watchdogTimeout
-        Tcpip4266New          = $tcpip4266New
-        Tcpip4266RecordId     = $tcpip4266RecordId
-        OpeningStopped        = $openingStopped
-        LastOpeningReady      = if ($lastOpening) { $lastOpening.ReadyRoutes } else { $null }
-        ClientStderrSummary   = if ($clientStderrText) { (($clientStderrText -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 2) -join ' | ' } else { '' }
-        ServerStderrSummary   = if ($serverStderrText) { (($serverStderrText -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 3) -join ' | ' } else { '' }
+        JobId                        = $JobId
+        RunName                      = $RunName
+        Variant                      = $Variant
+        Connections                  = $ConnCount
+        Scenario                     = $Scenario
+        Port                         = $Port
+        ControlPort                  = $ControlPort
+        ElapsedSeconds               = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 2)
+        ServerDrainMs                = if ($null -ne $serverDrainDone) { [int64]$serverDrainDone.DrainMs } else { $null }
+        ClientDrainMs                = if ($null -ne $clientDrainDone) { [int64]$clientDrainDone.DrainMs } else { $null }
+        ServerCpuTotalSec            = $serverCpuTotalSec
+        ServerCpuUserSec             = $serverCpuUserSec
+        ServerCpuKernelSec           = $serverCpuKernelSec
+        ClientCpuTotalSec            = $clientCpuTotalSec
+        ClientCpuUserSec             = $clientCpuUserSec
+        ClientCpuKernelSec           = $clientCpuKernelSec
+        FillResult                   = $primaryDir.FillResult
+        FillTimedOut                 = $fillTimedOut
+        FlowControlIncreased         = $fcIncreased
+        FlowControlTotal             = $fcTotal
+        AcceptedBytes                = $primaryDir.AcceptedBytes
+        ReceivedBytes                = $primaryDir.ReceivedBytes
+        MissingBytes                 = $primaryDir.MissingBytes
+        StalledRoutes                = $primaryDir.StalledRoutes
+        ServerExit                   = $serverExit
+        ClientExit                   = $clientExit
+        DrainPass                    = $drainPass
+        FillEndWsBytes               = $fillEndWsBytes
+        FillEndPrivateBytes          = $fillEndPrivateBytes
+        FillEndLiveBytes             = $fillEndLiveBytes
+        FillEndHeapUnreturnedBytes   = $fillEndHeapUnreturnedBytes
+        ServerPeakWsBytes            = $serverPeakWsBytes
+        ClientPeakWsBytes            = $clientPeakWsBytes
+        CombinedPeakWsBytes          = $serverPeakWsBytes + $clientPeakWsBytes
+        ProposedBudgetBytes          = $proposedBudget
+        ConfiguredBudgetBytes        = $configuredBudget
+        WsWithinConfigured           = ($serverPeakWsBytes -le $configuredBudget)
+        RecvPoolBlockBytes           = $recvPoolBlockBytes
+        PeakRecvPoolBlocks           = $peakRecvPoolBlocks
+        PeakRecvPoolBytes            = $peakRecvPoolBytes
+        MaxPrivateUsageBytes         = $maxPrivateUsageBytes
+        MaxSampleElapsedMs           = $maxSampleElapsedMs
+        MaxSamplePhase               = $maxSamplePhase
+        MaxSampleWsBytes             = $maxSampleWsBytes
+        MaxSamplePrivateBytes        = $maxSamplePrivateBytes
+        MaxSampleCoreQueueBytes      = $maxSampleCoreQueueBytes
+        MaxSampleLiveBlocks          = $maxSampleLiveBlocks
+        MaxSampleLiveBytes           = $maxSampleLiveBytes
+        MaxSamplePeakBytes           = $maxSamplePeakBytes
+        MaxSampleHeapUnreturnedBytes = $maxSampleHeapUnreturnedBytes
+        MaxSamplePartitions          = $maxSamplePartitions
+        DeltaSampleWsBytes           = $deltaSampleWsBytes
+        DeltaPeakWsBytes             = $deltaPeakWsBytes
+        DeltaPrivateBytes            = $deltaPrivateBytes
+        DeltaHeapUnreturnedBytes     = $deltaHeapUnreturnedBytes
+        LiveShareDeltaWsPct          = $liveShareDeltaWsPct
+        LiveShareDeltaPeakWsPct      = $liveShareDeltaPeakWsPct
+        PeakPoolShareDeltaPeakWsPct  = $peakPoolShareDeltaPeakWsPct
+        LiveShareDeltaPrivatePct     = $liveShareDeltaPrivatePct
+        UdpBefore                    = $udpBefore
+        UdpPeak                      = $udpPeak
+        UdpDelta                     = [Math]::Max(0, $udpPeak - $udpBefore)
+        UdpAfter                     = $udpAfter
+        UdpGuardAborted              = $udpGuardAborted
+        WatchdogTimeout              = $watchdogTimeout
+        Tcpip4266New                 = $tcpip4266New
+        Tcpip4266RecordId            = $tcpip4266RecordId
+        OpeningStopped               = $openingStopped
+        ClientStderrSummary          = if ($clientStderrText) { (($clientStderrText -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 2) -join ' | ' } else { '' }
+        ServerStderrSummary          = if ($serverStderrText) { (($serverStderrText -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 3) -join ' | ' } else { '' }
     }
 
     $verdictLabel = if ($drainPass) { 'PASS' } else { 'FAIL' }
-    $dirLog = if ($Scenario -eq 'pause-both') {
-        "s2c=$($s2c.AcceptedBytes)/$($s2c.ReceivedBytes)(miss=$($s2c.MissingBytes),stall=$($s2c.StalledRoutes)) c2s=$($c2s.AcceptedBytes)/$($c2s.ReceivedBytes)(miss=$($c2s.MissingBytes),stall=$($c2s.StalledRoutes))"
-    } elseif ($Scenario -eq 'pause-server') {
-        "c2s=$($c2s.AcceptedBytes)/$($c2s.ReceivedBytes)(miss=$($c2s.MissingBytes),stall=$($c2s.StalledRoutes))"
-    } else {
-        "s2c=$($s2c.AcceptedBytes)/$($s2c.ReceivedBytes)(miss=$($s2c.MissingBytes),stall=$($s2c.StalledRoutes))"
-    }
-    Write-SeriesLog "end $RunName verdict=$verdictLabel $dirLog exit=$serverExit/$clientExit server_ws=$(Format-GiB $serverPeakWsBytes) client_ws=$(Format-GiB $clientPeakWsBytes) udp_peak=$udpPeak elapsed=$($result.ElapsedSeconds)s"
+    Write-SeriesLog "end $RunName (variant=$Variant) verdict=$verdictLabel c2s=$($c2s.AcceptedBytes)/$($c2s.ReceivedBytes) exit=$serverExit/$clientExit peak_ws=$(Format-GiB $serverPeakWsBytes) budget_ok=$($result.WsWithinConfigured) block_b=$recvPoolBlockBytes live_at_max=$(Format-MiB $maxSampleLiveBytes) peak_pool=$(Format-MiB $peakRecvPoolBytes) drain_ms=$($result.ServerDrainMs) cpu_s=$serverCpuTotalSec/$clientCpuTotalSec elapsed=$($result.ElapsedSeconds)s"
     return $result
 }
 
-# --- Runner Environment Snapshot ---
+# --- Runner Environment Snapshot & Build Verification ---
 $osInfo = Get-CimInstance Win32_OperatingSystem
 $cpuInfo = @(Get-CimInstance Win32_Processor)
 $csInfo = Get-CimInstance Win32_ComputerSystem
@@ -800,14 +972,27 @@ $dynUdp = Get-DynamicUdpRange
 $excludedUdp = Get-ExcludedPortRanges 'udp'
 $excludedTcp = Get-ExcludedPortRanges 'tcp'
 $idleUdpBaseline = Get-UdpEndpointCount
-$baselineInfo = Get-BenchBuildInfo $BaselineBin
-$patchedInfo = Get-BenchBuildInfo $PatchedBin
 
-if ($baselineInfo.Sha256['zlinkquic.dll'] -eq $patchedInfo.Sha256['zlinkquic.dll']) {
-    throw 'Baseline and patched zlinkquic.dll have identical SHA-256 hashes; aborting invalid A/B comparison'
+$builds = [ordered]@{}
+foreach ($k in @('a', 'b', 'c')) {
+    $info = Get-BenchBuildInfo $variantMeta[$k].Bin
+    if ($info.BuildDirty -ne '0') {
+        throw "Variant $k build is dirty (build_dirty=$($info.BuildDirty))"
+    }
+    if ($info.DiagRecvPool -ne '1') {
+        throw "Variant $k was not built with ZLINK_QUIC_DIAG_RECV_POOL=1 (diag_recv_pool=$($info.DiagRecvPool))"
+    }
+    $builds[$k] = $info
+}
+
+$dllHashes = @($builds['a'].Sha256['zlinkquic.dll'], $builds['b'].Sha256['zlinkquic.dll'], $builds['c'].Sha256['zlinkquic.dll'])
+if (($dllHashes | Select-Object -Unique).Count -ne 3) {
+    throw "Variants a/b/c do not have 3 distinct zlinkquic.dll SHA-256 hashes: $($dllHashes -join ', ')"
 }
 
 $runnerEnv = [pscustomobject]@{
+    JobId             = $JobId
+    RunOrder          = @($RunOrder)
     CapturedAtUtc     = (Get-Date).ToUniversalTime().ToString('o')
     OSCaption         = $osInfo.Caption
     OSVersion         = $osInfo.Version
@@ -819,198 +1004,186 @@ $runnerEnv = [pscustomobject]@{
     DynamicUdp        = $dynUdp
     ExcludedUdpCount  = Get-OverlapPortCount $dynUdp.StartPort $dynUdp.EndPort $excludedUdp.Ranges
     IdleUdpEndpoints  = $idleUdpBaseline
-    BaselineBuild     = $baselineInfo
-    PatchedBuild      = $patchedInfo
+    Builds            = $builds
 }
 $runnerEnv | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $ArtifactDir 'runner-env.json') -Encoding utf8
-Write-SeriesLog "runner: $($osInfo.Caption) cpus=$logicalProcessors total_ram=$(Format-GiB $runnerEnv.TotalMemoryBytes) free_ram=$(Format-GiB $runnerEnv.FreeMemoryBytes) dynamic_udp=$($dynUdp.StartPort)..$($dynUdp.EndPort) ($($dynUdp.Count) total, $($runnerEnv.ExcludedUdpCount) excluded) idle_udp=$idleUdpBaseline"
-Write-SeriesLog "baseline sha=$($baselineInfo.BuildSha) dirty=$($baselineInfo.BuildDirty) zlinkquic=$($baselineInfo.Sha256['zlinkquic.dll'])"
-Write-SeriesLog "patched  sha=$($patchedInfo.BuildSha) dirty=$($patchedInfo.BuildDirty) zlinkquic=$($patchedInfo.Sha256['zlinkquic.dll'])"
+Write-SeriesLog "runner: $($osInfo.Caption) cpus=$logicalProcessors total_ram=$(Format-GiB $runnerEnv.TotalMemoryBytes) free_ram=$(Format-GiB $runnerEnv.FreeMemoryBytes) dynamic_udp=$($dynUdp.StartPort)..$($dynUdp.EndPort) idle_udp=$idleUdpBaseline order=$($RunOrder -join ',')"
+foreach ($k in @('a', 'b', 'c')) {
+    Write-SeriesLog "variant $k sha=$($builds[$k].BuildSha) diag=$($builds[$k].DiagRecvPool) zlinkquic=$($builds[$k].Sha256['zlinkquic.dll'])"
+}
 
-# --- Execute Tiers ---
-$tierSummaries = [System.Collections.Generic.List[object]]::new()
+# --- Phase 1: 4-connection smoke verification for all 3 variants (fail fast before 4K) ---
+$smokeRuns = [System.Collections.Generic.List[object]]::new()
 $nextPort = $BasePort
-$maxCombinedWs4k = $null
-$maxUdpDelta4k = $null
-$prior4266Observed = $false
-$patchedPass4k = 0
-$anyHardFailure = $false
-$ran4000 = $false
+$blkA = $null
+$blkB = $null
+$blkC = $null
 
-foreach ($connCount in $Connections) {
-    $preflight = Test-TierCapacity `
-        -ConnCount $connCount `
-        -LogicalProcessors $logicalProcessors `
-        -DynUdp $dynUdp `
-        -ExcludedUdp $excludedUdp `
-        -MaxObservedCombinedWs4k $maxCombinedWs4k `
-        -MaxObservedUdpDelta4k $maxUdpDelta4k `
-        -Prior4266Observed $prior4266Observed `
-        -PriorPatchedPass4k $patchedPass4k
+if (-not $SkipSmoke) {
+    $smokeDir = Join-Path $ArtifactDir "smoke-$SmokeConnections"
+    New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+    $smokeUdpAbort = ($dynUdp.Count - $runnerEnv.ExcludedUdpCount) - 1000
 
-    $preflight | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $ArtifactDir "preflight-$connCount.json") -Encoding utf8
+    foreach ($k in @('a', 'b', 'c')) {
+        $port = Select-FreePortPair $nextPort $excludedUdp.Ranges $excludedTcp.Ranges $dynUdp.StartPort
+        $controlPort = $port + 1
+        $nextPort = $port + 4
+        $smoke = Invoke-V9Trial `
+            -RunName "smoke-$k" `
+            -Variant $k `
+            -BinDir $variantMeta[$k].Bin `
+            -ConnCount $SmokeConnections `
+            -Port $port `
+            -ControlPort $controlPort `
+            -UdpAbortLimit $smokeUdpAbort `
+            -IdleUdpBaseline $idleUdpBaseline `
+            -TierDir $smokeDir
+        $smokeRuns.Add($smoke)
 
-    if (-not $preflight.CanRun) {
-        $reasonText = ($preflight.Reasons -join '; ')
-        Write-SeriesLog "SKIP tier=$connCount preflight failed: $reasonText"
-        $tierSummaries.Add([pscustomobject]@{
-            Connections = $connCount
-            Status      = 'SKIPPED'
-            Preflight   = $preflight
-            Runs        = @()
-        })
-        if ($connCount -eq 4000) {
-            $anyHardFailure = $true
+        $meta = $variantMeta[$k]
+        if (-not $smoke.DrainPass) {
+            throw "Smoke test ($SmokeConnections conn) FAILED for variant ${k}: exit=$($smoke.ServerExit)/$($smoke.ClientExit), accepted=$($smoke.AcceptedBytes), received=$($smoke.ReceivedBytes)"
         }
-        continue
-    }
-
-    if ($connCount -eq 4000) { $ran4000 = $true }
-    $tierDir = Join-Path $ArtifactDir "conn-$connCount"
-    New-Item -ItemType Directory -Force -Path $tierDir | Out-Null
-    $udpAbortLimit = $preflight.UsableDynamicUdpPorts - 1000
-    $runs = [System.Collections.Generic.List[object]]::new()
-
-    Write-SeriesLog "RUN tier=$connCount pairs=$Pairs free_ram=$(Format-GiB $preflight.FreeMemoryBytes) required_ram=$(Format-GiB $preflight.RequiredMemoryBytes) usable_udp=$($preflight.UsableDynamicUdpPorts) required_udp=$($preflight.RequiredUdpPorts) abort_udp=$udpAbortLimit"
-
-    for ($pair = 1; $pair -le $Pairs; $pair++) {
-        foreach ($spec in @(
-            @{ Prefix = 'B'; Variant = 'baseline'; Bin = $BaselineBin },
-            @{ Prefix = 'P'; Variant = 'patched';  Bin = $PatchedBin  }
-        )) {
-            $runName = "$($spec.Prefix)$pair"
-            $port = Select-FreePortPair $nextPort $excludedUdp.Ranges $excludedTcp.Ranges $dynUdp.StartPort
-            $controlPort = $port + 1
-            $nextPort = $port + 4
-
-            $trial = Invoke-V9Trial `
-                -RunName $runName `
-                -Variant $spec.Variant `
-                -BinDir $spec.Bin `
-                -ConnCount $connCount `
-                -Port $port `
-                -ControlPort $controlPort `
-                -UdpAbortLimit $udpAbortLimit `
-                -IdleUdpBaseline $idleUdpBaseline `
-                -TierDir $tierDir
-
-            $runs.Add($trial)
-
-            if ($trial.Tcpip4266New -or $trial.UdpGuardAborted) {
-                $prior4266Observed = $true
-                $anyHardFailure = $true
-            }
-            if ($spec.Variant -eq 'patched' -and (-not $trial.DrainPass)) {
-                $anyHardFailure = $true
-            }
-            if ($connCount -eq 4000) {
-                if ($null -eq $maxCombinedWs4k -or $trial.CombinedPeakWsBytes -gt $maxCombinedWs4k) {
-                    $maxCombinedWs4k = $trial.CombinedPeakWsBytes
-                }
-                if ($null -eq $maxUdpDelta4k -or $trial.UdpDelta -gt $maxUdpDelta4k) {
-                    $maxUdpDelta4k = $trial.UdpDelta
-                }
-                if ($spec.Variant -eq 'patched' -and $trial.DrainPass) {
-                    $patchedPass4k++
-                }
-            }
+        if ($smoke.RecvPoolBlockBytes -lt $meta.MinBlock -or $smoke.RecvPoolBlockBytes -gt $meta.MaxBlock) {
+            throw "Smoke test variant $k unexpected RecvPoolBlockBytes=$($smoke.RecvPoolBlockBytes) (expected $($meta.MinBlock)..$($meta.MaxBlock))"
+        }
+        if ($smoke.PeakRecvPoolBlocks -le 0 -or $smoke.MaxPrivateUsageBytes -le 0) {
+            throw "Smoke test variant $k diagnostic counters missing: peak_blocks=$($smoke.PeakRecvPoolBlocks), private_bytes=$($smoke.MaxPrivateUsageBytes)"
         }
     }
-
-    $basePass = @($runs | Where-Object { $_.Variant -eq 'baseline' -and $_.DrainPass }).Count
-    $patchPass = @($runs | Where-Object { $_.Variant -eq 'patched' -and $_.DrainPass }).Count
-    $tierSummaries.Add([pscustomobject]@{
-        Connections  = $connCount
-        Status       = if ($patchPass -eq $Pairs) { 'PATCHED_PASS' } else { 'PATCHED_FAIL' }
-        BaselinePass = $basePass
-        PatchedPass  = $patchPass
-        Pairs        = $Pairs
-        Preflight    = $preflight
-        Runs         = @($runs)
-    })
+    $blkA = ($smokeRuns | Where-Object { $_.Variant -eq 'a' }).RecvPoolBlockBytes
+    $blkB = ($smokeRuns | Where-Object { $_.Variant -eq 'b' }).RecvPoolBlockBytes
+    $blkC = ($smokeRuns | Where-Object { $_.Variant -eq 'c' }).RecvPoolBlockBytes
+    if (-not ($blkA -gt ($blkB * 4) -and $blkB -gt ($blkC * 2))) {
+        throw "Unexpected relative RecvPoolBlockBytes ordering: a=$blkA, b=$blkB, c=$blkC"
+    }
+    Write-SeriesLog "SMOKE_PASS ($SmokeConnections conn): block_bytes a=$blkA, b=$blkB, c=$blkC"
 }
 
-# --- Build Summary Report (Markdown + JSON) ---
+if ($SmokeOnly) {
+    $smokeSummary = [pscustomobject]@{
+        Scenario         = $Scenario
+        SmokeConnections = $SmokeConnections
+        BlockBytes       = @{ a = $blkA; b = $blkB; c = $blkC }
+        RunnerEnv        = $runnerEnv
+        SmokeRuns        = @($smokeRuns)
+        Passed           = $true
+    }
+    $smokeSummary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $ArtifactDir 'smoke-summary.json') -Encoding utf8
+    $smokeMd = @(
+        "# Windows V9 URO 4-Connection Smoke Check (a/b/c)",
+        "",
+        "- Block sizes verified: ``a = $blkA B``, ``b = $blkB B``, ``c = $blkC B`` (all PASS, ``diag_recv_pool=1``)",
+        ""
+    ) -join "`n"
+    Set-Content -LiteralPath (Join-Path $ArtifactDir 'smoke-summary.md') -Value $smokeMd -Encoding utf8
+    if ($env:GITHUB_STEP_SUMMARY) {
+        Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $smokeMd -Encoding utf8
+    }
+    exit 0
+}
+
+# --- Phase 2: Preflight and 4,000-connection rotated measurement ---
+$preflight = Test-TierCapacity `
+    -ConnCount $Connections `
+    -LogicalProcessors $logicalProcessors `
+    -DynUdp $dynUdp `
+    -ExcludedUdp $excludedUdp
+$preflight | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $ArtifactDir "preflight-$Connections.json") -Encoding utf8
+if (-not $preflight.CanRun) {
+    throw "Preflight failed for $Connections connections: $($preflight.Reasons -join '; ')"
+}
+
+$tierDir = Join-Path $ArtifactDir "conn-$Connections"
+New-Item -ItemType Directory -Force -Path $tierDir | Out-Null
+$udpAbortLimit = $preflight.UsableDynamicUdpPorts - 1000
+$runs = [System.Collections.Generic.List[object]]::new()
+$anyFunctionalFailure = $false
+$slotIdx = 0
+$variantRep = @{ 'a' = 0; 'b' = 0; 'c' = 0 }
+
+foreach ($k in $RunOrder) {
+    $slotIdx++
+    $variantRep[$k]++
+    $runName = ("S{0:D2}-{1}{2}" -f $slotIdx, $k.ToUpper(), $variantRep[$k])
+    $port = Select-FreePortPair $nextPort $excludedUdp.Ranges $excludedTcp.Ranges $dynUdp.StartPort
+    $controlPort = $port + 1
+    $nextPort = $port + 4
+
+    $trial = Invoke-V9Trial `
+        -RunName $runName `
+        -Variant $k `
+        -BinDir $variantMeta[$k].Bin `
+        -ConnCount $Connections `
+        -Port $port `
+        -ControlPort $controlPort `
+        -UdpAbortLimit $udpAbortLimit `
+        -IdleUdpBaseline $idleUdpBaseline `
+        -TierDir $tierDir
+
+    $runs.Add($trial)
+    if (-not $trial.DrainPass) {
+        $anyFunctionalFailure = $true
+    }
+    if ($trial.Tcpip4266New -or $trial.UdpGuardAborted) {
+        Write-SeriesLog "Aborting remaining slots in job $JobId due to UDP guard / Tcpip 4266"
+        break
+    }
+}
+
+# --- Build Job Summary (Markdown + JSON) ---
 $md = [System.Collections.Generic.List[string]]::new()
-$md.Add("# Windows Loopback V9 (``$Scenario``) Baseline vs 0004")
+$md.Add("# Windows V9 URO A/B/C Job $JobId (``$Scenario``, $Connections conn, order: ``$($RunOrder -join ',')``)")
 $md.Add('')
-$md.Add("- Runner: ``$($osInfo.Caption)`` | Logical CPUs: ``$logicalProcessors`` | Total RAM: ``$(Format-GiB $runnerEnv.TotalMemoryBytes)`` | Free RAM at start: ``$(Format-GiB $runnerEnv.FreeMemoryBytes)``")
-$md.Add("- IPv4 dynamic UDP range: ``$($dynUdp.StartPort)..$($dynUdp.EndPort)`` (``$($dynUdp.Count)`` total, ``$($runnerEnv.ExcludedUdpCount)`` excluded, ``$($dynUdp.Count - $runnerEnv.ExcludedUdpCount)`` usable, idle endpoints ``$idleUdpBaseline``)")
-$md.Add("- Baseline build: ``$($baselineInfo.BuildSha)`` (dirty=``$($baselineInfo.BuildDirty)``, ``zlinkquic.dll`` SHA-256 ``$($baselineInfo.Sha256['zlinkquic.dll'])``)")
-$md.Add("- Patched build (0004): ``$($patchedInfo.BuildSha)`` (dirty=``$($patchedInfo.BuildDirty)``, ``zlinkquic.dll`` SHA-256 ``$($patchedInfo.Sha256['zlinkquic.dll'])``)")
-$md.Add("- Verdict criterion (v9w6, direction-aware for ``$Scenario``): every active direction has fill complete, ``accepted_tx_bytes == received_bytes`` (> 0), ``stalled_routes (>5 s) == 0``, ``send_errors == 0``; ``server_exit == 0``, ``client_exit == 0``, no UDP guard abort / Tcpip 4266.")
-$md.Add('')
-
-foreach ($tier in $tierSummaries) {
-    $pf = $tier.Preflight
-    $md.Add("## $($tier.Connections) Connections — $($tier.Status)")
-    $md.Add('')
-    $md.Add("- Preflight: Free RAM ``$(Format-GiB $pf.FreeMemoryBytes)`` vs required ``$(Format-GiB $pf.RequiredMemoryBytes)``; usable dynamic UDP ``$($pf.UsableDynamicUdpPorts)`` vs required ``$($pf.RequiredUdpPorts)`` (current ``$($pf.CurrentUdpEndpoints)``).")
-    $md.Add("- Design §2.13 server budgets: proposed ``$(Format-Bytes $pf.ProposedBudgetBytes) B`` (``$(Format-GiB $pf.ProposedBudgetBytes)``), configured ``$(Format-Bytes $pf.ConfiguredBudgetBytes) B`` (``$(Format-GiB $pf.ConfiguredBudgetBytes)``).")
-    if ($tier.Status -eq 'SKIPPED') {
-        $md.Add("- Skipped reason: $($pf.Reasons -join '; ')")
-        $md.Add('')
-        continue
-    }
-    $md.Add("- Drain pass count: baseline ``$($tier.BaselinePass)/$($tier.Pairs)``, patched ``$($tier.PatchedPass)/$($tier.Pairs)``.")
-    $md.Add('')
-    if ($Scenario -eq 'pause-both') {
-        $md.Add('| Run | Variant | Verdict | Fill (S / C) | S->C Accepted / Recv (Miss, Stall) | C->S Accepted / Recv (Miss, Stall) | Exit S/C | Server Peak WS | vs §2.13 Configured | Client Peak WS | UDP Peak | Elapsed |')
-        $md.Add('|---|---|---|---|---|---|---:|---:|---|---:|---:|---:|')
-        foreach ($r in $tier.Runs) {
-            $vLabel = if ($r.DrainPass) { 'PASS' } elseif ($r.OpeningStopped) { 'FAIL (open)' } elseif ($r.FillTimedOut) { 'FAIL (fill)' } elseif ($r.UdpGuardAborted) { 'ABORT (UDP)' } elseif ($r.WatchdogTimeout) { 'ABORT (timeout)' } else { 'FAIL' }
-            $wsRatio = if ($r.ConfiguredBudgetBytes -gt 0) {
-                $pct = [Math]::Round(($r.ServerPeakWsBytes * 100.0) / $r.ConfiguredBudgetBytes, 1)
-                $tag = if ($r.WsWithinConfigured) { 'OK' } else { 'OVER' }
-                "$tag ($pct%)"
-            } else { '—' }
-            $s2cStall = if ($null -eq $r.S2C.StalledRoutes) { '—' } else { Format-Bytes $r.S2C.StalledRoutes }
-            $c2sStall = if ($null -eq $r.C2S.StalledRoutes) { '—' } else { Format-Bytes $r.C2S.StalledRoutes }
-            $s2cCell = "$(Format-Bytes $r.S2C.AcceptedBytes) / $(Format-Bytes $r.S2C.ReceivedBytes) ($(Format-Bytes $r.S2C.MissingBytes), $s2cStall)"
-            $c2sCell = "$(Format-Bytes $r.C2S.AcceptedBytes) / $(Format-Bytes $r.C2S.ReceivedBytes) ($(Format-Bytes $r.C2S.MissingBytes), $c2sStall)"
-            $md.Add("| $($r.RunName) | $($r.Variant) | $vLabel | $($r.FillResult) | $s2cCell | $c2sCell | $($r.ServerExit)/$($r.ClientExit) | $(Format-GiB $r.ServerPeakWsBytes) | $wsRatio | $(Format-GiB $r.ClientPeakWsBytes) | $($r.UdpPeak) | $($r.ElapsedSeconds)s |")
-        }
-    } else {
-        $dirTag = if ($Scenario -eq 'pause-server') { 'C->S' } else { 'S->C' }
-        $md.Add("| Run | Variant | Verdict | Fill ($dirTag) | $dirTag Accepted B | $dirTag Received B | Missing B | Stalled (>5s) | Exit S/C | Server Peak WS | vs §2.13 Configured | Client Peak WS | UDP Peak | Elapsed |")
-        $md.Add('|---|---|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|')
-        foreach ($r in $tier.Runs) {
-            $vLabel = if ($r.DrainPass) { 'PASS' } elseif ($r.OpeningStopped) { 'FAIL (open)' } elseif ($r.FillTimedOut) { 'FAIL (fill)' } elseif ($r.UdpGuardAborted) { 'ABORT (UDP)' } elseif ($r.WatchdogTimeout) { 'ABORT (timeout)' } else { 'FAIL' }
-            $wsRatio = if ($r.ConfiguredBudgetBytes -gt 0) {
-                $pct = [Math]::Round(($r.ServerPeakWsBytes * 100.0) / $r.ConfiguredBudgetBytes, 1)
-                $tag = if ($r.WsWithinConfigured) { 'OK' } else { 'OVER' }
-                "$tag ($pct%)"
-            } else { '—' }
-            $stalledText = if ($null -eq $r.StalledRoutes) { '—' } else { Format-Bytes $r.StalledRoutes }
-            $md.Add("| $($r.RunName) | $($r.Variant) | $vLabel | $($r.FillResult) | $(Format-Bytes $r.AcceptedBytes) | $(Format-Bytes $r.ReceivedBytes) | $(Format-Bytes $r.MissingBytes) | $stalledText | $($r.ServerExit)/$($r.ClientExit) | $(Format-GiB $r.ServerPeakWsBytes) | $wsRatio | $(Format-GiB $r.ClientPeakWsBytes) | $($r.UdpPeak) | $($r.ElapsedSeconds)s |")
-        }
-    }
-    $md.Add('')
+$md.Add("- Runner: ``$($osInfo.Caption)`` | CPUs: ``$logicalProcessors`` | Total RAM: ``$(Format-GiB $runnerEnv.TotalMemoryBytes)`` | Free RAM: ``$(Format-GiB $runnerEnv.FreeMemoryBytes)``")
+if (-not $SkipSmoke) {
+    $md.Add("- Smoke ($SmokeConnections conn) verified block sizes: ``a = $blkA B``, ``b = $blkB B``, ``c = $blkC B`` (all PASS, ``diag_recv_pool=1``)")
+} else {
+    $obsA = ($runs | Where-Object { $_.Variant -eq 'a' } | Select-Object -First 1).RecvPoolBlockBytes
+    $obsB = ($runs | Where-Object { $_.Variant -eq 'b' } | Select-Object -First 1).RecvPoolBlockBytes
+    $obsC = ($runs | Where-Object { $_.Variant -eq 'c' } | Select-Object -First 1).RecvPoolBlockBytes
+    $md.Add("- Observed RecvDatagramPool block sizes: ``a = $obsA B``, ``b = $obsB B``, ``c = $obsC B`` (smoke verified in build-and-smoke job)")
 }
+$md.Add("- §2.13 Configured Server Budget ($Connections conn): ``$(Format-Bytes $preflight.ConfiguredBudgetBytes) B`` (``$(Format-GiB $preflight.ConfiguredBudgetBytes)``)")
+$md.Add('')
+$md.Add('| Slot | Variant | Func | Fill | C->S Accepted / Recv | Exit | Fill-end WS | Peak WS | vs Budget | Peak Sample live B | Peak Pool B | PrivateUsage | Heap Unret. | live/ΔWS | peakPool/ΔPeakWS | Drain ms* | CPU S/C* |')
+$md.Add('|---|---|---|---|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---|')
+foreach ($r in $runs) {
+    $func = if ($r.DrainPass) { 'PASS' } elseif ($r.OpeningStopped) { 'FAIL(open)' } elseif ($r.FillTimedOut) { 'FAIL(fill)' } elseif ($r.UdpGuardAborted) { 'ABORT(UDP)' } elseif ($r.WatchdogTimeout) { 'ABORT(to)' } else { 'FAIL' }
+    $pct = if ($r.ConfiguredBudgetBytes -gt 0) { [Math]::Round(($r.ServerPeakWsBytes * 100.0) / $r.ConfiguredBudgetBytes, 1) } else { 0 }
+    $bTag = if ($r.WsWithinConfigured) { "OK ($pct%)" } else { "OVER ($pct%)" }
+    $drainCell = if ($null -ne $r.ServerDrainMs) { "$($r.ServerDrainMs)" } else { '—' }
+    $cpuCell = "$(Format-Sec $r.ServerCpuTotalSec) / $(Format-Sec $r.ClientCpuTotalSec)"
+    $md.Add("| $($r.RunName) | $($r.Variant) | $func | $($r.FillResult) | $(Format-Bytes $r.AcceptedBytes) / $(Format-Bytes $r.ReceivedBytes) | $($r.ServerExit)/$($r.ClientExit) | $(Format-GiB $r.FillEndWsBytes) | $(Format-GiB $r.ServerPeakWsBytes) | $bTag | $(Format-MiB $r.MaxSampleLiveBytes) | $(Format-MiB $r.PeakRecvPoolBytes) | $(Format-GiB $r.MaxSamplePrivateBytes) | $(Format-MiB $r.MaxSampleHeapUnreturnedBytes) | $(Format-Pct $r.LiveShareDeltaWsPct) | $(Format-Pct $r.PeakPoolShareDeltaPeakWsPct) | $drainCell | $cpuCell |")
+}
+$md.Add('')
+$md.Add('_* Drain ms and Server/Client CPU times are secondary observations and are not used for pass/fail verdicts._')
+$md.Add('')
 
 $summaryMdPath = Join-Path $ArtifactDir 'summary.md'
 $summaryJsonPath = Join-Path $ArtifactDir 'summary.json'
 $mdText = ($md -join "`n") + "`n"
 Set-Content -LiteralPath $summaryMdPath -Value $mdText -Encoding utf8
 [pscustomobject]@{
-    RunnerEnv = $runnerEnv
-    Tiers     = @($tierSummaries)
-    Passed    = ($ran4000 -and (-not $anyHardFailure))
+    JobId             = $JobId
+    Scenario          = $Scenario
+    Connections       = $Connections
+    RunOrder          = @($RunOrder)
+    RunnerEnv         = $runnerEnv
+    Preflight         = $preflight
+    SmokeRuns         = @($smokeRuns)
+    Runs              = @($runs)
+    FunctionalPassed  = (-not $anyFunctionalFailure)
 } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $summaryJsonPath -Encoding utf8
 
 Write-Host ''
 Write-Host $mdText
-
 if ($env:GITHUB_STEP_SUMMARY) {
     Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $mdText -Encoding utf8
 }
 
-if (-not $ran4000) {
-    Write-Error '4,000-connection V9 tier could not run due to preflight limits.'
-    exit 1
-}
-if ($anyHardFailure) {
-    Write-Error 'One or more patched V9 trials failed or hit a UDP/watchdog guard.'
+if ($anyFunctionalFailure) {
+    Write-Error "One or more trials in job $JobId had a functional/guard failure."
     exit 1
 }
 exit 0
