@@ -15,6 +15,7 @@
 #include "core/pipe.hpp"
 #include "sockets/common/socket_base.hpp"
 #include "sockets/router/router.hpp"
+#include "utils/config.hpp"
 
 #include <atomic>
 #include <cstring>
@@ -460,6 +461,89 @@ void test_p1_unified_source_pipe_pin_rule_dealer_and_router ()
     test_context_socket_close (dealer);
     test_context_socket_close (router);
 }
+
+// T1: recv ticks are counted inside the receive turn, so periodic command
+// polling at inbound_poll_rate runs in place without acquiring a second socket
+// turn. Reverting T1 to poll before entering the turn increments sync
+// acquisitions by inbound_poll_rate + 1 instead of inbound_poll_rate.
+void test_t1_recv_tick_counted_inside_receive_turn ()
+{
+    void *sender = test_context_socket (ZLINK_SOCKET_DEALER);
+    void *receiver = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_socket (sender);
+    configure_socket (receiver);
+
+    const uint64_t large_hwm = 4u * 1024u * 1024u;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (sender, ZLINK_OPT_SNDHWM, &large_hwm,
+                        sizeof (large_hwm)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (receiver, ZLINK_OPT_RCVHWM, &large_hwm,
+                        sizeof (large_hwm)));
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK,
+                           zlink_bind (receiver, "inproc://t1_recv_tick"));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                           zlink_connect (sender, "inproc://t1_recv_tick"));
+
+    // Warm up connection and reset recv ticks on a miss/receive boundary.
+    zlink_msg_t warm;
+    init_msg_str (&warm, "w");
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (sender, &warm, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    zlink_msg_t rparts[2];
+    size_t rcount = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (receiver, NULL, rparts, 2, &rcount, ZLINK_RECV_FLAGS_NONE));
+    zlink_multipart_close (rparts, rcount);
+
+    // Queue inbound_poll_rate messages so every receive succeeds on first try.
+    const int n = zlink::inbound_poll_rate;
+    for (int i = 0; i != n; ++i) {
+        zlink_msg_t msg;
+        init_msg_str (&msg, "x");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send (sender, &msg, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    }
+
+    zlink::socket_base_t *const recv_core = as_socket_handle (receiver).socket;
+    TEST_ASSERT_NOT_NULL (recv_core);
+    const uint64_t drains_before =
+      recv_core->receive_runtime ().public_mailbox_drains.load (
+        std::memory_order_acquire);
+    const uint64_t sync_before =
+      zlink::socket_lifecycle_coordinator_t::
+        test_current_thread_sync_acquisitions ();
+
+    for (int i = 0; i != n; ++i) {
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_recv (receiver, NULL, rparts, 2, &rcount,
+                      ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT (1, rcount);
+        zlink_multipart_close (rparts, rcount);
+    }
+
+    const uint64_t sync_after =
+      zlink::socket_lifecycle_coordinator_t::
+        test_current_thread_sync_acquisitions ();
+    const uint64_t drains_after =
+      recv_core->receive_runtime ().public_mailbox_drains.load (
+        std::memory_order_acquire);
+
+    // Periodic command poll still ran, and took 0 extra socket turns.
+    TEST_ASSERT_GREATER_THAN_UINT64 (drains_before, drains_after);
+    TEST_ASSERT_EQUAL_UINT64 (static_cast<uint64_t> (n),
+                              sync_after - sync_before);
+
+    test_context_socket_close (sender);
+    test_context_socket_close (receiver);
+}
 } // namespace
 
 int main ()
@@ -470,5 +554,6 @@ int main ()
     RUN_TEST (test_rx1_router_multipart_direct_adopt_exact_excess_and_short);
     RUN_TEST (test_rx1_dealer_multipart_direct_adopt_exact_excess_and_short);
     RUN_TEST (test_p1_unified_source_pipe_pin_rule_dealer_and_router);
+    RUN_TEST (test_t1_recv_tick_counted_inside_receive_turn);
     return UNITY_END ();
 }

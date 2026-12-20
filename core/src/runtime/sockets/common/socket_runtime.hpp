@@ -253,13 +253,25 @@ class socket_command_runtime_t
     socket_command_runtime_t () : last_command_tsc (0), recv_ticks (0) {}
 
     bool should_skip_throttled_command_poll (uint64_t tsc_);
-    bool should_poll_commands_after_recv (int inbound_poll_rate_);
+    // C2 receive-turn counter: updated only by the receive-turn owner, so no
+    // locked RMW is needed. Kept atomic with relaxed operations because
+    // should_block_on_recv() / reset_recv_ticks() also access it around wait
+    // transitions.
+    bool tick_recv_in_turn (int inbound_poll_rate_)
+    {
+        const int ticks = recv_ticks.load (std::memory_order_relaxed) + 1;
+        if (ticks >= inbound_poll_rate_) {
+            recv_ticks.store (0, std::memory_order_relaxed);
+            return true;
+        }
+        recv_ticks.store (ticks, std::memory_order_relaxed);
+        return false;
+    }
     void reset_recv_ticks ();
     bool should_block_on_recv () const;
 
   private:
     uint64_t last_command_tsc;
-    // A C3 scheduling hint sampled before entering a receive turn.
     std::atomic<int> recv_ticks;
 };
 

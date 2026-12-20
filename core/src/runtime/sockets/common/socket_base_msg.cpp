@@ -743,13 +743,16 @@ int zlink::socket_base_t::recv (msg_t *msg_, int flags_,
         return -1;
     }
 
-    if (command_runtime ().should_poll_commands_after_recv (inbound_poll_rate)) {
-        if (unlikely (process_commands (0, false) != 0))
-            return -1;
-        command_runtime ().reset_recv_ticks ();
-    }
-
-    const auto recv_once = [&] () -> int { return xrecv (msg_); };
+    bool poll_tick_pending = true;
+    const auto recv_once = [&] () -> int {
+        if (poll_tick_pending) {
+            poll_tick_pending = false;
+            if (command_runtime ().tick_recv_in_turn (inbound_poll_rate)
+                && unlikely (process_commands (0, false) != 0))
+                return -1;
+        }
+        return xrecv (msg_);
+    };
     uint64_t observed_epoch = 0;
     int rc = receive_once_guarded (receive_runtime (), recv_once,
                                    &observed_epoch);
@@ -845,13 +848,14 @@ int zlink::socket_base_t::recv_common (
         return -1;
     }
 
-    if (command_runtime ().should_poll_commands_after_recv (inbound_poll_rate)) {
-        if (unlikely (process_commands (0, false) != 0))
-            return -1;
-        command_runtime ().reset_recv_ticks ();
-    }
-
+    bool poll_tick_pending = true;
     const auto recv_once = [&] () -> int {
+        if (poll_tick_pending) {
+            poll_tick_pending = false;
+            if (command_runtime ().tick_recv_in_turn (inbound_poll_rate)
+                && unlikely (process_commands (0, false) != 0))
+                return -1;
+        }
         int rc = 0;
         if (mode_ == receive_runtime_t::mode_pipe)
             rc = xrecv_pipe (msg_, pipe_out_);
@@ -995,13 +999,14 @@ int zlink::socket_base_t::recv_routed (msg_t *msg_,
         return -1;
     }
 
-    if (command_runtime ().should_poll_commands_after_recv (inbound_poll_rate)) {
-        if (unlikely (process_commands (0, false) != 0))
-            return -1;
-        command_runtime ().reset_recv_ticks ();
-    }
-
+    bool poll_tick_pending = true;
     const auto recv_once = [&] () -> int {
+        if (poll_tick_pending) {
+            poll_tick_pending = false;
+            if (command_runtime ().tick_recv_in_turn (inbound_poll_rate)
+                && unlikely (process_commands (0, false) != 0))
+                return -1;
+        }
         const int rc = xrecv_routed (msg_, source_rid_out_, connection_id_out_,
                                      source_pipe_out_, admission_,
                                      admission_userdata_,
