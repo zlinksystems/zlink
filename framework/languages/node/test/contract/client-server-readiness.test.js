@@ -5,7 +5,10 @@ const { NestFactory } = require('@nestjs/core');
 
 const framework = require('../../packages/framework/dist');
 const nestjs = require('../../packages/nestjs/dist');
-const { waitForClientServerTargets } = require('./helpers/client-server-readiness');
+const {
+  waitForClientServerStatus,
+  waitForClientServerTargets
+} = require('./helpers/client-server-readiness');
 const { holdTcpEndpoint } = require('./helpers/nestjs-test-utils');
 
 class Ping {
@@ -120,8 +123,15 @@ test('ClientServer topology counts distinct local and remote Ready Servers toget
     });
     try {
       const runtime = local.get(nestjs.ZLINK_CLIENT_SERVER_RUNTIME);
-      await waitForClientServerTargets(runtime, 'work', 2);
-      const status = runtime.snapshot('work');
+      // Core delivers the remote peer's non-default weight via a separate
+      // PEER_WEIGHT_CHANGED event after CONNECTION_READY (default 100 until then).
+      const status = await waitForClientServerStatus(runtime, 'work', candidate => {
+        if (candidate.readyTargetCount !== 2 || candidate.targets.length !== 2) {
+          return false;
+        }
+        const weights = candidate.targets.map(target => target.weight).sort((a, b) => a - b);
+        return weights[0] === 100 && weights[1] === 200;
+      });
       assert.equal(status.state, framework.ZLinkTopologyState.Ready);
       assert.equal(status.isReady, true);
       assert.equal(runtime.isReady('work'), true);
