@@ -344,7 +344,7 @@ void zlink::socket_base_t::clear_public_send_recovery_state ()
 int zlink::socket_base_t::try_admit_send_parts_scoped (
   zlink_msg_t *parts_, size_t part_count_,
   const routed_send_target_key_t &target_, bool has_target_,
-  socket_public_send_scope_t &scope, pipe_t **attempted_pipe_out_,
+  socket_public_send_scope_t &scope, bool preserve_parts_for_retry_,
   bool commands_already_processed_, pipe_write_observer_fn observer_,
   void *observer_userdata_, bool request_admission_,
   bool manage_public_send_recovery_,
@@ -422,15 +422,13 @@ int zlink::socket_base_t::try_admit_send_parts_scoped (
     for (size_t i = 0; i != count; ++i) {
         const int flags =
           ZLINK_DONTWAIT | (i + 1 < count ? ZLINK_SNDMORE : 0);
-        // PAIR leaves a failed FINAL untouched and rolls its prefix back.
-        // Pass that FINAL directly so a successful record does not create
-        // and release an otherwise redundant message owner. Prefix parts
-        // still need retry copies because a later frame can reject the
-        // complete record. Other socket types retain defensive copies:
-        // for example, ROUTER can consume a successful no-route drop, and
-        // an observer can reject after a pipe accepted the frame.
+        // Copy parts only when an internal retry (NONE blocking path) or an
+        // observed request commit needs the pristine caller sources after a
+        // physical attempt. DONTWAIT consumes parts on both success and
+        // failure (README.ko.md:1092-1095) and performs no internal retry.
         const bool copy_attempt_part =
           multipart_attempt
+          && (preserve_parts_for_retry_ || observer_ != NULL)
           && (i + 1 < count || options.type != ZLINK_CORE_SOCKET_PAIR
               || observer_ != NULL);
         zlink_msg_t attempt_part;
@@ -475,14 +473,14 @@ int zlink::socket_base_t::try_admit_send_parts_scoped (
                        : configured_endpoint_start
                          ? xsend_configured_endpoint (
                              target_.logical_endpoint, msg, flags,
-                             request_admission_, attempted_pipe_out_, NULL,
+                             request_admission_, NULL, NULL,
                              observe_commit ? observer_ : NULL,
                              observe_commit ? observer_userdata_ : NULL,
                              pipe_write_complete_record)
                        : routed_start
                          ? send_direct_with_retry (
                              &rid, msg, flags, scope, false,
-                             attempted_pipe_out_, target_.transport_pair_id,
+                             NULL, target_.transport_pair_id,
                              target_.transport_pair_generation,
                              record_context_admission_,
                              frame_commands_already_processed,

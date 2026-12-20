@@ -318,8 +318,10 @@ int zlink::socket_base_t::try_send_parts_scoped_once (
         return -1;
     }
 
+    //  DONTWAIT consumes parts on both success and failure with no internal
+    //  retry (README.ko.md:1092-1095), so skip per-part retry copies.
     const int rc = try_admit_send_parts_scoped (
-      parts_, part_count_, empty_routed_send_target, false, send_scope_, NULL,
+      parts_, part_count_, empty_routed_send_target, false, send_scope_, false,
       false, NULL, NULL, false, false, target_rid_or_null_);
     return rc;
 }
@@ -351,7 +353,7 @@ zlink::socket_base_t::try_completion_submit_selected_pipe_fast (
             false, NULL, NULL, NULL, pipe_write_complete_record)
         : try_admit_send_parts_scoped (
             parts_, part_count_, empty_routed_send_target, false, fast_scope,
-            NULL, true, NULL, NULL, false, true, NULL, selected);
+            true, true, NULL, NULL, false, true, NULL, selected);
     if (rc == 0)
         return completion_submit_fast_admitted;
 
@@ -507,7 +509,7 @@ int zlink::socket_base_t::wait_for_completion_submit_admission (
                 admission_rc = try_admit_send_parts_scoped (
                   parts_, part_count_,
                   target ? *target : empty_routed_send_target,
-                  has_routed_target, physical_scope, NULL, true, NULL, NULL,
+                  has_routed_target, physical_scope, true, true, NULL, NULL,
                   false, true,
                   transient_raw_target
                     ? transient_routed_target_or_null_
@@ -708,7 +710,7 @@ zlink::socket_base_t::try_request_admission_submit_fast (
             return request_admission_fast_select_required;
         const int rc = try_admit_send_parts_scoped (
           parts_, part_count_, empty_routed_send_target, false, fast_scope,
-          NULL, true, admission_observer_, admission_observer_userdata_,
+          true, true, admission_observer_, admission_observer_userdata_,
           true, true, NULL, selected);
         if (rc == 0) {
             finish_request_admission_fast (
@@ -748,7 +750,7 @@ zlink::socket_base_t::try_request_admission_submit_fast (
             return request_admission_fast_failed;
         const int rc = try_admit_send_parts_scoped (
           parts_, part_count_, empty_routed_send_target, true, fast_scope,
-          NULL, true, admission_observer_, admission_observer_userdata_, true,
+          true, true, admission_observer_, admission_observer_userdata_, true,
           true, target_rid_or_null_);
         if (rc == 0) {
             finish_request_admission_fast (
@@ -860,7 +862,7 @@ int zlink::socket_base_t::wait_for_request_submit_admission (
         if (!physical_scope.acquired ())
             return -1;
         const int rc = try_admit_send_parts_scoped (
-          parts_, part_count_, target_, true, physical_scope, NULL, false,
+          parts_, part_count_, target_, true, physical_scope, true, false,
           admission_observer_, admission_observer_userdata_, true);
         const int saved_errno = errno;
         physical_scope.unlock_sync ();
