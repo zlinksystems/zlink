@@ -2234,6 +2234,96 @@ public sealed class SingleDealerClientTests
         }
     }
 
+    [Fact]
+    public void ResolveConnectedMonitorEndpoint_MapsNumericLoopbackToActiveLocalhost_AndIgnoresRemovedEndpoints()
+    {
+        var connected = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "tcp://localhost:5000",
+            "tls://localhost:5001",
+            "tcp://127.0.0.1:6000",
+        };
+
+        // Direct hits keep exact endpoint.
+        Assert.Equal(
+            "tcp://localhost:5000",
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://localhost:5000"
+            )
+        );
+        Assert.Equal(
+            "tcp://127.0.0.1:6000",
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://127.0.0.1:6000"
+            )
+        );
+
+        // Numeric IPv4/IPv6 loopback reconnect events map to active localhost:<port>.
+        Assert.Equal(
+            "tcp://localhost:5000",
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://127.0.0.1:5000"
+            )
+        );
+        Assert.Equal(
+            "tcp://localhost:5000",
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://[::1]:5000"
+            )
+        );
+        Assert.Equal(
+            "tls://localhost:5001",
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tls://127.0.0.1:5001"
+            )
+        );
+
+        // Wrong port, wrong scheme, non-loopback IP, and removed endpoints remain ignored.
+        Assert.Null(
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://127.0.0.1:5002"
+            )
+        );
+        Assert.Null(
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "ws://127.0.0.1:5000"
+            )
+        );
+        Assert.Null(
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://10.0.0.1:5000"
+            )
+        );
+        Assert.Null(
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://localhost:6000"
+            )
+        );
+
+        connected.Remove("tcp://localhost:5000");
+        Assert.Null(
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://127.0.0.1:5000"
+            )
+        );
+        Assert.Null(
+            ZLinkClientServerClientRuntime.ResolveConnectedMonitorEndpoint(
+                connected,
+                "tcp://[::1]:5000"
+            )
+        );
+    }
+
     public sealed class SignalingNoticeHandler(TaskCompletionSource received)
         : IZLinkSendHandler<NoticeMsg>
     {

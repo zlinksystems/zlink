@@ -1017,8 +1017,11 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
         var changed = false;
         foreach (var evt in batch)
         {
-            var endpoint = ZLinkEndpointNotation.Normalize(evt.RemoteAddr);
-            if (endpoint.Length == 0 || !_connectedEndpoints.Contains(endpoint))
+            var endpoint = ResolveConnectedMonitorEndpoint(
+                _connectedEndpoints,
+                ZLinkEndpointNotation.Normalize(evt.RemoteAddr)
+            );
+            if (endpoint is null)
                 continue;
 
             if (
@@ -1084,6 +1087,33 @@ internal sealed class ZLinkClientServerClientRuntime : IAsyncDisposable
             }
         }
         return changed;
+    }
+
+    // Core 31723f7418이 배포되면 지운다.
+    // Core 1.32.0 reports the resolved numeric loopback IP (127.0.0.1 / [::1]) in
+    // reconnect monitor events for a connect intent registered as localhost:<port>.
+    // Map numeric loopback events back to the active localhost:<port> intent while
+    // continuing to ignore late events for removed endpoints.
+    internal static string? ResolveConnectedMonitorEndpoint(
+        IReadOnlySet<string> connectedEndpoints,
+        string normalizedEventEndpoint
+    )
+    {
+        if (normalizedEventEndpoint.Length == 0)
+            return null;
+        if (connectedEndpoints.Contains(normalizedEventEndpoint))
+            return normalizedEventEndpoint;
+        if (
+            !Uri.TryCreate(normalizedEventEndpoint, UriKind.Absolute, out var uri)
+            || !ZLinkEndpointNotation.IsAuthorityScheme(uri.Scheme)
+            || uri.Port <= 0
+        )
+            return null;
+        var host = StripIpv6Brackets(uri.Host);
+        if (!IPAddress.TryParse(host, out var ip) || !IPAddress.IsLoopback(ip))
+            return null;
+        var localhostAlias = $"{uri.Scheme}://localhost:{uri.Port}";
+        return connectedEndpoints.Contains(localhostAlias) ? localhostAlias : null;
     }
 
     private bool ApplyAttemptsSnapshotOnLane(IReadOnlyList<ConnectionAttempt> attempts)
