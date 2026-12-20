@@ -1770,6 +1770,41 @@ QuicLibraryGetGlobalParam(
         break;
     }
 
+#ifdef ZLINK_QUIC_DIAG_RECV_POOL
+    case QUIC_PARAM_GLOBAL_DIAG_RECV_POOL_STATS: {
+        if (*BufferLength < sizeof(QUIC_DIAG_RECV_POOL_STATS)) {
+            *BufferLength = sizeof(QUIC_DIAG_RECV_POOL_STATS);
+            Status = QUIC_STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+
+        if (Buffer == NULL) {
+            Status = QUIC_STATUS_INVALID_PARAMETER;
+            break;
+        }
+
+        *BufferLength = sizeof(QUIC_DIAG_RECV_POOL_STATS);
+        CxPlatZeroMemory(Buffer, sizeof(QUIC_DIAG_RECV_POOL_STATS));
+        CxPlatLockAcquire(&MsQuicLib.Lock);
+        if (MsQuicLib.Datapath != NULL) {
+            QUIC_DIAG_RECV_POOL_STATS* Stats = (QUIC_DIAG_RECV_POOL_STATS*)Buffer;
+            CxPlatDataPathGetDiagRecvPoolStats(
+                MsQuicLib.Datapath,
+                QUIC_DIAG_RECV_POOL_MAX_PARTITIONS,
+                &Stats->PartitionCount,
+                &Stats->BlockSizeBytes,
+                &Stats->TotalLiveBlocks,
+                &Stats->TotalPeakBlocks,
+                Stats->PartitionLiveBlocks,
+                Stats->PartitionPeakBlocks);
+        }
+        CxPlatLockRelease(&MsQuicLib.Lock);
+
+        Status = QUIC_STATUS_SUCCESS;
+        break;
+    }
+#endif
+
     case QUIC_PARAM_GLOBAL_VERSION_NEGOTIATION_ENABLED:
 
         if (*BufferLength < sizeof(BOOLEAN)) {

@@ -1009,6 +1009,19 @@ void
 #ifdef QUIC_API_ENABLE_PREVIEW_FEATURES
 #define QUIC_PARAM_GLOBAL_XDP_MAP_CONFIG                0x0100000E  // QUIC_XDP_MAP_CONFIG[]
 #endif
+#ifdef ZLINK_QUIC_DIAG_RECV_POOL
+#define QUIC_PARAM_GLOBAL_DIAG_RECV_POOL_STATS          0x010000F0  // QUIC_DIAG_RECV_POOL_STATS
+#define QUIC_DIAG_RECV_POOL_MAX_PARTITIONS              64
+
+typedef struct QUIC_DIAG_RECV_POOL_STATS {
+    uint32_t PartitionCount;
+    uint32_t BlockSizeBytes;
+    uint64_t TotalLiveBlocks;
+    uint64_t TotalPeakBlocks;
+    uint64_t PartitionLiveBlocks[QUIC_DIAG_RECV_POOL_MAX_PARTITIONS];
+    uint64_t PartitionPeakBlocks[QUIC_DIAG_RECV_POOL_MAX_PARTITIONS];
+} QUIC_DIAG_RECV_POOL_STATS;
+#endif
 
 //
 // Parameters for Registration.

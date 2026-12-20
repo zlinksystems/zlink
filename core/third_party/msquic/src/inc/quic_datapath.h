@@ -539,6 +539,21 @@ CxPlatDataPathGetSupportedFeatures(
     _In_ CXPLAT_SOCKET_FLAGS SocketFlags
     );
 
+#ifdef ZLINK_QUIC_DIAG_RECV_POOL
+_IRQL_requires_max_(PASSIVE_LEVEL)
+void
+CxPlatDataPathGetDiagRecvPoolStats(
+    _In_ CXPLAT_DATAPATH* Datapath,
+    _In_ uint32_t MaxPartitions,
+    _Out_ uint32_t* PartitionCount,
+    _Out_ uint32_t* BlockSizeBytes,
+    _Out_ uint64_t* TotalLiveBlocks,
+    _Out_ uint64_t* TotalPeakBlocks,
+    _Out_writes_(MaxPartitions) uint64_t* PartitionLiveBlocks,
+    _Out_writes_(MaxPartitions) uint64_t* PartitionPeakBlocks
+    );
+#endif
+
 //
 // Gets whether the datapath prefers UDP datagrams padded to path MTU.
 //

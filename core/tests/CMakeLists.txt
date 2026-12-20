@@ -1377,6 +1377,9 @@ if(ZLINK_WITH_QUIC_SERVER AND ((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ZLINK_HAV
   target_include_directories(stream_quic_bench PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_include_directories(stream_quic_bench SYSTEM PRIVATE
     "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
+  if(ZLINK_QUIC_DIAG_RECV_POOL)
+    target_compile_definitions(stream_quic_bench PRIVATE ZLINK_QUIC_DIAG_RECV_POOL=1)
+  endif()
   link_quic_core_and_msquic(stream_quic_bench TRUE)
 endif()
 

@@ -111,6 +111,23 @@ const char *test_process_peak_resident_metric ()
 #endif
 }
 
+size_t test_process_private_bytes ()
+{
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS_EX memory = {};
+    memory.cb = sizeof memory;
+    require_test_operation (
+      GetProcessMemoryInfo (
+        GetCurrentProcess (),
+        reinterpret_cast<PROCESS_MEMORY_COUNTERS *> (&memory),
+        sizeof memory) != 0,
+      "GetProcessMemoryInfo");
+    return memory.PrivateUsage;
+#else
+    return proc_kib ("/proc/self/smaps_rollup", "Private_Dirty:") * 1024;
+#endif
+}
+
 short test_socket_poll_events (fd_t fd_, int timeout_ms_)
 {
     pollfd ready = {fd_, POLLIN, 0};

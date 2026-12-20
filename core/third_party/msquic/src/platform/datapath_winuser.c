@@ -607,7 +607,17 @@ CxPlatRecvPoolAlloc(
 {
     CXPLAT_DATAPATH_PARTITION* Partition =
         CXPLAT_CONTAINING_RECORD(Pool, CXPLAT_DATAPATH_PARTITION, RecvDatagramPool.Base);
-    return (CXPLAT_POOL_HEADER*)CxPlatHeapAlloc(Partition->RecvHeap, Size, Tag);
+    CXPLAT_POOL_HEADER* Header =
+        (CXPLAT_POOL_HEADER*)CxPlatHeapAlloc(Partition->RecvHeap, Size, Tag);
+#ifdef ZLINK_QUIC_DIAG_RECV_POOL
+    if (Header != NULL) {
+        const LONG64 Live = InterlockedIncrement64(&Partition->DiagRecvLiveBlocks);
+        if (Live > ReadNoFence64(&Partition->DiagRecvPeakBlocks)) {
+            WriteNoFence64(&Partition->DiagRecvPeakBlocks, Live);
+        }
+    }
+#endif
+    return Header;
 }
 
 static
@@ -620,8 +630,55 @@ CxPlatRecvPoolFree(
 {
     CXPLAT_DATAPATH_PARTITION* Partition =
         CXPLAT_CONTAINING_RECORD(Pool, CXPLAT_DATAPATH_PARTITION, RecvDatagramPool.Base);
+#ifdef ZLINK_QUIC_DIAG_RECV_POOL
+    InterlockedDecrement64(&Partition->DiagRecvLiveBlocks);
+#endif
     CxPlatHeapFree(Partition->RecvHeap, Entry, Tag);
 }
+
+#ifdef ZLINK_QUIC_DIAG_RECV_POOL
+_IRQL_requires_max_(PASSIVE_LEVEL)
+void
+CxPlatDataPathGetDiagRecvPoolStats(
+    _In_ CXPLAT_DATAPATH* Datapath,
+    _In_ uint32_t MaxPartitions,
+    _Out_ uint32_t* PartitionCount,
+    _Out_ uint32_t* BlockSizeBytes,
+    _Out_ uint64_t* TotalLiveBlocks,
+    _Out_ uint64_t* TotalPeakBlocks,
+    _Out_writes_(MaxPartitions) uint64_t* PartitionLiveBlocks,
+    _Out_writes_(MaxPartitions) uint64_t* PartitionPeakBlocks
+    )
+{
+    const uint32_t Count = Datapath->PartitionCount;
+    uint64_t LiveSum = 0;
+    uint64_t PeakSum = 0;
+    *PartitionCount = Count;
+    *BlockSizeBytes = (Count > 0) ? Datapath->Partitions[0].RecvDatagramPool.Base.Size : 0;
+    if (MaxPartitions > 0) {
+        CxPlatZeroMemory(PartitionLiveBlocks, MaxPartitions * sizeof(uint64_t));
+        CxPlatZeroMemory(PartitionPeakBlocks, MaxPartitions * sizeof(uint64_t));
+    }
+    for (uint32_t i = 0; i < Count; ++i) {
+        LONG64 Live = ReadNoFence64(&Datapath->Partitions[i].DiagRecvLiveBlocks);
+        LONG64 Peak = ReadNoFence64(&Datapath->Partitions[i].DiagRecvPeakBlocks);
+        if (Live < 0) {
+            Live = 0;
+        }
+        if (Peak < Live) {
+            Peak = Live;
+        }
+        LiveSum += (uint64_t)Live;
+        PeakSum += (uint64_t)Peak;
+        if (i < MaxPartitions) {
+            PartitionLiveBlocks[i] = (uint64_t)Live;
+            PartitionPeakBlocks[i] = (uint64_t)Peak;
+        }
+    }
+    *TotalLiveBlocks = LiveSum;
+    *TotalPeakBlocks = PeakSum;
+}
+#endif
 
 _IRQL_requires_max_(PASSIVE_LEVEL)
 QUIC_STATUS

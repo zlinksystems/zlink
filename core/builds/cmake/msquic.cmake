@@ -51,6 +51,8 @@ function(zlink_add_msquic)
   set(QUIC_ENABLE_LOGGING OFF)
   set(QUIC_LINUX_IOURING_ENABLED OFF)
   set(QUIC_USE_EXTERNAL_OPENSSL ON)
+  option(ZLINK_QUIC_DIAG_RECV_POOL
+    "Enable diagnostic RecvDatagramPool live/peak counters in msquic" OFF)
 
   if(WIN32)
     set(QUIC_BUILD_EMBEDDED OFF)
@@ -73,6 +75,9 @@ function(zlink_add_msquic)
     set(LIB_SSL "${ZLINK_QUIC_OPENSSL_SSL}")
     set(LIB_CRYPTO "${ZLINK_QUIC_OPENSSL_CRYPTO}")
     add_subdirectory(third_party/msquic EXCLUDE_FROM_ALL)
+    if(ZLINK_QUIC_DIAG_RECV_POOL)
+      target_compile_definitions(inc INTERFACE ZLINK_QUIC_DIAG_RECV_POOL=1)
+    endif()
     # The vendor builds its core with /analyze and /WX. MSVC 14.52 reports
     # C28020 (SAL range of the QuicVarIntSize argument) in crypto_tls.c, which
     # msquic v2.6.5 does not address; keep every other analysis warning fatal.
@@ -99,6 +104,9 @@ function(zlink_add_msquic)
   # A defined empty value skips the vendor find_library even with libnuma installed.
   set(NUMA "")
   add_subdirectory(third_party/msquic EXCLUDE_FROM_ALL)
+  if(ZLINK_QUIC_DIAG_RECV_POOL)
+    target_compile_definitions(inc INTERFACE ZLINK_QUIC_DIAG_RECV_POOL=1)
+  endif()
   # Embedded msquic selects its OpenSSL interface before the external path
   # options. Point that interface at the archives used by the embedding link.
   set_property(TARGET OpenSSLQuic PROPERTY INTERFACE_LINK_LIBRARIES

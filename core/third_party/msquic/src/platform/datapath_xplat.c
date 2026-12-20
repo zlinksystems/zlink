@@ -594,3 +594,29 @@ CxPlatResolveRoute(
     Route->State = RouteResolved;
     return QUIC_STATUS_SUCCESS;
 }
+
+#if defined(ZLINK_QUIC_DIAG_RECV_POOL) && !defined(_WIN32)
+_IRQL_requires_max_(PASSIVE_LEVEL)
+void
+CxPlatDataPathGetDiagRecvPoolStats(
+    _In_ CXPLAT_DATAPATH* Datapath,
+    _In_ uint32_t MaxPartitions,
+    _Out_ uint32_t* PartitionCount,
+    _Out_ uint32_t* BlockSizeBytes,
+    _Out_ uint64_t* TotalLiveBlocks,
+    _Out_ uint64_t* TotalPeakBlocks,
+    _Out_writes_(MaxPartitions) uint64_t* PartitionLiveBlocks,
+    _Out_writes_(MaxPartitions) uint64_t* PartitionPeakBlocks
+    )
+{
+    UNREFERENCED_PARAMETER(Datapath);
+    *PartitionCount = 0;
+    *BlockSizeBytes = 0;
+    *TotalLiveBlocks = 0;
+    *TotalPeakBlocks = 0;
+    if (MaxPartitions > 0) {
+        CxPlatZeroMemory(PartitionLiveBlocks, MaxPartitions * sizeof(uint64_t));
+        CxPlatZeroMemory(PartitionPeakBlocks, MaxPartitions * sizeof(uint64_t));
+    }
+}
+#endif

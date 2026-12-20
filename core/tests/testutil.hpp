@@ -90,6 +90,7 @@ size_t test_process_resident_kib ();
 const char *test_process_resident_metric ();
 size_t test_process_peak_resident_kib ();
 const char *test_process_peak_resident_metric ();
+size_t test_process_private_bytes ();
 short test_socket_poll_events (fd_t fd_, int timeout_ms_);
 bool trim_test_process_heap ();
 int run_test_child (const char *switch_, int timeout_ms_);

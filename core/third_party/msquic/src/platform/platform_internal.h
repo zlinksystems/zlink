@@ -412,6 +412,10 @@ typedef struct QUIC_CACHEALIGN CXPLAT_DATAPATH_PROC {
     //
     CXPLAT_POOL_EX RecvDatagramPool;
     HANDLE RecvHeap;
+#ifdef ZLINK_QUIC_DIAG_RECV_POOL
+    volatile LONG64 DiagRecvLiveBlocks;
+    volatile LONG64 DiagRecvPeakBlocks;
+#endif
 
 } CXPLAT_DATAPATH_PARTITION;
 

@@ -769,10 +769,53 @@ uint64_t elapsed_ms (clock_type::time_point from)
     return std::chrono::duration_cast<std::chrono::milliseconds> (clock_type::now () - from).count ();
 }
 
+struct recv_pool_diag
+{
+    uint32_t partition_count = 0;
+    uint32_t block_size_bytes = 0;
+    uint64_t live_blocks = 0;
+    uint64_t peak_blocks = 0;
+    std::string partitions = "-";
+};
+
+recv_pool_diag query_recv_pool_diag (const QUIC_API_TABLE *api)
+{
+    recv_pool_diag out;
+#ifdef ZLINK_QUIC_DIAG_RECV_POOL
+    if (api) {
+        QUIC_DIAG_RECV_POOL_STATS stats = {};
+        uint32_t size = sizeof stats;
+        if (QUIC_SUCCEEDED (api->GetParam (
+              nullptr, QUIC_PARAM_GLOBAL_DIAG_RECV_POOL_STATS, &size, &stats))) {
+            out.partition_count = stats.PartitionCount;
+            out.block_size_bytes = stats.BlockSizeBytes;
+            out.live_blocks = stats.TotalLiveBlocks;
+            out.peak_blocks = stats.TotalPeakBlocks;
+            if (stats.PartitionCount > 0) {
+                out.partitions.clear ();
+                const uint32_t shown = std::min<uint32_t> (
+                  stats.PartitionCount, QUIC_DIAG_RECV_POOL_MAX_PARTITIONS);
+                for (uint32_t i = 0; i < shown; ++i) {
+                    if (i > 0)
+                        out.partitions += ';';
+                    out.partitions +=
+                      std::to_string (stats.PartitionLiveBlocks[i]) + '/'
+                      + std::to_string (stats.PartitionPeakBlocks[i]);
+                }
+            }
+        }
+    }
+#else
+    (void) api;
+#endif
+    return out;
+}
+
 struct sampler
 {
     const QUIC_API_TABLE *api;
     const options &o;
+    void *monitor = nullptr;
     const clock_type::time_point start = clock_type::now ();
     clock_type::time_point next = start;
 
@@ -788,8 +831,22 @@ struct sampler
           * (server_receive_window_copy + server_retired_receive_chunk_bytes
              + o.rcvhwm + o.sndhwm + quic_fixed_bytes
              + udp_receive_io_bytes_per_connection);
+        const uint64_t private_bytes = test_process_private_bytes ();
+        uint64_t core_queue_bytes = 0;
+        if (monitor) {
+            zlink_monitor_status_t status = {};
+            if (zlink_monitor_status (monitor, &status) == ZLINK_CONFIG_OK)
+                core_queue_bytes =
+                  status.rcv_bytes_in_flight + status.snd_bytes_in_flight;
+        }
+        const auto diag = query_recv_pool_diag (api);
+        const uint64_t live_bytes = diag.live_blocks * diag.block_size_bytes;
+        const uint64_t peak_bytes = diag.peak_blocks * diag.block_size_bytes;
+        const int64_t heap_unreturned_bytes =
+          static_cast<int64_t> (private_bytes)
+          - static_cast<int64_t> (live_bytes + core_queue_bytes);
         std::printf (
-          "sample,%d,%s,%llu,%zu,%zu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+          "sample,%d,%s,%llu,%zu,%zu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%u,%llu,%llu,%llu,%llu,%lld,%s\n",
           cycle, phase, ull (elapsed_ms (start)), in_use, test_process_handle_count (),
           ull (test_process_resident_kib ()), ull (test_process_peak_resident_kib ()),
           ull (c[QUIC_PERF_COUNTER_CONN_ACTIVE]), ull (c[QUIC_PERF_COUNTER_CONN_CONNECTED]),
@@ -797,7 +854,11 @@ struct sampler
           ull (c[QUIC_PERF_COUNTER_CONN_HANDSHAKE_FAIL]),
           ull (o.pressure () && !o.tls ? proposed : 0),
           ull (o.server && o.pressure () && !o.tls ? configured : 0), ull (rx_bytes),
-          ull (fill_tx_bytes_per_s));
+          ull (fill_tx_bytes_per_s), ull (private_bytes), ull (core_queue_bytes),
+          static_cast<unsigned> (diag.block_size_bytes), ull (diag.live_blocks),
+          ull (diag.peak_blocks), ull (live_bytes), ull (peak_bytes),
+          static_cast<long long> (heap_unreturned_bytes),
+          diag.partitions.c_str ());
         next = clock_type::now () + 1s;
     }
 
@@ -977,6 +1038,9 @@ void phase_fill (const options &o,
         samples.tick ("drain", cycle, in_use (), t.received);
         return t.received == wanted;
     });
+    const auto drain_elapsed_ms = elapsed_ms (drain_start);
+    samples.sample ("drain_end", cycle, in_use (), t.received);
+    std::printf ("drain_done,%d,%s,%llu\n", cycle, role, ull (drain_elapsed_ms));
     print_totals (cycle, role, t, t.received - before);
     if (!drained) {
         const auto now = clock_type::now ();
@@ -1036,6 +1100,7 @@ void run_server (const options &o, const control &ctl, sampler &samples)
 {
     void *ctx = context_for (o);
     core_socket server (ctx, o);
+    samples.monitor = server.monitor;
     check (zlink_bind (server.socket, o.endpoint ().c_str ()) == ZLINK_BIND_OK, "zlink_bind");
     const auto frame = packet (o.frame);
     const bool handshake = o.scenario == "handshake";
@@ -1091,6 +1156,7 @@ void run_server (const options &o, const control &ctl, sampler &samples)
             samples.sample ("handshake_held", cycle, server.by_rid.size ());
             check (server.ready == count && server.by_rid.size () == count,
                    "READY changed while server flight was held");
+            samples.monitor = nullptr;
             close_ms = shutdown_context (o, server, ctx, false);
             ctx = nullptr;
             ctl.write ("listener-stopped");
@@ -1134,6 +1200,7 @@ void run_server (const options &o, const control &ctl, sampler &samples)
             });
             std::printf ("churn_shared,%d,%zu,%zu\n", cycle, shared, shared_already_closed);
         } else if (o.scenario == "term") {
+            samples.monitor = nullptr;
             close_ms = shutdown_context (o, server, ctx, true);
             ctx = nullptr;
         } else if (o.pressure ()) {
@@ -1255,6 +1322,7 @@ void run_server (const options &o, const control &ctl, sampler &samples)
         server.stats = {};
         server.accepted = server.ready = server.disconnected = server.unmatched = 0;
     }
+    samples.monitor = nullptr;
     if (ctx)
         std::printf ("shutdown,server,%llu\n", ull (shutdown_context (o, server, ctx, false)));
     samples.sample ("terminated", o.cycles, 0);
@@ -1794,8 +1862,14 @@ int main (int argc, char **argv)
     }
 #endif
     if (argc == 2 && std::strcmp (argv[1], "--build-info") == 0) {
-        std::printf ("build_sha=%s\nbuild_dirty=%s\n", STREAM_QUIC_BUILD_SHA,
-                     STREAM_QUIC_BUILD_DIRTY);
+#ifdef ZLINK_QUIC_DIAG_RECV_POOL
+        constexpr int diag_recv_pool_enabled = 1;
+#else
+        constexpr int diag_recv_pool_enabled = 0;
+#endif
+        std::printf ("build_sha=%s\nbuild_dirty=%s\ndiag_recv_pool=%d\n",
+                     STREAM_QUIC_BUILD_SHA, STREAM_QUIC_BUILD_DIRTY,
+                     diag_recv_pool_enabled);
         return 0;
     }
 #ifdef _WIN32
@@ -1850,12 +1924,16 @@ int main (int argc, char **argv)
     std::puts ("fill_unblocked,cycle,role,reason,routes");
     std::puts ("drain_timeout,cycle,role,received_bytes,expected_bytes,stalled_routes,window_ms");
     std::puts ("drain_route,cycle,role,routing_id_hex,received_bytes,expected_bytes");
+    std::puts ("drain_done,cycle,role,drain_ms");
     std::puts ("server_receive_queue,cycle,aggregate_pending_bytes,applied_rcvhwm,route_observation");
     std::puts ("tls_buffers,role,socket_index,kernel_sndbuf_bytes,kernel_rcvbuf_bytes");
     std::puts ("monitor_counts,cycle,hwm_bytes,expected_accepted_ready,expected_disconnected,accepted,ready,disconnected,mismatches");
     std::printf ("sample,cycle,phase,elapsed_ms,ready_routes,%s,%s,%s,quic_conn_active,quic_conn_"
                  "connected,quic_stream_active,quic_app_reject,quic_handshake_fail,proposed_budget_"
-                 "bytes,configured_budget_bytes,received_bytes,fill_tx_bytes_per_s\n",
+                 "bytes,configured_budget_bytes,received_bytes,fill_tx_bytes_per_s,"
+                 "private_usage_bytes,core_queue_bytes,recv_pool_block_bytes,"
+                 "recv_pool_live_blocks,recv_pool_peak_blocks,recv_pool_live_bytes,"
+                 "recv_pool_peak_bytes,heap_unreturned_bytes,recv_pool_partitions\n",
                  test_process_handle_metric (), test_process_resident_metric (),
                  test_process_peak_resident_metric ());
     std::puts ("traffic,cycle,sender,accepted_tx_bytes,rx_before_resume,rx_after_resume,eagain,writable,client_cap_stalls,flow_blocked_us,blocked_routes,send_errors,canceled_sends");
