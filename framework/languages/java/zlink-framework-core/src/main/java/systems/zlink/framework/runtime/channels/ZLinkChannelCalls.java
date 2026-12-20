@@ -58,16 +58,20 @@ public final class ZLinkChannelCalls implements ZLinkClient, ZLinkFanoutClient, 
     @Override
     public ZLinkSendCall sendToChannel(String channelName, Object message) {
         rejectAfterRelocationReady("Channel send");
-        ZLinkPayloadEncoding.EncodedPayload encoded = encodePayload(message);
+        Class<?> payloadType = ZLinkPayloadEncoding.declaredType(message);
+        var selected = codecs.sendSelectionFor(payloadType);
+        String packetName = ZLinkPayloadEncoding.resolvePacketName(message);
+        ZLinkFrameworkMultipartView payload =
+                ZLinkPayloadEncoding.encodeMessage(serializer, message, selected.contentType());
         return new ChannelSendCall(
                 access,
                 channelName,
                 null,
-                encoded.payload(),
-                encoded.packetName(),
-                encoded.contentType(),
+                payload,
+                packetName,
+                selected.contentType(),
                 channelEnvelopeNames.get(channelName),
-                encoded.names(),
+                selected.names(),
                 null);
     }
 
