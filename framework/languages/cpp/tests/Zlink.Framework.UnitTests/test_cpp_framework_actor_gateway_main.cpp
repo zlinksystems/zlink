@@ -435,187 +435,242 @@ int main (int argc, char **argv)
     }
     if (source_cleanup_failures () != 0)
         return 1;
+    const auto fail_case = [] (const char *name, int raw, int code) {
+        std::cerr << "actor_gateway failed case=" << name << " raw=" << raw
+                  << " exit=" << code << '\n';
+        return code;
+    };
     if (const auto failed =
           failed_source_retirement_does_not_publish_a_successful_restore_barrier ();
         failed != 0)
-        return 585 + failed;
+        return fail_case (
+          "failed_source_retirement_does_not_publish_a_successful_restore_barrier", failed,
+          585 + failed);
     if (const auto malformed = malformed_actor_left_does_not_abort_its_infrastructure_batch ();
         malformed != 0)
-        return 600 + malformed;
+        return fail_case ("malformed_actor_left_does_not_abort_its_infrastructure_batch",
+                          malformed, 600 + malformed);
     if (const auto cancelled = cancelled_source_transfer_sweeps_early_actor_left (); cancelled != 0)
-        return 590 + cancelled;
+        return fail_case ("cancelled_source_transfer_sweeps_early_actor_left", cancelled,
+                          590 + cancelled);
     if (const auto sweep_race = sweep_preserves_pending_leave_added_after_snapshot ();
         sweep_race != 0) {
-        return 315 + sweep_race;
+        return fail_case ("sweep_preserves_pending_leave_added_after_snapshot", sweep_race,
+                          315 + sweep_race);
     }
     if (const auto reconcile_trap = reconcile_deadline_fast_fails_when_store_shows_source ();
         reconcile_trap != 0) {
-        return 320 + reconcile_trap;
+        return fail_case ("reconcile_deadline_fast_fails_when_store_shows_source",
+                          reconcile_trap, 320 + reconcile_trap);
     }
     if (const auto no_commit = reconcile_deadline_fast_fails_when_store_has_no_commit ();
         no_commit != 0) {
-        return 360 + no_commit;
+        return fail_case ("reconcile_deadline_fast_fails_when_store_has_no_commit", no_commit,
+                          360 + no_commit);
     }
     if (const auto reconcile_adopt = reconcile_deadline_adopts_target_when_store_shows_committed ();
         reconcile_adopt != 0) {
-        return 340 + reconcile_adopt;
+        return fail_case ("reconcile_deadline_adopts_target_when_store_shows_committed",
+                          reconcile_adopt, 340 + reconcile_adopt);
     }
     if (const auto reconcile_indeterminate =
           reconcile_deadline_fast_fails_when_store_is_indeterminate ();
         reconcile_indeterminate != 0) {
-        return 350 + reconcile_indeterminate;
+        return fail_case ("reconcile_deadline_fast_fails_when_store_is_indeterminate",
+                          reconcile_indeterminate, 350 + reconcile_indeterminate);
     }
     if (const auto leave_notify =
           leave_notification_travels_node_level_and_reaches_source_entry_spot_once ();
         leave_notify != 0) {
-        return 330 + leave_notify;
+        return fail_case (
+          "leave_notification_travels_node_level_and_reaches_source_entry_spot_once",
+          leave_notify, 330 + leave_notify);
     }
     if (const auto no_follow_leave = early_actor_left_waits_for_source_transfer_completion (true);
         no_follow_leave != 0)
-        return 500 + no_follow_leave;
+        return fail_case ("early_actor_left_waits_for_source_transfer_completion(no_follow)",
+                          no_follow_leave, 500 + no_follow_leave);
     if (const auto known_leave = known_generation_source_leave_claims_transfer ();
         known_leave != 0) {
-        return 380 + known_leave;
+        return fail_case ("known_generation_source_leave_claims_transfer", known_leave,
+                          380 + known_leave);
     }
     if (const auto early_leave = early_actor_left_waits_for_source_transfer_completion ();
         early_leave != 0) {
-        return 390 + early_leave;
+        return fail_case ("early_actor_left_waits_for_source_transfer_completion", early_leave,
+                          390 + early_leave);
     }
     if (const auto pending = disconnect_notification_survives_pending_dispatcher_completion ();
         pending != 0) {
-        return 190 + pending;
+        return fail_case ("disconnect_notification_survives_pending_dispatcher_completion",
+                          pending, 190 + pending);
     }
     if (const auto pending = session_manager_disconnect_survives_pending_dispatcher_completion ();
         pending != 0) {
-        return 195 + pending;
+        return fail_case ("session_manager_disconnect_survives_pending_dispatcher_completion",
+                          pending, 195 + pending);
     }
     if (const auto pending = relay_request_survives_pending_dispatcher_completion ();
         pending != 0) {
-        return 160 + pending;
+        return fail_case ("relay_request_survives_pending_dispatcher_completion", pending,
+                          160 + pending);
     }
     if (const auto pending = relay_send_survives_pending_dispatcher_completion (); pending != 0) {
-        return 170 + pending;
+        return fail_case ("relay_send_survives_pending_dispatcher_completion", pending,
+                          170 + pending);
     }
     if (const auto queue = session_relay_queue_is_ordered_without_blocking_other_actors ();
         queue != 0) {
-        return 150 + queue;
+        return fail_case ("session_relay_queue_is_ordered_without_blocking_other_actors", queue,
+                          150 + queue);
     }
     if (const auto execution = session_relay_does_not_start_actor_dispatch_on_session_thread ();
         execution != 0) {
-        return 155 + execution;
+        return fail_case ("session_relay_does_not_start_actor_dispatch_on_session_thread",
+                          execution, 155 + execution);
     }
     if (const auto admission = bound_session_relay_admission_is_exact_and_monotonic ();
         admission != 0) {
-        return 140 + admission;
+        return fail_case ("bound_session_relay_admission_is_exact_and_monotonic", admission,
+                          140 + admission);
     }
     if (const auto transition = bound_session_transition_is_atomic_and_idempotent ();
         transition != 0) {
-        return 130 + transition;
+        return fail_case ("bound_session_transition_is_atomic_and_idempotent", transition,
+                          130 + transition);
     }
     if (const auto route_update = authority_only_route_update_keeps_physical_session_current ();
         route_update != 0) {
-        return 180 + route_update;
+        return fail_case ("authority_only_route_update_keeps_physical_session_current",
+                          route_update, 180 + route_update);
     }
     if (const auto identity = actor_identity_validation_is_bounded_and_utf8_exact ();
         identity != 0) {
-        return 120 + identity;
+        return fail_case ("actor_identity_validation_is_bounded_and_utf8_exact", identity,
+                          120 + identity);
     }
     if (const auto relay_scope = relay_dispatch_scope_restores_nested_and_exception_state ();
         relay_scope != 0) {
-        return 110 + relay_scope;
+        return fail_case ("relay_dispatch_scope_restores_nested_and_exception_state", relay_scope,
+                          110 + relay_scope);
     }
     if (const auto relay_await = relay_dispatch_header_follows_handler_await (); relay_await != 0) {
-        return 465 + relay_await;
+        return fail_case ("relay_dispatch_header_follows_handler_await", relay_await,
+                          465 + relay_await);
     }
     if (const auto route_fence = bound_session_route_preserves_private_fences ();
         route_fence != 0) {
-        return 100 + route_fence;
+        return fail_case ("bound_session_route_preserves_private_fences", route_fence,
+                          100 + route_fence);
     }
     if (const auto pending_route = bound_session_route_suspends_until_owner_lane_runs ();
         pending_route != 0) {
-        return 100 + pending_route;
+        return fail_case ("bound_session_route_suspends_until_owner_lane_runs", pending_route,
+                          100 + pending_route);
     }
     if (const auto bound_send = bound_session_send_does_not_publish_caller_location ();
         bound_send != 0) {
-        return 95 + bound_send;
+        return fail_case ("bound_session_send_does_not_publish_caller_location", bound_send,
+                          95 + bound_send);
     }
     if (const auto lifetime =
           app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends ();
         lifetime != 0) {
-        return 390 + lifetime;
+        return fail_case (
+          "app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends", lifetime,
+          390 + lifetime);
     }
     if (const auto relocation_prewarm =
           relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_atomically ();
         relocation_prewarm != 0) {
-        return 370 + relocation_prewarm;
+        return fail_case (
+          "relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_atomically",
+          relocation_prewarm, 370 + relocation_prewarm);
     }
     if (const auto stale_binding =
           stale_binding_registration_and_relocation_prepare_preserve_current_tenure ();
         stale_binding != 0) {
-        return 380 + stale_binding;
+        return fail_case (
+          "stale_binding_registration_and_relocation_prepare_preserve_current_tenure",
+          stale_binding, 380 + stale_binding);
     }
     if (const auto normalized =
           bound_session_ref_normalization_preserves_type_and_rejects_conflicts ();
         normalized != 0) {
-        return 80 + normalized;
+        return fail_case (
+          "bound_session_ref_normalization_preserves_type_and_rejects_conflicts", normalized,
+          80 + normalized);
     }
     if (const auto atomic_route = bound_session_route_installs_sink_and_fence_together ();
         atomic_route != 0) {
-        return 70 + atomic_route;
+        return fail_case ("bound_session_route_installs_sink_and_fence_together", atomic_route,
+                          70 + atomic_route);
     }
     if (const auto context_fence = actor_context_identity_and_source_fence_are_exact ();
         context_fence != 0) {
-        return 90 + context_fence;
+        return fail_case ("actor_context_identity_and_source_fence_are_exact", context_fence,
+                          90 + context_fence);
     }
     if (const auto stale = stale_session_unbind_preserves_rebind (); stale != 0) {
-        return stale;
+        return fail_case ("stale_session_unbind_preserves_rebind", stale, stale);
     }
     if (const auto replaced = replaced_session_find_is_exact_and_disconnects_once ();
         replaced != 0) {
-        return 10 + replaced;
+        return fail_case ("replaced_session_find_is_exact_and_disconnects_once", replaced,
+                          10 + replaced);
     }
     if (const auto bound = bound_actors_are_current_ordered_snapshot (); bound != 0) {
-        return 10 + bound;
+        return fail_case ("bound_actors_are_current_ordered_snapshot", bound, 10 + bound);
     }
     if (const auto notification = failed_binding_notification_ends_the_binding ();
         notification != 0) {
-        return 200 + notification;
+        return fail_case ("failed_binding_notification_ends_the_binding", notification,
+                          200 + notification);
     }
     if (const auto encoder = actor_generation_control_requires_slot_and_generation ();
         encoder != 0) {
-        return 210 + encoder;
+        return fail_case ("actor_generation_control_requires_slot_and_generation", encoder,
+                          210 + encoder);
     }
     if (const auto idempotent = bind_or_get_reuses_same_physical_session_generation ();
         idempotent != 0) {
-        return 155 + idempotent;
+        return fail_case ("bind_or_get_reuses_same_physical_session_generation", idempotent,
+                          155 + idempotent);
     }
     if (const auto atomic_rebind =
           direct_rebind_publication_is_atomic_and_old_disconnect_is_fenced ();
         atomic_rebind != 0) {
-        return 160 + atomic_rebind;
+        return fail_case ("direct_rebind_publication_is_atomic_and_old_disconnect_is_fenced",
+                          atomic_rebind, 160 + atomic_rebind);
     }
     if (const auto stale_destroy = destroyed_or_recreated_actor_ignores_stale_disconnect_handle ();
         stale_destroy != 0) {
-        return 170 + stale_destroy;
+        return fail_case ("destroyed_or_recreated_actor_ignores_stale_disconnect_handle",
+                          stale_destroy, 170 + stale_destroy);
     }
     if (const auto exact = exact_session_generation_mismatch_is_invalid_operation (); exact != 0) {
-        return exact;
+        return fail_case ("exact_session_generation_mismatch_is_invalid_operation", exact, exact);
     }
     const auto one_shot = actor_send_is_one_shot ();
     if (one_shot != 0)
-        return 10 + one_shot;
+        return fail_case ("actor_send_is_one_shot", one_shot, 10 + one_shot);
     const auto reconnect = get_or_create_does_not_reuse_disconnected_record ();
     if (reconnect != 0)
-        return 15 + reconnect;
+        return fail_case ("get_or_create_does_not_reuse_disconnected_record", reconnect,
+                          15 + reconnect);
     const auto foreign = get_or_create_refreshes_foreign_session_record ();
     if (foreign != 0)
-        return 17 + foreign;
+        return fail_case ("get_or_create_refreshes_foreign_session_record", foreign, 17 + foreign);
     const auto disconnected = session_disconnect_is_all_settled_and_token_fenced ();
     if (disconnected != 0)
-        return 20 + disconnected;
+        return fail_case ("session_disconnect_is_all_settled_and_token_fenced", disconnected,
+                          20 + disconnected);
     const auto logical = logical_disconnect_is_selected_and_keeps_session_live ();
     if (logical != 0)
-        return 30 + logical;
+        return fail_case ("logical_disconnect_is_selected_and_keeps_session_live", logical,
+                          30 + logical);
     const auto route = route_update_preserves_object_generation ();
-    return route == 0 ? 0 : 40 + route;
+    return route == 0
+             ? 0
+             : fail_case ("route_update_preserves_object_generation", route, 40 + route);
 }
