@@ -184,8 +184,10 @@ it, it is published.
   observes that the reader went to sleep; the reader publishes that sleep on the same pointer when
   it drains the queue.
 - The running totals each end needs from the other (messages and bytes) are published as a C3
-  ledger. The single writer `exchange(acq_rel)`s the even sequence to odd, release-stores both
-  counters and release-stores the next even value. The reader acquire-loads the sequence, retries
+  ledger. The single writer relaxed-stores the odd sequence, issues a release fence, release-stores both
+  counters and release-stores the next even value. With one writer no RMW is needed. A reader that
+  observes a new counter value synchronizes with that fence, so its trailing sequence load sees at
+  least the odd value and retries. The reader acquire-loads the sequence, retries
   while it is odd, reads both counters, then re-reads the sequence and accepts the pair only when
   the two reads match.
 - The endpoint lock that remains is a cold / control lock, not a hot-path one: swapping the queue
@@ -355,7 +357,7 @@ The per-message hot-path cost is as follows. A steady public send takes no pipe 
 state-word CAS to acquire and one atomic to release. A steady public receive likewise takes no
 mutex in the pipe or the fair queue. A ROUTER or DEALER multipart record keeps one turn through one
 record scope, while PAIR, SUB, and STREAM acquire the turn per frame. Either way, the receive bit
-blocks another data-receive call. At each message boundary the C3 ledger writer issues one sequence exchange and three
+blocks another data-receive call. At each message boundary the C3 ledger writer issues one relaxed store, one release fence and three
 release stores. A mailbox producer takes the lock once per command and signals only on the
 transition above. When no poller and no descriptor consumer is registered, the command owner does not take the
 mailbox lock in `signal_pollers`. That check and poller registration are ordered by a seq_cst fence on each side
