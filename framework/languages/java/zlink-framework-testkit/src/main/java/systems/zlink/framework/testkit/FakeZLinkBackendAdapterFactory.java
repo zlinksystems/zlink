@@ -924,8 +924,8 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         @Override
         public void close() {
             closeMonitorOnce();
-            pollerStopped.countDown();
             super.close();
+            pollerStopped.countDown();
         }
 
         private void closeMonitorOnce() {
@@ -2183,12 +2183,12 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
 
         @Override
         public void close() {
-            readable.release();
             ZLinkBackendStreamReceived next;
             while ((next = received.poll()) != null) {
                 next.close();
             }
             super.close();
+            readable.release();
         }
 
         void dispatchTransportError(RoutingId routingId, int nativeCode, String message) {
@@ -2243,8 +2243,9 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         @Override
         public void close() {
             closed = true;
-            readable.release();
+            // Record first: the released waiter may close its socket right away.
             super.close();
+            readable.release();
         }
     }
 
