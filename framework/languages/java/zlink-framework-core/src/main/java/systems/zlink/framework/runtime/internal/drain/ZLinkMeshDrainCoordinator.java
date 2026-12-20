@@ -58,9 +58,7 @@ public final class ZLinkMeshDrainCoordinator {
 
     public CompletionStage<Void> awaitAllZero() {
         CompletableFuture<?>[] barriers =
-                meshes.values().stream()
-                        .map(state -> state.zero)
-                        .toArray(CompletableFuture[]::new);
+                meshes.values().stream().map(state -> state.zero).toArray(CompletableFuture[]::new);
         return CompletableFuture.allOf(barriers);
     }
 
@@ -128,9 +126,7 @@ public final class ZLinkMeshDrainCoordinator {
 
         static {
             try {
-                STATE =
-                        MethodHandles.lookup()
-                                .findVarHandle(Claim.class, "state", MeshState.class);
+                STATE = MethodHandles.lookup().findVarHandle(Claim.class, "state", MeshState.class);
             } catch (ReflectiveOperationException failure) {
                 throw new ExceptionInInitializerError(failure);
             }

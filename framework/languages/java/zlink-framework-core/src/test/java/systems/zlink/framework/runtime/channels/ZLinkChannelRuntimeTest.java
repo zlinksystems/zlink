@@ -35,16 +35,13 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
-import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.host.ZLinkTestAdmissionFactory;
 import systems.zlink.framework.runtime.internal.backend.*;
-import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkLegacyTopology;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
-import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetricProbe;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -65,7 +62,6 @@ import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -79,7 +75,6 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -2588,8 +2583,10 @@ final class ZLinkChannelRuntimeTest {
             if (requestResult != ZLinkBackendRequestResult.OK) {
                 systems.zlink.contracts.sockets.RequestResult mapped =
                         switch (requestResult) {
-                            case TIMED_OUT -> systems.zlink.contracts.sockets.RequestResult.TIMED_OUT;
-                            case NOT_FOUND -> systems.zlink.contracts.sockets.RequestResult.NOT_FOUND;
+                            case TIMED_OUT ->
+                                    systems.zlink.contracts.sockets.RequestResult.TIMED_OUT;
+                            case NOT_FOUND ->
+                                    systems.zlink.contracts.sockets.RequestResult.NOT_FOUND;
                             case TERMINATED ->
                                     systems.zlink.contracts.sockets.RequestResult.TERMINATED;
                             default -> systems.zlink.contracts.sockets.RequestResult.PROTOCOL_ERROR;
@@ -2753,7 +2750,8 @@ final class ZLinkChannelRuntimeTest {
         public void disconnect(String endpoint) {}
 
         @Override
-        public boolean recv(systems.zlink.contracts.messaging.Received target, ZLinkBackendRecvMode mode) {
+        public boolean recv(
+                systems.zlink.contracts.messaging.Received target, ZLinkBackendRecvMode mode) {
             return ZLinkTestReceived.populate(target, inbound.poll(), this);
         }
 

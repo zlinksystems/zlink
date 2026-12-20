@@ -105,12 +105,15 @@ public final class ZLinkClientServerFailurePropagationTest {
                                 replyCode.set(decoded.header().errorCode());
                                 replyCorr.set(decoded.header().correlationId());
                                 replyBody.set(
-                                        StandardCharsets.UTF_8.decode(decoded.payload()).toString());
+                                        StandardCharsets.UTF_8
+                                                .decode(decoded.payload())
+                                                .toString());
                                 replied.countDown();
                             });
             var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
             assertTrue(dispatcher.dispatchClientServerRaw("orders", valid, permit));
-            assertTrue(replied.await(5, TimeUnit.SECONDS), "Slot.reject must reply to valid request");
+            assertTrue(
+                    replied.await(5, TimeUnit.SECONDS), "Slot.reject must reply to valid request");
             ZLinkTelemetryTestFence.awaitIdle();
 
             assertEquals(1, replyCount.get(), "Slot.reject must reply once to parseable request");
@@ -210,7 +213,9 @@ public final class ZLinkClientServerFailurePropagationTest {
                                 replyCode.set(decoded.header().errorCode());
                                 replyCorr.set(decoded.header().correlationId());
                                 replyBody.set(
-                                        StandardCharsets.UTF_8.decode(decoded.payload()).toString());
+                                        StandardCharsets.UTF_8
+                                                .decode(decoded.payload())
+                                                .toString());
                             });
             var permit = queue.acquireBlocking(ZLinkApplicationJobQueue.Origin.REMOTE);
             assertTrue(dispatcher.dispatchClientServerRaw("orders", req, permit));
@@ -309,7 +314,8 @@ public final class ZLinkClientServerFailurePropagationTest {
                             .count(),
                     "must report RuntimeException reply failure once: " + logs);
 
-            // Case B: reply throws Error -> escapes .handle() into finish(failure); 1 attempt, 1 log.
+            // Case B: reply throws Error -> escapes .handle() into finish(failure); 1 attempt, 1
+            // log.
             logs.clear();
             var errorAttempts = new AtomicInteger();
             Received errReq =

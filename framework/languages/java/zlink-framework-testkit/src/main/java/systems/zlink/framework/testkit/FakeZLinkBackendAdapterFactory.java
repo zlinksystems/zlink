@@ -1018,8 +1018,7 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                 dealerPoller = Zlink.createPoller();
                 dealerEvents = new PollEvents(8);
                 closed = false;
-                Thread pump =
-                        new Thread(this::pumpDealerCompletions, "fake-router-dealer-pump");
+                Thread pump = new Thread(this::pumpDealerCompletions, "fake-router-dealer-pump");
                 pump.setDaemon(true);
                 dealerPump = pump;
                 pump.start();

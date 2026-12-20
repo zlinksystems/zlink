@@ -30,8 +30,7 @@ final class ZLinkTestReceived {
         byte[] rid = source.routingId().map(id -> id.toBytes()).orElse(null);
         List<Message> parts = source.parts();
         boolean hasReply = source.hasDirectReplyPath() || source.requestSeq().isPresent();
-        java.util.function.BiConsumer<
-                        List<Message>, systems.zlink.contracts.sockets.SendFlags>
+        java.util.function.BiConsumer<List<Message>, systems.zlink.contracts.sockets.SendFlags>
                 replySender = null;
         if (source.reply() != null) {
             replySender = (replyParts, flags) -> source.reply().accept(replyParts);

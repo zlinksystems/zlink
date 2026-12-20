@@ -23,8 +23,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 final class ZLinkChannelReceiveLoops implements AutoCloseable {
-    private static final Logger LOGGER =
-            Logger.getLogger(ZLinkChannelReceiveLoops.class.getName());
+    private static final Logger LOGGER = Logger.getLogger(ZLinkChannelReceiveLoops.class.getName());
     private static final Duration RECEIVE_POLL_TIMEOUT = Duration.ofMillis(250);
     private static final long[] LOOP_FAILURE_BACKOFF_MILLIS = {10L, 20L, 50L, 100L};
     private static final long NO_RECORD = -1L;
@@ -51,8 +50,8 @@ final class ZLinkChannelReceiveLoops implements AutoCloseable {
     @FunctionalInterface
     interface RequestHandler {
         /**
-         * Handles one received record with its reserved permit. Returns {@code true} when
-         * ownership of both {@code received} and {@code permit} transferred to a queued record.
+         * Handles one received record with its reserved permit. Returns {@code true} when ownership
+         * of both {@code received} and {@code permit} transferred to a queued record.
          */
         boolean handle(Received received, ZLinkApplicationJobQueue.Permit permit);
     }

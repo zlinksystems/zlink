@@ -91,13 +91,13 @@ class KotlinClientServerDeferredParseTest {
                     val secondReply = CompletableFuture<String>()
                     val first =
                         singlePartRequest(
-                            encodedRequest("orders", "SuspendEcho", "first", "corr-k1"),
+                            encodedRequest("orders", "SuspendEcho", "first", "corr-k1")
                         ) { parts ->
                             firstReply.complete(decodeReplyText(parts))
                         }
                     val second =
                         singlePartRequest(
-                            encodedRequest("orders", "SuspendEcho", "second", "corr-k2"),
+                            encodedRequest("orders", "SuspendEcho", "second", "corr-k2")
                         ) { parts ->
                             secondReply.complete(decodeReplyText(parts))
                         }

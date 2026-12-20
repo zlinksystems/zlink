@@ -13,6 +13,7 @@ final class ZLinkJavaSocketOptions {
      * close.
      */
     private static final Duration FRAMEWORK_LINGER = Duration.ofSeconds(30);
+
     private static final int CLIENT_SERVER_TCP_KEEPALIVE = 1;
     private static final int CLIENT_SERVER_TCP_KEEPALIVE_IDLE_SECONDS = 5;
     private static final int CLIENT_SERVER_TCP_KEEPALIVE_INTERVAL_SECONDS = 5;

@@ -68,7 +68,8 @@ final class ZLinkChannelMessageDispatcher {
                 runtimeEvents == null ? new ZLinkRuntimeEventDispatcher() : runtimeEvents;
     }
 
-    private static final CompletableFuture<Void> COMPLETED = CompletableFuture.completedFuture(null);
+    private static final CompletableFuture<Void> COMPLETED =
+            CompletableFuture.completedFuture(null);
 
     /**
      * Enqueues a raw ClientServer record onto the channel worker without decoding its header or
@@ -78,9 +79,7 @@ final class ZLinkChannelMessageDispatcher {
      * {@code permit}).
      */
     boolean dispatchClientServerRaw(
-            String channelName,
-            Received received,
-            ZLinkApplicationJobQueue.Permit permit) {
+            String channelName, Received received, ZLinkApplicationJobQueue.Permit permit) {
         ZLinkApplicationExecutionScheduler.Owner owner = registry.clientServerQueue(channelName);
         ZLinkClientServerServerState serverState = serverStates.apply(channelName);
         if (owner != null
@@ -176,7 +175,9 @@ final class ZLinkChannelMessageDispatcher {
             Throwable failure) {
         boolean isRequest = received != null && received.replyToken().isPresent();
         String sourceRid =
-                received == null ? null : received.getRoutingId().map(RoutingId::toString).orElse(null);
+                received == null
+                        ? null
+                        : received.getRoutingId().map(RoutingId::toString).orElse(null);
         ZLinkChannelEnvelope.Header replyHeader = record.replyHeader();
         String packetName = record.packetName();
         if (replyHeader == null && isRequest && sourceRid != null) {

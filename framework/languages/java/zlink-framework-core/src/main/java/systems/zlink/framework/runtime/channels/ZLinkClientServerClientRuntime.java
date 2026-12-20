@@ -3,7 +3,6 @@ package systems.zlink.framework.runtime.channels;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkRequestException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
-import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.messaging.RequestSubmission;
@@ -64,11 +63,11 @@ import java.util.logging.Logger;
 /**
  * Owns the single {@code DEALER} socket for one ClientServer client channel.
  *
- * <p>Core owns server selection, peer weights, backpressure bypass, reconnection, and TCP
- * liveness. This runtime owns only endpoint set reconciliation (manual + automatic + local server
- * with loopback deduplication), a lock-free submit/close gate, delayed deadline enforcement for
- * {@link SubmitResult#BACKPRESSURED} requests, unsolicited-data rejection, and Core-based
- * monitoring projection.
+ * <p>Core owns server selection, peer weights, backpressure bypass, reconnection, and TCP liveness.
+ * This runtime owns only endpoint set reconciliation (manual + automatic + local server with
+ * loopback deduplication), a lock-free submit/close gate, delayed deadline enforcement for {@link
+ * SubmitResult#BACKPRESSURED} requests, unsolicited-data rejection, and Core-based monitoring
+ * projection.
  */
 final class ZLinkClientServerClientRuntime implements AutoCloseable {
     private static final Logger LOGGER =
@@ -87,9 +86,7 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
             SUBMIT_STATE =
                     MethodHandles.lookup()
                             .findVarHandle(
-                                    ZLinkClientServerClientRuntime.class,
-                                    "submitState",
-                                    int.class);
+                                    ZLinkClientServerClientRuntime.class, "submitState", int.class);
         } catch (ReflectiveOperationException failure) {
             throw new ExceptionInInitializerError(failure);
         }
@@ -152,7 +149,9 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
         this.dealer = Objects.requireNonNull(dealer, "dealer");
         this.onTopologyChanged = onTopologyChanged == null ? () -> {} : onTopologyChanged;
         this.onReceiveFailure =
-                onReceiveFailure == null ? (ignoredChannel, ignoredFailure) -> {} : onReceiveFailure;
+                onReceiveFailure == null
+                        ? (ignoredChannel, ignoredFailure) -> {}
+                        : onReceiveFailure;
         this.nanoTime = nanoTime == null ? System::nanoTime : nanoTime;
         this.backpressuredDeadlines =
                 new ZLinkServiceOperationRegistry(
@@ -1188,8 +1187,8 @@ final class ZLinkClientServerClientRuntime implements AutoCloseable {
     }
 
     /**
-     * Drains up to {@link #MAX_UNSOLICITED_DRAIN_PER_TURN} unsolicited non-reply DATA frames in
-     * one poller turn so a flood from a misbehaving peer cannot starve monitor events or
+     * Drains up to {@link #MAX_UNSOLICITED_DRAIN_PER_TURN} unsolicited non-reply DATA frames in one
+     * poller turn so a flood from a misbehaving peer cannot starve monitor events or
      * connection-attempt updates. Every unsolicited message is still logged and reported.
      *
      * @return {@code true} when the per-turn cap was hit and more unsolicited data may remain

@@ -26,7 +26,9 @@ public final class ZLinkApplicationJobContext {
                 new State(Objects.requireNonNull(permit, "permit"), new QueuedOwnership(permit)));
     }
 
-    /** Enters a pre-owned permit carried directly by a record without allocating State/ownership. */
+    /**
+     * Enters a pre-owned permit carried directly by a record without allocating State/ownership.
+     */
     public static Scope enterDirectPermit(DirectPermit directPermit) {
         Objects.requireNonNull(directPermit, "directPermit");
         if (directPermit.currentPermit() == null) {
@@ -79,9 +81,7 @@ public final class ZLinkApplicationJobContext {
 
     /** Re-enters a permit already owned by a queued Framework job. */
     public static Scope enterQueued(QueuedOwnership ownership) {
-        return ownership == null
-                ? NOOP
-                : enter(new State(ownership.currentPermit(), ownership));
+        return ownership == null ? NOOP : enter(new State(ownership.currentPermit(), ownership));
     }
 
     /** Test/direct-invocation bridge for a permit already marked queued. */

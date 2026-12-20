@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
@@ -202,10 +203,7 @@ class ZLinkClientServerDrainOrderTest {
                     serverHost
                             .listenerStatus(ZLinkListenerKind.CLIENT_SERVER, "store-drain")
                             .endpoint();
-            clientOptions
-                    .addClientServerChannel("store-drain")
-                    .client()
-                    .connect(serverEndpoint);
+            clientOptions.addClientServerChannel("store-drain").client().connect(serverEndpoint);
 
             try (ZLinkFrameworkRuntime clientHost =
                     ZLinkFrameworkRuntime.startHost(
@@ -335,10 +333,7 @@ class ZLinkClientServerDrainOrderTest {
                             .endpoint();
 
             DefaultZLinkFrameworkOptions clientOptions = new DefaultZLinkFrameworkOptions();
-            clientOptions
-                    .addClientServerChannel("queued-drain")
-                    .client()
-                    .connect(serverEndpoint);
+            clientOptions.addClientServerChannel("queued-drain").client().connect(serverEndpoint);
 
             try (ZLinkFrameworkRuntime clientHost =
                     ZLinkFrameworkRuntime.startHost(
@@ -477,7 +472,8 @@ class ZLinkClientServerDrainOrderTest {
 
                 @Override
                 public ZLinkBackendRouterSocket createRouterSocket(ZLinkBackendContext context) {
-                    SpyRouterSocket wrapped = new SpyRouterSocket(inner.createRouterSocket(context));
+                    SpyRouterSocket wrapped =
+                            new SpyRouterSocket(inner.createRouterSocket(context));
                     lastRouter.set(wrapped);
                     return wrapped;
                 }

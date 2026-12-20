@@ -48,7 +48,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -124,8 +123,18 @@ final class ZLinkClientServerSingleDealerTest {
             routerB.bind("tcp://127.0.0.1:*");
             String epA = routerA.options().lastEndpoint();
             String epB = routerB.options().lastEndpoint();
-            poller.add(routerA, 1L, PollEventFlags.POLLIN, PollEventFlags.POLLOUT, PollEventFlags.POLLCOMPLETION);
-            poller.add(routerB, 2L, PollEventFlags.POLLIN, PollEventFlags.POLLOUT, PollEventFlags.POLLCOMPLETION);
+            poller.add(
+                    routerA,
+                    1L,
+                    PollEventFlags.POLLIN,
+                    PollEventFlags.POLLOUT,
+                    PollEventFlags.POLLCOMPLETION);
+            poller.add(
+                    routerB,
+                    2L,
+                    PollEventFlags.POLLIN,
+                    PollEventFlags.POLLOUT,
+                    PollEventFlags.POLLCOMPLETION);
 
             DefaultZLinkFrameworkOptions clientOpts = new DefaultZLinkFrameworkOptions();
             clientOpts.addClientServerChannel("work").client().connect(epA).connect(epB);
@@ -153,7 +162,9 @@ final class ZLinkClientServerSingleDealerTest {
                                 byte kind = recv.singlePartOrThrow().dataBuffer().get(0);
                                 seenKinds.add((int) kind);
                                 seenClientRids.add(recv.getRoutingId().orElseThrow());
-                                var dec = ZLinkChannelEnvelope.decodeRecord(List.of(recv.singlePartOrThrow()), false);
+                                var dec =
+                                        ZLinkChannelEnvelope.decodeRecord(
+                                                List.of(recv.singlePartOrThrow()), false);
                                 List<Message> replyParts =
                                         ZLinkChannelEnvelope.encodeRecord(
                                                 ZLinkChannelEnvelope.reply(dec.header()),
@@ -208,8 +219,7 @@ final class ZLinkClientServerSingleDealerTest {
                 ZLinkFrameworkRuntime srvB = start(srvBOpts)) {
             String epA = srvA.listenerStatus(ZLinkListenerKind.CLIENT_SERVER, "dedup").endpoint();
             int colon = epA.lastIndexOf(':');
-            String altNotation =
-                    "TCP://127.0.0.1:0" + epA.substring(colon + 1) + "/";
+            String altNotation = "TCP://127.0.0.1:0" + epA.substring(colon + 1) + "/";
 
             DefaultZLinkFrameworkOptions clientOpts = new DefaultZLinkFrameworkOptions();
             clientOpts.addLocationStore(store);
@@ -225,7 +235,8 @@ final class ZLinkClientServerSingleDealerTest {
                         Duration.ofSeconds(5),
                         "expected automatic discovery alongside manual endpoint, deduplicated to 2");
 
-                // Confirm requests reach BOTH server A (manual+auto dedup) and server B (auto only).
+                // Confirm requests reach BOTH server A (manual+auto dedup) and server B (auto
+                // only).
                 boolean sawA = false;
                 boolean sawB = false;
                 for (int i = 0; i < 40 && !(sawA && sawB); i++) {
@@ -294,7 +305,8 @@ final class ZLinkClientServerSingleDealerTest {
             ZLinkClientServerClientRuntime clientRuntime =
                     ZLinkFrameworkRuntimeTestAccess.channels(runtime)
                             .clientServerClientRuntime("local");
-            assertEquals(Set.of("tcp://localhost:" + port), clientRuntime.connectedEndpointsSnapshot());
+            assertEquals(
+                    Set.of("tcp://localhost:" + port), clientRuntime.connectedEndpointsSnapshot());
             EchoRes reply =
                     runtime.client()
                             .requestToChannel("local", new EchoReq("hi"))
@@ -335,7 +347,8 @@ final class ZLinkClientServerSingleDealerTest {
                                         && st.targets().size() == 1
                                         && st.targets().getFirst().weight() == 0);
 
-                // Weight 0 must WAIT and expire with DEADLINE_EXCEEDED, never immediate UNAVAILABLE.
+                // Weight 0 must WAIT and expire with DEADLINE_EXCEEDED, never immediate
+                // UNAVAILABLE.
                 long startNanos = System.nanoTime();
                 CompletionException timeoutEx =
                         assertThrows(
@@ -350,7 +363,8 @@ final class ZLinkClientServerSingleDealerTest {
                 long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
                 assertEquals(
                         ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                        assertInstanceOf(ZLinkFrameworkException.class, timeoutEx.getCause()).kind());
+                        assertInstanceOf(ZLinkFrameworkException.class, timeoutEx.getCause())
+                                .kind());
                 assertTrue(elapsedMs >= 180, "must wait for deadline, elapsedMs=" + elapsedMs);
 
                 // Submit pending send + request while weight == 0, then flip to weight 100.
@@ -439,8 +453,18 @@ final class ZLinkClientServerSingleDealerTest {
             routerB.bind("tcp://127.0.0.1:*");
             String epA = routerA.options().lastEndpoint();
             String epB = routerB.options().lastEndpoint();
-            poller.add(routerA, 1L, PollEventFlags.POLLIN, PollEventFlags.POLLOUT, PollEventFlags.POLLCOMPLETION);
-            poller.add(routerB, 2L, PollEventFlags.POLLIN, PollEventFlags.POLLOUT, PollEventFlags.POLLCOMPLETION);
+            poller.add(
+                    routerA,
+                    1L,
+                    PollEventFlags.POLLIN,
+                    PollEventFlags.POLLOUT,
+                    PollEventFlags.POLLCOMPLETION);
+            poller.add(
+                    routerB,
+                    2L,
+                    PollEventFlags.POLLIN,
+                    PollEventFlags.POLLOUT,
+                    PollEventFlags.POLLCOMPLETION);
 
             DefaultZLinkFrameworkOptions cliOpts = new DefaultZLinkFrameworkOptions();
             cliOpts.addClientServerChannel("disc").client().connect(epA).connect(epB);
@@ -488,7 +512,9 @@ final class ZLinkClientServerSingleDealerTest {
                 assertNotNull(recA, "router A must receive one request");
                 assertNotNull(recB, "router B must receive one request");
 
-                var headerB = ZLinkChannelEnvelope.decodeRecord(List.of(recB.singlePartOrThrow()), false).header();
+                var headerB =
+                        ZLinkChannelEnvelope.decodeRecord(List.of(recB.singlePartOrThrow()), false)
+                                .header();
                 String payloadA =
                         StandardCharsets.UTF_8
                                 .decode(
@@ -629,8 +655,7 @@ final class ZLinkClientServerSingleDealerTest {
      * registered before completion on Request #1 must NOT block Request #2 on the same channel.
      */
     @Test
-    void blockingThenAcceptOnFirstRequestDoesNotStallSecondRequestOnSameChannel()
-            throws Exception {
+    void blockingThenAcceptOnFirstRequestDoesNotStallSecondRequestOnSameChannel() throws Exception {
         EchoHandler.tag = "ISO";
         EchoHandler.holdGate = null;
 
@@ -716,9 +741,7 @@ final class ZLinkClientServerSingleDealerTest {
                 awaitStatus(
                         cli,
                         "bp",
-                        st ->
-                                st.readyTargetCount() == 1
-                                        && st.targets().getFirst().weight() == 0);
+                        st -> st.readyTargetCount() == 1 && st.targets().getFirst().weight() == 0);
                 ZLinkClientServerClientRuntime clientRuntime =
                         ZLinkFrameworkRuntimeTestAccess.channels(cli)
                                 .clientServerClientRuntime("bp");
@@ -733,7 +756,8 @@ final class ZLinkClientServerSingleDealerTest {
                         clientRuntime.backpressuredRegistrationCount() >= 1,
                         "BACKPRESSURED request must register in backpressuredDeadlines");
 
-                // Open server at +120ms so binding admits late, while server holds reply past 350ms.
+                // Open server at +120ms so binding admits late, while server holds reply past
+                // 350ms.
                 Thread.sleep(120);
                 srv.channelRuntimeOptions()
                         .clientServerChannel("bp")
@@ -854,7 +878,12 @@ final class ZLinkClientServerSingleDealerTest {
             router.setRoutingId(RoutingId.from("unsol-srv"));
             router.bind("tcp://127.0.0.1:*");
             String ep = router.options().lastEndpoint();
-            poller.add(router, 1L, PollEventFlags.POLLIN, PollEventFlags.POLLOUT, PollEventFlags.POLLCOMPLETION);
+            poller.add(
+                    router,
+                    1L,
+                    PollEventFlags.POLLIN,
+                    PollEventFlags.POLLOUT,
+                    PollEventFlags.POLLCOMPLETION);
 
             DefaultZLinkFrameworkOptions cliOpts = new DefaultZLinkFrameworkOptions();
             cliOpts.addClientServerChannel("unsol").client().connect(ep);
@@ -864,7 +893,8 @@ final class ZLinkClientServerSingleDealerTest {
                 ZLinkChannelRuntime chRuntime = ZLinkFrameworkRuntimeTestAccess.channels(cli);
                 long errorsBefore = chRuntime.reportedDispatchErrorCount();
 
-                // Send request #1 to discover client's RoutingId, push unsolicited DATA, then reply.
+                // Send request #1 to discover client's RoutingId, push unsolicited DATA, then
+                // reply.
                 CompletableFuture<EchoRes> req1 =
                         cli.client()
                                 .requestToChannel("unsol", new EchoReq("first"))
@@ -873,8 +903,11 @@ final class ZLinkClientServerSingleDealerTest {
                                 .toCompletableFuture();
                 Received r1 = recvRouter(poller, router, Duration.ofSeconds(3));
                 RoutingId clientRid = r1.getRoutingId().orElseThrow();
-                var h1 = ZLinkChannelEnvelope.decodeRecord(List.of(r1.singlePartOrThrow()), false).header();
-                try (Message unsolicited = Message.from("unsolicited-data".getBytes(StandardCharsets.UTF_8))) {
+                var h1 =
+                        ZLinkChannelEnvelope.decodeRecord(List.of(r1.singlePartOrThrow()), false)
+                                .header();
+                try (Message unsolicited =
+                        Message.from("unsolicited-data".getBytes(StandardCharsets.UTF_8))) {
                     router.send(clientRid).message(unsolicited).submit();
                 }
                 List<Message> reply1 =
@@ -893,7 +926,8 @@ final class ZLinkClientServerSingleDealerTest {
                         Duration.ofSeconds(3),
                         "unsolicited DATA on client DEALER must report PROTOCOL_ERROR");
                 assertTrue(
-                        loggedWarnings.stream().anyMatch(msg -> msg.contains("unexpected non-reply")),
+                        loggedWarnings.stream()
+                                .anyMatch(msg -> msg.contains("unexpected non-reply")),
                         "unsolicited DATA warning must be logged: " + loggedWarnings);
 
                 // Connection remains open: a follow-up request still succeeds.
@@ -904,7 +938,9 @@ final class ZLinkClientServerSingleDealerTest {
                                 .submit(EchoRes.class)
                                 .toCompletableFuture();
                 Received r2 = recvRouter(poller, router, Duration.ofSeconds(3));
-                var h2 = ZLinkChannelEnvelope.decodeRecord(List.of(r2.singlePartOrThrow()), false).header();
+                var h2 =
+                        ZLinkChannelEnvelope.decodeRecord(List.of(r2.singlePartOrThrow()), false)
+                                .header();
                 List<Message> reply2 =
                         ZLinkChannelEnvelope.encodeRecord(
                                 ZLinkChannelEnvelope.reply(h2), Message.from("{\"text\":\"r2\"}"));
@@ -949,7 +985,8 @@ final class ZLinkClientServerSingleDealerTest {
             assertEquals(1, initial.targets().size());
             assertEquals(ZLinkPeerState.READY, initial.targets().getFirst().state());
 
-            // Drain sets router peerWeight(0); DEALER observes weight 0 (readyTargetCount == 1, isReady == false).
+            // Drain sets router peerWeight(0); DEALER observes weight 0 (readyTargetCount == 1,
+            // isReady == false).
             ZLinkFrameworkRuntimeTestAccess.channels(cs).markClientServerDraining();
             ZLinkClientServerStatus drained =
                     awaitStatus(
@@ -964,7 +1001,8 @@ final class ZLinkClientServerSingleDealerTest {
             assertEquals(ZLinkPeerState.READY, drained.targets().getFirst().state());
         }
 
-        // Part 2 (M1, Core 31723f7418): localhost server restart recovers ready, new RID, and new weight.
+        // Part 2 (M1, Core 31723f7418): localhost server restart recovers ready, new RID, and new
+        // weight.
         int port = freePort();
 
         DefaultZLinkFrameworkOptions srv1Opts = new DefaultZLinkFrameworkOptions();

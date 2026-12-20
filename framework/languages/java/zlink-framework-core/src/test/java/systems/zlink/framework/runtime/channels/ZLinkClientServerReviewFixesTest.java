@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
@@ -228,7 +229,8 @@ final class ZLinkClientServerReviewFixesTest {
             assertEquals(1L, probe.durationCount("r3-cancel", "channel", "cancelled"));
 
             // Now deliver a late reply -> must be closed without double-recording metric.
-            Message latePart = Message.from("{\"value\":\"late\"}".getBytes(StandardCharsets.UTF_8));
+            Message latePart =
+                    Message.from("{\"value\":\"late\"}".getBytes(StandardCharsets.UTF_8));
             assertTrue(latePart.refCount() > 0);
             deferredReply.complete(List.of(latePart));
 
@@ -269,8 +271,7 @@ final class ZLinkClientServerReviewFixesTest {
                                 Duration.ofSeconds(5),
                                 parts ->
                                         new String(
-                                                parts.get(0).toByteArray(),
-                                                StandardCharsets.UTF_8),
+                                                parts.get(0).toByteArray(), StandardCharsets.UTF_8),
                                 null,
                                 ZLinkRequestMetrics.NO_START);
                 assertTrue(req.refCount() > 0);
@@ -308,8 +309,7 @@ final class ZLinkClientServerReviewFixesTest {
                                 null,
                                 ZLinkRequestMetrics.NO_START);
                 assertTrue(stage.toCompletableFuture().cancel(false));
-                assertThrows(
-                        CancellationException.class, () -> stage.toCompletableFuture().join());
+                assertThrows(CancellationException.class, () -> stage.toCompletableFuture().join());
                 assertEquals(0, req.refCount(), "record must close on cancel");
                 assertTrue(admitted.isCancelled(), "binding admitted must be cancelled");
                 assertTrue(reply.isCancelled(), "binding reply must be cancelled");
@@ -413,7 +413,8 @@ final class ZLinkClientServerReviewFixesTest {
             connects.clear();
             disconnects.clear();
 
-            // Register localhost first, then 127.0.0.1 -> only localhost (first) must stay connected.
+            // Register localhost first, then 127.0.0.1 -> only localhost (first) must stay
+            // connected.
             client.addManualEndpoint("tcp://localhost:45123");
             client.addManualEndpoint("tcp://127.0.0.1:45123");
 
@@ -462,12 +463,17 @@ final class ZLinkClientServerReviewFixesTest {
     @Test
     void lateMonitorEventsForRemovedEndpointAreIgnored() throws Exception {
         AtomicInteger topologySignals = new AtomicInteger();
-        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events = new ConcurrentLinkedQueue<>();
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =
+                new ConcurrentLinkedQueue<>();
         AtomicReference<List<ConnectionAttempt>> attemptsRef = new AtomicReference<>(List.of());
         PollerControlledDealer dealer = new PollerControlledDealer(events, attemptsRef);
         try (ZLinkClientServerClientRuntime client =
                 new ZLinkClientServerClientRuntime(
-                        "late-mon", dealer, topologySignals::incrementAndGet, null, System::nanoTime)) {
+                        "late-mon",
+                        dealer,
+                        topologySignals::incrementAndGet,
+                        null,
+                        System::nanoTime)) {
             client.addManualEndpoint("tcp://127.0.0.1:45300");
             client.removeManualEndpoint("tcp://127.0.0.1:45300");
             assertEquals(0, client.connectedEndpointCount());
@@ -486,15 +492,21 @@ final class ZLinkClientServerReviewFixesTest {
             dealer.triggerTurn(ZLinkBackendDealerSocket.EVENT_MONITOR_READY);
             dealer.awaitProcessedTurns(1);
 
-            assertEquals(signalsBefore, topologySignals.get(), "late monitor event must not signal topology");
-            assertTrue(client.targetSnapshots().isEmpty(), "removed endpoint must not appear in targets");
+            assertEquals(
+                    signalsBefore,
+                    topologySignals.get(),
+                    "late monitor event must not signal topology");
+            assertTrue(
+                    client.targetSnapshots().isEmpty(),
+                    "removed endpoint must not appear in targets");
         }
     }
 
     @Test
     void disconnectedManualTargetRetainsLastRidAndResetWeightWhileAutoPrefersDescriptorRid()
             throws Exception {
-        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events = new ConcurrentLinkedQueue<>();
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =
+                new ConcurrentLinkedQueue<>();
         ConnectionFailure noFailure =
                 new ConnectionFailure(
                         ConnectionFailureKind.NONE, ConnectionFailureStage.NONE, 0, 0L);
@@ -633,7 +645,8 @@ final class ZLinkClientServerReviewFixesTest {
         channel.enableClient();
         sockets.registerChannel(channel);
 
-        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events = new ConcurrentLinkedQueue<>();
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =
+                new ConcurrentLinkedQueue<>();
         AtomicReference<List<ConnectionAttempt>> attemptsRef =
                 new AtomicReference<>(
                         List.of(
@@ -683,9 +696,11 @@ final class ZLinkClientServerReviewFixesTest {
     }
 
     @Test
-    void pollerSurvivesMonitorAndCallbackExceptionsWithoutClosingDealerAndBacksOffRepeatedWaitErrors()
-            throws Exception {
-        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events = new ConcurrentLinkedQueue<>();
+    void
+            pollerSurvivesMonitorAndCallbackExceptionsWithoutClosingDealerAndBacksOffRepeatedWaitErrors()
+                    throws Exception {
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =
+                new ConcurrentLinkedQueue<>();
         AtomicReference<List<ConnectionAttempt>> attemptsRef = new AtomicReference<>(List.of());
         AtomicBoolean dealerClosed = new AtomicBoolean(false);
         AtomicBoolean throwInMonitorOnce = new AtomicBoolean(true);
@@ -727,7 +742,8 @@ final class ZLinkClientServerReviewFixesTest {
                         () -> {
                             topologyCalls.incrementAndGet();
                             if (throwInTopology.compareAndSet(true, false)) {
-                                throw new IllegalStateException("simulated topology callback failure");
+                                throw new IllegalStateException(
+                                        "simulated topology callback failure");
                             }
                         },
                         (ch, err) -> {
@@ -801,7 +817,8 @@ final class ZLinkClientServerReviewFixesTest {
     @Test
     void unsolicitedDataFloodIsCappedPerTurnSoMonitorEventsAreNotStarvedAndAllMessagesAreReported()
             throws Exception {
-        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events = new ConcurrentLinkedQueue<>();
+        ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events =
+                new ConcurrentLinkedQueue<>();
         AtomicReference<List<ConnectionAttempt>> attemptsRef = new AtomicReference<>(List.of());
         int totalUnsolicited = 150;
         AtomicInteger remainingUnsolicited = new AtomicInteger(totalUnsolicited);
@@ -1087,7 +1104,8 @@ final class ZLinkClientServerReviewFixesTest {
         private final ConcurrentLinkedQueue<ZLinkBackendSocketMonitorEvent> events;
         private final AtomicReference<List<ConnectionAttempt>> attempts;
         private final ConcurrentLinkedQueue<Integer> wakeMasks = new ConcurrentLinkedQueue<>();
-        private final java.util.concurrent.Semaphore wakeSem = new java.util.concurrent.Semaphore(0);
+        private final java.util.concurrent.Semaphore wakeSem =
+                new java.util.concurrent.Semaphore(0);
         private final AtomicInteger processedTurns = new AtomicInteger();
         private volatile boolean closed;
 

@@ -209,25 +209,29 @@ final class ZLinkTopologyRuntimeViewsTest {
                                             yield null;
                                         }
                                         case "recvMonitorDontWait" -> null;
-                                        case "connectionAttemptsSnapshot" -> java.util.List.of(
-                                                new systems.zlink.contracts.sockets
-                                                        .ConnectionAttempt(
-                                                        "tcp://127.0.0.1:7001",
-                                                        1L,
-                                                        0L,
-                                                        0L,
-                                                        systems.zlink.contracts.sockets
-                                                                .ConnectionAttemptState
-                                                                .CONNECTING,
+                                        case "connectionAttemptsSnapshot" ->
+                                                java.util.List.of(
                                                         new systems.zlink.contracts.sockets
-                                                                .ConnectionFailure(
+                                                                .ConnectionAttempt(
+                                                                "tcp://127.0.0.1:7001",
+                                                                1L,
+                                                                0L,
+                                                                0L,
                                                                 systems.zlink.contracts.sockets
-                                                                        .ConnectionFailureKind.NONE,
-                                                                systems.zlink.contracts.sockets
-                                                                        .ConnectionFailureStage
-                                                                        .NONE,
-                                                                0,
-                                                                0L)));
+                                                                        .ConnectionAttemptState
+                                                                        .CONNECTING,
+                                                                new systems.zlink.contracts.sockets
+                                                                        .ConnectionFailure(
+                                                                        systems.zlink.contracts
+                                                                                .sockets
+                                                                                .ConnectionFailureKind
+                                                                                .NONE,
+                                                                        systems.zlink.contracts
+                                                                                .sockets
+                                                                                .ConnectionFailureStage
+                                                                                .NONE,
+                                                                        0,
+                                                                        0L)));
                                         case "setChannelName",
                                                 "configureClientServerOptions",
                                                 "enableClientServerPoller",
@@ -239,8 +243,9 @@ final class ZLinkTopologyRuntimeViewsTest {
                                             }
                                             yield null;
                                         }
-                                        default -> throw new UnsupportedOperationException(
-                                                method.getName());
+                                        default ->
+                                                throw new UnsupportedOperationException(
+                                                        method.getName());
                                     };
                                 });
         var client =
