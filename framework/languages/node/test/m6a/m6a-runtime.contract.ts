@@ -2363,9 +2363,7 @@ test('channel send projects absent routes and propagates other admission failure
         undefined,
         ServiceWireCommand.admit
       );
-      (
-        runtime as unknown as { router: Pick<ZLinkRawRouterPort, 'submitSend'> }
-      ).router = {
+      (runtime as unknown as { router: Pick<ZLinkRawRouterPort, 'submitSend'> }).router = {
         submitSend() {
           return { result: SubmitResult.Backpressured, admitted: Promise.reject(cause) };
         }
