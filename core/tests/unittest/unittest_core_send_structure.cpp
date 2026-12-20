@@ -144,8 +144,10 @@ class lb_test_harness_t
 
     void teardown (zlink::lb_t &lb_)
     {
-        for (size_t i = 0; i < _attached.size (); ++i)
-            lb_.pipe_terminated (_attached[i]);
+        for (size_t i = 0; i < _attached.size (); ++i) {
+            if (lb_.contains (_attached[i]))
+                lb_.pipe_terminated (_attached[i]);
+        }
         _attached.clear ();
 
         for (size_t i = 0; i < _endpoints.size (); ++i)
@@ -1660,6 +1662,888 @@ void test_4_5_router_complete_record_handover ()
     test_context_socket_close (dealer1);
     test_context_socket_close (router);
 }
+
+bool noop_accept_observer (zlink::pipe_t *,
+                           void *userdata_,
+                           zlink::pipe_write_observer_phase_t phase_,
+                           zlink::command_t *)
+{
+    if (phase_ == zlink::pipe_write_observer_commit && userdata_)
+        ++(*static_cast<int *> (userdata_));
+    return phase_ == zlink::pipe_write_observer_prepare
+           || phase_ == zlink::pipe_write_observer_commit
+           || phase_ == zlink::pipe_write_observer_finish;
+}
+
+void await_monitor_event (void *monitor_, uint64_t expected_event_)
+{
+    for (int i = 0; i < 2000; ++i) {
+        zlink_monitor_event_t ev;
+        memset (&ev, 0, sizeof (ev));
+        const zlink_recv_result_t rc = zlink_socket_monitor_recv (
+          monitor_, &ev, ZLINK_RECV_FLAGS_DONTWAIT);
+        if (rc == ZLINK_RECV_NO_DATA) {
+            msleep (1);
+            continue;
+        }
+        TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, rc);
+        if (ev.event == expected_event_)
+            return;
+    }
+    TEST_FAIL_MESSAGE ("timed out waiting for expected monitor event");
+}
+
+// 후속 10 Item 1: DEALER 2-part and 3-part ZLINK_SEND_FLAGS_NONE sends (over
+// inproc and TCP) use the shared complete-record fast path with zero retry
+// copies and exact single-free ownership. Reverting dealer_t::xtry_send_complete_record
+// causes the test_complete_record_fast_count assertions below to fail.
+void test_f10_dealer_complete_record_two_and_three_parts ()
+{
+    const bool transports[2] = {false, true}; // inproc, tcp
+    for (int t = 0; t != 2; ++t) {
+        const bool use_tcp = transports[t];
+        void *sender = test_context_socket (ZLINK_SOCKET_DEALER);
+        void *receiver = test_context_socket (ZLINK_SOCKET_DEALER);
+        configure_basic_socket (sender);
+        configure_basic_socket (receiver);
+
+        char endpoint[MAX_SOCKET_STRING];
+        if (use_tcp) {
+            bind_loopback_ipv4 (receiver, endpoint, sizeof (endpoint));
+            TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                                   zlink_connect (sender, endpoint));
+        } else {
+            snprintf (endpoint, sizeof (endpoint), "inproc://test_f10_d_%d", t);
+            TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK,
+                                   zlink_bind (receiver, endpoint));
+            TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                                   zlink_connect (sender, endpoint));
+        }
+
+        // Warm up pipe readiness via a 1-part send (does NOT use multipart
+        // complete-record path).
+        zlink::socket_base_t *const sender_core =
+          as_socket_handle (sender).socket;
+        TEST_ASSERT_NOT_NULL (sender_core);
+
+        const uint64_t fast_before_1 =
+          sender_core->test_complete_record_fast_count ();
+        zlink_msg_t one;
+        init_msg_str (&one, "warmup");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send (sender, &one, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+        TEST_ASSERT_EQUAL_UINT64 (
+          fast_before_1, sender_core->test_complete_record_fast_count ());
+
+        zlink_msg_t rparts[4];
+        size_t rcount = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_recv (receiver, NULL, rparts, 4, &rcount,
+                      ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT (1, rcount);
+        TEST_ASSERT_TRUE (msg_equals (&rparts[0], "warmup"));
+        zlink_multipart_close (rparts, rcount);
+
+        // 2-part NONE send with tracked heap buffers -> complete-record fast
+        // path, 0 retry copies, exact single free.
+        const uint64_t fast_before_2 =
+          sender_core->test_complete_record_fast_count ();
+        const uint64_t copies_before_2 =
+          sender_core->test_send_attempt_part_copy_count ();
+        tracked_buffer_t b2_0;
+        tracked_buffer_t b2_1;
+        zlink_msg_t parts2[2];
+        init_tracked_heap_msg (&parts2[0], 128, 'A', &b2_0);
+        init_tracked_heap_msg (&parts2[1], 192, 'B', &b2_1);
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send (sender, parts2, 2, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+        TEST_ASSERT_EQUAL_UINT64 (
+          fast_before_2 + 1, sender_core->test_complete_record_fast_count ());
+        TEST_ASSERT_EQUAL_UINT64 (
+          copies_before_2, sender_core->test_send_attempt_part_copy_count ());
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts2[0]));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts2[1]));
+
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_recv (receiver, NULL, rparts, 4, &rcount,
+                      ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT (2, rcount);
+        TEST_ASSERT_EQUAL_UINT (128, zlink_msg_size (&rparts[0]));
+        TEST_ASSERT_EQUAL_UINT (192, zlink_msg_size (&rparts[1]));
+        TEST_ASSERT_EQUAL_UINT8 (
+          'A', static_cast<unsigned char *> (zlink_msg_data (&rparts[0]))[0]);
+        TEST_ASSERT_EQUAL_UINT8 (
+          'B', static_cast<unsigned char *> (zlink_msg_data (&rparts[1]))[0]);
+        zlink_multipart_close (rparts, rcount);
+        TEST_ASSERT_EQUAL_INT (
+          1, b2_0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (
+          1, b2_1.free_count.load (std::memory_order_acquire));
+
+        // 3-part NONE send with tracked heap buffers -> complete-record fast
+        // path, 0 retry copies, exact single free.
+        const uint64_t fast_before_3 =
+          sender_core->test_complete_record_fast_count ();
+        const uint64_t copies_before_3 =
+          sender_core->test_send_attempt_part_copy_count ();
+        tracked_buffer_t b3_0;
+        tracked_buffer_t b3_1;
+        tracked_buffer_t b3_2;
+        zlink_msg_t parts3[3];
+        init_tracked_heap_msg (&parts3[0], 96, 'X', &b3_0);
+        init_tracked_heap_msg (&parts3[1], 144, 'Y', &b3_1);
+        init_tracked_heap_msg (&parts3[2], 208, 'Z', &b3_2);
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send (sender, parts3, 3, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+        TEST_ASSERT_EQUAL_UINT64 (
+          fast_before_3 + 1, sender_core->test_complete_record_fast_count ());
+        TEST_ASSERT_EQUAL_UINT64 (
+          copies_before_3, sender_core->test_send_attempt_part_copy_count ());
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts3[0]));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts3[1]));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts3[2]));
+
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_recv (receiver, NULL, rparts, 4, &rcount,
+                      ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT (3, rcount);
+        TEST_ASSERT_EQUAL_UINT (96, zlink_msg_size (&rparts[0]));
+        TEST_ASSERT_EQUAL_UINT (144, zlink_msg_size (&rparts[1]));
+        TEST_ASSERT_EQUAL_UINT (208, zlink_msg_size (&rparts[2]));
+        TEST_ASSERT_EQUAL_UINT8 (
+          'X', static_cast<unsigned char *> (zlink_msg_data (&rparts[0]))[0]);
+        TEST_ASSERT_EQUAL_UINT8 (
+          'Y', static_cast<unsigned char *> (zlink_msg_data (&rparts[1]))[0]);
+        TEST_ASSERT_EQUAL_UINT8 (
+          'Z', static_cast<unsigned char *> (zlink_msg_data (&rparts[2]))[0]);
+        zlink_multipart_close (rparts, rcount);
+        TEST_ASSERT_EQUAL_INT (
+          1, b3_0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (
+          1, b3_1.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (
+          1, b3_2.free_count.load (std::memory_order_acquire));
+
+        test_context_socket_close (sender);
+        test_context_socket_close (receiver);
+    }
+}
+
+// 후속 10 Item 1: DEALER 3-part NONE send hitting byte HWM refuses cleanly
+// without exposing any partial record to the peer, frees heap parts exactly
+// once, and resumes fast-path delivery after the peer drains.
+void test_f10_dealer_complete_record_hwm_refusal_no_partial_record ()
+{
+    void *sender = test_context_socket (ZLINK_SOCKET_DEALER);
+    void *receiver = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (sender);
+    configure_basic_socket (receiver);
+
+    const uint64_t half_hwm = 512;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (sender, ZLINK_OPT_SNDHWM, &half_hwm,
+                        sizeof (half_hwm)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (receiver, ZLINK_OPT_RCVHWM, &half_hwm,
+                        sizeof (half_hwm)));
+    const int short_sndtimeo = 60;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (sender, ZLINK_OPT_SNDTIMEO, &short_sndtimeo,
+                        sizeof (short_sndtimeo)));
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK,
+                           zlink_bind (receiver, "inproc://test_f10_d_hwm"));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONNECT_OK, zlink_connect (sender, "inproc://test_f10_d_hwm"));
+
+    // 400B filler leaves ~560B of the 1024B inproc byte HWM.
+    zlink_msg_t filler;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init_size (&filler, 400));
+    memset (zlink_msg_data (&filler), 'F', 400);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (sender, &filler, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+
+    zlink::socket_base_t *const sender_core = as_socket_handle (sender).socket;
+    TEST_ASSERT_NOT_NULL (sender_core);
+    const uint64_t fast_before =
+      sender_core->test_complete_record_fast_count ();
+
+    // 3-part 700B record exceeds remaining HWM -> refuses via timeout without
+    // writing any partial frame and frees all 3 heap buffers exactly once.
+    tracked_buffer_t t0;
+    tracked_buffer_t t1;
+    tracked_buffer_t t2;
+    zlink_msg_t hparts[3];
+    init_tracked_heap_msg (&hparts[0], 200, 'P', &t0);
+    init_tracked_heap_msg (&hparts[1], 250, 'Q', &t1);
+    init_tracked_heap_msg (&hparts[2], 250, 'R', &t2);
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_BACKPRESSURED,
+      zlink_send (sender, hparts, 3, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
+    TEST_ASSERT_EQUAL_UINT64 (fast_before,
+                              sender_core->test_complete_record_fast_count ());
+    TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (1, t2.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&hparts[0]));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&hparts[1]));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&hparts[2]));
+    TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (1, t2.free_count.load (std::memory_order_acquire));
+
+    // Peer must see ONLY the 400B filler — zero partial frames.
+    zlink_msg_t rparts[4];
+    size_t rcount = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (receiver, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (1, rcount);
+    TEST_ASSERT_EQUAL_UINT (400, zlink_msg_size (&rparts[0]));
+    zlink_multipart_close (rparts, rcount);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_NO_DATA,
+      zlink_recv (receiver, NULL, rparts, 4, &rcount,
+                  ZLINK_RECV_FLAGS_DONTWAIT));
+
+    // After drain, a 3-part NONE send fits and takes the fast path cleanly.
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (sender, ZLINK_OPT_SNDTIMEO, &test_timeout_ms,
+                        sizeof (test_timeout_ms)));
+    tracked_buffer_t r0;
+    tracked_buffer_t r1;
+    tracked_buffer_t r2;
+    init_tracked_heap_msg (&hparts[0], 100, '1', &r0);
+    init_tracked_heap_msg (&hparts[1], 100, '2', &r1);
+    init_tracked_heap_msg (&hparts[2], 100, '3', &r2);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_send (sender, hparts, 3, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    TEST_ASSERT_EQUAL_UINT64 (fast_before + 1,
+                              sender_core->test_complete_record_fast_count ());
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&hparts[0]));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&hparts[1]));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&hparts[2]));
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_recv (receiver, NULL, rparts, 4, &rcount, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (3, rcount);
+    zlink_multipart_close (rparts, rcount);
+    TEST_ASSERT_EQUAL_INT (1, r0.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (1, r1.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (1, r2.free_count.load (std::memory_order_acquire));
+
+    test_context_socket_close (sender);
+    test_context_socket_close (receiver);
+}
+
+// 후속 10 Item 1: lb_t::try_send_record_to() and end-to-end DEALER multipart
+// complete-record behavior when weight changes to 0, a selected peer
+// disconnects, or an in-progress multipart record is active.
+void test_f10_dealer_complete_record_weight_zero_and_disconnect_fallback ()
+{
+    // 1) Direct lb_t::try_send_record_to() boundary checks:
+    //    - active + weight > 0 succeeds and detaches parts
+    //    - weight == 0 refuses immediately with parts untouched & 0 frames sent
+    //    - disconnected (pipe_terminated) refuses immediately with parts intact
+    //    - in-progress multipart (_more) refuses with parts intact
+    {
+        zlink::lb_t lb;
+        lb_test_harness_t h;
+        zlink::pipe_t *peer_a = NULL;
+        zlink::pipe_t *peer_b = NULL;
+        zlink::pipe_t *const pipe_a =
+          h.add_peer (lb, "A", 100, "ep-a", large_hwm, &peer_a);
+        zlink::pipe_t *const pipe_b =
+          h.add_peer (lb, "B", 100, "ep-b", large_hwm, &peer_b);
+
+        // Weight > 0 succeeds.
+        tracked_buffer_t t0;
+        tracked_buffer_t t1;
+        zlink::msg_t parts[2];
+        init_tracked_heap_msg (reinterpret_cast<zlink_msg_t *> (&parts[0]), 64,
+                               'A', &t0);
+        init_tracked_heap_msg (reinterpret_cast<zlink_msg_t *> (&parts[1]), 64,
+                               'B', &t1);
+        parts[0].set_flags (zlink::msg_t::more);
+        parts[1].reset_flags (zlink::msg_t::more);
+        TEST_ASSERT_TRUE (lb.try_send_record_to (pipe_a, parts, 2));
+        TEST_ASSERT_SUCCESS_ERRNO (parts[0].close ());
+        TEST_ASSERT_SUCCESS_ERRNO (parts[1].close ());
+
+        zlink::msg_t rx;
+        TEST_ASSERT_SUCCESS_ERRNO (rx.init ());
+        TEST_ASSERT_TRUE (peer_a->read (&rx));
+        TEST_ASSERT_TRUE ((rx.flags () & zlink::msg_t::more) != 0);
+        TEST_ASSERT_SUCCESS_ERRNO (rx.close ());
+        TEST_ASSERT_SUCCESS_ERRNO (rx.init ());
+        TEST_ASSERT_TRUE (peer_a->read (&rx));
+        TEST_ASSERT_TRUE ((rx.flags () & zlink::msg_t::more) == 0);
+        TEST_ASSERT_SUCCESS_ERRNO (rx.close ());
+        TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
+
+        // Weight transitions to 0 -> must refuse without touching parts.
+        lb.set_weight (pipe_a, 0);
+        tracked_buffer_t z0;
+        tracked_buffer_t z1;
+        init_tracked_heap_msg (reinterpret_cast<zlink_msg_t *> (&parts[0]), 80,
+                               'Z', &z0);
+        init_tracked_heap_msg (reinterpret_cast<zlink_msg_t *> (&parts[1]), 96,
+                               '0', &z1);
+        parts[0].set_flags (zlink::msg_t::more);
+        parts[1].reset_flags (zlink::msg_t::more);
+        TEST_ASSERT_FALSE (lb.try_send_record_to (pipe_a, parts, 2));
+        TEST_ASSERT_EQUAL_UINT (80, parts[0].size ());
+        TEST_ASSERT_EQUAL_UINT (96, parts[1].size ());
+        TEST_ASSERT_EQUAL_INT (0, z0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (0, z1.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_SUCCESS_ERRNO (rx.init ());
+        TEST_ASSERT_FALSE (peer_a->read (&rx));
+        TEST_ASSERT_SUCCESS_ERRNO (rx.close ());
+
+        // Selected peer disconnects (pipe_terminated) -> must refuse without
+        // touching parts.
+        lb.set_weight (pipe_a, 100);
+        lb.pipe_terminated (pipe_a);
+        TEST_ASSERT_FALSE (lb.try_send_record_to (pipe_a, parts, 2));
+        TEST_ASSERT_EQUAL_UINT (80, parts[0].size ());
+        TEST_ASSERT_EQUAL_UINT (96, parts[1].size ());
+        TEST_ASSERT_EQUAL_INT (0, z0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (0, z1.free_count.load (std::memory_order_acquire));
+
+        // In-progress multipart (_more) -> must refuse without touching parts.
+        zlink::msg_t prefix;
+        TEST_ASSERT_SUCCESS_ERRNO (prefix.init_size (8));
+        memset (prefix.data (), 'm', 8);
+        prefix.set_flags (zlink::msg_t::more);
+        TEST_ASSERT_SUCCESS_ERRNO (lb.sendpipe_to (pipe_b, &prefix));
+        TEST_ASSERT_SUCCESS_ERRNO (prefix.close ());
+        TEST_ASSERT_FALSE (lb.try_send_record_to (pipe_b, parts, 2));
+        TEST_ASSERT_EQUAL_UINT (80, parts[0].size ());
+        TEST_ASSERT_EQUAL_UINT (96, parts[1].size ());
+        lb.rollback ();
+
+        TEST_ASSERT_SUCCESS_ERRNO (parts[0].close ());
+        TEST_ASSERT_SUCCESS_ERRNO (parts[1].close ());
+        TEST_ASSERT_EQUAL_INT (1, z0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (1, z1.free_count.load (std::memory_order_acquire));
+
+        h.teardown (lb);
+    }
+
+    // 2) End-to-end TCP DEALER with two DEALER peers: weight -> 0 routes
+    //    subsequent 2-part sends to the remaining peer; closing the last peer
+    //    refuses cleanly with exact single-free ownership.
+    {
+        void *sender = test_context_socket (ZLINK_SOCKET_DEALER);
+        void *peer_a = test_context_socket (ZLINK_SOCKET_DEALER);
+        void *peer_b = test_context_socket (ZLINK_SOCKET_DEALER);
+        configure_basic_socket (sender);
+        configure_basic_socket (peer_a);
+        configure_basic_socket (peer_b);
+
+        zlink_socket_monitor_open_options_t mopts;
+        memset (&mopts, 0, sizeof (mopts));
+        mopts.events = ZLINK_EVENT_CONNECTION_READY
+                       | ZLINK_EVENT_PEER_WEIGHT_CHANGED
+                       | ZLINK_EVENT_DISCONNECTED;
+        void *mon = zlink_socket_monitor_open (sender, &mopts);
+        TEST_ASSERT_NOT_NULL (mon);
+
+        char ep_a[MAX_SOCKET_STRING];
+        char ep_b[MAX_SOCKET_STRING];
+        bind_loopback_ipv4 (peer_a, ep_a, sizeof (ep_a));
+        bind_loopback_ipv4 (peer_b, ep_b, sizeof (ep_b));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (sender, ep_a));
+        await_monitor_event (mon, ZLINK_EVENT_CONNECTION_READY);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (sender, ep_b));
+        await_monitor_event (mon, ZLINK_EVENT_CONNECTION_READY);
+
+        // Set peer_a weight to 0 and wait for the sender to observe it.
+        const uint32_t zero_weight = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
+          zlink_set_dealer_option (peer_a, ZLINK_DEALER_OPT_WEIGHT,
+                                   &zero_weight, sizeof (zero_weight)));
+        await_monitor_event (mon, ZLINK_EVENT_PEER_WEIGHT_CHANGED);
+
+        zlink::socket_base_t *const sender_core =
+          as_socket_handle (sender).socket;
+        TEST_ASSERT_NOT_NULL (sender_core);
+        const uint64_t fast_before =
+          sender_core->test_complete_record_fast_count ();
+
+        // 4 consecutive 2-part NONE sends must all land on peer_b via fast path.
+        for (int i = 0; i < 4; ++i) {
+            tracked_buffer_t tb0;
+            tracked_buffer_t tb1;
+            zlink_msg_t parts[2];
+            init_tracked_heap_msg (&parts[0], 64, 'a', &tb0);
+            init_tracked_heap_msg (&parts[1], 64, 'b', &tb1);
+            TEST_ASSERT_EQUAL_INT (
+              ZLINK_SUBMIT_OK,
+              zlink_send (sender, parts, 2, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+            TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[0]));
+            TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[1]));
+
+            zlink_msg_t rparts[4];
+            size_t rcount = 0;
+            TEST_ASSERT_EQUAL_INT (
+              ZLINK_RECV_OK,
+              zlink_recv (peer_b, NULL, rparts, 4, &rcount,
+                          ZLINK_RECV_FLAGS_NONE));
+            TEST_ASSERT_EQUAL_UINT (2, rcount);
+            zlink_multipart_close (rparts, rcount);
+            TEST_ASSERT_EQUAL_INT (
+              1, tb0.free_count.load (std::memory_order_acquire));
+            TEST_ASSERT_EQUAL_INT (
+              1, tb1.free_count.load (std::memory_order_acquire));
+        }
+        TEST_ASSERT_EQUAL_UINT64 (
+          fast_before + 4, sender_core->test_complete_record_fast_count ());
+
+        zlink_msg_t rparts[4];
+        size_t rcount = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_NO_DATA,
+          zlink_recv (peer_a, NULL, rparts, 4, &rcount,
+                      ZLINK_RECV_FLAGS_DONTWAIT));
+
+        // Disconnect peer_b; only weight-0 peer_a remains -> 2-part NONE send
+        // refuses cleanly with exact single-free ownership and no partial frame.
+        test_context_socket_close (peer_b);
+        await_monitor_event (mon, ZLINK_EVENT_DISCONNECTED);
+
+        const int short_sndtimeo = 60;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_CONFIG_OK,
+          zlink_set_option (sender, ZLINK_OPT_SNDTIMEO, &short_sndtimeo,
+                            sizeof (short_sndtimeo)));
+        tracked_buffer_t d0;
+        tracked_buffer_t d1;
+        zlink_msg_t dparts[2];
+        init_tracked_heap_msg (&dparts[0], 80, 'D', &d0);
+        init_tracked_heap_msg (&dparts[1], 80, 'E', &d1);
+        const zlink_submit_result_t rc =
+          zlink_send (sender, dparts, 2, ZLINK_SEND_FLAGS_NONE, NULL, NULL);
+        TEST_ASSERT_TRUE (rc == ZLINK_SUBMIT_BACKPRESSURED
+                          || rc == ZLINK_SUBMIT_NOT_CONNECTED);
+        TEST_ASSERT_EQUAL_INT (1, d0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (1, d1.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&dparts[0]));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&dparts[1]));
+        TEST_ASSERT_EQUAL_INT (1, d0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (1, d1.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_NO_DATA,
+          zlink_recv (peer_a, NULL, rparts, 4, &rcount,
+                      ZLINK_RECV_FLAGS_DONTWAIT));
+
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_monitor_close (&mon));
+        test_context_socket_close (sender);
+        test_context_socket_close (peer_a);
+    }
+}
+
+// 후속 10 Item 2: lb_t::try_write_complete_record without an observer shares
+// try_write_unobserved_multipart_record (0 copies), bypasses an HWM-full peer
+// cleanly, leaves parts untouched when every peer is HWM-full, and keeps
+// per-part copies only when observer_ != NULL. Reverting the !observer_ branch
+// fails the test_complete_record_part_copy_count() == 0 assertions below.
+void test_f10_lb_try_write_complete_record_zero_copy_without_observer ()
+{
+    // 1) Unobserved direct send + HWM bypass -> 0 copies, exact free_count=1.
+    {
+        zlink::lb_t lb;
+        lb_test_harness_t h;
+        zlink::pipe_t *peer_a = NULL;
+        zlink::pipe_t *peer_b = NULL;
+        zlink::pipe_t *const pipe_a =
+          h.add_peer (lb, "A", 300, "ep-a", 512u, &peer_a);
+        zlink::pipe_t *const pipe_b =
+          h.add_peer (lb, "B", 100, "ep-b", large_hwm, &peer_b);
+
+        tracked_buffer_t t0;
+        tracked_buffer_t t1;
+        zlink::msg_t parts[2];
+        init_tracked_heap_msg (reinterpret_cast<zlink_msg_t *> (&parts[0]),
+                               128, 'A', &t0);
+        init_tracked_heap_msg (reinterpret_cast<zlink_msg_t *> (&parts[1]),
+                               128, 'B', &t1);
+        zlink::pipe_t *used = NULL;
+        zlink::pipe_message_admission_t adm =
+          zlink::pipe_message_admission_invalid;
+        TEST_ASSERT_SUCCESS_ERRNO (lb.sendpipe_record (
+          parts, 2, &used, NULL, NULL, &adm, NULL, NULL));
+        TEST_ASSERT_EQUAL_PTR (pipe_a, used);
+        TEST_ASSERT_EQUAL_UINT64 (
+          0, lb.test_complete_record_part_copy_count ());
+        TEST_ASSERT_SUCCESS_ERRNO (parts[0].close ());
+        TEST_ASSERT_SUCCESS_ERRNO (parts[1].close ());
+        TEST_ASSERT_EQUAL_INT (0, t0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (0, t1.free_count.load (std::memory_order_acquire));
+
+        zlink::msg_t r0;
+        zlink::msg_t r1;
+        TEST_ASSERT_SUCCESS_ERRNO (r0.init ());
+        TEST_ASSERT_SUCCESS_ERRNO (r1.init ());
+        TEST_ASSERT_TRUE (peer_a->read (&r0));
+        TEST_ASSERT_TRUE ((r0.flags () & zlink::msg_t::more) != 0);
+        TEST_ASSERT_EQUAL_UINT (128, r0.size ());
+        TEST_ASSERT_TRUE (peer_a->read (&r1));
+        TEST_ASSERT_TRUE ((r1.flags () & zlink::msg_t::more) == 0);
+        TEST_ASSERT_EQUAL_UINT (128, r1.size ());
+        TEST_ASSERT_SUCCESS_ERRNO (r0.close ());
+        TEST_ASSERT_SUCCESS_ERRNO (r1.close ());
+        TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
+
+        // Fill A past HWM so the next unobserved 2-part record tries A first
+        // (weight 300), refuses with parts untouched, and bypasses to B with
+        // 0 copies. Pre-seeding errno=ENOMEM must not abort when !observer_.
+        zlink::msg_t filler;
+        TEST_ASSERT_SUCCESS_ERRNO (filler.init_size (512));
+        memset (filler.data (), 'F', 512);
+        TEST_ASSERT_TRUE (pipe_a->write_and_flush (&filler));
+        TEST_ASSERT_SUCCESS_ERRNO (filler.init ());
+        TEST_ASSERT_SUCCESS_ERRNO (filler.close ());
+
+        tracked_buffer_t t2;
+        tracked_buffer_t t3;
+        init_tracked_heap_msg (reinterpret_cast<zlink_msg_t *> (&parts[0]),
+                               160, 'C', &t2);
+        init_tracked_heap_msg (reinterpret_cast<zlink_msg_t *> (&parts[1]),
+                               192, 'D', &t3);
+        used = NULL;
+        errno = ENOMEM;
+        TEST_ASSERT_SUCCESS_ERRNO (lb.sendpipe_record (
+          parts, 2, &used, NULL, NULL, &adm, NULL, NULL));
+        TEST_ASSERT_EQUAL_PTR (pipe_b, used);
+        TEST_ASSERT_EQUAL_UINT64 (
+          0, lb.test_complete_record_part_copy_count ());
+        TEST_ASSERT_SUCCESS_ERRNO (parts[0].close ());
+        TEST_ASSERT_SUCCESS_ERRNO (parts[1].close ());
+
+        TEST_ASSERT_SUCCESS_ERRNO (r0.init ());
+        TEST_ASSERT_SUCCESS_ERRNO (r1.init ());
+        TEST_ASSERT_TRUE (peer_b->read (&r0));
+        TEST_ASSERT_TRUE ((r0.flags () & zlink::msg_t::more) != 0);
+        TEST_ASSERT_EQUAL_UINT (160, r0.size ());
+        TEST_ASSERT_EQUAL_UINT8 ('C',
+                                 static_cast<unsigned char *> (r0.data ())[0]);
+        TEST_ASSERT_TRUE (peer_b->read (&r1));
+        TEST_ASSERT_TRUE ((r1.flags () & zlink::msg_t::more) == 0);
+        TEST_ASSERT_EQUAL_UINT (192, r1.size ());
+        TEST_ASSERT_EQUAL_UINT8 ('D',
+                                 static_cast<unsigned char *> (r1.data ())[0]);
+        TEST_ASSERT_SUCCESS_ERRNO (r0.close ());
+        TEST_ASSERT_SUCCESS_ERRNO (r1.close ());
+        TEST_ASSERT_EQUAL_INT (1, t2.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (1, t3.free_count.load (std::memory_order_acquire));
+
+        // Observed 2-part record keeps per-part copies so caller parts stay
+        // valid until closed.
+        tracked_buffer_t t4;
+        tracked_buffer_t t5;
+        init_tracked_heap_msg (reinterpret_cast<zlink_msg_t *> (&parts[0]),
+                               96, 'E', &t4);
+        init_tracked_heap_msg (reinterpret_cast<zlink_msg_t *> (&parts[1]),
+                               112, 'G', &t5);
+        int commits = 0;
+        used = NULL;
+        TEST_ASSERT_SUCCESS_ERRNO (lb.sendpipe_record (
+          parts, 2, &used, NULL, NULL, &adm, &noop_accept_observer, &commits));
+        TEST_ASSERT_EQUAL_PTR (pipe_b, used);
+        TEST_ASSERT_EQUAL_INT (1, commits);
+        TEST_ASSERT_EQUAL_UINT64 (
+          2, lb.test_complete_record_part_copy_count ());
+        TEST_ASSERT_EQUAL_UINT (96, parts[0].size ());
+        TEST_ASSERT_EQUAL_UINT (112, parts[1].size ());
+        TEST_ASSERT_SUCCESS_ERRNO (parts[0].close ());
+        TEST_ASSERT_SUCCESS_ERRNO (parts[1].close ());
+        TEST_ASSERT_EQUAL_INT (0, t4.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (0, t5.free_count.load (std::memory_order_acquire));
+
+        TEST_ASSERT_SUCCESS_ERRNO (r0.init ());
+        TEST_ASSERT_SUCCESS_ERRNO (r1.init ());
+        TEST_ASSERT_TRUE (peer_b->read (&r0));
+        TEST_ASSERT_EQUAL_UINT (96, r0.size ());
+        TEST_ASSERT_TRUE (peer_b->read (&r1));
+        TEST_ASSERT_EQUAL_UINT (112, r1.size ());
+        TEST_ASSERT_SUCCESS_ERRNO (r0.close ());
+        TEST_ASSERT_SUCCESS_ERRNO (r1.close ());
+        TEST_ASSERT_EQUAL_INT (1, t4.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (1, t5.free_count.load (std::memory_order_acquire));
+
+        // Drain filler from A before teardown.
+        TEST_ASSERT_SUCCESS_ERRNO (r0.init ());
+        TEST_ASSERT_TRUE (peer_a->read (&r0));
+        TEST_ASSERT_SUCCESS_ERRNO (r0.close ());
+
+        h.teardown (lb);
+    }
+
+    // 2) Unobserved all-HWM refusal leaves parts untouched (0 copies, owned by
+    //    caller until closed).
+    {
+        zlink::lb_t lb;
+        lb_test_harness_t h;
+        zlink::pipe_t *peer_a = NULL;
+        zlink::pipe_t *peer_b = NULL;
+        zlink::pipe_t *const pipe_a =
+          h.add_peer (lb, "A", 100, "ep-a", 512u, &peer_a);
+        zlink::pipe_t *const pipe_b =
+          h.add_peer (lb, "B", 100, "ep-b", 512u, &peer_b);
+
+        for (int p = 0; p < 2; ++p) {
+            zlink::msg_t filler;
+            TEST_ASSERT_SUCCESS_ERRNO (filler.init_size (512));
+            memset (filler.data (), 'X', 512);
+            TEST_ASSERT_TRUE (
+              (p == 0 ? pipe_a : pipe_b)->write_and_flush (&filler));
+            TEST_ASSERT_SUCCESS_ERRNO (filler.init ());
+            TEST_ASSERT_SUCCESS_ERRNO (filler.close ());
+        }
+
+        tracked_buffer_t t0;
+        tracked_buffer_t t1;
+        zlink::msg_t parts[2];
+        init_tracked_heap_msg (reinterpret_cast<zlink_msg_t *> (&parts[0]),
+                               128, 'M', &t0);
+        init_tracked_heap_msg (reinterpret_cast<zlink_msg_t *> (&parts[1]),
+                               144, 'N', &t1);
+        zlink::pipe_t *used = NULL;
+        zlink::pipe_message_admission_t adm =
+          zlink::pipe_message_admission_invalid;
+        errno = ENOMEM;
+        TEST_ASSERT_EQUAL_INT (
+          -1,
+          lb.sendpipe_record (parts, 2, &used, NULL, NULL, &adm, NULL, NULL));
+        TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+        TEST_ASSERT_NULL (used);
+        TEST_ASSERT_EQUAL_UINT64 (
+          0, lb.test_complete_record_part_copy_count ());
+        TEST_ASSERT_EQUAL_INT (0, t0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (0, t1.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_UINT (128, parts[0].size ());
+        TEST_ASSERT_EQUAL_UINT (144, parts[1].size ());
+        TEST_ASSERT_SUCCESS_ERRNO (parts[0].close ());
+        TEST_ASSERT_SUCCESS_ERRNO (parts[1].close ());
+        TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
+        TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
+
+        zlink::msg_t drain;
+        TEST_ASSERT_SUCCESS_ERRNO (drain.init ());
+        TEST_ASSERT_TRUE (peer_a->read (&drain));
+        TEST_ASSERT_SUCCESS_ERRNO (drain.close ());
+        TEST_ASSERT_SUCCESS_ERRNO (drain.init ());
+        TEST_ASSERT_TRUE (peer_b->read (&drain));
+        TEST_ASSERT_SUCCESS_ERRNO (drain.close ());
+
+        h.teardown (lb);
+    }
+}
+
+// 후속 10 Item 2 & 3: DEALER DONTWAIT multipart zlink_request():
+// 1) All ROUTERs HWM-blocked -> ZLINK_SUBMIT_BACKPRESSURED / EAGAIN, heap
+//    parts freed exactly once even after caller closes them, no partial frame.
+// 2) One ROUTER HWM-blocked ("RA") and one open ("RB") -> 2-part and 3-part
+//    DONTWAIT requests bypass "RA" cleanly and deliver to "RB" with exact
+//    single-free ownership and zero leaked/partial frames on "RA".
+void test_f10_dealer_dontwait_request_multipart_hwm_bypass_and_ownership ()
+{
+    void *router_a = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *router_b = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    configure_basic_socket (router_a);
+    configure_basic_socket (router_b);
+    configure_basic_socket (dealer);
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_set_routing_id (dealer, "DL", 2));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_set_routing_id (router_a, "RA", 2));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_set_routing_id (router_b, "RB", 2));
+
+    const uint64_t half_hwm = 512;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (dealer, ZLINK_OPT_SNDHWM, &half_hwm,
+                        sizeof (half_hwm)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router_a, ZLINK_OPT_RCVHWM, &half_hwm,
+                        sizeof (half_hwm)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router_b, ZLINK_OPT_RCVHWM, &half_hwm,
+                        sizeof (half_hwm)));
+
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_BIND_OK, zlink_bind (router_a, "inproc://f10-req-router-a"));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_BIND_OK, zlink_bind (router_b, "inproc://f10-req-router-b"));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONNECT_OK, zlink_connect (dealer, "inproc://f10-req-router-a"));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONNECT_OK, zlink_connect (dealer, "inproc://f10-req-router-b"));
+
+    // Send one 400B filler to each ROUTER.
+    for (int i = 0; i < 2; ++i) {
+        zlink_msg_t filler;
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                               zlink_msg_init_size (&filler, 400));
+        memset (zlink_msg_data (&filler), i == 0 ? 'a' : 'b', 400);
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_send (dealer, &filler, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL));
+    }
+
+    // 1) Both ROUTERs HWM-blocked -> DONTWAIT 2-part request backpressured,
+    //    heap parts freed exactly once even after caller closes them.
+    tracked_buffer_t t0;
+    tracked_buffer_t t1;
+    zlink_msg_t parts[3];
+    init_tracked_heap_msg (&parts[0], 200, 'P', &t0);
+    init_tracked_heap_msg (&parts[1], 400, 'Q', &t1);
+
+    int wait_tag = 77;
+    zlink_completion_id_t wait_cid = 0;
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_BACKPRESSURED,
+      zlink_request (dealer, NULL, parts, 2, ZLINK_SEND_FLAGS_DONTWAIT, 5000,
+                     &wait_tag, &wait_cid));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
+    TEST_ASSERT_TRUE (wait_cid != 0);
+    TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[0]));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&parts[1]));
+    TEST_ASSERT_EQUAL_INT (1, t0.free_count.load (std::memory_order_acquire));
+    TEST_ASSERT_EQUAL_INT (1, t1.free_count.load (std::memory_order_acquire));
+
+    // 2) Drain only router_b -> WRITABLE wakes; router_a remains blocked.
+    const zlink_routing_id_t *src = NULL;
+    zlink_reply_token_t tok = 0;
+    zlink_msg_t rparts[4];
+    size_t rcount = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router_b, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (1, rcount);
+    TEST_ASSERT_EQUAL_UINT (400, zlink_msg_size (&rparts[0]));
+    zlink_multipart_close (rparts, rcount);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_NO_DATA,
+      zlink_router_recv (router_b, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_DONTWAIT));
+
+    zlink_completion_t comp;
+    memset (&comp, 0, sizeof (comp));
+    comp.struct_size = sizeof (comp);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_completion_recv (dealer, &comp, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, comp.kind);
+    TEST_ASSERT_EQUAL_UINT64 (wait_cid, comp.completion_id);
+    TEST_ASSERT_EQUAL_PTR (&wait_tag, comp.user_context);
+    zlink_completion_close (&comp);
+
+    // 3) 2-part and 3-part DONTWAIT requests bypass HWM-blocked router_a and
+    //    complete cleanly on router_b with exact single-free ownership.
+    const size_t part_counts[3] = {2, 3, 2};
+    for (int round = 0; round < 3; ++round) {
+        const size_t nparts = part_counts[round];
+        tracked_buffer_t tb[3];
+        zlink_msg_t bparts[3];
+        for (size_t p = 0; p != nparts; ++p) {
+            init_tracked_heap_msg (&bparts[p], p + 1 == nparts ? 300 : 180,
+                                   static_cast<char> ('A' + round * 3 + p),
+                                   &tb[p]);
+        }
+        zlink_completion_id_t req_cid = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_request (dealer, NULL, bparts, nparts,
+                         ZLINK_SEND_FLAGS_DONTWAIT, 5000, NULL, &req_cid));
+        TEST_ASSERT_TRUE (req_cid != 0);
+        for (size_t p = 0; p != nparts; ++p)
+            TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                                   zlink_msg_close (&bparts[p]));
+
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_router_recv (router_b, &src, &tok, rparts, 4, &rcount,
+                             ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT (nparts, rcount);
+        for (size_t p = 0; p != nparts; ++p) {
+            TEST_ASSERT_EQUAL_UINT (p + 1 == nparts ? 300 : 180,
+                                    zlink_msg_size (&rparts[p]));
+            TEST_ASSERT_EQUAL_UINT8 (
+              static_cast<unsigned char> ('A' + round * 3 + p),
+              static_cast<unsigned char *> (zlink_msg_data (&rparts[p]))[0]);
+        }
+        TEST_ASSERT_TRUE (tok != 0);
+        zlink_routing_id_t reply_rid = *src;
+        zlink_multipart_close (rparts, rcount);
+        for (size_t p = 0; p != nparts; ++p)
+            TEST_ASSERT_EQUAL_INT (
+              1, tb[p].free_count.load (std::memory_order_acquire));
+
+        zlink_msg_t reply_msg;
+        init_msg_str (&reply_msg, "ok");
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          zlink_reply (router_b, &reply_rid, tok, &reply_msg, 1));
+
+        memset (&comp, 0, sizeof (comp));
+        comp.struct_size = sizeof (comp);
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_completion_recv (dealer, &comp, ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_REQUEST, comp.kind);
+        TEST_ASSERT_EQUAL_INT (ZLINK_REQUEST_OK, comp.request_result);
+        TEST_ASSERT_EQUAL_UINT64 (req_cid, comp.completion_id);
+        TEST_ASSERT_EQUAL_UINT (1, comp.reply_part_count);
+        TEST_ASSERT_TRUE (msg_equals (&comp.reply_parts[0], "ok"));
+        zlink_completion_close (&comp);
+    }
+
+    // router_a must still hold only its original 400B filler (no leaked parts).
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_router_recv (router_a, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_UINT (1, rcount);
+    TEST_ASSERT_EQUAL_UINT (400, zlink_msg_size (&rparts[0]));
+    zlink_multipart_close (rparts, rcount);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_NO_DATA,
+      zlink_router_recv (router_a, &src, &tok, rparts, 4, &rcount,
+                         ZLINK_RECV_FLAGS_DONTWAIT));
+
+    test_context_socket_close (dealer);
+    test_context_socket_close (router_a);
+    test_context_socket_close (router_b);
+}
 } // namespace
 
 int main ()
@@ -1684,5 +2568,12 @@ int main ()
     RUN_TEST (test_4_5_router_complete_record_two_and_three_parts);
     RUN_TEST (test_4_5_router_complete_record_hwm_refusal_and_no_route);
     RUN_TEST (test_4_5_router_complete_record_handover);
+    RUN_TEST (test_f10_dealer_complete_record_two_and_three_parts);
+    RUN_TEST (test_f10_dealer_complete_record_hwm_refusal_no_partial_record);
+    RUN_TEST (
+      test_f10_dealer_complete_record_weight_zero_and_disconnect_fallback);
+    RUN_TEST (test_f10_lb_try_write_complete_record_zero_copy_without_observer);
+    RUN_TEST (
+      test_f10_dealer_dontwait_request_multipart_hwm_bypass_and_ownership);
     return UNITY_END ();
 }
