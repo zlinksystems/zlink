@@ -30,7 +30,9 @@ A lookup reads the Store, so the process doing the lookup has to have that Store
 **under the same prefix**. See [Store plugin setup](#store-setup) for registration.
 
 A node that runs neither Spots nor Actors and only calls them needs the Location Store alone.
-The Relocation Store is required only on a node that registered a factory.
+The Relocation Store is required only on a node that registers an Instance Spot factory or any
+factory using `RecreateOnRelocation` or `PreserveStateWith`. A node with no Instance Spot factory
+where every factory uses `DisableRelocation` may omit it.
 
 ### 2.1 Store Plugin Setup {#store-setup}
 

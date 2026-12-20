@@ -45,7 +45,7 @@ Framework의 recv loop가 수신한 각 packet마다 호출한다.
 ```csharp
 await Context.Client
     .Send(new ServerTick(tickNumber))
-    .Async(ct);
+    .Async();
 ```
 
 **옵션.** 이 호출에는 다음 modifier가 붙는다.
@@ -54,10 +54,11 @@ await Context.Client
 | --- | --- | --- |
 | `.Metadata(...)` | 없음 | client에 전달할 key-value |
 | `.Compress()` | 비압축 | 등록된 stream compression codec으로 payload를 압축 |
-| `.Async(ct)` | 필수 terminal | source-local admission까지만 기다린다 |
+| `.Async()` | 필수 terminal | source-local admission까지만 기다린다. 시간 상한과 caller cancellation이 없다 |
 
-**완료 결과.** messaging-execution category의 one-way 완료 kind와 같다 — socket send
-timeout까지 기다린 뒤 없으면 `DeadlineExceeded`, connection 단절은 `Unavailable`.
+**완료 결과.** messaging-execution category의 one-way 완료 kind와 같다 — 시간 상한과 caller
+cancellation 없이 capacity 회복을 기다리고, 대기 중 connection 단절은 `Unavailable`, socket close나
+runtime shutdown은 `ShuttingDown`으로 완료한다.
 
 **선택 기준.** Client가 보낸 request가 아닌, server가 먼저 보내는 push 메시지에 사용한다. Client의
 request에 답할 때는 `Reply`를 사용한다.
@@ -71,17 +72,17 @@ request에 답할 때는 `Reply`를 사용한다.
 ```csharp
 await Context.Client
     .Reply(new GetPlayerStateResult(state))
-    .Async(ct);
+    .Async();
 ```
 
-**옵션.** 이 호출에는 `.Compress()`와 `.Async(ct)` terminal만 있다 — `Reply`는 metadata modifier가
-없다.
+**옵션.** 이 호출에는 `.Compress()`와 `.Async()` terminal만 있다 — `Reply`는 metadata modifier,
+시간 상한과 caller cancellation이 없다.
 
 **완료 결과.** 이 request의 one-shot reply token을 원자적으로 claim한 뒤 전송한다. 같은 token으로
 만든 두 번째 `Reply` call은 claim에 실패해 transport를 시도하지 않고 exceptional completion으로
-끝난다. Caller의 request timeout은 wire로 전달되지 않으므로 이 reply의 admission deadline은
-STREAM socket send timeout만 사용한다. Timeout이나 cancellation 뒤에는 late reply를 보내지
-않는다.
+끝난다. Caller의 request timeout은 wire로 전달되지 않으며, 이 reply는 시간 상한과 caller
+cancellation 없이 admission을 기다린다. 대기 중 connection 단절은 `Unavailable`, socket close나
+runtime shutdown은 `ShuttingDown`으로 완료한다.
 
 **선택 기준.** `ZLinkSessionDispatchContext.CanReply`가 true인 packet(request)에만 사용한다. Client가
 보낸 것이 아닌 새 메시지를 보내려면 `Send`를 사용한다.

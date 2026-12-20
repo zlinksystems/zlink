@@ -29,13 +29,13 @@ routeClient.sendToChannel("game.api", new PlayerOnline("player-1"))
 | Modifier | 기본값 | 의미 |
 | --- | --- | --- |
 | `.metadata(key, value)` / `.metadata(Map<String, String>)` | 없음 | handler에 전달할 key-value |
-| `.submit()` | 필수 terminal | source-local admission 성공까지만 기다린다. `CompletionStage<Void>`를 반환한다 |
+| `.submit()` | 필수 terminal | source-local admission 성공까지만 기다린다. 시간 상한과 caller cancellation이 없으며 `CompletionStage<Void>`를 반환한다 |
 
 **완료 결과.** 정상 완료는 이 프로세스가 message를 큐에 수락했다는 뜻이다. Remote handler 실행이나
-subscriber 수신은 기다리지 않는다. 큐 여유가 없으면 socket send timeout까지 기다린 뒤 그래도
-없으면 `DEADLINE_EXCEEDED`로 완료한다. ChannelName에 ready target이 없으면 `NOT_FOUND`, route
-단절은 `UNAVAILABLE`, runtime 종료 중이면 `SHUTTING_DOWN`인 `ZLinkFrameworkException`으로
-완료한다.
+subscriber 수신은 기다리지 않는다. 큐 여유가 없으면 시간 상한과 caller cancellation 없이 capacity 회복을
+기다린다. ChannelName에 ready target이 없으면 `NOT_FOUND`, 대기 중 route 단절은 `UNAVAILABLE`, runtime
+종료 중이면 `SHUTTING_DOWN`인 `ZLinkFrameworkException`으로 완료한다. Classic fanout publish만 publisher
+send timeout(기본 1초)을 사용하고 상한을 넘으면 `DEADLINE_EXCEEDED`로 끝난다.
 
 **선택 기준.** Reply가 필요 없는 fire-and-forget에 사용한다. Reply가 필요하면 `requestToChannel`을
 사용한다.
@@ -58,7 +58,7 @@ CompletionStage<Player> reply = routeClient
 | Modifier | 기본값 | 의미 |
 | --- | --- | --- |
 | `.metadata(key, value)` / `.metadata(Map<String, String>)` | 없음 | request에만 붙는다. reply는 request metadata를 자동 복사하지 않는다 |
-| `.timeout(Duration)` | MeshNode의 `setDefaultRequestTimeout(...)` 값 | reply를 기다리는 상한. 전송 admission 자체는 socket send timeout이 별도로 담당한다 |
+| `.timeout(Duration)` | MeshNode의 `setDefaultRequestTimeout(...)` 값 | outbound admission과 reply 대기를 함께 제한하는 상한. socket send timeout과 결합하지 않는다 |
 | `.submit(TReply.class)` | terminal(택 1) | reply 수신까지 기다린다 |
 | `.yield(TReply.class)` | terminal(택 1) | `SpotWide` User Spot·Instance Spot handler 안에서만 유효하다. 대기 동안 shared turn을 반환해 형제 job의 실행을 허용한다. 그 밖의 실행 context에서 호출하면 `INVALID_OPERATION`으로 완료한다 |
 
