@@ -544,6 +544,178 @@ void test_t1_recv_tick_counted_inside_receive_turn ()
     test_context_socket_close (sender);
     test_context_socket_close (receiver);
 }
+
+class ledger_test_sink_t : public zlink::i_pipe_events
+{
+  public:
+    ledger_test_sink_t () : write_activated_count (0), terminated_count (0) {}
+    void read_activated (zlink::pipe_t *) ZLINK_OVERRIDE {}
+    void write_activated (zlink::pipe_t *) ZLINK_OVERRIDE
+    {
+        write_activated_count.fetch_add (1, std::memory_order_acq_rel);
+    }
+    void hiccuped (zlink::pipe_t *) ZLINK_OVERRIDE {}
+    void pipe_peer_terminated (zlink::pipe_t *, bool) ZLINK_OVERRIDE {}
+    void pipe_terminated (zlink::pipe_t *) ZLINK_OVERRIDE
+    {
+        terminated_count.fetch_add (1, std::memory_order_acq_rel);
+    }
+    std::atomic<int> write_activated_count;
+    std::atomic<int> terminated_count;
+};
+
+// L1a: Single-writer seqlock store(relaxed) + release fence preserves
+// consistent, monotonic snapshots under concurrent reads and keeps HWM credit
+// wakeup (Dekker seq_cst fence pair) intact.
+void test_l1a_seqlock_ledger_publish_consistent_and_credit_wake ()
+{
+    void *owner_sock = test_context_socket (ZLINK_SOCKET_PAIR);
+    configure_socket (owner_sock);
+    zlink::object_t *owner =
+      static_cast<zlink::object_t *> (as_socket_handle (owner_sock).socket);
+    zlink::object_t *parents[2] = {owner, owner};
+    const uint64_t hwms[2] = {64u * 1024u * 1024u, 64u * 1024u * 1024u};
+    const bool conflates[2] = {false, false};
+    zlink::pipe_t *pipes[2] = {NULL, NULL};
+    TEST_ASSERT_SUCCESS_ERRNO (
+      zlink::pipepair (parents, pipes, hwms, conflates));
+    ledger_test_sink_t sink_w;
+    ledger_test_sink_t sink_r;
+    pipes[0]->set_event_sink (&sink_w);
+    pipes[1]->set_event_sink (&sink_r);
+
+    // Measure exact accounted bytes for one 64B payload frame.
+    zlink::msg_t probe;
+    TEST_ASSERT_EQUAL_INT (0, probe.init_size (64));
+    memset (probe.data (), 'L', 64);
+    TEST_ASSERT_TRUE (
+      pipes[0]->write_single_message_and_flush_no_recursive_hwm_check (&probe));
+    TEST_ASSERT_EQUAL_INT (0, probe.close ());
+
+    uint64_t snd_msgs = 0;
+    uint64_t rcv_msgs = 0;
+    uint64_t snd_bytes = 0;
+    uint64_t rcv_bytes = 0;
+    pipes[0]->get_pending_snapshot (&snd_msgs, &rcv_msgs, &snd_bytes,
+                                    &rcv_bytes);
+    TEST_ASSERT_EQUAL_UINT64 (1, snd_msgs);
+    TEST_ASSERT_TRUE (snd_bytes >= 64);
+    const uint64_t frame_bytes = snd_bytes;
+
+    // Concurrent snapshot reader vs single-writer seqlock publisher.
+    std::atomic<bool> writer_done (false);
+    std::atomic<bool> torn_or_nonmonotonic (false);
+    std::atomic<uint64_t> snapshots_taken (0);
+
+    std::thread reader ([&] () {
+        uint64_t prev_msgs = 0;
+        uint64_t prev_bytes = 0;
+        while (!writer_done.load (std::memory_order_acquire)) {
+            uint64_t sm = 0, rm = 0, sb = 0, rb = 0;
+            pipes[0]->get_pending_snapshot (&sm, &rm, &sb, &rb);
+            snapshots_taken.fetch_add (1, std::memory_order_relaxed);
+            if (sm < prev_msgs || sb < prev_bytes || sb != sm * frame_bytes) {
+                torn_or_nonmonotonic.store (true, std::memory_order_release);
+                break;
+            }
+            prev_msgs = sm;
+            prev_bytes = sb;
+        }
+    });
+
+    const uint64_t total_writes = 2000;
+    for (uint64_t i = 1; i != total_writes; ++i) {
+        zlink::msg_t m;
+        TEST_ASSERT_EQUAL_INT (0, m.init_size (64));
+        memset (m.data (), 'M', 64);
+        TEST_ASSERT_TRUE (
+          pipes[0]->write_single_message_and_flush_no_recursive_hwm_check (&m));
+        TEST_ASSERT_EQUAL_INT (0, m.close ());
+    }
+    writer_done.store (true, std::memory_order_release);
+    reader.join ();
+
+    TEST_ASSERT_FALSE (torn_or_nonmonotonic.load (std::memory_order_acquire));
+    TEST_ASSERT_GREATER_THAN_UINT64 (
+      0, snapshots_taken.load (std::memory_order_acquire));
+
+    pipes[0]->get_pending_snapshot (&snd_msgs, &rcv_msgs, &snd_bytes,
+                                    &rcv_bytes);
+    TEST_ASSERT_EQUAL_UINT64 (total_writes, snd_msgs);
+    TEST_ASSERT_EQUAL_UINT64 (total_writes * frame_bytes, snd_bytes);
+
+    // Drain reader end and verify inbound ledger matches.
+    for (uint64_t i = 0; i != total_writes; ++i) {
+        zlink::msg_t m;
+        TEST_ASSERT_EQUAL_INT (0, m.init ());
+        TEST_ASSERT_TRUE (pipes[1]->read (&m));
+        TEST_ASSERT_EQUAL_INT (0, m.close ());
+    }
+    TEST_ASSERT_EQUAL_UINT64 (total_writes * frame_bytes,
+                              pipes[1]->get_bytes_read ());
+
+    pipes[0]->terminate (false);
+    pipes[1]->terminate (false);
+    // Process term acks on owner socket.
+    zlink_msg_t rparts[2];
+    size_t rcount = 0;
+    (void) zlink_recv (owner_sock, NULL, rparts, 2, &rcount,
+                       ZLINK_RECV_FLAGS_DONTWAIT);
+    test_context_socket_close (owner_sock);
+
+    // Also verify end-to-end HWM backpressure -> drain -> WRITABLE credit wake
+    // still works across a real PAIR socket pair.
+    void *pa = test_context_socket (ZLINK_SOCKET_PAIR);
+    void *pb = test_context_socket (ZLINK_SOCKET_PAIR);
+    configure_socket (pa);
+    configure_socket (pb);
+    const uint64_t small_hwm = 1024;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (pa, ZLINK_OPT_SNDHWM, &small_hwm, sizeof (small_hwm)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (pb, ZLINK_OPT_RCVHWM, &small_hwm, sizeof (small_hwm)));
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (pb, "inproc://l1a_wake"));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK,
+                           zlink_connect (pa, "inproc://l1a_wake"));
+
+    zlink_completion_id_t cid = 0;
+    int sent = 0;
+    for (int i = 0; i != 32; ++i) {
+        zlink_msg_t m;
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init_size (&m, 400));
+        memset (zlink_msg_data (&m), 'W', 400);
+        const zlink_submit_result_t rc =
+          zlink_send (pa, &m, 1, ZLINK_SEND_FLAGS_DONTWAIT, NULL, &cid);
+        if (rc == ZLINK_SUBMIT_BACKPRESSURED)
+            break;
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, rc);
+        ++sent;
+    }
+    TEST_ASSERT_TRUE (sent > 0);
+    TEST_ASSERT_TRUE (cid != 0);
+
+    for (int i = 0; i != sent; ++i) {
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_recv (pb, NULL, rparts, 2, &rcount, ZLINK_RECV_FLAGS_NONE));
+        zlink_multipart_close (rparts, rcount);
+    }
+
+    zlink_completion_t comp;
+    memset (&comp, 0, sizeof (comp));
+    comp.struct_size = sizeof (comp);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_OK,
+      zlink_completion_recv (pa, &comp, ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, comp.kind);
+    TEST_ASSERT_EQUAL_UINT64 (cid, comp.completion_id);
+    zlink_completion_close (&comp);
+
+    test_context_socket_close (pa);
+    test_context_socket_close (pb);
+}
 } // namespace
 
 int main ()
@@ -555,5 +727,6 @@ int main ()
     RUN_TEST (test_rx1_dealer_multipart_direct_adopt_exact_excess_and_short);
     RUN_TEST (test_p1_unified_source_pipe_pin_rule_dealer_and_router);
     RUN_TEST (test_t1_recv_tick_counted_inside_receive_turn);
+    RUN_TEST (test_l1a_seqlock_ledger_publish_consistent_and_credit_wake);
     return UNITY_END ();
 }
