@@ -1451,12 +1451,12 @@ class socket_base_t : public own_t,
     struct submit_timeout_budget_t;
     struct completion_submit_wait_context_t;
     struct request_submit_selection_t;
-    enum dealer_completion_fast_result_t
+    enum completion_submit_fast_result_t
     {
-        dealer_completion_fast_failed = -1,
-        dealer_completion_fast_select_required,
-        dealer_completion_fast_admitted,
-        dealer_completion_fast_target_committed
+        completion_submit_fast_failed = -1,
+        completion_submit_fast_select_required,
+        completion_submit_fast_admitted,
+        completion_submit_fast_target_committed
     };
     enum request_admission_fast_result_t
     {
@@ -1465,7 +1465,7 @@ class socket_base_t : public own_t,
         request_admission_fast_admitted,
         request_admission_fast_target_selected
     };
-    dealer_completion_fast_result_t try_dealer_completion_submit_fast (
+    completion_submit_fast_result_t try_completion_submit_selected_pipe_fast (
       zlink_msg_t *parts_, size_t part_count_,
       std::optional<routed_send_target_key_t> *target_out_);
     int wait_for_dealer_completion_submit_target (

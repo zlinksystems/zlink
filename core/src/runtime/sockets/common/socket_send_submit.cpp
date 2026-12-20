@@ -324,33 +324,46 @@ int zlink::socket_base_t::try_send_parts_scoped_once (
     return rc;
 }
 
-zlink::socket_base_t::dealer_completion_fast_result_t
-zlink::socket_base_t::try_dealer_completion_submit_fast (
+zlink::socket_base_t::completion_submit_fast_result_t
+zlink::socket_base_t::try_completion_submit_selected_pipe_fast (
   zlink_msg_t *parts_, size_t part_count_,
   std::optional<routed_send_target_key_t> *target_out_)
 {
     socket_public_send_scope_t fast_scope (
       lifecycle_coordinator (), true, socket_send_admission_complete);
     if (!fast_scope.acquired ())
-        return dealer_completion_fast_failed;
+        return completion_submit_fast_failed;
     if (process_submit_commands () != 0)
-        return dealer_completion_fast_failed;
+        return completion_submit_fast_failed;
 
     pipe_t *selected = NULL;
     if (xselect_routed_submit_pipe (&selected, false) != 0 || !selected) {
         fast_scope.unlock_sync ();
-        return dealer_completion_fast_select_required;
+        return completion_submit_fast_select_required;
     }
-    if (try_admit_send_parts_scoped (
-          parts_, part_count_, empty_routed_send_target, false, fast_scope,
-          NULL, true, NULL, NULL, false, true, NULL, selected)
-        == 0)
-        return dealer_completion_fast_admitted;
+
+    //  One complete part to an already selected pipe needs none of the generic
+    //  multipart loop's target/observer/copy/rollback branches.
+    const int rc =
+      part_count_ == 1
+        ? xsend_selected_pipe (
+            selected, reinterpret_cast<msg_t *> (parts_), ZLINK_DONTWAIT,
+            false, NULL, NULL, NULL, pipe_write_complete_record)
+        : try_admit_send_parts_scoped (
+            parts_, part_count_, empty_routed_send_target, false, fast_scope,
+            NULL, true, NULL, NULL, false, true, NULL, selected);
+    if (rc == 0)
+        return completion_submit_fast_admitted;
 
     const int fast_errno = errno;
     if (!retryable_logical_send_errno (fast_errno)) {
         errno = fast_errno;
-        return dealer_completion_fast_failed;
+        return completion_submit_fast_failed;
+    }
+
+    if (!target_out_) {
+        fast_scope.unlock_sync ();
+        return completion_submit_fast_select_required;
     }
 
     bool target_committed = false;
@@ -363,14 +376,14 @@ zlink::socket_base_t::try_dealer_completion_submit_fast (
         target_committed = !logical_endpoint.empty ();
     } catch (...) {
         errno = ENOMEM;
-        return dealer_completion_fast_failed;
+        return completion_submit_fast_failed;
     }
 
     // The selected pipe must remain pinned through target materialization;
     // only the subsequent endpoint wait runs without the lifecycle sync.
     fast_scope.unlock_sync ();
-    return target_committed ? dealer_completion_fast_target_committed
-                            : dealer_completion_fast_select_required;
+    return target_committed ? completion_submit_fast_target_committed
+                            : completion_submit_fast_select_required;
 }
 
 int zlink::socket_base_t::wait_for_dealer_completion_submit_target (
@@ -581,43 +594,25 @@ int zlink::socket_base_t::send_completion_submit_blocking (
     }
     if (type == ZLINK_CORE_SOCKET_PAIR && part_count_ == 1
         && !socket_submit_retry_fault::pending ()) {
-        //  One complete PAIR message is admitted on the attached pipe under one
-        //  complete-send scope, matching DEALER's selected-pipe fast path. The
-        //  scope holds the socket turn (ordered with other senders and excluded
-        //  by an open multipart lease); only a retryable refusal falls through
-        //  to the blocking wait path with the message untouched.
-        socket_public_send_scope_t fast_scope (
-          lifecycle_coordinator (), true, socket_send_admission_complete);
-        if (!fast_scope.acquired ())
+        const completion_submit_fast_result_t fast_result =
+          try_completion_submit_selected_pipe_fast (parts_, part_count_, NULL);
+        if (fast_result == completion_submit_fast_failed)
             return -1;
-        if (process_submit_commands () != 0)
-            return -1;
-        pipe_t *selected = NULL;
-        if (xselect_routed_submit_pipe (&selected, false) == 0 && selected) {
-            if (try_admit_send_parts_scoped (
-                  parts_, part_count_, empty_routed_send_target, false,
-                  fast_scope, NULL, true, NULL, NULL, false, true, NULL,
-                  selected)
-                == 0)
-                return 0;
-            const int fast_errno = errno;
-            if (!retryable_logical_send_errno (fast_errno)) {
-                errno = fast_errno;
-                return -1;
-            }
-        }
+        if (fast_result == completion_submit_fast_admitted)
+            return 0;
     }
     completion_submit_wait_context_t wait (this);
     std::optional<routed_send_target_key_t> target;
 
     if (type == ZLINK_CORE_SOCKET_DEALER) {
-        const dealer_completion_fast_result_t fast_result =
-          try_dealer_completion_submit_fast (parts_, part_count_, &target);
-        if (fast_result == dealer_completion_fast_failed)
+        const completion_submit_fast_result_t fast_result =
+          try_completion_submit_selected_pipe_fast (
+            parts_, part_count_, &target);
+        if (fast_result == completion_submit_fast_failed)
             return -1;
-        if (fast_result == dealer_completion_fast_admitted)
+        if (fast_result == completion_submit_fast_admitted)
             return 0;
-        if (fast_result == dealer_completion_fast_select_required
+        if (fast_result == completion_submit_fast_select_required
             && wait_for_dealer_completion_submit_target (wait, &target) != 0)
             return -1;
         zlink_assert (target);
