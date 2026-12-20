@@ -72,6 +72,8 @@ def options(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--channel-topology", choices=TOPOLOGY_VALUES)
     parser.add_argument("--codec", choices=("json",), default="json")
     parser.add_argument("--package-source", choices=("published", "local"), default="published")
+    parser.add_argument("--prebuilt", action="store_true",
+                        help="run the existing role outputs without building; requires --package-source local")
     parser.add_argument("--binding-result", type=Path,
                         help="validated binding DEALER/ROUTER result for a comparison cell")
     parser.add_argument("--print-cell-identity", action="store_true",
@@ -91,6 +93,8 @@ def options(argv: list[str]) -> argparse.Namespace:
     problem = check(args, matrix)
     if problem:
         parser.error(problem)
+    if args.prebuilt and args.package_source != "local":
+        parser.error("--prebuilt requires --package-source local")
     is_comparison = any(s.comparison for s in selected(args))
     if args.print_cell_identity and (not is_comparison or args.binding_result is not None):
         parser.error("--print-cell-identity requires a comparison cell without --binding-result")
@@ -535,6 +539,11 @@ def check_binding_identity(binding: dict, config: dict) -> None:
             raise ValueError(f"binding result {key} must equal {config[key]!r}")
 
 
+def is_core_library(path: str) -> bool:
+    name = Path(path).name
+    return name == "libzlink.so" or name.startswith("libzlink.so.")
+
+
 def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunStore) -> dict:
     scenario, language = cell_spec.scenario, launcher(args.language)
     config = cell_configuration(args, cell_spec, env)
@@ -553,6 +562,7 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
     server_files = []
     roles = []
     issues = []
+    loaded_core_hashes: dict[str, list[str]] | None = None
     interrupted = False
     try:
         common = {"runId": args.run_id, "cellId": cell_id, "configHash": config_hash, "language": args.language,
@@ -710,6 +720,14 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
                             if "/" in line and any(token in line for token in language.loaded_artifact_markers)})
             loaded.append({"process": name, "pid": process.pid, "artifacts": [{"actualLoadPath": path,
                            "sha256": digest(Path(path))} for path in paths if Path(path).is_file()]})
+        loaded_core_hashes = {
+            entry["process"]: [
+                artifact["sha256"]
+                for artifact in entry["artifacts"]
+                if is_core_library(artifact["actualLoadPath"])
+            ]
+            for entry in loaded
+        }
         # The role processes report the version of the libzlink they actually loaded; every role must agree.
         role_versions = {name: json.loads((cell / name).read_text())["provenance"].get("coreVersion") for name in server_files}
         for entry in loaded:
@@ -748,7 +766,8 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
                 issues.append({"code": "CollectionFailure", "message": "Client shutdown: " + str(cleanup_error), "sourceFile": "cleanup.json"})
         issues.extend(owned.cleanup())
     result = aggregate(cell, config, client_files, server_files, issues, owners, scenario.aggregation,
-                       args.binding_input if scenario.comparison else None)
+                       args.binding_input if scenario.comparison else None,
+                       loaded_core_hashes=loaded_core_hashes if scenario.comparison else None)
     print(f"cell={cell_id} status={result['status']} result={cell / 'result.json'}", flush=True)
     if interrupted:
         raise KeyboardInterrupt("run interrupted after the cell result was written")
@@ -778,10 +797,12 @@ def main(argv: list[str]) -> int:
     args.output.mkdir(parents=True)
     preflight(args, env)
     print("run_root=" + str(args.output), flush=True)
-    build(args, executables)
+    if not args.prebuilt:
+        build(args, executables)
     local_dotnet = args.language == "dotnet" and args.package_source == "local"
     env = collect(args.language, args.perf_dir, executables, require_versions=not local_dotnet)
     env["packageSource"] = args.package_source
+    env["prebuilt"] = args.prebuilt
     if args.package_source == "published":
         env["frameworkVersion"] = agreed_framework_version(env["frameworkVersion"], env["declaredFrameworkVersion"])
     elif local_dotnet:
