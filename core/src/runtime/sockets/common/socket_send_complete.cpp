@@ -361,24 +361,31 @@ int zlink::socket_base_t::try_admit_send_parts_scoped (
 
     const size_t count = part_count_;
     bool submit_commands_processed = commands_already_processed_;
-    bool pair_complete_record_eligible =
-      count > 1 && options.type == ZLINK_CORE_SOCKET_PAIR && !has_target_
-      && !transient_target_rid_ && !transient_selected_pipe_
-      && target_.logical_endpoint.empty () && !observer_
-      && !request_admission_
+    const bool complete_record_pair =
+      options.type == ZLINK_CORE_SOCKET_PAIR && !has_target_
+      && !transient_target_rid_;
+    const bool complete_record_router =
+      options.type == ZLINK_CORE_SOCKET_ROUTER && transient_target_rid_ != NULL
+      && target_.peer_rid.empty () && target_.transport_pair_id == 0
+      && target_.transport_pair_generation == 0
+      && target_.route_incarnation_id == 0;
+    bool complete_record_eligible =
+      count > 1 && (complete_record_pair || complete_record_router)
+      && !transient_selected_pipe_ && target_.logical_endpoint.empty ()
+      && !observer_ && !request_admission_
       && !socket_submit_retry_fault::pending ();
-    if (pair_complete_record_eligible) {
+    if (complete_record_eligible) {
         for (size_t i = 0; i != count; ++i) {
             msg_t *const part = reinterpret_cast<msg_t *> (&parts_[i]);
             if (!part->check ()
                 || part->size ()
                      > static_cast<size_t> (UINT32_MAX)) {
-                pair_complete_record_eligible = false;
+                complete_record_eligible = false;
                 break;
             }
         }
     }
-    if (pair_complete_record_eligible) {
+    if (complete_record_eligible) {
         if (unlikely (_ctx_terminated)) {
             errno = ETERM;
             return -1;
@@ -399,7 +406,12 @@ int zlink::socket_base_t::try_admit_send_parts_scoped (
                 part->set_flags (msg_t::more);
         }
         if (xtry_send_complete_record (
+              complete_record_router ? transient_target_rid_ : NULL,
               reinterpret_cast<msg_t *> (parts_), count)) {
+#ifdef ZLINK_BUILD_TESTS
+            _test_complete_record_fast_count.fetch_add (
+              1, std::memory_order_release);
+#endif
             if (record_context_admission_)
                 _auto_hwm_send_attempts.fetch_add (
                   static_cast<uint64_t> (count), std::memory_order_relaxed);
