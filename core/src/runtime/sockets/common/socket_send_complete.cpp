@@ -391,7 +391,15 @@ int zlink::socket_base_t::try_admit_send_parts_scoped (
             return -1;
         }
         if (!submit_commands_processed) {
-            if (process_submit_commands () != 0)
+            // ROUTER DATA sends use the same throttled pump as legacy
+            // send_direct_with_retry(): unthrottled process_submit_commands()
+            // was added for request-reply commit readiness (563e11d614,
+            // 3b60f15410) and shrinks TCP I/O batching on ROUTER relays.
+            // PAIR keeps process_submit_commands() unchanged.
+            const int cmd_rc = complete_record_router
+                                 ? process_commands (0, true)
+                                 : process_submit_commands ();
+            if (cmd_rc != 0)
                 return -1;
             submit_commands_processed = true;
             if (unlikely (_ctx_terminated)) {
