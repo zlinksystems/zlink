@@ -85,6 +85,9 @@ void zlink::dealer_t::xattach_pipe (pipe_t *pipe_, bool subscribe_to_all_, bool 
 
     _fq.attach (pipe_);
     _lb.attach (pipe_);
+    pipe_t *const peer = pipe_->get_peer ();
+    if (!peer || peer->is_session_pipe ())
+        mark_private_inbound_possible ();
     remember_request_route (pipe_, _lb.weight (pipe_));
     apply_recorded_peer_weight (pipe_);
     // Paired pipes remain held here and publish from the one pair-ready resync;
@@ -482,7 +485,8 @@ int zlink::dealer_t::recvpipe (msg_t *msg_, pipe_t **pipe_)
     if (pipe_)
         *pipe_ = rc == 0 ? source : NULL;
     if (rc == 0 && source
-        && (msg_->flags () & msg_t::more) == 0)
+        && (msg_->flags () & msg_t::more) == 0
+        && private_inbound_possible ())
         (void) reclassify_transport_pair_application_head (source);
     return rc;
 }

@@ -9,6 +9,7 @@
 #include "core/pipe.hpp"
 #include "api/socket/socket_request_reply_internal.hpp"
 #include "sockets/common/socket_base.hpp"
+#include "sockets/common/socket_submit_retry_fault_injection.hpp"
 #include "utils/err.hpp"
 #include "utils/routing_id.hpp"
 
@@ -578,6 +579,34 @@ int zlink::socket_base_t::send_completion_submit_blocking (
         errno = ENOTSUP;
         return -1;
     }
+    if (type == ZLINK_CORE_SOCKET_PAIR && part_count_ == 1
+        && !socket_submit_retry_fault::pending ()) {
+        //  One complete PAIR message is admitted on the attached pipe under one
+        //  complete-send scope, matching DEALER's selected-pipe fast path. The
+        //  scope holds the socket turn (ordered with other senders and excluded
+        //  by an open multipart lease); only a retryable refusal falls through
+        //  to the blocking wait path with the message untouched.
+        socket_public_send_scope_t fast_scope (
+          lifecycle_coordinator (), true, socket_send_admission_complete);
+        if (!fast_scope.acquired ())
+            return -1;
+        if (process_submit_commands () != 0)
+            return -1;
+        pipe_t *selected = NULL;
+        if (xselect_routed_submit_pipe (&selected, false) == 0 && selected) {
+            if (try_admit_send_parts_scoped (
+                  parts_, part_count_, empty_routed_send_target, false,
+                  fast_scope, NULL, true, NULL, NULL, false, true, NULL,
+                  selected)
+                == 0)
+                return 0;
+            const int fast_errno = errno;
+            if (!retryable_logical_send_errno (fast_errno)) {
+                errno = fast_errno;
+                return -1;
+            }
+        }
+    }
     completion_submit_wait_context_t wait (this);
     std::optional<routed_send_target_key_t> target;
 
@@ -669,6 +698,7 @@ zlink::socket_base_t::try_request_admission_submit_fast (
   std::optional<socket_public_send_scope_t> &send_scope_)
 {
     zlink_assert (send_scope_ && send_scope_->acquired ());
+    mark_private_inbound_possible ();
     // Every result but admitted keeps the scope with its socket turn: a
     // DONTWAIT refusal resolves and registers its wait in this same turn, and
     // a blocking request releases the whole scope before selecting.
@@ -897,6 +927,7 @@ int zlink::socket_base_t::request_admission_submit_blocking (
         return -1;
     }
 
+    mark_private_inbound_possible ();
     submit_timeout_budget_t timeout (&_clock, send_timeout_ms ());
     request_submit_selection_t selection;
     const request_admission_fast_result_t fast_result =

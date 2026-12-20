@@ -867,6 +867,22 @@ class socket_base_t : public own_t,
     // Keep a following REPLY private until a DATA record retained after
     // BUFFER_TOO_SMALL is delivered to its caller.
     int begin_public_part_receive_delivery_hold ();
+    // A DEALER inbound FIFO can carry a private head (REPLY, error reply, or
+    // network control frame) only after this socket admitted a REQUEST or
+    // attached a network pipe. A ROUTER application FIFO never receives REPLY
+    // or error replies, so it can carry a private head (network control frame)
+    // only after attaching a network or peer-less pipe. Sticky.
+    bool private_inbound_possible () const
+    {
+        return _private_inbound_possible.load (std::memory_order_acquire);
+    }
+    void mark_private_inbound_possible ()
+    {
+        if (unlikely (
+              !_private_inbound_possible.load (std::memory_order_relaxed)))
+            enable_private_inbound_possible ();
+    }
+    void enable_private_inbound_possible ();
     void bind_public_part_receive_delivery_hold (pipe_t *source_pipe_);
     void end_public_part_receive_delivery_hold ();
 
@@ -1404,6 +1420,16 @@ class socket_base_t : public own_t,
     void test_set_receive_command_sync_probe_hook (
       receive_runtime_t::command_sync_probe_hook_fn hook_, void *userdata_);
     bool test_resume_deferred_transport_pair_owner_request ();
+    uint64_t test_public_part_delivery_hold_begin_count () const
+    {
+        return _test_public_part_delivery_hold_begin_count.load (
+          std::memory_order_acquire);
+    }
+    uint64_t test_reclassify_application_head_count () const
+    {
+        return _test_reclassify_application_head_count.load (
+          std::memory_order_acquire);
+    }
   private:
 #endif
     void fail_all_blocking_send_waits (int terminal_errno_);
@@ -1570,6 +1596,11 @@ class socket_base_t : public own_t,
     //  bounded owner turn.
     std::atomic<pipe_t *> _ready_count1_completion_pipes;
     std::atomic<bool> _public_part_receive_delivery_hold_active;
+    std::atomic<bool> _private_inbound_possible;
+#ifdef ZLINK_BUILD_TESTS
+    std::atomic<uint64_t> _test_public_part_delivery_hold_begin_count;
+    std::atomic<uint64_t> _test_reclassify_application_head_count;
+#endif
     pipe_t *_public_part_receive_delivery_hold_pipe;
     transport_pair_key_t _public_part_receive_delivery_hold_key;
     //  Socket-wide local receive-flow state, guarded by _transport_pairs_sync

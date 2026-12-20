@@ -126,6 +126,11 @@ zlink::socket_base_t::socket_base_t (ctx_t *parent_, uint32_t tid_, int sid_) :
     _local_peer_weight (100),
     _ready_count1_completion_pipes (NULL),
     _public_part_receive_delivery_hold_active (false),
+    _private_inbound_possible (false),
+#ifdef ZLINK_BUILD_TESTS
+    _test_public_part_delivery_hold_begin_count (0),
+    _test_reclassify_application_head_count (0),
+#endif
     _public_part_receive_delivery_hold_pipe (NULL),
     _public_part_receive_delivery_hold_key (0, 0),
     _local_receive_flow_state (flow_state::receive_flow_running),
