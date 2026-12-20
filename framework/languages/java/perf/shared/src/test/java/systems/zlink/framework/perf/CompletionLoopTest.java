@@ -17,6 +17,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
@@ -149,6 +150,37 @@ final class CompletionLoopTest {
         done.get(5, TimeUnit.SECONDS);
         assertTrue(issued.get() > 6);
         assertEquals(false, onCommonPool.get(), "comparison slot submitted on the common pool");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void comparisonSlotsEveryStreamSubmitsWhenCompletedImmediately(boolean isRequest)
+            throws Exception {
+        int streams = 1_000;
+        AtomicLongArray counts = new AtomicLongArray(streams);
+        CompletableFuture<Void> completed = CompletableFuture.completedFuture(null);
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);
+        CompletionLoop.runRequests(
+                done,
+                streams,
+                stream -> {
+                    if (System.nanoTime() >= end) return Optional.empty();
+                    counts.incrementAndGet(stream);
+                    return Optional.of(
+                            isRequest
+                                    ? new CompletionLoop.Iteration<>(
+                                            completed, completed, (ignored, error) -> {})
+                                    : new CompletionLoop.Iteration<>(
+                                            completed, (ignored, error) -> {}));
+                },
+                true);
+        done.get(5, TimeUnit.SECONDS);
+        int zeroStreams = 0;
+        for (int stream = 0; stream < streams; stream++) {
+            if (counts.get(stream) == 0) zeroStreams++;
+        }
+        assertEquals(0, zeroStreams, zeroStreams + " of " + streams + " streams never submitted");
     }
 
     @Test

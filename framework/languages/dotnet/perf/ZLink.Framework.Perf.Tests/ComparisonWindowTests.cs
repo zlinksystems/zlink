@@ -409,4 +409,68 @@ public sealed class ComparisonWindowTests
         Assert.True(completed >= 2);
         Assert.Equal(1, peak);
     }
+
+    [Fact]
+    public async Task SendSubmitsOnEveryStreamWhenAdmissionCompletesImmediately()
+    {
+        const int streams = 1_000;
+        var requests = CreateRequests(streams);
+        var sequences = new ulong[streams];
+        var now = Stopwatch.GetTimestamp();
+        var end = now + Stopwatch.Frequency / 2;
+        var deadline = end + Stopwatch.Frequency * 5;
+        var drain = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        await Comparison
+            .RunWindow<byte[]>(
+                streams,
+                end,
+                deadline,
+                "measured",
+                "cell",
+                requests,
+                sequences,
+                _ => (Task.CompletedTask, null),
+                Decode,
+                drain
+            )
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        var zeroStreams = sequences.Count(count => count == 0);
+        Assert.True(zeroStreams == 0, $"{zeroStreams} of {streams} streams never submitted");
+    }
+
+    [Fact]
+    public async Task RequestSubmitsOnEveryStreamWhenCompletedImmediately()
+    {
+        const int streams = 1_000;
+        var requests = CreateRequests(streams);
+        var sequences = new ulong[streams];
+        var now = Stopwatch.GetTimestamp();
+        var end = now + Stopwatch.Frequency / 2;
+        var deadline = end + Stopwatch.Frequency * 5;
+        var drain = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        await Comparison
+            .RunWindow(
+                streams,
+                end,
+                deadline,
+                "measured",
+                "cell",
+                requests,
+                sequences,
+                bytes =>
+                {
+                    var req = JsonSerializer.Deserialize<global::EchoRequest>(bytes, Json)!;
+                    return (Task.CompletedTask, (Task<byte[]>?)Task.FromResult(ReplyBytes(req)));
+                },
+                Decode,
+                drain
+            )
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        var zeroStreams = sequences.Count(count => count == 0);
+        Assert.True(zeroStreams == 0, $"{zeroStreams} of {streams} streams never submitted");
+    }
 }

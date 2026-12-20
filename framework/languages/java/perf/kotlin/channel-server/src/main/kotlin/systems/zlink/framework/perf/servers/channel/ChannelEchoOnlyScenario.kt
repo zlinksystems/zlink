@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import systems.zlink.framework.channels.ZLinkRouteClient
 import systems.zlink.framework.kotlin.kotlin
 import systems.zlink.framework.kotlin.requestToChannel
@@ -255,6 +256,8 @@ internal class KotlinChannelEchoOnlyScenario(
                             measurement.completeOperation(started, error)
                             if (error is CancellationException) throw error
                         }
+                        // Release the IO worker when admission finishes inline so other streams run.
+                        yield()
                     }
                 }
             }

@@ -202,6 +202,42 @@ public sealed class HarnessContractTests
         await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(2));
     }
 
+    [Theory]
+    [InlineData("send")]
+    [InlineData("request")]
+    public async Task ComparisonStreamsSubmitOnEveryStreamWhenCompletedImmediately(string mode)
+    {
+        const int streams = 1_000;
+        var counts = new long[streams];
+        using var measurement = new Measurement(
+            Config(.5) with
+            {
+                scenario = "stream-clientserver-comparison",
+                mode = mode,
+            },
+            true
+        );
+
+        (ValueTask, Task) Issue(int stream)
+        {
+            Interlocked.Increment(ref counts[stream]);
+            return (ValueTask.CompletedTask, Task.CompletedTask);
+        }
+
+        Assert.True(
+            measurement
+                .Start(
+                    Trigger(measurement, "warmup", "0"),
+                    () => ServerDrivenStreams.RunRequestsAsync(measurement, streams, Issue)
+                )
+                .accepted
+        );
+        await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var zeroStreams = counts.Count(count => count == 0);
+        Assert.True(zeroStreams == 0, $"{zeroStreams} of {streams} streams never submitted");
+    }
+
     [Fact]
     public async Task ComparisonRequestAdvancesAtAdmissionWithoutWaitingForReply()
     {

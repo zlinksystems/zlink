@@ -156,6 +156,77 @@ class KotlinComparisonAdmissionTest {
         assertEquals(1L, submitted.get())
     }
 
+    @Test
+    fun everyStreamSubmitsWhenSendAdmitsImmediately() = runBlocking {
+        val cell = "stream-clientserver-comparison/1024/send-fairness"
+        val streams = 1_000
+        val requests =
+            Array(streams) { stream ->
+                Comparison.streamRequest("run", cell, stream, "clock", "AQID")
+            }
+        val sequences = LongArray(streams)
+        val submitted = AtomicLong()
+        val admitted = CompletableFuture.completedFuture<Void>(null)
+        val start = System.nanoTime()
+        withTimeout(10_000) {
+            runWindow(
+                cell,
+                "measured",
+                start,
+                // 64 IO threads share a few cores: a fresh JVM gave a stream its first turn after 0.9 s.
+                start + Duration.ofSeconds(3).toNanos(),
+                Duration.ofSeconds(5),
+                requests,
+                sequences,
+                submitted,
+                Dispatchers.IO,
+                { _, _ -> PendingOperation(admitted, null) },
+                System::nanoTime,
+            )
+        }
+        val zeroStreams = sequences.count { it == 0L }
+        assertEquals(0, zeroStreams) { "$zeroStreams of $streams streams never submitted" }
+    }
+
+    @Test
+    fun everyStreamSubmitsWhenRequestCompletesImmediately() = runBlocking {
+        val cell = "stream-clientserver-comparison/1024/request-fairness"
+        val streams = 1_000
+        val requests =
+            Array(streams) { stream ->
+                Comparison.streamRequest("run", cell, stream, "clock", "AQID")
+            }
+        val sequences = LongArray(streams)
+        val submitted = AtomicLong()
+        val admitted = CompletableFuture.completedFuture<Void>(null)
+        val start = System.nanoTime()
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
+            withTimeout(5000) {
+                runWindow(
+                    cell,
+                    "measured",
+                    start,
+                    start + Duration.ofMillis(500).toNanos(),
+                    Duration.ofSeconds(5),
+                    requests,
+                    sequences,
+                    submitted,
+                    dispatcher,
+                    { body, _ ->
+                        val decoded = Comparison.JSON.readValue(body, EchoRequest::class.java)
+                        PendingOperation(
+                            admitted,
+                            CompletableFuture.completedFuture(listOf(encodeReply(decoded, "123"))),
+                        )
+                    },
+                    System::nanoTime,
+                )
+            }
+        }
+        val zeroStreams = sequences.count { it == 0L }
+        assertEquals(0, zeroStreams) { "$zeroStreams of $streams streams never submitted" }
+    }
+
     private fun encodeReply(request: EchoRequest, ticks: String): Message =
         Message.from(Comparison.JSON.writeValueAsBytes(request.reply(ticks, "test-clock")))
 

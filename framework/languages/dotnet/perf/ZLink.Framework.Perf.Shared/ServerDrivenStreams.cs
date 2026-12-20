@@ -40,20 +40,23 @@ public static class ServerDrivenStreams
     {
         return measurement.Config switch
         {
-            { scenario: "stream-clientserver-comparison", mode: "request" } =>
-                RunComparisonStreams(yieldWhenCompleted: true),
-            { scenario: "stream-clientserver-comparison", mode: "send" } =>
-                RunComparisonStreams(yieldWhenCompleted: false),
+            { scenario: "stream-clientserver-comparison", mode: "request" or "send" } =>
+                RunComparisonStreams(),
             _ => RunRequestsAsync(measurement, streamCount, Admit),
         };
 
-        Task RunComparisonStreams(bool yieldWhenCompleted) =>
+        Task RunComparisonStreams() =>
             Task.WhenAll(
                 Enumerable
                     .Range(0, streamCount)
                     .Select(stream =>
                         Task.Run(() =>
-                            RunTerminalStreamAsync(measurement, Admit, stream, yieldWhenCompleted)
+                            RunTerminalStreamAsync(
+                                measurement,
+                                Admit,
+                                stream,
+                                yieldWhenCompleted: true
+                            )
                         )
                     )
             );
