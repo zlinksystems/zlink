@@ -1184,7 +1184,17 @@ std::size_t raw_client_server_client_t::drain_monitor_events_owned ()
                        + " remote=" + event->remote_addr;
             });
             const auto ep = transport::normalize_endpoint (event->remote_addr);
-            if (ep.empty () || !_connected_endpoints.contains (ep))
+            const bool matched = !ep.empty () && _connected_endpoints.contains (ep);
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+            if (_monitor_event_observer_for_tests) {
+                try {
+                    _monitor_event_observer_for_tests (*event, ep, matched);
+                }
+                catch (...) {
+                }
+            }
+#endif
+            if (!matched)
                 continue;
             if (event->event == zlink::monitor_event::connection_ready) {
                 // Core emits an edge-less CONNECTION_READY on disconnect carrying the
@@ -1252,6 +1262,32 @@ void raw_client_server_client_t::drop_monitor_events_for_tests ()
               return;
           while (_monitor->recv (zlink::recv_flags_t::dontwait).has_value ()) {
           }
+      })
+      .get ();
+}
+
+void raw_client_server_client_t::set_monitor_event_observer_for_tests (
+  std::function<void (const zlink::monitor_event_t &, const std::string &, bool)> observer)
+{
+    _lane
+      .run_checked ([this, observer = std::move (observer)] () mutable {
+          _monitor_event_observer_for_tests = std::move (observer);
+      })
+      .get ();
+}
+
+std::vector<zlink::connection_attempt_t>
+raw_client_server_client_t::connection_attempts_for_tests () const
+{
+    return _lane
+      .run_checked ([this] {
+          std::vector<zlink::connection_attempt_t> result;
+          if (!_closed && _dealer && _dealer->valid ()) {
+              std::lock_guard lock (*_socket_mutex);
+              if (_dealer && _dealer->valid ())
+                  result = _dealer->connection_attempts_snapshot ();
+          }
+          return result;
       })
       .get ();
 }

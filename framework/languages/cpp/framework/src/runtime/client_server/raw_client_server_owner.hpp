@@ -283,6 +283,9 @@ class raw_client_server_client_t
     task_t<std::size_t> drain_monitor_events ();
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     void drop_monitor_events_for_tests ();
+    void set_monitor_event_observer_for_tests (
+      std::function<void (const zlink::monitor_event_t &, const std::string &, bool)> observer);
+    std::vector<zlink::connection_attempt_t> connection_attempts_for_tests () const;
 #endif
     task_t<client_server_pump_result_t>
     pump_one (const dispatch_options_t *dispatch_options = nullptr);
@@ -326,6 +329,10 @@ class raw_client_server_client_t
     std::shared_ptr<detail::backend::raw_dealer_port_t> _port;
     std::set<std::string> _connected_endpoints;
     std::map<std::string, peer_observation_t> _peer_observations;
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    std::function<void (const zlink::monitor_event_t &, const std::string &, bool)>
+      _monitor_event_observer_for_tests;
+#endif
     std::size_t _last_pump_bytes = 0;
     bool _closed = false;
 };
