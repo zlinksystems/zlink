@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -11,11 +12,13 @@ using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Channels;
+using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
+using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 
@@ -1360,6 +1363,15 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task SnapshotConnections_DoesNotSwallowPendingStateChangedNotification()
     {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(SingleDealerClientTests),
+                nameof(SnapshotConnections_DoesNotSwallowPendingStateChangedNotification)
+            )
+        )
+            return;
+
+        await using var pollerLease = TestUnderlyingSocketPoller.CreateLease();
         await using var baseContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         var unusedEndpoint = NextLoopbackEndpoint();
         var loopBlocked = new TaskCompletionSource(
@@ -1456,6 +1468,15 @@ public sealed class SingleDealerClientTests
     [Fact]
     public async Task AddManual_WhenConnectFails_RollsBackMergedLocalEndpointAndRestoresPreviousConnection()
     {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(SingleDealerClientTests),
+                nameof(AddManual_WhenConnectFails_RollsBackMergedLocalEndpointAndRestoresPreviousConnection)
+            )
+        )
+            return;
+
+        await using var pollerLease = TestUnderlyingSocketPoller.CreateLease();
         var port = NextFreePort();
         var boundEndpoint = $"tcp://127.0.0.1:{port}";
         var failingManual = $"tcp://localhost:{port}";
@@ -1691,14 +1712,18 @@ public sealed class SingleDealerClientTests
     internal sealed class InterceptingDealerAdapterFactory(
         IZLinkBackendAdapterFactory inner,
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
-        Action<IDealerSocket, string>? onConnect = null
+        Action<IDealerSocket, string>? onConnect = null,
+        Action? onCreateDealer = null,
+        bool wrapDealer = true
     ) : IZLinkBackendAdapterFactory
     {
         public IZLinkBackendRuntimeContext CreateRuntimeContext() =>
             new InterceptingDealerRuntimeContext(
                 inner.CreateRuntimeContext(),
                 snapshotAttempts,
-                onConnect
+                onConnect,
+                onCreateDealer,
+                wrapDealer
             );
 
         public IZLinkMonitoringBackendAdapter CreateMonitoringAdapter() =>
@@ -1708,7 +1733,9 @@ public sealed class SingleDealerClientTests
     internal sealed class InterceptingDealerRuntimeContext(
         IZLinkBackendRuntimeContext inner,
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
-        Action<IDealerSocket, string>? onConnect = null
+        Action<IDealerSocket, string>? onConnect = null,
+        Action? onCreateDealer = null,
+        bool wrapDealer = true
     ) : IZLinkBackendRuntimeContext
     {
         public void ConfigureCoreHwm(
@@ -1725,8 +1752,14 @@ public sealed class SingleDealerClientTests
         public void ConfigureApplicationJobQueue(ZLinkApplicationJobQueue applicationJobQueue) =>
             inner.ConfigureApplicationJobQueue(applicationJobQueue);
 
-        public IDealerSocket CreateDealerSocket() =>
-            new InterceptingDealerSocket(inner.CreateDealerSocket(), snapshotAttempts, onConnect);
+        public IDealerSocket CreateDealerSocket()
+        {
+            onCreateDealer?.Invoke();
+            var socket = inner.CreateDealerSocket();
+            return wrapDealer
+                ? new InterceptingDealerSocket(socket, snapshotAttempts, onConnect)
+                : socket;
+        }
 
         public IRouterSocket CreateRouterSocket() => inner.CreateRouterSocket();
 
@@ -1749,10 +1782,9 @@ public sealed class SingleDealerClientTests
         IDealerSocket inner,
         Func<IDealerSocket, IReadOnlyList<ConnectionAttempt>> snapshotAttempts,
         Action<IDealerSocket, string>? onConnect = null
-    ) : IDealerSocket, Zlink.Framework.Runtime.Execution.IZLinkUnderlyingSocket
+    ) : IDealerSocket, ITestUnderlyingSocket
     {
-        IZlinkSocket Zlink.Framework.Runtime.Execution.IZLinkUnderlyingSocket.UnderlyingSocket =>
-            inner;
+        IZlinkSocket ITestUnderlyingSocket.UnderlyingSocket => inner;
         public DealerSocketOptions Options => inner.Options;
         CommonSocketOptions ISocket.Options => inner.Options;
 
@@ -1805,6 +1837,415 @@ public sealed class SingleDealerClientTests
         public void Dispose() => inner.Dispose();
 
         public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+
+    public sealed record TimedReq(string Value);
+
+    public sealed record TimedRep(string Value);
+
+    public sealed class DelayedTimedReqProbe
+    {
+        public int HandlerCalls;
+        public TimeSpan ReplyDelay;
+    }
+
+    public sealed class DelayedTimedReqHandler(DelayedTimedReqProbe probe)
+        : IZLinkRequestHandler<TimedReq, TimedRep>
+    {
+        public async ValueTask<TimedRep> HandleAsync(
+            TimedReq request,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            Interlocked.Increment(ref probe.HandlerCalls);
+            if (probe.ReplyDelay > TimeSpan.Zero)
+                await Task.Delay(probe.ReplyDelay, cancellationToken).ConfigureAwait(false);
+            return new TimedRep(request.Value);
+        }
+    }
+
+    private sealed class SlowTimedReqSerializer : IZLinkMessageSerializer
+    {
+        public TimeSpan Delay;
+
+        public ZLinkEncodedPayload Serialize(object value, Type type)
+        {
+            if (Delay > TimeSpan.Zero)
+                Thread.Sleep(Delay);
+            return ZLinkEncodedPayload.From(JsonSerializer.SerializeToUtf8Bytes(value, type));
+        }
+
+        public object? Deserialize(ZLinkEncodedPayload payload, Type type) =>
+            JsonSerializer.Deserialize(payload.Bytes.Span, type);
+    }
+
+    [Fact]
+    public async Task ClientServerRequest_SubtractsSerializationTimeFromSubmitTimeout_AndSkipsSendWhenExpired()
+    {
+        var probe = new DelayedTimedReqProbe();
+        var serverSerializer = new SlowTimedReqSerializer();
+        var serverServices = new ServiceCollection();
+        serverServices.AddSingleton(probe);
+        serverServices.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .AddRequestHandler<DelayedTimedReqHandler, TimedReq, TimedRep>();
+        });
+        await using var server = serverServices.BuildServiceProvider();
+        server
+            .GetRequiredService<ZLinkFrameworkRegistration>()
+            .Codecs.AddSerializer(
+                "application/x-timed",
+                serverSerializer,
+                static type => type == typeof(TimedReq) || type == typeof(TimedRep)
+            );
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        await serverRuntime.StartAsync(CancellationToken.None);
+        var endpoint = serverRuntime
+            .GetListenerStatus(ZLinkListenerKind.ClientServer, "work")
+            .Endpoint!;
+
+        var clientSerializer = new SlowTimedReqSerializer();
+        var clientServices = new ServiceCollection();
+        clientServices.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Client().Connect(endpoint)
+        );
+        await using var client = clientServices.BuildServiceProvider();
+        client
+            .GetRequiredService<ZLinkFrameworkRegistration>()
+            .Codecs.AddSerializer(
+                "application/x-timed",
+                clientSerializer,
+                static type => type == typeof(TimedReq) || type == typeof(TimedRep)
+            );
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+        await clientRuntime.StartAsync(CancellationToken.None);
+        try
+        {
+            var transport = clientRuntime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(() => transport.ReadyCount == 1, TimeSpan.FromSeconds(5));
+            var route = client.GetRequiredService<IZLinkRouteClient>();
+
+            // Case 1: Serialization consumes the full timeout -> must fail with DeadlineExceeded
+            // without sending anything to the server.
+            clientSerializer.Delay = TimeSpan.FromMilliseconds(160);
+            probe.ReplyDelay = TimeSpan.Zero;
+            var expiredError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await route
+                    .RequestToChannel("work", new TimedReq("expired"))
+                    .Timeout(TimeSpan.FromMilliseconds(100))
+                    .Async<TimedRep>()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, expiredError.Kind);
+            await Task.Delay(100);
+            Assert.Equal(0, Volatile.Read(ref probe.HandlerCalls));
+
+            // Case 2: Serialization consumes 220ms of a 300ms timeout (~80ms left).
+            // A server replying after 200ms must time out rather than receiving the full 300ms.
+            clientSerializer.Delay = TimeSpan.FromMilliseconds(220);
+            probe.ReplyDelay = TimeSpan.FromMilliseconds(200);
+            var partialError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await route
+                    .RequestToChannel("work", new TimedReq("partial"))
+                    .Timeout(TimeSpan.FromMilliseconds(300))
+                    .Async<TimedRep>()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, partialError.Kind);
+        }
+        finally
+        {
+            await clientRuntime.StopAsync(CancellationToken.None);
+            await serverRuntime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    public sealed class ShutdownBlockGate
+    {
+        public TaskCompletionSource Entered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    public sealed class ShutdownBlockHandler(ShutdownBlockGate gate)
+        : IZLinkRequestHandler<EchoReq, EchoRep>
+    {
+        public async ValueTask<EchoRep> HandleAsync(
+            EchoReq request,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            if (request.Value == "hold-drain")
+            {
+                gate.Entered.TrySetResult();
+                await gate.Release.Task.ConfigureAwait(false);
+            }
+            return new EchoRep(request.Value);
+        }
+    }
+
+    public sealed class ShutdownNoticeHandler : IZLinkSendHandler<NoticeMsg>
+    {
+        public ValueTask HandleAsync(
+            NoticeMsg message,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+    }
+
+    [Fact]
+    public async Task SendAndRequestAfterShutdownStarts_FailWithShuttingDownWithoutCreatingNewSocket()
+    {
+        var dealerCreateCount = 0;
+        var adapterFactory = new InterceptingDealerAdapterFactory(
+            new ZLinkDotNetBackendAdapterFactory(),
+            static dealer => dealer.ConnectionAttemptsSnapshot(),
+            onCreateDealer: () => Interlocked.Increment(ref dealerCreateCount),
+            wrapDealer: false
+        );
+        var gate = new ShutdownBlockGate();
+        var services = new ServiceCollection();
+        services.AddSingleton<IZLinkBackendAdapterFactory>(adapterFactory);
+        services.AddSingleton(gate);
+        services.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .AddSendHandler<ShutdownNoticeHandler, NoticeMsg>()
+                .AddRequestHandler<ShutdownBlockHandler, EchoReq, EchoRep>();
+            options.AddClientServerChannel("work").Client();
+        });
+        await using var provider = services.BuildServiceProvider();
+        var hosted = provider
+            .GetServices<IHostedService>()
+            .Single(static s => s is ZLinkFrameworkHostedService);
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        await hosted.StartAsync(CancellationToken.None);
+
+        var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
+        var serverIdentity = (
+            await state.RunStateAsync(() =>
+                state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]
+            )
+        ).ClientServerServer!;
+        var transport = runtime.GetClientServerClientRuntime("work");
+        await WaitUntilAsync(() => transport.ReadyCount == 1, TimeSpan.FromSeconds(5));
+        Assert.Equal(1, Volatile.Read(ref dealerCreateCount));
+
+        var route = provider.GetRequiredService<IZLinkRouteClient>();
+        Task? stopTask = null;
+        try
+        {
+            var inflight = route
+                .RequestToChannel("work", new EchoReq("hold-drain"))
+                .Timeout(TimeSpan.FromSeconds(15))
+                .Async<EchoRep>()
+                .AsTask();
+            await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Start host shutdown; drain seals application admission while the in-flight handler holds drain open.
+            stopTask = hosted.StopAsync(CancellationToken.None);
+            await WaitUntilAsync(() => serverIdentity.IsDraining, TimeSpan.FromSeconds(5));
+            Assert.False(stopTask.IsCompleted);
+
+            var sendDuringDrain = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await route.SendToChannel("work", new NoticeMsg("after-shutdown-start")).Async()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, sendDuringDrain.Kind);
+
+            var reqDuringDrain = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await route
+                    .RequestToChannel("work", new EchoReq("after-shutdown-start"))
+                    .Timeout(TimeSpan.FromSeconds(2))
+                    .Async<EchoRep>()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, reqDuringDrain.Kind);
+            Assert.Equal(1, Volatile.Read(ref dealerCreateCount));
+
+            gate.Release.TrySetResult();
+            Assert.Equal("hold-drain", (await inflight.WaitAsync(TimeSpan.FromSeconds(10))).Value);
+            await stopTask.WaitAsync(TimeSpan.FromSeconds(10));
+
+            // After shutdown completes, new calls still fail with ShuttingDown and create zero sockets.
+            var sendAfterStop = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await route.SendToChannel("work", new NoticeMsg("after-stop")).Async()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, sendAfterStop.Kind);
+
+            var reqAfterStop = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await route
+                    .RequestToChannel("work", new EchoReq("after-stop"))
+                    .Timeout(TimeSpan.FromSeconds(2))
+                    .Async<EchoRep>()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, reqAfterStop.Kind);
+            Assert.Equal(1, Volatile.Read(ref dealerCreateCount));
+        }
+        finally
+        {
+            gate.Release.TrySetResult();
+            if (stopTask is null)
+                await hosted.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class FlowLogCollector : ILoggerFactory, ILogger
+    {
+        public ConcurrentQueue<string> Lines { get; } = new();
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public void AddProvider(ILoggerProvider provider) { }
+
+        public void Dispose() { }
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            var text = formatter(state, exception);
+            if (!string.IsNullOrEmpty(text))
+                Lines.Enqueue(text);
+        }
+    }
+
+    [Fact]
+    public async Task ClientServerFlowTraces_OmitServerRidOnClient_AndIncludeServerRidOnServer()
+    {
+        var serverLogs = new FlowLogCollector();
+        var clientLogs = new FlowLogCollector();
+        var noticeReceived = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        var serverServices = new ServiceCollection();
+        serverServices.AddSingleton<ILoggerFactory>(serverLogs);
+        serverServices.AddSingleton(noticeReceived);
+        serverServices.AddSingleton(new NamedTag("trace"));
+        serverServices.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .AddSendHandler<SignalingNoticeHandler, NoticeMsg>()
+                .AddRequestHandler<EchoReqHandler, EchoReq, EchoRep>();
+        });
+        await using var server = serverServices.BuildServiceProvider();
+        server
+            .GetRequiredService<ZLinkFrameworkRegistration>()
+            .DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        await serverRuntime.StartAsync(CancellationToken.None);
+        var endpoint = serverRuntime
+            .GetListenerStatus(ZLinkListenerKind.ClientServer, "work")
+            .Endpoint!;
+        var serverState = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
+        var serverRidHex = (
+            await serverState.RunStateAsync(() =>
+                serverState.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]
+            )
+        ).ClientServerServer!.ServerRidHex;
+
+        var clientServices = new ServiceCollection();
+        clientServices.AddSingleton<ILoggerFactory>(clientLogs);
+        clientServices.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options.AddClientServerChannel("work").Client().Connect(endpoint);
+        });
+        await using var client = clientServices.BuildServiceProvider();
+        client
+            .GetRequiredService<ZLinkFrameworkRegistration>()
+            .DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+        await clientRuntime.StartAsync(CancellationToken.None);
+        try
+        {
+            var transport = clientRuntime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(() => transport.ReadyCount == 1, TimeSpan.FromSeconds(5));
+            var route = client.GetRequiredService<IZLinkRouteClient>();
+
+            await route.SendToChannel("work", new NoticeMsg("traced-send")).Async();
+            await noticeReceived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var reply = await route
+                .RequestToChannel("work", new EchoReq("traced-req"))
+                .Timeout(TimeSpan.FromSeconds(5))
+                .Async<EchoRep>();
+            Assert.Equal("trace:traced-req", reply.Value);
+
+            await WaitUntilAsync(
+                () =>
+                    clientLogs.Lines.Count(static l => l.Contains("zlink flow:", StringComparison.Ordinal)) >= 2
+                    && serverLogs.Lines.Count(static l => l.Contains("zlink flow:", StringComparison.Ordinal)) >= 4,
+                TimeSpan.FromSeconds(5)
+            );
+            MessageFlowDeliveryTests.WaitForDelivery();
+
+            var clientFlowLines = clientLogs
+                .Lines.Where(static l => l.Contains("zlink flow:", StringComparison.Ordinal))
+                .ToArray();
+            Assert.Contains(clientFlowLines, static l => l.Contains("phase=sent", StringComparison.Ordinal));
+            Assert.All(
+                clientFlowLines,
+                static line => Assert.DoesNotContain("server_rid=", line, StringComparison.Ordinal)
+            );
+
+            var serverFlowLines = serverLogs
+                .Lines.Where(static l => l.Contains("zlink flow:", StringComparison.Ordinal))
+                .ToArray();
+            var expectedServerRid = $"server_rid={serverRidHex}";
+            Assert.Contains(serverFlowLines, static l => l.Contains("phase=received", StringComparison.Ordinal));
+            Assert.Contains(serverFlowLines, static l => l.Contains("phase=admitted", StringComparison.Ordinal));
+            Assert.Contains(serverFlowLines, static l => l.Contains("phase=completed", StringComparison.Ordinal));
+            Assert.Contains(serverFlowLines, static l => l.Contains("phase=replied", StringComparison.Ordinal));
+            Assert.All(
+                serverFlowLines,
+                line => Assert.Contains(expectedServerRid, line, StringComparison.Ordinal)
+            );
+        }
+        finally
+        {
+            await clientRuntime.StopAsync(CancellationToken.None);
+            await serverRuntime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    public sealed class SignalingNoticeHandler(TaskCompletionSource received)
+        : IZLinkSendHandler<NoticeMsg>
+    {
+        public ValueTask HandleAsync(
+            NoticeMsg message,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            received.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
     }
 
     private static int NextFreePort()

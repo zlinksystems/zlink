@@ -32,6 +32,7 @@ internal sealed class ZLinkClientServerServerIdentity(
     internal ZLinkChannelName ChannelName { get; } =
         ZLinkChannelName.FromBoundary(channelName, nameof(channelName));
     internal RoutingId ServerRid { get; } = serverRid;
+    internal string ServerRidHex { get; } = serverRid.ToHex();
 
     // Fixed at bind from the resolver (spec 04 §3.1); the listener record and every descriptor
     // read this one value.

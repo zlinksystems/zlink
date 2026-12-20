@@ -54,6 +54,8 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
                 catch
                 {
                     _locationRuntime.OwnerAdmissionChanged -= server.OnOwnerAdmissionChanged;
+                    server.MarkDisposed();
+                    server.ReleasePublishGateRef();
                     throw;
                 }
                 _servers.Add(server);
@@ -70,7 +72,8 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
                     clientRuntime,
                     _options,
                     _leases,
-                    state.ErrorSink
+                    state.ErrorSink,
+                    _leases?.TimeProvider ?? _locationRuntime.TimeProvider
                 );
                 await loop.StartAsync(cancellationToken).ConfigureAwait(false);
                 _clients.Add(loop);
@@ -169,6 +172,8 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
         foreach (var server in _servers)
         {
             _locationRuntime.OwnerAdmissionChanged -= server.OnOwnerAdmissionChanged;
+            server.MarkDisposed();
+            await server.PublishGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
             try
             {
                 _ = await _store
@@ -186,6 +191,11 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
             {
                 failures.Add(exception);
             }
+            finally
+            {
+                server.PublishGate.Release();
+                server.ReleasePublishGateRef();
+            }
         }
 
         _servers.Clear();
@@ -202,56 +212,93 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
-        var owner = _locationRuntime.AdmissionOwnerToken;
-        var snapshot = await server.Identity.ReadAsync().ConfigureAwait(false);
-        var descriptor = new ZLinkClientServerServerDescriptor(
-            server.ChannelName,
-            server.Identity.ServerRid,
-            server.Identity.LifecycleGeneration,
-            snapshot.Revision,
-            server.Identity.AdvertisedEndpoint,
-            snapshot.Weight,
-            snapshot.State,
-            server.Identity.SecurityIdentity,
-            owner.OwnerId,
-            owner.LeaseGeneration,
-            default
-        );
-        var result = await ZLinkDescriptorPublicationUnconfirmedException
-            .WriteAsync(
-                token => _store.UpdateClientServerAsync(descriptor, intent, token),
-                _options.OwnerLeaseRenewTimeout,
-                cancellationToken,
-                _locationRuntime.TimeProvider
-            )
-            .ConfigureAwait(false);
-        if (
-            result.Status == ZLinkLocationWriteStatus.RejectedConflict
-            && intent == ZLinkLocationWriteIntent.NewClaim
-        )
-            result = await ZLinkDescriptorPublicationUnconfirmedException
-                .WriteAsync(
-                    token =>
-                        _store.UpdateClientServerAsync(
-                            descriptor,
-                            ZLinkLocationWriteIntent.Takeover,
-                            token
-                        ),
-                    _options.OwnerLeaseRenewTimeout,
-                    cancellationToken,
-                    _locationRuntime.TimeProvider
+        // Serialize descriptor publications per server so an in-flight Serving
+        // weight publication can never race or supersede a subsequent Draining
+        // publication (and a newer revision already written by an earlier call
+        // never triggers a spurious IgnoredStale failure).
+        if (!server.TryEnterPublishGate())
+            return ZLinkLocationWriteResult.IgnoredStale;
+        try
+        {
+            await server.PublishGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (server.IsDisposed)
+                    return ZLinkLocationWriteResult.IgnoredStale;
+                var owner = _locationRuntime.AdmissionOwnerToken;
+                var snapshot = await server.Identity.ReadAsync().ConfigureAwait(false);
+                if (
+                    intent == ZLinkLocationWriteIntent.Renew
+                    && snapshot.Revision <= server.PublishedRevision
+                    && server.PublishedOwner == owner
                 )
-                .ConfigureAwait(false);
-        if (result.Status != ZLinkLocationWriteStatus.Stored)
-            throw new ZLinkConfigurationException(
-                $"ClientServer server descriptor '{server.ChannelName}' could not be published."
-            );
-        return result;
+                    return ZLinkLocationWriteResult.Stored(
+                        1,
+                        _locationRuntime.TimeProvider.GetUtcNow()
+                    );
+
+                var descriptor = new ZLinkClientServerServerDescriptor(
+                    server.ChannelName,
+                    server.Identity.ServerRid,
+                    server.Identity.LifecycleGeneration,
+                    snapshot.Revision,
+                    server.Identity.AdvertisedEndpoint,
+                    snapshot.Weight,
+                    snapshot.State,
+                    server.Identity.SecurityIdentity,
+                    owner.OwnerId,
+                    owner.LeaseGeneration,
+                    default
+                );
+                var result = await ZLinkDescriptorPublicationUnconfirmedException
+                    .WriteAsync(
+                        token => _store.UpdateClientServerAsync(descriptor, intent, token),
+                        _options.OwnerLeaseRenewTimeout,
+                        cancellationToken,
+                        _locationRuntime.TimeProvider
+                    )
+                    .ConfigureAwait(false);
+                if (
+                    result.Status == ZLinkLocationWriteStatus.RejectedConflict
+                    && intent == ZLinkLocationWriteIntent.NewClaim
+                )
+                    result = await ZLinkDescriptorPublicationUnconfirmedException
+                        .WriteAsync(
+                            token =>
+                                _store.UpdateClientServerAsync(
+                                    descriptor,
+                                    ZLinkLocationWriteIntent.Takeover,
+                                    token
+                                ),
+                            _options.OwnerLeaseRenewTimeout,
+                            cancellationToken,
+                            _locationRuntime.TimeProvider
+                        )
+                        .ConfigureAwait(false);
+                if (result.Status != ZLinkLocationWriteStatus.Stored)
+                    throw new ZLinkConfigurationException(
+                        $"ClientServer server descriptor '{server.ChannelName}' could not be published."
+                    );
+                server.PublishedRevision = snapshot.Revision;
+                server.PublishedOwner = owner;
+                return result;
+            }
+            finally
+            {
+                server.PublishGate.Release();
+            }
+        }
+        finally
+        {
+            server.ReleasePublishGateRef();
+        }
     }
 
     private sealed class LocalServer
     {
+        private const int DisposedBit = int.MinValue;
         private readonly Func<bool> _isOwnerAdmissionOpen;
+        private int _gateState = 1;
 
         internal LocalServer(
             ZLinkClientServerServerIdentity identity,
@@ -266,6 +313,30 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
         internal ZLinkClientServerServerIdentity Identity { get; }
         internal string ChannelName => Identity.ChannelName.Value;
         internal Action<bool> OnOwnerAdmissionChanged { get; }
+        internal SemaphoreSlim PublishGate { get; } = new(1, 1);
+        internal ulong PublishedRevision { get; set; }
+        internal ZLinkLocationOwnerToken PublishedOwner { get; set; }
+        internal bool IsDisposed => (Volatile.Read(ref _gateState) & DisposedBit) != 0;
+
+        internal bool TryEnterPublishGate()
+        {
+            while (true)
+            {
+                var current = Volatile.Read(ref _gateState);
+                if ((current & DisposedBit) != 0)
+                    return false;
+                if (Interlocked.CompareExchange(ref _gateState, current + 1, current) == current)
+                    return true;
+            }
+        }
+
+        internal void MarkDisposed() => Interlocked.Or(ref _gateState, DisposedBit);
+
+        internal void ReleasePublishGateRef()
+        {
+            if ((Interlocked.Decrement(ref _gateState) & ~DisposedBit) == 0)
+                PublishGate.Dispose();
+        }
 
         internal void SyncOwnerAdmission() => Identity.SyncOwnerAdmission(_isOwnerAdmissionOpen);
     }
@@ -276,7 +347,8 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
         ZLinkClientServerClientRuntime runtime,
         ZLinkLocationOptions options,
         ZLinkOwnerLeaseTracker? leases,
-        IZLinkRuntimeFailureReporter errorSink
+        IZLinkRuntimeFailureReporter errorSink,
+        TimeProvider timeProvider
     ) : IAsyncDisposable
     {
         private readonly Dictionary<
@@ -295,7 +367,7 @@ internal sealed class ZLinkClientServerDiscovery : IAsyncDisposable
 
         private async Task RunAsync(CancellationToken cancellationToken)
         {
-            using var timer = new PeriodicTimer(options.PollingInterval);
+            using var timer = new PeriodicTimer(options.PollingInterval, timeProvider);
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
                 try
                 {

@@ -763,6 +763,15 @@ public sealed partial class ClientServerChannelRuntimeTests(
         bool cancelDuringCall
     )
     {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(ClientServerChannelRuntimeTests),
+                nameof(RequestSourcePartsAreReleasedWhenCancellationPreventsProduction)
+            )
+        )
+            return;
+
+        await using var pollerLease = TestUnderlyingSocketPoller.CreateLease();
         using var errors = new ZLinkRuntimeErrorSink();
         await using var baseContext = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
         var holdLane = 0;

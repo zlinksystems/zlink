@@ -32,9 +32,11 @@ internal sealed class ZLinkClientServerDispatcher(
         )? decodedEnvelope = null,
         DateTimeOffset? receivedAt = null,
         ZLinkClientServerServerIdentity? identity = null,
-        Func<RoutingId, string?>? resolvePeerAddress = null
+        Func<RoutingId, string?>? resolvePeerAddress = null,
+        bool? acceptedAtReceive = null
     )
     {
+        var serverRidHex = identity?.ServerRidHex;
         var envelope = decodedEnvelope ?? ReadHeader(received);
         ZLinkEnvelopeHeader header;
         try
@@ -60,7 +62,8 @@ internal sealed class ZLinkClientServerDispatcher(
                 received,
                 replyGate,
                 protocolError.Header,
-                protocolError.Message
+                protocolError.Message,
+                serverRidHex
             );
             return;
         }
@@ -73,7 +76,8 @@ internal sealed class ZLinkClientServerDispatcher(
                 received,
                 replyGate,
                 header,
-                "ClientServer command envelope cannot carry a reply token."
+                "ClientServer command envelope cannot carry a reply token.",
+                serverRidHex
             );
             return;
         }
@@ -85,7 +89,8 @@ internal sealed class ZLinkClientServerDispatcher(
                 received,
                 replyGate,
                 header,
-                "ClientServer request envelope requires a reply token."
+                "ClientServer request envelope requires a reply token.",
+                serverRidHex
             );
             return;
         }
@@ -97,7 +102,8 @@ internal sealed class ZLinkClientServerDispatcher(
                 received,
                 replyGate,
                 header,
-                $"ClientServer server cannot accept '{header.Kind}' envelopes."
+                $"ClientServer server cannot accept '{header.Kind}' envelopes.",
+                serverRidHex
             );
             return;
         }
@@ -116,10 +122,36 @@ internal sealed class ZLinkClientServerDispatcher(
         var metadata = header.Metadata is { Count: > 0 } values
             ? new ZLinkMessageMetadata(values)
             : ZLinkMessageMetadata.Empty;
-        if (identity is not null && !identity.TryBeginAcceptedWork())
+        var releaseAcceptedWorkHere = false;
+        if (acceptedAtReceive is false)
         {
-            RejectNotAccepting(channelName, router, received, replyGate, header, identity.IsFenced);
+            RejectNotAccepting(
+                channelName,
+                router,
+                received,
+                replyGate,
+                header,
+                identity?.IsFenced ?? false,
+                serverRidHex
+            );
             return;
+        }
+        if (acceptedAtReceive is null && identity is not null)
+        {
+            if (!identity.TryBeginAcceptedWork())
+            {
+                RejectNotAccepting(
+                    channelName,
+                    router,
+                    received,
+                    replyGate,
+                    header,
+                    identity.IsFenced,
+                    serverRidHex
+                );
+                return;
+            }
+            releaseAcceptedWorkHere = true;
         }
         try
         {
@@ -133,7 +165,8 @@ internal sealed class ZLinkClientServerDispatcher(
                             header,
                             cancellationToken,
                             metadata,
-                            receivedAt: receivedAt
+                            receivedAt: receivedAt,
+                            serverRid: serverRidHex
                         )
                         .ConfigureAwait(false);
                     break;
@@ -172,7 +205,8 @@ internal sealed class ZLinkClientServerDispatcher(
                             },
                             cancellationToken,
                             metadata,
-                            receivedAt: receivedAt
+                            receivedAt: receivedAt,
+                            serverRid: serverRidHex
                         )
                         .ConfigureAwait(false);
                     break;
@@ -180,7 +214,8 @@ internal sealed class ZLinkClientServerDispatcher(
         }
         finally
         {
-            identity?.EndAcceptedWork();
+            if (releaseAcceptedWorkHere)
+                identity!.EndAcceptedWork();
         }
     }
 
@@ -220,27 +255,38 @@ internal sealed class ZLinkClientServerDispatcher(
         }
     }
 
-    internal void TraceReceived(ZLinkEnvelopeHeader? header, string channelName) =>
+    internal void TraceReceived(
+        ZLinkEnvelopeHeader? header,
+        string channelName,
+        string? serverRid = null
+    ) =>
         TraceFlowStep(
             header,
             channelName,
             ZLinkMessageFlowOutcome.Received,
-            updateHeaderFlow: true
+            updateHeaderFlow: true,
+            serverRid: serverRid
         );
 
-    internal void TraceAdmitted(ZLinkEnvelopeHeader? header, string channelName) =>
+    internal void TraceAdmitted(
+        ZLinkEnvelopeHeader? header,
+        string channelName,
+        string? serverRid = null
+    ) =>
         TraceFlowStep(
             header,
             channelName,
             ZLinkMessageFlowOutcome.Admitted,
-            updateHeaderFlow: false
+            updateHeaderFlow: false,
+            serverRid: serverRid
         );
 
     private void TraceFlowStep(
         ZLinkEnvelopeHeader? header,
         string channelName,
         ZLinkMessageFlowOutcome outcome,
-        bool updateHeaderFlow
+        bool updateHeaderFlow,
+        string? serverRid
     )
     {
         if (
@@ -271,7 +317,8 @@ internal sealed class ZLinkClientServerDispatcher(
             header.MessageName,
             channelName,
             header.ContentType,
-            header.CorrelationId
+            header.CorrelationId,
+            serverRid: serverRid
         );
         scope.Trace(dispatchErrors, outcome);
     }
@@ -308,7 +355,8 @@ internal sealed class ZLinkClientServerDispatcher(
         Received received,
         ZLinkChannelReplyGate replyGate,
         ZLinkEnvelopeHeader request,
-        string message
+        string message,
+        string? serverRid = null
     )
     {
         var canReply =
@@ -338,6 +386,7 @@ internal sealed class ZLinkClientServerDispatcher(
                     canReply ? ZLinkDispatchErrorAction.ReplyError : ZLinkDispatchErrorAction.Drop,
                     request.MessageName,
                     channelName,
+                    ServerRid: serverRid,
                     CorrelationId: request.CorrelationId
                 )
             );
@@ -364,7 +413,8 @@ internal sealed class ZLinkClientServerDispatcher(
             ZLinkEnvelopeHeader? Header,
             ZLinkEnvelopeProtocolException? Error,
             ZLinkMultipartPayloadView Payload
-        )? decodedEnvelope = null
+        )? decodedEnvelope = null,
+        string? serverRid = null
     )
     {
         var envelope = decodedEnvelope ?? ReadHeader(received);
@@ -410,6 +460,7 @@ internal sealed class ZLinkClientServerDispatcher(
                     ZLinkDispatchErrorAction.Drop,
                     request.MessageName,
                     channelName,
+                    ServerRid: serverRid,
                     CorrelationId: request.CorrelationId
                 )
             );
@@ -422,7 +473,8 @@ internal sealed class ZLinkClientServerDispatcher(
         Received received,
         ZLinkChannelReplyGate replyGate,
         ZLinkEnvelopeHeader request,
-        bool fenced
+        bool fenced,
+        string? serverRid = null
     )
     {
         var canReply =
@@ -466,6 +518,7 @@ internal sealed class ZLinkClientServerDispatcher(
                     ZLinkDispatchErrorAction.Drop,
                     request.MessageName,
                     channelName,
+                    ServerRid: serverRid,
                     CorrelationId: request.CorrelationId
                 )
             );
@@ -509,7 +562,7 @@ internal sealed class ZLinkClientServerDispatcher(
                         ZLinkChannelReplyWriter.CreateErrorHeader(
                             requestHeader.ChannelName,
                             requestHeader,
-                            ZLinkSubmitFailureMapper.CreateException(
+                            ZLinkRequestFailureMapper.CreateClientServerSubmitException(
                                 error,
                                 $"ClientServer reply failed for '{requestHeader.ChannelName}'"
                             )

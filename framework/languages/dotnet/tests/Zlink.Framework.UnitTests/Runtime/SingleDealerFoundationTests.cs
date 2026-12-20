@@ -56,9 +56,14 @@ public sealed class SingleDealerFoundationTests
         Assert.NotNull(caught);
         Assert.True(caught!.IsMessageTooLarge);
 
-        var mapped = ZLinkSubmitFailureMapper.CreateException(caught, "ClientServer send");
+        var mapped = Assert.IsType<ZLinkFrameworkException>(
+            ZLinkRequestFailureMapper.CreateClientServerSubmitException(caught, "ClientServer send")
+        );
         Assert.Equal(ZLinkFrameworkErrorKind.Rejected, mapped.Kind);
         Assert.Equal(ZLinkRetryAdvice.DoNotRetry, mapped.RetryAdvice);
+
+        var sharedMapped = ZLinkSubmitFailureMapper.CreateException(caught, "Session send");
+        Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, sharedMapped.Kind);
     }
 
     [Fact]

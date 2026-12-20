@@ -11,6 +11,7 @@ using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
@@ -1346,5 +1347,691 @@ public sealed class SingleDealerServerTests
         await waitTask.WaitAsync(TimeSpan.FromSeconds(2));
 
         identity.EndAcceptedWork();
+    }
+
+    public sealed class QueuedDrainGate
+    {
+        private readonly TaskCompletionSource[] _blockerEntered;
+        private readonly ManualResetEventSlim _blockerRelease = new(false);
+        private readonly TaskCompletionSource _queuedGateEntered = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly TaskCompletionSource _queuedGateRelease = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        public QueuedDrainGate(int blockerCount)
+        {
+            _blockerEntered = new TaskCompletionSource[blockerCount];
+            for (var i = 0; i < blockerCount; i++)
+                _blockerEntered[i] = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+        }
+
+        public Task BlockerEntered(int index) => _blockerEntered[index].Task;
+        public Task QueuedGateEntered => _queuedGateEntered.Task;
+
+        public void EnterBlocker(int index)
+        {
+            _blockerEntered[index].TrySetResult();
+            _blockerRelease.Wait(TimeSpan.FromSeconds(15));
+        }
+
+        public Task HoldQueuedAsync()
+        {
+            _queuedGateEntered.TrySetResult();
+            return _queuedGateRelease.Task;
+        }
+
+        public void ReleaseBlockers() => _blockerRelease.Set();
+
+        public void ReleaseQueued() => _queuedGateRelease.TrySetResult();
+
+        public void ReleaseAll()
+        {
+            _blockerRelease.Set();
+            _queuedGateRelease.TrySetResult();
+        }
+    }
+
+    public sealed class QueuedDrainPingHandler(QueuedDrainGate gate)
+        : IZLinkRequestHandler<PingRequest, PingReply>
+    {
+        public async ValueTask<PingReply> HandleAsync(
+            PingRequest request,
+            IZLinkMessageContext context,
+            CancellationToken cancellationToken
+        )
+        {
+            if (request.Value.StartsWith("block:", StringComparison.Ordinal))
+            {
+                var idx = int.Parse(request.Value.AsSpan("block:".Length));
+                gate.EnterBlocker(idx);
+            }
+            else if (request.Value == "queued:0")
+                await gate.HoldQueuedAsync().ConfigureAwait(false);
+            return new PingReply(request.Value);
+        }
+    }
+
+    [Fact]
+    public async Task QueuedRequestsReceivedBeforeDrain_FinishAndHoldDrain_WhilePostDrainRequestIsRejected()
+    {
+        var workerCount = ZLinkProcessExecutionPool.ApplicationWorkerCount;
+        const int queuedCount = 4;
+        var gate = new QueuedDrainGate(workerCount);
+        var serverServices = new ServiceCollection();
+        serverServices.AddSingleton(gate);
+        serverServices.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .SetWeight(200)
+                .AddRequestHandler<QueuedDrainPingHandler, PingRequest, PingReply>();
+        });
+
+        await using var server = serverServices.BuildServiceProvider();
+        var hosted = server
+            .GetServices<IHostedService>()
+            .Single(static s => s is ZLinkFrameworkHostedService);
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        await hosted.StartAsync(CancellationToken.None);
+
+        var endpoint = serverRuntime
+            .GetListenerStatus(ZLinkListenerKind.ClientServer, "work")
+            .Endpoint!;
+        var state = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
+        var bundle = await state.RunStateAsync(() =>
+            state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]
+        );
+        var serverRouter = Assert.IsAssignableFrom<IRouterSocket>(bundle.Socket);
+        var identity = bundle.ClientServerServer!;
+
+        var clientServices = new ServiceCollection();
+        clientServices.AddZLinkFramework(options =>
+            options.AddClientServerChannel("work").Client().Connect(endpoint)
+        );
+        await using var client = clientServices.BuildServiceProvider();
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+        await clientRuntime.StartAsync(CancellationToken.None);
+        var route = client.GetRequiredService<IZLinkRouteClient>();
+
+        // Connect a raw DEALER peer before drain so we can deliver a post-drain request
+        // directly to the draining server ROUTER (simulating spec 03 §6:485 wire-latency arrival).
+        await using var rawCtx = new ZLinkDotNetBackendAdapterFactory().CreateRuntimeContext();
+        await using var postDrainDealer = rawCtx.CreateDealerSocket();
+        postDrainDealer.SetRoutingId(RoutingId.From("post-drain-peer"));
+        postDrainDealer.Options.Linger = TimeSpan.Zero;
+        using var rawMonitor = postDrainDealer.MonitorOpen(SocketEvent.ConnectionReady);
+        postDrainDealer.Connect(endpoint);
+        var readyDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var rawConnected = false;
+        while (DateTime.UtcNow < readyDeadline)
+        {
+            var evt = rawMonitor.Recv(RecvFlags.DontWait);
+            if (evt is { Event: MonitorEventType.ConnectionReady })
+            {
+                rawConnected = true;
+                break;
+            }
+            await Task.Delay(5);
+        }
+        Assert.True(rawConnected);
+
+        await using var rawPoller = ZLinkBackendSocketPoller.Create(postDrainDealer);
+        using var rawPollCts = new CancellationTokenSource();
+        var rawPump = Task.Run(async () =>
+        {
+            while (!rawPollCts.IsCancellationRequested)
+            {
+                try
+                {
+                    await rawPoller
+                        .WaitAsync(TimeSpan.FromMilliseconds(50), rawPollCts.Token)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        });
+
+        Task? stopTask = null;
+        try
+        {
+            // 1. Occupy all application worker turns one by one so each handler enters
+            // synchronously on its worker thread without lane contention, keeping all
+            // worker turns blocked while subsequent received requests accumulate in the queue.
+            var blockerTasks = new Task<PingReply>[workerCount];
+            for (var i = 0; i < workerCount; i++)
+            {
+                blockerTasks[i] = route
+                    .RequestToChannel("work", new PingRequest($"block:{i}"))
+                    .Timeout(TimeSpan.FromSeconds(15))
+                    .Async<PingReply>()
+                    .AsTask();
+                await gate.BlockerEntered(i).WaitAsync(TimeSpan.FromSeconds(5));
+            }
+
+            // 2. Send requests that are received by router.Recv and sit in the dispatch queue.
+            var queuedTasks = new Task<PingReply>[queuedCount];
+            for (var i = 0; i < queuedCount; i++)
+                queuedTasks[i] = route
+                    .RequestToChannel("work", new PingRequest($"queued:{i}"))
+                    .Timeout(TimeSpan.FromSeconds(15))
+                    .Async<PingReply>()
+                    .AsTask();
+
+            var queueDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (
+                state.ApplicationJobQueue.GetStatus().QueuedApplicationJobs < queuedCount
+                && DateTime.UtcNow < queueDeadline
+            )
+                await Task.Delay(5);
+            Assert.True(
+                state.ApplicationJobQueue.GetStatus().QueuedApplicationJobs >= queuedCount
+            );
+
+            // 3. Begin drain while those requests are still queued.
+            stopTask = hosted.StopAsync(CancellationToken.None);
+            var drainDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (
+                (!identity.IsDraining || serverRouter.Options.PeerWeight != 0)
+                && DateTime.UtcNow < drainDeadline
+            )
+                await Task.Delay(5);
+            Assert.True(identity.IsDraining);
+            Assert.Equal(0, serverRouter.Options.PeerWeight);
+
+            // 4. Deliver a post-drain request to the still-draining server ROUTER (simulating
+            // a request sent before PeerWeight=0 propagated across the wire; identity.IsDraining
+            // remains true).
+            serverRouter.Options.PeerWeight = 100;
+            var postDrainHeader = new ZLinkEnvelopeHeader(
+                ZLinkMessageKind.Request,
+                "work",
+                nameof(PingRequest),
+                ZLinkEnvelopeCodec.DefaultContentType,
+                "post-drain-corr",
+                null,
+                null,
+                null,
+                null
+            );
+            using var postDrainMsg = ZLinkEnvelopeCodec.EncodeChannelRecordMessage(
+                postDrainHeader,
+                new PingRequest("post-drain"),
+                typeof(PingRequest),
+                serverRuntime.Registration.Codecs
+            );
+            var postDrainReplyTask = postDrainDealer
+                .Request()
+                .Message(postDrainMsg)
+                .Timeout(TimeSpan.FromSeconds(10))
+                .Async()
+                .Reply;
+
+            var postDrainQueueDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (
+                state.ApplicationJobQueue.GetStatus().QueuedApplicationJobs
+                    < queuedCount + 1
+                && DateTime.UtcNow < postDrainQueueDeadline
+            )
+                await Task.Delay(5);
+            Assert.True(
+                state.ApplicationJobQueue.GetStatus().QueuedApplicationJobs >= queuedCount + 1
+            );
+
+            // 5. Release initial blockers; queued:0 holds inside handler to prove drain waits for queued work.
+            Assert.False(stopTask.IsCompleted);
+            gate.ReleaseBlockers();
+            await Task.WhenAll(blockerTasks).WaitAsync(TimeSpan.FromSeconds(10));
+            await gate.QueuedGateEntered.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(stopTask.IsCompleted);
+
+            // 6. Release queued:0; all pre-drain queued requests succeed and post-drain is Rejected.
+            gate.ReleaseQueued();
+            var queuedReplies = await Task.WhenAll(queuedTasks).WaitAsync(TimeSpan.FromSeconds(10));
+            for (var i = 0; i < queuedCount; i++)
+                Assert.Equal($"queued:{i}", queuedReplies[i].Value);
+
+            var postDrainReply = await postDrainReplyTask.WaitAsync(TimeSpan.FromSeconds(5));
+            try
+            {
+                var err = Assert.Throws<ZLinkFrameworkException>(() =>
+                {
+                    _ = ZLinkClientCallCodec.DecodeChannelRecordReplyAndDispose<PingReply>(
+                        postDrainReply,
+                        "empty",
+                        "failed",
+                        serverRuntime.Registration.Codecs
+                    );
+                });
+                Assert.Equal(ZLinkFrameworkErrorKind.Rejected, err.Kind);
+            }
+            catch
+            {
+                ZLinkMessageParts.DisposeAll(postDrainReply);
+                throw;
+            }
+
+            await stopTask.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            gate.ReleaseAll();
+            await rawPollCts.CancelAsync();
+            await rawPump;
+            await clientRuntime.StopAsync(CancellationToken.None);
+            if (stopTask is null)
+                await hosted.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class CasPausingClientServerStore(ZLinkInMemoryLocationStore inner)
+        : ZLinkLocationStoreTestDouble
+    {
+        private int _pauseNextServingRenew;
+        private int _version;
+        private int _concurrentUpdateObserved;
+        private int _activeUpdates;
+        private readonly TaskCompletionSource _servingEntered = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly TaskCompletionSource _servingRelease = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        public Task ServingEntered => _servingEntered.Task;
+        public bool ConcurrentUpdateObserved => Volatile.Read(ref _concurrentUpdateObserved) != 0;
+
+        public void PauseNextServingRenew() => Volatile.Write(ref _pauseNextServingRenew, 1);
+
+        public void ReleaseServing() => _servingRelease.TrySetResult();
+
+        public override ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
+            string ownerId,
+            TimeSpan leaseTtl,
+            CancellationToken cancellationToken = default
+        ) => inner.ClaimOwnerLeaseAsync(ownerId, leaseTtl, cancellationToken);
+
+        public override ValueTask<ZLinkOwnerLeaseReadResult> ReadOwnerLeaseAsync(
+            string ownerId,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadOwnerLeaseAsync(ownerId, cancellationToken);
+
+        public override ValueTask<ZLinkOwnerLeaseRenewResult> RenewOwnerLeaseAsync(
+            ZLinkLocationOwnerToken token,
+            TimeSpan leaseTtl,
+            CancellationToken cancellationToken = default
+        ) => inner.RenewOwnerLeaseAsync(token, leaseTtl, cancellationToken);
+
+        public override ValueTask<ZLinkOwnerLeaseReleaseResult> ReleaseOwnerLeaseAsync(
+            ZLinkLocationOwnerToken token,
+            CancellationToken cancellationToken = default
+        ) => inner.ReleaseOwnerLeaseAsync(token, cancellationToken);
+
+        public override async ValueTask<ZLinkLocationWriteResult> UpdateClientServerAsync(
+            ZLinkClientServerServerDescriptor descriptor,
+            ZLinkLocationWriteIntent intent,
+            CancellationToken cancellationToken = default
+        )
+        {
+            var observedVersion = Volatile.Read(ref _version);
+            if (Interlocked.Increment(ref _activeUpdates) > 1)
+                Volatile.Write(ref _concurrentUpdateObserved, 1);
+            try
+            {
+                if (
+                    intent == ZLinkLocationWriteIntent.Renew
+                    && descriptor.State == ZLinkFrameworkRuntimeState.Serving
+                    && Interlocked.Exchange(ref _pauseNextServingRenew, 0) == 1
+                )
+                {
+                    _servingEntered.TrySetResult();
+                    await _servingRelease.Task.ConfigureAwait(false);
+                }
+
+                // Enforce single-version CAS like ZLinkProviderLocationRepository: if a concurrent
+                // write advanced the row version while this update was in flight, reject as conflict.
+                if (Interlocked.CompareExchange(ref _version, observedVersion + 1, observedVersion)
+                    != observedVersion)
+                    return ZLinkLocationWriteResult.RejectedConflict;
+
+                return await inner
+                    .UpdateClientServerAsync(descriptor, intent, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeUpdates);
+            }
+        }
+
+        public override ValueTask<ZLinkLocationWriteStatus> RemoveClientServerAsync(
+            ZLinkClientServerServerDescriptorKey key,
+            ZLinkLocationOwnerToken owner,
+            CancellationToken cancellationToken = default
+        ) => inner.RemoveClientServerAsync(key, owner, cancellationToken);
+
+        public override ValueTask<ZLinkLocationPage<ZLinkClientServerServerDescriptor>> ListClientServersAsync(
+            string channelName,
+            ZLinkPageRequest page,
+            CancellationToken cancellationToken = default
+        ) => inner.ListClientServersAsync(channelName, page, cancellationToken);
+    }
+
+    [Fact]
+    public async Task DrainingPublication_SerializesBehindInFlightServingPublication_AndNeverGetsLost()
+    {
+        var backing = new ZLinkInMemoryLocationStore();
+        var store = new CasPausingClientServerStore(backing);
+        var locationOptions = new ZLinkLocationOptions
+        {
+            OwnerLeaseTtl = TimeSpan.FromSeconds(10),
+            OwnerLeaseFencingMargin = TimeSpan.FromSeconds(2),
+            OwnerLeaseRenewInterval = TimeSpan.FromSeconds(2),
+            OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(5),
+        };
+        await using var locationRuntime = new ZLinkLocationRuntime(locationOptions, store);
+        await using var discovery = new ZLinkClientServerDiscovery(
+            store,
+            locationRuntime,
+            locationOptions,
+            leases: null
+        );
+
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .SetAdvertiseHost("127.0.0.1")
+                .SetWeight(100)
+                .AddRequestHandler<PingHandler, PingRequest, PingReply>();
+        });
+        await using var provider = services.BuildServiceProvider();
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        await runtime.StartAsync(CancellationToken.None);
+        await locationRuntime.StartAsync(RoutingId.From("owner-drain-order"));
+
+        try
+        {
+            var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
+            var identity = (
+                await state.RunStateAsync(() =>
+                    state.ClientServerServerBundles[ZLinkChannelName.FromBoundary("work", "channel")]
+                )
+            ).ClientServerServer!;
+
+            await discovery.StartAsync(state, CancellationToken.None);
+
+            // Start an in-flight Serving weight publication and pause it inside UpdateClientServerAsync.
+            store.PauseNextServingRenew();
+            await identity.SetWeightAsync(250);
+            discovery.SetLocalWeight("work", 250);
+            await store.ServingEntered.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Start Draining publication while the Serving write is still in flight.
+            var drainTask = discovery.MarkDrainingAsync(CancellationToken.None).AsTask();
+            await Task.Delay(50);
+
+            // Release the in-flight Serving write; Draining must serialize behind it rather than
+            // colliding on CAS or being overwritten by Serving.
+            store.ReleaseServing();
+            var published = await drainTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(published);
+            Assert.False(store.ConcurrentUpdateObserved);
+
+            var page = await backing.ListClientServersAsync("work", new ZLinkPageRequest(10));
+            var stored = Assert.Single(page.Items);
+            Assert.Equal(ZLinkFrameworkRuntimeState.Draining, stored.State);
+            Assert.Equal(0, stored.Weight);
+            Assert.Equal(3UL, stored.DescriptorRevision);
+        }
+        finally
+        {
+            store.ReleaseServing();
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class CountingRenewalClientServerStore(ZLinkInMemoryLocationStore inner)
+        : ZLinkLocationStoreTestDouble
+    {
+        private int _leaseRenewCount;
+        private int _leaseReadCount;
+        private int _descriptorUpdateCount;
+        private int _listClientServersCount;
+
+        public int LeaseRenewCount => Volatile.Read(ref _leaseRenewCount);
+        public int LeaseReadCount => Volatile.Read(ref _leaseReadCount);
+        public int DescriptorUpdateCount => Volatile.Read(ref _descriptorUpdateCount);
+        public int ListClientServersCount => Volatile.Read(ref _listClientServersCount);
+
+        public override ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
+            string ownerId,
+            TimeSpan leaseTtl,
+            CancellationToken cancellationToken = default
+        ) => inner.ClaimOwnerLeaseAsync(ownerId, leaseTtl, cancellationToken);
+
+        public override ValueTask<ZLinkOwnerLeaseReadResult> ReadOwnerLeaseAsync(
+            string ownerId,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Interlocked.Increment(ref _leaseReadCount);
+            return inner.ReadOwnerLeaseAsync(ownerId, cancellationToken);
+        }
+
+        public override ValueTask<ZLinkOwnerLeaseRenewResult> RenewOwnerLeaseAsync(
+            ZLinkLocationOwnerToken token,
+            TimeSpan leaseTtl,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Interlocked.Increment(ref _leaseRenewCount);
+            return inner.RenewOwnerLeaseAsync(token, leaseTtl, cancellationToken);
+        }
+
+        public override ValueTask<ZLinkOwnerLeaseReleaseResult> ReleaseOwnerLeaseAsync(
+            ZLinkLocationOwnerToken token,
+            CancellationToken cancellationToken = default
+        ) => inner.ReleaseOwnerLeaseAsync(token, cancellationToken);
+
+        public override ValueTask<ZLinkLocationWriteResult> UpdateClientServerAsync(
+            ZLinkClientServerServerDescriptor descriptor,
+            ZLinkLocationWriteIntent intent,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Interlocked.Increment(ref _descriptorUpdateCount);
+            return inner.UpdateClientServerAsync(descriptor, intent, cancellationToken);
+        }
+
+        public override ValueTask<ZLinkLocationWriteStatus> RemoveClientServerAsync(
+            ZLinkClientServerServerDescriptorKey key,
+            ZLinkLocationOwnerToken owner,
+            CancellationToken cancellationToken = default
+        ) => inner.RemoveClientServerAsync(key, owner, cancellationToken);
+
+        public override ValueTask<ZLinkLocationPage<ZLinkClientServerServerDescriptor>> ListClientServersAsync(
+            string channelName,
+            ZLinkPageRequest page,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Interlocked.Increment(ref _listClientServersCount);
+            return inner.ListClientServersAsync(channelName, page, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task UnchangedServerDescriptor_SurvivesMultipleLeasePeriodsUnderFakeClock_AndClientKeepsTargetAndCanCall()
+    {
+        var clock = new ControllableTimeProvider();
+        var backing = new ZLinkInMemoryLocationStore(clock);
+        var store = new CountingRenewalClientServerStore(backing);
+        var locationOptions = new ZLinkLocationOptions
+        {
+            OwnerLeaseTtl = TimeSpan.FromSeconds(10),
+            OwnerLeaseFencingMargin = TimeSpan.FromSeconds(2),
+            OwnerLeaseRenewInterval = TimeSpan.FromSeconds(2),
+            OwnerLeaseRenewTimeout = TimeSpan.FromSeconds(5),
+            PollingInterval = TimeSpan.FromSeconds(2),
+        };
+
+        await using var serverLocationRuntime = new ZLinkLocationRuntime(
+            locationOptions,
+            store,
+            clock
+        );
+        var clientLeases = new ZLinkOwnerLeaseTracker(store, locationOptions, clock);
+        await using var serverDiscovery = new ZLinkClientServerDiscovery(
+            store,
+            serverLocationRuntime,
+            locationOptions,
+            leases: null
+        );
+        await using var clientDiscovery = new ZLinkClientServerDiscovery(
+            store,
+            serverLocationRuntime,
+            locationOptions,
+            leases: clientLeases
+        );
+
+        var serverServices = new ServiceCollection();
+        serverServices.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options
+                .AddClientServerChannel("work")
+                .Server()
+                .Listen(0)
+                .SetBindHost("127.0.0.1")
+                .SetAdvertiseHost("127.0.0.1")
+                .SetWeight(100)
+                .AddRequestHandler<PingHandler, PingRequest, PingReply>();
+        });
+        await using var serverProvider = serverServices.BuildServiceProvider();
+        var serverRuntime = serverProvider.GetRequiredService<ZLinkFrameworkRuntime>();
+
+        var clientServices = new ServiceCollection();
+        clientServices.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            options.AddClientServerChannel("work").Client();
+        });
+        await using var clientProvider = clientServices.BuildServiceProvider();
+        var clientRuntime = clientProvider.GetRequiredService<ZLinkFrameworkRuntime>();
+
+        await serverRuntime.StartAsync(CancellationToken.None);
+        await clientRuntime.StartAsync(CancellationToken.None);
+        try
+        {
+            var serverState = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
+            var clientState = await clientRuntime.EnsureStartedStateAsync(CancellationToken.None);
+            var serverIdentity = (
+                await serverState.RunStateAsync(() =>
+                    serverState.ClientServerServerBundles[
+                        ZLinkChannelName.FromBoundary("work", "channel")
+                    ]
+                )
+            ).ClientServerServer!;
+
+            var firstHeartbeat = clock.WaitForNextTimerAsync(
+                locationOptions.OwnerLeaseRenewInterval
+            );
+            await serverLocationRuntime.StartAsync(RoutingId.From("server-lease-keepalive"));
+            await firstHeartbeat.WaitAsync(TimeSpan.FromSeconds(5));
+            await serverDiscovery.StartAsync(serverState, CancellationToken.None);
+            Assert.Equal(1, store.DescriptorUpdateCount);
+
+            var clientPollArmed = clock.WaitForNextTimerAsync(locationOptions.PollingInterval);
+            await clientDiscovery.StartAsync(clientState, CancellationToken.None);
+            await clientPollArmed.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var clientTransport = clientRuntime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(() => clientTransport.ReadyCount == 1, TimeSpan.FromSeconds(5));
+
+            var route = clientProvider.GetRequiredService<IZLinkRouteClient>();
+            // Advance fake clock across 4 full OwnerLeaseTtl periods (40s = 4 * 10s)
+            // without mutating the Server descriptor at all.
+            for (var step = 1; step <= 20; step++)
+            {
+                var nextHeartbeat = clock.WaitForNextTimerAsync(
+                    locationOptions.OwnerLeaseRenewInterval
+                );
+                var prevRenew = store.LeaseRenewCount;
+                var prevList = store.ListClientServersCount;
+                var prevLeaseRead = store.LeaseReadCount;
+
+                clock.Advance(locationOptions.OwnerLeaseRenewInterval);
+
+                await nextHeartbeat.WaitAsync(TimeSpan.FromSeconds(5));
+                await WaitUntilAsync(
+                    () =>
+                        store.LeaseRenewCount > prevRenew
+                        && store.ListClientServersCount > prevList
+                        && store.LeaseReadCount > prevLeaseRead,
+                    TimeSpan.FromSeconds(5)
+                );
+
+                Assert.Equal(1, clientTransport.ReadyCount);
+
+                if (step % 5 == 0)
+                {
+                    Assert.Equal(1, store.DescriptorUpdateCount);
+                    var conn = Assert.Single(clientTransport.SnapshotConnections());
+                    Assert.Equal(ZLinkClientServerServerState.Ready, conn.State);
+                    var payload = $"lease-period-{step / 5}";
+                    var reply = await route
+                        .RequestToChannel("work", new PingRequest(payload))
+                        .Timeout(TimeSpan.FromSeconds(5))
+                        .Async<PingReply>();
+                    Assert.Equal(payload, reply.Value);
+                }
+            }
+
+            Assert.True(store.LeaseRenewCount >= 20);
+            Assert.Equal(1, store.DescriptorUpdateCount);
+
+            // Verify concurrent weight publish + discovery dispose drains and disposes PublishGate cleanly.
+            await serverIdentity.SetWeightAsync(200);
+            serverDiscovery.SetLocalWeight("work", 200);
+            await serverDiscovery.DisposeAsync();
+            await serverDiscovery.DisposeAsync();
+            var remaining = await backing.ListClientServersAsync("work", new ZLinkPageRequest(10));
+            Assert.Empty(remaining.Items);
+        }
+        finally
+        {
+            await clientDiscovery.DisposeAsync();
+            await serverDiscovery.DisposeAsync();
+            await clientRuntime.StopAsync(CancellationToken.None);
+            await serverRuntime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (!predicate())
+        {
+            if (DateTime.UtcNow >= deadline)
+                throw new TimeoutException("Timed out waiting for condition.");
+            await Task.Delay(5);
+        }
     }
 }

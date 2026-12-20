@@ -3,11 +3,6 @@ using System.Threading.Tasks.Sources;
 
 namespace Zlink.Framework.Runtime.Execution;
 
-internal interface IZLinkUnderlyingSocket
-{
-    IZlinkSocket UnderlyingSocket { get; }
-}
-
 // The process owns physical execution resources. Sources retain socket, permit and
 // coroutine lifetimes; application entries only reserve a turn of their existing queue.
 internal sealed class ZLinkProcessExecutionPool
@@ -792,11 +787,7 @@ internal sealed class ZLinkProcessExecutionPool
         }
 
         internal void Add(IZlinkSocket socket, PollEventFlags events, nuint slot) =>
-            AddCore(
-                socket is IZLinkUnderlyingSocket wrapped ? wrapped.UnderlyingSocket : socket,
-                events,
-                slot
-            );
+            AddCore(socket, events, slot);
 
         internal void Add(ISocketMonitor monitor, PollEventFlags events, nuint slot) =>
             AddCore(monitor, events, slot);
@@ -845,14 +836,11 @@ internal sealed class ZLinkProcessExecutionPool
 
         internal void Modify(IZlinkSocket socket, PollEventFlags events)
         {
-            var target = socket is IZLinkUnderlyingSocket wrapped
-                ? wrapped.UnderlyingSocket
-                : socket;
             lock (pool._gate)
             {
                 Registration? registration = null;
                 foreach (var item in Registrations)
-                    if (ReferenceEquals(item.Target, target))
+                    if (ReferenceEquals(item.Target, socket))
                     {
                         registration = item;
                         break;
@@ -861,7 +849,7 @@ internal sealed class ZLinkProcessExecutionPool
                     throw new InvalidOperationException("The receive socket is not registered.");
                 if (ReferenceEquals(_receiving, pool) && registration.Registered)
                 {
-                    pool._poller.Modify(target, events);
+                    pool._poller.Modify(socket, events);
                     registration.Applied = events;
                 }
                 registration.Events = events;

@@ -555,6 +555,8 @@ internal sealed class ZLinkCurrentSpotRequestCall<TMessage>(
     )
     {
         activation.OutboundEndpoint.ClaimRequestSubmission(ref _submission);
+        var timeProvider = activation.TimeProvider;
+        var startedTimestamp = timeProvider.GetTimestamp();
         var timeout = _timeout ?? activation.DefaultRequestTimeout;
         var packetName = ZLinkMessageNameResolver.ResolveFromMessage(request);
         //  Same spec 26 §2.2 terminal ownership as ZLinkChannelRequestCall: the
@@ -574,7 +576,7 @@ internal sealed class ZLinkCurrentSpotRequestCall<TMessage>(
         {
             var metadata = ZLinkCallMetadata.EncodeChannel(_metadata, clientServer);
             var header = ZLinkClientCallCodec.CreateEnvelope(
-                activation.TimeProvider,
+                timeProvider,
                 ZLinkMessageKind.Request,
                 channelName,
                 packetName,
@@ -583,11 +585,25 @@ internal sealed class ZLinkCurrentSpotRequestCall<TMessage>(
             );
             terminal?.SetCorrelation(header.CorrelationId);
             var parts = activation.OutboundEndpoint.EncodeChannelCall(header, request);
+            var submitTimeout = timeout;
+            if (clientServer)
+            {
+                submitTimeout = timeout - timeProvider.GetElapsedTime(startedTimestamp);
+                if (submitTimeout <= TimeSpan.Zero)
+                {
+                    ZLinkMessageParts.DisposeAll(parts);
+                    throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.DeadlineExceeded,
+                        $"ClientServer channel '{channelName}' request timed out.",
+                        ZLinkRetryAdvice.RetryAfterBackoff
+                    );
+                }
+            }
 
             var reply = await activation.OutboundEndpoint.RequestToChannelAsync(
                 channelName,
                 parts,
-                timeout,
+                submitTimeout,
                 cancellationToken,
                 metadata.Frame,
                 requestAdmission: requestAdmission

@@ -101,6 +101,7 @@ internal sealed class ZLinkChannelReceiveLoop(
                                     break;
                                 Received? received = null;
                                 ZLinkApplicationJobQueueLease? admission = null;
+                                var acceptedWork = false;
                                 try
                                 {
                                     received = receiveStoragePool.Rent();
@@ -140,23 +141,31 @@ internal sealed class ZLinkChannelReceiveLoop(
                                         if (traced.Header is not null)
                                             clientServerDispatcher.TraceReceived(
                                                 traced.Header,
-                                                channelName
+                                                channelName,
+                                                identity.ServerRidHex
                                             );
                                         envelope = traced;
                                     }
+                                    // Spec 03 §6: judge drain/fencing admission once at receive
+                                    // time so work already queued before drain finishes and is
+                                    // counted by WaitForAcceptedWorkAsync, with zero extra locks
+                                    // or allocations.
+                                    acceptedWork = identity.TryBeginAcceptedWork();
+                                    pendingLeases.Add(admission);
                                     pendingBatch.Add(
                                         new ClientServerDispatchWork(
                                             received,
                                             admission,
                                             envelope,
-                                            receivedAt
+                                            receivedAt,
+                                            acceptedWork
                                         )
                                     );
-                                    pendingLeases.Add(admission);
                                     // Ownership moved to pendingBatch; flush submits it after
                                     // MarkQueuedBatch runs, or finally rejects any unsubmitted entry.
                                     received = null;
                                     admission = null;
+                                    acceptedWork = false;
                                 }
                                 catch (Exception) when (cancellationToken.IsCancellationRequested)
                                 {
@@ -176,6 +185,8 @@ internal sealed class ZLinkChannelReceiveLoop(
                                 }
                                 finally
                                 {
+                                    if (acceptedWork)
+                                        identity.EndAcceptedWork();
                                     if (received is { } storage)
                                         receiveStoragePool.Return(storage);
                                     admission?.Dispose();
@@ -189,6 +200,7 @@ internal sealed class ZLinkChannelReceiveLoop(
                                     applicationDispatch,
                                     dispatchContext,
                                     channelName,
+                                    identity.ServerRidHex,
                                     flowCaptureEnabled,
                                     pendingBatch,
                                     pendingLeases,
@@ -244,6 +256,7 @@ internal sealed class ZLinkChannelReceiveLoop(
         ZLinkChannelApplicationDispatchQueue<ClientServerDispatchWork> applicationDispatch,
         ClientServerChannelDispatchContext dispatchContext,
         string channelName,
+        string serverRidHex,
         bool flowCaptureEnabled,
         List<ClientServerDispatchWork> pendingBatch,
         List<ZLinkApplicationJobQueueLease> pendingLeases,
@@ -266,7 +279,7 @@ internal sealed class ZLinkChannelReceiveLoop(
                 for (var index = 0; index < pendingBatch.Count; index++)
                 {
                     if (pendingBatch[index].Envelope?.Header is { } header)
-                        clientServerDispatcher.TraceAdmitted(header, channelName);
+                        clientServerDispatcher.TraceAdmitted(header, channelName, serverRidHex);
                 }
             }
             while (nextIndex < pendingBatch.Count)
@@ -418,7 +431,8 @@ internal sealed class ZLinkChannelReceiveLoop(
                             router,
                             work.Received,
                             replyGate,
-                            work.Envelope
+                            work.Envelope,
+                            identity.ServerRidHex
                         );
                     }
                     catch
@@ -430,7 +444,15 @@ internal sealed class ZLinkChannelReceiveLoop(
             }
             finally
             {
-                work.Admission.Dispose();
+                try
+                {
+                    if (work.Accepted)
+                        identity.EndAcceptedWork();
+                }
+                finally
+                {
+                    work.Admission.Dispose();
+                }
             }
         }
 
@@ -452,13 +474,22 @@ internal sealed class ZLinkChannelReceiveLoop(
                         work.Envelope,
                         work.ReceivedAt,
                         identity,
-                        _resolvePeerAddress
+                        _resolvePeerAddress,
+                        acceptedAtReceive: work.Accepted
                     )
                     .ConfigureAwait(false);
             }
             finally
             {
-                receiveStoragePool.Return(work.Received);
+                try
+                {
+                    receiveStoragePool.Return(work.Received);
+                }
+                finally
+                {
+                    if (work.Accepted)
+                        identity.EndAcceptedWork();
+                }
             }
         }
     }
@@ -691,7 +722,8 @@ internal sealed class ZLinkChannelReceiveLoop(
             ZLinkEnvelopeProtocolException? Error,
             ZLinkMultipartPayloadView Payload
         )? Envelope,
-        DateTimeOffset ReceivedAt
+        DateTimeOffset ReceivedAt,
+        bool Accepted
     );
 
     internal ZLinkChannelApplicationDispatchQueue<FanoutDispatchWork> CreateFanoutDispatchQueue(
