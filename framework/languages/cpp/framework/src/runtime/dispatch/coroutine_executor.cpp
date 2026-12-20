@@ -25,15 +25,9 @@ std::mutex &executor_mutex ()
     return mutex;
 }
 
-std::unique_ptr<coroutine_executor_t> &executor_instance ()
+std::shared_ptr<coroutine_executor_t> &executor_instance ()
 {
-    static std::unique_ptr<coroutine_executor_t> executor;
-    return executor;
-}
-
-std::atomic<coroutine_executor_t *> &executor_fast_path ()
-{
-    static std::atomic<coroutine_executor_t *> executor{nullptr};
+    static std::shared_ptr<coroutine_executor_t> executor;
     return executor;
 }
 
@@ -61,16 +55,15 @@ std::size_t default_worker_count ()
 }
 
 // Caller holds executor_mutex; capture and late-bound delivery share creation.
-coroutine_executor_t &ensure_executor_locked ()
+std::shared_ptr<coroutine_executor_t> ensure_executor_locked ()
 {
     auto &executor = executor_instance ();
     if (!executor) {
         const auto workers =
           configured_worker_count () == 0 ? default_worker_count () : configured_worker_count ();
-        executor = std::make_unique<coroutine_executor_t> (workers);
-        executor_fast_path ().store (executor.get (), std::memory_order_release);
+        executor = std::make_shared<coroutine_executor_t> (workers);
     }
-    return *executor;
+    return executor;
 }
 
 } // namespace
@@ -88,11 +81,12 @@ coroutine_executor_t::~coroutine_executor_t ()
 void coroutine_executor_t::drain ()
 {
     {
-        std::lock_guard lock (_mutex);
+        std::unique_lock lock (_mutex);
         if (_drained) {
             return;
         }
         _drained = true;
+        _drained_cv.wait (lock, [this] { return _in_flight_submits == 0; });
     }
     _pool.join ();
 }
@@ -115,18 +109,19 @@ bool coroutine_executor_t::is_current () noexcept
     return _pool.get_executor ().running_in_this_thread ();
 }
 
-coroutine_executor_t &handler_coroutine_executor ()
+std::shared_ptr<coroutine_executor_t> borrow_handler_coroutine_executor ()
 {
-    auto *ready = executor_fast_path ().load (std::memory_order_acquire);
-    if (ready != nullptr) {
-        return *ready;
-    }
     std::lock_guard lock (executor_mutex ());
     if (!executor_instance () && executor_shutdown_requested ()) {
         throw framework_exception_t (framework_error_kind_t::shutting_down,
                                      "handler coroutine executor is shut down");
     }
     return ensure_executor_locked ();
+}
+
+coroutine_executor_t &handler_coroutine_executor ()
+{
+    return *borrow_handler_coroutine_executor ();
 }
 
 void configure_handler_coroutine_executor (std::size_t worker_count,
@@ -137,27 +132,31 @@ void configure_handler_coroutine_executor (std::size_t worker_count,
     if (worker_count == 0) {
         worker_count = default_worker_count ();
     }
-    std::unique_ptr<coroutine_executor_t> stopped_executor;
-    std::lock_guard lock (executor_mutex ());
-    ++executor_owner_count ();
-    auto &executor = executor_instance ();
-    if (executor_shutdown_requested () && executor) {
-        executor_fast_path ().store (nullptr, std::memory_order_release);
-        stopped_executor = std::move (executor);
+    std::shared_ptr<coroutine_executor_t> stopped_executor;
+    {
+        std::lock_guard lock (executor_mutex ());
+        ++executor_owner_count ();
+        auto &executor = executor_instance ();
+        if (executor_shutdown_requested () && executor) {
+            stopped_executor = std::move (executor);
+        }
+        if (executor) {
+            executor->bind_completion_dispatcher (std::move (dispatcher));
+            return;
+        }
+        executor_shutdown_requested () = false;
+        configured_worker_count () = worker_count;
+        auto configured = ensure_executor_locked ();
+        configured->bind_completion_dispatcher (std::move (dispatcher));
     }
-    if (executor) {
-        executor->bind_completion_dispatcher (std::move (dispatcher));
-        return;
+    if (stopped_executor) {
+        stopped_executor->drain ();
     }
-    executor_shutdown_requested () = false;
-    configured_worker_count () = worker_count;
-    auto &configured = ensure_executor_locked ();
-    configured.bind_completion_dispatcher (std::move (dispatcher));
 }
 
 void shutdown_handler_coroutine_executor () noexcept
 {
-    std::unique_ptr<coroutine_executor_t> executor;
+    std::shared_ptr<coroutine_executor_t> executor;
     {
         std::lock_guard lock (executor_mutex ());
         auto &owners = executor_owner_count ();
@@ -168,7 +167,6 @@ void shutdown_handler_coroutine_executor () noexcept
             return;
         }
         executor_shutdown_requested () = true;
-        executor_fast_path ().store (nullptr, std::memory_order_release);
         executor = std::move (executor_instance ());
     }
     if (executor) {
@@ -193,9 +191,9 @@ capture_host_continuation_scheduler (bool scope_exit_only,
         if (runtime::executor_shutdown_requested () || runtime::executor_owner_count () == 0) {
             return {};
         }
-        auto &configured = runtime::ensure_executor_locked ();
+        auto configured = runtime::ensure_executor_locked ();
         if (dispatcher != nullptr)
-            *dispatcher = configured.completion_dispatcher ();
+            *dispatcher = configured->completion_dispatcher ();
     }
     if (current_infrastructure_wait ())
         return {};
@@ -216,7 +214,7 @@ capture_host_continuation_scheduler (bool scope_exit_only,
               configured && configured->is_current (), caller_job, caller_owned_turn);
             if (runtime::state_lane_t::current () != nullptr
                 || (!scope_exit_only && !completion_turn)) {
-                runtime::ensure_executor_locked ().post_native_continuation (std::move (work));
+                runtime::ensure_executor_locked ()->post_native_continuation (std::move (work));
                 return;
             }
         }

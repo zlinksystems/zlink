@@ -4,8 +4,10 @@
 #include <zlink/framework/contracts/errors/result.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
 
+#include <condition_variable>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <utility>
 
@@ -55,6 +57,25 @@ class coroutine_executor_t
     template <typename TResult>
     task_t<TResult> submit (std::function<boost::asio::awaitable<result_t<TResult>> ()> work)
     {
+        {
+            std::lock_guard lock (_mutex);
+            if (_drained) {
+                return task_t<TResult> (result_t<TResult>::failure (
+                  framework_error_kind_t::shutting_down, "handler coroutine executor is drained"));
+            }
+            ++_in_flight_submits;
+        }
+        struct submit_guard_t
+        {
+            coroutine_executor_t *self;
+            ~submit_guard_t ()
+            {
+                std::lock_guard lock (self->_mutex);
+                if (--self->_in_flight_submits == 0 && self->_drained) {
+                    self->_drained_cv.notify_all ();
+                }
+            }
+        } guard{this};
         task_completion_source_t<TResult> completion;
         auto task = completion.task ();
         boost::asio::co_spawn (_pool, execute<TResult> (std::move (work), std::move (completion)),
@@ -104,10 +125,13 @@ class coroutine_executor_t
 
     detail::completion_dispatcher_borrow_t _completion_dispatcher{};
     std::mutex _mutex;
+    std::condition_variable _drained_cv;
+    std::size_t _in_flight_submits = 0;
     bool _drained = false;
     boost::asio::thread_pool _pool;
 };
 
+std::shared_ptr<coroutine_executor_t> borrow_handler_coroutine_executor ();
 coroutine_executor_t &handler_coroutine_executor ();
 // Installs the Framework runtime's execution and ambient context hooks. The
 // host calls it when its runtime starts; without it Framework tasks behave as

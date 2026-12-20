@@ -20,6 +20,8 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <memory_resource>
+#include <new>
 #include <latch>
 #include <optional>
 #include <string>
@@ -1599,6 +1601,43 @@ TEST (RequestCallAllocations, CsitesRequestCompletionKeepsStorageUntilEveryTermi
 TEST (RequestCallAllocations, CsitesReplyDescriptorsUseRequestStorageUntilProjectionReturns)
 {
     namespace protocol = fw::runtime::protocol;
+    // On MSVC /MD, std::pmr::new_delete_resource() lives in msvcp140.dll and
+    // imports operator new from vcruntime140.dll rather than the test binary's
+    // allocation_counter override. Route the default pmr resource through this
+    // binary's global ::operator new so both the ordinary baseline and any
+    // upstream overflow from receiver.complete.resource() are tracked on every ABI.
+    struct tracked_pmr_resource_t final : std::pmr::memory_resource
+    {
+        void *do_allocate (std::size_t bytes, std::size_t alignment) override
+        {
+            if (alignment > __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
+                return ::operator new (bytes, std::align_val_t{alignment});
+            }
+            return ::operator new (bytes);
+        }
+        void do_deallocate (void *ptr, std::size_t bytes, std::size_t alignment) override
+        {
+            if (alignment > __STDCPP_DEFAULT_NEW_ALIGNMENT__) {
+                ::operator delete (ptr, bytes, std::align_val_t{alignment});
+                return;
+            }
+            ::operator delete (ptr, bytes);
+        }
+        bool do_is_equal (const std::pmr::memory_resource &other) const noexcept override
+        {
+            return this == &other;
+        }
+    } tracked_resource;
+    struct default_resource_guard_t
+    {
+        std::pmr::memory_resource *previous;
+        explicit default_resource_guard_t (std::pmr::memory_resource *resource) :
+            previous (std::pmr::set_default_resource (resource))
+        {
+        }
+        ~default_resource_guard_t () { std::pmr::set_default_resource (previous); }
+    } default_resource_guard (&tracked_resource);
+
     std::vector<zlink::message_t> parts;
     parts.push_back (zlink::message_t::from ("header"));
     parts.push_back (zlink::message_t::from (std::string (1024, 'x')));

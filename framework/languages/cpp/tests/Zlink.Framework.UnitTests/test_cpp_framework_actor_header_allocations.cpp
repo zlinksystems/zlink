@@ -272,6 +272,16 @@ TEST (ActorHeaderAllocations, BoundSessionIngressRejectsPartCountWithoutHeadAllo
                                                protocol::framework_multipart_content_type_text (),
                                                {0, 0, 0, 0}};
     const auto two = protocol::application_payload_t::from_parts ({body.copy (), body.copy ()});
+    // Measure the platform's ::operator new cost of throwing service_wire_error_t:
+    // libstdc++'s std::runtime_error allocates its COW string via ::operator new (1),
+    // while MSVC's std::runtime_error copies via __std_exception_copy (CRT malloc, 0).
+    const auto wire_error_allocations = count_allocations ([&] {
+        try {
+            throw protocol::service_wire_error_t ("part count mismatch");
+        }
+        catch (const protocol::service_wire_error_t &) {
+        }
+    });
     for (const auto *input : {&zero, &two}) {
         const auto raw_frame =
           input == &zero
@@ -290,7 +300,7 @@ TEST (ActorHeaderAllocations, BoundSessionIngressRejectsPartCountWithoutHeadAllo
                 rejected = true;
             }
         });
-        EXPECT_EQ (allocations, input == &zero ? 1u : 0u);
+        EXPECT_EQ (allocations, input == &zero ? wire_error_allocations : 0u);
         EXPECT_TRUE (rejected || count != 1u);
     }
 

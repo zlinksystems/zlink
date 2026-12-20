@@ -515,7 +515,7 @@ void client_server_location_runtime_t::start_server (
           }
           std::optional<task_t<void>> task;
           try {
-              task.emplace (runtime::handler_coroutine_executor ().submit<void> (
+              task.emplace (runtime::borrow_handler_coroutine_executor ()->submit<void> (
                 [this, server = std::move (server), owner] () mutable {
                     return drain_server_owner (std::move (server), std::move (owner));
                 }));

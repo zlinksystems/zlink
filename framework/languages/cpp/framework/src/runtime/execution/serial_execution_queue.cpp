@@ -2404,11 +2404,12 @@ void serial_execution_queue_t::post_resume (
                             0, {}, handler_resume_t{handler, {}}, resume))
             return;
     }
-    handler_coroutine_executor ().post_native_continuation ([resume = std::move (resume), handler] {
-        (void) handler; // Keep the registered turn alive through terminal delivery.
-        offload_executor_t::run_application_turn (
-          [&] { invoke_serial_resume (resume, framework_error_kind_t::shutting_down); });
-    });
+    borrow_handler_coroutine_executor ()->post_native_continuation (
+      [resume = std::move (resume), handler] {
+          (void) handler; // Keep the registered turn alive through terminal delivery.
+          offload_executor_t::run_application_turn (
+            [&] { invoke_serial_resume (resume, framework_error_kind_t::shutting_down); });
+      });
 }
 
 void serial_execution_queue_t::hold_lifecycle (std::shared_ptr<serial_turn_chain_t> chain)
@@ -2918,7 +2919,7 @@ bool serial_execution_queue_t::schedule_drain_locked (
         // A published continuation already has a lane position. Transfer its
         // pump to the application executor while retaining the gate claim.
         on_wake_rejected ();
-        handler_coroutine_executor ().post_native_continuation (
+        borrow_handler_coroutine_executor ()->post_native_continuation (
           [drain = std::move (drain)] { offload_executor_t::run_application_turn (drain); });
         return true;
     };
