@@ -592,13 +592,19 @@ struct quic_peer
     uint64_t sent = 0;
     bool blocked = false;
     clock_type::time_point last_progress{};
+    // Written by the MsQuic worker before `stopped`; zero status means no transport shutdown.
+    std::atomic<uint32_t> shutdown_status{0};
+    std::atomic<uint64_t> shutdown_error{0};
 
     static QUIC_STATUS QUIC_API on_connection (HQUIC, void *context, QUIC_CONNECTION_EVENT *e)
     {
         auto &p = *static_cast<quic_peer *> (context);
         if (e->Type == QUIC_CONNECTION_EVENT_CONNECTED)
             p.connected = true;
-        else if (e->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE)
+        else if (e->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT) {
+            p.shutdown_status = static_cast<uint32_t> (e->SHUTDOWN_INITIATED_BY_TRANSPORT.Status);
+            p.shutdown_error = e->SHUTDOWN_INITIATED_BY_TRANSPORT.ErrorCode;
+        } else if (e->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE)
             p.stopped = true;
         return QUIC_STATUS_SUCCESS;
     }
@@ -732,6 +738,16 @@ struct quic_client
             if (rc != QUIC_STATUS_INVALID_STATE && rc != QUIC_STATUS_ABORTED)
                 ++stats.send_errors;
         }
+    }
+
+    // Blocks on the connection worker, so call it for a few routes only.
+    uint64_t blocked_us (quic_peer &p)
+    {
+        QUIC_STREAM_STATISTICS stats = {};
+        uint32_t size = sizeof stats;
+        quic_check (api->GetParam (p.stream, QUIC_PARAM_STREAM_STATISTICS, &size, &stats),
+                    "QUIC_PARAM_STREAM_STATISTICS");
+        return stats.StreamBlockedByFlowControlUs + stats.ConnBlockedByFlowControlUs;
     }
 };
 
@@ -1312,6 +1328,12 @@ void run_quic_client (const options &o, const control &ctl)
                 client.open (peers[i], o.host, o.port);
             until (o, "QUIC connect batch timed out", [&] {
                 for (size_t i = first; i < end; ++i) {
+                    if (peers[i].stopped) {
+                        std::printf ("open_stopped,%zu,0x%x,%llu\n", i,
+                                     peers[i].shutdown_status.load (),
+                                     ull (peers[i].shutdown_error.load ()));
+                        std::fflush (stdout);
+                    }
                     check (!peers[i].stopped, "QUIC connection stopped during open");
                     if (!peers[i].connected)
                         return false;
@@ -1461,6 +1483,20 @@ void run_quic_client (const options &o, const control &ctl)
                 print_fill_unblocked (cycle, "client", "window_not_filled", under_window);
                 print_fill_unblocked (cycle, "client", "still_advancing", still_advancing);
             };
+            // Direct evidence that paused routes are held by QUIC flow control.
+            const auto sample_flow_control = [&] {
+                if (!sends)
+                    return;
+                const size_t samples_wanted = std::min (count, drain_route_samples);
+                for (size_t n = 0; n < samples_wanted; ++n) {
+                    const size_t route = n * count / samples_wanted;
+                    const auto before = client.blocked_us (peers[route]);
+                    std::this_thread::sleep_for (1ms);
+                    const auto after = client.blocked_us (peers[route]);
+                    std::printf ("flow_control_sample,%d,%zu,%llu,%d\n", cycle, route, ull (after),
+                                 after > before);
+                }
+            };
             bool resumed = false;
             const auto drain = [&] {
                 if (paused && !resumed) {
@@ -1473,7 +1509,8 @@ void run_quic_client (const options &o, const control &ctl)
             ctl.write ("fill-ready");
             ctl.expect ("fill");
             phase_fill (
-              o, ctl, "client", cycle, samples, stats, sends, fill, fill_failure, [] {}, drain,
+              o, ctl, "client", cycle, samples, stats, sends, fill, fill_failure, sample_flow_control,
+              drain,
               [&] { return count; }, [&] (size_t i) { return peers[i].sent; },
               [&] (size_t i) { return received_by_index[i]; },
               [] (size_t) { return std::string (); });
