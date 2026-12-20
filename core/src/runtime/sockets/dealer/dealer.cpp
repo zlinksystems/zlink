@@ -449,7 +449,7 @@ uint64_t zlink::dealer_t::xsend_writable_request_pipe_room (
 void zlink::dealer_t::wake_correlation_other_pipe_visitor (pipe_t *pipe_, void *userdata_)
 {
     dealer_t *const dealer = static_cast<dealer_t *> (userdata_);
-    if (!dealer)
+    if (!dealer || !dealer->has_send_correlation_wait_for_other_pipe (pipe_))
         return;
     socket_completion::correlation_room_t corr_room;
     const uint64_t room = dealer->xsend_writable_request_pipe_room (pipe_, &corr_room);
