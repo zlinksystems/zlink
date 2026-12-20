@@ -302,7 +302,7 @@ lock을 semaphore나 `try_lock` 재시도로 바꾸는 것은 형태를 바꾸�
 
 | 구간 | 순서 |
 |---|---|
-| command drain | socket turn → mailbox lock(짧은 snapshot) → 대기자가 있으면 submit progress lock |
+| command drain | socket turn → (poller나 descriptor 소비자가 있을 때만) mailbox lock → 대기자가 있으면 submit progress lock. 명령 대기 관찰의 등록과 해제는 mailbox lock 없이 seq_cst atomic과 fence로 한다 |
 | attach 최초 게시 | socket turn → monitor lock |
 | Auto-HWM 전체 재계산 | 재계산 lock → 상태 lock / socket pin lock(pin 뒤 즉시 반납) / option lock → socket Auto-HWM lock → monitor lock → pipe endpoint lock |
 | Auto-HWM 증분 확장 | 재계산 lock → 상태 lock → option lock → registry lock → (registry 반납) pipe endpoint lock → socket Auto-HWM lock → 상태 lock |
@@ -315,7 +315,10 @@ lock을 semaphore나 `try_lock` 재시도로 바꾸는 것은 형태를 바꾸�
 ROUTER·DEALER의 multipart record는 record scope 하나로 turn을 유지하고, PAIR·SUB·STREAM은 frame마다
 turn을 얻는다. 어느 쪽이든 다른 data 수신 호출은 receive bit가 막는다. 메시지 경계마다 C3 ledger writer가
 sequence exchange 1회와 release store 3회를 낸다. mailbox producer는 command당 lock 1회이고
-실제 신호는 위의 전이에서만 낸다.
+실제 신호는 위의 전이에서만 낸다. 등록된 poller와 descriptor 소비자가 모두 없으면 command 소유자는
+`signal_pollers`에서 mailbox lock을 잡지 않는다. 이 판단과 poller 등록은 양쪽의 seq_cst fence로 순서를 맞춘다
+(소유자: 준비 상태 변경 → fence → 등록 확인, poller: 등록 → fence → 준비 상태 확인). command 소유자는 잠들기 직전에
+짧은 상한(pause 256회) 안에서 command 도착 표시를 다시 보고, 그래도 없을 때만 mailbox lock 아래에서 잠든다.
 
 ## 7. 변경 절차
 

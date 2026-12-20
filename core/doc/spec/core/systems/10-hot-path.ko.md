@@ -83,6 +83,7 @@ Message 경로가 필요로 하는 socket 단위 상태는 상태가 바뀌는 �
 | 이 pipe는 ready한 transport pair의 Application lane인가 | `pipe_t::transport_pair_application_ready_cached()` | pair admission에서 set, 첫 physical detach에서 clear |
 | 이 pipe는 lifecycle active인가 | `pipe_t::is_lifecycle_active()` (`_state` 미러) | `_state`가 `active`를 떠나는 모든 전이 |
 | Public whole-message receive에 delivery hold가 걸려 있는가 | `_public_part_receive_delivery_hold_active` (atomic) | hold begin/end |
+| 이 DEALER의 수신 FIFO에 비공개 head(REPLY, 오류 응답, network control frame)가 올 수 있는가 | `socket_base_t::private_inbound_possible()` (한 번 켜면 계속 켜져 있는 atomic) | socket turn 안에서 첫 REQUEST를 admission할 때, 또는 network pipe나 peer 없는 pipe를 attach할 때. 꺼져 있으면 public receive는 delivery hold와 head 재분류를 하지 않는다 |
 
 캐시로 답하지 못하는 경우(선택한 pipe가 그 사이 detach됨, backpressure로 재시도 대기가 필요함)
 에만 일반 경로로 후퇴한다. 후퇴 경로는 다음을 지킨다.

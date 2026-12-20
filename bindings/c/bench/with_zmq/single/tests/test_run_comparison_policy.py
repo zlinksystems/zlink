@@ -32,6 +32,13 @@ class RunComparisonPolicyTests(unittest.TestCase):
         self.assertIn("- fail: 1", output.getvalue())
         self.assertIn("- status: partial", output.getvalue())
 
+    def test_failure_with_all_metric_lines_is_partial(self):
+        cases = [("PAIR", "libzmq", "tcp", 64, "invalid:no_latency_samples")]
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertTrue(RC.print_completion(1, cases, len(RC.RESULT_METRICS)))
+        self.assertIn("- status: partial", output.getvalue())
+
     def test_stream_pattern_removed(self):
         with self.assertRaises(ValueError):
             RC.parse_pattern_arg("STREAM")

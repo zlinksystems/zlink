@@ -13,6 +13,8 @@ else()
 endif()
 
 set(unittests
+    unittest_core_receive_wake_paths
+    unittest_core_send_structure
     unittest_pipe_wake_delivery
     unittest_auto_hwm_physical_attempt
     unittest_auto_hwm_incremental_plan
