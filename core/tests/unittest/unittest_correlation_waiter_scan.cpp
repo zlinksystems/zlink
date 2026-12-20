@@ -11,8 +11,9 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
-#include <deque>
+#include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -590,9 +591,12 @@ void test_queue_two_pipes_fifo_and_room_budget ()
     test_context_socket_close (p2b);
 }
 
-// Test 2b: Public DEALER + 2 ROUTERs: waiters refused by A wake in FIFO order
-// bounded by B's room when B connects, then remaining wake as B frees room.
-void test_dealer_two_pipes_wakes_in_fifo_within_pipe_b_room ()
+// Test 2b: Public DEALER + 2 ROUTERs: initial waiters refused by A wake
+// within B's room in FIFO order relative to each other when B connects; any
+// re-queued token from a backpressured resubmission may wake at any point when
+// its refusing resource recovers (README.ko.md:1144-1148). Every token wakes
+// exactly once.
+void test_dealer_two_pipes_wakes_within_pipe_b_room ()
 {
     void *const router_a = test_context_socket (ZLINK_SOCKET_ROUTER);
     void *const router_b = test_context_socket (ZLINK_SOCKET_ROUTER);
@@ -640,13 +644,14 @@ void test_dealer_two_pipes_wakes_in_fifo_within_pipe_b_room ()
         TEST_ASSERT_NOT_EQUAL (0, wait_ids[i]);
     }
 
-    // Connect B: waiters must wake in FIFO order, bounded by B's room.
+    // Connect B: initial waiters wake in FIFO order bounded by B's room.
     // Resubmit each woken waiter before draining NO_DATA so B's room is
     // actually occupied when NO_DATA recheck runs.
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (dealer, ep_b));
     wait_monitor_event (monitor, ZLINK_EVENT_CONNECTION_READY,
                         {dealer, router_a, router_b});
 
+    std::set<zlink_completion_id_t> seen_writables;
     size_t k = 0;
     size_t pending_replies = 0;
     {
@@ -657,6 +662,7 @@ void test_dealer_two_pipes_wakes_in_fifo_within_pipe_b_room ()
             TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, c.send_result);
             TEST_ASSERT_EQUAL_UINT64 (wait_ids[k], c.completion_id);
             TEST_ASSERT_EQUAL_PTR (&contexts[k], c.user_context);
+            TEST_ASSERT_TRUE (seen_writables.insert (c.completion_id).second);
             zlink_completion_close (&c);
             ++k;
 
@@ -678,12 +684,13 @@ void test_dealer_two_pipes_wakes_in_fifo_within_pipe_b_room ()
     TEST_ASSERT_GREATER_THAN_UINT64 (0, k);
     TEST_ASSERT_LESS_THAN_UINT64 (total_waiters, k);
 
-    // Reply on B and drain remaining waiters in exact FIFO order as B frees room.
-    // Per spec (README.ko.md:1150), a resubmission that collides with newly
-    // admitted work may return BACKPRESSURED with a fresh tail wait token.
-    std::deque<std::pair<zlink_completion_id_t, int *> > expected_waits;
-    for (size_t i = k; i != total_waiters; ++i)
-        expected_waits.push_back (std::make_pair (wait_ids[i], &contexts[i]));
+    // Reply on B and drain remaining waiters. The initial 12 waiters preserve
+    // FIFO order relative to each other; a re-queued token from a backpressured
+    // resubmission may wake immediately on reserve recheck or in any order when
+    // its refusing resource recovers (README.ko.md:1144-1148). Every token must
+    // wake exactly once.
+    size_t next_initial = k;
+    std::map<zlink_completion_id_t, int *> requeued_waits;
 
     size_t completed_on_b = 0;
     while (completed_on_b < total_waiters) {
@@ -694,12 +701,23 @@ void test_dealer_two_pipes_wakes_in_fifo_within_pipe_b_room ()
         }
         zlink_completion_t c = recv_completion_blocking (dealer);
         if (c.kind == ZLINK_COMPLETION_WRITABLE) {
-            TEST_ASSERT_FALSE (expected_waits.empty ());
-            const zlink_completion_id_t exp_id = expected_waits.front ().first;
-            int *const exp_ctx = expected_waits.front ().second;
-            expected_waits.pop_front ();
-            TEST_ASSERT_EQUAL_UINT64 (exp_id, c.completion_id);
-            TEST_ASSERT_EQUAL_PTR (exp_ctx, c.user_context);
+            TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, c.send_result);
+            TEST_ASSERT_TRUE (seen_writables.insert (c.completion_id).second);
+            int *exp_ctx = NULL;
+            std::map<zlink_completion_id_t, int *>::iterator rq =
+              requeued_waits.find (c.completion_id);
+            if (rq != requeued_waits.end ()) {
+                exp_ctx = rq->second;
+                TEST_ASSERT_EQUAL_PTR (exp_ctx, c.user_context);
+                requeued_waits.erase (rq);
+            } else {
+                TEST_ASSERT_LESS_THAN_UINT64 (total_waiters, next_initial);
+                TEST_ASSERT_EQUAL_UINT64 (wait_ids[next_initial],
+                                          c.completion_id);
+                exp_ctx = &contexts[next_initial];
+                TEST_ASSERT_EQUAL_PTR (exp_ctx, c.user_context);
+                ++next_initial;
+            }
             zlink_completion_close (&c);
 
             zlink_completion_id_t req_id = 0;
@@ -707,7 +725,9 @@ void test_dealer_two_pipes_wakes_in_fifo_within_pipe_b_room ()
               dealer, kMediumPayloadBytes, kRequestTimeoutMs, exp_ctx, &req_id);
             if (rc == ZLINK_SUBMIT_BACKPRESSURED) {
                 TEST_ASSERT_NOT_EQUAL (0, req_id);
-                expected_waits.push_back (std::make_pair (req_id, exp_ctx));
+                TEST_ASSERT_TRUE (
+                  requeued_waits.insert (std::make_pair (req_id, exp_ctx))
+                    .second);
             } else {
                 TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, rc);
                 ++pending_replies;
@@ -719,7 +739,8 @@ void test_dealer_two_pipes_wakes_in_fifo_within_pipe_b_room ()
         zlink_completion_close (&c);
         ++completed_on_b;
     }
-    TEST_ASSERT_TRUE (expected_waits.empty ());
+    TEST_ASSERT_EQUAL_UINT64 (total_waiters, next_initial);
+    TEST_ASSERT_TRUE (requeued_waits.empty ());
 
     send_router_reply (router_a, held_a);
     zlink_completion_t hold_done = recv_completion_blocking (dealer);
@@ -939,15 +960,13 @@ void test_dealer_timeout_reconnect_and_close_preserve_wakes ()
                       &held_id));
     (void) recv_router_request (router_a);
 
-    std::deque<zlink_completion_id_t> expected_waits;
+    zlink_completion_id_t reconnect_waits[parked_count];
     for (size_t i = 0; i != parked_count; ++i) {
-        zlink_completion_id_t wid = 0;
         TEST_ASSERT_EQUAL_INT (
           ZLINK_SUBMIT_BACKPRESSURED,
           submit_request (dealer, kSaturatePayloadBytes, kRequestTimeoutMs,
-                          NULL, &wid));
-        TEST_ASSERT_NOT_EQUAL (0, wid);
-        expected_waits.push_back (wid);
+                          NULL, &reconnect_waits[i]));
+        TEST_ASSERT_NOT_EQUAL (0, reconnect_waits[i]);
     }
 
     TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_unbind (router_a, endpoint));
@@ -961,9 +980,13 @@ void test_dealer_timeout_reconnect_and_close_preserve_wakes ()
     wait_monitor_event (monitor, ZLINK_EVENT_CONNECTION_READY,
                         {dealer, router_a2});
 
-    // Every parked waiter must wake in FIFO order and complete on the
-    // reconnected pipe (any resubmission that hits backpressure appends its
-    // fresh token to the tail of the FIFO).
+    // Every parked waiter must wake exactly once and complete on the
+    // reconnected pipe. Initial waiters preserve FIFO order relative to each
+    // other, while re-queued tokens may wake at any point upon resource
+    // recovery (README.ko.md:1144-1148).
+    size_t next_initial = 0;
+    std::set<zlink_completion_id_t> requeued_waits;
+    std::set<zlink_completion_id_t> seen_writables;
     size_t completed_on_a2 = 0;
     while (completed_on_a2 < parked_count) {
         zlink_completion_t c = recv_completion_blocking (dealer);
@@ -972,9 +995,14 @@ void test_dealer_timeout_reconnect_and_close_preserve_wakes ()
             continue;
         }
         if (c.kind == ZLINK_COMPLETION_WRITABLE) {
-            TEST_ASSERT_FALSE (expected_waits.empty ());
-            TEST_ASSERT_EQUAL_UINT64 (expected_waits.front (), c.completion_id);
-            expected_waits.pop_front ();
+            TEST_ASSERT_EQUAL_INT (ZLINK_SEND_ADMITTED, c.send_result);
+            TEST_ASSERT_TRUE (seen_writables.insert (c.completion_id).second);
+            if (requeued_waits.erase (c.completion_id) == 0) {
+                TEST_ASSERT_LESS_THAN_UINT64 (parked_count, next_initial);
+                TEST_ASSERT_EQUAL_UINT64 (reconnect_waits[next_initial],
+                                          c.completion_id);
+                ++next_initial;
+            }
             zlink_completion_close (&c);
 
             zlink_completion_id_t retry_id = 0;
@@ -983,7 +1011,7 @@ void test_dealer_timeout_reconnect_and_close_preserve_wakes ()
               &retry_id);
             if (rc == ZLINK_SUBMIT_BACKPRESSURED) {
                 TEST_ASSERT_NOT_EQUAL (0, retry_id);
-                expected_waits.push_back (retry_id);
+                TEST_ASSERT_TRUE (requeued_waits.insert (retry_id).second);
                 continue;
             }
             TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, rc);
@@ -996,7 +1024,8 @@ void test_dealer_timeout_reconnect_and_close_preserve_wakes ()
         zlink_completion_close (&c);
         ++completed_on_a2;
     }
-    TEST_ASSERT_TRUE (expected_waits.empty ());
+    TEST_ASSERT_EQUAL_UINT64 (parked_count, next_initial);
+    TEST_ASSERT_TRUE (requeued_waits.empty ());
 
     // Phase 3: Close DEALER directly while correlation waiters are still parked.
     zlink_completion_id_t close_hold_id = 0;
@@ -1456,7 +1485,7 @@ int main ()
     RUN_TEST (test_queue_other_pipe_scan_does_not_scale_with_waiter_count);
     RUN_TEST (test_dealer_single_pipe_writable_does_not_scan_refused_waiters);
     RUN_TEST (test_queue_two_pipes_fifo_and_room_budget);
-    RUN_TEST (test_dealer_two_pipes_wakes_in_fifo_within_pipe_b_room);
+    RUN_TEST (test_dealer_two_pipes_wakes_within_pipe_b_room);
     RUN_TEST (test_queue_cancel_and_close_keep_counts_exact);
     RUN_TEST (test_dealer_timeout_reconnect_and_close_preserve_wakes);
     RUN_TEST (test_multithreaded_dealer_requests_complete_under_block_unblock);
