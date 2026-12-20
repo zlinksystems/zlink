@@ -588,18 +588,20 @@ int zlink::pipe_t::write_reserved_decoder_frame (
                 : retained_bytes + message_bytes;
             if (!msg_->is_routing_id () && !msg_->is_credential ())
                 ++new_msgs_written;
+            _out_incomplete_bytes = 0;
+            _out_incomplete_payload_bytes = 0;
+            _out_multipart_started_empty = false;
+            _decoder_multipart_started_empty = false;
+            if (incomplete_before != 0)
+                publish_outbound_provisional_unlocked ();
             publish_outbound_ledger_unlocked (new_msgs_written,
                                               new_bytes_written);
             _out_complete_record_pending = true;
             if (oversize)
                 record_oversize_message_admission (message_bytes);
-            _out_incomplete_bytes = 0;
-            _out_incomplete_payload_bytes = 0;
-            _out_multipart_started_empty = false;
-            _decoder_multipart_started_empty = false;
+        } else if (more) {
+            publish_outbound_provisional_unlocked ();
         }
-        publish_outbound_accounting_unlocked (
-          more || incomplete_before != 0);
         return 0;
     }
 
@@ -663,18 +665,20 @@ int zlink::pipe_t::write_reserved_decoder_frame (
             : retained_bytes + message_bytes;
         if (!msg_->is_routing_id () && !msg_->is_credential ())
             ++new_msgs_written;
+        _out_incomplete_bytes = 0;
+        _out_incomplete_payload_bytes = 0;
+        _out_multipart_started_empty = false;
+        _decoder_multipart_started_empty = false;
+        if (incomplete_before != 0)
+            publish_outbound_provisional_unlocked ();
         publish_outbound_ledger_unlocked (new_msgs_written,
                                           new_bytes_written);
         _out_complete_record_pending = true;
         if (oversize)
             record_oversize_message_admission (message_bytes);
-        _out_incomplete_bytes = 0;
-        _out_incomplete_payload_bytes = 0;
-        _out_multipart_started_empty = false;
-        _decoder_multipart_started_empty = false;
+    } else if (more) {
+        publish_outbound_provisional_unlocked ();
     }
-    publish_outbound_accounting_unlocked (
-      more || incomplete_before != 0);
     return 0;
 }
 

@@ -165,8 +165,9 @@ lock을 잡으면 안 된다.
   writer의 flush는 그 CAS가 "reader가 잠들었다"를 관측했을 때만 `activate_read` command를
   만든다. reader는 큐가 비면 같은 pointer에 잠듦을 발행한다.
 - 두 끝이 서로의 진행을 보는 누계(메시지 수·byte 수)는 C3 ledger로 발행한다. 유일한 writer는
-  짝수 sequence를 홀수로 `exchange(acq_rel)`한 뒤 두 counter를 release store하고 다음 짝수를
-  release store한다. reader는 sequence를 acquire load해 홀수면 재시도하고, 두 counter를 읽은 뒤
+  짝수 sequence를 홀수로 relaxed store하고 release fence를 둔 뒤 두 counter를 release store하고
+  다음 짝수를 release store한다. writer가 하나이므로 RMW가 필요 없다. reader가 새 counter 값을
+  보면 그 fence와 동기화되므로, 뒤이은 sequence load는 홀수 이후의 값을 보고 다시 읽는다. reader는 sequence를 acquire load해 홀수면 재시도하고, 두 counter를 읽은 뒤
   sequence를 다시 읽어 같을 때만 그 쌍을 채택한다.
 - 남은 endpoint lock은 hot path가 아니라 cold·control 구간이다: 재연결로 큐를 교체할 때,
   종료·delimiter로 lifecycle 상태를 바꿀 때, route blob 발행, HWM 적용과 credit 회수,
@@ -314,7 +315,7 @@ lock을 semaphore나 `try_lock` 재시도로 바꾸는 것은 형태를 바꾸�
 1회(획득)와 atomic 1회(반납)를 쓴다. 정상 public receive도 pipe와 fair queue에서 mutex 0회다.
 ROUTER·DEALER의 multipart record는 record scope 하나로 turn을 유지하고, PAIR·SUB·STREAM은 frame마다
 turn을 얻는다. 어느 쪽이든 다른 data 수신 호출은 receive bit가 막는다. 메시지 경계마다 C3 ledger writer가
-sequence exchange 1회와 release store 3회를 낸다. mailbox producer는 command당 lock 1회이고
+relaxed store 1회, release fence 1회, release store 3회를 낸다. mailbox producer는 command당 lock 1회이고
 실제 신호는 위의 전이에서만 낸다. 등록된 poller와 descriptor 소비자가 모두 없으면 command 소유자는
 `signal_pollers`에서 mailbox lock을 잡지 않는다. 이 판단과 poller 등록은 양쪽의 seq_cst fence로 순서를 맞춘다
 (소유자: 준비 상태 변경 → fence → 등록 확인, poller: 등록 → fence → 준비 상태 확인). command 소유자는 잠들기 직전에

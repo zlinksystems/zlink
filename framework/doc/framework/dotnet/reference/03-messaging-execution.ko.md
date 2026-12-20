@@ -17,7 +17,7 @@ Reply를 기다리지 않는다.
 ```csharp
 await routeClient
     .SendToChannel("game.api", new PlayerOnline("player-1"))
-    .Async(ct);
+    .Async();
 ```
 
 **옵션.** 이 호출에는 다음 modifier가 붙는다.
@@ -25,13 +25,13 @@ await routeClient
 | Modifier | 기본값 | 의미 |
 | --- | --- | --- |
 | `.Metadata(key, value)` / `.Metadata(ZLinkMessageMetadata)` | 없음 | handler에 전달할 key-value. 합쳐서 1024 byte(UTF-8) 상한이고, 같은 key는 마지막 값이 전송된다 |
-| `.Async(ct)` | 필수 terminal | source-local admission 성공까지만 기다린다 |
+| `.Async()` | 필수 terminal | source-local admission 성공까지만 기다린다. 시간 상한과 caller cancellation이 없다 |
 
 **완료 결과.** 정상 완료는 이 프로세스가 message를 큐에 수락했다는 뜻이다. Remote handler 실행이나
-subscriber 수신은 기다리지 않는다. 큐 여유가 없으면 socket send timeout(설정하지 않으면 1초,
-`SetDefaultSocketSendTimeout`으로 변경)까지 기다린 뒤 그래도 없으면 `DeadlineExceeded`로 완료한다.
-ChannelName에 ready target이 없으면 `NotFound`, route 단절은 `Unavailable`, runtime 종료 중이면
-`ShuttingDown`으로 완료한다.
+subscriber 수신은 기다리지 않는다. 큐 여유가 없으면 시간 상한과 caller cancellation 없이 capacity 회복을
+기다린다. ChannelName에 ready target이 없으면 `NotFound`, 대기 중 route 단절은 `Unavailable`, runtime
+종료 중이면 `ShuttingDown`으로 완료한다. Classic fanout publish만 publisher send timeout(기본 1초)을
+사용하고 상한을 넘으면 `DeadlineExceeded`로 끝난다.
 
 **선택 기준.** Reply가 필요 없는 fire-and-forget에 사용한다. Reply가 필요하면 `RequestToChannel`을
 사용한다.
@@ -54,7 +54,7 @@ var reply = await routeClient
 | Modifier | 기본값 | 의미 |
 | --- | --- | --- |
 | `.Metadata(key, value)` / `.Metadata(ZLinkMessageMetadata)` | 없음 | request에만 붙는다. reply는 request metadata를 자동 복사하지 않는다 |
-| `.Timeout(TimeSpan)` | `DefaultRequestTimeout`(기본 30초, `SetDefaultRequestTimeout`으로 변경) | reply를 기다리는 상한이다. 전송 admission 자체는 socket send timeout이 별도로 담당한다 |
+| `.Timeout(TimeSpan)` | `DefaultRequestTimeout`(기본 30초, `SetDefaultRequestTimeout`으로 변경) | outbound admission과 reply 대기를 함께 제한하는 상한이다. socket send timeout과 결합하지 않는다 |
 | `.Async<TResponse>(ct)` | terminal(택 1) | reply 수신까지 현재 실행을 이어서 기다린다 |
 | `.Yield<TResponse>(ct)` | terminal(택 1) | `SpotWide` User Spot·Instance Spot handler 안에서만 유효하다. 대기 동안 User Spot gate를 반환해 형제 job의 실행을 허용한다. 그 밖의 실행 context에서 호출하면 `InvalidOperation`으로 완료한다 |
 
@@ -75,7 +75,7 @@ MeshName과 target Node RID를 직접 지정해 one-way message를 보낸다. Ch
 ```csharp
 await routeClient
     .SendToNode("play", RoutingId.From("play-node-1"), new DrainRequested())
-    .Async(ct);
+    .Async();
 ```
 
 **옵션.** `SendToChannel`과 동일하다 — `.Metadata(...)`, terminal `.Async()`(token 없음 — send에는 시간 상한과 caller cancellation이 없다).

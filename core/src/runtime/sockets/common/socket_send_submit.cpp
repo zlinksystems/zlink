@@ -268,7 +268,7 @@ struct zlink::socket_base_t::completion_submit_wait_context_t
 int zlink::socket_base_t::send_publish_first_frame_scoped (
   msg_t *msg_, int flags_, socket_public_send_scope_t &scope_)
 {
-    if ((flags_ & ZLINK_DONTWAIT) || options.sndtimeo == 0)
+    if ((flags_ & ZLINK_DONTWAIT) || options.sndtimeo.load () == 0)
         return send_scoped (msg_, flags_, scope_, NULL, true);
 
     completion_submit_wait_context_t wait (this);
@@ -632,11 +632,10 @@ int zlink::socket_base_t::request_admission_submit (
         return -1;
     }
 
-    request_submit_selection_t selection;
     const request_admission_fast_result_t result =
       try_request_admission_submit_fast (
         parts_, part_count_, target_rid_or_null_, admission_observer_,
-        admission_observer_userdata_, &selection, send_scope_);
+        admission_observer_userdata_, NULL, send_scope_);
     if (result == request_admission_fast_admitted)
         return 0;
     if (result == request_admission_fast_failed)
@@ -692,8 +691,45 @@ zlink::socket_base_t::try_request_admission_submit_fast (
     socket_public_send_scope_t &fast_scope = *send_scope_;
     if (options.type == ZLINK_CORE_SOCKET_DEALER
         && !target_rid_or_null_) {
+        if (unlikely (_ctx_terminated)) {
+            errno = ETERM;
+            return request_admission_fast_failed;
+        }
+        for (size_t i = 0; i != part_count_; ++i) {
+            const msg_t *const msg = reinterpret_cast<const msg_t *> (&parts_[i]);
+            if (unlikely (!msg->check ())) {
+                errno = EFAULT;
+                return request_admission_fast_failed;
+            }
+            if (unlikely (msg->size () > static_cast<size_t> (UINT32_MAX))) {
+                errno = EMSGSIZE;
+                return request_admission_fast_failed;
+            }
+        }
         if (process_submit_commands () != 0)
             return request_admission_fast_failed;
+        if (unlikely (_ctx_terminated)) {
+            errno = ETERM;
+            return request_admission_fast_failed;
+        }
+
+        if (!selection_out_) {
+            pipe_message_admission_t admission = pipe_message_admission_invalid;
+            if (xsend_request_record (parts_, part_count_, &admission, admission_observer_,
+                                      admission_observer_userdata_)
+                == 0) {
+                clear_public_send_recovery_state ();
+                finish_request_admission_fast (parts_, part_count_, admission_observer_,
+                                               admission_observer_userdata_, send_scope_);
+                return request_admission_fast_admitted;
+            }
+            const int failure_errno = errno;
+            if (failure_errno == EAGAIN || failure_errno == ENOTCONN
+                || failure_errno == ECONNREFUSED || failure_errno == EHOSTUNREACH)
+                return request_admission_fast_select_required;
+            errno = failure_errno;
+            return request_admission_fast_failed;
+        }
 
         pipe_t *selected = NULL;
         if (xselect_routed_submit_pipe (&selected, true) != 0 || !selected)
@@ -754,7 +790,8 @@ zlink::socket_base_t::try_request_admission_submit_fast (
             errno = fast_errno;
             return request_admission_fast_failed;
         }
-        selection_out_->resolved.peer_rid = *target_rid_or_null_;
+        if (selection_out_)
+            selection_out_->resolved.peer_rid = *target_rid_or_null_;
         return request_admission_fast_target_selected;
     }
 

@@ -134,7 +134,10 @@ const topologyStates = {
 };
 async function runScenario(lease, scenario, index) {
   const store = new ToggleLocationStore();
-  const builder = nestjs.zlinkFramework().addLocationStore(store);
+  const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
+  const builder = nestjs.zlinkFramework()
+    .addLocationStore(store)
+    .addRelocationStore(new MemoryRelocationStore());
   builder.configureLocations()
     .pollingIntervalMs(10)
     .ownerLeaseRenewIntervalMs(lease.renewIntervalMs)

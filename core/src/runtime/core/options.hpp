@@ -239,8 +239,10 @@ struct options_t
     int64_t maxmsgsize;
 
     // The timeout for send/recv operations for this socket, in milliseconds.
+    // sndtimeo is read lock-free at send entry (send_timeout_ms) so sends
+    // snapshot SNDTIMEO without taking an extra socket turn.
     int rcvtimeo;
-    int sndtimeo;
+    atomic_value_t sndtimeo;
 
     // Submit retry policy for transient local send failures.
     int submit_retry_mode;

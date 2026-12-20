@@ -94,3 +94,83 @@ fn a_blocked_reply_holds_only_its_own_route() {
     received.sort();
     assert_eq!(received, [b"slow-first".to_vec(), b"slow-second".to_vec()]);
 }
+
+#[test]
+fn recv_burst_yields_at_max_burst_so_writable_completes() {
+    let ctx = Context::new().unwrap();
+    ctx.options().set_auto_hwm_enabled(false).unwrap();
+    let router = ctx.create_router_socket().unwrap();
+    let options = router.common_options();
+    options.set_send_high_water_mark(1).unwrap();
+    options.set_receive_high_water_mark(64 * 1024).unwrap();
+    options.set_receive_timeout(Some(TIMEOUT)).unwrap();
+    let endpoint = "inproc://rust-perf-routed-relay-burst";
+    router.bind(endpoint).unwrap();
+
+    let slow = connect(&ctx, endpoint, RoutingId::from(b"slow-burst"));
+    slow.common_options().set_receive_high_water_mark(1).unwrap();
+    let fast = connect(&ctx, endpoint, RoutingId::from(b"fast-burst"));
+    fast.common_options()
+        .set_receive_high_water_mark(64 * 1024)
+        .unwrap();
+
+    let poller = Poller::new().unwrap();
+    poller.add_socket(&router, zlink::POLLIN | POLLCOMPLETION, 0).unwrap();
+    let mut events = [PollEvent::default()];
+    let mut replies = common::RoutedReplySender::new();
+
+    for i in 0..4u32 {
+        slow.send()
+            .message(Message::try_from(format!("b{i}").as_bytes()).unwrap())
+            .submit_sync()
+            .unwrap();
+    }
+    assert!(poller.wait(&mut events, 1000).unwrap() > 0);
+    replies.process_poll(zlink::POLLIN, || {
+        let mut received = Received::empty();
+        router
+            .recv(&mut received, RecvFlags::DONT_WAIT)
+            .ok()
+            .filter(|ok| *ok)
+            .map(|_| received)
+    });
+    assert!(replies.any_pending());
+
+    let burst_total = common::MAX_BURST_PER_SENDER + 5;
+    for i in 0..burst_total {
+        fast.send()
+            .message(Message::try_from(format!("q{i}").as_bytes()).unwrap())
+            .submit_sync()
+            .unwrap();
+    }
+    assert!(poller.wait(&mut events, 1000).unwrap() > 0);
+
+    let mut received_in_burst = 0usize;
+    replies.process_poll(zlink::POLLIN, || {
+        let mut received = Received::empty();
+        match router.recv(&mut received, RecvFlags::DONT_WAIT) {
+            Ok(true) => {
+                received_in_burst += 1;
+                Some(received)
+            }
+            _ => None,
+        }
+    });
+    assert_eq!(received_in_burst, common::MAX_BURST_PER_SENDER);
+    assert!(replies.any_pending());
+
+    let mut received_slow = 0usize;
+    let mut out = Received::empty();
+    for _ in 0..16 {
+        while slow.recv(&mut out, RecvFlags::DONT_WAIT).unwrap() {
+            received_slow += 1;
+        }
+        if received_slow == 4 {
+            break;
+        }
+        poller.wait(&mut events, 1000).unwrap();
+        replies.process_poll(POLLCOMPLETION, || None);
+    }
+    assert_eq!(received_slow, 4);
+    assert!(!replies.any_pending());
+}

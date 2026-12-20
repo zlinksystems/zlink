@@ -444,6 +444,66 @@ final class NodesAndServicesTest {
     }
 
     @Test
+    void objectRoleRequiresLocationStore() {
+        var clientOptions = new DefaultZLinkFrameworkOptions();
+        clientOptions
+                .addRouteMesh("client")
+                .listen("inproc://missing-loc-client")
+                .objects()
+                .client();
+        var clientError = assertThrows(ZLinkConfigurationException.class, clientOptions::validate);
+        assertTrue(clientError.getMessage().contains("Location Store"));
+
+        var serverOptions = new DefaultZLinkFrameworkOptions();
+        serverOptions
+                .addRouteMesh("server")
+                .listen("inproc://missing-loc-server")
+                .objects()
+                .server();
+        var serverError = assertThrows(ZLinkConfigurationException.class, serverOptions::validate);
+        assertTrue(serverError.getMessage().contains("Location Store"));
+    }
+
+    @Test
+    void recreateAndPreservePoliciesRequireRelocationStoreButDisabledDoesNot() {
+        var disabled = new DefaultZLinkFrameworkOptions();
+        disabled.addLocationStore(new ZLinkInMemoryLocationStore());
+        disabled.addRouteMesh("game")
+                .listen("inproc://disabled-spot-only")
+                .objects()
+                .server()
+                .addSpotFactory("room", RoomSpot.class, factory -> factory.disableRelocation());
+        assertDoesNotThrow(disabled::validate);
+
+        var recreate = new DefaultZLinkFrameworkOptions();
+        recreate.addLocationStore(new ZLinkInMemoryLocationStore());
+        recreate.addRouteMesh("game")
+                .listen("inproc://recreate-spot-missing-store")
+                .objects()
+                .server()
+                .addSpotFactory("room", RoomSpot.class, factory -> factory.recreateOnRelocation());
+        var recreateError = assertThrows(ZLinkConfigurationException.class, recreate::validate);
+        assertTrue(recreateError.getMessage().contains("Relocation Store"));
+        recreate.addRelocationStore(new InMemoryRelocationStore());
+        assertDoesNotThrow(recreate::validate);
+
+        var preserve = new DefaultZLinkFrameworkOptions();
+        preserve.addLocationStore(new ZLinkInMemoryLocationStore());
+        preserve.addRouteMesh("game")
+                .listen("inproc://preserve-spot-missing-store")
+                .objects()
+                .server()
+                .addSpotFactory(
+                        "room",
+                        RoomSpot.class,
+                        factory -> factory.preserveStateWith(RoomRelocationAdapter.class));
+        var preserveError = assertThrows(ZLinkConfigurationException.class, preserve::validate);
+        assertTrue(preserveError.getMessage().contains("Relocation Store"));
+        preserve.addRelocationStore(new InMemoryRelocationStore());
+        assertDoesNotThrow(preserve::validate);
+    }
+
+    @Test
     void routeMeshDispatchesSpotRequestToTargetSpot() throws Exception {
         String suffix = Long.toUnsignedString(System.nanoTime());
         RoutingId nodeRid = RoutingId.from("game-node-" + suffix);

@@ -4,7 +4,7 @@ import { ZLinkConfigurationException } from './ConfigurationException';
 import { requirePublicFanoutTopic } from './FanoutTopic';
 import { RELOCATION_STATE_CHUNK_DATA_MAX_BYTES } from './InternalDefaults';
 import { requirePublicWeight } from './RegistrationBuilderPolicy';
-import { requirePositiveInteger } from './RegistrationNormalizers';
+import { requirePositiveInteger, resolveSpotNodeObjectRole } from './RegistrationNormalizers';
 import type {
   ZLinkFrameworkRegistration,
   ZLinkFrameworkRegistrationOptions,
@@ -46,6 +46,7 @@ export function validateFrameworkRegistration(
   validateSpotNodes(registration);
   validateRouteChannels(registration, peerLocationConfigured);
   validateStreamNodes(registration);
+  validateObjectRoleAndRelocationStores(registration, peerLocationConfigured);
   validateWorkerOptions(registration.worker);
   validateLocationRegistration(registration);
 }
@@ -320,6 +321,41 @@ function validateChannelCapabilities(
       );
     }
   }
+}
+
+function validateObjectRoleAndRelocationStores(
+  registration: ZLinkFrameworkRegistration,
+  locationStoreConfigured: boolean
+): void {
+  for (const [spotNodeName, spotNode] of registration.spotNodes.entries()) {
+    if (resolveSpotNodeObjectRole(spotNode) !== 'none' && !locationStoreConfigured) {
+      throw new ZLinkConfigurationException(
+        `MeshNode '${spotNodeName}' requires a Location Store when an Object role is configured.`
+      );
+    }
+    if (
+      requiresRelocationStore(spotNode) &&
+      registration.locations.relocationStoreInstance === undefined
+    ) {
+      throw new ZLinkConfigurationException(
+        'An Object Server with recreateOnRelocation or preserveStateWith, or any Instance Spot factory, requires exactly one Relocation Store. Register it via addRelocationStore(...) before startup.'
+      );
+    }
+  }
+}
+
+function requiresRelocationStore(spotNode: ZLinkSpotNodeOptions): boolean {
+  if (
+    Object.keys(spotNode.instanceSpotFactories ?? {}).length > 0 ||
+    Object.keys(spotNode.instanceSpotFactoryRegistrations ?? {}).length > 0
+  ) {
+    return true;
+  }
+  const factories = [
+    ...Object.values(spotNode.spotFactoryRegistrations ?? {}),
+    ...Object.values(spotNode.actorFactoryRegistrations ?? {})
+  ];
+  return factories.some((factory) => factory.relocation.kind !== 'disabled');
 }
 
 function validateSpotNodes(registration: ZLinkFrameworkRegistration): void {

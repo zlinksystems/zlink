@@ -192,11 +192,11 @@ void zlink::pipe_t::process_hiccup (void *pipe_, uint64_t generation_)
                            std::memory_order_release);
         _out_generation = generation_;
         _out_complete_record_pending = false;
+        publish_outbound_provisional_unlocked ();
         publish_outbound_ledger_unlocked (0, 0);
         _peers_msgs_read.store (0, std::memory_order_release);
         _peers_bytes_read.store (0, std::memory_order_release);
         discard_credit_wait_unlocked ();
-        publish_outbound_accounting_unlocked (true);
 
         //  If appropriate, notify the user about the hiccup.
         notify = (_state == active && !_transport_pair_write_held);

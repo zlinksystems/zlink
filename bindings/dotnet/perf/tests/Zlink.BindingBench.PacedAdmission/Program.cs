@@ -25,6 +25,7 @@ CheckReplyTurn();
 CheckLaggingSubscriberLatency();
 CheckSchedule();
 CheckLatencyResults();
+RelayBurstCheck.Run();
 await PubSubReceiveCheck.Run(false);
 await PubSubReceiveCheck.Run(true);
 

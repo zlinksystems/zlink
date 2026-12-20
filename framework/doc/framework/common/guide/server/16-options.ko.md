@@ -66,7 +66,7 @@ host가 시작된 뒤에 builder를 다시 호출하는 표면은 없다. 잘못
 | worker `IdleTimeout` | 유휴 스레드를 정리하기까지의 시간 | 30초 |
 | `ApplicationVersion` · `MaintenanceWave` | rolling update가 비교할 버전과 점검 묶음 | 0 · 지정 안 함 |
 | handler 탐색 · filter · metadata 정책 | 등록 대상과 전달 허용 key | 등록한 것만 |
-| location store · relocation store | 위치 결정과 상태 이전 저장소 | 없으면 단일 node 구성 |
+| location store · relocation store | 위치 결정과 상태 이전 저장소 | Object role이 `Client`·`Server`이거나 자동 discovery를 쓰면 location store 필수. `RecreateOnRelocation`·`PreserveStateWith` factory나 Instance Spot factory가 있으면 relocation store 필수 |
 
 - **bind 주소의 기본값은 loopback이다.** 다른 host의 node나 client가 접속해야 한다면 bind
   주소와 광고 주소를 각각 지정한다.
@@ -250,8 +250,8 @@ object와 연결은 유지된다. 무중단 배포에서 이 node로 새 트래�
 | MeshNode의 channel 역할 또는 object 역할 하나 이상 | 시작 단계에서 설정 오류 |
 | STREAM node의 `Bind` 주소와 session 타입 | 시작 단계에서 설정 오류 |
 | Spot · Actor factory의 relocation 정책 정확히 하나 | 시작 단계에서 설정 오류 |
-| 상태를 옮기는 factory나 Instance Spot이 있을 때의 relocation store | 시작 단계에서 설정 오류 |
-| 여러 node를 사용할 때의 location store | 연결할 상대를 찾지 못한다 |
+| `RecreateOnRelocation` · `PreserveStateWith` factory나 Instance Spot factory가 있을 때의 relocation store | 시작 단계에서 설정 오류 |
+| Object role이 `Client` 또는 `Server`인 MeshNode의 location store | 시작 단계에서 설정 오류(단일 node 포함) |
 | 연결과 Actor 사이로 전달할 metadata key | 오류 없이 값만 전달되지 않는다 |
 
 ## 11. 자주 발생하는 문제

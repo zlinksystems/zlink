@@ -68,15 +68,12 @@ co_await stream
 | `.metadata(key, value)` | None | Key-value to pass to the client |
 | `.packet_name(name)` | The `packet_name` of the payload type | Explicitly specifies this packet's name |
 | `.compress()` | Uncompressed | Compresses the payload with the registered stream compression codec |
-| `.timeout(value)` | STREAM socket send timeout | Shortens this send's admission wait |
-| `.submit()` | Required terminal | Waits only until source-local admission |
+| `.submit()` | Required terminal | Waits only until source-local admission, with no time limit or caller cancellation |
 
 **Completion result.** The same one-way completion kinds as the messaging-execution category —
-waits until the socket send timeout and, if still not admitted, completes as a
-`framework_exception_t` with `deadline_exceeded`; a connection disconnect is `unavailable`. The
-per-call timeout never extends the socket timeout; the earlier deadline wins. Its value, rounded up
-to milliseconds, must be in `1..INT_MAX`, and there is no late admission or replay after the deadline.
-This modifier does not apply to a reply.
+waits for capacity with no time limit or caller cancellation; a connection disconnect while waiting
+completes with `unavailable`, and socket close or runtime shutdown completes with `shutting_down`,
+as a `framework_exception_t`.
 
 **When to use.** Use this for a server-initiated push message, not a client-sent request. Use
 `reply_packet` to answer a client's request.
@@ -104,8 +101,9 @@ co_await stream
 **Completion result.** Atomically claims this request's one-shot reply token and then sends. A
 second `reply_packet` call made with the same token fails to claim it, does not attempt the
 transport, and ends as an exceptional completion. The caller's request timeout is not carried
-over the wire, so this reply's admission deadline uses only the STREAM socket send timeout. No
-late reply is sent after the timeout.
+over the wire, so this reply waits for admission with no time limit or caller cancellation. A
+connection disconnect while waiting completes with `unavailable`, and socket close or runtime
+shutdown completes with `shutting_down`, as a `framework_exception_t`.
 
 **When to use.** Use this only for a packet (request) whose `session_message_context_t::can_reply`
 is `true`. Use `write_packet` to send a new message that was not client-initiated.
