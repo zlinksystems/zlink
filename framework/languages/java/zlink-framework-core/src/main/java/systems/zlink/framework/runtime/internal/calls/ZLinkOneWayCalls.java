@@ -209,11 +209,13 @@ public final class ZLinkOneWayCalls {
         return result;
     }
 
-    /** Owns the typed submit projection, mapping EMSGSIZE rejections to REJECTED. */
+    /**
+     * Owns the shared typed submit projection across all non-ClientServer families (including
+     * STREAM). Spec 06-wire-protocol §4 scopes {@code EMSGSIZE -> REJECTED} strictly to
+     * ClientServer ({@code ZLinkClientServerClientRuntime.mapClientServerFailure}); STREAM keeps
+     * {@code INVALID_ARGUMENT + EMSGSIZE -> INVALID_OPERATION}.
+     */
     public static RequestResult toRequestResult(ZlinkSubmitException submit) {
-        if (submit.isMessageTooLarge()) {
-            return RequestResult.REJECTED;
-        }
         return toRequestResult(submit.getResult());
     }
 

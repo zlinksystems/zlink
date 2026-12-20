@@ -319,6 +319,13 @@ final class ZLinkChannelSubmissionContractTest {
         public ZLinkBackendDealerSocket createDealerSocket(ZLinkBackendContext context) {
             return new NoReplyDealer() {
                 @Override
+                public systems.zlink.contracts.messaging.RequestSubmission submitRequestDirect(
+                        Message record, Duration timeout) {
+                    RecordingRequestBackend.this.timeout = timeout;
+                    return super.submitRequestDirect(record, timeout);
+                }
+
+                @Override
                 public CompletionStage<ZLinkBackendReceived> request(
                         List<Message> parts,
                         Duration timeout,
@@ -334,6 +341,8 @@ final class ZLinkChannelSubmissionContractTest {
     private static class NoReplyDealer implements ZLinkBackendDealerSocket {
         private final java.util.concurrent.CountDownLatch pollerStopped =
                 new java.util.concurrent.CountDownLatch(1);
+        private final java.util.concurrent.ConcurrentLinkedQueue<CompletableFuture<List<Message>>>
+                pendingReplies = new java.util.concurrent.ConcurrentLinkedQueue<>();
 
         @Override
         public String name() {
@@ -380,7 +389,20 @@ final class ZLinkChannelSubmissionContractTest {
         public systems.zlink.contracts.messaging.RequestSubmission submitRequestDirect(
                 Message record, Duration timeout) {
             CompletionStage<Void> admitted = CompletableFuture.completedFuture(null);
-            CompletionStage<List<Message>> reply = new CompletableFuture<>();
+            CompletableFuture<List<Message>> reply = new CompletableFuture<>();
+            pendingReplies.add(reply);
+            reply.whenComplete((ignored, failure) -> pendingReplies.remove(reply));
+            if (timeout != null && timeout.isPositive()) {
+                CompletableFuture.delayedExecutor(
+                                timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS)
+                        .execute(
+                                () ->
+                                        reply.completeExceptionally(
+                                                new systems.zlink.contracts.errors
+                                                        .ZlinkRequestException(
+                                                        systems.zlink.contracts.sockets
+                                                                .RequestResult.TIMED_OUT)));
+            }
             return new systems.zlink.contracts.messaging.RequestSubmission() {
                 @Override
                 public systems.zlink.contracts.sockets.SubmitResult result() {
@@ -419,6 +441,12 @@ final class ZLinkChannelSubmissionContractTest {
         @Override
         public void close() {
             pollerStopped.countDown();
+            CompletableFuture<List<Message>> pending;
+            while ((pending = pendingReplies.poll()) != null) {
+                pending.completeExceptionally(
+                        new systems.zlink.contracts.errors.ZlinkRequestException(
+                                systems.zlink.contracts.sockets.RequestResult.TERMINATED));
+            }
         }
     }
 
