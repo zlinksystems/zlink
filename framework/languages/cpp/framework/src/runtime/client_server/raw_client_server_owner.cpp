@@ -1183,18 +1183,9 @@ std::size_t raw_client_server_client_t::drain_monitor_events_owned ()
                        + " conn=" + std::to_string (event->connection_id)
                        + " remote=" + event->remote_addr;
             });
-            const auto ep = transport::normalize_endpoint (event->remote_addr);
-            const bool matched = !ep.empty () && _connected_endpoints.contains (ep);
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-            if (_monitor_event_observer_for_tests) {
-                try {
-                    _monitor_event_observer_for_tests (*event, ep, matched);
-                }
-                catch (...) {
-                }
-            }
-#endif
-            if (!matched)
+            const auto ep = resolve_connected_monitor_endpoint (
+              _connected_endpoints, transport::normalize_endpoint (event->remote_addr));
+            if (ep.empty ())
                 continue;
             if (event->event == zlink::monitor_event::connection_ready) {
                 // Core emits an edge-less CONNECTION_READY on disconnect carrying the
@@ -1265,33 +1256,37 @@ void raw_client_server_client_t::drop_monitor_events_for_tests ()
       })
       .get ();
 }
-
-void raw_client_server_client_t::set_monitor_event_observer_for_tests (
-  std::function<void (const zlink::monitor_event_t &, const std::string &, bool)> observer)
-{
-    _lane
-      .run_checked ([this, observer = std::move (observer)] () mutable {
-          _monitor_event_observer_for_tests = std::move (observer);
-      })
-      .get ();
-}
-
-std::vector<zlink::connection_attempt_t>
-raw_client_server_client_t::connection_attempts_for_tests () const
-{
-    return _lane
-      .run_checked ([this] {
-          std::vector<zlink::connection_attempt_t> result;
-          if (!_closed && _dealer && _dealer->valid ()) {
-              std::lock_guard lock (*_socket_mutex);
-              if (_dealer && _dealer->valid ())
-                  result = _dealer->connection_attempts_snapshot ();
-          }
-          return result;
-      })
-      .get ();
-}
 #endif
+
+// Core 31723f7418이 배포되면 지운다.
+// Core 1.32.0 reports the resolved numeric loopback address
+// (e.g. tcp://127.0.0.1:<port> or tcp://[::1]:<port>) in reconnect monitor
+// events for a connect intent registered as <scheme>://localhost:<port>.
+// Map that numeric loopback event back to the active localhost intent without
+// allowing removed endpoints through.
+std::string resolve_connected_monitor_endpoint (
+  const std::set<std::string> &connected_endpoints,
+  const std::string &normalized_endpoint)
+{
+    if (normalized_endpoint.empty ())
+        return {};
+    if (connected_endpoints.contains (normalized_endpoint))
+        return normalized_endpoint;
+    const auto parsed = transport::detail::parse_host_port_endpoint (normalized_endpoint);
+    if (!parsed || parsed->host == "localhost")
+        return {};
+    if (!transport::detail::is_ipv4_loopback (parsed->host)
+        && !transport::detail::is_ipv6_loopback (parsed->host))
+        return {};
+    std::string localhost_alias;
+    localhost_alias.reserve (parsed->scheme.size () + 13 + parsed->port.size ()
+                             + parsed->path.size ());
+    localhost_alias.append (parsed->scheme);
+    localhost_alias.append ("://localhost:");
+    localhost_alias.append (parsed->port);
+    localhost_alias.append (parsed->path);
+    return connected_endpoints.contains (localhost_alias) ? localhost_alias : std::string{};
+}
 
 task_t<std::vector<raw_client_server_client_t::target_observation_t>>
 raw_client_server_client_t::snapshot_targets_task ()
