@@ -355,6 +355,9 @@ int zlink::socket_base_t::try_admit_send_parts_scoped (
         errno = EFAULT;
         return -1;
     }
+#ifdef ZLINK_BUILD_TESTS
+    _test_admit_send_parts_scoped_count.fetch_add (1, std::memory_order_release);
+#endif
 
     const size_t count = part_count_;
     bool submit_commands_processed = commands_already_processed_;
@@ -434,13 +437,18 @@ int zlink::socket_base_t::try_admit_send_parts_scoped (
         zlink_msg_t attempt_part;
         msg_t *msg = reinterpret_cast<msg_t *> (
           copy_attempt_part ? &attempt_part : &parts_[i]);
-        if (copy_attempt_part
-            && copy_send_part_array (&parts_[i], 1, &attempt_part) != 0) {
-            const int copy_errno = errno;
-            if (i != 0)
-                (void) rollback_scoped (scope);
-            errno = copy_errno;
-            return -1;
+        if (copy_attempt_part) {
+#ifdef ZLINK_BUILD_TESTS
+            _test_send_attempt_part_copy_count.fetch_add (
+              1, std::memory_order_release);
+#endif
+            if (copy_send_part_array (&parts_[i], 1, &attempt_part) != 0) {
+                const int copy_errno = errno;
+                if (i != 0)
+                    (void) rollback_scoped (scope);
+                errno = copy_errno;
+                return -1;
+            }
         }
         //  A routed target selects and pins the application pipe at the
         //  beginning of a logical record.  The socket's xsend path owns
