@@ -178,6 +178,74 @@ final class JavaComparisonAdmissionTest {
         assertEquals(1L, sequences[0]);
     }
 
+    @Test
+    void everyStreamSubmitsWhenSendAdmitsImmediately() throws Exception {
+        String cell = "stream-clientserver-comparison/1024/send-fairness";
+        int streams = 1_000;
+        StreamRequest[] requests = new StreamRequest[streams];
+        for (int stream = 0; stream < streams; stream++) {
+            requests[stream] = Comparison.streamRequest("run", cell, stream, "clock", "AQID");
+        }
+        long[] sequences = new long[streams];
+        CompletableFuture<Void> admitted = CompletableFuture.completedFuture(null);
+        long start = System.nanoTime();
+        JavaComparison.runWindow(
+                cell,
+                "measured",
+                start,
+                start + Duration.ofMillis(500).toNanos(),
+                Duration.ofSeconds(5),
+                0L,
+                requests,
+                sequences,
+                (body, timeout) -> new JavaComparison.PendingOperation(admitted, null),
+                deadline -> Thread.onSpinWait(),
+                System::nanoTime);
+
+        int zeroStreams = 0;
+        for (long count : sequences) {
+            if (count == 0L) zeroStreams++;
+        }
+        assertEquals(0, zeroStreams, zeroStreams + " of " + streams + " streams never submitted");
+    }
+
+    @Test
+    void everyStreamSubmitsWhenRequestCompletesImmediately() throws Exception {
+        String cell = "stream-clientserver-comparison/1024/request-fairness";
+        int streams = 1_000;
+        StreamRequest[] requests = new StreamRequest[streams];
+        for (int stream = 0; stream < streams; stream++) {
+            requests[stream] = Comparison.streamRequest("run", cell, stream, "clock", "AQID");
+        }
+        long[] sequences = new long[streams];
+        CompletableFuture<Void> admitted = CompletableFuture.completedFuture(null);
+        long start = System.nanoTime();
+        JavaComparison.runWindow(
+                cell,
+                "measured",
+                start,
+                start + Duration.ofMillis(500).toNanos(),
+                Duration.ofSeconds(5),
+                0L,
+                requests,
+                sequences,
+                (body, timeout) -> {
+                    EchoRequest decoded = readRequest(body);
+                    return new JavaComparison.PendingOperation(
+                            admitted,
+                            CompletableFuture.completedFuture(
+                                    List.of(encodeReply(decoded, "123"))));
+                },
+                deadline -> Thread.onSpinWait(),
+                System::nanoTime);
+
+        int zeroStreams = 0;
+        for (long count : sequences) {
+            if (count == 0L) zeroStreams++;
+        }
+        assertEquals(0, zeroStreams, zeroStreams + " of " + streams + " streams never submitted");
+    }
+
     private static EchoRequest readRequest(byte[] body) {
         try {
             return Comparison.JSON.readValue(body, EchoRequest.class);

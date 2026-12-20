@@ -512,6 +512,7 @@ internal static class Comparison
                 UpdatePeak(Interlocked.Increment(ref open) - 1);
                 Interlocked.Increment(ref submitted);
                 bool replyEndsOperation = false;
+                bool admittedInline = false;
                 try
                 {
                     var (admitted, reply) = submit(encoded);
@@ -520,13 +521,10 @@ internal static class Comparison
                         replyEndsOperation = true;
                         _ = ObserveReply(reply, dto, serial, correlationId, issued);
                     }
-                    bool admittedInline = admitted.IsCompleted;
+                    admittedInline = admitted.IsCompleted;
                     await admitted.WaitAsync(drain.Token).ConfigureAwait(false);
                     if (!replyEndsOperation)
                         RecordCompletion(issued);
-                    else if (admittedInline)
-                        // Release the worker thread so completions and other streams run.
-                        await Task.Yield();
                 }
                 catch (Exception error)
                 {
@@ -538,6 +536,9 @@ internal static class Comparison
                     if (!replyEndsOperation)
                         Release();
                 }
+                if (admittedInline)
+                    // Release the worker thread so completions and other streams run.
+                    await Task.Yield();
             }
         }
     }

@@ -2,23 +2,18 @@
 "use strict";
 
 const { createInterface } = require("node:readline");
-const { setTimeout: delay } = require("node:timers/promises");
 const {
   zlink,
   createContext,
   runtime,
   payloadPattern,
   streamRequest,
-  setPhase,
-  encodeOperation,
-  validateIdentity,
-  validTicks,
   startRequest,
   request,
   print,
   ticks,
-  seconds,
 } = require("./common");
+const { nsPerMs, withDeadline, runWindow } = require("./window");
 
 async function run(
   mode,
@@ -54,24 +49,7 @@ async function run(
     );
     let submitted = 0;
     let peakInFlight = 0;
-    const nsPerMs = 1000000n;
     const drainNs = BigInt(drainTimeoutMs) * nsPerMs;
-    async function withDeadline(work, deadline) {
-      const timer = new AbortController();
-      const remaining = deadline - ticks();
-      try {
-        return await Promise.race([
-          work,
-          delay(Number((remaining + nsPerMs - 1n) / nsPerMs), undefined, {
-            signal: timer.signal,
-          }).then(() => {
-            throw new Error("comparison drain timed out");
-          }),
-        ]);
-      } finally {
-        timer.abort();
-      }
-    }
 
     async function barrier(body) {
       if (
@@ -86,138 +64,24 @@ async function run(
     await barrier(["!start", runId, concurrency].join(" "));
 
     async function window(phase, duration) {
-      let completed = 0;
-      let depthArea = 0n;
-      let active = 0;
-      let peak = 0;
-      let failed = false;
-      let fail;
-      let drainResolve;
-      let completedInRound = 0;
-      let yieldTurn;
-      const start = ticks();
-      const end = start + BigInt(duration) * 1000000000n;
-      const deadline = end + drainNs;
-      const appliedHwmBytes = Number(
-        context.getCoreHwmBudgetSnapshot().totalAppliedHwmBytes,
-      );
-      // The first failure ends the window at once instead of hiding behind the drain deadline.
-      const failure = new Promise((_, reject) => {
-        fail = (error) => {
-          failed = true;
-          reject(error);
-        };
+      const result = await runWindow({
+        mode,
+        phase,
+        durationNs: BigInt(duration) * 1000000000n,
+        drainNs,
+        drainTimeoutMs,
+        appliedHwmBytes: Number(
+          context.getCoreHwmBudgetSnapshot().totalAppliedHwmBytes,
+        ),
+        streamRequests,
+        sequences,
+        submitRequest: (body, timeout) => startRequest(socket, body, timeout),
+        submitSend: (body) =>
+          socket.send().message(Buffer.from(body)).submit().admitted,
       });
-      failure.catch(() => undefined);
-      function finishOperation() {
-        if (--active === 0 && drainResolve !== undefined) {
-          const resolve = drainResolve;
-          drainResolve = undefined;
-          resolve();
-        }
-      }
-      // Yield once per round of admissions so immediate completions cannot starve reply polling.
-      function yieldAfterRound() {
-        if (failed || ticks() >= end) return undefined;
-        if (yieldTurn !== undefined) return yieldTurn;
-        if (++completedInRound < concurrency) return undefined;
-        completedInRound = 0;
-        yieldTurn = new Promise((resolve) =>
-          setImmediate(() => {
-            yieldTurn = undefined;
-            resolve();
-          }),
-        );
-        return yieldTurn;
-      }
-      const lanes = sequences.map(async (_, clientId) => {
-        const message = streamRequests[clientId];
-        setPhase(message, phase);
-        for (let issued = ticks(); issued < end && !failed; issued = ticks()) {
-          const body = encodeOperation(message, ++sequences[clientId], issued);
-          peak = Math.max(peak, ++active);
-          submitted++;
-          if (mode === "request") {
-            // Capture per-call identity before the stream reuses message for the next operation.
-            const expectedSequence = message.sequence;
-            const expectedCorrelationId = message.correlationId;
-            let operation;
-            try {
-              operation = startRequest(socket, body, drainTimeoutMs);
-            } catch (error) {
-              fail(error);
-              finishOperation();
-              throw error;
-            }
-            operation.reply.then(
-              (text) => {
-                try {
-                  const echo = JSON.parse(text);
-                  validateIdentity(
-                    message,
-                    echo,
-                    expectedSequence,
-                    expectedCorrelationId,
-                  );
-                  if (
-                    echo.payload !== message.payload ||
-                    typeof echo.clockDomainId !== "string" ||
-                    !echo.clockDomainId ||
-                    !validTicks(echo.receivedTicks)
-                  )
-                    throw new Error("invalid reply payload or fields");
-                  const terminal = ticks();
-                  if (terminal >= deadline)
-                    throw new Error("comparison drain timed out");
-                  if (terminal < end) completed++;
-                  depthArea += (terminal < end ? terminal : end) - issued;
-                } catch (error) {
-                  fail(error);
-                } finally {
-                  finishOperation();
-                }
-              },
-              (error) => {
-                fail(error);
-                finishOperation();
-              },
-            );
-            await operation.admitted;
-            const pause = yieldAfterRound();
-            if (pause !== undefined) await pause;
-          } else {
-            try {
-              await socket.send().message(Buffer.from(body)).submit().admitted;
-              const terminal = ticks();
-              if (terminal >= deadline)
-                throw new Error("comparison drain timed out");
-              if (terminal < end) completed++;
-              depthArea += (terminal < end ? terminal : end) - issued;
-            } finally {
-              active--;
-            }
-          }
-        }
-      });
-      await withDeadline(Promise.race([Promise.all(lanes), failure]), deadline);
-      // Admission ends a lane; replies of its last requests may still be outstanding.
-      if (active > 0) {
-        const drained = new Promise((resolve) => {
-          drainResolve = resolve;
-        });
-        await withDeadline(Promise.race([drained, failure]), deadline);
-      }
-      if (failed) await failure;
-      peakInFlight = Math.max(peakInFlight, peak);
-      return {
-        completed,
-        appliedHwmBytes,
-        measuredSeconds: seconds(end - start),
-        metrics: {
-          "load.inflight.max": String(peak),
-          "load.inflight.mean": Number(depthArea) / Number(end - start),
-        },
-      };
+      submitted += result.submitted;
+      peakInFlight = Math.max(peakInFlight, result.peak);
+      return result.window;
     }
 
     await window("warmup", warmupSeconds);

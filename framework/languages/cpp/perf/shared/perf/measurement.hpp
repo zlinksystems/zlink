@@ -409,6 +409,8 @@ class measurement_t
     {
         if (_phase_thread.joinable ())
             _phase_thread.join ();
+        if (_workload_thread.joinable ())
+            _workload_thread.join ();
     }
     measurement_t (const measurement_t &) = delete;
     measurement_t &operator= (const measurement_t &) = delete;
@@ -594,6 +596,15 @@ class measurement_t
         _phase_thread = std::thread (
           [this, workload = std::move (workload)] () mutable { run_phase (std::move (workload)); });
         return reply;
+    }
+
+    // Called by a workload that submits from a thread of its own. The measured phase completes without waiting for the
+    // workload's last steps, so the measurement owns the thread: it ends before the next one starts and before this object.
+    void run_workload_thread (std::function<void ()> body)
+    {
+        if (_workload_thread.joinable ())
+            _workload_thread.join ();
+        _workload_thread = std::thread (std::move (body));
     }
 
     // Blocks until the phase window has ended (the control pipe's `wait`).
@@ -1207,6 +1218,7 @@ class measurement_t
     std::optional<json> _reset_ack;
     std::unordered_map<std::string, trigger_reply_t> _starts;
     std::thread _phase_thread;
+    std::thread _workload_thread;
     json _setup_evidence = json::array ();
     std::function<json ()> _sample_public_state;
     std::vector<std::function<void ()>> _on_reset;

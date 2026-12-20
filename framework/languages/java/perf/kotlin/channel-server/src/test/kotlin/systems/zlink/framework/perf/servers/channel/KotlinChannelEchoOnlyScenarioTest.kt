@@ -8,6 +8,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Flow
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLongArray
 import java.util.concurrent.locks.LockSupport
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -186,6 +187,64 @@ class KotlinChannelEchoOnlyScenarioTest {
         )
     }
 
+    @Test
+    fun comparisonSendEveryStreamSubmitsWhenCompletedImmediately() {
+        val streams = 1_000
+        // 64 IO threads share a few cores: a fresh JVM gave a stream its first turn after 0.9 s.
+        val config = comparisonConfig(3.0, mode = "send", streams = streams)
+        val measurement = Measurement(config, true)
+        val client = FakeRouteClient()
+        val scenario = createScenario(config, measurement, client)
+        scenario.prepare().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        val counts = AtomicLongArray(streams)
+        val completed = CompletableFuture.completedFuture<Void>(null)
+        client.onSend = { request ->
+            counts.incrementAndGet(request.clientId)
+            completed
+        }
+
+        assertTrue(measurement.start(trigger(measurement, "warmup", "0"), scenario::run).accepted())
+        measurement.phaseTask().get(10, TimeUnit.SECONDS)
+
+        var zeroStreams = 0
+        for (stream in 0 until streams) {
+            if (counts.get(stream) == 0L) zeroStreams++
+        }
+        assertEquals(0, zeroStreams) { "$zeroStreams of $streams streams never submitted" }
+    }
+
+    @Test
+    fun comparisonRequestEveryStreamSubmitsWhenCompletedImmediately() {
+        val streams = 1_000
+        val config = comparisonConfig(0.5, mode = "request", streams = streams)
+        val measurement = Measurement(config, true)
+        val client = FakeRouteClient().apply { recordCaptured = false }
+        val scenario = createScenario(config, measurement, client)
+        scenario.prepare().toCompletableFuture().get(5, TimeUnit.SECONDS)
+
+        val counts = AtomicLongArray(streams)
+        val admitted = CompletableFuture.completedFuture<Void>(null)
+        client.onSubmit = { _, request ->
+            counts.incrementAndGet(request.clientId)
+            TestRequestStage(
+                admitted,
+                CompletableFuture.completedFuture(
+                    replyFor(request, request.sequence, request.correlationId)
+                ),
+            )
+        }
+
+        assertTrue(measurement.start(trigger(measurement, "warmup", "0"), scenario::run).accepted())
+        measurement.phaseTask().get(5, TimeUnit.SECONDS)
+
+        var zeroStreams = 0
+        for (stream in 0 until streams) {
+            if (counts.get(stream) == 0L) zeroStreams++
+        }
+        assertEquals(0, zeroStreams) { "$zeroStreams of $streams streams never submitted" }
+    }
+
     private fun waitUntilPast(endTicks: Long) {
         while (true) {
             val remaining = endTicks - PerfClock.now()
@@ -194,7 +253,11 @@ class KotlinChannelEchoOnlyScenarioTest {
         }
     }
 
-    private fun comparisonConfig(seconds: Double) =
+    private fun comparisonConfig(
+        seconds: Double,
+        mode: String = "request",
+        streams: Int = 1,
+    ) =
         RoleConfig(
             "run",
             "stream-clientserver-comparison/1024/test",
@@ -203,7 +266,7 @@ class KotlinChannelEchoOnlyScenarioTest {
             "channel",
             0,
             "stream-clientserver-comparison",
-            "request",
+            mode,
             "ordinary",
             "clientserver",
             "ch",
@@ -222,7 +285,19 @@ class KotlinChannelEchoOnlyScenarioTest {
             null,
             null,
             "Immediate",
-            RoleConfig.Workload(1024, seconds, seconds, null, 1, 1, null, 5000, 5000, 5000, 5000),
+            RoleConfig.Workload(
+                1024,
+                seconds,
+                seconds,
+                null,
+                streams,
+                1,
+                null,
+                5000,
+                5000,
+                5000,
+                5000,
+            ),
             null,
             emptyMap(),
         )
@@ -315,16 +390,32 @@ class KotlinChannelEchoOnlyScenarioTest {
 
     private class FakeRouteClient : ZLinkRouteClient {
         val captured = CopyOnWriteArrayList<CapturedRequest>()
+        @Volatile var recordCaptured: Boolean = true
+        @Volatile var onSend: ((CapturedRequest) -> CompletionStage<Void>)? = null
         @Volatile var onSubmit: ((Int, CapturedRequest) -> TestRequestStage<PerfEchoReply>)? = null
 
-        override fun sendToChannel(channelName: String, message: Any): ZLinkSendCall =
-            error("unused")
+        override fun sendToChannel(channelName: String, message: Any): ZLinkSendCall {
+            val snapshot = CapturedRequest.from(message as PerfEchoRequest)
+            return object : ZLinkSendCall {
+                override fun submit(): CompletionStage<Void> {
+                    val handler = onSend
+                    return if (handler == null) CompletableFuture.completedFuture(null)
+                    else handler(snapshot)
+                }
+            }
+        }
 
         override fun requestToChannel(channelName: String, request: Any): ZLinkRequestCall {
             // Mirror ZLinkChannelCalls: snapshot the mutable DTO before submit returns.
             val snapshot = CapturedRequest.from(request as PerfEchoRequest)
-            val index = captured.size
-            captured.add(snapshot)
+            val index =
+                if (recordCaptured) {
+                    val next = captured.size
+                    captured.add(snapshot)
+                    next
+                } else {
+                    -1
+                }
             return object : ZLinkRequestCall {
                 override fun timeout(timeout: Duration): ZLinkRequestCall = this
 
@@ -332,7 +423,7 @@ class KotlinChannelEchoOnlyScenarioTest {
                 override fun <TReply : Any> submit(
                     replyType: Class<TReply>
                 ): ZLinkRequestStage<TReply> {
-                    if (index == 0) {
+                    if (index == 0 || (index < 0 && onSubmit == null)) {
                         return TestRequestStage(
                             CompletableFuture.completedFuture(null),
                             CompletableFuture.completedFuture(
