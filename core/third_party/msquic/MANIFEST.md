@@ -30,3 +30,7 @@ extracted source root with `patch -p1`.
 4. [0004-use-partition-heaps-for-windows-receive.patch](patches/0004-use-partition-heaps-for-windows-receive.patch)
    allocates Windows receive pool buffers from a private heap per datapath partition.
    SHA-256 `4b2f051f4262fb94001c28d42a29c0f718bb1e12c7ed03aa1ce73998eca618e6`.
+5. [0005-disable-windows-recv-uro.patch](patches/0005-disable-windows-recv-uro.patch)
+   clears only receive coalescing after Windows datapath feature detection, so that
+   a small datagram does not hold a 75 KB receive block.
+   SHA-256 `61158f5f54d33ce79204719771363f62a51ea37d81dc2829c0ca80c5a004a2d3`.

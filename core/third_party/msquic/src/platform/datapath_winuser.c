@@ -702,6 +702,7 @@ DataPathInitialize(
     if (QUIC_FAILED(Status)) {
         goto Error;
     }
+    Datapath->Features &= ~CXPLAT_DATAPATH_FEATURE_RECV_COALESCING;
 
     //
     // Check for port reservation support.
